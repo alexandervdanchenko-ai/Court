@@ -145,6 +145,8 @@ def for_case(db, category, level):
     """Картотека поиска для вида дела и уровня суда."""
     kind = CATEGORY_KIND.get(category, "civil")
     inst = {"district": 1, "regional": 2, "cassation": 3}.get(level, 1)
+    if kind == "material" and inst > 1:
+        kind = "criminal"   # жалобы на материалы (например, по ст. 125 УПК РФ) рассматриваются в уголовной картотеке
     return get(db, key_of(kind, inst))
 
 

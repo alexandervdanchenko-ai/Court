@@ -701,7 +701,7 @@ class Bot:
                 self.api.photo(cid, png, caption=f"Суд {st['idx'] + 1} из {len(st['courts'])}: {court['name']}.\n"
                                                  "Ответьте цифрами с картинки.")
                 return
-            return self.search_submit(cid, st, "")
+            return self.search_submit(cid, st, None)
         self.search_done(cid, st)
 
     def search_submit(self, cid, st, code):

@@ -40,7 +40,7 @@ def run_search(parent, session, court, kart, **criteria):
         finally:
             QApplication.restoreOverrideCursor()
         png, cid = sudrf.extract_captcha(html)
-        code = ""
+        code = None
         if png:
             d = CaptchaDialog(png, court["name"], parent)
             if not d.exec():

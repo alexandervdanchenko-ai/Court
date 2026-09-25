@@ -19,7 +19,7 @@ TIMEOUT = 40
 PAUSE = 3.0  # пауза между обращениями к одному сайту, секунд
 
 # известные коды судов (vnkod) для перехода по УИД; остальные программа узнаёт из карточек
-KNOWN_VNKOD = {"oblsud.mo.sudrf.ru": "50OS0000", "2kas.sudrf.ru": "77KJ0002"}
+KNOWN_VNKOD = {"oblsud.mo.sudrf.ru": "50OS0000", "2kas.sudrf.ru": "77KJ0002", "1kas.sudrf.ru": "64KJ0001"}
 
 UNAVAILABLE_RE = re.compile(r"Информация временно недоступна", re.I)
 
@@ -373,10 +373,17 @@ def complete_kartoteka(session, court_url, kart):
     return dict(kart, fields=fields, table=num.split("__")[0].lower())
 
 
-def search_url(court_url, kart, *, captcha="", captchaid=None, **criteria):
-    """kart — описание картотеки (kartoteki.get); поля и их порядок — как у самого сайта."""
+def search_url(court_url, kart, *, captcha=None, captchaid=None, **criteria):
+    """kart — описание картотеки (kartoteki.get); поля и их порядок — как у самого сайта.
+    captcha=None — сайт капчу не запросил; строка — введённый код. Одна и та же картотека на одних
+    сайтах идёт с капчей (Первый КСОЮ), на других без неё (Второй КСОЮ): поля капчи вставляются
+    после поля УИД, как это делают сами сайты."""
     fields = list(kart.get("fields") or [])
-    has_captcha = "captcha" in fields or (not kart.get("fields") and captcha)
+    if captcha is not None and "captcha" not in fields:
+        i = next((n + 1 for n, f in enumerate(fields) if f.lower().endswith("_case__judicial_uidss")), 3)
+        fields = fields[:i] + ["captcha", "captchaid"] + fields[i:]
+    has_captcha = "captcha" in fields
+    captcha = captcha or ""
     values = {}
     for key, v in criteria.items():
         if key in CRITERIA_SUFFIX and v:
@@ -391,7 +398,8 @@ def search_url(court_url, kart, *, captcha="", captchaid=None, **criteria):
     params = [("name", "sud_delo"), ("srv_num", "1"), ("name_op", "r"), ("delo_id", kart["delo_id"]),
               ("case_type", "0"), ("new", kart["new"])]
     if "delo_table" not in fields:
-        fields = fields[:3] + (["captcha"] if has_captcha else []) + ["delo_table"] + fields[3:]
+        i = fields.index("captchaid") + 1 if "captchaid" in fields else (fields.index("captcha") + 1 if has_captcha else 3)
+        fields = fields[:i] + ["delo_table"] + fields[i:]
     for f in fields:
         if f == "captchaid" and not captchaid:
             continue
