@@ -2,7 +2,7 @@
 import secrets
 import sys
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -50,44 +50,49 @@ class Service(QObject):
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
         self._running_check = False
+        self._bot_wanted = False
+        self._last_attempt = None
 
     # ---------- бот ----------
     def token(self):
         return self.db.get_setting("tg_token", "")
 
+    def tg_api(self, db=None):
+        db = db or self.db
+        return TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
+
     def start_bot(self):
+        """Запуск в фоне: окно программы не «замирает», пока идёт подключение к Telegram.
+        При отсутствии связи программа сама повторяет попытку каждые 5 минут."""
         self.stop_bot()
         token = self.token()
         if not token:
             self.status.emit("Бот не настроен: укажите токен")
             return False
-        try:
-            if not any(u["role"] == "owner" for u in self.db.tg_users()) and not self.db.get_setting("tg_pair_code"):
-                self.new_pair_code()   # код привязки готов до запуска бота
-            self.bot = botmod.Bot(token, on_status=self.status.emit, proxy=self.db.get_setting("tg_proxy", ""))
-            self.bot.start()
-            return True
-        except TgError as ex:
-            self.bot = None
-            botmod.log(f"Запуск бота: {ex}")
-            self.status.emit(f"Не удалось запустить бота: {ex}")
-            return False
-        except Exception as ex:  # noqa
-            self.bot = None
-            import traceback
-            botmod.log("Запуск бота: " + traceback.format_exc())
-            self.status.emit(f"Не удалось запустить бота (непредвиденная ошибка, подробности в bot.log): {ex}")
-            return False
+        if not any(u["role"] == "owner" for u in self.db.tg_users()) and not self.db.get_setting("tg_pair_code"):
+            self.new_pair_code()   # код привязки готов до запуска бота
+        proxy, base = self.db.get_setting("tg_proxy", ""), self.db.get_setting("tg_api_base", "")
+        self.status.emit("Подключение к Telegram…")
+        self._bot_wanted = True
+        self._last_attempt = datetime.now()
 
-    def test_connection(self, token, proxy=""):
-        """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
-        try:
-            me = TgApi(token, proxy).me()
-            return True, f"Связь с Telegram есть, токен верный. Бот: @{me.get('username')} ({me.get('first_name')})."
-        except TgError as ex:
-            return False, str(ex)
+        def work():
+            try:
+                bot = botmod.Bot(token, on_status=self.status.emit, proxy=proxy, api_base=base)
+                bot.start()
+                self.bot = bot
+            except TgError as ex:
+                botmod.log(f"Запуск бота: {ex}")
+                self.status.emit(f"Не удалось запустить бота: {ex} Повторная попытка — через 5 минут.")
+            except Exception as ex:  # noqa
+                import traceback
+                botmod.log("Запуск бота: " + traceback.format_exc())
+                self.status.emit(f"Не удалось запустить бота (подробности в bot.log): {botmod.scrub(ex)}")
+        threading.Thread(target=work, daemon=True).start()
+        return True
 
     def stop_bot(self):
+        self._bot_wanted = False
         if self.bot:
             self.bot.stop()
             self.bot = None
@@ -102,6 +107,14 @@ class Service(QObject):
         code = f"{secrets.randbelow(10**8):08d}"
         self.db.tg_new_invite(code)
         return code
+
+    def test_connection(self, token, proxy="", api_base=""):
+        """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
+        try:
+            me = TgApi(token, proxy, api_base).me()
+            return True, f"Связь с Telegram есть, токен верный. Бот: @{me.get('username')} ({me.get('first_name')})."
+        except TgError as ex:
+            return False, str(ex)
 
     # ---------- проверки и уведомления ----------
     def run_check(self, ids, source="программа"):
@@ -130,7 +143,7 @@ class Service(QObject):
         token = db.get_setting("tg_token", "")
         if token and res.get("changes"):
             try:
-                botmod.broadcast_changes(TgApi(token, db.get_setting("tg_proxy", "")), db, res)
+                botmod.broadcast_changes(self.tg_api(db), db, res)
             except Exception as ex:  # noqa
                 botmod.log(f"Ошибка рассылки: {ex}")
         if res.get("changes") and setting(db, "notify_windows") == "1":
@@ -140,7 +153,11 @@ class Service(QObject):
         self.checked.emit(res)
 
     def tick(self):
-        """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское)."""
+        """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
+        повторная попытка запуска бота, если он не смог подключиться."""
+        if self._bot_wanted and self.bot is None and self._last_attempt \
+                and datetime.now() - self._last_attempt > timedelta(minutes=5):
+            self.start_bot()
         now = msk_now()
         hm, today = now.strftime("%H:%M"), now.strftime("%Y-%m-%d")
         pending = [t for t in parse_times(setting(self.db, "check_times"))
@@ -155,11 +172,11 @@ class Service(QObject):
         if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
                 and self.db.get_setting("done_summary") != today and not self._running_check:
             token = self.token()
-            proxy = self.db.get_setting("tg_proxy", "")
+            api = self.tg_api()
             if token:
                 def send():
                     try:
-                        botmod.broadcast_summary(TgApi(token, proxy), Database(db_path()))
+                        botmod.broadcast_summary(api, Database(db_path()))
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка сводки: {ex}")
                 threading.Thread(target=send, daemon=True).start()

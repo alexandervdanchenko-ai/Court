@@ -18,7 +18,7 @@ from .constants import CATEGORIES
 from .db import Database
 from .parsing_input import detect
 from .paths import app_dir, db_path
-from .tg_api import TgApi, TgError
+from .tg_api import TgApi, TgError, scrub
 
 LIMIT = 10
 
@@ -77,14 +77,14 @@ PERIODS = [("any", "Без ограничения"), ("y0", "С начала г�
 def log(text):
     try:
         with (app_dir() / "bot.log").open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {scrub(text)}\n")
     except Exception:
         pass
 
 
 class Bot:
-    def __init__(self, token, on_status=None, proxy=""):
-        self.api = TgApi(token, proxy)
+    def __init__(self, token, on_status=None, proxy="", api_base=""):
+        self.api = TgApi(token, proxy, api_base)
         self.token = token
         self.on_status = on_status or (lambda s: None)
         self.stop_flag = threading.Event()

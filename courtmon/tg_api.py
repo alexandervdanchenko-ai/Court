@@ -3,7 +3,15 @@ import json
 
 import requests
 
-API = "https://api.telegram.org/bot{token}/{method}"
+import re as _re
+
+API_BASE = "https://api.telegram.org"
+TOKEN_RE = _re.compile(r"(bot)?\d{6,}:[A-Za-z0-9_-]{20,}")
+
+
+def scrub(text):
+    """Токен бота никогда не попадает в сообщения и журналы."""
+    return TOKEN_RE.sub("<токен скрыт>", str(text))
 
 
 class TgError(Exception):
@@ -26,12 +34,13 @@ def explain(status, description):
 
 
 class TgApi:
-    def __init__(self, token: str, proxy: str = ""):
+    def __init__(self, token: str, proxy: str = "", api_base: str = ""):
         # токен иногда копируется с пробелами, переносами или префиксом «bot»
         t = "".join((token or "").split())
         if t.lower().startswith("bot") and ":" in t[3:]:
             t = t[3:]
         self.token = t
+        self.base = (api_base or API_BASE).strip().rstrip("/")
         self.s = requests.Session()
         if proxy:
             self.s.proxies = {"http": proxy.strip(), "https": proxy.strip()}
@@ -43,12 +52,13 @@ class TgApi:
                 continue
             data[k] = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
         try:
-            r = self.s.post(API.format(token=self.token, method=method), data=data, files=files, timeout=timeout)
+            r = self.s.post(self._url(method), data=data, files=files, timeout=(12, timeout))
         except requests.exceptions.ProxyError as e:
-            raise TgError(f"Прокси-сервер не отвечает или отклоняет подключение: {e}")
+            raise TgError(scrub(f"Прокси-сервер не отвечает или отклоняет подключение: {e}"))
         except requests.RequestException as e:
-            raise TgError("Нет связи с сервером Telegram (api.telegram.org). Проверьте интернет; если доступ к Telegram "
-                          f"у провайдера ограничен, укажите прокси в настройках. Подробности: {e}")
+            kind = "превышено время ожидания" if isinstance(e, requests.exceptions.Timeout) else "соединение не установлено"
+            raise TgError(f"Нет связи с сервером Telegram ({self.base.split('//')[-1]}): {kind}. Вероятно, доступ к Telegram "
+                          "из этой сети ограничен — нужен прокси или VPN на компьютере (см. «Настройки»).")
         try:
             res = r.json()
         except ValueError:
@@ -56,6 +66,9 @@ class TgApi:
         if not res.get("ok"):
             raise TgError(explain(r.status_code, res.get("description")))
         return res["result"]
+
+    def _url(self, method):
+        return f"{self.base}/bot{self.token}/{method}"
 
     def me(self):
         return self.call("getMe")
@@ -72,11 +85,11 @@ class TgApi:
         data = {"offset": offset, "timeout": timeout,
                 "allowed_updates": json.dumps(["message", "callback_query", "my_chat_member"])}
         try:
-            r = self.s.post(API.format(token=self.token, method="getUpdates"),
-                            data={k: v for k, v in data.items() if v is not None}, timeout=timeout + 15)
+            r = self.s.post(self._url("getUpdates"),
+                            data={k: v for k, v in data.items() if v is not None}, timeout=(12, timeout + 15))
             res = r.json()
         except (requests.RequestException, ValueError) as e:
-            raise TgError(f"Нет связи с Telegram: {e}")
+            raise TgError(scrub(f"Нет связи с Telegram: {e}"))
         if not res.get("ok"):
             raise TgError(explain(r.status_code, res.get("description")))
         return res["result"]

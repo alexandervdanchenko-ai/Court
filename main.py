@@ -1,23 +1,41 @@
 """Точка входа: Мониторинг судебных дел."""
+import getpass
 import sys
 import traceback
 
 from PySide6.QtGui import QFont
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from courtmon.db import Database
 from courtmon.paths import app_dir, db_path
 from courtmon.ui_main import MainWindow
 
+SERVER_NAME = f"CourtMonitor-{getpass.getuser()}"
+
 
 def excepthook(exc_type, exc, tb):
-    text = "".join(traceback.format_exception(exc_type, exc, tb))
+    from courtmon.tg_api import scrub
+    text = scrub("".join(traceback.format_exception(exc_type, exc, tb)))
     try:
         (app_dir() / "error.log").open("a", encoding="utf-8").write(text + "\n")
     except Exception:
         pass
     QMessageBox.critical(None, "Ошибка", "Произошла ошибка. Подробности записаны в файл error.log "
-                         "в рабочей папке программы.\n\n" + str(exc))
+                         "в рабочей папке программы.\n\n" + scrub(exc))
+
+
+def already_running() -> bool:
+    """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии)."""
+    sock = QLocalSocket()
+    sock.connectToServer(SERVER_NAME)
+    if sock.waitForConnected(500):
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        sock.disconnectFromServer()
+        return True
+    return False
 
 
 def main():
@@ -25,13 +43,27 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
+    if already_running():
+        return 0
+    QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
+    server = QLocalServer()
+    server.listen(SERVER_NAME)
+
     db = Database(db_path())
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     w = MainWindow(db)
+
+    def on_connect():
+        c = server.nextPendingConnection()
+        if c:
+            c.readyRead.connect(lambda: (c.readAll(), w.show_normal()))
+            w.show_normal()
+    server.newConnection.connect(on_connect)
+
     if "--minimized" not in sys.argv:
         w.show()
-    sys.exit(app.exec())
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

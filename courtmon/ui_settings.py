@@ -27,6 +27,9 @@ class SettingsTab(QWidget):
         self.proxy = QLineEdit(db.get_setting("tg_proxy", ""))
         self.proxy.setPlaceholderText("необязательно: http://адрес:порт или socks5://логин:пароль@адрес:порт")
         f.addRow("Прокси для Telegram:", self.proxy)
+        self.api_base = QLineEdit(db.get_setting("tg_api_base", ""))
+        self.api_base.setPlaceholderText("необязательно: адрес собственного ретранслятора Bot API вместо https://api.telegram.org")
+        f.addRow("Сервер Bot API:", self.api_base)
         bh = QHBoxLayout()
         b0 = QPushButton("Проверить подключение"); b0.clicked.connect(self.test)
         b1 = QPushButton("Сохранить и запустить"); b1.clicked.connect(self.save_start)
@@ -125,7 +128,7 @@ class SettingsTab(QWidget):
         from PySide6.QtWidgets import QApplication
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            ok, text = self.svc.test_connection(self.token.text(), self.proxy.text().strip())
+            ok, text = self.svc.test_connection(self.token.text(), self.proxy.text().strip(), self.api_base.text().strip())
         finally:
             QApplication.restoreOverrideCursor()
         (QMessageBox.information if ok else QMessageBox.warning)(self, "Проверка подключения", text)
@@ -133,6 +136,7 @@ class SettingsTab(QWidget):
     def save_start(self):
         self.db.set_setting("tg_token", "".join(self.token.text().split()))
         self.db.set_setting("tg_proxy", self.proxy.text().strip())
+        self.db.set_setting("tg_api_base", self.api_base.text().strip())
         self.svc.start_bot()
         self.refresh_users()
 
