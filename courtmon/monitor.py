@@ -99,7 +99,8 @@ def _region_ok(court, uid, fi_court=""):
     """Суд подходит по региону: 50 — Московская область, 77 — Москва; кассационные — любые."""
     if court["level"] == "cassation":
         return True
-    reg = {"50": "Московская область", "77": "г. Москва"}.get(K.uid_region(uid))
+    from .courts_seed import REGION_CODES
+    reg = REGION_CODES.get(K.uid_region(uid))
     return reg is None or court["region"] == reg
 
 
@@ -169,7 +170,7 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
     # суд определяется по адресу сайта (исправляет ошибочно выбранный суд)
-    host_court = db.court_by_host(urlparse(card.url).netloc)
+    host_court = db.court_by_host(urlparse(card.url).netloc) or db.ensure_court(card.url, card)
     if host_court and host_court["id"] != c["court_id"]:
         fields["court_id"] = host_court["id"]
         changes.append(f"Суд уточнён по адресу сайта: {host_court['name']}")

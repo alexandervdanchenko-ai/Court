@@ -232,6 +232,34 @@ class Database:
     def court(self, court_id):
         return self.conn.execute("SELECT * FROM courts WHERE id = ?", (court_id,)).fetchone()
 
+    def ensure_court(self, url, card=None):
+        """Суд по адресу ссылки; если его нет в справочнике — добавляется автоматически: наименование — с сайта
+        суда, субъект РФ и вид суда — по коду суда (например, 44RS… — районный суд Костромской области)."""
+        from urllib.parse import urlparse
+        from .courts_seed import CODE_LEVEL, REGION_CODES, court_level
+        host = urlparse(url).netloc.lower()
+        c = self.court_by_host(host)
+        if c or not host.endswith("sudrf.ru"):
+            return c
+        name = (getattr(card, "court_name", "") or "").strip() or f"Суд ({host})"
+        code = getattr(card, "vnkod", None) or ""
+        uid = getattr(card, "uid", "") or ""
+        region = REGION_CODES.get(code[:2]) or REGION_CODES.get(uid[:2]) or "Прочие регионы"
+        level = CODE_LEVEL.get(code[2:4].upper()) or court_level(name)
+        if level == "cassation":
+            region = "Кассация"
+        base = f"https://{host}"
+        exists = self.conn.execute("SELECT id FROM courts WHERE name = ?", (name,)).fetchone()
+        if exists:   # суд с таким наименованием уже есть (например, без адреса сайта) — дополняем его
+            self.conn.execute("UPDATE courts SET url = ?, platform = 'sudrf', vnkod = COALESCE(vnkod, ?) WHERE id = ?",
+                              (base, code or None, exists["id"]))
+        else:
+            self.conn.execute(
+                "INSERT INTO courts(name, region, platform, url, enabled, level, vnkod) VALUES (?,?,?,?,1,?,?)",
+                (name, region, "sudrf", base, level, code or None))
+        self.conn.commit()
+        return self.court_by_host(host)
+
     def court_by_host(self, host):
         """Суд по адресу сайта; «oblsud--mo.sudrf.ru» и «oblsud.mo.sudrf.ru» — один и тот же сайт."""
         from urllib.parse import urlparse

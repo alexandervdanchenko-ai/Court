@@ -193,7 +193,12 @@ class CaseDialog(QDialog):
             return
         from .monitor import HEARING_RE
         self.url.setText(card.url)
-        self._set_court_by_host(card.url)
+        if not self._set_court_by_host(card.url):
+            court = self.db.ensure_court(card.url, card)
+            if court:
+                self.court.addItem(court["name"], court["id"])
+                self.court.setCurrentIndex(self.court.findData(court["id"]))
+                self.new_court_note = (f" Суд «{court['name']}» ({court['region']}) добавлен в справочник автоматически.")
         self.number.setText(card.number)
         if card.uid:
             self.uid.setText(K.normalize_uid(card.uid))
@@ -232,7 +237,8 @@ class CaseDialog(QDialog):
         last = card.events[-1] if card.events else None
         self.hint.setText(f"Загружено с сайта: {card.title}, дело № {card.number}; событий в движении: {len(card.events)}"
                           + (f"; последнее — {last.date} {last.name}" if last else "")
-                          + ". Проверьте сведения и укажите доверителя и процессуальный статус.")
+                          + "." + getattr(self, "new_court_note", "")
+                          + " Проверьте сведения и укажите доверителя и процессуальный статус.")
         if not self.client.text().strip():
             self.client.setFocus()
 
@@ -282,10 +288,15 @@ class CaseDialog(QDialog):
             idx = self.court.findText(self.court.currentText())
             court_id = self.court.itemData(idx) if idx > 0 else None
         if court_id is None and url.startswith("http"):
-            self._set_court_by_host(url)
+            if not self._set_court_by_host(url):
+                court = self.db.ensure_court(url)
+                if court:
+                    self.court.addItem(court["name"], court["id"])
+                    self.court.setCurrentIndex(self.court.findData(court["id"]))
             court_id = self.court.currentData()
         if court_id is None:
-            QMessageBox.warning(self, "Проверьте данные", "Выберите суд из списка (или вставьте ссылку на карточку дела).")
+            QMessageBox.warning(self, "Проверьте данные", "Суд не определён. Вставьте ссылку на карточку дела на сайте суда "
+                                "(суд будет добавлен автоматически) или выберите суд из списка.")
             return
         if not (self.number.text().strip() or self.uid.text().strip() or url):
             QMessageBox.warning(self, "Проверьте данные", "Укажите номер дела, УИД или ссылку на карточку дела.")

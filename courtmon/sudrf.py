@@ -54,6 +54,7 @@ class CaseCard:
     acts: list = field(default_factory=list)      # (название, ссылка) — акты на отдельных страницах
     inline_acts: list = field(default_factory=list)  # (название, ключ, html) — акты на вкладке карточки
     vnkod: str = None
+    court_name: str = ""
     delo_id: str = None
     new: str = None
 
@@ -167,6 +168,8 @@ def parse_card(html: str, url: str) -> CaseCard:
     card.title = t.get_text(" ", strip=True) if t else ""
     card.number = re.sub(r"^\s*ДЕЛО\s*№\s*", "", content.find(class_="casenumber").get_text(" ", strip=True))
     card.vnkod = find_vnkod(html)
+    head = soup.select_one(".heading_title") or soup.find("title")
+    card.court_name = head.get_text(" ", strip=True) if head else ""
     q = parse_qs(urlparse(url).query)
     m = re.search(r"name_op=r_juid[^\"']*?delo_id=(\d+)", html)
     card.delo_id = (m.group(1) if m else None) or q.get("delo_id", [None])[0]

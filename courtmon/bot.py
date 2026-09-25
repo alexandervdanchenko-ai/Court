@@ -514,9 +514,15 @@ class Bot:
             from urllib.parse import urlparse
             host = urlparse(r["url"]).netloc
             court = self.db.court_by_host(host)
+            if not court and host.endswith("sudrf.ru"):
+                try:
+                    card = sudrf.parse_card(sudrf.Session().get(r["url"]), r["url"])
+                except sudrf.SudrfError as ex:
+                    return self.api.send(cid, f"Не удалось открыть карточку дела: {e(ex)}")
+                court = self.db.ensure_court(r["url"], card)
+                self.api.send(cid, f"Суд «{e(court['name'])}» ({e(court['region'])}) добавлен в справочник автоматически.")
             if not court:
-                return self.api.send(cid, "Суд по адресу ссылки не найден в справочнике. Добавьте дело в программе "
-                                          "(она сама запишет адрес сайта суда) — далее дела этого суда можно добавлять из бота.")
+                return self.api.send(cid, "По этой ссылке суд определить не удалось: поддерживаются сайты судов на sudrf.ru.")
             data["court_id"] = court["id"]
             return self.ask_client(cid, data)
         self.state[cid] = {"mode": "add_court", "data": data}
