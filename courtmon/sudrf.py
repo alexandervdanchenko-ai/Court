@@ -413,7 +413,7 @@ def search_url(court_url, kart, *, captcha=None, captchaid=None, **criteria):
 def uid_lookup_url(court_url, uid, vnkod=None, delo_id="1540005"):
     """Поиск по УИД (так устроена ссылка на УИД в карточке дела); капча не требуется.
     vnkod — код суда, на сайте которого ищем; для суда первой инстанции он совпадает с началом УИД."""
-    host = urlparse(base_url(court_url)).netloc
+    host = urlparse(base_url(court_url)).netloc.lower().replace("--", ".")
     vnkod = vnkod or KNOWN_VNKOD.get(host) or uid[:8]
     return (f"{base_url(court_url)}/modules.php?name=sud_delo&name_op=r_juid&vnkod={vnkod}"
             f"&srv_num=1&delo_id={delo_id}&case_type=0&judicial_uid={uid}")

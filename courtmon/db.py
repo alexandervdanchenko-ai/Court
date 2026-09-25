@@ -213,7 +213,7 @@ class Database:
             data = dict(data, uid=normalize_uid(data["uid"]))
         extra = {k: data[k] for k in SITE_FIELDS if data.get(k)}
         data = {k: data.get(k) for k in CASE_FIELDS}
-        data.update(extra if case_id is None else {})
+        data.update(extra)
         if case_id is None:
             cols = list(data) + ["created_at", "updated_at"]
             vals = list(data.values()) + [now(), now()]
@@ -233,10 +233,12 @@ class Database:
         return self.conn.execute("SELECT * FROM courts WHERE id = ?", (court_id,)).fetchone()
 
     def court_by_host(self, host):
+        """Суд по адресу сайта; «oblsud--mo.sudrf.ru» и «oblsud.mo.sudrf.ru» — один и тот же сайт."""
         from urllib.parse import urlparse
-        host = (host or "").lower()
+        norm = lambda h: (h or "").lower().replace("--", ".").removeprefix("www.")
+        host = norm(host)
         for c in self.courts():
-            if c["url"] and host and urlparse(c["url"]).netloc.lower() == host:
+            if c["url"] and host and norm(urlparse(c["url"]).netloc) == host:
                 return c
         return None
 

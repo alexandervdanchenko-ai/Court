@@ -150,6 +150,16 @@ def for_case(db, category, level):
     return get(db, key_of(kind, inst))
 
 
+def for_case_any(court, category):
+    """Картотека для суда (без базы данных — только проверенные): для загрузки карточки по УИД."""
+    kind = CATEGORY_KIND.get(category, "civil")
+    inst = {"district": 1, "regional": 2, "cassation": 3}.get(court["level"], 1)
+    if kind == "material" and inst > 1:
+        kind = "criminal"
+    k = VERIFIED.get(key_of(kind, inst))
+    return dict(k, key=key_of(kind, inst)) if k else None
+
+
 def available(db, level=None):
     """Картотеки, в которых можно искать (проверенные и запомненные), с учётом уровня суда."""
     keys = list(VERIFIED) + [k for k in learned(db) if k not in VERIFIED]

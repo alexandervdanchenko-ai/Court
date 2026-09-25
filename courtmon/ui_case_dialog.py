@@ -1,14 +1,49 @@
-"""Окно добавления и редактирования дела."""
-from PySide6.QtCore import QDateTime, Qt
+"""Окно добавления и редактирования дела.
+
+Достаточно вставить ссылку на карточку дела (или УИД и выбрать суд): программа загрузит карточку с сайта
+и заполнит суд, номер, УИД, вид дела, инстанцию, стороны, судью, ближайшее заседание и состояние.
+Все поля остаются доступными для правки; доверитель, процессуальный статус и примечания — Ваши."""
+import threading
+from datetime import datetime
+from urllib.parse import urlparse
+
+from PySide6.QtCore import QDateTime, QObject, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
+    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from . import kartoteki as K
 from .constants import CASE_STATES, CATEGORIES, INSTANCES, STATUSES
 from .parsing_input import detect
 
 DT_FMT = "yyyy-MM-dd HH:mm"
+NO_COURT = "— суд будет определён по ссылке или выберите из списка —"
+
+
+class _Fetcher(QObject):
+    done = Signal(object, str)   # карточка или None, текст ошибки
+
+    def run(self, url, court, uid, category):
+        def work():
+            from . import monitor, sudrf
+            try:
+                s = sudrf.Session()
+                if url and sudrf.is_card_url(url):
+                    card = sudrf.parse_card(s.get(url), url)
+                elif uid and court and court["url"]:
+                    kart = K.for_case_any(court, category)
+                    found = monitor.uid_candidates(s, court, uid, kart) if kart else []
+                    if not found:
+                        raise sudrf.SudrfError("Дело с таким УИД на сайте этого суда не найдено.")
+                    card = found[0][1]
+                    card.url = found[0][0]
+                else:
+                    raise sudrf.SudrfError("Нужна ссылка на карточку дела либо УИД и суд с адресом сайта.")
+                self.done.emit(card, "")
+            except Exception as ex:  # noqa
+                self.done.emit(None, str(ex))
+        threading.Thread(target=work, daemon=True).start()
 
 
 class CaseDialog(QDialog):
@@ -16,30 +51,38 @@ class CaseDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self.setWindowTitle("Карточка дела" if case else "Новое дело")
-        self.setMinimumWidth(640)
+        self.site_data = {}
 
         self.smart = QLineEdit()
-        self.smart.setPlaceholderText("Вставьте номер дела, УИД или ссылку на карточку дела")
+        self.smart.setPlaceholderText("Вставьте ссылку на карточку дела (или УИД, или номер дела)")
         self.smart.textChanged.connect(self._recognize)
-        self.hint = QLabel("")
-        self.hint.setStyleSheet("color: #555;")
+        self.fetch_btn = QPushButton("Заполнить с сайта суда")
+        self.fetch_btn.clicked.connect(self.fetch)
+        sh = QHBoxLayout(); sh.setContentsMargins(0, 0, 0, 0); sh.addWidget(self.smart); sh.addWidget(self.fetch_btn)
+        sw = QWidget(); sw.setLayout(sh)
+        self.hint = QLabel(""); self.hint.setWordWrap(True); self.hint.setStyleSheet("color: #555;")
 
         self.category = QComboBox(); self.category.addItems(CATEGORIES)
         self.court = QComboBox(); self.court.setEditable(True)
         self.court.setInsertPolicy(QComboBox.NoInsert)
-        for c in db.courts():
-            self.court.addItem(c["name"], c["id"])
+        self.court.addItem(NO_COURT, None)
+        from .ui_common import court_groups
+        for title, courts in court_groups(db.courts()):
+            for c in courts:
+                self.court.addItem(c["name"], c["id"])
+        self.court.setCurrentIndex(0)
         self.court.completer().setFilterMode(Qt.MatchContains)
         self.court.completer().setCompletionMode(self.court.completer().CompletionMode.PopupCompletion)
         self.number = QLineEdit()
         self.uid = QLineEdit()
         self.url = QLineEdit()
-        self.client = QLineEdit()
+        self.client = QLineEdit(); self.client.setPlaceholderText("ФИО или наименование доверителя")
         self.status = QComboBox(); self.status.setEditable(True); self.status.addItems(STATUSES)
         self.instance = QComboBox(); self.instance.addItems(INSTANCES)
         self.state = QComboBox(); self.state.addItems(CASE_STATES)
-        self.parties = QPlainTextEdit(); self.parties.setFixedHeight(60)
-        self.parties.setPlaceholderText("Например: Иванов И.И. к ООО «Ромашка» о взыскании заработной платы")
+        self.judge = QLineEdit()
+        self.parties = QPlainTextEdit(); self.parties.setFixedHeight(70)
+        self.parties.setPlaceholderText("Заполняется с сайта; можно дописать предмет спора")
 
         self.has_hearing = QCheckBox("назначено")
         self.hearing = QDateTimeEdit(QDateTime.currentDateTime())
@@ -55,34 +98,145 @@ class CaseDialog(QDialog):
         self.monitored = QCheckBox("Отслеживать изменения по делу"); self.monitored.setChecked(True)
 
         form = QFormLayout()
-        form.addRow("Быстрый ввод:", self.smart)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        form.addRow("Быстрый ввод:", sw)
         form.addRow("", self.hint)
-        form.addRow("Категория:", self.category)
         form.addRow("Суд:", self.court)
         form.addRow("Номер дела:", self.number)
         form.addRow("УИД:", self.uid)
         form.addRow("Ссылка на карточку:", self.url)
+        form.addRow("Вид дела:", self.category)
+        form.addRow("Инстанция:", self.instance)
+        form.addRow("Судья:", self.judge)
+        form.addRow("Стороны, предмет:", self.parties)
+        form.addRow("Состояние:", self.state)
+        form.addRow("Ближайшее заседание:", hw)
         form.addRow("Доверитель:", self.client)
         form.addRow("Процессуальный статус:", self.status)
-        form.addRow("Инстанция:", self.instance)
-        form.addRow("Состояние:", self.state)
-        form.addRow("Стороны, предмет:", self.parties)
-        form.addRow("Ближайшее заседание:", hw)
         form.addRow("Примечания:", self.notes)
         form.addRow("", self.monitored)
 
+        inner = QWidget(); inner.setLayout(form)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Сохранить")
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self); lay.addWidget(scroll); lay.addWidget(buttons)
 
-        lay = QVBoxLayout(self); lay.addLayout(form); lay.addWidget(buttons)
+        self.fetcher = _Fetcher()
+        self.fetcher.done.connect(self._fetched)
         if case:
             self._load(case)
         if prefill:
             self._prefill(prefill)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 760, 820)
 
+    # ---------- распознавание ввода ----------
+    def _set_court_by_host(self, url):
+        court = self.db.court_by_host(urlparse(url).netloc)
+        if court:
+            self.court.setCurrentIndex(self.court.findData(court["id"]))
+            return True
+        return False
+
+    def _recognize(self, text):
+        r = detect(text)
+        if r["kind"] == "unknown":
+            self.hint.setText("Не распознано. Заполните поля вручную." if text.strip() else "")
+            return
+        parts = []
+        if r["url"]:
+            self.url.setText(r["url"]); parts.append("ссылка")
+            if self._set_court_by_host(r["url"]):
+                parts.append("суд определён по адресу сайта")
+        if r["uid"]:
+            self.uid.setText(r["uid"]); parts.append("УИД")
+        if r["number"]:
+            self.number.setText(r["number"]); parts.append("номер дела")
+            n = r["number"].lower()
+            if n.startswith(("3/", "4/")):
+                self.category.setCurrentText("Материал по УПК РФ")
+            elif n.startswith(("1-", "01-", "7у")):
+                self.category.setCurrentText("Уголовное дело (УПК РФ)")
+            elif "а-" in n or "a-" in n or n.startswith("8а"):
+                self.category.setCurrentText("Административное дело (КАС РФ)")
+            elif n.startswith(("5-", "05-", "12-")):
+                self.category.setCurrentText("Дело об административном правонарушении (КоАП РФ)")
+            if n.startswith(("33-", "33а")):
+                self.instance.setCurrentText("Апелляция")
+            elif n.startswith(("8г", "8а", "7у", "88-")):
+                self.instance.setCurrentText("Кассация")
+        self.hint.setText("Распознано: " + ", ".join(parts) + ".")
+        if r["url"]:
+            self.fetch()   # по ссылке сведения загружаются сразу
+
+    # ---------- загрузка с сайта ----------
+    def fetch(self):
+        url = self.url.text().strip() or (self.smart.text().strip() if self.smart.text().startswith("http") else "")
+        court_id = self.court.currentData()
+        court = self.db.court(court_id) if court_id else None
+        uid = K.normalize_uid(self.uid.text())
+        if not url and not (uid and court):
+            self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд.")
+            return
+        self.fetch_btn.setEnabled(False)
+        self.hint.setText("Загружаю карточку дела с сайта суда…")
+        self.fetcher.run(url, court, uid, self.category.currentText())
+
+    def _fetched(self, card, err):
+        self.fetch_btn.setEnabled(True)
+        if card is None:
+            self.hint.setText(f"Не удалось загрузить с сайта: {err} Поля можно заполнить вручную.")
+            return
+        from .monitor import HEARING_RE
+        self.url.setText(card.url)
+        self._set_court_by_host(card.url)
+        self.number.setText(card.number)
+        if card.uid:
+            self.uid.setText(K.normalize_uid(card.uid))
+        kind, inst = K.classify_title(card.title)
+        if kind:
+            self.category.setCurrentText(K.KINDS[kind])
+        if inst:
+            self.instance.setCurrentText(K.INSTANCES[inst])
+        if card.info.get("Судья"):
+            self.judge.setText(card.info["Судья"])
+        if card.parties:
+            self.parties.setPlainText("; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties))
+        now = datetime.now()
+        fut = []
+        for e in card.events:
+            if HEARING_RE.search(e.name):
+                try:
+                    dt = datetime.strptime(f"{e.date} {e.time or '00:00'}", "%d.%m.%Y %H:%M")
+                except ValueError:
+                    continue
+                if dt >= now:
+                    fut.append(dt)
+        if fut:
+            self.has_hearing.setChecked(True)
+            self.hearing.setDateTime(QDateTime.fromString(min(fut).strftime("%Y-%m-%d %H:%M"), DT_FMT))
+        if card.info.get("Результат рассмотрения") or card.info.get("Дата рассмотрения"):
+            self.state.setCurrentText("Рассмотрено")
+        elif card.events and "приостановлен" in (card.events[-1].result + card.events[-1].basis).lower():
+            self.state.setCurrentText("Приостановлено")
+        self.site_data = {k: v for k, v in {
+            "fi_number": card.lower("Номер дела в первой инстанции"),
+            "fi_court": card.lower("Суд (судебный участок) первой инстанции"),
+            "entry_date": card.info.get("Дата поступления"),
+            "decision_date": card.info.get("Дата рассмотрения") or card.info.get("Дата решения"),
+            "judge": card.info.get("Судья")}.items() if v}
+        last = card.events[-1] if card.events else None
+        self.hint.setText(f"Загружено с сайта: {card.title}, дело № {card.number}; событий в движении: {len(card.events)}"
+                          + (f"; последнее — {last.date} {last.name}" if last else "")
+                          + ". Проверьте сведения и укажите доверителя и процессуальный статус.")
+        if not self.client.text().strip():
+            self.client.setFocus()
+
+    # ---------- загрузка и сохранение ----------
     def _prefill(self, p):
         if p.get("category"):
             self.category.setCurrentText(p["category"])
@@ -96,47 +250,8 @@ class CaseDialog(QDialog):
             self.instance.setCurrentText(p["instance"])
         if p.get("client"):
             self.client.setText(p["client"])
-
-    def _recognize(self, text):
-        r = detect(text)
-        if r["kind"] == "unknown":
-            self.hint.setText("Не распознано. Заполните поля вручную." if text.strip() else "")
-            return
-        parts = []
-        if r["url"]:
-            self.url.setText(r["url"]); parts.append("ссылка")
-        if r["uid"]:
-            self.uid.setText(r["uid"]); parts.append("УИД")
-        if r["number"]:
-            self.number.setText(r["number"]); parts.append("номер дела")
-            n = r["number"].lower()
-            if n.startswith(("3/", "4/")) or n.startswith("3/1"):
-                self.category.setCurrentText("Материал по УПК РФ")
-            elif n.startswith(("1-", "01-", "7у")):
-                self.category.setCurrentText("Уголовное дело (УПК РФ)")
-            elif "а-" in n or "a-" in n or n.startswith("8а"):
-                self.category.setCurrentText("Административное дело (КАС РФ)")
-            elif n.startswith(("5-", "05-", "12-")):
-                self.category.setCurrentText("Дело об административном правонарушении (КоАП РФ)")
-            if n.startswith("33-") or n.startswith("33а"):
-                self.instance.setCurrentText("Апелляция")
-            elif n.startswith(("8г", "8а", "7у", "88-")):
-                self.instance.setCurrentText("Кассация")
-        if r["url"]:
-            from urllib.parse import urlparse
-            host = urlparse(r["url"]).netloc
-            court = self.db.court_by_host(host)
-            if court:
-                self.court.setCurrentIndex(self.court.findData(court["id"]))
-                parts.append("суд определён по адресу сайта")
-            if "delo_id=1540005" in r["url"]:
-                self.category.setCurrentIndex(0)
-            if "delo_id=5&" in r["url"] or r["url"].endswith("delo_id=5"):
-                self.category.setCurrentIndex(0)
-                self.instance.setCurrentText("Апелляция")
-        if r["platform"]:
-            parts.append("сайт: " + ("mos-gorsud.ru" if r["platform"] == "mos-gorsud" else "sudrf.ru"))
-        self.hint.setText("Распознано: " + ", ".join(parts) + ". Проверьте суд и категорию.")
+        if p.get("url"):
+            self.fetch()
 
     def _load(self, c):
         self.category.setCurrentText(c["category"] or CATEGORIES[0])
@@ -150,6 +265,7 @@ class CaseDialog(QDialog):
         self.status.setCurrentText(c["status"] or "")
         self.instance.setCurrentText(c["instance"] or INSTANCES[0])
         self.state.setCurrentText(c["state"] or CASE_STATES[0])
+        self.judge.setText(c["judge"] or "" if "judge" in c.keys() else "")
         self.parties.setPlainText(c["parties"] or "")
         if c["next_hearing"]:
             dt = QDateTime.fromString(c["next_hearing"], DT_FMT)
@@ -160,26 +276,31 @@ class CaseDialog(QDialog):
         self.monitored.setChecked(bool(c["monitored"]))
 
     def _accept(self):
-        idx = self.court.findText(self.court.currentText())
-        if idx < 0:
-            QMessageBox.warning(self, "Проверьте данные", "Выберите суд из списка (перечень судов редактируется на вкладке «Суды»).")
+        url = self.url.text().strip()
+        court_id = self.court.currentData()
+        if court_id is None:
+            idx = self.court.findText(self.court.currentText())
+            court_id = self.court.itemData(idx) if idx > 0 else None
+        if court_id is None and url.startswith("http"):
+            self._set_court_by_host(url)
+            court_id = self.court.currentData()
+        if court_id is None:
+            QMessageBox.warning(self, "Проверьте данные", "Выберите суд из списка (или вставьте ссылку на карточку дела).")
             return
-        if not (self.number.text().strip() or self.uid.text().strip() or self.url.text().strip()):
+        if not (self.number.text().strip() or self.uid.text().strip() or url):
             QMessageBox.warning(self, "Проверьте данные", "Укажите номер дела, УИД или ссылку на карточку дела.")
             return
-        url = self.url.text().strip()
         if url.startswith("http"):
-            from urllib.parse import urlparse
-            court = self.db.court(self.court.itemData(idx))
+            court = self.db.court(court_id)
             host = urlparse(url).netloc
             if not court["url"] and host.endswith("sudrf.ru"):
-                self.db.update_court(court["id"], url=f"https://{host}")
-        self.result_data = {
+                self.db.update_court(court["id"], url=f"https://{host}", platform="sudrf")
+        self.result_data = dict({
             "category": self.category.currentText(),
-            "court_id": self.court.itemData(idx),
+            "court_id": court_id,
             "number": self.number.text().strip(),
-            "uid": self.uid.text().strip().upper(),
-            "url": self.url.text().strip(),
+            "uid": K.normalize_uid(self.uid.text()),
+            "url": url,
             "client": self.client.text().strip(),
             "status": self.status.currentText().strip(),
             "instance": self.instance.currentText(),
@@ -188,5 +309,5 @@ class CaseDialog(QDialog):
             "next_hearing": self.hearing.dateTime().toString(DT_FMT) if self.has_hearing.isChecked() else None,
             "notes": self.notes.toPlainText().strip(),
             "monitored": 1 if self.monitored.isChecked() else 0,
-        }
+        }, **{k: v for k, v in self.site_data.items() if k != "judge"}, judge=self.judge.text().strip() or None)
         self.accept()

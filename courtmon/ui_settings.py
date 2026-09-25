@@ -24,10 +24,14 @@ class SettingsTab(QWidget):
         show = QCheckBox("показать"); show.toggled.connect(lambda v: self.token.setEchoMode(QLineEdit.Normal if v else QLineEdit.Password))
         th = QHBoxLayout(); th.addWidget(self.token); th.addWidget(show)
         f.addRow("Токен бота:", th)
+        self.proxy = QLineEdit(db.get_setting("tg_proxy", ""))
+        self.proxy.setPlaceholderText("необязательно: http://адрес:порт или socks5://логин:пароль@адрес:порт")
+        f.addRow("Прокси для Telegram:", self.proxy)
         bh = QHBoxLayout()
+        b0 = QPushButton("Проверить подключение"); b0.clicked.connect(self.test)
         b1 = QPushButton("Сохранить и запустить"); b1.clicked.connect(self.save_start)
         b2 = QPushButton("Остановить"); b2.clicked.connect(self.svc.stop_bot)
-        bh.addWidget(b1); bh.addWidget(b2); bh.addStretch()
+        bh.addWidget(b0); bh.addWidget(b1); bh.addWidget(b2); bh.addStretch()
         f.addRow("", bh)
         self.status = QLabel("—"); self.status.setWordWrap(True)
         self.svc.status.connect(self.status.setText)
@@ -87,6 +91,8 @@ class SettingsTab(QWidget):
         ob.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
         lay.addWidget(ob, alignment=Qt.AlignLeft); lay.addStretch()
 
+        for lbl in inner.findChildren(QLabel):
+            lbl.setWordWrap(True)
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.addWidget(scroll)
         self.refresh_users()
@@ -115,9 +121,20 @@ class SettingsTab(QWidget):
         (self.db.tg_remove_user if kind == "u" else self.db.tg_remove_group)(ident)
         self.refresh_users()
 
+    def test(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            ok, text = self.svc.test_connection(self.token.text(), self.proxy.text().strip())
+        finally:
+            QApplication.restoreOverrideCursor()
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "Проверка подключения", text)
+
     def save_start(self):
-        self.db.set_setting("tg_token", self.token.text().strip())
+        self.db.set_setting("tg_token", "".join(self.token.text().split()))
+        self.db.set_setting("tg_proxy", self.proxy.text().strip())
         self.svc.start_bot()
+        self.refresh_users()
 
     def pair_code(self):
         if any(u["role"] == "owner" for u in self.db.tg_users()):

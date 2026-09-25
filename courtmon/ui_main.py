@@ -336,7 +336,6 @@ class ChainDialog(QDialog):
         from . import chains as CH
         ms, basis = CH.members(db, case_id)
         self.setWindowTitle(f"Цепочка дела — {ms[0]['client'] or ''}")
-        self.resize(1050, 680)
         lay = QVBoxLayout(self)
         uid = next((m["uid"] for m in ms if m["uid"]), "")
         lay.addWidget(QLabel(f"<b>{ms[0]['client'] or ''}</b>  УИД: {uid or 'не известен'}<br>{ms[0]['parties'] or ''}"))
@@ -365,6 +364,8 @@ class ChainDialog(QDialog):
                                  + ". Кнопка «Найти во всех инстанциях» ищет их по УИД."))
         b = QDialogButtonBox(QDialogButtonBox.Close); b.button(QDialogButtonBox.Close).setText("Закрыть")
         b.rejected.connect(self.reject); lay.addWidget(b)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 1050, 680)
 
 
 class CourtDialog(QDialog):
@@ -384,60 +385,24 @@ class CourtDialog(QDialog):
 
 
 class CourtsTab(QWidget):
-    COLS = ["Искать", "Наименование суда", "Регион", "Платформа", "Адрес сайта"]
-
     def __init__(self, db, parent=None):
         super().__init__(parent)
+        from .ui_common import CourtTree
         self.db = db
-        self._loading = False
-        info = QLabel("Галочка «Искать» определяет, в каких судах выполняется поиск по фамилии или наименованию. "
-                      "Наименование и адрес сайта можно исправить двойным щелчком.")
+        info = QLabel("Галочки определяют, в каких судах по умолчанию ведётся поиск (галочка группы отмечает или снимает "
+                      "все суды группы). Наименование и адрес сайта можно исправить двойным щелчком.")
         info.setWordWrap(True)
+        self.tree = CourtTree(db, mode="edit")
         btns = QHBoxLayout()
-        for text, slot in [("Добавить суд", self.add), ("Удалить суд", self.delete),
-                           ("Отметить все", lambda: self.set_all(1)), ("Снять все", lambda: self.set_all(0))]:
+        for text, slot in [("Отметить все", lambda: self.tree.set_all(True)), ("Снять все", lambda: self.tree.set_all(False)),
+                           ("Развернуть группы", self.tree.expandAll), ("Свернуть группы", self.tree.collapseAll),
+                           ("Добавить суд", self.add), ("Удалить суд", self.delete)]:
             b = QPushButton(text); b.clicked.connect(slot); btns.addWidget(b)
         btns.addStretch()
-        self.table = QTableWidget(0, len(self.COLS))
-        self.table.setHorizontalHeaderLabels(self.COLS)
-        self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        for i, w in enumerate([60, 380, 150, 200]):
-            self.table.setColumnWidth(i, w)
-        self.table.itemChanged.connect(self.on_changed)
-        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addWidget(self.table)
-        self.refresh()
+        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addWidget(self.tree)
 
     def refresh(self):
-        self._loading = True
-        courts = self.db.courts()
-        self.table.setRowCount(len(courts))
-        for r, c in enumerate(courts):
-            chk = QTableWidgetItem(); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            chk.setCheckState(Qt.Checked if c["enabled"] else Qt.Unchecked); chk.setData(Qt.UserRole, c["id"])
-            self.table.setItem(r, 0, chk)
-            name = QTableWidgetItem(c["name"]); name.setData(Qt.UserRole, c["id"])
-            self.table.setItem(r, 1, name)
-            self.table.setItem(r, 2, ro_item(c["region"], c["id"]))
-            self.table.setItem(r, 3, ro_item(PLATFORMS.get(c["platform"], c["platform"]), c["id"]))
-            url = QTableWidgetItem(c["url"] or ""); url.setData(Qt.UserRole, c["id"])
-            self.table.setItem(r, 4, url)
-        self._loading = False
-
-    def on_changed(self, item):
-        if self._loading:
-            return
-        cid = item.data(Qt.UserRole)
-        col = item.column()
-        try:
-            if col == 0:
-                self.db.update_court(cid, enabled=1 if item.checkState() == Qt.Checked else 0)
-            elif col == 1:
-                self.db.update_court(cid, name=item.text().strip())
-            elif col == 4:
-                self.db.update_court(cid, url=item.text().strip())
-        except Exception as e:
-            QMessageBox.warning(self, "Ошибка", str(e)); self.refresh()
+        self.tree.reload()
 
     def add(self):
         d = CourtDialog(self)
@@ -450,21 +415,16 @@ class CourtsTab(QWidget):
             self.refresh()
 
     def delete(self):
-        r = self.table.currentRow()
-        if r < 0:
+        it = self.tree.currentItem()
+        cid = it.data(0, Qt.UserRole) if it else None
+        if cid is None:
             return
-        cid = self.table.item(r, 1).data(Qt.UserRole)
-        if QMessageBox.question(self, "Удаление", f"Удалить «{self.table.item(r, 1).text()}» из перечня?") == QMessageBox.Yes:
+        if QMessageBox.question(self, "Удаление", f"Удалить «{it.text(0)}» из перечня?") == QMessageBox.Yes:
             try:
                 self.db.delete_court(cid)
             except ValueError as e:
                 QMessageBox.information(self, "Удаление невозможно", str(e))
             self.refresh()
-
-    def set_all(self, value):
-        for c in self.db.courts():
-            self.db.update_court(c["id"], enabled=value)
-        self.refresh()
 
 
 class ChangesTab(QWidget):
@@ -497,7 +457,6 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.db = db
         self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
-        self.resize(1300, 760)
         self.svc = Service(db)
         self.tabs = QTabWidget()
         self.cases_tab = CasesTab(db, self.svc)
@@ -513,6 +472,8 @@ class MainWindow(QMainWindow):
         self._quit = False
         self._make_tray()
         self.svc.toast.connect(self._toast)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 1300, 780, 0.96, 0.92)
         if db.get_setting("tg_token"):
             self.svc.start_bot()
 

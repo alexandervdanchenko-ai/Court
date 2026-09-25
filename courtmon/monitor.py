@@ -58,7 +58,7 @@ def uid_candidates(session, court, uid, kart):
     """Карточки дел с данным УИД на сайте суда (без капчи): переход по УИД, а для кассационных
     судов с проверенной картотекой — поиск по УИД через форму (капчи там нет)."""
     uid = K.normalize_uid(uid)
-    vnkod = court["vnkod"] or sudrf.KNOWN_VNKOD.get(urlparse(sudrf.base_url(court["url"])).netloc)
+    vnkod = court["vnkod"] or sudrf.KNOWN_VNKOD.get(urlparse(sudrf.base_url(court["url"])).netloc.lower().replace("--", "."))
     if court["level"] == "district":
         vnkod = uid[:8]
     if vnkod:

@@ -10,10 +10,31 @@ class TgError(Exception):
     pass
 
 
+def explain(status, description):
+    """Понятное объяснение ошибки Telegram."""
+    d = description or ""
+    if status == 401 or "Unauthorized" in d:
+        return "Telegram не принял токен (Unauthorized). Скопируйте токен у @BotFather заново (команда /token)."
+    if status == 404:
+        return "Telegram не нашёл бота с таким токеном. Проверьте, что токен скопирован полностью."
+    if status == 409 or "Conflict" in d:
+        return ("Конфликт: этот бот уже получает сообщения в другом месте — запущена ещё одна копия программы "
+                "(в том числе на другом компьютере) или бот подключён к другому сервису. Закройте другие копии.")
+    if status == 429:
+        return "Telegram временно ограничил частоту запросов; повтор через минуту."
+    return d or f"ошибка Telegram (код {status})"
+
+
 class TgApi:
-    def __init__(self, token: str):
-        self.token = token.strip()
+    def __init__(self, token: str, proxy: str = ""):
+        # токен иногда копируется с пробелами, переносами или префиксом «bot»
+        t = "".join((token or "").split())
+        if t.lower().startswith("bot") and ":" in t[3:]:
+            t = t[3:]
+        self.token = t
         self.s = requests.Session()
+        if proxy:
+            self.s.proxies = {"http": proxy.strip(), "https": proxy.strip()}
 
     def call(self, method, files=None, timeout=40, **params):
         data = {}
@@ -23,15 +44,28 @@ class TgApi:
             data[k] = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
         try:
             r = self.s.post(API.format(token=self.token, method=method), data=data, files=files, timeout=timeout)
+        except requests.exceptions.ProxyError as e:
+            raise TgError(f"Прокси-сервер не отвечает или отклоняет подключение: {e}")
+        except requests.RequestException as e:
+            raise TgError("Нет связи с сервером Telegram (api.telegram.org). Проверьте интернет; если доступ к Telegram "
+                          f"у провайдера ограничен, укажите прокси в настройках. Подробности: {e}")
+        try:
             res = r.json()
-        except (requests.RequestException, ValueError) as e:
-            raise TgError(f"Нет связи с Telegram: {e}")
+        except ValueError:
+            raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"))
         if not res.get("ok"):
-            raise TgError(res.get("description", "ошибка Telegram"))
+            raise TgError(explain(r.status_code, res.get("description")))
         return res["result"]
 
     def me(self):
         return self.call("getMe")
+
+    def delete_webhook(self):
+        """Если бот ранее был подключён к другому сервису через webhook, getUpdates не работает (ошибка 409)."""
+        try:
+            self.call("deleteWebhook", drop_pending_updates="false")
+        except TgError:
+            pass
 
     def updates(self, offset=None, timeout=25):
         # параметр timeout метода и таймаут HTTP-запроса различаются: HTTP ждёт дольше
@@ -44,7 +78,7 @@ class TgApi:
         except (requests.RequestException, ValueError) as e:
             raise TgError(f"Нет связи с Telegram: {e}")
         if not res.get("ok"):
-            raise TgError(res.get("description", "ошибка Telegram"))
+            raise TgError(explain(r.status_code, res.get("description")))
         return res["result"]
 
     def send(self, chat_id, text, buttons=None, reply_to=None, force_reply=False):

@@ -1,9 +1,9 @@
 """Проверка дел, окно капчи, поиск дел по фамилии или наименованию, просмотр движения дела."""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QWidget, 
     QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -108,7 +108,7 @@ class EventsDialog(QDialog):
         super().__init__(parent)
         c = db.case(case_id)
         self.setWindowTitle(f"Движение дела {c['number'] or c['uid'] or ''}")
-        self.resize(1000, 560)
+
         t = QTableWidget(0, 4)
         t.setHorizontalHeaderLabels(["Дата", "Время", "Событие", "Место, результат, основание"])
         t.verticalHeader().setVisible(False)
@@ -126,6 +126,8 @@ class EventsDialog(QDialog):
         lay.addWidget(t)
         b = QDialogButtonBox(QDialogButtonBox.Close); b.button(QDialogButtonBox.Close).setText("Закрыть")
         b.rejected.connect(self.reject); lay.addWidget(b)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 1000, 600)
 
 
 # ---------- поиск по фамилии / наименованию ----------
@@ -136,7 +138,7 @@ class SearchDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self.setWindowTitle("Поиск дел по фамилии или наименованию")
-        self.resize(1150, 680)
+
         self.query = QLineEdit(); self.query.setPlaceholderText("Значение для поиска (например: Глухов, ИНЖСИСТЕМС, 7700000000)")
         self.crit = QComboBox()
         for k, t in [("name", "Фамилия / наименование"), ("inn", "ИНН"), ("ogrn", "ОГРН"), ("ogrnip", "ОГРНИП"),
@@ -152,17 +154,14 @@ class SearchDialog(QDialog):
         top = QHBoxLayout(); top.addWidget(self.kind, 1); top.addWidget(self.crit, 1); top.addWidget(self.query, 3)
         top.addWidget(self.date_from); top.addWidget(self.date_to); top.addWidget(go)
 
-        self.courts = QListWidget()
-        avail = lambda c: c["platform"] == "sudrf" and bool(c["url"])
-        for c in sorted(db.courts(only_enabled=True), key=lambda c: not avail(c)):
-            note = "" if c["url"] else "  (адрес сайта не указан)"
-            it = QListWidgetItem(c["name"] + note)
-            it.setData(Qt.UserRole, c["id"])
-            ok = c["platform"] == "sudrf" and bool(c["url"])
-            it.setFlags((it.flags() | Qt.ItemIsUserCheckable) if ok else Qt.NoItemFlags)
-            it.setCheckState(Qt.Checked if ok else Qt.Unchecked)
-            self.courts.addItem(it)
-        self.courts.setMaximumHeight(150)
+        from .ui_common import CourtTree
+        self.courts = CourtTree(db, mode="select", available=lambda c: c["platform"] == "sudrf" and bool(c["url"]))
+        self.courts.setMinimumHeight(140)
+        cb = QHBoxLayout()
+        for text, slot in [("Отметить все", lambda: self.courts.set_all(True)), ("Снять все", lambda: self.courts.set_all(False)),
+                           ("Развернуть", self.courts.expandAll), ("Свернуть", self.courts.collapseAll)]:
+            bt = QPushButton(text); bt.clicked.connect(slot); cb.addWidget(bt)
+        cb.addStretch()
 
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Суд", "№ дела", "Поступило", "Категория / стороны", "Судья", "Решение", "Дата решения"])
@@ -180,7 +179,13 @@ class SearchDialog(QDialog):
         lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
                              "Если сайт требует проверочный код, программа покажет его (у кассационных судов кода нет). "
                              "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация."))
-        lay.addWidget(self.courts); lay.addWidget(self.table); lay.addWidget(self.status); lay.addWidget(add)
+        from PySide6.QtWidgets import QSplitter
+        split = QSplitter(Qt.Vertical)
+        top_w = QWidget(); tl = QVBoxLayout(top_w); tl.setContentsMargins(0, 0, 0, 0); tl.addLayout(cb); tl.addWidget(self.courts)
+        split.addWidget(top_w); split.addWidget(self.table); split.setSizes([220, 400])
+        lay.addWidget(split); lay.addWidget(self.status); lay.addWidget(add)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 1150, 720)
         self.rows = []
 
     def search(self):
@@ -193,11 +198,8 @@ class SearchDialog(QDialog):
         session = sudrf.Session()
         self.rows = []; self.table.setRowCount(0)
         errors = []
-        for i in range(self.courts.count()):
-            it = self.courts.item(i)
-            if it.checkState() != Qt.Checked:
-                continue
-            court = self.db.court(it.data(Qt.UserRole))
+        for court_id in self.courts.checked_ids():
+            court = self.db.court(court_id)
             self.status.setText(f"Поиск: {court['name']}…"); QApplication.processEvents()
             try:
                 if key == "number_i" and court["level"] == "district":

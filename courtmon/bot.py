@@ -83,8 +83,8 @@ def log(text):
 
 
 class Bot:
-    def __init__(self, token, on_status=None):
-        self.api = TgApi(token)
+    def __init__(self, token, on_status=None, proxy=""):
+        self.api = TgApi(token, proxy)
         self.token = token
         self.on_status = on_status or (lambda s: None)
         self.stop_flag = threading.Event()
@@ -98,6 +98,7 @@ class Bot:
     def start(self):
         me = self.api.me()
         self.username = me.get("username", "")
+        self.api.delete_webhook()
         try:
             self.api.set_commands(COMMANDS)
         except TgError:
@@ -110,25 +111,51 @@ class Bot:
         self.stop_flag.set()
 
     def _loop(self):
-        self.db = Database(db_path())
+        """Цикл получения сообщений. Любая ошибка записывается в bot.log, цикл продолжается."""
+        try:
+            self.db = Database(db_path())
+        except Exception:
+            log("Бот: не удалось открыть базу: " + traceback.format_exc())
+            self.on_status("Бот остановлен: не удалось открыть базу данных (подробности в bot.log)")
+            return
         offset = None
-        self.on_status(f"Бот @{self.username} работает")
+        self.on_status(self.status_text())
         while not self.stop_flag.is_set():
             try:
                 ups = self.api.updates(offset, timeout=25)
             except TgError as ex:
-                self.on_status(f"Нет связи с Telegram, повтор через 15 с ({ex})")
+                log(f"getUpdates: {ex}")
+                self.on_status(f"Ошибка связи с Telegram, повтор через 15 с: {ex}")
+                if "не принял токен" in str(ex):
+                    self.on_status(f"Бот остановлен: {ex}")
+                    return
                 time.sleep(15)
                 continue
-            if ups:
-                self.on_status(f"Бот @{self.username} работает")
+            except Exception:
+                log("getUpdates: " + traceback.format_exc())
+                time.sleep(15)
+                continue
             for u in ups:
                 offset = u["update_id"] + 1
                 try:
                     self.handle(u)
                 except Exception:
                     log(traceback.format_exc())
+                    try:
+                        chat = (u.get("message") or (u.get("callback_query") or {}).get("message") or {}).get("chat", {})
+                        if chat.get("id"):
+                            self.api.send(chat["id"], "Произошла ошибка при обработке команды; подробности записаны "
+                                                      "в журнал программы (bot.log).")
+                    except Exception:
+                        pass
         self.on_status("Бот остановлен")
+
+    def status_text(self):
+        if any(u["role"] == "owner" for u in self.db.tg_users()):
+            n = len(self.db.tg_users()) + len(self.db.tg_groups())
+            return f"Бот @{self.username} работает. Подключено пользователей и групп: {n}."
+        return (f"Бот @{self.username} работает, но владелец ещё не привязан. Откройте @{self.username} в Telegram "
+                f"и отправьте: /start {self.db.get_setting('tg_pair_code', '')}")
 
     # ---------- доступ ----------
     def is_owner(self, user_id):
@@ -206,13 +233,18 @@ class Bot:
             return self.api.send(chat["id"], f"Здравствуйте, {e(name)}! Доступ уже предоставлен.\n\n" + HELP)
         owners = [u for u in self.db.tg_users() if u["role"] == "owner"]
         pair = self.db.get_setting("tg_pair_code")
+        if not owners and not code:
+            return self.api.send(chat["id"], "Бот ещё не привязан к владельцу. Откройте программу на компьютере: "
+                                             "«Настройки» → «Telegram-бот» — там указан код привязки. Отправьте сюда: /start КОД")
         if code and not owners and pair and code == pair:
             self.db.tg_add_user(uid, name, "owner")
             self.db.set_setting("tg_pair_code", "")
+            self.on_status(self.status_text())
             return self.api.send(chat["id"], "Вы зарегистрированы как <b>владелец</b> бота.\n\n" + HELP)
         role = self.db.tg_use_invite(code, uid) if code else None
         if role:
             self.db.tg_add_user(uid, name, role)
+            self.on_status(self.status_text())
             self.notify_owner(f"К боту подключился пользователь {e(name)}.")
             return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + HELP)
         self.api.send(chat["id"], "Код не принят. Отправьте /start и код приглашения, выданный владельцем.")

@@ -62,14 +62,30 @@ class Service(QObject):
             self.status.emit("Бот не настроен: укажите токен")
             return False
         try:
-            self.bot = botmod.Bot(token, on_status=self.status.emit)
-            name = self.bot.start()
-            self.status.emit(f"Бот @{name} запущен")
+            if not any(u["role"] == "owner" for u in self.db.tg_users()) and not self.db.get_setting("tg_pair_code"):
+                self.new_pair_code()   # код привязки готов до запуска бота
+            self.bot = botmod.Bot(token, on_status=self.status.emit, proxy=self.db.get_setting("tg_proxy", ""))
+            self.bot.start()
             return True
         except TgError as ex:
             self.bot = None
+            botmod.log(f"Запуск бота: {ex}")
             self.status.emit(f"Не удалось запустить бота: {ex}")
             return False
+        except Exception as ex:  # noqa
+            self.bot = None
+            import traceback
+            botmod.log("Запуск бота: " + traceback.format_exc())
+            self.status.emit(f"Не удалось запустить бота (непредвиденная ошибка, подробности в bot.log): {ex}")
+            return False
+
+    def test_connection(self, token, proxy=""):
+        """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
+        try:
+            me = TgApi(token, proxy).me()
+            return True, f"Связь с Telegram есть, токен верный. Бот: @{me.get('username')} ({me.get('first_name')})."
+        except TgError as ex:
+            return False, str(ex)
 
     def stop_bot(self):
         if self.bot:
@@ -114,7 +130,7 @@ class Service(QObject):
         token = db.get_setting("tg_token", "")
         if token and res.get("changes"):
             try:
-                botmod.broadcast_changes(TgApi(token), db, res)
+                botmod.broadcast_changes(TgApi(token, db.get_setting("tg_proxy", "")), db, res)
             except Exception as ex:  # noqa
                 botmod.log(f"Ошибка рассылки: {ex}")
         if res.get("changes") and setting(db, "notify_windows") == "1":
@@ -139,10 +155,11 @@ class Service(QObject):
         if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
                 and self.db.get_setting("done_summary") != today and not self._running_check:
             token = self.token()
+            proxy = self.db.get_setting("tg_proxy", "")
             if token:
                 def send():
                     try:
-                        botmod.broadcast_summary(TgApi(token), Database(db_path()))
+                        botmod.broadcast_summary(TgApi(token, proxy), Database(db_path()))
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка сводки: {ex}")
                 threading.Thread(target=send, daemon=True).start()
