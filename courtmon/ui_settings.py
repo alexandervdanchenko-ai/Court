@@ -80,6 +80,12 @@ class SettingsTab(QWidget):
         self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)"); self.autostart.setChecked(autostart_enabled())
         for w in (self.win_notify, self.to_tray, self.autostart):
             v3.addWidget(w)
+        from PySide6.QtWidgets import QComboBox
+        th = QHBoxLayout()
+        self.theme = QComboBox(); self.theme.addItem("Windows XP (проводник)", "xp"); self.theme.addItem("Стандартное", "standard")
+        self.theme.setCurrentIndex(0 if setting(db, "theme") == "xp" else 1)
+        th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
+        v3.addLayout(th)
         lay.addWidget(g3)
 
         save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)
@@ -167,6 +173,13 @@ class SettingsTab(QWidget):
         self.db.set_setting("notify_windows", "1" if self.win_notify.isChecked() else "0")
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
+        if self.theme.currentData() != setting(self.db, "theme"):
+            self.db.set_setting("theme", self.theme.currentData())
+            from PySide6.QtWidgets import QApplication
+            from . import theme
+            theme.apply(QApplication.instance(), self.theme.currentData())
+            QMessageBox.information(self, "Оформление", "Оформление применено. Панель задач слева на вкладке «Дела» "
+                                    "появится или исчезнет после перезапуска программы.")
         try:
             set_autostart(self.autostart.isChecked())
         except OSError as ex:

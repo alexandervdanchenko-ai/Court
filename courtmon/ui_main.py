@@ -42,15 +42,21 @@ class CasesTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.svc = service
-        tb = QToolBar()
-        for text, slot in [("Добавить дело", self.add_case), ("Добавить несколько…", self.add_many),
-                           ("Изменить", self.edit_case),
-                           ("Удалить", self.delete_case), (None, None),
-                           ("Открыть на сайте суда", self.open_url), ("Папка дела", self.open_folder),
-                           (None, None), ("Выгрузить в Excel", self.export_excel)]:
+        from PySide6.QtWidgets import QStyle
+        st = self.style()
+        tb = QToolBar(); tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        for text, slot, icon in [("Добавить дело", self.add_case, QStyle.SP_FileDialogNewFolder),
+                                 ("Добавить несколько…", self.add_many, QStyle.SP_FileDialogListView),
+                                 ("Изменить", self.edit_case, QStyle.SP_FileDialogDetailedView),
+                                 ("Удалить", self.delete_case, QStyle.SP_TrashIcon), (None, None, None),
+                                 ("Проверить все", self.check_all, QStyle.SP_BrowserReload),
+                                 ("Поиск", self.search_cases, QStyle.SP_FileDialogContentsView), (None, None, None),
+                                 ("Папка дела", self.open_folder, QStyle.SP_DirOpenIcon),
+                                 ("На сайте суда", self.open_url, QStyle.SP_DriveNetIcon),
+                                 ("В Excel", self.export_excel, QStyle.SP_DialogSaveButton)]:
             if text is None:
                 tb.addSeparator(); continue
-            a = QAction(text, self); a.triggered.connect(slot); tb.addAction(a)
+            a = QAction(st.standardIcon(icon), text, self); a.triggered.connect(slot); tb.addAction(a)
         tb2 = QToolBar()
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
@@ -62,11 +68,12 @@ class CasesTab(QWidget):
             a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
         self.svc.checked.connect(self.check_done)
 
-        self.filter = QLineEdit(); self.filter.setPlaceholderText("Поиск по доверителю, номеру, суду, сторонам…")
+        self.filter = QLineEdit(); self.filter.setPlaceholderText("доверитель, номер, УИД, суд, стороны…")
         self.filter.textChanged.connect(self.refresh)
         self.cat = QComboBox(); self.cat.addItem("Все категории"); self.cat.addItems(CATEGORIES)
         self.cat.currentIndexChanged.connect(self.refresh)
-        fl = QHBoxLayout(); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
+        fl = QHBoxLayout(); fl.setContentsMargins(4, 2, 4, 2)
+        fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
 
         self.table = QTableWidget(0, len(CASE_COLUMNS))
         self.table.setHorizontalHeaderLabels(CASE_COLUMNS)
@@ -80,7 +87,29 @@ class CasesTab(QWidget):
         for i, w in enumerate([140, 160, 120, 230, 150, 170, 120, 110, 280]):
             self.table.setColumnWidth(i, w)
 
-        lay = QVBoxLayout(self); lay.addWidget(tb); lay.addWidget(tb2); lay.addLayout(fl); lay.addWidget(self.table)
+        from .service import setting
+        from .ui_common import TaskPane
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(0)
+        rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.table)
+        outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
+        self.details = None
+        if setting(db, "theme") == "xp":
+            pane = TaskPane()
+            pane.add_group("Работа с делами", [("Добавить дело", self.add_case), ("Добавить несколько дел", self.add_many),
+                                               ("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
+                                               ("Цепочка дела", self.show_chain), ("Удалить дело", self.delete_case)], main=True)
+            pane.add_group("Сайты судов", [("Проверить все дела", self.check_all), ("Проверить выбранное", self.check_selected),
+                                           ("Найти во всех инстанциях", self.find_appeal),
+                                           ("Найти карточку на сайте", self.find_card), ("Поиск дел по фамилии", self.search_cases)])
+            pane.add_group("Связи", [("Связать с делом…", self.link_case), ("Отвязать от цепочки", self.unlink_case)])
+            pane.add_group("Другие места", [("Папка дела", self.open_folder), ("Открыть на сайте суда", self.open_url),
+                                            ("Выгрузить в Excel", self.export_excel)])
+            self.details = pane.add_details()
+            pane.finish()
+            outer.addWidget(pane.frame)
+            tb2.setVisible(False)    # те же действия — на панели задач
+            self.table.itemSelectionChanged.connect(self.show_details)
+        outer.addWidget(right)
         self.refresh()
 
     def refresh(self):
@@ -138,6 +167,25 @@ class CasesTab(QWidget):
                 self.table.item(r, 2).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
                                                  "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
         self.table.setSortingEnabled(False)
+
+    def show_details(self):
+        if not self.details:
+            return
+        cid = self.current_id()
+        c = self.db.case(cid) if cid is not None else None
+        if not c:
+            self.details.setText("Выберите дело в списке.")
+            return
+        from html import escape as h
+        rows = [f"<b>{h(c['number'] or c['uid'] or 'без номера')}</b>", h(c["court_name"] or "")]
+        for label, key in (("Инстанция", "instance"), ("Доверитель", "client"), ("Статус", "status"),
+                           ("Состояние", "state"), ("Судья", "judge")):
+            if c[key]:
+                rows.append(f"{label}: {h(c[key])}")
+        if c["next_hearing"]:
+            rows.append(f"Заседание: <b>{h(c['next_hearing'])}</b>")
+        rows.append(f"Проверено: {h(c['last_checked'] or 'не проводилась')}")
+        self.details.setText("<br>".join(rows))
 
     def current_id(self):
         r = self.table.currentRow()

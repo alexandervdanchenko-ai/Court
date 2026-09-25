@@ -110,3 +110,45 @@ class CourtTree(QTreeWidget):
         elif col == 2:
             url = item.text(2).strip()
             self.db.update_court(cid, url=url, platform="sudrf" if "sudrf.ru" in url else "mos-gorsud" if "mos-gorsud" in url else self.db.court(cid)["platform"])
+
+
+class TaskPane:
+    """«Панель задач» слева, как в проводнике Windows XP: группы со ссылками-действиями и блок «Подробно»."""
+
+    def __init__(self, width=215):
+        from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
+        self.frame = QFrame(); self.frame.setObjectName("taskpane"); self.frame.setFixedWidth(width)
+        inner = QWidget()
+        self.lay = QVBoxLayout(inner); self.lay.setContentsMargins(10, 10, 10, 10); self.lay.setSpacing(12)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer = QVBoxLayout(self.frame); outer.setContentsMargins(0, 0, 0, 0); outer.addWidget(scroll)
+        self._end = None
+
+    def _group(self, title, main=False):
+        from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+        box = QWidget(); v = QVBoxLayout(box); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
+        head = QLabel(title); head.setProperty("class", "tpHeaderMain" if main else "tpHeader")
+        body = QFrame(); body.setProperty("class", "tpBodyMain" if main else "tpBody")
+        bl = QVBoxLayout(body); bl.setContentsMargins(8, 6, 8, 8); bl.setSpacing(1)
+        v.addWidget(head); v.addWidget(body)
+        self.lay.addWidget(box)
+        return bl
+
+    def add_group(self, title, links, main=False):
+        from PySide6.QtWidgets import QPushButton
+        bl = self._group(title, main)
+        for text, slot in links:
+            b = QPushButton(text); b.setProperty("class", "tpLink"); b.setCursor(Qt.PointingHandCursor)
+            b.setFlat(True); b.clicked.connect(slot)
+            bl.addWidget(b)
+
+    def add_details(self, title="Подробно"):
+        bl = self._group(title)
+        self.details = QLabel("Выберите дело в списке."); self.details.setProperty("class", "tpText")
+        self.details.setWordWrap(True); self.details.setTextFormat(Qt.RichText)
+        bl.addWidget(self.details)
+        return self.details
+
+    def finish(self):
+        self.lay.addStretch()

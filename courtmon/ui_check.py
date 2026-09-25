@@ -151,8 +151,13 @@ class SearchDialog(QDialog):
             if k != "offense":
                 self.kind.addItem(t, t)
         go = QPushButton("Искать"); go.clicked.connect(self.search)
-        top = QHBoxLayout(); top.addWidget(self.kind, 1); top.addWidget(self.crit, 1); top.addWidget(self.query, 3)
-        top.addWidget(self.date_from); top.addWidget(self.date_to); top.addWidget(go)
+        top = QVBoxLayout()
+        r1 = QHBoxLayout(); r1.addWidget(QLabel("Вид дел:")); r1.addWidget(self.kind, 1)
+        r1.addWidget(QLabel("Искать по:")); r1.addWidget(self.crit, 1)
+        r2 = QHBoxLayout(); r2.addWidget(self.query, 3); r2.addWidget(QLabel("Поступило:"))
+        r2.addWidget(self.date_from, 1); r2.addWidget(self.date_to, 1); r2.addWidget(go)
+        self.date_from.setPlaceholderText("с ДД.ММ.ГГГГ"); self.date_to.setPlaceholderText("по ДД.ММ.ГГГГ")
+        top.addLayout(r1); top.addLayout(r2)
 
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select", available=lambda c: c["platform"] == "sudrf" and bool(c["url"]))

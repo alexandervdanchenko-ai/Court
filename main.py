@@ -50,6 +50,9 @@ def main():
     server.listen(SERVER_NAME)
 
     db = Database(db_path())
+    from courtmon import theme
+    from courtmon.service import setting
+    theme.apply(app, setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     w = MainWindow(db)
 
