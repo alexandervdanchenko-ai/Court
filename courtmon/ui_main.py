@@ -1,0 +1,332 @@
+"""Главное окно программы."""
+import re
+from datetime import datetime
+
+from PySide6.QtCore import QDateTime, Qt, QUrl
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMainWindow, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
+    QTabWidget, QToolBar, QVBoxLayout, QWidget, QDialog, QFormLayout, QDialogButtonBox,
+)
+
+from . import __version__
+from .constants import CATEGORIES, PLATFORMS
+from .export import export
+from .paths import app_dir, cases_root
+from .ui_case_dialog import CaseDialog, DT_FMT
+
+CASE_COLUMNS = ["Ближайшее заседание", "Доверитель", "Суд", "Номер дела", "Категория",
+                "Статус", "Состояние", "Стороны, предмет", "Последняя проверка"]
+
+
+def safe_name(s: str) -> str:
+    s = re.sub(r'[<>:"/\\|?*]+', "-", s or "").strip(" .")
+    return s or "без названия"
+
+
+def ro_item(text, data=None):
+    it = QTableWidgetItem("" if text is None else str(text))
+    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+    if data is not None:
+        it.setData(Qt.UserRole, data)
+    return it
+
+
+class CasesTab(QWidget):
+    def __init__(self, db, parent=None):
+        super().__init__(parent)
+        self.db = db
+        tb = QToolBar()
+        for text, slot in [("Добавить дело", self.add_case), ("Изменить", self.edit_case),
+                           ("Удалить", self.delete_case), (None, None),
+                           ("Открыть на сайте суда", self.open_url), ("Папка дела", self.open_folder),
+                           (None, None), ("Выгрузить в Excel", self.export_excel)]:
+            if text is None:
+                tb.addSeparator(); continue
+            a = QAction(text, self); a.triggered.connect(slot); tb.addAction(a)
+        tb.addSeparator()
+        self.check_action = QAction("Проверить сейчас", self)
+        self.check_action.setEnabled(False)
+        self.check_action.setToolTip("Станет доступно после подключения разборщиков сайтов судов (этапы 1–2)")
+        tb.addAction(self.check_action)
+
+        self.filter = QLineEdit(); self.filter.setPlaceholderText("Поиск по доверителю, номеру, суду, сторонам…")
+        self.filter.textChanged.connect(self.refresh)
+        self.cat = QComboBox(); self.cat.addItem("Все категории"); self.cat.addItems(CATEGORIES)
+        self.cat.currentIndexChanged.connect(self.refresh)
+        fl = QHBoxLayout(); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
+
+        self.table = QTableWidget(0, len(CASE_COLUMNS))
+        self.table.setHorizontalHeaderLabels(CASE_COLUMNS)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setSortingEnabled(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.doubleClicked.connect(self.edit_case)
+        for i, w in enumerate([150, 170, 230, 120, 170, 130, 110, 280]):
+            self.table.setColumnWidth(i, w)
+
+        lay = QVBoxLayout(self); lay.addWidget(tb); lay.addLayout(fl); lay.addWidget(self.table)
+        self.refresh()
+
+    def refresh(self):
+        text = self.filter.text().lower().strip()
+        cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
+        rows = []
+        for c in self.db.cases():
+            if cat and c["category"] != cat:
+                continue
+            hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes")).lower()
+            if text and text not in hay:
+                continue
+            rows.append(c)
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(rows))
+        now = QDateTime.currentDateTime()
+        for r, c in enumerate(rows):
+            hearing = ""
+            dt = None
+            if c["next_hearing"]:
+                dt = QDateTime.fromString(c["next_hearing"], DT_FMT)
+                hearing = dt.toString("yyyy-MM-dd HH:mm") if dt.isValid() else c["next_hearing"]
+            vals = [hearing, c["client"], c["court_name"], c["number"] or c["uid"], c["category"],
+                    c["status"], c["state"], c["parties"], c["last_checked"]]
+            for col, v in enumerate(vals):
+                self.table.setItem(r, col, ro_item(v, c["id"]))
+            if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
+                for col in range(len(vals)):
+                    self.table.item(r, col).setBackground(QBrush(QColor("#FFF2CC")))
+        self.table.setSortingEnabled(True)
+
+    def current_id(self):
+        r = self.table.currentRow()
+        if r < 0:
+            return None
+        return self.table.item(r, 0).data(Qt.UserRole)
+
+    def add_case(self):
+        d = CaseDialog(self.db, parent=self)
+        if d.exec():
+            self.db.save_case(d.result_data)
+            self.refresh()
+
+    def edit_case(self, *_):
+        cid = self.current_id()
+        if cid is None:
+            return
+        d = CaseDialog(self.db, self.db.case(cid), parent=self)
+        if d.exec():
+            self.db.save_case(d.result_data, cid)
+            self.refresh()
+
+    def delete_case(self):
+        cid = self.current_id()
+        if cid is None:
+            return
+        c = self.db.case(cid)
+        if QMessageBox.question(self, "Удаление", f"Удалить дело {c['number'] or c['uid']} ({c['client'] or 'без доверителя'}) из программы?\n"
+                                "Файлы в папке дела не удаляются.") == QMessageBox.Yes:
+            self.db.delete_case(cid)
+            self.refresh()
+
+    def open_url(self):
+        cid = self.current_id()
+        if cid is None:
+            return
+        url = self.db.case(cid)["url"]
+        if not url:
+            QMessageBox.information(self, "Нет ссылки", "Для этого дела не указана ссылка на карточку.")
+            return
+        QDesktopServices.openUrl(QUrl(url))
+
+    def case_folder(self, c):
+        p = cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"])
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def open_folder(self):
+        cid = self.current_id()
+        if cid is None:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case_folder(self.db.case(cid)))))
+
+    def export_excel(self):
+        default = str(app_dir() / f"Реестр дел {datetime.now():%Y-%m-%d}.xlsx")
+        path, _ = QFileDialog.getSaveFileName(self, "Выгрузка в Excel", default, "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            export(self.db, path)
+        except PermissionError:
+            QMessageBox.warning(self, "Ошибка", "Файл открыт в другой программе. Закройте его и повторите.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+class CourtDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Новый суд")
+        self.name = QLineEdit(); self.region = QLineEdit()
+        self.platform = QComboBox()
+        for k, v in PLATFORMS.items():
+            self.platform.addItem(v, k)
+        self.url = QLineEdit(); self.url.setPlaceholderText("https://…")
+        f = QFormLayout(self)
+        f.addRow("Наименование:", self.name); f.addRow("Регион:", self.region)
+        f.addRow("Платформа сайта:", self.platform); f.addRow("Адрес сайта:", self.url)
+        b = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        b.accepted.connect(self.accept); b.rejected.connect(self.reject); f.addRow(b)
+
+
+class CourtsTab(QWidget):
+    COLS = ["Искать", "Наименование суда", "Регион", "Платформа", "Адрес сайта"]
+
+    def __init__(self, db, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self._loading = False
+        info = QLabel("Галочка «Искать» определяет, в каких судах выполняется поиск по фамилии или наименованию. "
+                      "Наименование и адрес сайта можно исправить двойным щелчком.")
+        info.setWordWrap(True)
+        btns = QHBoxLayout()
+        for text, slot in [("Добавить суд", self.add), ("Удалить суд", self.delete),
+                           ("Отметить все", lambda: self.set_all(1)), ("Снять все", lambda: self.set_all(0))]:
+            b = QPushButton(text); b.clicked.connect(slot); btns.addWidget(b)
+        btns.addStretch()
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for i, w in enumerate([60, 380, 150, 200]):
+            self.table.setColumnWidth(i, w)
+        self.table.itemChanged.connect(self.on_changed)
+        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addWidget(self.table)
+        self.refresh()
+
+    def refresh(self):
+        self._loading = True
+        courts = self.db.courts()
+        self.table.setRowCount(len(courts))
+        for r, c in enumerate(courts):
+            chk = QTableWidgetItem(); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            chk.setCheckState(Qt.Checked if c["enabled"] else Qt.Unchecked); chk.setData(Qt.UserRole, c["id"])
+            self.table.setItem(r, 0, chk)
+            name = QTableWidgetItem(c["name"]); name.setData(Qt.UserRole, c["id"])
+            self.table.setItem(r, 1, name)
+            self.table.setItem(r, 2, ro_item(c["region"], c["id"]))
+            self.table.setItem(r, 3, ro_item(PLATFORMS.get(c["platform"], c["platform"]), c["id"]))
+            url = QTableWidgetItem(c["url"] or ""); url.setData(Qt.UserRole, c["id"])
+            self.table.setItem(r, 4, url)
+        self._loading = False
+
+    def on_changed(self, item):
+        if self._loading:
+            return
+        cid = item.data(Qt.UserRole)
+        col = item.column()
+        try:
+            if col == 0:
+                self.db.update_court(cid, enabled=1 if item.checkState() == Qt.Checked else 0)
+            elif col == 1:
+                self.db.update_court(cid, name=item.text().strip())
+            elif col == 4:
+                self.db.update_court(cid, url=item.text().strip())
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка", str(e)); self.refresh()
+
+    def add(self):
+        d = CourtDialog(self)
+        if d.exec() and d.name.text().strip():
+            try:
+                self.db.add_court(d.name.text().strip(), d.region.text().strip(),
+                                  d.platform.currentData(), d.url.text().strip())
+            except Exception as e:
+                QMessageBox.warning(self, "Ошибка", f"Не удалось добавить суд: {e}")
+            self.refresh()
+
+    def delete(self):
+        r = self.table.currentRow()
+        if r < 0:
+            return
+        cid = self.table.item(r, 1).data(Qt.UserRole)
+        if QMessageBox.question(self, "Удаление", f"Удалить «{self.table.item(r, 1).text()}» из перечня?") == QMessageBox.Yes:
+            try:
+                self.db.delete_court(cid)
+            except ValueError as e:
+                QMessageBox.information(self, "Удаление невозможно", str(e))
+            self.refresh()
+
+    def set_all(self, value):
+        for c in self.db.courts():
+            self.db.update_court(c["id"], enabled=value)
+        self.refresh()
+
+
+class ChangesTab(QWidget):
+    COLS = ["Дата выявления", "Суд", "Номер дела", "Доверитель", "Изменение"]
+
+    def __init__(self, db, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for i, w in enumerate([140, 250, 120, 180]):
+            self.table.setColumnWidth(i, w)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Здесь будут отображаться изменения, выявленные при проверках сайтов судов."))
+        lay.addWidget(self.table)
+        self.refresh()
+
+    def refresh(self):
+        rows = self.db.changes()
+        self.table.setRowCount(len(rows))
+        for r, ch in enumerate(rows):
+            for col, v in enumerate([ch["detected_at"], ch["court_name"], ch["number"], ch["client"], ch["description"]]):
+                self.table.setItem(r, col, ro_item(v))
+
+
+class SettingsTab(QWidget):
+    def __init__(self, db, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lbl = QLabel(
+            f"<b>Мониторинг судебных дел</b>, версия {__version__}<br><br>"
+            f"Рабочая папка программы: {app_dir()}<br>"
+            f"База данных: court_monitor.db (в рабочей папке)<br>"
+            f"Папки дел и судебные акты: {cases_root()}<br><br>"
+            "Все сведения хранятся только на этом компьютере. Для резервной копии достаточно "
+            "скопировать рабочую папку.<br><br>"
+            "Настройки проверки по расписанию, уведомлений (Windows, Gmail, Telegram) появятся на следующих этапах."
+        )
+        lbl.setWordWrap(True); lbl.setTextFormat(Qt.RichText)
+        b = QPushButton("Открыть рабочую папку")
+        b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
+        lay.addWidget(lbl); lay.addWidget(b, alignment=Qt.AlignLeft); lay.addStretch()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, db):
+        super().__init__()
+        self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
+        self.resize(1300, 760)
+        self.tabs = QTabWidget()
+        self.cases_tab = CasesTab(db)
+        self.changes_tab = ChangesTab(db)
+        self.tabs.addTab(self.cases_tab, "Дела")
+        self.tabs.addTab(self.changes_tab, "Журнал изменений")
+        self.tabs.addTab(CourtsTab(db), "Суды")
+        self.tabs.addTab(SettingsTab(db), "Настройки")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.setCentralWidget(self.tabs)
+        self.statusBar().showMessage("Готово")
+
+    def _tab_changed(self, i):
+        w = self.tabs.widget(i)
+        if hasattr(w, "refresh"):
+            w.refresh()

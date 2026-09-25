@@ -1,0 +1,39 @@
+name: Сборка CourtMonitor.exe
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Установка зависимостей
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.11.1
+
+      - name: Сборка исполняемого файла
+        run: pyinstaller --noconfirm --onefile --windowed --name CourtMonitor main.py
+
+      - name: Публикация выпуска
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(python -c "import courtmon; print(courtmon.__version__)")
+          TAG="v${VER}-build${{ github.run_number }}"
+          gh release create "$TAG" dist/CourtMonitor.exe \
+            --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
+            --notes "Автоматическая сборка из коммита ${GITHUB_SHA::7}. Скачайте CourtMonitor.exe и запустите."
