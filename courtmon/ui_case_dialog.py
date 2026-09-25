@@ -12,7 +12,7 @@ DT_FMT = "yyyy-MM-dd HH:mm"
 
 
 class CaseDialog(QDialog):
-    def __init__(self, db, case=None, parent=None):
+    def __init__(self, db, case=None, parent=None, prefill=None):
         super().__init__(parent)
         self.db = db
         self.setWindowTitle("Карточка дела" if case else "Новое дело")
@@ -80,6 +80,18 @@ class CaseDialog(QDialog):
         lay = QVBoxLayout(self); lay.addLayout(form); lay.addWidget(buttons)
         if case:
             self._load(case)
+        if prefill:
+            self._prefill(prefill)
+
+    def _prefill(self, p):
+        if p.get("category"):
+            self.category.setCurrentText(p["category"])
+        idx = self.court.findData(p.get("court_id"))
+        if idx >= 0:
+            self.court.setCurrentIndex(idx)
+        self.number.setText(p.get("number", ""))
+        self.url.setText(p.get("url", ""))
+        self.parties.setPlainText(p.get("parties", ""))
 
     def _recognize(self, text):
         r = detect(text)
@@ -98,6 +110,15 @@ class CaseDialog(QDialog):
                 self.category.setCurrentIndex(2)
             elif "а-" in n or "a-" in n:
                 self.category.setCurrentIndex(1)
+        if r["url"]:
+            from urllib.parse import urlparse
+            host = urlparse(r["url"]).netloc
+            court = self.db.court_by_host(host)
+            if court:
+                self.court.setCurrentIndex(self.court.findData(court["id"]))
+                parts.append("суд определён по адресу сайта")
+            if "delo_id=1540005" in r["url"]:
+                self.category.setCurrentIndex(0)
         if r["platform"]:
             parts.append("сайт: " + ("mos-gorsud.ru" if r["platform"] == "mos-gorsud" else "sudrf.ru"))
         self.hint.setText("Распознано: " + ", ".join(parts) + ". Проверьте суд и категорию.")
@@ -131,6 +152,13 @@ class CaseDialog(QDialog):
         if not (self.number.text().strip() or self.uid.text().strip() or self.url.text().strip()):
             QMessageBox.warning(self, "Проверьте данные", "Укажите номер дела, УИД или ссылку на карточку дела.")
             return
+        url = self.url.text().strip()
+        if url.startswith("http"):
+            from urllib.parse import urlparse
+            court = self.db.court(self.court.itemData(idx))
+            host = urlparse(url).netloc
+            if not court["url"] and host.endswith("sudrf.ru"):
+                self.db.update_court(court["id"], url=f"https://{host}")
         self.result_data = {
             "category": self.category.currentText(),
             "court_id": self.court.itemData(idx),

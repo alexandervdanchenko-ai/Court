@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from .courts_seed import seed
+from .courts_seed import KNOWN_URLS, seed
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS courts (
@@ -51,6 +51,15 @@ CREATE TABLE IF NOT EXISTS changes (
     description TEXT,
     notified INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS acts (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    name TEXT,
+    url TEXT,
+    saved_path TEXT,
+    detected_at TEXT,
+    UNIQUE(case_id, url)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -77,6 +86,9 @@ class Database:
             self.conn.executemany(
                 "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
             )
+        # уточнённые адреса сайтов (проверены на образцах страниц)
+        for name, url in KNOWN_URLS.items():
+            self.conn.execute("UPDATE courts SET url = ? WHERE name = ? AND COALESCE(url, '') = ''", (url, name))
         self.conn.commit()
 
     # --- суды ---
@@ -143,6 +155,49 @@ class Database:
             )
         self.conn.commit()
         return case_id
+
+    def court(self, court_id):
+        return self.conn.execute("SELECT * FROM courts WHERE id = ?", (court_id,)).fetchone()
+
+    def court_by_host(self, host):
+        for c in self.courts():
+            if c["url"] and host and host.lower() in c["url"].lower():
+                return c
+        return None
+
+    def update_case_fields(self, case_id, **fields):
+        if not fields:
+            return
+        self.conn.execute(
+            f"UPDATE cases SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?",
+            (*fields.values(), case_id),
+        )
+        self.conn.commit()
+
+    def add_event(self, case_id, ev) -> bool:
+        cur = self.conn.execute(
+            """INSERT OR IGNORE INTO events(case_id, event_date, event_time, name, result, fingerprint, detected_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (case_id, ev.date, ev.time, ev.name,
+             "; ".join(x for x in (ev.place, ev.result, ev.basis, ev.note) if x), ev.fingerprint(), now()),
+        )
+        return cur.rowcount > 0
+
+    def events_count(self, case_id):
+        return self.conn.execute("SELECT COUNT(*) FROM events WHERE case_id = ?", (case_id,)).fetchone()[0]
+
+    def act_known(self, case_id, url):
+        return self.conn.execute("SELECT 1 FROM acts WHERE case_id = ? AND url = ?", (case_id, url)).fetchone() is not None
+
+    def add_act(self, case_id, name, url, saved_path):
+        self.conn.execute(
+            "INSERT OR IGNORE INTO acts(case_id, name, url, saved_path, detected_at) VALUES (?,?,?,?,?)",
+            (case_id, name, url, saved_path, now()),
+        )
+        self.conn.commit()
+
+    def commit(self):
+        self.conn.commit()
 
     def delete_case(self, case_id):
         self.conn.execute("DELETE FROM cases WHERE id = ?", (case_id,))

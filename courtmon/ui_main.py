@@ -15,6 +15,8 @@ from .constants import CATEGORIES, PLATFORMS
 from .export import export
 from .paths import app_dir, cases_root
 from .ui_case_dialog import CaseDialog, DT_FMT
+from .monitor import case_folder
+from .ui_check import CheckRunner, EventsDialog, SearchDialog, find_card_interactive
 
 CASE_COLUMNS = ["Ближайшее заседание", "Доверитель", "Суд", "Номер дела", "Категория",
                 "Статус", "Состояние", "Стороны, предмет", "Последняя проверка"]
@@ -45,11 +47,17 @@ class CasesTab(QWidget):
             if text is None:
                 tb.addSeparator(); continue
             a = QAction(text, self); a.triggered.connect(slot); tb.addAction(a)
-        tb.addSeparator()
-        self.check_action = QAction("Проверить сейчас", self)
-        self.check_action.setEnabled(False)
-        self.check_action.setToolTip("Станет доступно после подключения разборщиков сайтов судов (этапы 1–2)")
-        tb.addAction(self.check_action)
+        tb2 = QToolBar()
+        for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
+                           ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
+                           (None, None), ("Поиск дел по фамилии", self.search_cases)]:
+            if text is None:
+                tb2.addSeparator(); continue
+            a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
+        self.runner = CheckRunner()
+        self.runner.progress.connect(lambda m: self.window().statusBar().showMessage(m))
+        self.runner.done.connect(self.check_done)
+        self.checking = False
 
         self.filter = QLineEdit(); self.filter.setPlaceholderText("Поиск по доверителю, номеру, суду, сторонам…")
         self.filter.textChanged.connect(self.refresh)
@@ -69,7 +77,7 @@ class CasesTab(QWidget):
         for i, w in enumerate([150, 170, 230, 120, 170, 130, 110, 280]):
             self.table.setColumnWidth(i, w)
 
-        lay = QVBoxLayout(self); lay.addWidget(tb); lay.addLayout(fl); lay.addWidget(self.table)
+        lay = QVBoxLayout(self); lay.addWidget(tb); lay.addWidget(tb2); lay.addLayout(fl); lay.addWidget(self.table)
         self.refresh()
 
     def refresh(self):
@@ -110,8 +118,10 @@ class CasesTab(QWidget):
     def add_case(self):
         d = CaseDialog(self.db, parent=self)
         if d.exec():
-            self.db.save_case(d.result_data)
+            cid = self.db.save_case(d.result_data)
             self.refresh()
+            if d.result_data["monitored"]:
+                self._check([cid])
 
     def edit_case(self, *_):
         cid = self.current_id()
@@ -142,16 +152,76 @@ class CasesTab(QWidget):
             return
         QDesktopServices.openUrl(QUrl(url))
 
-    def case_folder(self, c):
-        p = cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"])
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-
     def open_folder(self):
         cid = self.current_id()
         if cid is None:
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case_folder(self.db.case(cid)))))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(case_folder(self.db.case(cid)))))
+
+    # --- проверка на сайтах судов ---
+    def check_all(self):
+        ids = [c["id"] for c in self.db.cases() if c["monitored"]]
+        self._check(ids)
+
+    def check_selected(self):
+        cid = self.current_id()
+        if cid is not None:
+            self._check([cid])
+
+    def _check(self, ids):
+        if self.checking:
+            QMessageBox.information(self, "Проверка", "Проверка уже выполняется."); return
+        if not ids:
+            QMessageBox.information(self, "Проверка", "Нет дел, отмеченных для отслеживания."); return
+        self.checking = True
+        self.runner.start(ids)
+
+    def check_done(self, res):
+        self.checking = False
+        self.refresh()
+        self.window().statusBar().showMessage(f"Проверено дел: {res['checked']}. Изменений: {len(res['changes'])}.")
+        lines = []
+        if res["changes"]:
+            lines.append("ИЗМЕНЕНИЯ:")
+            lines += [f"• {lbl} [{cl or '—'}]: {ch}" for lbl, cl, ch in res["changes"]]
+        if res["need_card"]:
+            lines.append("")
+            lines.append(f"Для {len(res['need_card'])} дел(а) нет ссылки на карточку. Выделите дело и нажмите "
+                         "«Найти карточку на сайте» (один раз, с вводом проверочного кода) либо вставьте ссылку в карточку дела.")
+        if res["errors"]:
+            lines.append("")
+            lines.append("ОШИБКИ:")
+            lines += [f"• {e}" for e in res["errors"]]
+        if not lines:
+            lines = ["Изменений не выявлено."]
+        box = QMessageBox(self); box.setWindowTitle("Результат проверки")
+        box.setText(f"Проверено дел: {res['checked']}.")
+        box.setDetailedText("\n".join(lines)) if len(lines) > 12 else box.setInformativeText("\n".join(lines))
+        box.exec()
+
+    def show_events(self):
+        cid = self.current_id()
+        if cid is not None:
+            EventsDialog(self.db, cid, self).exec()
+
+    def find_card(self):
+        cid = self.current_id()
+        if cid is None:
+            return
+        if find_card_interactive(self, self.db, cid):
+            self._check([cid])
+
+    def search_cases(self):
+        d = SearchDialog(self.db, self)
+        d.add_requested.connect(self._add_from_search)
+        d.exec()
+
+    def _add_from_search(self, pre):
+        d = CaseDialog(self.db, parent=self, prefill=pre)
+        if d.exec():
+            cid = self.db.save_case(d.result_data)
+            self.refresh()
+            self._check([cid])
 
     def export_excel(self):
         default = str(app_dir() / f"Реестр дел {datetime.now():%Y-%m-%d}.xlsx")
