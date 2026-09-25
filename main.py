@@ -26,8 +26,10 @@ def main():
     app.setApplicationName("Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
     db = Database(db_path())
+    app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     w = MainWindow(db)
-    w.show()
+    if "--minimized" not in sys.argv:
+        w.show()
     sys.exit(app.exec())
 
 

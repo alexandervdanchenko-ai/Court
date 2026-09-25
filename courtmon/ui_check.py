@@ -1,5 +1,5 @@
 """Проверка дел, окно капчи, поиск дел по фамилии или наименованию, просмотр движения дела."""
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
@@ -8,8 +8,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import monitor, sudrf
-from .db import Database
-from .paths import db_path
 
 
 # ---------- капча ----------
@@ -60,55 +58,6 @@ def run_search(parent, session, court, delo_id, *, name="", number="", uid=""):
         finally:
             QApplication.restoreOverrideCursor()
     return None
-
-
-# ---------- фоновая проверка ----------
-class CheckWorker(QObject):
-    progress = Signal(str)
-    finished = Signal(dict)
-
-    def __init__(self, case_ids):
-        super().__init__()
-        self.case_ids = case_ids
-
-    def run(self):
-        db = Database(db_path())
-        session = sudrf.Session()
-        res = {"changes": [], "errors": [], "need_card": [], "checked": 0}
-        for i, cid in enumerate(self.case_ids, 1):
-            c = db.case(cid)
-            label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
-            self.progress.emit(f"Проверка {i} из {len(self.case_ids)}: {label}")
-            try:
-                for ch in monitor.check_case(session, db, c):
-                    res["changes"].append((label, c["client"], ch))
-                res["checked"] += 1
-            except monitor.NeedsCaptcha:
-                res["need_card"].append(cid)
-            except sudrf.SudrfError as e:
-                res["errors"].append(f"{label}: {e}")
-            except Exception as e:  # noqa
-                res["errors"].append(f"{label}: непредвиденная ошибка — {e}")
-        self.finished.emit(res)
-
-
-class CheckRunner(QObject):
-    """Запускает проверку в отдельном потоке, чтобы окно не «замирало»."""
-    done = Signal(dict)
-    progress = Signal(str)
-
-    def start(self, case_ids):
-        self.thread = QThread()
-        self.worker = CheckWorker(case_ids)
-        self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
-        self.worker.progress.connect(self.progress)
-        self.worker.finished.connect(self._finish)
-        self.thread.start()
-
-    def _finish(self, res):
-        self.thread.quit(); self.thread.wait()
-        self.done.emit(res)
 
 
 def find_card_interactive(parent, db, case_id):

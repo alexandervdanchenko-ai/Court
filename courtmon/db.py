@@ -60,6 +60,35 @@ CREATE TABLE IF NOT EXISTS acts (
     detected_at TEXT,
     UNIQUE(case_id, url)
 );
+CREATE TABLE IF NOT EXISTS tg_users (
+    user_id INTEGER PRIMARY KEY,
+    name TEXT,
+    role TEXT NOT NULL DEFAULT 'member',
+    muted INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT
+);
+CREATE TABLE IF NOT EXISTS tg_groups (
+    chat_id INTEGER PRIMARY KEY,
+    title TEXT,
+    muted INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT
+);
+CREATE TABLE IF NOT EXISTS tg_invites (
+    code TEXT PRIMARY KEY,
+    role TEXT NOT NULL DEFAULT 'member',
+    created_at TEXT,
+    used_by INTEGER
+);
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id INTEGER PRIMARY KEY,
+    title TEXT,
+    params TEXT,
+    courts TEXT,
+    known TEXT,
+    created_by INTEGER,
+    created_at TEXT,
+    last_run TEXT
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -78,7 +107,8 @@ def now() -> str:
 
 class Database:
     def __init__(self, path: Path):
-        self.conn = sqlite3.connect(str(path))
+        # программа, бот и фоновые проверки работают с базой одновременно — ждём освобождения до 30 с
+        self.conn = sqlite3.connect(str(path), timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
@@ -221,9 +251,82 @@ class Database:
         self.conn.commit()
 
     def events(self, case_id):
+        """События в хронологическом порядке (даты на сайтах судов — в формате ДД.ММ.ГГГГ)."""
+        rows = self.conn.execute("SELECT * FROM events WHERE case_id = ?", (case_id,)).fetchall()
+
+        def key(r):
+            d = (r["event_date"] or "").split(".")
+            iso = f"{d[2]}-{d[1]}-{d[0]}" if len(d) == 3 else ""
+            return (iso, r["event_time"] or "", r["id"])
+        return sorted(rows, key=key)
+
+    # --- Telegram: пользователи, группы, приглашения ---
+    def tg_users(self):
+        return self.conn.execute("SELECT * FROM tg_users ORDER BY role DESC, added_at").fetchall()
+
+    def tg_user(self, user_id):
+        return self.conn.execute("SELECT * FROM tg_users WHERE user_id = ?", (user_id,)).fetchone()
+
+    def tg_add_user(self, user_id, name, role="member"):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO tg_users(user_id, name, role, muted, added_at) VALUES (?,?,?,0,?)",
+            (user_id, name, role, now()))
+        self.conn.commit()
+
+    def tg_remove_user(self, user_id):
+        self.conn.execute("DELETE FROM tg_users WHERE user_id = ? AND role != 'owner'", (user_id,))
+        self.conn.commit()
+
+    def tg_groups(self):
+        return self.conn.execute("SELECT * FROM tg_groups ORDER BY added_at").fetchall()
+
+    def tg_group(self, chat_id):
+        return self.conn.execute("SELECT * FROM tg_groups WHERE chat_id = ?", (chat_id,)).fetchone()
+
+    def tg_add_group(self, chat_id, title):
+        self.conn.execute("INSERT OR REPLACE INTO tg_groups(chat_id, title, muted, added_at) VALUES (?,?,0,?)",
+                          (chat_id, title, now()))
+        self.conn.commit()
+
+    def tg_remove_group(self, chat_id):
+        self.conn.execute("DELETE FROM tg_groups WHERE chat_id = ?", (chat_id,))
+        self.conn.commit()
+
+    def tg_set_muted(self, chat_id, muted):
+        self.conn.execute("UPDATE tg_users SET muted = ? WHERE user_id = ?", (muted, chat_id))
+        self.conn.execute("UPDATE tg_groups SET muted = ? WHERE chat_id = ?", (muted, chat_id))
+        self.conn.commit()
+
+    def tg_recipients(self):
+        """Чаты, получающие уведомления: личные чаты пользователей и разрешённые группы."""
+        ids = [r[0] for r in self.conn.execute("SELECT user_id FROM tg_users WHERE muted = 0")]
+        ids += [r[0] for r in self.conn.execute("SELECT chat_id FROM tg_groups WHERE muted = 0")]
+        return ids
+
+    def tg_new_invite(self, code, role="member"):
+        self.conn.execute("INSERT INTO tg_invites(code, role, created_at) VALUES (?,?,?)", (code, role, now()))
+        self.conn.commit()
+
+    def tg_use_invite(self, code, user_id):
+        """Одноразовый код приглашения, действует 48 часов. Возвращает роль или None."""
+        row = self.conn.execute(
+            "SELECT * FROM tg_invites WHERE code = ? AND used_by IS NULL AND created_at >= datetime('now', 'localtime', '-2 days')",
+            (code,)).fetchone()
+        if not row:
+            return None
+        self.conn.execute("UPDATE tg_invites SET used_by = ? WHERE code = ?", (user_id, code))
+        self.conn.commit()
+        return row["role"]
+
+    def changes_since(self, since: str):
         return self.conn.execute(
-            "SELECT * FROM events WHERE case_id = ? ORDER BY event_date, event_time, id", (case_id,)
-        ).fetchall()
+            """SELECT changes.*, cases.number, cases.client, cases.id AS cid, courts.name AS court_name
+               FROM changes LEFT JOIN cases ON cases.id = changes.case_id
+               LEFT JOIN courts ON courts.id = cases.court_id
+               WHERE changes.detected_at >= ? ORDER BY changes.detected_at""", (since,)).fetchall()
+
+    def acts(self, case_id):
+        return self.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
 
     # --- настройки ---
     def get_setting(self, key, default=None):

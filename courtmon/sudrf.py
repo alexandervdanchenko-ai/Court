@@ -205,16 +205,52 @@ def _q(v):
     return quote(v or "", encoding="cp1251", safe="")
 
 
-def search_url(court_url, delo_id, *, name="", number="", uid="", captcha="", captchaid=None):
-    params = [
-        ("name", "sud_delo"), ("srv_num", "1"), ("name_op", "r"), ("delo_id", delo_id),
-        ("case_type", "0"), ("new", "0"),
-        ("G1_PARTS__NAMESS", name), ("g1_case__CASE_NUMBERSS", number), ("g1_case__JUDICIAL_UIDSS", uid),
-        ("captcha", captcha),
-    ]
+# Порядок параметров повторяет запрос, сформированный самим сайтом (образец Красногорского суда).
+SEARCH_FIELDS = [
+    "G1_PARTS__NAMESS", "g1_case__CASE_NUMBERSS", "g1_case__JUDICIAL_UIDSS", "captcha", "captchaid",
+    "delo_table", "g1_case__ENTRY_DATE1D", "g1_case__ENTRY_DATE2D", "G1_CASE__JUDGE",
+    "g1_case__RESULT_DATE1D", "g1_case__RESULT_DATE2D", "G1_CASE__RESULT", "G1_CASE__BUILDING_ID",
+    "G1_CASE__COURT_STRUCT", "G1_EVENT__EVENT_NAME", "G1_EVENT__EVENT_DATEDD", "G1_PARTS__PARTS_TYPE",
+    "G1_PARTS__INN_STRSS", "G1_PARTS__KPP_STRSS", "G1_PARTS__OGRN_STRSS", "G1_PARTS__OGRNIP_STRSS",
+    "G1_RKN_ACCESS_RESTRICTION__RKN_REASON", "g1_rkn_access_restriction__RKN_RESTRICT_URLSS",
+    "g1_requirement__ACCESSION_DATE1D", "g1_requirement__ACCESSION_DATE2D", "G1_REQUIREMENT__CATEGORY",
+    "g1_requirement__ESSENCESS", "g1_requirement__JOIN_END_DATE1D", "g1_requirement__JOIN_END_DATE2D",
+    "G1_REQUIREMENT__PUBLICATION_ID", "G1_DOCUMENT__PUBL_DATE1D", "G1_DOCUMENT__PUBL_DATE2D",
+    "G1_CASE__VALIDITY_DATE1D", "G1_CASE__VALIDITY_DATE2D", "G1_ORDER_INFO__ORDER_DATE1D",
+    "G1_ORDER_INFO__ORDER_DATE2D", "G1_ORDER_INFO__ORDER_NUMSS", "G1_ORDER_INFO__EXTERNALKEYSS",
+    "G1_ORDER_INFO__STATE_ID", "G1_ORDER_INFO__RECIP_ID",
+]
+
+# Понятные ключи критериев поиска -> поля формы
+CRITERIA = {
+    "name": "G1_PARTS__NAMESS",
+    "number": "g1_case__CASE_NUMBERSS",
+    "uid": "g1_case__JUDICIAL_UIDSS",
+    "inn": "G1_PARTS__INN_STRSS",
+    "ogrn": "G1_PARTS__OGRN_STRSS",
+    "ogrnip": "G1_PARTS__OGRNIP_STRSS",
+    "entry_from": "g1_case__ENTRY_DATE1D",
+    "entry_to": "g1_case__ENTRY_DATE2D",
+    "result_from": "g1_case__RESULT_DATE1D",
+    "result_to": "g1_case__RESULT_DATE2D",
+    "event_date": "G1_EVENT__EVENT_DATEDD",
+    "publ_from": "G1_DOCUMENT__PUBL_DATE1D",
+    "publ_to": "G1_DOCUMENT__PUBL_DATE2D",
+}
+
+
+def search_url(court_url, delo_id, *, captcha="", captchaid=None, **criteria):
+    values = {CRITERIA[k]: v for k, v in criteria.items() if k in CRITERIA and v}
+    values.update({"captcha": captcha, "delo_table": "g1_case"})
     if captchaid:
-        params.append(("captchaid", captchaid))
-    params += [("delo_table", "g1_case"), ("Submit", "Найти")]
+        values["captchaid"] = captchaid
+    params = [("name", "sud_delo"), ("srv_num", "1"), ("name_op", "r"), ("delo_id", delo_id),
+              ("case_type", "0"), ("new", "0")]
+    for f in SEARCH_FIELDS:
+        if f == "captchaid" and not captchaid:
+            continue
+        params.append((f, values.get(f, "")))
+    params.append(("Submit", "Найти"))
     return f"{base_url(court_url)}/modules.php?" + "&".join(f"{k}={_q(v)}" for k, v in params)
 
 

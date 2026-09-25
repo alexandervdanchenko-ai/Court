@@ -13,10 +13,12 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .constants import CATEGORIES, PLATFORMS
 from .export import export
-from .paths import app_dir, cases_root
+from .paths import app_dir
 from .ui_case_dialog import CaseDialog, DT_FMT
 from .monitor import case_folder
-from .ui_check import CheckRunner, EventsDialog, SearchDialog, find_card_interactive
+from .ui_check import EventsDialog, SearchDialog, find_card_interactive
+from .ui_settings import SettingsTab
+from .service import Service, setting
 
 CASE_COLUMNS = ["Ближайшее заседание", "Доверитель", "Суд", "Номер дела", "Категория",
                 "Статус", "Состояние", "Стороны, предмет", "Последняя проверка"]
@@ -36,9 +38,10 @@ def ro_item(text, data=None):
 
 
 class CasesTab(QWidget):
-    def __init__(self, db, parent=None):
+    def __init__(self, db, service, parent=None):
         super().__init__(parent)
         self.db = db
+        self.svc = service
         tb = QToolBar()
         for text, slot in [("Добавить дело", self.add_case), ("Изменить", self.edit_case),
                            ("Удалить", self.delete_case), (None, None),
@@ -54,10 +57,7 @@ class CasesTab(QWidget):
             if text is None:
                 tb2.addSeparator(); continue
             a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
-        self.runner = CheckRunner()
-        self.runner.progress.connect(lambda m: self.window().statusBar().showMessage(m))
-        self.runner.done.connect(self.check_done)
-        self.checking = False
+        self.svc.checked.connect(self.check_done)
 
         self.filter = QLineEdit(); self.filter.setPlaceholderText("Поиск по доверителю, номеру, суду, сторонам…")
         self.filter.textChanged.connect(self.refresh)
@@ -169,16 +169,18 @@ class CasesTab(QWidget):
             self._check([cid])
 
     def _check(self, ids):
-        if self.checking:
-            QMessageBox.information(self, "Проверка", "Проверка уже выполняется."); return
         if not ids:
             QMessageBox.information(self, "Проверка", "Нет дел, отмеченных для отслеживания."); return
-        self.checking = True
-        self.runner.start(ids)
+        if not self.svc.run_check(ids):
+            QMessageBox.information(self, "Проверка", "Проверка уже выполняется, дождитесь её окончания."); return
+        self.window().statusBar().showMessage(f"Выполняется проверка дел: {len(ids)}…")
 
     def check_done(self, res):
-        self.checking = False
         self.refresh()
+        if res.get("source") != "программа":
+            self.window().statusBar().showMessage(
+                f"Плановая проверка ({res.get('source')}): проверено {res['checked']}, изменений {len(res['changes'])}.")
+            return
         self.window().statusBar().showMessage(f"Проверено дел: {res['checked']}. Изменений: {len(res['changes'])}.")
         lines = []
         if res["changes"]:
@@ -361,40 +363,67 @@ class ChangesTab(QWidget):
                 self.table.setItem(r, col, ro_item(v))
 
 
-class SettingsTab(QWidget):
-    def __init__(self, db, parent=None):
-        super().__init__(parent)
-        lay = QVBoxLayout(self)
-        lbl = QLabel(
-            f"<b>Мониторинг судебных дел</b>, версия {__version__}<br><br>"
-            f"Рабочая папка программы: {app_dir()}<br>"
-            f"База данных: court_monitor.db (в рабочей папке)<br>"
-            f"Папки дел и судебные акты: {cases_root()}<br><br>"
-            "Все сведения хранятся только на этом компьютере. Для резервной копии достаточно "
-            "скопировать рабочую папку.<br><br>"
-            "Настройки проверки по расписанию, уведомлений (Windows, Gmail, Telegram) появятся на следующих этапах."
-        )
-        lbl.setWordWrap(True); lbl.setTextFormat(Qt.RichText)
-        b = QPushButton("Открыть рабочую папку")
-        b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
-        lay.addWidget(lbl); lay.addWidget(b, alignment=Qt.AlignLeft); lay.addStretch()
-
-
 class MainWindow(QMainWindow):
     def __init__(self, db):
         super().__init__()
+        self.db = db
         self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
         self.resize(1300, 760)
+        self.svc = Service(db)
         self.tabs = QTabWidget()
-        self.cases_tab = CasesTab(db)
+        self.cases_tab = CasesTab(db, self.svc)
         self.changes_tab = ChangesTab(db)
         self.tabs.addTab(self.cases_tab, "Дела")
         self.tabs.addTab(self.changes_tab, "Журнал изменений")
         self.tabs.addTab(CourtsTab(db), "Суды")
-        self.tabs.addTab(SettingsTab(db), "Настройки")
+        self.settings_tab = SettingsTab(db, self.svc)
+        self.tabs.addTab(self.settings_tab, "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(self.tabs)
         self.statusBar().showMessage("Готово")
+        self._quit = False
+        self._make_tray()
+        self.svc.toast.connect(self._toast)
+        if db.get_setting("tg_token"):
+            self.svc.start_bot()
+
+    def _make_tray(self):
+        from PySide6.QtWidgets import QMenu, QStyle, QSystemTrayIcon
+        self.tray = QSystemTrayIcon(self.style().standardIcon(QStyle.SP_FileDialogDetailedView), self)
+        self.tray.setToolTip("Мониторинг судебных дел")
+        m = QMenu()
+        m.addAction("Открыть", self.show_normal)
+        m.addAction("Проверить все дела", self.cases_tab.check_all)
+        m.addSeparator()
+        m.addAction("Выход", self.quit_app)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(lambda r: self.show_normal() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+        self.setWindowIcon(self.tray.icon())
+
+    def _toast(self, title, text):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        self.tray.showMessage(title, text, QSystemTrayIcon.Information, 10000)
+
+    def show_normal(self):
+        self.showNormal(); self.raise_(); self.activateWindow()
+
+    def quit_app(self):
+        self._quit = True
+        self.svc.stop_bot()
+        from PySide6.QtWidgets import QApplication
+        QApplication.quit()
+
+    def closeEvent(self, ev):
+        if not self._quit and setting(self.db, "close_to_tray") == "1":
+            ev.ignore(); self.hide()
+            self._toast("Программа продолжает работать",
+                        "Мониторинг и Telegram-бот работают в фоне. Выход — через значок в трее.")
+            return
+        self.svc.stop_bot()
+        ev.accept()
+        from PySide6.QtWidgets import QApplication
+        QApplication.quit()
 
     def _tab_changed(self, i):
         w = self.tabs.widget(i)

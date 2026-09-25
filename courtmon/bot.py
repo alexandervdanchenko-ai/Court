@@ -1,0 +1,779 @@
+"""Telegram-бот: доступ для нескольких пользователей и групп, поиск по реестру и на сайтах судов,
+управление мониторингом, уведомления и утренняя сводка."""
+import json
+import re
+import secrets
+import threading
+import time
+import traceback
+from datetime import datetime, timedelta
+
+from . import monitor, sudrf
+from .bot_views import (case_buttons, case_card, cases_by_state, e, events_text, hearings,
+                        list_with_buttons, msk_now, parse_period, search_cases, summary_text, xlsx_cases,
+                        xlsx_rows)
+from .constants import CATEGORIES
+from .db import Database
+from .parsing_input import detect
+from .paths import app_dir, db_path
+from .tg_api import TgApi, TgError
+
+LIMIT = 10
+
+COMMANDS = [
+    ("find", "Поиск по сохранённым делам: /find Глухов"),
+    ("hearings", "Заседания: /hearings сегодня | завтра | неделя | 01.10-07.10"),
+    ("cases", "Дела по состоянию"),
+    ("changes", "Изменения: /changes 3 (за 3 дня)"),
+    ("summary", "Сводка сейчас"),
+    ("search", "Поиск на сайтах судов (с капчей)"),
+    ("saved", "Сохранённые запросы поиска"),
+    ("add", "Добавить дело: /add ссылка | УИД | номер"),
+    ("check", "Проверить все дела сейчас"),
+    ("mute", "Отключить уведомления в этом чате"),
+    ("unmute", "Включить уведомления в этом чате"),
+    ("invite", "Код приглашения коллеги (владелец)"),
+    ("users", "Пользователи и группы (владелец)"),
+    ("help", "Справка"),
+]
+
+HELP = """<b>Мониторинг судебных дел — справка</b>
+
+<b>Сохранённые дела</b>
+/find <i>текст</i> — поиск по доверителю, номеру, УИД, суду, сторонам, примечаниям (в личном чате можно просто написать текст)
+/hearings — заседания на неделю; также: <i>сегодня, завтра, месяц, 01.10, 01.10-15.10</i>
+/cases — дела по состоянию (в производстве, приостановлено, рассмотрено, давно не проверялись, все)
+/changes <i>N</i> — изменения за N дней (по умолчанию 1)
+/summary — сводка: заседания и изменения
+
+<b>Сайты судов</b>
+/search — поиск по фамилии/наименованию, ИНН, ОГРН, номеру, УИД, с периодом; бот присылает капчу — ответьте на неё цифрами
+/saved — сохранённые запросы: повторный поиск показывает только новые дела
+/add <i>ссылка | УИД | номер</i> — добавить дело в мониторинг
+/check — проверить все дела сейчас
+
+<b>Уведомления</b>: об изменениях — сразу; сводка — ежедневно утром.
+/mute, /unmute — отключить/включить уведомления в этом чате.
+
+<b>Доступ</b> (владелец): /invite — одноразовый код для коллеги (действует 48 часов); /users — список и удаление.
+В группе: владелец отправляет /allowgroup, после чего бот доступен всем участникам группы; /denygroup — отозвать.
+В группе команды пишутся с кнопками меню или так: /find@бот текст."""
+
+SEARCH_CRITERIA = [
+    ("name", "Фамилия / наименование"),
+    ("inn", "ИНН участника"),
+    ("ogrn", "ОГРН участника"),
+    ("ogrnip", "ОГРНИП участника"),
+    ("number", "Номер дела"),
+    ("uid", "УИД дела"),
+]
+PERIODS = [("any", "Без ограничения"), ("y0", "С начала года"), ("12m", "За 12 месяцев"), ("own", "Указать период")]
+
+
+def log(text):
+    try:
+        with (app_dir() / "bot.log").open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+    except Exception:
+        pass
+
+
+class Bot:
+    def __init__(self, token, on_status=None):
+        self.api = TgApi(token)
+        self.token = token
+        self.on_status = on_status or (lambda s: None)
+        self.stop_flag = threading.Event()
+        self.thread = None
+        self.db = None
+        self.state = {}          # chat_id -> состояние диалога
+        self.username = ""
+        self.lock = threading.Lock()
+
+    # ---------- запуск и остановка ----------
+    def start(self):
+        me = self.api.me()
+        self.username = me.get("username", "")
+        try:
+            self.api.set_commands(COMMANDS)
+        except TgError:
+            pass
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+        return self.username
+
+    def stop(self):
+        self.stop_flag.set()
+
+    def _loop(self):
+        self.db = Database(db_path())
+        offset = None
+        self.on_status(f"Бот @{self.username} работает")
+        while not self.stop_flag.is_set():
+            try:
+                ups = self.api.updates(offset, timeout=25)
+            except TgError as ex:
+                self.on_status(f"Нет связи с Telegram, повтор через 15 с ({ex})")
+                time.sleep(15)
+                continue
+            if ups:
+                self.on_status(f"Бот @{self.username} работает")
+            for u in ups:
+                offset = u["update_id"] + 1
+                try:
+                    self.handle(u)
+                except Exception:
+                    log(traceback.format_exc())
+        self.on_status("Бот остановлен")
+
+    # ---------- доступ ----------
+    def is_owner(self, user_id):
+        u = self.db.tg_user(user_id)
+        return bool(u and u["role"] == "owner")
+
+    def allowed(self, chat, user_id):
+        if chat["type"] == "private":
+            return self.db.tg_user(user_id) is not None
+        return self.db.tg_group(chat["id"]) is not None
+
+    # ---------- разбор входящих ----------
+    def handle(self, u):
+        if "callback_query" in u:
+            return self.on_callback(u["callback_query"])
+        m = u.get("message")
+        if not m or "text" not in m:
+            return
+        chat, frm = m["chat"], m.get("from", {})
+        text = m["text"].strip()
+        cmd, arg = "", text
+        if text.startswith("/"):
+            head, _, arg = text.partition(" ")
+            cmd, _, target = head[1:].partition("@")
+            if target and self.username and target.lower() != self.username.lower():
+                return
+            cmd = cmd.lower(); arg = arg.strip()
+
+        if cmd == "start":
+            return self.cmd_start(chat, frm, arg)
+        if cmd == "allowgroup":
+            return self.cmd_allowgroup(chat, frm)
+        if not self.allowed(chat, frm.get("id")):
+            if chat["type"] == "private":
+                self.api.send(chat["id"], "Доступ к боту не предоставлен. Попросите владельца выдать код приглашения "
+                                          "и отправьте его так: /start КОД")
+            return
+        cid = chat["id"]
+        st = self.state.get(cid)
+
+        if cmd in ("stop", "cancel"):
+            self.state.pop(cid, None)
+            return self.api.send(cid, "Действие отменено.")
+        text_modes = ("find", "add", "add_court", "add_client", "search_value", "search_period",
+                      "search_court", "captcha", "save_title")
+        if st and st.get("mode") in text_modes and (not cmd or cmd == "skip"):
+            return self.on_state_reply(chat, frm, st, text if not cmd else "/skip")
+        if cmd and st:
+            self.state.pop(cid, None)
+
+        handlers = {
+            "help": lambda: self.api.send(cid, HELP), "find": lambda: self.cmd_find(cid, arg),
+            "case": lambda: self.cmd_find(cid, arg), "hearings": lambda: self.cmd_hearings(cid, arg),
+            "cases": lambda: self.cmd_cases(cid), "changes": lambda: self.cmd_changes(cid, arg),
+            "summary": lambda: self.api.send(cid, summary_text(self.db)),
+            "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
+            "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
+            "mute": lambda: self.cmd_mute(cid, 1), "unmute": lambda: self.cmd_mute(cid, 0),
+            "invite": lambda: self.cmd_invite(cid, frm), "users": lambda: self.cmd_users(cid, frm),
+            "denygroup": lambda: self.cmd_denygroup(chat, frm),
+        }
+        if cmd in handlers:
+            return handlers[cmd]()
+        if not cmd and chat["type"] == "private":
+            return self.cmd_find(cid, text)
+        if cmd:
+            self.api.send(cid, "Неизвестная команда. Справка: /help")
+
+    # ---------- регистрация ----------
+    def cmd_start(self, chat, frm, code):
+        uid, name = frm.get("id"), " ".join(x for x in (frm.get("first_name"), frm.get("last_name")) if x) or frm.get("username", "")
+        if chat["type"] != "private":
+            return
+        if self.db.tg_user(uid):
+            return self.api.send(chat["id"], f"Здравствуйте, {e(name)}! Доступ уже предоставлен.\n\n" + HELP)
+        owners = [u for u in self.db.tg_users() if u["role"] == "owner"]
+        pair = self.db.get_setting("tg_pair_code")
+        if code and not owners and pair and code == pair:
+            self.db.tg_add_user(uid, name, "owner")
+            self.db.set_setting("tg_pair_code", "")
+            return self.api.send(chat["id"], "Вы зарегистрированы как <b>владелец</b> бота.\n\n" + HELP)
+        role = self.db.tg_use_invite(code, uid) if code else None
+        if role:
+            self.db.tg_add_user(uid, name, role)
+            self.notify_owner(f"К боту подключился пользователь {e(name)}.")
+            return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + HELP)
+        self.api.send(chat["id"], "Код не принят. Отправьте /start и код приглашения, выданный владельцем.")
+
+    def cmd_invite(self, cid, frm):
+        if not self.is_owner(frm.get("id")):
+            return self.api.send(cid, "Выдавать приглашения может только владелец.")
+        code = f"{secrets.randbelow(10**8):08d}"
+        self.db.tg_new_invite(code)
+        self.api.send(cid, f"Код приглашения (одноразовый, действует 48 часов):\n<code>{code}</code>\n\n"
+                           f"Коллеге нужно открыть @{e(self.username)} и отправить:\n<code>/start {code}</code>")
+
+    def cmd_users(self, cid, frm):
+        if not self.is_owner(frm.get("id")):
+            return self.api.send(cid, "Список пользователей доступен только владельцу.")
+        lines, rows = ["<b>Пользователи</b>"], []
+        for u in self.db.tg_users():
+            lines.append(f"• {e(u['name'])} — {'владелец' if u['role'] == 'owner' else 'коллега'}"
+                         + (" (уведомления выкл.)" if u["muted"] else ""))
+            if u["role"] != "owner":
+                rows.append([{"text": f"Удалить: {u['name'][:30]}", "callback_data": f"du:{u['user_id']}"}])
+        groups = self.db.tg_groups()
+        lines.append("\n<b>Группы</b>" if groups else "\nГрупп нет.")
+        for g in groups:
+            lines.append(f"• {e(g['title'])}" + (" (уведомления выкл.)" if g["muted"] else ""))
+            rows.append([{"text": f"Отключить группу: {g['title'][:25]}", "callback_data": f"dg:{g['chat_id']}"}])
+        self.api.send(cid, "\n".join(lines), buttons=rows or None)
+
+    def cmd_allowgroup(self, chat, frm):
+        if chat["type"] == "private":
+            return self.api.send(chat["id"], "Эту команду нужно отправить в группе, куда добавлен бот.")
+        if not self.is_owner(frm.get("id")):
+            return self.api.send(chat["id"], "Разрешить работу в группе может только владелец бота.")
+        self.db.tg_add_group(chat["id"], chat.get("title", "группа"))
+        self.api.send(chat["id"], "Бот разрешён в этой группе. Уведомления об изменениях и утренняя сводка "
+                                  "будут приходить сюда.\n\n" + HELP)
+
+    def cmd_denygroup(self, chat, frm):
+        if chat["type"] == "private" or not self.is_owner(frm.get("id")):
+            return
+        self.db.tg_remove_group(chat["id"])
+        self.api.send(chat["id"], "Доступ бота в этой группе отозван.")
+
+    def cmd_mute(self, cid, muted):
+        self.db.tg_set_muted(cid, muted)
+        self.api.send(cid, "Уведомления в этом чате отключены." if muted else "Уведомления в этом чате включены.")
+
+    def notify_owner(self, text):
+        for u in self.db.tg_users():
+            if u["role"] == "owner":
+                try:
+                    self.api.send(u["user_id"], text)
+                except TgError:
+                    pass
+
+    # ---------- реестр ----------
+    def send_case_list(self, cid, cases, title, empty="Ничего не найдено."):
+        if not cases:
+            return self.api.send(cid, empty)
+        if len(cases) > LIMIT:
+            self.api.document(cid, xlsx_cases(cases), f"{title[:40]} {datetime.now():%Y-%m-%d}.xlsx",
+                              caption=f"{title}: найдено {len(cases)}, перечень — в файле.")
+            text, rows = list_with_buttons(cases, LIMIT)
+            return self.api.send(cid, f"Первые {LIMIT}:\n" + text, buttons=rows)
+        if len(cases) == 1:
+            c = cases[0]
+            return self.api.send(cid, case_card(self.db, c), buttons=case_buttons(c))
+        text, rows = list_with_buttons(cases, LIMIT)
+        self.api.send(cid, f"<b>{e(title)}</b> — {len(cases)}:\n" + text, buttons=rows)
+
+    def cmd_find(self, cid, arg):
+        if not arg:
+            self.state[cid] = {"mode": "find"}
+            return self.api.send(cid, "Что ищем? Ответьте на это сообщение: фамилия доверителя или стороны, номер, УИД, суд.",
+                                 force_reply=True)
+        self.send_case_list(cid, search_cases(self.db, arg), f"Поиск «{arg}»")
+
+    def cmd_hearings(self, cid, arg):
+        p = parse_period(arg)
+        if not p:
+            return self.api.send(cid, "Не понял период. Примеры: /hearings сегодня, /hearings 01.10, /hearings 01.10-15.10")
+        start, end = p
+        hs = hearings(self.db, start, end)
+        label = f"{start:%d.%m.%Y}" + (f" – {(end - timedelta(days=1)):%d.%m.%Y}" if end - start > timedelta(days=1) else "")
+        if not hs:
+            return self.api.send(cid, f"Заседаний за период {label} нет.")
+        if len(hs) > LIMIT:
+            self.api.document(cid, xlsx_rows(["Дата и время", "Номер дела", "Доверитель", "Суд", "Событие"],
+                                             [(f"{dt:%d.%m.%Y %H:%M}", c["number"], c["client"], c["court_name"], n)
+                                              for dt, c, n, _ in hs], "Заседания"),
+                              f"Заседания {label}.xlsx", caption=f"Заседаний: {len(hs)}")
+        lines = [f"<b>Заседания {label}</b> — {len(hs)}:"]
+        btn = []
+        for i, (dt, c, name, res) in enumerate(hs[:LIMIT], 1):
+            lines.append(f"{i}. {dt:%d.%m %H:%M} — <b>{e(c['number'] or c['uid'])}</b>, {e(c['client'] or '')}, "
+                         f"{e(c['court_name'])} ({e(name)}{'; ' + e(res) if res else ''})")
+            btn.append({"text": f"{i}. {(c['number'] or '')[:20]}", "callback_data": f"cs:{c['id']}"})
+        self.api.send(cid, "\n".join(lines), buttons=[btn[i:i + 2] for i in range(0, len(btn), 2)])
+
+    def cmd_cases(self, cid):
+        rows = [[{"text": "В производстве", "callback_data": "st:В производстве"},
+                 {"text": "Приостановлено", "callback_data": "st:Приостановлено"}],
+                [{"text": "Рассмотрено", "callback_data": "st:Рассмотрено"},
+                 {"text": "Обжалуется", "callback_data": "st:Обжалуется"}],
+                [{"text": "Давно не проверялись", "callback_data": "st:stale"},
+                 {"text": "Все дела (Excel)", "callback_data": "st:all"}]]
+        self.api.send(cid, "Выберите состояние:", buttons=rows)
+
+    def cmd_changes(self, cid, arg):
+        try:
+            days = max(1, min(90, int(arg))) if arg else 1
+        except ValueError:
+            days = 1
+        since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        ch = self.db.changes_since(since)
+        if not ch:
+            return self.api.send(cid, f"Изменений за {days} дн. нет.")
+        if len(ch) > LIMIT:
+            return self.api.document(cid, xlsx_rows(["Дата", "Номер дела", "Доверитель", "Суд", "Изменение"],
+                                                    [(x["detected_at"], x["number"], x["client"], x["court_name"], x["description"]) for x in ch],
+                                                    "Изменения"),
+                                     f"Изменения за {days} дн.xlsx", caption=f"Изменений: {len(ch)}")
+        lines = [f"<b>Изменения за {days} дн.</b>"]
+        for x in ch:
+            lines.append(f"• {e(x['detected_at'][:16])} — <b>{e(x['number'])}</b> ({e(x['client'] or '')}): {e(x['description'])}")
+        self.api.send(cid, "\n".join(lines))
+
+    # ---------- кнопки ----------
+    def on_callback(self, q):
+        msg = q.get("message") or {}
+        chat = msg.get("chat", {})
+        frm = q.get("from", {})
+        self.api.answer(q["id"])
+        if not chat or not self.allowed(chat, frm.get("id")):
+            return
+        cid = chat["id"]
+        kind, _, val = (q.get("data") or "").partition(":")
+        st = self.state.get(cid)
+        if kind in ("cs", "ev", "ac", "ck", "mt"):
+            c = self.db.case(int(val))
+            if not c:
+                return self.api.send(cid, "Дело не найдено (возможно, удалено).")
+            if kind == "cs":
+                return self.api.send(cid, case_card(self.db, c), buttons=case_buttons(c))
+            if kind == "ev":
+                return self.api.send(cid, events_text(self.db, c))
+            if kind == "ac":
+                return self.send_acts(cid, c)
+            if kind == "ck":
+                return self.run_check(cid, [c["id"]])
+            if kind == "mt":
+                self.db.update_case_fields(c["id"], monitored=0 if c["monitored"] else 1)
+                c = self.db.case(c["id"])
+                return self.api.send(cid, "Отслеживание " + ("включено." if c["monitored"] else "выключено."),
+                                     buttons=case_buttons(c))
+        if kind == "st":
+            cases = cases_by_state(self.db, val)
+            title = {"stale": "Давно не проверялись", "all": "Все дела"}.get(val, val)
+            if val == "all" and cases:
+                return self.api.document(cid, xlsx_cases(cases), f"Реестр дел {datetime.now():%Y-%m-%d}.xlsx",
+                                         caption=f"Всего дел: {len(cases)}")
+            return self.send_case_list(cid, cases, title)
+        if kind == "du" and self.is_owner(frm.get("id")):
+            self.db.tg_remove_user(int(val)); return self.api.send(cid, "Пользователь удалён.")
+        if kind == "dg" and self.is_owner(frm.get("id")):
+            self.db.tg_remove_group(int(val)); return self.api.send(cid, "Группа отключена.")
+        if kind in ("sc", "sp", "sg", "sx", "sa", "ss", "sv", "sd", "ac2", "ai") :
+            return self.on_search_callback(chat, frm, kind, val, st)
+
+    def send_acts(self, cid, c):
+        acts = self.db.acts(c["id"])
+        if not acts:
+            return self.api.send(cid, "Сохранённых судебных актов по делу нет.")
+        for a in acts[-5:]:
+            try:
+                with open(a["saved_path"], "rb") as f:
+                    self.api.document(cid, f.read(), a["saved_path"].replace("\\", "/").split("/")[-1], caption=a["name"])
+            except OSError:
+                self.api.send(cid, f"Файл акта «{e(a['name'])}» не найден на компьютере; ссылка: {e(a['url'])}")
+
+    # ---------- проверка ----------
+    def cmd_check(self, cid):
+        ids = [c["id"] for c in self.db.cases() if c["monitored"]]
+        if not ids:
+            return self.api.send(cid, "Нет дел, отмеченных для отслеживания.")
+        self.run_check(cid, ids)
+
+    def run_check(self, cid, ids):
+        if not self.lock.acquire(blocking=False):
+            return self.api.send(cid, "Проверка уже выполняется, дождитесь её окончания.")
+        self.api.send(cid, f"Проверяю дел: {len(ids)}. Изменения придут отдельными уведомлениями.")
+
+        def work():
+            try:
+                res = run_checks(ids)
+                broadcast_changes(self.api, Database(db_path()), res)
+                msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(res['changes'])}."
+                if res["need_card"]:
+                    msg += f"\nДел без ссылки на карточку: {len(res['need_card'])} — добавьте ссылку или найдите карточку в программе."
+                if res["errors"]:
+                    msg += "\nОшибки:\n" + "\n".join("• " + e(x) for x in res["errors"][:10])
+                self.api.send(cid, msg)
+            except Exception:
+                log(traceback.format_exc())
+            finally:
+                self.lock.release()
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- добавление дела ----------
+    def cmd_add(self, chat, frm, arg):
+        cid = chat["id"]
+        if not arg:
+            self.state[cid] = {"mode": "add"}
+            return self.api.send(cid, "Ответьте ссылкой на карточку дела, УИД или номером дела.", force_reply=True)
+        r = detect(arg)
+        if r["kind"] == "unknown":
+            return self.api.send(cid, "Не распознано. Пришлите ссылку на карточку дела, УИД (вида 50RS0021-01-2026-004051-02) или номер.")
+        data = {"category": CATEGORIES[0], "number": r["number"] or "", "uid": r["uid"] or "", "url": r["url"] or "",
+                "state": "В производстве", "monitored": 1}
+        if r["url"]:
+            from urllib.parse import urlparse
+            host = urlparse(r["url"]).netloc
+            court = self.db.court_by_host(host)
+            if not court:
+                return self.api.send(cid, "Суд по адресу ссылки не найден в справочнике. Добавьте дело в программе "
+                                          "(она сама запишет адрес сайта суда) — далее дела этого суда можно добавлять из бота.")
+            data["court_id"] = court["id"]
+            return self.ask_client(cid, data)
+        self.state[cid] = {"mode": "add_court", "data": data}
+        self.api.send(cid, "Ответьте частью наименования суда (например: Красногорский, Бутырский, Второй кассационный).",
+                      force_reply=True)
+
+    def ask_client(self, cid, data):
+        self.state[cid] = {"mode": "add_client", "data": data}
+        self.api.send(cid, "Укажите доверителя (ответьте на сообщение) или отправьте /skip.", force_reply=True)
+
+    def finish_add(self, cid, data):
+        new_id = self.db.save_case(data)
+        self.state.pop(cid, None)
+        c = self.db.case(new_id)
+        self.api.send(cid, "Дело добавлено в мониторинг.\n\n" + case_card(self.db, c), buttons=case_buttons(c))
+        if c["url"] or c["uid"]:
+            self.run_check(cid, [new_id])
+        else:
+            court = self.db.court(c["court_id"])
+            if court and court["url"] and court["platform"] == "sudrf":
+                self.start_site_search(cid, {"number": c["number"]}, [court["id"]], find_card_for=new_id)
+            else:
+                self.api.send(cid, "Для проверки нужна ссылка на карточку дела или УИД: добавьте их в карточке дела в программе.")
+
+    # ---------- ответы в диалогах ----------
+    def on_state_reply(self, chat, frm, st, text):
+        cid = chat["id"]
+        mode = st["mode"]
+        if mode == "find":
+            self.state.pop(cid, None); return self.cmd_find(cid, text)
+        if mode == "add":
+            self.state.pop(cid, None); return self.cmd_add(chat, frm, text)
+        if mode == "add_court":
+            q = text.lower().replace("ё", "е")
+            found = [c for c in self.db.courts() if q in c["name"].lower().replace("ё", "е")]
+            if not found:
+                return self.api.send(cid, "Суд не найден. Ответьте иначе или /stop.", force_reply=True)
+            if len(found) == 1:
+                st["data"]["court_id"] = found[0]["id"]; return self.ask_client(cid, st["data"])
+            rows = [[{"text": c["name"][:60], "callback_data": f"ai:{c['id']}"}] for c in found[:10]]
+            return self.api.send(cid, "Уточните суд:", buttons=rows)
+        if mode == "add_client":
+            if text != "/skip":
+                st["data"]["client"] = text[:200]
+            return self.finish_add(cid, st["data"])
+        if mode == "search_value":
+            return self.search_value(cid, st, text)
+        if mode == "search_period":
+            return self.search_own_period(cid, st, text)
+        if mode == "search_court":
+            q = text.lower().replace("ё", "е")
+            found = [c for c in self.site_courts() if q in c["name"].lower().replace("ё", "е")]
+            if not found:
+                return self.api.send(cid, "Суд не найден среди судов с известным адресом сайта. Ответьте иначе или /stop.",
+                                     force_reply=True)
+            rows = [[{"text": c["name"][:60], "callback_data": f"sx:{c['id']}"}] for c in found[:10]]
+            return self.api.send(cid, "Выберите суд:", buttons=rows)
+        if mode == "captcha":
+            if text == "/skip":
+                st["skipped"].append(st["court_name"]); st["idx"] += 1
+                return self.search_next(cid)
+            return self.search_submit(cid, st, re.sub(r"\D", "", text))
+        if mode == "save_title":
+            return self.save_search(cid, st, text)
+
+    # ---------- поиск на сайтах судов ----------
+    def site_courts(self, only_enabled=False):
+        return [c for c in self.db.courts(only_enabled=only_enabled) if c["platform"] == "sudrf" and c["url"]]
+
+    def cmd_search(self, cid):
+        self.state[cid] = {"mode": "search_menu", "criteria": {}}
+        rows = [[{"text": t, "callback_data": f"sc:{k}"}] for k, t in SEARCH_CRITERIA]
+        self.api.send(cid, "<b>Поиск на сайтах судов</b>\nВыберите критерий:", buttons=rows)
+
+    def on_search_callback(self, chat, frm, kind, val, st):
+        cid = chat["id"]
+        if kind == "ai" and st and st.get("mode") == "add_court":
+            st["data"]["court_id"] = int(val); return self.ask_client(cid, st["data"])
+        if kind == "sc":
+            st = self.state.setdefault(cid, {"criteria": {}})
+            st.update(mode="search_value", key=val)
+            label = dict(SEARCH_CRITERIA)[val]
+            return self.api.send(cid, f"Ответьте: {label.lower()}.", force_reply=True)
+        if kind == "sv":
+            return self.run_saved(cid, int(val))
+        if kind == "sd":
+            self.db.conn.execute("DELETE FROM saved_searches WHERE id = ?", (int(val),)); self.db.commit()
+            return self.api.send(cid, "Сохранённый запрос удалён.")
+        if not st:
+            return self.api.send(cid, "Диалог поиска устарел. Начните заново: /search")
+        if kind == "sp":
+            today = msk_now()
+            if val == "own":
+                st["mode"] = "search_period"
+                return self.api.send(cid, "Ответьте периодом поступления дел: 01.01.2026-30.09.2026", force_reply=True)
+            if val == "y0":
+                st["criteria"].update(entry_from=f"01.01.{today.year}", entry_to=f"{today:%d.%m.%Y}")
+            elif val == "12m":
+                st["criteria"].update(entry_from=f"{today - timedelta(days=365):%d.%m.%Y}", entry_to=f"{today:%d.%m.%Y}")
+            return self.ask_courts(cid)
+        if kind == "sg":
+            courts = self.site_courts(only_enabled=True)
+            if val == "msk":
+                courts = [c for c in courts if c["region"] == "г. Москва"]
+            elif val == "mo":
+                courts = [c for c in courts if c["region"] == "Московская область"]
+            elif val == "kas":
+                courts = [c for c in courts if c["region"] == "Кассация"]
+            elif val == "one":
+                st["mode"] = "search_court"
+                return self.api.send(cid, "Ответьте частью наименования суда.", force_reply=True)
+            if not courts:
+                return self.api.send(cid, "В этой группе нет судов с известным адресом сайта. Адреса появляются, "
+                                          "когда дело суда добавлено по ссылке, или вносятся на вкладке «Суды».")
+            return self.start_site_search(cid, st["criteria"], [c["id"] for c in courts])
+        if kind == "sx":
+            return self.start_site_search(cid, st["criteria"], [int(val)])
+        if kind == "sa":
+            return self.add_from_results(cid, st, int(val))
+        if kind == "ss":
+            st["mode"] = "save_title"
+            return self.api.send(cid, "Ответьте названием запроса (например: «ИНЖСИСТЕМС — все суды»).", force_reply=True)
+
+    def search_value(self, cid, st, text):
+        key = st["key"]
+        v = text.strip()
+        if key in ("inn", "ogrn", "ogrnip"):
+            v = re.sub(r"\D", "", v)
+            if len(v) not in (10, 12, 13, 15):
+                return self.api.send(cid, "Проверьте число цифр (ИНН — 10 или 12, ОГРН — 13, ОГРНИП — 15).", force_reply=True)
+        if key == "uid":
+            v = v.upper()
+        if len(v) < 3:
+            return self.api.send(cid, "Слишком коротко; ответьте ещё раз.", force_reply=True)
+        st["criteria"][key] = v
+        st["mode"] = "search_menu"
+        if key in ("number", "uid"):
+            return self.ask_courts(cid)
+        rows = [[{"text": t, "callback_data": f"sp:{k}"} for k, t in PERIODS[:2]],
+                [{"text": t, "callback_data": f"sp:{k}"} for k, t in PERIODS[2:]]]
+        self.api.send(cid, "Ограничить период поступления дел?", buttons=rows)
+
+    def search_own_period(self, cid, st, text):
+        m = re.match(r"\s*(\d{2}\.\d{2}\.\d{4})\s*[-–—]\s*(\d{2}\.\d{2}\.\d{4})\s*$", text)
+        if not m:
+            return self.api.send(cid, "Формат: 01.01.2026-30.09.2026", force_reply=True)
+        st["criteria"].update(entry_from=m.group(1), entry_to=m.group(2))
+        st["mode"] = "search_menu"
+        self.ask_courts(cid)
+
+    def ask_courts(self, cid):
+        n = lambda reg: len([c for c in self.site_courts(True) if c["region"] == reg])
+        rows = [[{"text": f"Москва ({n('г. Москва')})", "callback_data": "sg:msk"},
+                 {"text": f"Моск. область ({n('Московская область')})", "callback_data": "sg:mo"}],
+                [{"text": f"Кассация ({n('Кассация')})", "callback_data": "sg:kas"},
+                 {"text": f"Все отмеченные ({len(self.site_courts(True))})", "callback_data": "sg:all"}],
+                [{"text": "Выбрать один суд", "callback_data": "sg:one"}]]
+        self.api.send(cid, "Где искать? В скобках — число судов с известным адресом сайта. "
+                           "По каждому суду бот пришлёт капчу.", buttons=rows)
+
+    def start_site_search(self, cid, criteria, court_ids, find_card_for=None, saved_id=None):
+        self.state[cid] = {"mode": "captcha", "criteria": dict(criteria), "courts": court_ids, "idx": 0,
+                           "results": [], "skipped": [], "errors": [], "session": sudrf.Session(),
+                           "find_card_for": find_card_for, "saved_id": saved_id, "attempts": 0}
+        crit = ", ".join(f"{dict(SEARCH_CRITERIA).get(k, k)}: {v}" for k, v in criteria.items()
+                         if k in dict(SEARCH_CRITERIA))
+        if criteria.get("entry_from"):
+            crit += f"; поступление {criteria['entry_from']}–{criteria.get('entry_to', '')}"
+        self.api.send(cid, f"Ищу ({e(crit)}) в судах: {len(court_ids)}.\nНа каждую капчу ответьте цифрами; "
+                           "/skip — пропустить суд, /stop — прекратить.")
+        self.search_next(cid)
+
+    def search_next(self, cid):
+        st = self.state.get(cid)
+        if not st:
+            return
+        while st["idx"] < len(st["courts"]):
+            court = self.db.court(st["courts"][st["idx"]])
+            st["court_name"] = court["name"]
+            delo_id = sudrf.DELO_IDS[CATEGORIES[0]]
+            try:
+                html = st["session"].get(sudrf.search_form_url(court["url"], delo_id))
+            except sudrf.SudrfError as ex:
+                st["errors"].append(f"{court['name']}: {ex}"); st["idx"] += 1; continue
+            png, cap_id = sudrf.extract_captcha(html)
+            st["cap_id"] = cap_id
+            if png:
+                self.api.photo(cid, png, caption=f"Суд {st['idx'] + 1} из {len(st['courts'])}: {court['name']}.\n"
+                                                 "Ответьте цифрами с картинки.")
+                return
+            return self.search_submit(cid, st, "")
+        self.search_done(cid, st)
+
+    def search_submit(self, cid, st, code):
+        court = self.db.court(st["courts"][st["idx"]])
+        delo_id = sudrf.DELO_IDS[CATEGORIES[0]]
+        url = sudrf.search_url(court["url"], delo_id, captcha=code,
+                               captchaid=st["session"].captcha_id(st.get("cap_id")), **st["criteria"])
+        try:
+            rows = sudrf.parse_search(st["session"].get(url), url)
+        except sudrf.SudrfError as ex:
+            if "проверочный код" in str(ex) and st["attempts"] < 2:
+                st["attempts"] += 1
+                self.api.send(cid, "Код не принят сайтом, пришлю новую картинку.")
+                return self.search_next(cid)
+            st["errors"].append(f"{court['name']}: {ex}")
+            rows = []
+        st["attempts"] = 0
+        for r in rows:
+            st["results"].append((court["id"], court["name"], r))
+        st["idx"] += 1
+        self.search_next(cid)
+
+    def search_done(self, cid, st):
+        results = st["results"]
+        if st.get("find_card_for"):
+            case_id = st["find_card_for"]
+            c = self.db.case(case_id)
+            row = monitor.pick_row([r for _, _, r in results], number=c["number"])
+            self.state.pop(cid, None)
+            if not row:
+                return self.api.send(cid, "Карточку дела однозначно определить не удалось. Добавьте ссылку на неё в программе.")
+            self.db.update_case_fields(case_id, url=row.url)
+            return self.run_check(cid, [case_id])
+        known = set()
+        if st.get("saved_id"):
+            srow = self.db.conn.execute("SELECT * FROM saved_searches WHERE id = ?", (st["saved_id"],)).fetchone()
+            known = set(json.loads(srow["known"] or "[]"))
+            all_urls = sorted(known | {r.url for _, _, r in results})
+            self.db.conn.execute("UPDATE saved_searches SET known = ?, last_run = ? WHERE id = ?",
+                                 (json.dumps(all_urls), datetime.now().strftime("%Y-%m-%d %H:%M"), st["saved_id"]))
+            self.db.commit()
+            results = [x for x in results if x[2].url not in known]
+        st["results"] = results
+        monitored = {c["url"] for c in self.db.cases() if c["url"]}
+        head = f"<b>Поиск завершён.</b> Найдено{' новых' if st.get('saved_id') else ''} дел: {len(results)}."
+        if st["skipped"]:
+            head += f"\nПропущено судов: {len(st['skipped'])}."
+        if st["errors"]:
+            head += "\nОшибки:\n" + "\n".join("• " + e(x) for x in st["errors"][:10])
+        if len(results) > LIMIT:
+            self.api.document(cid, xlsx_rows(
+                ["Суд", "Номер дела", "Поступило", "Категория / стороны", "Судья", "Решение", "Дата решения", "Ссылка"],
+                [(n, r.number, r.entry_date, r.parties, r.judge, r.decision, r.decision_date, r.url) for _, n, r in results],
+                "Поиск"), f"Поиск {datetime.now():%Y-%m-%d %H-%M}.xlsx", caption=head.replace("<b>", "").replace("</b>", ""))
+            head = f"Первые {LIMIT} результатов:"
+        self.api.send(cid, head)
+        for i, (court_id, name, r) in enumerate(results[:LIMIT]):
+            mark = "\n✅ уже в мониторинге" if r.url in monitored else ""
+            text = (f"<b>{e(r.number)}</b> — {e(name)}\nпоступило {e(r.entry_date)}; судья {e(r.judge)}\n"
+                    f"{e(r.parties)}" + (f"\nРешение: {e(r.decision)} ({e(r.decision_date)})" if r.decision else "") + mark)
+            btn = [[{"text": "Открыть на сайте", "url": r.url}]]
+            if r.url not in monitored:
+                btn[0].insert(0, {"text": "В мониторинг", "callback_data": f"sa:{i}"})
+            self.api.send(cid, text, buttons=btn)
+        st["mode"] = "search_results"
+        if not st.get("saved_id"):
+            self.api.send(cid, "Сохранить этот запрос? При повторном выполнении бот покажет только новые дела.",
+                          buttons=[[{"text": "Сохранить запрос", "callback_data": "ss:1"}]])
+
+    def add_from_results(self, cid, st, i):
+        if not st or i >= len(st.get("results", [])):
+            return self.api.send(cid, "Результаты поиска устарели. Повторите поиск.")
+        court_id, name, r = st["results"][i]
+        data = {"category": CATEGORIES[0], "court_id": court_id, "url": r.url, "number": r.number,
+                "parties": r.parties.replace("\n", "; "), "state": "В производстве", "monitored": 1}
+        self.ask_client(cid, data)
+
+    # ---------- сохранённые запросы ----------
+    def save_search(self, cid, st, title):
+        self.db.conn.execute(
+            "INSERT INTO saved_searches(title, params, courts, known, created_at) VALUES (?,?,?,?,?)",
+            (title[:100], json.dumps(st["criteria"], ensure_ascii=False), json.dumps(st["courts"]),
+             json.dumps(sorted({r.url for _, _, r in st["results"]})), datetime.now().strftime("%Y-%m-%d %H:%M")))
+        self.db.commit()
+        self.state.pop(cid, None)
+        self.api.send(cid, f"Запрос «{e(title)}» сохранён. Выполнить повторно: /saved")
+
+    def cmd_saved(self, cid):
+        rows = self.db.conn.execute("SELECT * FROM saved_searches ORDER BY id").fetchall()
+        if not rows:
+            return self.api.send(cid, "Сохранённых запросов нет. Сохранить запрос можно после поиска /search.")
+        lines, btn = ["<b>Сохранённые запросы</b>"], []
+        for r in rows:
+            lines.append(f"• {e(r['title'])} — судов: {len(json.loads(r['courts']))}; последний запуск: {e(r['last_run'] or r['created_at'])}")
+            btn.append([{"text": f"Выполнить: {r['title'][:30]}", "callback_data": f"sv:{r['id']}"},
+                        {"text": "Удалить", "callback_data": f"sd:{r['id']}"}])
+        self.api.send(cid, "\n".join(lines), buttons=btn)
+
+    def run_saved(self, cid, sid):
+        r = self.db.conn.execute("SELECT * FROM saved_searches WHERE id = ?", (sid,)).fetchone()
+        if not r:
+            return self.api.send(cid, "Запрос не найден.")
+        self.start_site_search(cid, json.loads(r["params"]), json.loads(r["courts"]), saved_id=sid)
+
+
+# ---------- общие функции для программы и бота ----------
+def run_checks(ids):
+    db = Database(db_path())
+    session = sudrf.Session()
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0}
+    for cid in ids:
+        c = db.case(cid)
+        label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
+        try:
+            changes = monitor.check_case(session, db, c)
+            c = db.case(cid)  # номер мог появиться после первой загрузки
+            label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
+            for ch in changes:
+                res["changes"].append((label, c["client"], ch))
+            res["checked"] += 1
+        except monitor.NeedsCaptcha:
+            res["need_card"].append(cid)
+        except sudrf.SudrfError as ex:
+            res["errors"].append(f"{label}: {ex}")
+        except Exception as ex:  # noqa
+            res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
+    return res
+
+
+def broadcast_changes(api, db, res):
+    """Немедленные уведомления об изменениях во все разрешённые чаты."""
+    if not res.get("changes"):
+        return
+    lines = ["<b>Изменения по делам</b>"]
+    for label, client, ch in res["changes"]:
+        lines.append(f"• <b>{e(label)}</b>{' [' + e(client) + ']' if client else ''}: {e(ch)}")
+    text = "\n".join(lines)
+    for chat_id in db.tg_recipients():
+        try:
+            api.send(chat_id, text)
+        except TgError as ex:
+            log(f"Не удалось отправить уведомление в {chat_id}: {ex}")
+
+
+def broadcast_summary(api, db):
+    text = summary_text(db)
+    for chat_id in db.tg_recipients():
+        try:
+            api.send(chat_id, text)
+        except TgError as ex:
+            log(f"Не удалось отправить сводку в {chat_id}: {ex}")
