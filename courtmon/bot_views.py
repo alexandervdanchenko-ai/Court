@@ -161,6 +161,8 @@ def case_buttons(c):
             [{"text": "Проверить сейчас", "callback_data": f"ck:{cid}"},
              {"text": "Выключить отслеживание" if c["monitored"] else "Включить отслеживание",
               "callback_data": f"mt:{cid}"}]]
+    if c["uid"]:
+        rows.append([{"text": "Найти в апелляции по УИД", "callback_data": f"ap:{cid}"}])
     if c["url"]:
         rows.append([{"text": "Открыть на сайте суда", "url": c["url"]}])
     return rows

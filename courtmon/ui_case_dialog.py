@@ -92,6 +92,10 @@ class CaseDialog(QDialog):
         self.number.setText(p.get("number", ""))
         self.url.setText(p.get("url", ""))
         self.parties.setPlainText(p.get("parties", ""))
+        if p.get("instance"):
+            self.instance.setCurrentText(p["instance"])
+        if p.get("client"):
+            self.client.setText(p["client"])
 
     def _recognize(self, text):
         r = detect(text)
@@ -119,6 +123,9 @@ class CaseDialog(QDialog):
                 parts.append("суд определён по адресу сайта")
             if "delo_id=1540005" in r["url"]:
                 self.category.setCurrentIndex(0)
+            if "delo_id=5&" in r["url"] or r["url"].endswith("delo_id=5"):
+                self.category.setCurrentIndex(0)
+                self.instance.setCurrentText("Апелляция")
         if r["platform"]:
             parts.append("сайт: " + ("mos-gorsud.ru" if r["platform"] == "mos-gorsud" else "sudrf.ru"))
         self.hint.setText("Распознано: " + ", ".join(parts) + ". Проверьте суд и категорию.")

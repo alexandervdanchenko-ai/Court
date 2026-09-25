@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from .courts_seed import KNOWN_URLS, seed
+from .courts_seed import KNOWN_URLS, MO_SITES, MSK_SITES, court_level, seed
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS courts (
@@ -116,10 +116,42 @@ class Database:
             self.conn.executemany(
                 "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
             )
-        # уточнённые адреса сайтов (проверены на образцах страниц)
+        self._migrate()
+        self.conn.commit()
+
+    def _migrate(self):
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(courts)")}
+        if "level" not in cols:
+            self.conn.execute("ALTER TABLE courts ADD COLUMN level TEXT")
+        if "vnkod" not in cols:
+            self.conn.execute("ALTER TABLE courts ADD COLUMN vnkod TEXT")
+        for r in self.conn.execute("SELECT id, name FROM courts WHERE level IS NULL").fetchall():
+            self.conn.execute("UPDATE courts SET level = ? WHERE id = ?", (court_level(r["name"]), r["id"]))
+        if self.get_setting("sites_v2") == "1":
+            return
+        # уточнённые адреса сайтов; адреса, введённые пользователем вручную, не перезаписываются
+        def norm(x):
+            return (x or "").lower().replace("ё", "е")
+        courts = self.conn.execute("SELECT * FROM courts").fetchall()
+
+        def set_url(match_prefix, region, full_name, url):
+            found = [c for c in courts if c["region"] == region and norm(c["name"]).startswith(norm(match_prefix))]
+            if found:
+                c = found[0]
+                if not (c["url"] or "").strip() or c["platform"] == "mos-gorsud":
+                    self.conn.execute("UPDATE courts SET url = ?, platform = 'sudrf' WHERE id = ?", (url, c["id"]))
+            else:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,'district')",
+                    (full_name, region, "sudrf", url))
         for name, url in KNOWN_URLS.items():
             self.conn.execute("UPDATE courts SET url = ? WHERE name = ? AND COALESCE(url, '') = ''", (url, name))
-        self.conn.commit()
+        for name, dom in MO_SITES:
+            set_url(name.split()[0], "Московская область", f"{name} суд Московской области", f"https://{dom}.mo.sudrf.ru")
+        for name, dom in MSK_SITES:
+            set_url(name, "г. Москва", f"{name} районный суд г. Москвы", f"https://{dom}.msk.sudrf.ru")
+        self.conn.execute("UPDATE courts SET vnkod = '50OS0000' WHERE url LIKE '%oblsud.mo.sudrf.ru%' AND vnkod IS NULL")
+        self.set_setting("sites_v2", "1")
 
     # --- суды ---
     def courts(self, only_enabled=False):
@@ -131,13 +163,13 @@ class Database:
 
     def add_court(self, name, region, platform, url):
         self.conn.execute(
-            "INSERT INTO courts(name, region, platform, url, enabled) VALUES (?,?,?,?,1)",
-            (name, region, platform, url),
+            "INSERT INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,?)",
+            (name, region, platform, url, court_level(name)),
         )
         self.conn.commit()
 
     def update_court(self, court_id, **fields):
-        allowed = {"name", "region", "platform", "url", "enabled"}
+        allowed = {"name", "region", "platform", "url", "enabled", "level", "vnkod"}
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
             return
@@ -190,8 +222,10 @@ class Database:
         return self.conn.execute("SELECT * FROM courts WHERE id = ?", (court_id,)).fetchone()
 
     def court_by_host(self, host):
+        from urllib.parse import urlparse
+        host = (host or "").lower()
         for c in self.courts():
-            if c["url"] and host and host.lower() in c["url"].lower():
+            if c["url"] and host and urlparse(c["url"]).netloc.lower() == host:
                 return c
         return None
 

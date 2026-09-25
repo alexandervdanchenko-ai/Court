@@ -15,7 +15,7 @@ from .constants import CATEGORIES, PLATFORMS
 from .export import export
 from .paths import app_dir
 from .ui_case_dialog import CaseDialog, DT_FMT
-from .monitor import case_folder
+from .monitor import case_folder, add_linked_case
 from .ui_check import EventsDialog, SearchDialog, find_card_interactive
 from .ui_settings import SettingsTab
 from .service import Service, setting
@@ -53,6 +53,7 @@ class CasesTab(QWidget):
         tb2 = QToolBar()
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
+                           ("Найти в апелляции (по УИД)", self.find_appeal),
                            (None, None), ("Поиск дел по фамилии", self.search_cases)]:
             if text is None:
                 tb2.addSeparator(); continue
@@ -212,6 +213,31 @@ class CasesTab(QWidget):
             return
         if find_card_interactive(self, self.db, cid):
             self._check([cid])
+
+    def find_appeal(self):
+        cid = self.current_id()
+        if cid is None:
+            return
+        from PySide6.QtWidgets import QApplication
+        from . import monitor, sudrf
+        c = self.db.case(cid)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            found = monitor.find_other_instances(sudrf.Session(), self.db, c)
+        except sudrf.SudrfError as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Поиск в апелляции", str(ex)); return
+        QApplication.restoreOverrideCursor()
+        if not found:
+            QMessageBox.information(self, "Поиск в апелляции",
+                                    "В апелляционных судах дел с этим УИД, которых ещё нет в реестре, не найдено.")
+            return
+        text = "\n".join(f"• {card.number} — {court['name']} ({card.title})" for court, url, card in found)
+        if QMessageBox.question(self, "Найдено в апелляции", f"Найдено:\n{text}\n\nДобавить в мониторинг?") != QMessageBox.Yes:
+            return
+        ids = [add_linked_case(self.db, c, court, url, card) for court, url, card in found]
+        self.refresh()
+        self._check(ids)
 
     def search_cases(self):
         d = SearchDialog(self.db, self)

@@ -28,9 +28,10 @@ class CaptchaDialog(QDialog):
         self.code.setFocus()
 
 
-def run_search(parent, session, court, delo_id, *, name="", number="", uid=""):
+def run_search(parent, session, court, kart=None, **criteria):
     """Поиск в одном суде (с капчей). Возвращает список SearchRow или None, если суд пропущен."""
-    form_url = sudrf.search_form_url(court["url"], delo_id)
+    kart = kart or sudrf.default_kartoteka(court["level"])
+    form_url = sudrf.search_form_url(court["url"], kart)
     for attempt in range(3):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -44,8 +45,8 @@ def run_search(parent, session, court, delo_id, *, name="", number="", uid=""):
             if not d.exec():
                 return None
             code = d.code.text().strip()
-        url = sudrf.search_url(court["url"], delo_id, name=name, number=number, uid=uid,
-                               captcha=code, captchaid=session.captcha_id(cid))
+        url = sudrf.search_url(court["url"], kart, captcha=code, captchaid=session.captcha_id(cid),
+                               **{k: v for k, v in criteria.items() if v})
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             html = session.get(url)
@@ -72,16 +73,15 @@ def find_card_interactive(parent, db, case_id):
     if court["platform"] != "sudrf":
         QMessageBox.information(parent, "Пока недоступно", "Поиск на mos-gorsud.ru будет подключён после получения образцов страниц.")
         return False
-    delo_id = sudrf.DELO_IDS.get(c["category"])
-    if not delo_id:
+    if c["category"] != "Гражданское дело (ГПК РФ)":
         QMessageBox.information(parent, "Пока недоступно",
-                                "Для этой категории ещё не подтверждён код картотеки сайта. Вставьте в карточку дела "
+                                "Поиск пока настроен для гражданских дел. Вставьте в карточку дела "
                                 "ссылку на страницу дела — проверка по ссылке работает для всех категорий.")
         return False
     session = sudrf.Session()
     number = (c["number"] or "").split("~")[0].strip()
     try:
-        rows = run_search(parent, session, court, delo_id, number="" if c["uid"] else number, uid=c["uid"] or "")
+        rows = run_search(parent, session, court, number="" if c["uid"] else number, uid=c["uid"] or "")
     except sudrf.SudrfError as e:
         QMessageBox.warning(parent, "Ошибка", str(e)); return False
     if rows is None:
@@ -134,15 +134,24 @@ class SearchDialog(QDialog):
         self.db = db
         self.setWindowTitle("Поиск дел по фамилии или наименованию")
         self.resize(1150, 680)
-        self.query = QLineEdit(); self.query.setPlaceholderText("Фамилия или наименование организации (например: Глухов, ИНЖСИСТЕМС)")
-        self.category = QComboBox(); self.category.addItems(list(sudrf.DELO_IDS))
+        self.query = QLineEdit(); self.query.setPlaceholderText("Значение для поиска (например: Глухов, ИНЖСИСТЕМС, 7700000000)")
+        self.crit = QComboBox()
+        for k, t in [("name", "Фамилия / наименование"), ("inn", "ИНН"), ("ogrn", "ОГРН"), ("ogrnip", "ОГРНИП"),
+                     ("number", "Номер дела"), ("uid", "УИД"), ("number_i", "Номер дела в 1-й инстанции (апелляция)")]:
+            self.crit.addItem(t, k)
+        self.date_from = QLineEdit(); self.date_from.setPlaceholderText("поступило с (ДД.ММ.ГГГГ)")
+        self.date_to = QLineEdit(); self.date_to.setPlaceholderText("по (ДД.ММ.ГГГГ)")
         go = QPushButton("Искать"); go.clicked.connect(self.search)
-        top = QHBoxLayout(); top.addWidget(self.query, 3); top.addWidget(self.category, 1); top.addWidget(go)
+        top = QHBoxLayout(); top.addWidget(self.crit, 1); top.addWidget(self.query, 3)
+        top.addWidget(self.date_from); top.addWidget(self.date_to); top.addWidget(go)
 
         self.courts = QListWidget()
-        avail = lambda c: c["platform"] == "sudrf" and bool(c["url"])
+        avail = lambda c: c["platform"] == "sudrf" and bool(c["url"]) and c["level"] != "cassation"
         for c in sorted(db.courts(only_enabled=True), key=lambda c: not avail(c)):
-            it = QListWidgetItem(c["name"] + ("" if c["url"] else "  (адрес сайта не указан)"))
+            note = "" if c["url"] else "  (адрес сайта не указан)"
+            if c["level"] == "cassation":
+                note = "  (поиск в кассации — после получения образцов страниц)"
+            it = QListWidgetItem(c["name"] + note)
             it.setData(Qt.UserRole, c["id"])
             ok = c["platform"] == "sudrf" and bool(c["url"])
             it.setFlags((it.flags() | Qt.ItemIsUserCheckable) if ok else Qt.NoItemFlags)
@@ -164,7 +173,8 @@ class SearchDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
-                             "Каждый сайт запрашивает собственный проверочный код."))
+                             "Каждый сайт запрашивает собственный проверочный код. В районных и городских судах поиск идёт "
+                             "по картотеке первой инстанции, в Московском областном суде — по апелляционной."))
         lay.addWidget(self.courts); lay.addWidget(self.table); lay.addWidget(self.status); lay.addWidget(add)
         self.rows = []
 
@@ -172,7 +182,9 @@ class SearchDialog(QDialog):
         q = self.query.text().strip()
         if len(q) < 3:
             QMessageBox.information(self, "Поиск", "Введите не менее трёх символов."); return
-        delo_id = sudrf.DELO_IDS[self.category.currentText()]
+        key = self.crit.currentData()
+        criteria = {key: q.upper() if key == "uid" else q,
+                    "entry_from": self.date_from.text().strip(), "entry_to": self.date_to.text().strip()}
         session = sudrf.Session()
         self.rows = []; self.table.setRowCount(0)
         errors = []
@@ -183,7 +195,9 @@ class SearchDialog(QDialog):
             court = self.db.court(it.data(Qt.UserRole))
             self.status.setText(f"Поиск: {court['name']}…"); QApplication.processEvents()
             try:
-                found = run_search(self, session, court, delo_id, name=q)
+                if key == "number_i" and court["level"] != "regional":
+                    continue
+                found = run_search(self, session, court, **criteria)
             except sudrf.SudrfError as e:
                 errors.append(f"{court['name']}: {e}"); continue
             for r in found or []:
@@ -202,6 +216,7 @@ class SearchDialog(QDialog):
         court, row = self.rows[r]
         self.add_requested.emit({
             "court_id": court["id"], "url": row.url, "number": row.number,
-            "category": self.category.currentText(),
+            "category": "Гражданское дело (ГПК РФ)",
+            "instance": "Апелляция" if court["level"] == "regional" else "Первая инстанция",
             "parties": row.parties.replace("\n", "; "),
         })
