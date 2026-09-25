@@ -1,0 +1,129 @@
+"""Пакетное добавление дел по списку ссылок (из вставленного текста, файла .txt/.csv или .xlsx)."""
+import csv
+import io
+import re
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import kartoteki as K
+from . import monitor, sudrf
+
+URL_RE = re.compile(r"https?://[^\s<>\"';|]+", re.I)
+SEP_RE = re.compile(r"\s*[;\t|]\s*")
+
+
+def case_key(url):
+    """Ключ для поиска повторов: сайт суда + идентификатор карточки."""
+    p = urlparse(url)
+    q = parse_qs(p.query)
+    host = p.netloc.lower().replace("--", ".").removeprefix("www.")
+    ident = (q.get("case_id") or q.get("case_uid") or [p.path + p.query])[0]
+    return f"{host}|{ident}"
+
+
+def parse_lines(text):
+    """Строки вида «ссылка», «ссылка ; доверитель», «ссылка ; доверитель ; процессуальный статус».
+    В строке может быть и просто текст со ссылкой внутри (например, скопированный из письма)."""
+    items = []
+    for line in (text or "").splitlines():
+        m = URL_RE.search(line)
+        if not m:
+            continue
+        url = m.group(0).rstrip(".,)")
+        after = line[m.end():]
+        # доверитель и статус берутся, только если отделены от ссылки знаком «;», «|» или табуляцией
+        parts = [x.strip() for x in SEP_RE.split(after.rstrip())[1:] if x.strip()] if re.match(r"\s*[;\t|]", after) else []
+        parts = [p for p in parts if not URL_RE.search(p)]
+        items.append({"url": url, "client": parts[0] if parts else "", "status": parts[1] if len(parts) > 1 else ""})
+    return items
+
+
+def read_file(path):
+    """Текст из .txt/.csv или строки таблицы .xlsx (столбцы: ссылка, доверитель, статус — в любом порядке;
+    ссылка распознаётся сама)."""
+    p = Path(path)
+    if p.suffix.lower() in (".xlsx", ".xlsm"):
+        from openpyxl import load_workbook
+        wb = load_workbook(p, read_only=True, data_only=True)
+        lines = []
+        for ws in wb.worksheets:
+            for row in ws.iter_rows(values_only=True):
+                cells = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                url = next((c for c in cells if URL_RE.search(c)), None)
+                if url:
+                    others = [c for c in cells if c is not url]
+                    lines.append(" ; ".join([URL_RE.search(url).group(0)] + others[:2]))
+        return "\n".join(lines)
+    raw = p.read_bytes()
+    for enc in ("utf-8-sig", "cp1251"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if p.suffix.lower() == ".csv":
+        rows = csv.reader(io.StringIO(text), delimiter=";" if text.count(";") >= text.count(",") else ",")
+        return "\n".join(" ; ".join(c.strip() for c in r if c.strip()) for r in rows)
+    return text
+
+
+def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda: False):
+    """Добавляет дела; возвращает список результатов (ссылка, итог, суд, номер, id дела).
+    Повторы (уже в реестре или повторённые в списке) пропускаются."""
+    known = {case_key(c["url"]): c for c in db.cases() if c["url"]}
+    session = sudrf.Session()
+    results, seen = [], set()
+    n = len(items)
+    for i, it in enumerate(items, 1):
+        if stop():
+            results.append((it["url"], "не обработано (остановлено)", "", "", None))
+            continue
+        url = sudrf.https(it["url"].strip())
+        key = case_key(url)
+        progress(i, n, url)
+        if key in seen:
+            results.append((url, "повтор в списке — пропущено", "", "", None))
+            continue
+        seen.add(key)
+        if key in known:
+            c = known[key]
+            results.append((url, "уже есть в реестре", c["court_name"] or "", c["number"] or "", c["id"]))
+            continue
+        host = urlparse(url).netloc.lower()
+        if not host.endswith("sudrf.ru"):
+            results.append((url, "не поддерживается: сайт не на платформе sudrf.ru", "", "", None))
+            continue
+        if not sudrf.is_card_url(url):
+            results.append((url, "это не ссылка на карточку дела (нужна страница дела с параметром case_id)", "", "", None))
+            continue
+        try:
+            card = sudrf.parse_card(session.get(url), url)
+        except sudrf.SudrfError as ex:
+            results.append((url, f"ошибка: {ex}", "", "", None))
+            continue
+        court = db.court_by_host(host) or db.ensure_court(url, card)
+        kind, inst = K.classify_title(card.title)
+        cid = db.save_case({
+            "category": K.KINDS.get(kind, K.KINDS["civil"]), "court_id": court["id"] if court else None,
+            "number": card.number, "uid": card.uid, "url": url,
+            "client": it.get("client") or defaults.get("client", ""),
+            "status": it.get("status") or defaults.get("status", ""),
+            "instance": K.INSTANCES.get(inst, "Первая инстанция"), "state": "В производстве",
+            "parties": "; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties),
+            "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
+        })
+        try:
+            monitor.apply_card(db, db.case(cid), card, session)   # движение, состояние, заседание, акты
+        except Exception as ex:  # noqa
+            results.append((url, f"добавлено, но сведения загружены не полностью: {ex}", court["name"] if court else "", card.number, cid))
+            continue
+        known[key] = db.case(cid)
+        results.append((url, "добавлено", court["name"] if court else "", card.number, cid))
+    return results
+
+
+def summary(results):
+    added = sum(1 for r in results if r[1] == "добавлено" or r[1].startswith("добавлено,"))
+    dup = sum(1 for r in results if r[1].startswith(("уже есть", "повтор")))
+    err = len(results) - added - dup
+    return f"Добавлено: {added}; уже были в реестре или повторялись: {dup}; не добавлено: {err}."

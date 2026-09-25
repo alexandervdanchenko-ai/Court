@@ -52,7 +52,7 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /search — поиск в картотеках (гражданские, административные, уголовные, материалы; первая инстанция, апелляция, кассация) по фамилии/наименованию, ИНН, ОГРН, номеру, УИД, номеру дела 1-й инстанции, с периодом; если сайт требует капчу — бот пришлёт её, ответьте цифрами
 Дело в разных инстанциях показывается одной цепочкой: «I инстанция → апелляция → кассация»; кнопка «Найти другие инстанции» ищет его по УИД
 /saved — сохранённые запросы: повторный поиск показывает только новые дела
-/add <i>ссылка | УИД | номер</i> — добавить дело в мониторинг
+/add <i>ссылка | УИД | номер</i> — добавить дело в мониторинг; несколько ссылок — каждая с новой строки (после ссылки можно через «;» указать доверителя и статус)
 /check — проверить все дела сейчас
 
 <b>Уведомления</b>: об изменениях — сразу; сводка — ежедневно утром.
@@ -502,6 +502,10 @@ class Bot:
     # ---------- добавление дела ----------
     def cmd_add(self, chat, frm, arg):
         cid = chat["id"]
+        from . import batch
+        many = batch.parse_lines(arg or "")
+        if len(many) > 1:
+            return self.add_batch(cid, many)
         if not arg:
             self.state[cid] = {"mode": "add"}
             return self.api.send(cid, "Ответьте ссылкой на карточку дела, УИД или номером дела.", force_reply=True)
@@ -528,6 +532,25 @@ class Bot:
         self.state[cid] = {"mode": "add_court", "data": data}
         self.api.send(cid, "Ответьте частью наименования суда (например: Красногорский, Бутырский, Второй кассационный).",
                       force_reply=True)
+
+    def add_batch(self, cid, items):
+        """Несколько ссылок в одном сообщении: /add и ссылки, каждая с новой строки (можно «ссылка ; доверитель ; статус»)."""
+        from . import batch
+        self.api.send(cid, f"Добавляю дел: {len(items)}. Это займёт около {max(1, len(items) * 4 // 60)} мин.; итог пришлю.")
+
+        def work():
+            db = Database(db_path())
+            res = batch.add_many(db, items, {"monitored": True})
+            text = "<b>Пакетное добавление</b>\n" + e(batch.summary(res))
+            if len(res) <= LIMIT:
+                text += "\n" + "\n".join(f"• {e(n or u[:60])} — {e(r)}" for u, r, c, n, _ in res)
+                self.api.send(cid, text)
+            else:
+                self.api.send(cid, text)
+                self.api.document(cid, xlsx_rows(["Результат", "Суд", "Номер дела", "Ссылка"],
+                                                 [(r, c, n, u) for u, r, c, n, _ in res], "Добавление"),
+                                  f"Добавление дел {datetime.now():%Y-%m-%d %H-%M}.xlsx")
+        threading.Thread(target=work, daemon=True).start()
 
     def ask_client(self, cid, data):
         self.state[cid] = {"mode": "add_client", "data": data}

@@ -43,7 +43,8 @@ class CasesTab(QWidget):
         self.db = db
         self.svc = service
         tb = QToolBar()
-        for text, slot in [("Добавить дело", self.add_case), ("Изменить", self.edit_case),
+        for text, slot in [("Добавить дело", self.add_case), ("Добавить несколько…", self.add_many),
+                           ("Изменить", self.edit_case),
                            ("Удалить", self.delete_case), (None, None),
                            ("Открыть на сайте суда", self.open_url), ("Папка дела", self.open_folder),
                            (None, None), ("Выгрузить в Excel", self.export_excel)]:
@@ -151,6 +152,14 @@ class CasesTab(QWidget):
             self.refresh()
             if d.result_data["monitored"]:
                 self._check([cid])
+
+    def add_many(self):
+        from .ui_batch import BatchDialog
+        d = BatchDialog(self)
+        d.exec()
+        self.refresh()
+        if d.added_ids:
+            self.window().statusBar().showMessage(f"Добавлено дел: {len(d.added_ids)}")
 
     def edit_case(self, *_):
         cid = self.current_id()
