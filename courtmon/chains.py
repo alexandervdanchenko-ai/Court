@@ -1,0 +1,169 @@
+"""Цепочки дел: одно и то же дело в первой инстанции, апелляции и кассации.
+
+Связь устанавливается (в порядке надёжности):
+  1) вручную пользователем;
+  2) по совпадению нормализованного УИД (УИД при переходе в вышестоящую инстанцию не меняется);
+  3) по сведениям карточки вышестоящего суда о рассмотрении в нижестоящем суде (номер дела и суд первой инстанции);
+  4) эвристически — при отсутствии УИД: тот же доверитель, совпадение сторон, суд вышестоящей инстанции
+     соответствует региону, дата поступления в вышестоящую инстанцию не раньше, чем в нижестоящую.
+     Такая связь помечается как предположительная; её можно подтвердить или разорвать вручную.
+"""
+import re
+from datetime import datetime
+
+from .kartoteki import INSTANCE_NUM, normalize_uid
+
+BASIS = {"manual": "вручную", "uid": "по УИД", "lower": "по номеру дела нижестоящего суда", "heur": "предположительно (стороны, суд, даты)"}
+ROLE_WORDS = {"истец", "ответчик", "заявитель", "третье", "лицо", "представитель", "истца", "ответчика", "ооо", "ао", "пао",
+              "зао", "оао", "ип", "гу", "фгуп", "мку", "гбу", "лица", "(заявитель)", "административный", "заинтересованное"}
+
+
+def numbers(n: str):
+    """Номер дела и его варианты: «2-1370/2026 (2-11641/2025;) ~ М-8305/2025» -> {2-1370/2026, 2-11641/2025}.
+    Номер материала (М-…) в сопоставлении не участвует."""
+    if not n:
+        return set()
+    n = n.lower().replace(" ", "")
+    main = n.split("~")[0]
+    out = set()
+    for part in re.findall(r"[0-9а-яa-z]{1,4}[-/][0-9/\-]+/\d{4}", main):
+        part = re.sub(r"^0(?=\d)", "", part)   # «02-4855/2026» и «2-4855/2026» — один номер
+        out.add(part)
+    return out
+
+
+def court_stem(name: str) -> str:
+    w = (name or "").lower().replace("ё", "е").split()
+    return w[0][:6] if w else ""
+
+
+def party_tokens(text: str):
+    toks = set()
+    for w in re.findall(r"[А-ЯЁA-Z][а-яёa-z\-]{2,}|[А-ЯЁA-Z]{3,}", text or ""):
+        wl = w.lower().replace("ё", "е")
+        if wl not in ROLE_WORDS:
+            toks.add(wl)
+    return toks
+
+
+def inst_num(c):
+    return INSTANCE_NUM.get(c["instance"] or "", 1)
+
+
+def _date(s):
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime((s or "")[:10], fmt)
+        except ValueError:
+            pass
+    return None
+
+
+class _DSU:
+    def __init__(self):
+        self.p = {}
+
+    def find(self, x):
+        self.p.setdefault(x, x)
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.p[max(ra, rb)] = min(ra, rb)
+
+
+def build(db, cases=None):
+    """Возвращает (chain_of: id -> корень цепочки, basis: id -> основание связи)."""
+    cases = cases if cases is not None else db.cases()
+    dsu, basis = _DSU(), {}
+    solo = {c["id"] for c in cases if (c["chain_override"] or "").startswith("SOLO")}
+    for c in cases:
+        dsu.find(c["id"])
+    # 1. вручную
+    groups = {}
+    for c in cases:
+        o = c["chain_override"] or ""
+        if o.startswith("LINK:"):
+            groups.setdefault(o, []).append(c["id"])
+    for ids in groups.values():
+        for i in ids[1:]:
+            dsu.union(ids[0], i)
+        for i in ids:
+            basis[i] = "manual"
+    auto = [c for c in cases if c["id"] not in solo]
+    # 2. УИД
+    by_uid = {}
+    for c in auto:
+        u = normalize_uid(c["uid"] or "")
+        if u:
+            by_uid.setdefault(u, []).append(c["id"])
+    for ids in by_uid.values():
+        for i in ids[1:]:
+            dsu.union(ids[0], i)
+        if len(ids) > 1:
+            for i in ids:
+                basis.setdefault(i, "uid")
+    # 3. номер дела нижестоящего суда из карточки вышестоящего
+    for a in auto:
+        fi = numbers(a["fi_number"])
+        if not fi:
+            continue
+        for b in auto:
+            if b["id"] == a["id"] or inst_num(b) >= inst_num(a):
+                continue
+            if fi & numbers(b["number"]) and (not a["fi_court"] or court_stem(a["fi_court"]) == court_stem(b["court_name"])):
+                if dsu.find(a["id"]) != dsu.find(b["id"]):
+                    dsu.union(a["id"], b["id"])
+                    basis.setdefault(a["id"], "lower"); basis.setdefault(b["id"], "lower")
+    # 4. эвристика при отсутствии УИД
+    for a in auto:
+        for b in auto:
+            if a["id"] >= b["id"] or inst_num(a) == inst_num(b):
+                continue
+            if a["uid"] and b["uid"]:
+                continue   # оба УИД известны и различны — это разные дела
+            if dsu.find(a["id"]) == dsu.find(b["id"]):
+                continue
+            lo, hi = (a, b) if inst_num(a) < inst_num(b) else (b, a)
+            if not lo["client"] or (lo["client"] or "").strip().lower() != (hi["client"] or "").strip().lower():
+                continue
+            common = party_tokens(lo["parties"]) & party_tokens(hi["parties"])
+            if len(common) < 2:
+                continue
+            dl, dh = _date(lo["entry_date"]), _date(hi["entry_date"])
+            if dl and dh and dh < dl:
+                continue
+            if lo["court_region"] and hi["court_region"] and hi["court_region"] not in (lo["court_region"], "Кассация"):
+                continue
+            dsu.union(lo["id"], hi["id"])
+            basis.setdefault(lo["id"], "heur"); basis.setdefault(hi["id"], "heur")
+    chain_of = {c["id"]: dsu.find(c["id"]) for c in cases}
+    return chain_of, basis
+
+
+def members(db, case_id):
+    """Дела цепочки, упорядоченные по инстанциям, и основание связи для каждого."""
+    cases = db.cases()
+    chain_of, basis = build(db, cases)
+    root = chain_of.get(case_id)
+    ms = [c for c in cases if chain_of.get(c["id"]) == root]
+    ms.sort(key=lambda c: (inst_num(c), c["entry_date"] or "", c["id"]))
+    return ms, basis
+
+
+def link(db, ids):
+    key = f"LINK:{min(ids)}"
+    for i in ids:
+        db.update_case_fields(i, chain_override=key)
+
+
+def unlink(db, case_id):
+    db.update_case_fields(case_id, chain_override=f"SOLO:{case_id}")
+
+
+def reset(db, case_id):
+    db.update_case_fields(case_id, chain_override=None)

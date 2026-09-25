@@ -99,6 +99,8 @@ CASE_FIELDS = [
     "category", "court_id", "number", "uid", "url", "client", "status",
     "instance", "state", "parties", "next_hearing", "notes", "monitored",
 ]
+# поля, заполняемые с сайта суда (не входят в форму карточки)
+SITE_FIELDS = ["fi_number", "fi_court", "entry_date", "decision_date", "chain_override", "chain_checked", "judge"]
 
 
 def now() -> str:
@@ -120,6 +122,10 @@ class Database:
         self.conn.commit()
 
     def _migrate(self):
+        ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
+        for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge"):
+            if col not in ccols:
+                self.conn.execute(f"ALTER TABLE cases ADD COLUMN {col} TEXT")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(courts)")}
         if "level" not in cols:
             self.conn.execute("ALTER TABLE courts ADD COLUMN level TEXT")
@@ -189,20 +195,25 @@ class Database:
     # --- дела ---
     def cases(self):
         return self.conn.execute(
-            """SELECT cases.*, courts.name AS court_name FROM cases
+            """SELECT cases.*, courts.name AS court_name, courts.region AS court_region, courts.level AS court_level FROM cases
                LEFT JOIN courts ON courts.id = cases.court_id
                ORDER BY COALESCE(cases.next_hearing, '9999'), cases.id"""
         ).fetchall()
 
     def case(self, case_id):
         return self.conn.execute(
-            """SELECT cases.*, courts.name AS court_name FROM cases
+            """SELECT cases.*, courts.name AS court_name, courts.region AS court_region, courts.level AS court_level FROM cases
                LEFT JOIN courts ON courts.id = cases.court_id WHERE cases.id = ?""",
             (case_id,),
         ).fetchone()
 
     def save_case(self, data: dict, case_id=None) -> int:
+        from .kartoteki import normalize_uid
+        if data.get("uid"):
+            data = dict(data, uid=normalize_uid(data["uid"]))
+        extra = {k: data[k] for k in SITE_FIELDS if data.get(k)}
         data = {k: data.get(k) for k in CASE_FIELDS}
+        data.update(extra if case_id is None else {})
         if case_id is None:
             cols = list(data) + ["created_at", "updated_at"]
             vals = list(data.values()) + [now(), now()]

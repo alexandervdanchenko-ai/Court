@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from openpyxl import Workbook
 
 from .monitor import HEARING_RE
+from . import chains as CH
 
 MSK = timezone(timedelta(hours=3))  # в Москве перехода на летнее время нет
 
@@ -154,6 +155,82 @@ def case_card(db, c):
     return "\n".join(lines)
 
 
+INST_SHORT = {"Первая инстанция": "I инст.", "Апелляция": "Апелляция", "Кассация": "Кассация"}
+
+
+def group_chains(db, cases):
+    """Найденные дела -> список цепочек (каждая — дела всех инстанций по порядку)."""
+    allc = db.cases()
+    chain_of, basis = CH.build(db, allc)
+    seen, out = set(), []
+    for c in cases:
+        root = chain_of.get(c["id"], c["id"])
+        if root in seen:
+            continue
+        seen.add(root)
+        ms = [x for x in allc if chain_of.get(x["id"]) == root]
+        ms.sort(key=lambda x: (CH.inst_num(x), x["entry_date"] or "", x["id"]))
+        out.append(ms)
+    return out, basis
+
+
+def chain_line(ms):
+    """Одна строка списка: доверитель и цепочка инстанций."""
+    head = e(ms[0]["client"] or "") or e(ms[0]["parties"] or "")[:60]
+    parts = []
+    for c in ms:
+        st = f", {e(c['state'])}" if c["state"] else ""
+        parts.append(f"{INST_SHORT.get(c['instance'], e(c['instance'] or ''))}: <b>{e(c['number'] or c['uid'] or '')}</b> "
+                     f"({e(short_court(c['court_name']))}{st})")
+    return f"{head}\n    " + "\n    → ".join(parts)
+
+
+def short_court(name):
+    n = name or ""
+    for a, b in (("районный суд г. Москвы", "райсуд"), ("городской суд Московской области", "горсуд МО"),
+                 ("Московский областной суд", "Мособлсуд"), ("кассационный суд общей юрисдикции", "КСОЮ"),
+                 ("Первый", "1"), ("Второй", "2")):
+        n = n.replace(a, b)
+    return n.strip()
+
+
+def chain_card(db, case_id):
+    ms, basis = CH.members(db, case_id)
+    base = ms[0]
+    uid = next((c["uid"] for c in ms if c["uid"]), "")
+    lines = [f"<b>Дело {e(base['client'] or '')}</b>" + (f" — УИД <code>{e(uid)}</code>" if uid else "")]
+    if base["parties"]:
+        lines.append(f"Стороны: {e(base['parties'])}")
+    levels = {c["instance"] for c in ms}
+    for c in ms:
+        lines.append(f"\n<b>{e(c['instance'] or 'Инстанция не определена')}</b> — {e(c['court_name'])}")
+        lines.append(f"№ {e(c['number'] or '—')}; состояние: {e(c['state'] or '—')}"
+                     + (f"; дата рассмотрения {e(c['decision_date'])}" if c["decision_date"] else ""))
+        evs = db.events(c["id"])
+        if evs:
+            last = evs[-1]
+            lines.append(f"Последнее: {e(last['event_date'])} {e(last['name'])}" + (f" — {e(last['result'])}" if last["result"] else ""))
+        if c["next_hearing"]:
+            lines.append(f"Заседание: {e(fmt_dt(c['next_hearing']))}")
+        if len(ms) > 1 and basis.get(c["id"]) and basis[c["id"]] != "uid":
+            lines.append(f"<i>связь: {e(CH.BASIS[basis[c['id']]])}</i>")
+    missing = [x for x in ("Первая инстанция", "Апелляция", "Кассация") if x not in levels]
+    if missing and len(ms) >= 1:
+        lines.append("\nВ реестре нет: " + ", ".join(m.lower() for m in missing)
+                     + ("" if uid else " (без УИД автоматический поиск невозможен)"))
+    return "\n".join(lines), ms
+
+
+def chain_buttons(ms):
+    rows = []
+    btn = [{"text": f"{INST_SHORT.get(c['instance'], '?')}: {(c['number'] or '')[:18]}", "callback_data": f"cs:{c['id']}"} for c in ms]
+    rows += [btn[i:i + 2] for i in range(0, len(btn), 2)]
+    last = ms[-1]
+    rows.append([{"text": "Найти другие инстанции", "callback_data": f"ap:{last['id']}"},
+                 {"text": "Проверить цепочку", "callback_data": f"cc:{last['id']}"}])
+    return rows
+
+
 def case_buttons(c):
     cid = c["id"]
     rows = [[{"text": "Движение дела", "callback_data": f"ev:{cid}"},
@@ -161,8 +238,7 @@ def case_buttons(c):
             [{"text": "Проверить сейчас", "callback_data": f"ck:{cid}"},
              {"text": "Выключить отслеживание" if c["monitored"] else "Включить отслеживание",
               "callback_data": f"mt:{cid}"}]]
-    if c["uid"]:
-        rows.append([{"text": "Найти в апелляции по УИД", "callback_data": f"ap:{cid}"}])
+    rows.append([{"text": "Вся цепочка (все инстанции)", "callback_data": f"ch:{cid}"}])
     if c["url"]:
         rows.append([{"text": "Открыть на сайте суда", "url": c["url"]}])
     return rows

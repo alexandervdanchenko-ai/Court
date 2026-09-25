@@ -18,22 +18,10 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 TIMEOUT = 40
 PAUSE = 3.0  # пауза между обращениями к одному сайту, секунд
 
-# Картотеки (виды производства). Подтверждены образцами: первая инстанция — Красногорский городской суд,
-# апелляция — Московский областной суд (25–26.09.2026).
-KARTOTEKI = {
-    "civil1": {"title": "Гражданские дела — первая инстанция", "delo_id": "1540005", "new": "0", "p": "1"},
-    "civil2": {"title": "Гражданские дела — апелляция", "delo_id": "5", "new": "5", "p": "2"},
-}
-# для совместимости с прежними версиями
-DELO_IDS = {"Гражданское дело (ГПК РФ)": "1540005"}
+# известные коды судов (vnkod) для перехода по УИД; остальные программа узнаёт из карточек
+KNOWN_VNKOD = {"oblsud.mo.sudrf.ru": "50OS0000", "2kas.sudrf.ru": "77KJ0002"}
 
-# известные коды судов (vnkod) для перехода по УИД без капчи
-KNOWN_VNKOD = {"oblsud.mo.sudrf.ru": "50OS0000"}
-
-
-def default_kartoteka(level: str) -> str:
-    """Картотека по умолчанию для уровня суда: районный/городской — первая инстанция, областной — апелляция."""
-    return "civil2" if level == "regional" else "civil1"
+UNAVAILABLE_RE = re.compile(r"Информация временно недоступна", re.I)
 
 
 class SudrfError(Exception):
@@ -66,6 +54,15 @@ class CaseCard:
     acts: list = field(default_factory=list)      # (название, ссылка) — акты на отдельных страницах
     inline_acts: list = field(default_factory=list)  # (название, ключ, html) — акты на вкладке карточки
     vnkod: str = None
+    delo_id: str = None
+    new: str = None
+
+    def lower(self, key):
+        """Сведения о рассмотрении в нижестоящем суде (апелляция, кассация)."""
+        for k, v in self.info.items():
+            if key.lower() in k.lower():
+                return v
+        return ""
 
     @property
     def uid(self):
@@ -112,10 +109,13 @@ class Session:
             self._last[host] = time.time()
         if r.status_code != 200:
             raise SudrfError(f"Сайт {host} вернул код {r.status_code}")
+        text = r.content.decode("cp1251", errors="replace")
+        if UNAVAILABLE_RE.search(text) and "casenumber" not in text and 'id="tablcont"' not in text:
+            raise SudrfError(f"Сайт {host}: раздел «Судебное делопроизводство» временно недоступен (сообщение сайта).")
         final = urlparse(r.url).netloc
         if final and final != host and not final.endswith("sudrf.ru"):
             raise SudrfError(f"Сайт {host} перенаправляет на {final}; сведения этого суда публикуются там.")
-        return r.content.decode("cp1251", errors="replace")
+        return text
 
 
 def base_url(url: str) -> str:
@@ -136,16 +136,41 @@ def _norm_cat(text):
     return re.sub(r"\s*→\s*", " → ", text)
 
 
+def _table_rows(div):
+    """(заголовки, строки) таблицы вкладки; заголовки — строка после названия вкладки."""
+    trs = [tr for tr in div.find_all("tr") if tr.find_all(["td", "th"])]
+    if trs and len(trs[0].find_all(["td", "th"])) == 1:
+        trs = trs[1:]
+    if not trs:
+        return [], []
+    heads = [x.lower() for x in _cells(trs[0])] or [th.get_text(" ", strip=True).lower() for th in trs[0].find_all("th")]
+    return heads, [_cells(tr) for tr in trs[1:]]
+
+
+def _pick(heads, row, *keys):
+    for k in keys:
+        for i, h in enumerate(heads):
+            if k in h and i < len(row):
+                return row[i]
+    return ""
+
+
 def parse_card(html: str, url: str) -> CaseCard:
     soup = BeautifulSoup(html, "lxml")
     content = soup.find(id="content")
     if content is None or content.find(class_="casenumber") is None:
+        if UNAVAILABLE_RE.search(html):
+            raise SudrfError("Сайт суда сообщает: информация временно недоступна.")
         raise SudrfError("Страница не похожа на карточку дела (возможно, сайт запросил проверку или изменил разметку).")
     card = CaseCard(url=url)
     t = content.find(class_="title")
     card.title = t.get_text(" ", strip=True) if t else ""
     card.number = re.sub(r"^\s*ДЕЛО\s*№\s*", "", content.find(class_="casenumber").get_text(" ", strip=True))
     card.vnkod = find_vnkod(html)
+    q = parse_qs(urlparse(url).query)
+    m = re.search(r"name_op=r_juid[^\"']*?delo_id=(\d+)", html)
+    card.delo_id = (m.group(1) if m else None) or q.get("delo_id", [None])[0]
+    card.new = q.get("new", [None])[0]
 
     # названия вкладок: tab1 -> cont1 и т.д.
     tabs = {}
@@ -164,20 +189,36 @@ def parse_card(html: str, url: str) -> CaseCard:
                 name = names.get(d["id"], "Судебный акт")
                 card.inline_acts.append((name, f"{url}#{d['id']}", str(d)))
             continue
-        rows = div.find_all("tr")
-        if "ДВИЖЕНИЕ" in header:
-            for tr in rows:
-                c = _cells(tr)
-                if len(c) >= 8 and c[0] and c[0] != "Наименование события":
+        heads, rows = _table_rows(div)
+        if "ДВИЖЕНИЕ" in header or "СЛУШАНИЯ" in header:
+            for c in rows:
+                if len(c) >= 8 and c[0]:
                     card.events.append(Event(*c[:8]))
+        elif "ЖАЛОБ" in header:
+            # жалобы (кассация): включаются в движение дела
+            for c in rows:
+                date = _pick(heads, c, "дата поступления")
+                if not date:
+                    continue
+                who = _pick(heads, c, "лицо, подавшее")
+                status = _pick(heads, c, "процессуальный статус")
+                res = _pick(heads, c, "результат изучения")
+                card.events.append(Event(f"Поступила жалоба ({status.lower()}{': ' + who if who else ''})".replace("(: ", "("),
+                                         date, "", "", res, "", "", ""))
+        elif header == "ЛИЦА":
+            # уголовные дела: лица, в отношении которых ведётся производство
+            for c in rows:
+                name = _pick(heads, c, "фамилия")
+                if name:
+                    arts = _pick(heads, c, "перечень статей", "статьи")
+                    card.parties.append(("ЛИЦО", name + (f" ({arts})" if arts else "")))
         elif "СТОРОНЫ" in header or "УЧАСТНИК" in header:
-            for tr in rows:
-                c = _cells(tr)
-                if len(c) >= 2 and c[1] and c[0] != "Вид лица, участвующего в деле":
+            for c in rows:
+                if len(c) >= 2 and c[1]:
                     card.parties.append((c[0], c[1]))
         else:
-            prefix = "" if header == "ДЕЛО" else header.capitalize() + ": "
-            for tr in rows:
+            prefix = "" if header in ("ДЕЛО", "ПРОИЗВОДСТВО", "") else header.capitalize() + ": "
+            for tr in div.find_all("tr"):
                 c = _cells(tr)
                 if len(c) == 2 and c[0]:
                     card.info[prefix + c[0]] = _norm_cat(c[1])
@@ -217,7 +258,7 @@ def parse_search(html: str, url: str):
     i_num = col("№ дела", "номер дела")
     i_court = col("суд", exact=True)
     i_date = col("дата поступления")
-    i_info = col("категория", "информация по делу")
+    i_info = col("категория", "информация по делу", "лица")
     i_judge = col("судья", exact=True)
     if i_judge is None:
         i_judge = col("судья")
@@ -242,8 +283,14 @@ def parse_search(html: str, url: str):
 
 
 def extract_captcha(html: str):
-    """Возвращает (png-байты, captchaid или None)."""
-    m = re.search(r'src="data:\s*image/png;base64,\s*([A-Za-z0-9+/=\s]+)"', html)
+    """Капча есть, только если в форме есть поле «captcha» (на сайтах кассационных судов его нет,
+    а встроенные картинки там — оформление страницы). Возвращает (png-байты, captchaid) или (None, None)."""
+    m_in = re.search(r'<input[^>]+name="captcha"', html)
+    if not m_in:
+        return None, None
+    # картинка капчи расположена рядом с полем ввода кода
+    window = html[m_in.start(): m_in.start() + 20000]
+    m = re.search(r'src="data:\s*image/png;base64,\s*([A-Za-z0-9+/=\s]+)"', window)
     if not m:
         return None, None
     png = base64.b64decode(re.sub(r"\s+", "", m.group(1)))
@@ -258,88 +305,110 @@ def _q(v):
     return quote(v or "", encoding="cp1251", safe="")
 
 
-# Порядок параметров повторяет запросы, сформированные самими сайтами (образцы Красногорского суда и Мособлсуда).
-FIELDS = {
-    "1": ["G1_PARTS__NAMESS", "g1_case__CASE_NUMBERSS", "g1_case__JUDICIAL_UIDSS", "captcha", "captchaid",
-          "delo_table", "g1_case__ENTRY_DATE1D", "g1_case__ENTRY_DATE2D", "G1_CASE__JUDGE",
-          "g1_case__RESULT_DATE1D", "g1_case__RESULT_DATE2D", "G1_CASE__RESULT", "G1_CASE__BUILDING_ID",
-          "G1_CASE__COURT_STRUCT", "G1_EVENT__EVENT_NAME", "G1_EVENT__EVENT_DATEDD", "G1_PARTS__PARTS_TYPE",
-          "G1_PARTS__INN_STRSS", "G1_PARTS__KPP_STRSS", "G1_PARTS__OGRN_STRSS", "G1_PARTS__OGRNIP_STRSS",
-          "G1_RKN_ACCESS_RESTRICTION__RKN_REASON", "g1_rkn_access_restriction__RKN_RESTRICT_URLSS",
-          "g1_requirement__ACCESSION_DATE1D", "g1_requirement__ACCESSION_DATE2D", "G1_REQUIREMENT__CATEGORY",
-          "g1_requirement__ESSENCESS", "g1_requirement__JOIN_END_DATE1D", "g1_requirement__JOIN_END_DATE2D",
-          "G1_REQUIREMENT__PUBLICATION_ID", "G1_DOCUMENT__PUBL_DATE1D", "G1_DOCUMENT__PUBL_DATE2D",
-          "G1_CASE__VALIDITY_DATE1D", "G1_CASE__VALIDITY_DATE2D", "G1_ORDER_INFO__ORDER_DATE1D",
-          "G1_ORDER_INFO__ORDER_DATE2D", "G1_ORDER_INFO__ORDER_NUMSS", "G1_ORDER_INFO__EXTERNALKEYSS",
-          "G1_ORDER_INFO__STATE_ID", "G1_ORDER_INFO__RECIP_ID"],
-    "2": ["G2_PARTS__NAMESS", "g2_case__CASE_NUMBERSS", "g2_case__JUDICIAL_UIDSS", "captcha", "captchaid",
-          "delo_table", "g2_case__ENTRY_DATE1D", "g2_case__ENTRY_DATE2D", "G2_CASE__COURT_I_REGION_ID",
-          "G2_CASE__COURT_I", "G2_CASE__CASE_NUMBER_ISS", "G2_CASE__M_SUB_TYPE", "G2_CASE__JUDGE",
-          "g2_case__RESULT_DATE1D", "g2_case__RESULT_DATE2D", "G2_CASE__RESULT", "G2_CASE__BUILDING_ID",
-          "G2_CASE__JUDGE_I", "G2_CASE__COURT_STRUCT", "G2_EVENT__EVENT_NAME", "G2_EVENT__EVENT_DATEDD",
-          "G2_PARTS__PARTS_TYPE", "G2_PARTS__INN_STRSS", "G2_PARTS__KPP_STRSS", "G2_PARTS__OGRN_STRSS",
-          "G2_PARTS__OGRNIP_STRSS", "G2_DOCUMENT__PUBL_DATE1D", "G2_DOCUMENT__PUBL_DATE2D",
-          "G2_DOCUMENT__VALIDITY_DATE1D", "G2_DOCUMENT__VALIDITY_DATE2D", "G2_RKN_ACCESS_RESTRICTION__RKN_REASON",
-          "g2_rkn_access_restriction__RKN_RESTRICT_URLSS", "G2_ORDER_INFO__ORDER_DATE1D",
-          "G2_ORDER_INFO__ORDER_DATE2D", "G2_ORDER_INFO__ORDER_NUMSS", "G2_ORDER_INFO__EXTERNALKEYSS",
-          "G2_ORDER_INFO__STATE_ID", "G2_ORDER_INFO__RECIP_ID"],
-}
-
-# Понятные ключи критериев -> поле формы (с подстановкой номера картотеки {p})
-CRITERIA = {
-    "name": "G{p}_PARTS__NAMESS",
-    "number": "g{p}_case__CASE_NUMBERSS",
-    "uid": "g{p}_case__JUDICIAL_UIDSS",
-    "inn": "G{p}_PARTS__INN_STRSS",
-    "ogrn": "G{p}_PARTS__OGRN_STRSS",
-    "ogrnip": "G{p}_PARTS__OGRNIP_STRSS",
-    "entry_from": "g{p}_case__ENTRY_DATE1D",
-    "entry_to": "g{p}_case__ENTRY_DATE2D",
-    "result_from": "g{p}_case__RESULT_DATE1D",
-    "result_to": "g{p}_case__RESULT_DATE2D",
-    "event_date": "G{p}_EVENT__EVENT_DATEDD",
-    "publ_from": "G{p}_DOCUMENT__PUBL_DATE1D",
-    "publ_to": "G{p}_DOCUMENT__PUBL_DATE2D",
-    "number_i": "G{p}_CASE__CASE_NUMBER_ISS",   # номер дела в первой инстанции (только апелляция)
+# Понятные ключи критериев -> окончание имени поля формы (одинаково во всех картотеках)
+CRITERIA_SUFFIX = {
+    "name": "__NAMESS",
+    "number": "_case__CASE_NUMBERSS",
+    "uid": "_case__JUDICIAL_UIDSS",
+    "inn": "_PARTS__INN_STRSS",
+    "ogrn": "_PARTS__OGRN_STRSS",
+    "ogrnip": "_PARTS__OGRNIP_STRSS",
+    "entry_from": "_case__ENTRY_DATE1D",
+    "entry_to": "_case__ENTRY_DATE2D",
+    "result_from": "_case__RESULT_DATE1D",
+    "result_to": "_case__RESULT_DATE2D",
+    "event_date": "_EVENT__EVENT_DATEDD",
+    "number_i": "_CASE__CASE_NUMBER_ISS",   # номер дела в первой инстанции (апелляция, кассация)
 }
 
 
-def search_form_url(court_url: str, kart: str = "civil1") -> str:
-    k = KARTOTEKI.get(kart) or KARTOTEKI["civil1"]
-    tail = "" if k["new"] == "0" else f"&new={k['new']}"
+def _field_for(fields, key):
+    suf = CRITERIA_SUFFIX[key].lower()
+    for f in fields:
+        if f.lower().endswith(suf):
+            return f
+    return None
+
+
+def search_form_url(court_url: str, kart) -> str:
+    """Страница формы поиска (используется для получения капчи и сессии)."""
+    new = kart["new"] if isinstance(kart, dict) else "0"
+    tail = "" if new == "0" else "&new=5"
     return f"{base_url(court_url)}/modules.php?name=sud_delo&name_op=sf&delo_id=1540005{tail}"
 
 
-def search_url(court_url, kart="civil1", *, captcha="", captchaid=None, **criteria):
-    if kart not in KARTOTEKI:          # вызов со старым параметром delo_id
-        kart = "civil1"
-    k = KARTOTEKI[kart]
-    p = k["p"]
+def form_fields(html: str):
+    """Имена полей формы поиска в порядке следования (для картотек, запомненных по карточкам)."""
+    soup = BeautifulSoup(html, "lxml")
+    form = soup.find("form", attrs={"name": "calform"}) or soup.find("form")
+    out = []
+    if not form:
+        return out
+    for el in form.find_all(["input", "select", "textarea"]):
+        n, t = el.get("name"), (el.get("type") or "text").lower()
+        if not n or n in ("textfield", "dic", "list", "Submit", "Reset") or t in ("button", "reset", "checkbox", "radio", "image", "submit"):
+            continue
+        out.append(n)
+    return out
+
+
+def complete_kartoteka(session, court_url, kart):
+    """Для картотеки, запомненной по карточке дела (без перечня полей), получает поля формы поиска
+    с самого сайта и проверяет, что сайт открыл именно эту картотеку."""
+    if kart.get("fields"):
+        return kart
+    from .kartoteki import classify_title
+    url = f"{base_url(court_url)}/modules.php?name=sud_delo&name_op=sf&delo_id={kart['delo_id']}&new={kart['new']}"
+    html = session.get(url)
+    soup = BeautifulSoup(html, "lxml")
+    sel = soup.find(id="case_type")
+    title = sel.get_text(" ", strip=True).replace("Выбрана картотека поиска:", "").replace("Изменить", "").strip() if sel else ""
+    if classify_title(title) != (kart["kind"], kart["inst"]):
+        raise SudrfError(f"Сайт не открыл нужную картотеку (открыта: «{title or 'не определено'}»). "
+                         "Поиск в ней пока недоступен; проверка дел по ссылке на карточку работает.")
+    fields = form_fields(html)
+    num = next((f for f in fields if f.lower().endswith("_case__case_numberss")), None)
+    if not num:
+        raise SudrfError("Не удалось прочитать форму поиска этой картотеки.")
+    return dict(kart, fields=fields, table=num.split("__")[0].lower())
+
+
+def search_url(court_url, kart, *, captcha="", captchaid=None, **criteria):
+    """kart — описание картотеки (kartoteki.get); поля и их порядок — как у самого сайта."""
+    fields = list(kart.get("fields") or [])
+    has_captcha = "captcha" in fields or (not kart.get("fields") and captcha)
     values = {}
     for key, v in criteria.items():
-        if key in CRITERIA and v:
-            values[CRITERIA[key].format(p=p)] = v
-    values.update({"captcha": captcha, "delo_table": f"g{p}_case"})
-    if captchaid:
-        values["captchaid"] = captchaid
-    params = [("name", "sud_delo"), ("srv_num", "1"), ("name_op", "r"), ("delo_id", k["delo_id"]),
-              ("case_type", "0"), ("new", k["new"])]
-    for f in FIELDS[p]:
+        if key in CRITERIA_SUFFIX and v:
+            f = _field_for(fields, key)
+            if f:
+                values[f] = v
+    values["delo_table"] = kart["table"]
+    if has_captcha:
+        values["captcha"] = captcha
+        if captchaid:
+            values["captchaid"] = captchaid
+    params = [("name", "sud_delo"), ("srv_num", "1"), ("name_op", "r"), ("delo_id", kart["delo_id"]),
+              ("case_type", "0"), ("new", kart["new"])]
+    if "delo_table" not in fields:
+        fields = fields[:3] + (["captcha"] if has_captcha else []) + ["delo_table"] + fields[3:]
+    for f in fields:
         if f == "captchaid" and not captchaid:
+            continue
+        if f == "captcha" and not has_captcha:
             continue
         params.append((f, values.get(f, "")))
     params.append(("Submit", "Найти"))
     return f"{base_url(court_url)}/modules.php?" + "&".join(f"{k_}={_q(v)}" for k_, v in params)
 
 
-def uid_lookup_url(court_url, uid, vnkod=None, kart="civil1"):
+def uid_lookup_url(court_url, uid, vnkod=None, delo_id="1540005"):
     """Поиск по УИД (так устроена ссылка на УИД в карточке дела); капча не требуется.
     vnkod — код суда, на сайте которого ищем; для суда первой инстанции он совпадает с началом УИД."""
-    k = KARTOTEKI.get(kart) or KARTOTEKI["civil1"]
     host = urlparse(base_url(court_url)).netloc
     vnkod = vnkod or KNOWN_VNKOD.get(host) or uid[:8]
     return (f"{base_url(court_url)}/modules.php?name=sud_delo&name_op=r_juid&vnkod={vnkod}"
-            f"&srv_num=1&delo_id={k['delo_id']}&case_type=0&judicial_uid={uid}")
+            f"&srv_num=1&delo_id={delo_id}&case_type=0&judicial_uid={uid}")
 
 
 def find_vnkod(html: str):

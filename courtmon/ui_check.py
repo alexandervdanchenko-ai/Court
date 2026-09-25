@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
+from . import kartoteki as K
 from . import monitor, sudrf
 
 
@@ -28,9 +29,9 @@ class CaptchaDialog(QDialog):
         self.code.setFocus()
 
 
-def run_search(parent, session, court, kart=None, **criteria):
-    """Поиск в одном суде (с капчей). Возвращает список SearchRow или None, если суд пропущен."""
-    kart = kart or sudrf.default_kartoteka(court["level"])
+def run_search(parent, session, court, kart, **criteria):
+    """Поиск в одном суде (с капчей, если сайт её требует). Возвращает список SearchRow или None, если суд пропущен."""
+    kart = sudrf.complete_kartoteka(session, court["url"], kart)
     form_url = sudrf.search_form_url(court["url"], kart)
     for attempt in range(3):
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -73,15 +74,17 @@ def find_card_interactive(parent, db, case_id):
     if court["platform"] != "sudrf":
         QMessageBox.information(parent, "Пока недоступно", "Поиск на mos-gorsud.ru будет подключён после получения образцов страниц.")
         return False
-    if c["category"] != "Гражданское дело (ГПК РФ)":
-        QMessageBox.information(parent, "Пока недоступно",
-                                "Поиск пока настроен для гражданских дел. Вставьте в карточку дела "
-                                "ссылку на страницу дела — проверка по ссылке работает для всех категорий.")
+    kart = K.for_case(db, c["category"], court["level"])
+    if not kart:
+        QMessageBox.information(parent, "Картотека ещё не известна",
+                                "Код картотеки для этого вида дел в этой инстанции программе пока не известен. "
+                                "Вставьте в карточку дела ссылку на страницу дела: после первой проверки программа "
+                                "запомнит картотеку и сможет искать в ней.")
         return False
     session = sudrf.Session()
     number = (c["number"] or "").split("~")[0].strip()
     try:
-        rows = run_search(parent, session, court, number="" if c["uid"] else number, uid=c["uid"] or "")
+        rows = run_search(parent, session, court, kart, number="" if c["uid"] else number, uid=c["uid"] or "")
     except sudrf.SudrfError as e:
         QMessageBox.warning(parent, "Ошибка", str(e)); return False
     if rows is None:
@@ -141,16 +144,18 @@ class SearchDialog(QDialog):
             self.crit.addItem(t, k)
         self.date_from = QLineEdit(); self.date_from.setPlaceholderText("поступило с (ДД.ММ.ГГГГ)")
         self.date_to = QLineEdit(); self.date_to.setPlaceholderText("по (ДД.ММ.ГГГГ)")
+        self.kind = QComboBox()
+        for k, t in K.KINDS.items():
+            if k != "offense":
+                self.kind.addItem(t, t)
         go = QPushButton("Искать"); go.clicked.connect(self.search)
-        top = QHBoxLayout(); top.addWidget(self.crit, 1); top.addWidget(self.query, 3)
+        top = QHBoxLayout(); top.addWidget(self.kind, 1); top.addWidget(self.crit, 1); top.addWidget(self.query, 3)
         top.addWidget(self.date_from); top.addWidget(self.date_to); top.addWidget(go)
 
         self.courts = QListWidget()
-        avail = lambda c: c["platform"] == "sudrf" and bool(c["url"]) and c["level"] != "cassation"
+        avail = lambda c: c["platform"] == "sudrf" and bool(c["url"])
         for c in sorted(db.courts(only_enabled=True), key=lambda c: not avail(c)):
             note = "" if c["url"] else "  (адрес сайта не указан)"
-            if c["level"] == "cassation":
-                note = "  (поиск в кассации — после получения образцов страниц)"
             it = QListWidgetItem(c["name"] + note)
             it.setData(Qt.UserRole, c["id"])
             ok = c["platform"] == "sudrf" and bool(c["url"])
@@ -173,8 +178,8 @@ class SearchDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
-                             "Каждый сайт запрашивает собственный проверочный код. В районных и городских судах поиск идёт "
-                             "по картотеке первой инстанции, в Московском областном суде — по апелляционной."))
+                             "Если сайт требует проверочный код, программа покажет его (у кассационных судов кода нет). "
+                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация."))
         lay.addWidget(self.courts); lay.addWidget(self.table); lay.addWidget(self.status); lay.addWidget(add)
         self.rows = []
 
@@ -195,9 +200,13 @@ class SearchDialog(QDialog):
             court = self.db.court(it.data(Qt.UserRole))
             self.status.setText(f"Поиск: {court['name']}…"); QApplication.processEvents()
             try:
-                if key == "number_i" and court["level"] != "regional":
+                if key == "number_i" and court["level"] == "district":
                     continue
-                found = run_search(self, session, court, **criteria)
+                kart = K.for_case(self.db, self.kind.currentData(), court["level"])
+                if not kart:
+                    errors.append(f"{court['name']}: картотека «{self.kind.currentText()}» для этой инстанции ещё не известна")
+                    continue
+                found = run_search(self, session, court, kart, **criteria)
             except sudrf.SudrfError as e:
                 errors.append(f"{court['name']}: {e}"); continue
             for r in found or []:
@@ -216,7 +225,7 @@ class SearchDialog(QDialog):
         court, row = self.rows[r]
         self.add_requested.emit({
             "court_id": court["id"], "url": row.url, "number": row.number,
-            "category": "Гражданское дело (ГПК РФ)",
-            "instance": "Апелляция" if court["level"] == "regional" else "Первая инстанция",
+            "category": self.kind.currentData(),
+            "instance": {"regional": "Апелляция", "cassation": "Кассация"}.get(court["level"], "Первая инстанция"),
             "parties": row.parties.replace("\n", "; "),
         })

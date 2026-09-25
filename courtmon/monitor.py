@@ -2,7 +2,9 @@
 import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
+from . import kartoteki as K
 from . import sudrf
 from .paths import cases_root
 
@@ -52,23 +54,29 @@ def court_of(db, c):
     return db.court(c["court_id"]) if c["court_id"] else None
 
 
-def kart_for(court):
-    return sudrf.default_kartoteka(court["level"] if court and "level" in court.keys() else "district")
-
-
-def uid_candidates(session, court_url, uid, vnkod, kart):
-    """Карточки дел с данным УИД на сайте суда (переход по УИД, без капчи)."""
-    url = sudrf.uid_lookup_url(court_url, uid, vnkod, kart)
+def uid_candidates(session, court, uid, kart):
+    """Карточки дел с данным УИД на сайте суда (без капчи): переход по УИД, а для кассационных
+    судов с проверенной картотекой — поиск по УИД через форму (капчи там нет)."""
+    uid = K.normalize_uid(uid)
+    vnkod = court["vnkod"] or sudrf.KNOWN_VNKOD.get(urlparse(sudrf.base_url(court["url"])).netloc)
+    if court["level"] == "district":
+        vnkod = uid[:8]
+    if vnkod:
+        url = sudrf.uid_lookup_url(court["url"], uid, vnkod, kart["delo_id"])
+    elif kart.get("fields") and "captcha" not in kart["fields"]:
+        url = sudrf.search_url(court["url"], kart, uid=uid)
+    else:
+        return []
     html = session.get(url)
     try:
         card = sudrf.parse_card(html, url)
-        return [(url, card)] if card.uid.upper() == uid.upper() else []
+        return [(url, card)] if K.normalize_uid(card.uid) == uid else []
     except sudrf.SudrfError:
         pass
     out = []
-    for row in sudrf.parse_search(html, url)[:5]:
+    for row in sudrf.parse_search(html, url)[:6]:
         card = sudrf.parse_card(session.get(row.url), row.url)
-        if card.uid.upper() == uid.upper():
+        if K.normalize_uid(card.uid) == uid:
             out.append((row.url, card))
     return out
 
@@ -78,30 +86,64 @@ def resolve_card_url(session, db, c):
     if c["url"] and sudrf.is_card_url(c["url"]):
         return c["url"]
     court = court_of(db, c)
-    court_url = (court["url"] if court else "") or (sudrf.base_url(c["url"]) if c["url"] else "")
-    if c["uid"] and court_url:
-        found = uid_candidates(session, court_url, c["uid"], court["vnkod"] if court else None, kart_for(court))
-        if found:
-            return found[0][0]
+    if c["uid"] and court and court["url"]:
+        kart = K.for_case(db, c["category"], court["level"])
+        if kart:
+            found = uid_candidates(session, court, c["uid"], kart)
+            if found:
+                return found[0][0]
     raise NeedsCaptcha()
 
 
-def find_other_instances(session, db, c):
-    """Поиск дела с тем же УИД в апелляционных судах (Мособлсуд и др. на sudrf.ru), без капчи.
-    Возвращает список (суд, ссылка, карточка) для дел, которых ещё нет в реестре."""
-    if not c["uid"]:
-        raise sudrf.SudrfError("У дела не указан УИД — поиск в других инстанциях невозможен.")
+def _region_ok(court, uid, fi_court=""):
+    """Суд подходит по региону: 50 — Московская область, 77 — Москва; кассационные — любые."""
+    if court["level"] == "cassation":
+        return True
+    reg = {"50": "Московская область", "77": "г. Москва"}.get(K.uid_region(uid))
+    return reg is None or court["region"] == reg
+
+
+def find_all_instances(session, db, c):
+    """Поиск того же дела (по УИД) во всех инстанциях, где его ещё нет в реестре; капча не требуется.
+    Возвращает список (суд, ссылка, карточка)."""
+    uid = K.normalize_uid(c["uid"] or "")
+    if not uid:
+        raise sudrf.SudrfError("У дела не указан УИД; другие инстанции можно найти поиском по номеру дела "
+                               "первой инстанции (апелляция, кассация) или связать дела вручную.")
+    from .chains import members, court_stem
+    chain, _ = members(db, c["id"])
+    have_levels = {x["court_level"] for x in chain}
     known = {x["url"] for x in db.cases() if x["url"]}
-    out = []
+    fi_courts = {court_stem(x["fi_court"]) for x in chain if x["fi_court"]}
+    kind_cat = c["category"]
+    out, errors = [], []
     for court in db.courts():
-        if court["platform"] != "sudrf" or not court["url"] or court["level"] != "regional":
+        if court["platform"] != "sudrf" or not court["url"] or not court["enabled"] and court["level"] == "district":
             continue
-        if c["court_id"] == court["id"]:
+        if court["level"] in have_levels and court["level"] != "cassation":
             continue
-        for url, card in uid_candidates(session, court["url"], c["uid"], court["vnkod"], "civil2"):
-            if url not in known and all(url != u for _, u, _ in out):
-                out.append((court, url, card))
-    return out
+        if not _region_ok(court, uid):
+            continue
+        if court["level"] == "district":
+            # суд первой инстанции: код суда совпадает с началом УИД либо суд назван в карточке вышестоящего суда
+            if not (court["vnkod"] == uid[:8] or court_stem(court["name"]) in fi_courts):
+                continue
+        kart = K.for_case(db, kind_cat, court["level"])
+        if not kart:
+            continue
+        try:
+            for url, card in uid_candidates(session, court, uid, kart):
+                dup = any(url == u or (cc["id"] == court["id"] and k.number == card.number) for cc, u, k in out)
+                if url not in known and not dup:
+                    out.append((court, url, card))
+        except sudrf.SudrfError as ex:
+            errors.append(f"{court['name']}: {ex}")
+    return out, errors
+
+
+def find_other_instances(session, db, c):
+    """Совместимость с предыдущей версией."""
+    return find_all_instances(session, db, c)[0]
 
 
 def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
@@ -127,7 +169,6 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
     # суд определяется по адресу сайта (исправляет ошибочно выбранный суд)
-    from urllib.parse import urlparse
     host_court = db.court_by_host(urlparse(card.url).netloc)
     if host_court and host_court["id"] != c["court_id"]:
         fields["court_id"] = host_court["id"]
@@ -135,12 +176,32 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
     court = host_court or court_of(db, c)
     if court and card.vnkod and not court["vnkod"]:
         db.update_court(court["id"], vnkod=card.vnkod)
-    if "апелляц" in (card.title or "").lower() and c["instance"] in (None, "", "Первая инстанция"):
-        fields["instance"] = "Апелляция"
+    # картотека: вид дела и инстанция — по заголовку карточки; код картотеки запоминается
+    kind, inst = K.classify_title(card.title)
+    if inst and K.INSTANCES[inst] != c["instance"]:
+        fields["instance"] = K.INSTANCES[inst]
+    if kind and K.KINDS[kind] != c["category"]:
+        fields["category"] = K.KINDS[kind]
+    K.learn(db, card.title, card.delo_id, card.new)
+    if card.uid:
+        u = K.normalize_uid(card.uid)
+        if u != (c["uid"] or ""):
+            fields["uid"] = u
+    fi_num = card.lower("Номер дела в первой инстанции")
+    fi_court = card.lower("Суд (судебный участок) первой инстанции")
+    if fi_num:
+        fields["fi_number"] = fi_num
+    if fi_court:
+        fields["fi_court"] = fi_court
+    if card.info.get("Дата поступления"):
+        fields["entry_date"] = card.info["Дата поступления"]
+    dd = card.info.get("Дата рассмотрения") or card.info.get("Дата решения")
+    if dd:
+        fields["decision_date"] = dd
+    if card.info.get("Судья"):
+        fields["judge"] = card.info["Судья"]
     if not c["number"] and card.number:
         fields["number"] = card.number
-    if not c["uid"] and card.uid:
-        fields["uid"] = card.uid
     if not c["parties"] and card.parties:
         fields["parties"] = "; ".join(f"{k.capitalize()}: {v}" for k, v in card.parties)
 
@@ -208,9 +269,9 @@ def check_case(session, db, c):
 
 def add_linked_case(db, base, court, url, card):
     """Дело другой инстанции с тем же УИД: переносятся доверитель, статус и категория."""
+    kind, inst = K.classify_title(card.title)
     return db.save_case({
-        "category": base["category"], "court_id": court["id"], "number": card.number, "uid": card.uid,
-        "url": url, "client": base["client"], "status": base["status"],
-        "instance": "Апелляция" if "апелляц" in card.title.lower() else "Кассация" if "кассац" in card.title.lower() else "",
-        "state": "В производстве", "parties": base["parties"],
+        "category": K.KINDS.get(kind, base["category"]), "court_id": court["id"], "number": card.number,
+        "uid": card.uid, "url": url, "client": base["client"], "status": base["status"],
+        "instance": K.INSTANCES.get(inst, ""), "state": "В производстве", "parties": base["parties"],
         "notes": f"Связано с делом {base['number'] or base['uid']} ({base['court_name']})", "monitored": 1})

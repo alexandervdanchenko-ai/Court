@@ -20,7 +20,7 @@ from .ui_check import EventsDialog, SearchDialog, find_card_interactive
 from .ui_settings import SettingsTab
 from .service import Service, setting
 
-CASE_COLUMNS = ["Ближайшее заседание", "Доверитель", "Суд", "Номер дела", "Категория",
+CASE_COLUMNS = ["Ближайшее заседание", "Доверитель", "Инстанция", "Суд", "Номер дела", "Категория",
                 "Статус", "Состояние", "Стороны, предмет", "Последняя проверка"]
 
 
@@ -53,7 +53,8 @@ class CasesTab(QWidget):
         tb2 = QToolBar()
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
-                           ("Найти в апелляции (по УИД)", self.find_appeal),
+                           ("Цепочка дела", self.show_chain), ("Найти во всех инстанциях", self.find_appeal),
+                           ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
                            (None, None), ("Поиск дел по фамилии", self.search_cases)]:
             if text is None:
                 tb2.addSeparator(); continue
@@ -75,40 +76,67 @@ class CasesTab(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.doubleClicked.connect(self.edit_case)
-        for i, w in enumerate([150, 170, 230, 120, 170, 130, 110, 280]):
+        for i, w in enumerate([140, 160, 120, 230, 150, 170, 120, 110, 280]):
             self.table.setColumnWidth(i, w)
 
         lay = QVBoxLayout(self); lay.addWidget(tb); lay.addWidget(tb2); lay.addLayout(fl); lay.addWidget(self.table)
         self.refresh()
 
     def refresh(self):
+        from . import chains as CH
         text = self.filter.text().lower().strip()
         cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
+        allc = self.db.cases()
+        chain_of, basis = CH.build(self.db, allc)
         rows = []
-        for c in self.db.cases():
+        for c in allc:
             if cat and c["category"] != cat:
                 continue
             hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes")).lower()
             if text and text not in hay:
                 continue
             rows.append(c)
+        # дела одной цепочки — подряд, по инстанциям; цепочки — по ближайшему заседанию
+        first = {}
+        for c in rows:
+            k = chain_of[c["id"]]
+            first[k] = min(first.get(k, "9999"), c["next_hearing"] or "9999")
+        rows.sort(key=lambda c: (first[chain_of[c["id"]]], chain_of[c["id"]], CH.inst_num(c), c["id"]))
+        sizes = {}
+        for c in rows:
+            sizes[chain_of[c["id"]]] = sizes.get(chain_of[c["id"]], 0) + 1
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
+        shade, prev, band = False, None, [QColor("#FFFFFF"), QColor("#EEF3FA")]
         for r, c in enumerate(rows):
+            k = chain_of[c["id"]]
+            if k != prev:
+                shade = not shade if sizes[k] > 1 or (prev is not None and sizes.get(prev, 1) > 1) else False
+                prev = k
             hearing = ""
             dt = None
             if c["next_hearing"]:
                 dt = QDateTime.fromString(c["next_hearing"], DT_FMT)
                 hearing = dt.toString("yyyy-MM-dd HH:mm") if dt.isValid() else c["next_hearing"]
-            vals = [hearing, c["client"], c["court_name"], c["number"] or c["uid"], c["category"],
+            inst = c["instance"] or ""
+            if sizes[k] > 1:
+                inst = ("↳ " if CH.inst_num(c) > 1 else "") + inst
+                if basis.get(c["id"]) == "heur":
+                    inst += " (?)"
+            vals = [hearing, c["client"], inst, c["court_name"], c["number"] or c["uid"], c["category"],
                     c["status"], c["state"], c["parties"], c["last_checked"]]
             for col, v in enumerate(vals):
                 self.table.setItem(r, col, ro_item(v, c["id"]))
+                if sizes[k] > 1 and shade:
+                    self.table.item(r, col).setBackground(QBrush(band[1]))
             if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
                 for col in range(len(vals)):
                     self.table.item(r, col).setBackground(QBrush(QColor("#FFF2CC")))
-        self.table.setSortingEnabled(True)
+            if basis.get(c["id"]) == "heur":
+                self.table.item(r, 2).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
+                                                 "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
+        self.table.setSortingEnabled(False)
 
     def current_id(self):
         r = self.table.currentRow()
@@ -215,6 +243,7 @@ class CasesTab(QWidget):
             self._check([cid])
 
     def find_appeal(self):
+        """Поиск дела во всех инстанциях по УИД (без капчи)."""
         cid = self.current_id()
         if cid is None:
             return
@@ -223,21 +252,56 @@ class CasesTab(QWidget):
         c = self.db.case(cid)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            found = monitor.find_other_instances(sudrf.Session(), self.db, c)
+            found, errors = monitor.find_all_instances(sudrf.Session(), self.db, c)
         except sudrf.SudrfError as ex:
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "Поиск в апелляции", str(ex)); return
+            QMessageBox.warning(self, "Поиск в других инстанциях", str(ex)); return
         QApplication.restoreOverrideCursor()
+        note = ("\n\nНе удалось проверить:\n" + "\n".join(errors[:8])) if errors else ""
         if not found:
-            QMessageBox.information(self, "Поиск в апелляции",
-                                    "В апелляционных судах дел с этим УИД, которых ещё нет в реестре, не найдено.")
+            QMessageBox.information(self, "Поиск в других инстанциях",
+                                    "Дел с этим УИД в других инстанциях, которых ещё нет в реестре, не найдено." + note)
             return
         text = "\n".join(f"• {card.number} — {court['name']} ({card.title})" for court, url, card in found)
-        if QMessageBox.question(self, "Найдено в апелляции", f"Найдено:\n{text}\n\nДобавить в мониторинг?") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Найдено в других инстанциях",
+                                f"Найдено:\n{text}{note}\n\nДобавить в мониторинг (в ту же цепочку)?") != QMessageBox.Yes:
             return
         ids = [add_linked_case(self.db, c, court, url, card) for court, url, card in found]
         self.refresh()
         self._check(ids)
+
+    def show_chain(self):
+        cid = self.current_id()
+        if cid is not None:
+            ChainDialog(self.db, cid, self).exec()
+
+    def link_case(self):
+        from . import chains as CH
+        cid = self.current_id()
+        if cid is None:
+            return
+        c = self.db.case(cid)
+        others = [x for x in self.db.cases() if x["id"] != cid]
+        from PySide6.QtWidgets import QInputDialog
+        labels = [f"{x['number'] or x['uid'] or 'без номера'} — {x['court_name'] or ''} — {x['client'] or ''} [{x['id']}]" for x in others]
+        choice, ok = QInputDialog.getItem(self, "Связать с делом",
+                                          f"Дело {c['number'] or c['uid']} — одно и то же дело в другой инстанции с:", labels, 0, False)
+        if not ok:
+            return
+        other = others[labels.index(choice)]
+        ms, _ = CH.members(self.db, other["id"])
+        CH.link(self.db, [cid] + [m["id"] for m in ms])
+        self.refresh()
+
+    def unlink_case(self):
+        from . import chains as CH
+        cid = self.current_id()
+        if cid is None:
+            return
+        if QMessageBox.question(self, "Отвязать", "Исключить дело из цепочки? Автоматическое связывание для него "
+                                "будет отключено (вернуть можно кнопкой «Связать с делом…»).") == QMessageBox.Yes:
+            CH.unlink(self.db, cid)
+            self.refresh()
 
     def search_cases(self):
         d = SearchDialog(self.db, self)
@@ -262,6 +326,45 @@ class CasesTab(QWidget):
             QMessageBox.warning(self, "Ошибка", "Файл открыт в другой программе. Закройте его и повторите.")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+class ChainDialog(QDialog):
+    """Дело во всех инстанциях: сведения и движение каждой инстанции."""
+
+    def __init__(self, db, case_id, parent=None):
+        super().__init__(parent)
+        from . import chains as CH
+        ms, basis = CH.members(db, case_id)
+        self.setWindowTitle(f"Цепочка дела — {ms[0]['client'] or ''}")
+        self.resize(1050, 680)
+        lay = QVBoxLayout(self)
+        uid = next((m["uid"] for m in ms if m["uid"]), "")
+        lay.addWidget(QLabel(f"<b>{ms[0]['client'] or ''}</b>  УИД: {uid or 'не известен'}<br>{ms[0]['parties'] or ''}"))
+        tabs = QTabWidget()
+        for m in ms:
+            w = QWidget(); v = QVBoxLayout(w)
+            info = (f"<b>{m['court_name'] or ''}</b>, № {m['number'] or '—'}; состояние: {m['state'] or '—'}"
+                    + (f"; дата рассмотрения {m['decision_date']}" if m["decision_date"] else "")
+                    + (f"<br>Дело первой инстанции: {m['fi_number']} ({m['fi_court'] or ''})" if m["fi_number"] else "")
+                    + (f"<br><i>Связь: {CH.BASIS[basis[m['id']]]}</i>" if len(ms) > 1 and m["id"] in basis else ""))
+            lbl = QLabel(info); lbl.setWordWrap(True); lbl.setTextFormat(Qt.RichText); v.addWidget(lbl)
+            t = QTableWidget(0, 4); t.setHorizontalHeaderLabels(["Дата", "Время", "Событие", "Результат, основание"])
+            t.verticalHeader().setVisible(False); t.horizontalHeader().setStretchLastSection(True)
+            t.setColumnWidth(0, 90); t.setColumnWidth(1, 55); t.setColumnWidth(2, 380); t.setWordWrap(True)
+            evs = db.events(m["id"]); t.setRowCount(len(evs))
+            for r, ev in enumerate(evs):
+                for col, val in enumerate([ev["event_date"], ev["event_time"], ev["name"], ev["result"]]):
+                    t.setItem(r, col, ro_item(val))
+            t.resizeRowsToContents(); v.addWidget(t)
+            tabs.addTab(w, f"{m['instance'] or '?'}: {m['number'] or ''}")
+        tabs.setCurrentIndex(len(ms) - 1)
+        lay.addWidget(tabs)
+        missing = [x for x in ("Первая инстанция", "Апелляция", "Кассация") if x not in {m["instance"] for m in ms}]
+        if missing:
+            lay.addWidget(QLabel("В реестре нет: " + ", ".join(x.lower() for x in missing)
+                                 + ". Кнопка «Найти во всех инстанциях» ищет их по УИД."))
+        b = QDialogButtonBox(QDialogButtonBox.Close); b.button(QDialogButtonBox.Close).setText("Закрыть")
+        b.rejected.connect(self.reject); lay.addWidget(b)
 
 
 class CourtDialog(QDialog):

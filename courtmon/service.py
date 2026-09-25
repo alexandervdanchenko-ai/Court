@@ -18,6 +18,7 @@ DEFAULTS = {
     "summary_enabled": "1",
     "notify_windows": "1",
     "close_to_tray": "1",
+    "auto_chain": "1",
 }
 
 
@@ -96,6 +97,11 @@ class Service(QObject):
             try:
                 res = botmod.run_checks(ids)
                 res["source"] = source
+                if source.startswith("по расписанию") and setting(Database(db_path()), "auto_chain") == "1":
+                    try:
+                        botmod.auto_chain(res)
+                    except Exception as ex:  # noqa
+                        botmod.log(f"Ошибка поиска вышестоящих инстанций: {ex}")
                 self.after_check(res)
             finally:
                 self._running_check = False

@@ -110,10 +110,18 @@ class CaseDialog(QDialog):
         if r["number"]:
             self.number.setText(r["number"]); parts.append("номер дела")
             n = r["number"].lower()
-            if n.startswith(("3/", "3/1")) or n.startswith("4/"):
-                self.category.setCurrentIndex(2)
-            elif "а-" in n or "a-" in n:
-                self.category.setCurrentIndex(1)
+            if n.startswith(("3/", "4/")) or n.startswith("3/1"):
+                self.category.setCurrentText("Материал по УПК РФ")
+            elif n.startswith(("1-", "01-", "7у")):
+                self.category.setCurrentText("Уголовное дело (УПК РФ)")
+            elif "а-" in n or "a-" in n or n.startswith("8а"):
+                self.category.setCurrentText("Административное дело (КАС РФ)")
+            elif n.startswith(("5-", "05-", "12-")):
+                self.category.setCurrentText("Дело об административном правонарушении (КоАП РФ)")
+            if n.startswith("33-") or n.startswith("33а"):
+                self.instance.setCurrentText("Апелляция")
+            elif n.startswith(("8г", "8а", "7у", "88-")):
+                self.instance.setCurrentText("Кассация")
         if r["url"]:
             from urllib.parse import urlparse
             host = urlparse(r["url"]).netloc

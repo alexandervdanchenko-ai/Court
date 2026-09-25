@@ -8,9 +8,11 @@ import time
 import traceback
 from datetime import datetime, timedelta
 
-from . import monitor, sudrf
-from .bot_views import (case_buttons, case_card, cases_by_state, e, events_text, hearings,
-                        list_with_buttons, msk_now, parse_period, search_cases, summary_text, xlsx_cases,
+from . import kartoteki as K
+from . import chains, monitor, sudrf
+from .bot_views import (case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
+                        events_text, group_chains, hearings,
+                        msk_now, parse_period, search_cases, summary_text, xlsx_cases,
                         xlsx_rows)
 from .constants import CATEGORIES
 from .db import Database
@@ -47,7 +49,8 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /summary — сводка: заседания и изменения
 
 <b>Сайты судов</b>
-/search — поиск по фамилии/наименованию, ИНН, ОГРН, номеру, УИД, с периодом; бот присылает капчу — ответьте на неё цифрами
+/search — поиск в картотеках (гражданские, административные, уголовные, материалы; первая инстанция, апелляция, кассация) по фамилии/наименованию, ИНН, ОГРН, номеру, УИД, номеру дела 1-й инстанции, с периодом; если сайт требует капчу — бот пришлёт её, ответьте цифрами
+Дело в разных инстанциях показывается одной цепочкой: «I инстанция → апелляция → кассация»; кнопка «Найти другие инстанции» ищет его по УИД
 /saved — сохранённые запросы: повторный поиск показывает только новые дела
 /add <i>ссылка | УИД | номер</i> — добавить дело в мониторинг
 /check — проверить все дела сейчас
@@ -267,18 +270,26 @@ class Bot:
 
     # ---------- реестр ----------
     def send_case_list(self, cid, cases, title, empty="Ничего не найдено."):
+        """Результаты выводятся цепочками: одно дело во всех инстанциях — одна запись."""
         if not cases:
             return self.api.send(cid, empty)
-        if len(cases) > LIMIT:
-            self.api.document(cid, xlsx_cases(cases), f"{title[:40]} {datetime.now():%Y-%m-%d}.xlsx",
-                              caption=f"{title}: найдено {len(cases)}, перечень — в файле.")
-            text, rows = list_with_buttons(cases, LIMIT)
-            return self.api.send(cid, f"Первые {LIMIT}:\n" + text, buttons=rows)
-        if len(cases) == 1:
-            c = cases[0]
-            return self.api.send(cid, case_card(self.db, c), buttons=case_buttons(c))
-        text, rows = list_with_buttons(cases, LIMIT)
-        self.api.send(cid, f"<b>{e(title)}</b> — {len(cases)}:\n" + text, buttons=rows)
+        groups, _ = group_chains(self.db, cases)
+        if len(groups) == 1:
+            ms = groups[0]
+            if len(ms) == 1:
+                return self.api.send(cid, case_card(self.db, ms[0]), buttons=case_buttons(ms[0]))
+            text, ms = chain_card(self.db, ms[-1]["id"])
+            return self.api.send(cid, text, buttons=chain_buttons(ms))
+        if len(groups) > LIMIT:
+            flat = [c for g in groups for c in g]
+            self.api.document(cid, xlsx_cases(flat), f"{title[:40]} {datetime.now():%Y-%m-%d}.xlsx",
+                              caption=f"{title}: дел (цепочек) — {len(groups)}, перечень — в файле.")
+        lines, btn = [f"<b>{e(title)}</b> — дел: {len(groups)}"], []
+        for i, ms in enumerate(groups[:LIMIT], 1):
+            lines.append(f"{i}. {chain_line(ms)}")
+            btn.append({"text": f"{i}. {(ms[-1]['number'] or ms[-1]['uid'] or '')[:20]}",
+                        "callback_data": f"ch:{ms[-1]['id']}" if len(ms) > 1 else f"cs:{ms[0]['id']}"})
+        self.api.send(cid, "\n".join(lines), buttons=[btn[i:i + 2] for i in range(0, len(btn), 2)])
 
     def cmd_find(self, cid, arg):
         if not arg:
@@ -348,6 +359,12 @@ class Bot:
         cid = chat["id"]
         kind, _, val = (q.get("data") or "").partition(":")
         st = self.state.get(cid)
+        if kind == "ch":
+            text, ms = chain_card(self.db, int(val))
+            return self.api.send(cid, text, buttons=chain_buttons(ms))
+        if kind == "cc":
+            ms, _ = chains.members(self.db, int(val))
+            return self.run_check(cid, [x["id"] for x in ms])
         if kind == "ap":
             return self.find_appeal(cid, int(val))
         if kind == "al":
@@ -380,7 +397,7 @@ class Bot:
             self.db.tg_remove_user(int(val)); return self.api.send(cid, "Пользователь удалён.")
         if kind == "dg" and self.is_owner(frm.get("id")):
             self.db.tg_remove_group(int(val)); return self.api.send(cid, "Группа отключена.")
-        if kind in ("sc", "sp", "sg", "sx", "sa", "ss", "sv", "sd", "ac2", "ai") :
+        if kind in ("sk", "sc", "sp", "sg", "sx", "sa", "ss", "sv", "sd", "ai"):
             return self.on_search_callback(chat, frm, kind, val, st)
 
     def send_acts(self, cid, c):
@@ -397,13 +414,15 @@ class Bot:
     # ---------- другие инстанции ----------
     def find_appeal(self, cid, case_id):
         c = self.db.case(case_id)
-        self.api.send(cid, "Ищу дело с этим УИД в апелляционных судах…")
+        self.api.send(cid, "Ищу дело с этим УИД в первой инстанции, апелляции и кассации…")
         try:
-            found = monitor.find_other_instances(sudrf.Session(), self.db, c)
+            found, errors = monitor.find_all_instances(sudrf.Session(), self.db, c)
         except sudrf.SudrfError as ex:
             return self.api.send(cid, e(ex))
+        if errors:
+            self.api.send(cid, "Не удалось проверить:\n" + "\n".join("• " + e(x) for x in errors[:8]))
         if not found:
-            return self.api.send(cid, "В апелляционных судах дел с этим УИД, которых ещё нет в реестре, не найдено.")
+            return self.api.send(cid, "Других инстанций с этим УИД, которых ещё нет в реестре, не найдено.")
         self.state[cid] = {"mode": "appeal", "base": case_id, "found": found}
         for i, (court, url, card) in enumerate(found):
             last = card.events[-1] if card.events else None
@@ -417,7 +436,7 @@ class Bot:
             return self.api.send(cid, "Результаты устарели, повторите поиск.")
         court, url, card = st["found"][int(idx)]
         new_id = monitor.add_linked_case(self.db, self.db.case(st["base"]), court, url, card)
-        self.api.send(cid, "Дело добавлено в мониторинг.")
+        self.api.send(cid, "Дело добавлено в мониторинг и включено в цепочку.")
         self.run_check(cid, [new_id])
 
     # ---------- проверка ----------
@@ -486,7 +505,8 @@ class Bot:
         else:
             court = self.db.court(c["court_id"])
             if court and court["url"] and court["platform"] == "sudrf":
-                self.start_site_search(cid, {"number": c["number"]}, [court["id"]], find_card_for=new_id)
+                self.start_site_search(cid, {"number": c["number"]}, [court["id"]], find_card_for=new_id,
+                                       category=c["category"])
             else:
                 self.api.send(cid, "Для проверки нужна ссылка на карточку дела или УИД: добавьте их в карточке дела в программе.")
 
@@ -533,18 +553,24 @@ class Bot:
 
     # ---------- поиск на сайтах судов ----------
     def site_courts(self, only_enabled=False):
-        return [c for c in self.db.courts(only_enabled=only_enabled)
-                if c["platform"] == "sudrf" and c["url"] and c["level"] != "cassation"]
+        return [c for c in self.db.courts(only_enabled=only_enabled) if c["platform"] == "sudrf" and c["url"]]
 
     def cmd_search(self, cid):
         self.state[cid] = {"mode": "search_menu", "criteria": {}}
-        rows = [[{"text": t, "callback_data": f"sc:{k}"}] for k, t in SEARCH_CRITERIA]
-        self.api.send(cid, "<b>Поиск на сайтах судов</b>\nВыберите критерий:", buttons=rows)
+        rows = [[{"text": "Гражданские", "callback_data": "sk:civil"}, {"text": "Административные (КАС)", "callback_data": "sk:admin"}],
+                [{"text": "Уголовные", "callback_data": "sk:criminal"}, {"text": "Материалы (УПК)", "callback_data": "sk:material"}]]
+        self.api.send(cid, "<b>Поиск на сайтах судов</b>\nВид дел (картотека):", buttons=rows)
 
     def on_search_callback(self, chat, frm, kind, val, st):
         cid = chat["id"]
         if kind == "ai" and st and st.get("mode") == "add_court":
             st["data"]["court_id"] = int(val); return self.ask_client(cid, st["data"])
+        if kind == "sk":
+            st = self.state.setdefault(cid, {"criteria": {}})
+            st["category"] = K.KINDS[val]
+            rows = [[{"text": t if not (val == "criminal" and k == "name") else "Фамилия лица (подсудимого)",
+                      "callback_data": f"sc:{k}"}] for k, t in SEARCH_CRITERIA]
+            return self.api.send(cid, "Критерий поиска:", buttons=rows)
         if kind == "sc":
             st = self.state.setdefault(cid, {"criteria": {}})
             st.update(mode="search_value", key=val)
@@ -575,8 +601,10 @@ class Bot:
                 courts = [c for c in courts if c["region"] == "Московская область" and c["level"] == "district"]
             elif val == "apl":
                 courts = [c for c in courts if c["level"] == "regional"]
+            elif val == "kas":
+                courts = [c for c in courts if c["level"] == "cassation"]
             if st["criteria"].get("number_i"):
-                courts = [c for c in courts if c["level"] == "regional"]
+                courts = [c for c in courts if c["level"] in ("regional", "cassation")]
             elif val == "one":
                 st["mode"] = "search_court"
                 return self.api.send(cid, "Ответьте частью наименования суда.", force_reply=True)
@@ -606,7 +634,8 @@ class Bot:
         st["criteria"][key] = v
         st["mode"] = "search_menu"
         if key == "number_i":
-            return self.start_site_search(cid, st["criteria"], [c["id"] for c in self.site_courts(True) if c["level"] == "regional"])
+            return self.start_site_search(cid, st["criteria"], [c["id"] for c in self.site_courts(True)
+                                                                 if c["level"] in ("regional", "cassation")])
         if key in ("number", "uid"):
             return self.ask_courts(cid)
         rows = [[{"text": t, "callback_data": f"sp:{k}"} for k, t in PERIODS[:2]],
@@ -625,16 +654,19 @@ class Bot:
         cs = self.site_courts(True)
         n = lambda reg: len([c for c in cs if c["region"] == reg and c["level"] == "district"])
         napl = len([c for c in cs if c["level"] == "regional"])
+        nkas = len([c for c in cs if c["level"] == "cassation"])
         rows = [[{"text": f"Райсуды Москвы ({n('г. Москва')})", "callback_data": "sg:msk"},
                  {"text": f"Горсуды МО ({n('Московская область')})", "callback_data": "sg:mo"}],
-                [{"text": f"Апелляция — Мособлсуд ({napl})", "callback_data": "sg:apl"},
-                 {"text": f"Все отмеченные ({len(cs)})", "callback_data": "sg:all"}],
-                [{"text": "Выбрать один суд", "callback_data": "sg:one"}]]
+                [{"text": f"Апелляция ({napl})", "callback_data": "sg:apl"},
+                 {"text": f"Кассация ({nkas})", "callback_data": "sg:kas"}],
+                [{"text": f"Все отмеченные ({len(cs)})", "callback_data": "sg:all"},
+                 {"text": "Выбрать один суд", "callback_data": "sg:one"}]]
         self.api.send(cid, "Где искать? В скобках — число судов с известным адресом сайта. "
-                           "По каждому суду бот пришлёт капчу.", buttons=rows)
+                           "Если сайт суда требует проверочный код, бот пришлёт картинку (у кассационных судов кода нет).", buttons=rows)
 
-    def start_site_search(self, cid, criteria, court_ids, find_card_for=None, saved_id=None):
-        self.state[cid] = {"mode": "captcha", "criteria": dict(criteria), "courts": court_ids, "idx": 0,
+    def start_site_search(self, cid, criteria, court_ids, find_card_for=None, saved_id=None, category=None):
+        category = category or (self.state.get(cid) or {}).get("category") or CATEGORIES[0]
+        self.state[cid] = {"mode": "captcha", "criteria": dict(criteria), "courts": court_ids, "idx": 0, "category": category,
                            "results": [], "skipped": [], "errors": [], "session": sudrf.Session(),
                            "find_card_for": find_card_for, "saved_id": saved_id, "attempts": 0}
         crit = ", ".join(f"{dict(SEARCH_CRITERIA).get(k, k)}: {v}" for k, v in criteria.items()
@@ -652,8 +684,14 @@ class Bot:
         while st["idx"] < len(st["courts"]):
             court = self.db.court(st["courts"][st["idx"]])
             st["court_name"] = court["name"]
-            kart = sudrf.default_kartoteka(court["level"])
+            kart = K.for_case(self.db, st.get("category", CATEGORIES[0]), court["level"])
+            if not kart:
+                st["errors"].append(f"{court['name']}: картотека для этого вида дел ещё не известна")
+                st["idx"] += 1
+                continue
             try:
+                kart = sudrf.complete_kartoteka(st["session"], court["url"], kart)
+                st["kart"] = kart
                 html = st["session"].get(sudrf.search_form_url(court["url"], kart))
             except sudrf.SudrfError as ex:
                 st["errors"].append(f"{court['name']}: {ex}"); st["idx"] += 1; continue
@@ -668,7 +706,7 @@ class Bot:
 
     def search_submit(self, cid, st, code):
         court = self.db.court(st["courts"][st["idx"]])
-        kart = sudrf.default_kartoteka(court["level"])
+        kart = st["kart"]
         url = sudrf.search_url(court["url"], kart, captcha=code,
                                captchaid=st["session"].captcha_id(st.get("cap_id")), **st["criteria"])
         try:
@@ -738,8 +776,8 @@ class Bot:
             return self.api.send(cid, "Результаты поиска устарели. Повторите поиск.")
         court_id, name, r = st["results"][i]
         level = self.db.court(court_id)["level"]
-        data = {"category": CATEGORIES[0], "court_id": court_id, "url": r.url, "number": r.number,
-                "instance": "Апелляция" if level == "regional" else "Первая инстанция",
+        data = {"category": st.get("category", CATEGORIES[0]), "court_id": court_id, "url": r.url, "number": r.number,
+                "instance": {"regional": "Апелляция", "cassation": "Кассация"}.get(level, "Первая инстанция"),
                 "parties": r.parties.replace("\n", "; "), "state": "В производстве", "monitored": 1}
         self.ask_client(cid, data)
 
@@ -747,7 +785,7 @@ class Bot:
     def save_search(self, cid, st, title):
         self.db.conn.execute(
             "INSERT INTO saved_searches(title, params, courts, known, created_at) VALUES (?,?,?,?,?)",
-            (title[:100], json.dumps(st["criteria"], ensure_ascii=False), json.dumps(st["courts"]),
+            (title[:100], json.dumps(dict(st["criteria"], _category=st.get("category")), ensure_ascii=False), json.dumps(st["courts"]),
              json.dumps(sorted({r.url for _, _, r in st["results"]})), datetime.now().strftime("%Y-%m-%d %H:%M")))
         self.db.commit()
         self.state.pop(cid, None)
@@ -768,7 +806,9 @@ class Bot:
         r = self.db.conn.execute("SELECT * FROM saved_searches WHERE id = ?", (sid,)).fetchone()
         if not r:
             return self.api.send(cid, "Запрос не найден.")
-        self.start_site_search(cid, json.loads(r["params"]), json.loads(r["courts"]), saved_id=sid)
+        params = json.loads(r["params"])
+        self.state[cid] = {"category": params.pop("_category", None) or CATEGORIES[0]}
+        self.start_site_search(cid, params, json.loads(r["courts"]), saved_id=sid)
 
 
 # ---------- общие функции для программы и бота ----------
@@ -792,6 +832,44 @@ def run_checks(ids):
             res["errors"].append(f"{label}: {ex}")
         except Exception as ex:  # noqa
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
+    return res
+
+
+def auto_chain(res, max_cases=40):
+    """После плановой проверки: для рассмотренных (обжалуемых) дел с УИД раз в сутки ищем то же дело
+    в вышестоящих инстанциях и добавляем найденное в цепочку. Капча не требуется."""
+    db = Database(db_path())
+    session = sudrf.Session()
+    today = datetime.now().strftime("%Y-%m-%d")
+    done = 0
+    for c in db.cases():
+        if done >= max_cases:
+            break
+        if not c["monitored"] or not c["uid"] or (c["chain_checked"] or "") >= today:
+            continue
+        if c["state"] not in ("Рассмотрено", "Обжалуется") or c["instance"] == "Кассация":
+            continue
+        ms, _ = chains.members(db, c["id"])
+        if ms[-1]["id"] != c["id"]:
+            continue   # в цепочке уже есть более высокая инстанция — ищем от неё
+        done += 1
+        try:
+            found, _errors = monitor.find_all_instances(session, db, c)
+        except sudrf.SudrfError:
+            found = []
+        db.update_case_fields(c["id"], chain_checked=today)
+        for court, url, card in found:
+            new_id = monitor.add_linked_case(db, c, court, url, card)
+            label = f"{card.number} ({court['name']})"
+            db.add_change(new_id, f"Дело поступило в вышестоящую инстанцию: {card.title}; добавлено в цепочку дела "
+                                  f"{c['number'] or c['uid']}")
+            res["changes"].append((label, c["client"], f"Найдено в вышестоящей инстанции ({card.title}); "
+                                                       f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг"))
+            try:
+                for ch in monitor.check_case(session, db, db.case(new_id)):
+                    pass
+            except (sudrf.SudrfError, monitor.NeedsCaptcha):
+                pass
     return res
 
 

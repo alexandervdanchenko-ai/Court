@@ -57,6 +57,10 @@ class SettingsTab(QWidget):
         self.summary_on = QCheckBox("отправлять утреннюю сводку в Telegram"); self.summary_on.setChecked(setting(db, "summary_enabled") == "1")
         sh = QHBoxLayout(); sh.addWidget(self.summary_time); sh.addWidget(self.summary_on); sh.addStretch()
         f2.addRow("Сводка:", sh)
+        self.auto_chain = QCheckBox("После плановой проверки искать рассмотренные дела в вышестоящих инстанциях (по УИД) "
+                                    "и добавлять найденное в цепочку")
+        self.auto_chain.setChecked(setting(db, "auto_chain") == "1")
+        f2.addRow("Инстанции:", self.auto_chain)
         f2.addRow("", QLabel("Уведомления об изменениях отправляются в Telegram сразу после каждой проверки.\n"
                              "Программа должна быть запущена (достаточно значка в трее у часов). "
                              "Если компьютер был выключен, пропущенная проверка и сводка выполняются после запуска."))
@@ -141,6 +145,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("summary_enabled", "1" if self.summary_on.isChecked() else "0")
         self.db.set_setting("notify_windows", "1" if self.win_notify.isChecked() else "0")
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
+        self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
         try:
             set_autostart(self.autostart.isChecked())
         except OSError as ex:
