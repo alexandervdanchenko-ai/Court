@@ -24,6 +24,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller==6.11.1
 
+      - name: Номер сборки
+        shell: bash
+        run: echo "BUILD = ${{ github.run_number }}" > courtmon/_build.py
+
       - name: Сборка исполняемого файла
         run: pyinstaller --noconfirm --onefile --windowed --name CourtMonitor main.py
 
@@ -36,4 +40,4 @@ jobs:
           TAG="v${VER}-build${{ github.run_number }}"
           gh release create "$TAG" dist/CourtMonitor.exe \
             --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
-            --notes "Автоматическая сборка из коммита ${GITHUB_SHA::7}. Скачайте CourtMonitor.exe и запустите."
+            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}."

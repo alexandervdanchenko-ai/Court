@@ -26,7 +26,15 @@ def excepthook(exc_type, exc, tb):
 
 
 def already_running() -> bool:
-    """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии)."""
+    """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии).
+    После обновления новая версия сначала дожидается завершения прежней."""
+    import time
+    if "--after-update" in sys.argv:
+        for _ in range(40):
+            probe = QLocalSocket(); probe.connectToServer(SERVER_NAME)
+            if not probe.waitForConnected(200):
+                break
+            probe.disconnectFromServer(); time.sleep(0.5)
     sock = QLocalSocket()
     sock.connectToServer(SERVER_NAME)
     if sock.waitForConnected(500):
@@ -49,6 +57,8 @@ def main():
     server = QLocalServer()
     server.listen(SERVER_NAME)
 
+    from courtmon import updater
+    updater.cleanup_old()
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting

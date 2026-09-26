@@ -23,7 +23,7 @@ from .tg_api import TgApi, TgError, scrub
 LIMIT = 10
 
 COMMANDS = [
-    ("find", "Поиск по сохранённым делам: /find Глухов"),
+    ("find", "Поиск по сохранённым делам: /find Иванов"),
     ("hearings", "Заседания: /hearings сегодня | завтра | неделя | 01.10-07.10"),
     ("cases", "Дела по состоянию"),
     ("changes", "Изменения: /changes 3 (за 3 дня)"),
@@ -679,7 +679,7 @@ class Bot:
             return self.add_from_results(cid, st, int(val))
         if kind == "ss":
             st["mode"] = "save_title"
-            return self.api.send(cid, "Ответьте названием запроса (например: «ИНЖСИСТЕМС — все суды»).", force_reply=True)
+            return self.api.send(cid, "Ответьте названием запроса (например: «ООО Ромашка — все суды»).", force_reply=True)
 
     def search_value(self, cid, st, text):
         key = st["key"]
@@ -873,12 +873,15 @@ class Bot:
 
 
 # ---------- общие функции для программы и бота ----------
-def run_checks(ids):
+def _check_group(ids):
+    """Проверка дел одного сайта — последовательно, с паузой между обращениями (своя сессия и соединение с базой)."""
     db = Database(db_path())
     session = sudrf.Session()
     res = {"changes": [], "errors": [], "need_card": [], "checked": 0}
     for cid in ids:
         c = db.case(cid)
+        if not c:
+            continue
         label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
         try:
             changes = monitor.check_case(session, db, c)
@@ -893,6 +896,36 @@ def run_checks(ids):
             res["errors"].append(f"{label}: {ex}")
         except Exception as ex:  # noqa
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
+    return res
+
+
+def _site_of(db, c):
+    from urllib.parse import urlparse
+    url = c["url"] or ""
+    if not url and c["court_id"]:
+        court = db.court(c["court_id"])
+        url = court["url"] if court else ""
+    return urlparse(url).netloc.lower().replace("--", ".") or f"без-сайта-{c['id']}"
+
+
+def run_checks(ids, workers=6):
+    """Параллельная проверка: разные сайты судов опрашиваются одновременно (до 6 сайтов),
+    обращения к одному сайту идут по очереди с паузой — чтобы не перегружать сайт и не попасть под блокировку."""
+    from concurrent.futures import ThreadPoolExecutor
+    db = Database(db_path())
+    groups = {}
+    for cid in ids:
+        c = db.case(cid)
+        if c:
+            groups.setdefault(_site_of(db, c), []).append(cid)
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups)}
+    if not groups:
+        return res
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
+        for part in ex.map(_check_group, groups.values()):
+            for k in ("changes", "errors", "need_card"):
+                res[k].extend(part[k])
+            res["checked"] += part["checked"]
     return res
 
 

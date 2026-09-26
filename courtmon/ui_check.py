@@ -139,7 +139,7 @@ class SearchDialog(QDialog):
         self.db = db
         self.setWindowTitle("Поиск дел по фамилии или наименованию")
 
-        self.query = QLineEdit(); self.query.setPlaceholderText("Значение для поиска (например: Глухов, ИНЖСИСТЕМС, 7700000000)")
+        self.query = QLineEdit(); self.query.setPlaceholderText("Значение для поиска (например: Иванов, Ромашка, 7700000000)")
         self.crit = QComboBox()
         for k, t in [("name", "Фамилия / наименование"), ("inn", "ИНН"), ("ogrn", "ОГРН"), ("ogrnip", "ОГРНИП"),
                      ("number", "Номер дела"), ("uid", "УИД"), ("number_i", "Номер дела в 1-й инстанции (апелляция)")]:

@@ -646,16 +646,40 @@ class MainWindow(QMainWindow):
         m = QMenu()
         m.addAction("Открыть", self.show_normal)
         m.addAction("Проверить все дела", self.cases_tab.check_all)
+        m.addAction("Проверить обновления", self.check_updates)
         m.addSeparator()
         m.addAction("Выход", self.quit_app)
         self.tray.setContextMenu(m)
         self.tray.activated.connect(lambda r: self.show_normal() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
+        self._pending_update = None
+        self.tray.messageClicked.connect(self._tray_clicked)
+        self.svc.update_available.connect(self._update_found)
         self.setWindowIcon(self.tray.icon())
 
     def _toast(self, title, text):
         from PySide6.QtWidgets import QSystemTrayIcon
         self.tray.showMessage(title, text, QSystemTrayIcon.Information, 10000)
+
+    def check_updates(self):
+        from .ui_update import check_now
+        self.show_normal()
+        check_now(self, self.db)
+
+    def _update_found(self, info):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        self._pending_update = info
+        self.db.set_setting("update_notified", str(info["build"]))
+        self.tray.showMessage("Доступна новая версия программы",
+                              f"Версия {info['version']} (сборка {info['build']}). Нажмите здесь, чтобы обновить.",
+                              QSystemTrayIcon.Information, 15000)
+        self.statusBar().showMessage(f"Доступна новая версия {info['version']} — меню значка в трее → «Проверить обновления»")
+
+    def _tray_clicked(self):
+        if self._pending_update:
+            from .ui_update import UpdateDialog
+            self.show_normal()
+            UpdateDialog(self._pending_update, self.db.get_setting("gh_token", ""), self).exec()
 
     def show_normal(self):
         self.showNormal(); self.raise_(); self.activateWindow()

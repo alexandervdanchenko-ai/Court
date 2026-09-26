@@ -43,7 +43,7 @@ class BatchDialog(QDialog):
         intro.setWordWrap(True); intro.setTextFormat(Qt.RichText)
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("https://krasnogorsk.mo.sudrf.ru/modules.php?name=sud_delo&...&name_op=case&case_id=...\n"
-                                     "https://oblsud.mo.sudrf.ru/modules.php?... ; Маъруфов С.С. ; Истец")
+                                     "https://oblsud.mo.sudrf.ru/modules.php?... ; Иванов И.И. ; Истец")
         self.text.textChanged.connect(self._count)
         load = QPushButton("Загрузить из файла…"); load.clicked.connect(self.load_file)
         self.count = QLabel("Ссылок: 0")

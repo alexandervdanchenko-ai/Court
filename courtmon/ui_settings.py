@@ -88,6 +88,20 @@ class SettingsTab(QWidget):
         v3.addLayout(th)
         lay.addWidget(g3)
 
+        # --- обновления ---
+        from . import updater
+        g4 = QGroupBox("Обновления программы"); f4 = QFormLayout(g4)
+        f4.addRow("Установлена:", QLabel(f"версия {__version__}, сборка {updater.current_build() or 'не определена'}"))
+        self.auto_update = QCheckBox("Проверять новые версии автоматически (при запуске и каждые 6 часов)")
+        self.auto_update.setChecked(setting(db, "auto_update") == "1")
+        f4.addRow("", self.auto_update)
+        self.gh_token = QLineEdit(db.get_setting("gh_token", "")); self.gh_token.setEchoMode(QLineEdit.Password)
+        self.gh_token.setPlaceholderText("нужен, пока репозиторий программы закрытый (токен только для чтения)")
+        f4.addRow("Токен GitHub:", self.gh_token)
+        ub = QPushButton("Проверить обновления"); ub.clicked.connect(self.check_updates)
+        f4.addRow("", ub)
+        lay.addWidget(g4)
+
         save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)
         lay.addWidget(save, alignment=Qt.AlignLeft)
 
@@ -129,6 +143,11 @@ class SettingsTab(QWidget):
             return
         (self.db.tg_remove_user if kind == "u" else self.db.tg_remove_group)(ident)
         self.refresh_users()
+
+    def check_updates(self):
+        self.db.set_setting("gh_token", self.gh_token.text().strip())
+        from .ui_update import check_now
+        check_now(self, self.db)
 
     def test(self):
         from PySide6.QtWidgets import QApplication
@@ -173,6 +192,8 @@ class SettingsTab(QWidget):
         self.db.set_setting("notify_windows", "1" if self.win_notify.isChecked() else "0")
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
+        self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
+        self.db.set_setting("gh_token", self.gh_token.text().strip())
         if self.theme.currentData() != setting(self.db, "theme"):
             self.db.set_setting("theme", self.theme.currentData())
             from PySide6.QtWidgets import QApplication

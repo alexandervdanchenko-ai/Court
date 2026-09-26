@@ -67,58 +67,73 @@ def read_file(path):
     return text
 
 
-def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda: False):
-    """Добавляет дела; возвращает список результатов (ссылка, итог, суд, номер, id дела).
-    Повторы (уже в реестре или повторённые в списке) пропускаются."""
+def _add_one(db, session, it, url, defaults):
+    host = urlparse(url).netloc.lower()
+    try:
+        card = sudrf.parse_card(session.get(url), url)
+    except sudrf.SudrfError as ex:
+        return (url, f"ошибка: {ex}", "", "", None)
+    court = db.court_by_host(host) or db.ensure_court(url, card)
+    kind, inst = K.classify_title(card.title)
+    cid = db.save_case({
+        "category": K.KINDS.get(kind, K.KINDS["civil"]), "court_id": court["id"] if court else None,
+        "number": card.number, "uid": card.uid, "url": url,
+        "client": it.get("client") or defaults.get("client", ""),
+        "status": it.get("status") or defaults.get("status", ""),
+        "instance": K.INSTANCES.get(inst, "Первая инстанция"), "state": "В производстве",
+        "parties": "; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties),
+        "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
+    })
+    try:
+        monitor.apply_card(db, db.case(cid), card, session)   # движение, состояние, заседание, акты
+    except Exception as ex:  # noqa
+        return (url, f"добавлено, но сведения загружены не полностью: {ex}", court["name"] if court else "", card.number, cid)
+    return (url, "добавлено", court["name"] if court else "", card.number, cid)
+
+
+def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda: False, workers=6):
+    """Добавляет дела; возвращает результаты в порядке списка (ссылка, итог, суд, номер, id дела).
+    Повторы пропускаются. Ссылки на разные сайты обрабатываются одновременно, на один сайт — по очереди."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from .db import Database
+    from .paths import db_path
     known = {case_key(c["url"]): c for c in db.cases() if c["url"]}
-    session = sudrf.Session()
-    results, seen = [], set()
-    n = len(items)
-    for i, it in enumerate(items, 1):
-        if stop():
-            results.append((it["url"], "не обработано (остановлено)", "", "", None))
-            continue
+    results = [None] * len(items)
+    groups, seen = {}, set()
+    for i, it in enumerate(items):
         url = sudrf.https(it["url"].strip())
         key = case_key(url)
-        progress(i, n, url)
         if key in seen:
-            results.append((url, "повтор в списке — пропущено", "", "", None))
-            continue
+            results[i] = (url, "повтор в списке — пропущено", "", "", None); continue
         seen.add(key)
         if key in known:
             c = known[key]
-            results.append((url, "уже есть в реестре", c["court_name"] or "", c["number"] or "", c["id"]))
-            continue
+            results[i] = (url, "уже есть в реестре", c["court_name"] or "", c["number"] or "", c["id"]); continue
         host = urlparse(url).netloc.lower()
         if not host.endswith("sudrf.ru"):
-            results.append((url, "не поддерживается: сайт не на платформе sudrf.ru", "", "", None))
-            continue
+            results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru", "", "", None); continue
         if not sudrf.is_card_url(url):
-            results.append((url, "это не ссылка на карточку дела (нужна страница дела с параметром case_id)", "", "", None))
+            results[i] = (url, "это не ссылка на карточку дела (нужна страница дела с параметром case_id)", "", "", None)
             continue
-        try:
-            card = sudrf.parse_card(session.get(url), url)
-        except sudrf.SudrfError as ex:
-            results.append((url, f"ошибка: {ex}", "", "", None))
-            continue
-        court = db.court_by_host(host) or db.ensure_court(url, card)
-        kind, inst = K.classify_title(card.title)
-        cid = db.save_case({
-            "category": K.KINDS.get(kind, K.KINDS["civil"]), "court_id": court["id"] if court else None,
-            "number": card.number, "uid": card.uid, "url": url,
-            "client": it.get("client") or defaults.get("client", ""),
-            "status": it.get("status") or defaults.get("status", ""),
-            "instance": K.INSTANCES.get(inst, "Первая инстанция"), "state": "В производстве",
-            "parties": "; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties),
-            "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
-        })
-        try:
-            monitor.apply_card(db, db.case(cid), card, session)   # движение, состояние, заседание, акты
-        except Exception as ex:  # noqa
-            results.append((url, f"добавлено, но сведения загружены не полностью: {ex}", court["name"] if court else "", card.number, cid))
-            continue
-        known[key] = db.case(cid)
-        results.append((url, "добавлено", court["name"] if court else "", card.number, cid))
+        groups.setdefault(host.replace("--", "."), []).append((i, it, url))
+    total, done, lock = len(items), [sum(1 for r in results if r)], threading.Lock()
+
+    def work(group):
+        gdb = Database(db_path())
+        session = sudrf.Session()
+        for i, it, url in group:
+            if stop():
+                results[i] = (url, "не обработано (остановлено)", "", "", None)
+                continue
+            with lock:
+                done[0] += 1
+                progress(done[0], total, url)
+            results[i] = _add_one(gdb, session, it, url, defaults)
+
+    if groups:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
+            list(ex.map(work, groups.values()))
     return results
 
 

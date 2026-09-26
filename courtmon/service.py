@@ -20,6 +20,7 @@ DEFAULTS = {
     "close_to_tray": "1",
     "auto_chain": "1",
     "theme": "xp",
+    "auto_update": "1",
 }
 
 
@@ -39,6 +40,7 @@ def parse_times(s):
 
 
 class Service(QObject):
+    update_available = Signal(dict)   # найдена новая версия программы
     status = Signal(str)          # состояние бота
     checked = Signal(dict)        # результат плановой проверки / проверки из программы
     toast = Signal(str, str)      # заголовок, текст — для уведомления Windows
@@ -53,6 +55,7 @@ class Service(QObject):
         self._running_check = False
         self._bot_wanted = False
         self._last_attempt = None
+        self._next_update_check = datetime.now() + timedelta(minutes=1)
 
     # ---------- бот ----------
     def token(self):
@@ -109,6 +112,21 @@ class Service(QObject):
         self.db.tg_new_invite(code)
         return code
 
+    def check_update_background(self):
+        """Фоновая проверка новой версии; о найденной сообщается один раз (всплывающее сообщение в трее)."""
+        from . import updater
+        token = self.db.get_setting("gh_token", "")
+        notified = int(self.db.get_setting("update_notified", "0") or 0)
+
+        def work():
+            try:
+                info = updater.latest(token)
+            except Exception:  # noqa — фоновая проверка ошибок не показывает
+                return
+            if info["build"] > updater.current_build() and info["build"] > notified:
+                self.update_available.emit(info)
+        threading.Thread(target=work, daemon=True).start()
+
     def test_connection(self, token, proxy="", api_base=""):
         """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
         try:
@@ -156,6 +174,9 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться."""
+        if setting(self.db, "auto_update") == "1" and datetime.now() >= self._next_update_check:
+            self._next_update_check = datetime.now() + timedelta(hours=6)
+            self.check_update_background()
         if self._bot_wanted and self.bot is None and self._last_attempt \
                 and datetime.now() - self._last_attempt > timedelta(minutes=5):
             self.start_bot()
