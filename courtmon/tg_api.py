@@ -101,7 +101,13 @@ class TgApi:
         elif force_reply:
             markup = {"force_reply": True, "selective": True}
         # ограничение Telegram — 4096 символов
-        chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]
+        # делим по строкам, чтобы не разрезать HTML-разметку (в том числе ссылки «ДЕЛО»)
+        chunks, cur = [], ""
+        for line in text.split("\n"):
+            if len(cur) + len(line) + 1 > 3900 and cur:
+                chunks.append(cur); cur = ""
+            cur = (cur + "\n" + line) if cur else line
+        chunks.append(cur)
         last = None
         for i, ch in enumerate(chunks):
             last = self.call("sendMessage", chat_id=chat_id, text=ch, parse_mode="HTML",

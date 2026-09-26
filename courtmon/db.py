@@ -395,7 +395,7 @@ class Database:
 
     def changes_since(self, since: str):
         return self.conn.execute(
-            """SELECT changes.*, cases.number, cases.client, cases.id AS cid, courts.name AS court_name
+            """SELECT changes.*, cases.number, cases.client, cases.url, cases.id AS cid, courts.name AS court_name
                FROM changes LEFT JOIN cases ON cases.id = changes.case_id
                LEFT JOIN courts ON courts.id = cases.court_id
                WHERE changes.detected_at >= ? ORDER BY changes.detected_at""", (since,)).fetchall()

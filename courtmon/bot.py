@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from . import kartoteki as K
 from . import chains, monitor, sudrf
-from .bot_views import (case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
+from .bot_views import (link, case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
                         events_text, group_chains, hearings,
                         msk_now, parse_period, search_cases, summary_text, xlsx_cases,
                         xlsx_rows)
@@ -347,7 +347,7 @@ class Bot:
         lines = [f"<b>Заседания {label}</b> — {len(hs)}:"]
         btn = []
         for i, (dt, c, name, res) in enumerate(hs[:LIMIT], 1):
-            lines.append(f"{i}. {dt:%d.%m %H:%M} — <b>{e(c['number'] or c['uid'])}</b>, {e(c['client'] or '')}, "
+            lines.append(f"{i}. {dt:%d.%m %H:%M} — <b>{e(c['number'] or c['uid'])}</b>{link(c['url'])}, {e(c['client'] or '')}, "
                          f"{e(c['court_name'])} ({e(name)}{'; ' + e(res) if res else ''})")
             btn.append({"text": f"{i}. {(c['number'] or '')[:20]}", "callback_data": f"cs:{c['id']}"})
         self.api.send(cid, "\n".join(lines), buttons=[btn[i:i + 2] for i in range(0, len(btn), 2)])
@@ -377,7 +377,7 @@ class Bot:
                                      f"Изменения за {days} дн.xlsx", caption=f"Изменений: {len(ch)}")
         lines = [f"<b>Изменения за {days} дн.</b>"]
         for x in ch:
-            lines.append(f"• {e(x['detected_at'][:16])} — <b>{e(x['number'])}</b> ({e(x['client'] or '')}): {e(x['description'])}")
+            lines.append(f"• {e(x['detected_at'][:16])} — <b>{e(x['number'])}</b>{link(x['url'])} ({e(x['client'] or '')}): {e(x['description'])}")
         self.api.send(cid, "\n".join(lines))
 
     # ---------- кнопки ----------
@@ -458,7 +458,7 @@ class Bot:
         self.state[cid] = {"mode": "appeal", "base": case_id, "found": found}
         for i, (court, url, card) in enumerate(found):
             last = card.events[-1] if card.events else None
-            self.api.send(cid, f"<b>{e(card.number)}</b> — {e(court['name'])} ({e(card.title)})"
+            self.api.send(cid, f"<b>{e(card.number)}</b>{link(url)} — {e(court['name'])} ({e(card.title)})"
                                + (f"\nПоследнее событие: {e(last.date)} {e(last.name)}" + (f" — {e(last.result)}" if last.result else "") if last else ""),
                           buttons=[[{"text": "В мониторинг", "callback_data": f"al:{i}"}, {"text": "Открыть на сайте", "url": url}]])
 
@@ -543,7 +543,7 @@ class Bot:
             res = batch.add_many(db, items, {"monitored": True})
             text = "<b>Пакетное добавление</b>\n" + e(batch.summary(res))
             if len(res) <= LIMIT:
-                text += "\n" + "\n".join(f"• {e(n or u[:60])} — {e(r)}" for u, r, c, n, _ in res)
+                text += "\n" + "\n".join(f"• {e(n or 'дело')}{link(u)} — {e(r)}" for u, r, c, n, _ in res)
                 self.api.send(cid, text)
             else:
                 self.api.send(cid, text)
@@ -821,7 +821,7 @@ class Bot:
         self.api.send(cid, head)
         for i, (court_id, name, r) in enumerate(results[:LIMIT]):
             mark = "\n✅ уже в мониторинге" if r.url in monitored else ""
-            text = (f"<b>{e(r.number)}</b> — {e(name)}\nпоступило {e(r.entry_date)}; судья {e(r.judge)}\n"
+            text = (f"<b>{e(r.number)}</b>{link(r.url)} — {e(name)}\nпоступило {e(r.entry_date)}; судья {e(r.judge)}\n"
                     f"{e(r.parties)}" + (f"\nРешение: {e(r.decision)} ({e(r.decision_date)})" if r.decision else "") + mark)
             btn = [[{"text": "Открыть на сайте", "url": r.url}]]
             if r.url not in monitored:
@@ -885,7 +885,7 @@ def run_checks(ids):
             c = db.case(cid)  # номер мог появиться после первой загрузки
             label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
             for ch in changes:
-                res["changes"].append((label, c["client"], ch))
+                res["changes"].append((label, c["client"], ch, c["url"]))
             res["checked"] += 1
         except monitor.NeedsCaptcha:
             res["need_card"].append(cid)
@@ -925,7 +925,8 @@ def auto_chain(res, max_cases=40):
             db.add_change(new_id, f"Дело поступило в вышестоящую инстанцию: {card.title}; добавлено в цепочку дела "
                                   f"{c['number'] or c['uid']}")
             res["changes"].append((label, c["client"], f"Найдено в вышестоящей инстанции ({card.title}); "
-                                                       f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг"))
+                                                       f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг",
+                                   url))
             try:
                 for ch in monitor.check_case(session, db, db.case(new_id)):
                     pass
@@ -939,8 +940,9 @@ def broadcast_changes(api, db, res):
     if not res.get("changes"):
         return
     lines = ["<b>Изменения по делам</b>"]
-    for label, client, ch in res["changes"]:
-        lines.append(f"• <b>{e(label)}</b>{' [' + e(client) + ']' if client else ''}: {e(ch)}")
+    for label, client, ch, *rest in res["changes"]:
+        url = rest[0] if rest else ""
+        lines.append(f"• <b>{e(label)}</b>{link(url)}{' [' + e(client) + ']' if client else ''}: {e(ch)}")
     text = "\n".join(lines)
     for chat_id in db.tg_recipients():
         try:

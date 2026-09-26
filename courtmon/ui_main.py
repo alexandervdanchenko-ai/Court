@@ -20,8 +20,41 @@ from .ui_check import EventsDialog, SearchDialog, find_card_interactive
 from .ui_settings import SettingsTab
 from .service import Service, setting
 
-CASE_COLUMNS = ["Ближайшее заседание", "Доверитель", "Инстанция", "Суд", "Номер дела", "Категория",
-                "Статус", "Состояние", "Стороны, предмет", "Последняя проверка"]
+# (ключ, заголовок, показывать по умолчанию, ширина)
+COLUMNS = [
+    ("hearing", "Ближайшее заседание", True, 125),
+    ("client", "Доверитель", True, 150),
+    ("sides", "Стороны", True, 200),
+    ("instance", "Инстанция", True, 115),
+    ("court", "Суд", True, 210),
+    ("number", "Номер дела", True, 150),
+    ("uid", "УИД", True, 190),
+    ("category", "Вид", True, 50),
+    ("status", "Статус", True, 90),
+    ("state", "Состояние", True, 105),
+    ("judge", "Судья", False, 160),
+    ("parties", "Стороны (полностью)", False, 280),
+    ("notes", "Примечания", False, 200),
+    ("checked", "Проверено", True, 115),
+]
+CASE_COLUMNS = [c[1] for c in COLUMNS]
+HEADER_KEY = "cases_header_v2"
+
+
+class SortItem(QTableWidgetItem):
+    """Ячейка с собственным ключом сортировки (даты, номера дел — в естественном порядке)."""
+
+    def __init__(self, text, key, case_id):
+        super().__init__("" if text is None else str(text))
+        self.key = key
+        self.setFlags(self.flags() & ~Qt.ItemIsEditable)
+        self.setData(Qt.UserRole, case_id)
+
+    def __lt__(self, other):
+        try:
+            return self.key < other.key
+        except TypeError:
+            return str(self.key) < str(other.key)
 
 
 def safe_name(s: str) -> str:
@@ -80,12 +113,23 @@ class CasesTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setSortingEnabled(True)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionsMovable(True)
+        hdr.setSectionResizeMode(QHeaderView.Interactive)
+        hdr.setContextMenuPolicy(Qt.CustomContextMenu)
+        hdr.customContextMenuRequested.connect(self.header_menu)
+        hdr.setToolTip("Щелчок — сортировка; перетаскивание — порядок столбцов; правая кнопка — выбор столбцов")
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.doubleClicked.connect(self.edit_case)
-        for i, w in enumerate([140, 160, 120, 230, 150, 170, 120, 110, 280]):
-            self.table.setColumnWidth(i, w)
+        for i, col in enumerate(COLUMNS):
+            self.table.setColumnWidth(i, col[3])
+            self.table.setColumnHidden(i, not col[2])
+        self._restore_header()
+        hdr.sectionMoved.connect(self._save_header)
+        hdr.sectionResized.connect(self._save_header)
+        hdr.setSortIndicator(-1, Qt.AscendingOrder)   # исходно — порядок цепочками
 
         from .service import setting
         from .ui_common import TaskPane
@@ -135,38 +179,99 @@ class CasesTab(QWidget):
         sizes = {}
         for c in rows:
             sizes[chain_of[c["id"]]] = sizes.get(chain_of[c["id"]], 0) + 1
+        from .display import natural_key, pastel, short_category, short_parties
+        # цвет — общий для дел с одинаковым УИД и для всех дел одной цепочки (одно дело в разных инстанциях)
+        colors, n = {}, 0
+        for c in rows:
+            key = chain_of[c["id"]]
+            if sizes[key] > 1 and key not in colors:
+                colors[key] = QColor(pastel(n)); n += 1
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
-        shade, prev, band = False, None, [QColor("#FFFFFF"), QColor("#EEF3FA")]
         for r, c in enumerate(rows):
             k = chain_of[c["id"]]
-            if k != prev:
-                shade = not shade if sizes[k] > 1 or (prev is not None and sizes.get(prev, 1) > 1) else False
-                prev = k
-            hearing = ""
-            dt = None
-            if c["next_hearing"]:
-                dt = QDateTime.fromString(c["next_hearing"], DT_FMT)
-                hearing = dt.toString("yyyy-MM-dd HH:mm") if dt.isValid() else c["next_hearing"]
+            dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
+            hearing = dt.toString("dd.MM.yyyy HH:mm") if dt is not None and dt.isValid() else (c["next_hearing"] or "")
             inst = c["instance"] or ""
             if sizes[k] > 1:
-                inst = ("↳ " if CH.inst_num(c) > 1 else "") + inst
-                if basis.get(c["id"]) == "heur":
-                    inst += " (?)"
-            vals = [hearing, c["client"], inst, c["court_name"], c["number"] or c["uid"], c["category"],
-                    c["status"], c["state"], c["parties"], c["last_checked"]]
-            for col, v in enumerate(vals):
-                self.table.setItem(r, col, ro_item(v, c["id"]))
-                if sizes[k] > 1 and shade:
-                    self.table.item(r, col).setBackground(QBrush(band[1]))
+                inst = ("↳ " if CH.inst_num(c) > 1 else "") + inst + (" (?)" if basis.get(c["id"]) == "heur" else "")
+            sides = short_parties(c["parties"])
+            vals = {
+                "hearing": (hearing, c["next_hearing"] or "9999"),
+                "client": (c["client"], (c["client"] or "").lower()),
+                "sides": (sides, sides.lower()),
+                "instance": (inst, (CH.inst_num(c), inst)),
+                "court": (c["court_name"], (c["court_name"] or "").lower()),
+                "number": (c["number"], natural_key(c["number"])),
+                "uid": (c["uid"], c["uid"] or "~"),
+                "category": (short_category(c["category"]), short_category(c["category"])),
+                "status": (c["status"], (c["status"] or "").lower()),
+                "state": (c["state"], c["state"] or ""),
+                "judge": (c["judge"], (c["judge"] or "").lower()),
+                "parties": (c["parties"], (c["parties"] or "").lower()),
+                "notes": (c["notes"], (c["notes"] or "").lower()),
+                "checked": (c["last_checked"], c["last_checked"] or ""),
+            }
+            bg = colors.get(k)
+            for col, (key, *_ignored) in enumerate(COLUMNS):
+                text, skey = vals[key]
+                it = SortItem(text, skey, c["id"])
+                if bg is not None:
+                    it.setBackground(QBrush(bg))
+                if key == "uid" and bg is not None:
+                    it.setToolTip("Одним цветом выделено одно дело в разных инстанциях (одинаковый УИД или связь в цепочке)")
+                self.table.setItem(r, col, it)
             if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
-                for col in range(len(vals)):
-                    self.table.item(r, col).setBackground(QBrush(QColor("#FFF2CC")))
+                it = self.table.item(r, 0)
+                it.setBackground(QBrush(QColor("#FFE38A")))
+                f = it.font(); f.setBold(True); it.setFont(f)
+                it.setToolTip("Заседание в ближайшие 7 дней")
             if basis.get(c["id"]) == "heur":
-                self.table.item(r, 2).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
+                self.table.item(r, 3).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
                                                  "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
-        self.table.setSortingEnabled(False)
+        self.table.setSortingEnabled(True)
+        if self.details is not None:
+            self.show_details()
+
+    # ---------- столбцы: выбор, порядок, ширина ----------
+    def header_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addSection("Столбцы")
+        for i, col in enumerate(COLUMNS):
+            a = m.addAction(col[1]); a.setCheckable(True); a.setChecked(not self.table.isColumnHidden(i))
+            a.toggled.connect(lambda on, i=i: (self.table.setColumnHidden(i, not on), self._save_header()))
+        m.addSeparator()
+        m.addAction("Порядок строк по цепочкам дел (сбросить сортировку)", self.reset_sort)
+        m.addAction("Восстановить исходный вид столбцов", self.reset_header)
+        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def reset_sort(self):
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
+        self.refresh()
+
+    def reset_header(self):
+        hdr = self.table.horizontalHeader()
+        for i, col in enumerate(COLUMNS):
+            hdr.moveSection(hdr.visualIndex(i), i)
+            self.table.setColumnWidth(i, col[3])
+            self.table.setColumnHidden(i, not col[2])
+        self._save_header()
+
+    def _save_header(self, *_):
+        if getattr(self, "_restoring", False):
+            return
+        state = bytes(self.table.horizontalHeader().saveState().toBase64()).decode()
+        self.db.set_setting(HEADER_KEY, state)
+
+    def _restore_header(self):
+        from PySide6.QtCore import QByteArray
+        st = self.db.get_setting(HEADER_KEY)
+        if st:
+            self._restoring = True
+            self.table.horizontalHeader().restoreState(QByteArray.fromBase64(st.encode()))
+            self._restoring = False
 
     def show_details(self):
         if not self.details:
@@ -271,7 +376,7 @@ class CasesTab(QWidget):
         lines = []
         if res["changes"]:
             lines.append("ИЗМЕНЕНИЯ:")
-            lines += [f"• {lbl} [{cl or '—'}]: {ch}" for lbl, cl, ch in res["changes"]]
+            lines += [f"• {x[0]} [{x[1] or '—'}]: {x[2]}" for x in res["changes"]]
         if res["need_card"]:
             lines.append("")
             lines.append(f"Для {len(res['need_card'])} дел(а) нет ссылки на карточку. Выделите дело и нажмите "

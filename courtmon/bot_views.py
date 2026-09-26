@@ -20,6 +20,11 @@ def e(s):
     return html.escape(str(s or ""))
 
 
+def link(url, word="ДЕЛО"):
+    """Ссылка на карточку дела на сайте суда, спрятанная в слово «ДЕЛО»."""
+    return f' <a href="{html.escape(url, quote=True)}">{word}</a>' if url else ""
+
+
 def norm(s):
     return (s or "").lower().replace("ё", "е")
 
@@ -115,11 +120,15 @@ def hearings(db, start, end):
 
 # ---------- оформление ----------
 def case_line(c):
-    parts = [f"<b>{e(c['number'] or c['uid'] or 'без номера')}</b>"]
+    parts = [f"<b>{e(c['number'] or c['uid'] or 'без номера')}</b>{link(c['url'])}"]
     if c["client"]:
         parts.append(e(c["client"]))
+    from .display import short_category, short_parties
     parts.append(e(c["court_name"]))
     s = " — ".join(parts)
+    sp = short_parties(c["parties"])
+    if sp:
+        s += f"\n    {e(sp)} ({e(short_category(c['category']))})"
     if c["next_hearing"]:
         s += f"\n    заседание: {e(fmt_dt(c['next_hearing']))}"
     if c["state"]:
@@ -135,7 +144,7 @@ def fmt_dt(s):
 
 
 def case_card(db, c):
-    lines = [f"<b>Дело {e(c['number'] or c['uid'] or '(номер будет получен с сайта суда)')}</b>",
+    lines = [f"<b>Дело {e(c['number'] or c['uid'] or '(номер будет получен с сайта суда)')}</b>{link(c['url'])}",
              f"Суд: {e(c['court_name'])}",
              f"Категория: {e(c['category'])}"]
     if c["uid"]:
@@ -180,8 +189,8 @@ def chain_line(ms):
     parts = []
     for c in ms:
         st = f", {e(c['state'])}" if c["state"] else ""
-        parts.append(f"{INST_SHORT.get(c['instance'], e(c['instance'] or ''))}: <b>{e(c['number'] or c['uid'] or '')}</b> "
-                     f"({e(short_court(c['court_name']))}{st})")
+        parts.append(f"{INST_SHORT.get(c['instance'], e(c['instance'] or ''))}: <b>{e(c['number'] or c['uid'] or '')}</b>"
+                     f"{link(c['url'])} ({e(short_court(c['court_name']))}{st})")
     return f"{head}\n    " + "\n    → ".join(parts)
 
 
@@ -204,7 +213,7 @@ def chain_card(db, case_id):
     levels = {c["instance"] for c in ms}
     for c in ms:
         lines.append(f"\n<b>{e(c['instance'] or 'Инстанция не определена')}</b> — {e(c['court_name'])}")
-        lines.append(f"№ {e(c['number'] or '—')}; состояние: {e(c['state'] or '—')}"
+        lines.append(f"№ {e(c['number'] or '—')}{link(c['url'])}; состояние: {e(c['state'] or '—')}"
                      + (f"; дата рассмотрения {e(c['decision_date'])}" if c["decision_date"] else ""))
         evs = db.events(c["id"])
         if evs:
@@ -258,7 +267,7 @@ def events_text(db, c):
     evs = db.events(c["id"])
     if not evs:
         return f"По делу {e(c['number'] or c['uid'])} движение ещё не загружено. Нажмите «Проверить сейчас»."
-    lines = [f"<b>Движение дела {e(c['number'] or c['uid'])}</b>"]
+    lines = [f"<b>Движение дела {e(c['number'] or c['uid'])}</b>{link(c['url'])}"]
     for ev in evs[-30:]:
         lines.append(f"• {e(ev['event_date'])} {e(ev['event_time'])} — {e(ev['name'])}"
                      + (f"\n    {e(ev['result'])}" if ev["result"] else ""))
@@ -303,13 +312,13 @@ def summary_text(db):
         hs = hearings(db, a, b)
         lines.append(f"\n<b>{label}:</b> " + ("нет заседаний" if not hs else f"заседаний — {len(hs)}"))
         for dt, c, name, _ in hs:
-            lines.append(f"• {dt:%d.%m %H:%M} — {e(c['number'] or c['uid'])}, {e(c['client'] or '')}, "
+            lines.append(f"• {dt:%d.%m %H:%M} — {e(c['number'] or c['uid'])}{link(c['url'])}, {e(c['client'] or '')}, "
                          f"{e(c['court_name'])} ({e(name)})")
     since = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
     ch = db.changes_since(since)
     lines.append(f"\n<b>Изменения за сутки:</b> " + ("нет" if not ch else str(len(ch))))
     for x in ch[:25]:
-        lines.append(f"• {e(x['number'])} ({e(x['client'] or '')}): {e(x['description'])}")
+        lines.append(f"• {e(x['number'])}{link(x['url'])} ({e(x['client'] or '')}): {e(x['description'])}")
     if len(ch) > 25:
         lines.append(f"… и ещё {len(ch) - 25}; полный перечень — команда /changes")
     stale = cases_by_state(db, "stale")
