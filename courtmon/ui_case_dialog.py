@@ -67,7 +67,7 @@ class CaseDialog(QDialog):
         self.fetch_btn.clicked.connect(self.fetch)
         sh = QHBoxLayout(); sh.setContentsMargins(0, 0, 0, 0); sh.addWidget(self.smart); sh.addWidget(self.fetch_btn)
         sw = QWidget(); sw.setLayout(sh)
-        self.hint = QLabel(""); self.hint.setWordWrap(True); self.hint.setStyleSheet("color: #555;")
+        self.hint = QLabel(""); self.hint.setWordWrap(True); from . import theme as _t; self.hint.setStyleSheet(f"color: {_t.tint('#555')};")
 
         self.category = QComboBox(); self.category.addItems(CATEGORIES)
         self.court = QComboBox(); self.court.setEditable(True)
@@ -96,7 +96,7 @@ class CaseDialog(QDialog):
         self.opponent.setToolTip("Показывается в ответах бота о делах и заседаниях («Ответчик: …»)")
         self.site_info = QLabel(""); self.site_info.setWordWrap(True)
         self.site_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.site_info.setStyleSheet("color: #333;")
+        from . import theme as _t; self.site_info.setStyleSheet(f"color: {_t.tint('#333')};")
 
         self.has_hearing = QCheckBox("назначено")
         self.hearing = QDateTimeEdit(QDateTime.currentDateTime())
@@ -361,7 +361,8 @@ class CaseDialog(QDialog):
             parts.append(f"результат: <b>{h(c['result'])}</b>")
         st = c["check_status"] or ""
         if st in ("error", "partial"):
-            parts.append("<span style='color:#B00000'><b>сбой последней проверки</b>: "
+            from . import theme as _t
+            parts.append(f"<span style='color:{_t.tint('#B00000')}'><b>сбой последней проверки</b>: "
                          f"{h(c['check_error'] or '')}"
                          + (f" (последняя полная проверка {h(c['last_ok'])})" if c["last_ok"] else "") + "</span>")
         elif c["last_ok"]:

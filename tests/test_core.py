@@ -231,3 +231,17 @@ def test_v4_card(db):
     c = db.case(cid)
     assert c["next_hearing"] == "2030-10-22 14:30" and c["judge"] == "Судьина Анна Петровна"
     assert monitor.v4_servers({"url": "https://test--twr.sudrf.ru"}) == ["2"]
+
+
+def test_all_themes_build():
+    """Каждый вариант оформления собирается без незаполненных меток палитры."""
+    import re
+    from courtmon import theme
+    keys = [k for k, _ in theme.choices()]
+    assert len(keys) == len(set(keys)) >= 13
+    for k in keys:
+        if k in theme.THEMES:
+            s = theme.build_qss(k)
+            left = set(re.findall(r"@(\w+)@", s)) - {"ARROW", "CHECK", "PART", "STARS"}
+            assert not left, (k, left)
+    assert theme.normalize("seal") == "brand" and theme.normalize("нет такого") == "brand"

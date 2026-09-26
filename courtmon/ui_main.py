@@ -76,8 +76,8 @@ def date_key(s, empty="9999"):
 
 CHECK_MARKS = {"ok": ("✓", None), "partial": ("⚠ частично", "#FFE0B2"), "error": ("✗ сбой", "#F8C8C8")}
 # фирменное оформление: значок вместо символа; (значок, цвет, надпись, фон из theme.TOKENS)
-CHECK_ICONS = {"ok": ("ok", "#177A5C", "", None), "partial": ("partial", "#8A5300", "частично", "check_partial"),
-               "error": ("error", "#B42318", "сбой", "check_error")}
+CHECK_ICONS = {"ok": ("ok", "accent", "", None), "partial": ("partial", "warning", "частично", "check_partial"),
+               "error": ("error", "danger", "сбой", "check_error")}
 CASE_COLUMNS = [c[1] for c in COLUMNS]
 HEADER_KEY = "cases_header_v2"
 
@@ -131,8 +131,8 @@ class CasesTab(QWidget):
                                  ("В Excel", self.export_excel, "excel")]:
             if text is None:
                 tb.addSeparator(); continue
-            brand_primary = theme.current() == "brand" and icon == "add"
-            a = QAction(icons.icon(icon, "#FFFFFF") if brand_primary else icons.icon(icon), text, self)
+            brand_primary = theme.is_branded() and icon == "add"
+            a = QAction(icons.icon(icon, theme.color("onAccent", "#FFFFFF")) if brand_primary else icons.icon(icon), text, self)
             a.triggered.connect(slot); tb.addAction(a)
             if brand_primary:
                 tb.widgetForAction(a).setObjectName("primaryAction")   # единственное главное действие окна
@@ -170,7 +170,7 @@ class CasesTab(QWidget):
         self.filter.setMinimumWidth(220)
         for cb in (self.cat, self.state_f, self.sort_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); cb.setMinimumContentsLength(16)
-        fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.current() == "brand" else (4, 2, 4, 2)))
+        fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.is_branded() else (4, 2, 4, 2)))
         fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
         fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
         fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
@@ -187,7 +187,7 @@ class CasesTab(QWidget):
         hdr.customContextMenuRequested.connect(self.header_menu)
         hdr.setToolTip("Щелчок — сортировка; перетаскивание — порядок столбцов; правая кнопка — выбор столбцов")
         self.table.verticalHeader().setVisible(False)
-        if theme.current() == "brand":
+        if theme.is_branded():
             self.table.verticalHeader().setDefaultSectionSize(36)
             hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         from .ui_common import EmptyState
@@ -245,7 +245,7 @@ class CasesTab(QWidget):
             outer.addWidget(pane.frame)
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
-            if theme.current() == "brand":
+            if theme.is_branded():
                 hidden = self.db.get_setting("pane_hidden") == "1"
                 pane.frame.setVisible(not hidden)
                 tg = QAction(icons.icon("pane_show" if hidden else "pane_hide"), "", self)
@@ -259,6 +259,7 @@ class CasesTab(QWidget):
 
     def refresh(self):
         from . import chains as CH
+        from . import icons, theme
         text = self.filter.text().lower().strip()
         cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
         allc = self.db.cases()
@@ -299,7 +300,7 @@ class CasesTab(QWidget):
         for c in rows:
             key = chain_of[c["id"]]
             if sizes[key] > 1 and key not in colors:
-                colors[key] = QColor(pastel(n)); n += 1
+                colors[key] = QColor(theme.tint(pastel(n))); n += 1
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
@@ -350,9 +351,9 @@ class CasesTab(QWidget):
             ci = [x[0] for x in COLUMNS].index("check")
             mark, color = CHECK_MARKS.get(c["check_status"] or "", ("", None))
             it = self.table.item(r, ci)
-            if theme.current() == "brand" and c["check_status"] in CHECK_ICONS:
+            if theme.is_branded() and c["check_status"] in CHECK_ICONS:
                 ic_name, ic_color, label, tok = CHECK_ICONS[c["check_status"]]
-                it.setIcon(icons.icon(ic_name, ic_color)); it.setText(label)
+                it.setIcon(icons.icon(ic_name, theme.color(ic_color))); it.setText(label)
                 color = theme.token(tok) if tok else None
             if color:
                 it.setBackground(QBrush(QColor(color)))
@@ -369,7 +370,7 @@ class CasesTab(QWidget):
                 it = self.table.item(r, dcol)
                 it.setToolTip(f"{near[c['id']]['title']}: {DL.left_text(n)}\n{near[c['id']]['basis'] or ''}")
                 if n is not None and n <= 7:
-                    it.setBackground(QBrush(QColor("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4")))
+                    it.setBackground(QBrush(QColor(theme.tint("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4"))))
             if (c["state"] or "") == "Архив":
                 for col in range(len(COLUMNS)):
                     self.table.item(r, col).setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
@@ -994,7 +995,7 @@ class MainWindow(QMainWindow):
         self.changes_tab.open_case = self.open_case_from_journal
         from . import icons, theme
         from PySide6.QtCore import QSize
-        brand = theme.current() == "brand"
+        brand = theme.is_branded()
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
                     "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
@@ -1012,6 +1013,7 @@ class MainWindow(QMainWindow):
         else:
             self.setCentralWidget(self.tabs)
         self.statusBar().showMessage("Готово")
+        self._theme_button()
         self._quit = False
         self._make_tray()
         self.svc.toast.connect(self._toast)
@@ -1070,6 +1072,38 @@ class MainWindow(QMainWindow):
             msg = f"Программа обновлена: версия {prev} → {__version__}. Что нового — в файле README на GitHub."
             self.statusBar().showMessage(msg, 60_000)
             QTimer.singleShot(3000, lambda: self._toast("Мониторинг судебных дел обновлён", msg))
+
+    def _theme_button(self):
+        """Кнопка выбора оформления в правом углу строки состояния."""
+        from PySide6.QtGui import QActionGroup
+        from PySide6.QtWidgets import QMenu, QToolButton
+        from . import icons, theme
+        b = QToolButton(); b.setIcon(icons.icon("theme")); b.setPopupMode(QToolButton.InstantPopup)
+        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); b.setAutoRaise(True)
+        b.setToolTip("Выбрать оформление программы")
+        cur = theme.current()
+        b.setText("Оформление: " + dict(theme.choices()).get(cur, ""))
+        m = QMenu(b); grp = QActionGroup(m); grp.setExclusive(True)
+        for key, title in theme.choices():
+            a = m.addAction(title); a.setCheckable(True); a.setChecked(key == cur); grp.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+        b.setMenu(m)
+        self.statusBar().addPermanentWidget(b)
+        self._theme_btn = b
+
+    def set_theme(self, key):
+        """Сменить оформление: цвета меняются сразу, значки и панели — после перезапуска (предлагается)."""
+        from PySide6.QtWidgets import QApplication
+        from . import theme
+        if key == theme.current():
+            return
+        self.db.set_setting("theme", key)
+        theme.apply(QApplication.instance(), key)
+        title = dict(theme.choices()).get(key, key)
+        self._theme_btn.setText("Оформление: " + title)
+        if QMessageBox.question(self, "Оформление", f"Оформление «{title}» применено. Значки, эмблема и боковая панель "
+                                "обновятся после перезапуска программы. Перезапустить сейчас?") == QMessageBox.Yes:
+            self.restart_app()
 
     def _make_tray(self):
         from PySide6.QtWidgets import QMenu, QSystemTrayIcon

@@ -298,7 +298,8 @@ class LetterDialog(QDialog):
         def done(report, err):
             self.go.setEnabled(True)
             if err:
-                self.result.setText(f"<span style='color:#B00000'>{_h(err)}</span>"); return
+                from . import theme as _t
+                self.result.setText(f"<span style='color:{_t.tint('#B00000')}'>{_h(err)}</span>"); return
             ok = [x for x in report if not x.startswith("!")]
             todo = [x[1:] for x in report if x.startswith("!")]
             self.result.setText("Заполнено: " + ", ".join(_h(x) for x in ok) + "."

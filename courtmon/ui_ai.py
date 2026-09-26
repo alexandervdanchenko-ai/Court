@@ -73,7 +73,7 @@ class AIDialog(QDialog):
         ll.addLayout(fb); ll.addWidget(self.files, 3)
 
         self.result = QPlainTextEdit(); self.result.setPlaceholderText("Здесь появится результат. Его можно править.")
-        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setStyleSheet("color:#555")
+        self.info = QLabel(""); self.info.setWordWrap(True); from . import theme as _t; self.info.setStyleSheet(f"color:{_t.tint('#555')}")
         self.go = QPushButton("Выполнить"); self.go.clicked.connect(self.run)
         save = QPushButton("Сохранить в папку дела (.docx)"); save.clicked.connect(self.save)
         copy = QPushButton("Копировать"); copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.result.toPlainText()))

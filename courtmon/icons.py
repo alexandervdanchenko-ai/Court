@@ -64,8 +64,11 @@ def _icon_from(svg, sizes=(16, 20, 24, 32, 40)):
     return ic
 
 
-def icon(name, color=ICON, *_ignored):
-    """Значок действия (QIcon). Неизвестное имя — пустой значок, а не ошибка."""
+def icon(name, color=None, *_ignored):
+    """Значок действия (QIcon) в цвете текущего оформления. Неизвестное имя — пустой значок, а не ошибка."""
+    if not color:
+        from . import theme
+        color = theme.color("icon", ICON)
     key = ("i", name, color)
     if key not in _cache:
         from PySide6.QtGui import QIcon
@@ -81,7 +84,9 @@ def app_icon(badge=None):
 
 
 def logo_pixmap(size=32):
-    return _pixmap(logo_svg(), size)
+    """Эмблема в цветах текущего оформления (плитка — акцент, знак — цвет текста на акценте)."""
+    from . import theme
+    return _pixmap(logo_svg(tile=theme.color("accent", ACCENT), mark=theme.color("onAccent", "#FFFFFF")), size)
 
 
 def save_png(svg, path, size):

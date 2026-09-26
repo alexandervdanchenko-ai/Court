@@ -121,7 +121,7 @@ class TaskPane:
 
     def __init__(self, width=None):
         from . import theme
-        self.seal = theme.current() == "brand"
+        self.seal = theme.is_branded()
         width = width or (232 if self.seal else 215)
         from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
         self.frame = QFrame(); self.frame.setObjectName("taskpane"); self.frame.setFixedWidth(width)

@@ -82,9 +82,10 @@ class SettingsTab(QWidget):
             v3.addWidget(w)
         th = QHBoxLayout()
         self.theme = QComboBox()
-        self.theme.addItem("Фирменное", "brand")
-        self.theme.addItem("Windows XP (проводник)", "xp")
-        self.theme.addItem("Стандартное", "standard")
+        from . import theme as _theme
+        for key, title in _theme.choices():
+            self.theme.addItem(title, key)
+        self.theme.setToolTip("То же можно выбрать кнопкой «Оформление» в правом нижнем углу окна")
         from . import theme as _theme
         self.theme.setCurrentIndex(max(0, self.theme.findData(_theme.normalize(setting(db, "theme")))))
         th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
@@ -461,15 +462,15 @@ class SettingsTab(QWidget):
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
             self.db.set_setting(k, w.text().strip())
         self.db.set_setting("gh_token", self.gh_token.text().strip())
-        if self.theme.currentData() != setting(self.db, "theme"):
-            self.db.set_setting("theme", self.theme.currentData())
-            from PySide6.QtWidgets import QApplication
-            from . import theme
-            theme.apply(QApplication.instance(), self.theme.currentData())
-            QMessageBox.information(self, "Оформление", "Оформление применено. Боковая панель действий, фирменная полоса "
-                                    "и значки полностью обновятся после перезапуска программы.")
         try:
             set_autostart(self.autostart.isChecked())
         except OSError as ex:
             QMessageBox.warning(self, "Автозапуск", f"Не удалось изменить автозапуск: {ex}")
+        from . import theme as _theme
+        if self.theme.currentData() != _theme.current():
+            win = self.window()
+            if hasattr(win, "set_theme"):
+                win.set_theme(self.theme.currentData())
+            else:
+                self.db.set_setting("theme", self.theme.currentData())
         QMessageBox.information(self, "Настройки", "Настройки сохранены.")
