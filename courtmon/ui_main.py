@@ -983,6 +983,8 @@ class MainWindow(QMainWindow):
         from .ui_deadlines import DeadlinesTab
         self.deadlines_tab = DeadlinesTab(db)
         self.deadlines_tab.open_case = self.open_case_from_journal
+        self.svc.deadlines_done.connect(self.deadlines_tab.refresh)
+        self.svc.deadlines_done.connect(self.cases_tab.refresh)
         self.tabs.addTab(self.deadlines_tab, "Сроки")
         from .ui_gas import GasTab
         self.gas_tab = GasTab(db, self.svc)

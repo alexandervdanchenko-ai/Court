@@ -48,6 +48,7 @@ class Service(QObject):
     toast = Signal(str, str)      # заголовок, текст — для уведомления Windows
     gas_status = Signal(str)      # ГАС «Правосудие»: состояние чтения обращений
     gas_done = Signal()
+    deadlines_done = Signal()     # сроки пересчитаны
 
     def __init__(self, db):
         super().__init__()
@@ -58,6 +59,7 @@ class Service(QObject):
         self.timer.start(30_000)
         self._running_check = False
         self._gas_running = False
+        self._deadlines_day = None
         self._next_gas = datetime.now() + timedelta(minutes=2)
         self._bot_wanted = False
         self._bot_lock = threading.Lock()
@@ -215,6 +217,19 @@ class Service(QObject):
             self.toast.emit(f"Изменения по делам: {n}", f"{first[0]}: {first[2]}"[:240])
         self.checked.emit(res)
 
+    def refresh_deadlines(self):
+        """Пересчёт процессуальных сроков по всем делам (при запуске и раз в сутки) — в фоне,
+        не дожидаясь очередной проверки дел на сайтах судов."""
+        from . import deadlines as DL
+
+        def work():
+            try:
+                DL.refresh_all(Database(db_path()))
+                self.deadlines_done.emit()
+            except Exception as ex:  # noqa
+                botmod.log(f"Расчёт сроков: {ex}")
+        threading.Thread(target=work, daemon=True).start()
+
     def backup_now(self, note=""):
         """Резервная копия базы в фоне; результат — в строке состояния."""
         from . import backup
@@ -319,6 +334,9 @@ class Service(QObject):
         if self.db.get_setting("last_backup_day") != day:
             self.db.set_setting("last_backup_day", day)
             self.backup_now()
+        if self._deadlines_day != day and not self._running_check:
+            self._deadlines_day = day
+            self.refresh_deadlines()
         if setting(self.db, "auto_update") == "1" and datetime.now() >= self._next_update_check:
             self._next_update_check = datetime.now() + timedelta(hours=1)
             self.check_update_background()
