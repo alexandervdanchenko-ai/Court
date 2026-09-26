@@ -123,9 +123,19 @@ class Database:
 
     def _migrate(self):
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
-        for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder"):
+        for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder",
+                    "site_snapshot"):
             if col not in ccols:
                 self.conn.execute(f"ALTER TABLE cases ADD COLUMN {col} TEXT")
+        ecols = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}
+        if "ekey" not in ecols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN ekey TEXT")
+            self.conn.execute("UPDATE events SET ekey = COALESCE(name,'') || '|' || COALESCE(event_date,'') || '|' || COALESCE(event_time,'')")
+        if "removed" not in ecols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
+        chcols = {r[1] for r in self.conn.execute("PRAGMA table_info(changes)")}
+        if "kind" not in chcols:
+            self.conn.execute("ALTER TABLE changes ADD COLUMN kind TEXT")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(courts)")}
         if "level" not in cols:
             self.conn.execute("ALTER TABLE courts ADD COLUMN level TEXT")
@@ -279,14 +289,32 @@ class Database:
         )
         self.conn.commit()
 
+    @staticmethod
+    def ev_details(ev):
+        return "; ".join(x for x in (ev.place, ev.result, ev.basis, ev.note) if x)
+
     def add_event(self, case_id, ev) -> bool:
         cur = self.conn.execute(
-            """INSERT OR IGNORE INTO events(case_id, event_date, event_time, name, result, fingerprint, detected_at)
-               VALUES (?,?,?,?,?,?,?)""",
-            (case_id, ev.date, ev.time, ev.name,
-             "; ".join(x for x in (ev.place, ev.result, ev.basis, ev.note) if x), ev.fingerprint(), now()),
+            """INSERT OR IGNORE INTO events(case_id, event_date, event_time, name, result, fingerprint, detected_at, ekey, removed)
+               VALUES (?,?,?,?,?,?,?,?,0)""",
+            (case_id, ev.date, ev.time, ev.name, self.ev_details(ev), ev.fingerprint(), now(),
+             f"{ev.name}|{ev.date}|{ev.time}"),
         )
         return cur.rowcount > 0
+
+    def all_events(self, case_id):
+        return self.conn.execute("SELECT * FROM events WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
+
+    def update_event(self, event_id, ev):
+        import sqlite3 as _s
+        try:
+            self.conn.execute("UPDATE events SET result = ?, fingerprint = ?, removed = 0 WHERE id = ?",
+                              (self.ev_details(ev), ev.fingerprint(), event_id))
+        except _s.IntegrityError:
+            self.conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+
+    def set_event_removed(self, event_id, removed=1):
+        self.conn.execute("UPDATE events SET removed = ? WHERE id = ?", (removed, event_id))
 
     def events_count(self, case_id):
         return self.conn.execute("SELECT COUNT(*) FROM events WHERE case_id = ?", (case_id,)).fetchone()[0]
@@ -318,16 +346,16 @@ class Database:
             (limit,),
         ).fetchall()
 
-    def add_change(self, case_id, description):
+    def add_change(self, case_id, description, kind=None):
         self.conn.execute(
-            "INSERT INTO changes(case_id, detected_at, description) VALUES (?,?,?)",
-            (case_id, now(), description),
+            "INSERT INTO changes(case_id, detected_at, description, kind) VALUES (?,?,?,?)",
+            (case_id, now(), description, kind),
         )
         self.conn.commit()
 
     def events(self, case_id):
         """События в хронологическом порядке (даты на сайтах судов — в формате ДД.ММ.ГГГГ)."""
-        rows = self.conn.execute("SELECT * FROM events WHERE case_id = ?", (case_id,)).fetchall()
+        rows = self.conn.execute("SELECT * FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0", (case_id,)).fetchall()
 
         def key(r):
             d = (r["event_date"] or "").split(".")

@@ -598,29 +598,85 @@ class CourtsTab(QWidget):
             self.refresh()
 
 
+KIND_COLORS = {
+    "Судебный акт": "#E3F4E1", "Назначено заседание": "#FFF3C4", "Дата заседания": "#FFE7B8",
+    "Изменено событие": "#E8EEFB", "Удалено событие": "#FBE3E3", "Судебный акт снят с публикации": "#FBE3E3",
+    "Судья": "#F1E6FA", "Состояние дела": "#E0F2F4", "Участники": "#F6EEDF", "Ошибка": "#F9D9D9",
+}
+
+
+def change_kind(ch):
+    """Вид изменения; для записей прежних версий (без вида) — по тексту."""
+    k = ch["kind"] if "kind" in ch.keys() else None
+    if k:
+        return k
+    d = (ch["description"] or "").lower()
+    if d.startswith("сведения о деле загружены"):
+        return "Первая загрузка"
+    if "судебный акт" in d:
+        return "Судебный акт"
+    if d.startswith("суд уточнён"):
+        return "Суд"
+    if "не удалось" in d:
+        return "Ошибка"
+    return "Новое событие"
+
+
 class ChangesTab(QWidget):
-    COLS = ["Дата выявления", "Суд", "Номер дела", "Доверитель", "Изменение"]
+    COLS = ["Дата выявления", "Суд", "Номер дела", "Доверитель", "Вид изменения", "Что изменилось"]
 
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
+        self.kind = QComboBox()
+        self.kind.addItem("Все виды изменений")
+        self.kind.addItems(["Новое событие", "Назначено заседание", "Дата заседания", "Изменено событие", "Удалено событие",
+                            "Судебный акт", "Судебный акт снят с публикации", "Судья", "Состояние дела", "Участники",
+                            "Сведения о деле", "Номер / УИД", "Суд", "Первая загрузка", "Ошибка"])
+        self.kind.currentIndexChanged.connect(self.refresh)
+        self.find = QLineEdit(); self.find.setPlaceholderText("номер дела, доверитель, суд, текст изменения…")
+        self.find.textChanged.connect(self.refresh)
+        top = QHBoxLayout(); top.addWidget(QLabel("Показать:")); top.addWidget(self.kind, 1)
+        top.addWidget(QLabel("Найти:")); top.addWidget(self.find, 2)
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        for i, w in enumerate([140, 250, 120, 180]):
+        self.table.setSortingEnabled(True)
+        self.table.setWordWrap(True)
+        for i, w in enumerate([125, 220, 140, 150, 170]):
             self.table.setColumnWidth(i, w)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Здесь будут отображаться изменения, выявленные при проверках сайтов судов."))
+        lay.addLayout(top)
         lay.addWidget(self.table)
         self.refresh()
 
     def refresh(self):
-        rows = self.db.changes()
+        want = self.kind.currentText() if self.kind.currentIndex() > 0 else None
+        q = self.find.text().strip().lower()
+        rows = []
+        for ch in self.db.changes(2000):
+            k = change_kind(ch)
+            if want and k != want:
+                continue
+            if q and q not in " ".join(str(x or "") for x in (ch["number"], ch["client"], ch["court_name"], ch["description"])).lower():
+                continue
+            rows.append((ch, k))
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
-        for r, ch in enumerate(rows):
-            for col, v in enumerate([ch["detected_at"], ch["court_name"], ch["number"], ch["client"], ch["description"]]):
-                self.table.setItem(r, col, ro_item(v))
+        for r, (ch, k) in enumerate(rows):
+            text = ch["description"] or ""
+            if text.startswith(k + ": "):
+                text = text[len(k) + 2:]
+            for col, v in enumerate([ch["detected_at"], ch["court_name"], ch["number"], ch["client"], k, text]):
+                it = ro_item(v)
+                if col == 4:
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                if k in KIND_COLORS:
+                    it.setBackground(QBrush(QColor(KIND_COLORS[k])))
+                self.table.setItem(r, col, it)
+        self.table.resizeRowsToContents()
+        self.table.setSortingEnabled(True)
 
 
 class MainWindow(QMainWindow):

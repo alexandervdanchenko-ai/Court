@@ -55,9 +55,9 @@ def export(db, path: Path):
     )
     _sheet(
         wb, "Журнал изменений",
-        ["Дата выявления", "Суд", "Номер дела", "Доверитель", "Изменение"],
-        [(ch["detected_at"], ch["court_name"], ch["number"], ch["client"], ch["description"])
-         for ch in db.changes()],
-        [18, 34, 18, 26, 60],
+        ["Дата выявления", "Суд", "Номер дела", "Доверитель", "Вид изменения", "Что изменилось"],
+        [(ch["detected_at"], ch["court_name"], ch["number"], ch["client"], ch["kind"] if "kind" in ch.keys() else "",
+          ch["description"]) for ch in db.changes()],
+        [18, 34, 18, 26, 22, 60],
     )
     wb.save(str(path))
