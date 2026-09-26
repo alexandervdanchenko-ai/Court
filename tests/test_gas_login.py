@@ -61,7 +61,9 @@ OTP = """<html><body><h1>Подтвердите вход по одноразов
   }
 </script></body></html>"""
 
-DONE = """<html><body><div>Иванов И. И.</div><div>Выход</div><h2>Обращения</h2></body></html>"""
+NAV = """<style>.hidden-sm { display: none; }</style><ul><li id="profile-link"><a href="/profile/">Иванов И.  И.</a></li>
+<li id="logout-link"><a href="/?authMngr[op]=logout" title="Выход"><span class="hidden-sm">Выход</span></a></li></ul>"""
+DONE = "<html><body>" + NAV + "<h2>Обращения</h2></body></html>"   # «Выход» на сайте виден только на узком экране
 
 
 def _chrome_exe():
@@ -146,7 +148,7 @@ def test_wrong_password_is_reported(site, browser):
 
 
 # ---------- раздел «Обращения»: поиск кнопкой «Найти» по шестимесячным периодам ----------
-APPEALS_PAGE = r"""<html><body><div>Данченко А. В.</div><div>Выход</div>
+APPEALS_PAGE = r"""<html><body>NAVBAR
 <form><div><input type="hidden" id="date_start" value="2026-03-26T21:00:00.000Z"><input type="text" class="form-control" value="27.03.2026"></div>
 <div><input type="hidden" id="date_end" value=""><input type="text" class="form-control" value=""></div>
 <button type="button" class="btn btn-default">Очистить</button><button type="button" class="btn btn-primary" id="find">Найти</button></form>
@@ -176,7 +178,7 @@ APPEALS_PAGE = r"""<html><body><div>Данченко А. В.</div><div>Выхо�
     if (a) a.addEventListener('click', ev => { ev.preventDefault(); page += 1; load(); });
   }
   document.getElementById('find').addEventListener('click', () => { page = 1; load(); });
-</script></body></html>"""
+</script></body></html>""".replace("NAVBAR", NAV)
 
 
 @pytest.fixture()
@@ -240,3 +242,15 @@ def test_search_presses_find_and_walks_periods_and_pages(appeals_site, browser):
                                           "50RS0001-900-26-0000003", "50RS0001-900-25-0000009"]
     assert all(a["history"] for a in out)
     assert len(seen_requests) == 5          # 2 страницы первого периода + по одному запросу на остальные три периода
+
+
+def test_logged_in_detected_when_logout_text_is_hidden(site, browser):
+    """На сайте текст «Выход» скрыт стилями на обычном экране — вход определяется по ссылке выхода."""
+    logged_js = gas.LOGGED_JS.replace("location.host === 'ej.sudrf.ru' &&", "")
+    with _open(browser, site + "/done.html") as t:
+        assert "Выход" not in t.eval("document.body.innerText")
+        assert t.eval(gas.STAGE_JS)["stage"] == "logged"
+        st = t.eval(logged_js)
+        assert st["loggedIn"] and st["user"] == "Иванов И. И."
+        t.navigate(site + "/login.html")
+        assert not t.eval(logged_js)["loggedIn"] and t.eval(gas.STAGE_JS)["stage"] == "ej-login"

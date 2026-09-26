@@ -208,12 +208,18 @@ def _digits(s):
     return ("7" + d[1:]) if len(d) == 11 and d[0] in "78" else d
 
 
+# Признак выполненного входа — ссылка «Выход» (li#logout-link) в меню сайта. Её текст виден только на узком экране
+# (класс hidden-sm hidden-md hidden-lg), а в узком окне сворачивается всё меню, поэтому проверяется наличие элемента,
+# а не видимый текст страницы.
+LOGOUT_JS = ("(document.getElementById('logout-link') || Array.from(document.querySelectorAll('a')).some(a => "
+             "/authMngr\\[op\\]=logout|authMngr%5Bop%5D=logout/.test(a.getAttribute('href') || '') || a.title === 'Выход'))")
+
 STAGE_JS = r"""(() => {
   const t = document.body ? document.body.innerText : '';
   const esia = /gosuslugi\.ru$/.test(location.host);
   const errs = () => Array.from(document.querySelectorAll('[class*="error"], [class*="Error"], .text-red, [role="alert"]'))
       .filter(e => e.offsetParent !== null).map(e => e.innerText.trim()).filter(Boolean).join(' ').slice(0, 300);
-  if (!esia && /(^|[^А-Яа-яЁё])Выход([^А-Яа-яЁё]|$)/.test(t) && !/Авторизация пользователя/.test(t)) return {stage: 'logged'};
+  if (!esia && LOGOUT && !/Авторизация пользователя/.test(t) && !document.querySelector('button.esiaLogin')) return {stage: 'logged'};
   if (document.querySelector('button.esiaLogin')) {
     const c = document.querySelector('#iAgree');
     return {stage: 'ej-login', agreed: !c || c.checked};
@@ -231,7 +237,7 @@ STAGE_JS = r"""(() => {
   if (esia) return {stage: 'esia-other', text: t.slice(0, 300)};
   if (location.host === 'ej.sudrf.ru') return {stage: 'ej-other'};
   return {stage: 'other', url: location.href};
-})()"""
+})()""".replace("LOGOUT", LOGOUT_JS)
 
 CLICK_JS = r"""((sel, text) => {
   const el = Array.from(document.querySelectorAll(sel)).find(b => b.offsetParent !== null &&
@@ -385,11 +391,15 @@ def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
         return False, f"Нет связи с окном браузера: {ex}"
 
 
-LOGGED_JS = """(() => {
+LOGGED_JS = r"""(() => {
+  const logout = %s;
   const t = document.body ? document.body.innerText : '';
-  return {url: location.href, loggedIn: location.host === 'ej.sudrf.ru' && /(^|[^А-Яа-яЁё])Выход([^А-Яа-яЁё]|$)/.test(t) && !/Авторизация пользователя/.test(t),
-          user: ((t.match(/\\n([А-ЯЁ][а-яё-]+ [А-ЯЁ]\\.\\s*[А-ЯЁ]\\.)\\s*\\n\\s*Выход/) || [])[1] || '').replace(/\\s+/g, ' ')};
-})()"""
+  const p = document.querySelector('#profile-link a');
+  return {url: location.href,
+          loggedIn: location.host === 'ej.sudrf.ru' && !!logout && !/Авторизация пользователя/.test(t)
+                    && !document.querySelector('button.esiaLogin'),
+          user: p ? p.textContent.replace(/\s+/g, ' ').trim() : ''};
+})()""" % LOGOUT_JS
 
 
 def state(db=None):
@@ -480,6 +490,22 @@ def periods(years=3, today=None):
         out.append((max(start, stop), end))
         end = start - timedelta(days=1)
     return out
+
+
+def snapshot(t, what):
+    """Копия страницы в окне браузера — в папку «Отчёты об ошибках» (для разбора, если сайт повёл себя неожиданно)."""
+    try:
+        from . import actionlog
+        html = t.eval("document.documentElement.outerHTML", timeout=20) or ""
+        url = t.eval("location.href", timeout=10) or ""
+        folder = actionlog.reports_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"ГАС {what} {datetime.now():%Y-%m-%d %H-%M-%S}.html"
+        path.write_text(f"<!-- {url} -->\n" + html, encoding="utf-8")
+        actionlog.record(f"ГАС «Правосудие»: {what}; копия страницы — {path.name}")
+        return path
+    except Exception:  # noqa
+        return None
 
 
 def _open_appeals(t, cfg=None, status=None):
@@ -584,12 +610,14 @@ def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
         t.call("Network.enable")
         problem = _open_appeals(t, cfg, status)
         if problem:
+            snapshot(t, "обращения — " + problem.split(":")[0])
             return [], problem
         out, seen = [], set()
         for i, per in enumerate(period_list or [None]):
             if per is not None:
                 say(f"Обращения за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
                 if not _set_period(t, *per):
+                    snapshot(t, "период поиска не установлен")
                     problem = f"не удалось установить период поиска {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y}; архив не загружен"
                     if not out and i == 0:           # хотя бы последние шесть месяцев (период сайта по умолчанию)
                         t.navigate(APPEALS_URL)
@@ -839,9 +867,11 @@ def fill_letter(db, data, cfg=None, status=None):
         if not st.get("loggedIn") and cfg and cfg.get("method") == "password" and cfg.get("password"):
             ok, msg = login_loop(t, dict(cfg, interactive=True), status, timeout=300, start_url=LETTERS_URL)
             if not ok:
+                snapshot(t, "форма обращения — вход не выполнен")
                 raise RuntimeError(f"Вход в ГАС «Правосудие» не выполнен: {msg}")
             st = t.eval(LOGGED_JS) or {}
         if not st.get("loggedIn"):
+            snapshot(t, "форма обращения — вход не определён")
             raise RuntimeError("Вход в ГАС «Правосудие» не выполнен: нажмите «Открыть ГАС «Правосудие» и войти» и повторите.")
         t.navigate(LETTERS_URL)
         if not t.wait("document.getElementById('subject') && document.getElementById('text')", 30):
