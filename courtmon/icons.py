@@ -1,25 +1,27 @@
 """Эмблема программы и значки действий.
 
-Значки действий: Fluent UI System Icons (Microsoft, MIT), одно семейство на всю программу, вариант Regular.
-Контуры хранятся в fluent_icons.py; здесь они перекрашиваются под оформление и отрисовываются в нужных размерах
-(у программы нет внешних файлов).
+Значки действий: Blueprint Icons (Palantir, Apache-2.0), одно семейство на всю программу. У Blueprint два набора,
+нарисованных под свою сетку: 16 px (панели, меню, таблицы) и 20 px (крупные размеры); здесь для каждого размера
+берётся свой набор. Контуры хранятся в bp_icons.py и перекрашиваются под оформление (у программы нет внешних файлов).
 
 Эмблема: монограмма «М», у которой средняя часть образована галочкой. Буква означает мониторинг,
 галочка означает проверенное дело. Плитка залита единственным акцентным цветом программы."""
-from .fluent_icons import PATHS
+from .bp_icons import ICONS
 
-ACCENT = "#177A5C"      # «лампа»: приглушённый изумрудный, единственный акцент
+ACCENT = "#2D72D2"      # Blueprint Blue3: основной цвет (intent primary)
 INK = "#16181D"
-ICON = "#3D434F"        # основной цвет значков (нейтральный, из той же холодной серой гаммы)
-DANGER = "#B42318"
-WARNING = "#9A5B00"
+ICON = "#5F6B7C"        # Blueprint Gray1: цвет значков ($pt-icon-color)
+DANGER = "#CD4246"
+WARNING = "#C87619"
 
-NAMES = tuple(PATHS)
+NAMES = tuple(ICONS)
 
 
-def icon_svg(name, color=ICON):
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="{color}">'
-            f'{PATHS[name]}</svg>')
+def icon_svg(name, color=ICON, grid=16):
+    """SVG значка Blueprint: grid=16 — набор 16 px, grid=20 — набор 20 px."""
+    paths = ICONS[name][1 if grid == 16 else 2]
+    body = "".join(f'<path fill-rule="evenodd" d="{d}"/>' for d in paths)
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {grid} {grid}" fill="{color}">{body}</svg>'
 
 
 def logo_svg(badge=None, tile=ACCENT, mark="#FFFFFF"):
@@ -72,7 +74,13 @@ def icon(name, color=None, *_ignored):
     key = ("i", name, color)
     if key not in _cache:
         from PySide6.QtGui import QIcon
-        _cache[key] = _icon_from(icon_svg(name, color)) if name in PATHS else QIcon()
+        if name in ICONS:
+            ic = QIcon()
+            for sz in (16, 20, 24, 32, 40):
+                ic.addPixmap(_pixmap(icon_svg(name, color, 16 if sz < 20 else 20), sz))
+            _cache[key] = ic
+        else:
+            _cache[key] = QIcon()
     return _cache[key]
 
 

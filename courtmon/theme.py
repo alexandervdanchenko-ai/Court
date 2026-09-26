@@ -1,7 +1,8 @@
 """Оформление программы.
 
-«brand» — фирменное оформление (по умолчанию): светлая холодная серая гамма, один акцент (приглушённый
-изумрудный), значки Fluent, полоса с эмблемой и сводкой по делам, сворачиваемая боковая панель действий.
+«brand» — фирменное оформление (по умолчанию) по дизайн-системе Blueprint (Palantir): светлая гамма Blueprint,
+основной цвет Blue3, значки Blueprint, полоса с эмблемой и сводкой по делам, сворачиваемая боковая панель действий.
+Остальные варианты (кроме «Windows XP» и «Стандартного») построены на том же шаблоне со своими палитрами.
 «xp» — оформление в стиле проводника Windows XP (тема «Luna», синяя): бежевый фон окон, шрифт Tahoma,
 кнопки со скруглёнными краями и оранжевой подсветкой при наведении, заголовки списков с оранжевой
 полосой, синее выделение, «панель задач» проводника слева с синим градиентом."""
@@ -126,20 +127,34 @@ QLabel.tpText { color: #000000; padding: 2px 4px; }
 """
 
 
-# ================================================================ фирменное оформление
-# Принципы (по правилам taste-skill для переработки интерфейса):
-# одна холодная серая гамма без тёплых оттенков; один акцент («лампа», приглушённый изумрудный);
-# красный и янтарный только как смысловые состояния (сбой, скорое заседание), не как украшение;
-# одна тема на всё окно (светлая, без тёмных вставок); одна система скруглений: 4 px у элементов
-# управления, 8 px у контейнеров; шрифт Segoe UI (системный для Windows), без засечек; заголовки разделов
-# обычным регистром, без разрядки.
+# ================================================================ фирменное оформление (дизайн-система Blueprint)
+# Оформление построено на дизайн-системе Blueprint (Palantir, github.com/palantir/blueprint, Apache-2.0),
+# созданной для насыщенных данными рабочих программ. Из неё взяты:
+# палитра (серые Light Gray / Gray / Dark Gray и цвета назначения Blue3, Green3, Orange3, Red3);
+# смысл цвета: primary (синий) — выбор, фокус, главное действие; success (зелёный) — проверка прошла;
+# warning (оранжевый) — скорое заседание; danger (красный) — сбой; иного применения цвета нет;
+# сетка 4 px, высота кнопок и полей 30 px, скругление 4 px, шрифт 14 px и 12 px в таблицах (как в Blueprint Table);
+# «минимальные» кнопки панелей, метки-теги (Tag minimal) для сводки, вкладки с синей чертой 3 px,
+# рамка фокуса Blue3, «пустое состояние» (NonIdealState), значки Blueprint 16/20 px.
+# Qt не умеет тени, поэтому возвышение (elevation) передано тонкой рамкой с прозрачностью 15 % ($pt-divider-black).
+BP = {
+    "black": "#111418", "dg1": "#1C2127", "dg2": "#252A31", "dg3": "#2F343C", "dg4": "#383E47", "dg5": "#404854",
+    "g1": "#5F6B7C", "g2": "#738091", "g3": "#8F99A8", "g4": "#ABB3BF", "g5": "#C5CBD3",
+    "lg1": "#D3D8DE", "lg2": "#DCE0E5", "lg3": "#E5E8EB", "lg4": "#EDEFF2", "lg5": "#F6F7F9", "white": "#FFFFFF",
+    "blue1": "#184A90", "blue2": "#215DB0", "blue3": "#2D72D2", "blue4": "#4C90F0", "blue5": "#8ABBFF",
+    "green1": "#165A36", "green2": "#1C6E42", "green3": "#238551", "green4": "#32A467", "green5": "#72CA9B",
+    "orange1": "#77450D", "orange2": "#935610", "orange3": "#C87619", "orange4": "#EC9A3C", "orange5": "#FBB360",
+    "red1": "#8E292C", "red2": "#AC2F33", "red3": "#CD4246", "red4": "#E76A6E", "red5": "#FA999C",
+}
+
 PALETTE = {
-    "accent": "#177A5C", "accentHover": "#136A50", "accentPress": "#0F5A44", "accentTint": "#E4F2EC",
-    "accentText": "#0E4F3B",
-    "canvas": "#F4F5F7", "surface": "#FFFFFF", "raised": "#F9FAFB", "pane": "#EDEFF2", "paneHover": "#E1E4E9",
-    "line": "#D9DDE3", "line2": "#E8EBEF", "text": "#16181D", "text2": "#3D434F", "muted": "#5B616E", "subtle": "#8A909C",
-    "danger": "#B42318", "dangerTint": "#FDECEA", "warning": "#8A5300", "warningTint": "#FFF1CC",
-    "infoTint": "#EAF0F7",
+    "accent": BP["blue3"], "accentHover": BP["blue2"], "accentPress": BP["blue1"], "accentText": BP["blue2"],
+    "canvas": BP["lg5"], "surface": BP["white"], "raised": BP["lg5"], "pane": BP["lg4"], "paneHover": BP["lg3"],
+    "line": "#D1D4D7", "line2": "#E7E8E9",            # rgba(#111418, 0.15) и 0.08 на белом
+    "text": BP["dg1"], "text2": BP["dg3"], "muted": BP["g1"], "subtle": BP["g3"], "scroll": BP["g5"],
+    "icon": BP["g1"], "sel": "#D5E3F6", "selText": BP["dg1"],      # выделение строки: Blue3 20 % (Blueprint Table)
+    "ok": BP["green3"], "danger": BP["red3"], "warning": BP["orange3"],
+    "okText": BP["green2"], "dangerText": BP["red2"], "warningText": BP["orange2"],
 }
 
 BRAND_QSS = """
@@ -148,56 +163,54 @@ QMainWindow, QDialog, QWidget#page { background: @canvas@; }
 QWidget { color: @text@; }
 QLabel:disabled { color: @subtle@; }
 
-/* ---------- полоса с названием и сводкой ---------- */
-QFrame#brandbar { background: @surface@; border: none; }
+/* ---------- навигационная полоса (Navbar, 50 px) и сводка метками (Tag minimal) ---------- */
+QFrame#brandbar { background: @surface@; border: none; border-bottom: 1px solid @line@; }
 QLabel#brandTitle { font-family: @titleFont@; font-size: @fsTitle@; font-weight: 600; color: @text@; }
-QPushButton.stat {
-    background: @raised@; color: @text2@; border: 1px solid @line@; border-radius: @r1@;
-    padding: 4px 10px; min-height: 16px; font-weight: 600;
-}
-QPushButton.stat:hover { background: @pane@; border-color: @subtle@; }
-QPushButton.statWarn { background: @warningTint@; color: @warning@; border: 1px solid @warnBorder@; border-radius: @r1@;
-    padding: 4px 10px; min-height: 16px; font-weight: 600; }
-QPushButton.statWarn:hover { border-color: @warning@; }
-QPushButton.statDanger { background: @dangerTint@; color: @danger@; border: 1px solid @dangerBorder@; border-radius: @r1@;
-    padding: 4px 10px; min-height: 16px; font-weight: 600; }
-QPushButton.statDanger:hover { border-color: @danger@; }
+QPushButton.stat, QPushButton.statWarn, QPushButton.statDanger {
+    border: none; border-radius: @r1@; padding: 3px 8px; min-height: 16px; font-size: @fsSmall@; font-weight: 600; }
+QPushButton.stat { background: @neutralTag@; color: @text@; }
+QPushButton.stat:hover { background: @neutralTagHover@; }
+QPushButton.statWarn { background: @warningTint@; color: @warningText@; }
+QPushButton.statWarn:hover { background: @warningTagHover@; }
+QPushButton.statDanger { background: @dangerTint@; color: @dangerText@; }
+QPushButton.statDanger:hover { background: @dangerTagHover@; }
 
-/* ---------- вкладки ---------- */
+/* ---------- вкладки (Tabs): текст, при выборе — цвет и черта 3 px ---------- */
 QTabWidget::pane { border: none; border-top: 1px solid @line@; background: @bg@; top: -1px; }
-QTabWidget::tab-bar { left: 8px; }
+QTabWidget::tab-bar { left: 12px; }
 QTabBar { background: @surface@; }
 QTabBar::tab {
-    background: transparent; color: @muted@; border: none; border-bottom: 2px solid transparent;
-    padding: 7px 14px 7px 10px; margin-right: 2px;
+    background: transparent; color: @text@; border: none; border-bottom: 3px solid transparent;
+    padding: 6px 2px 5px 2px; margin-right: 20px; min-height: 18px;
 }
-QTabBar::tab:hover { color: @text@; }
-QTabBar::tab:selected { color: @text@; font-weight: 600; border-bottom: 2px solid @accent@; }
+QTabBar::tab:hover { color: @accent@; }
+QTabBar::tab:selected { color: @accent@; border-bottom: 3px solid @accent@; }
 
-/* ---------- кнопки ---------- */
+/* ---------- кнопки (Button): высота 30 px ---------- */
 QPushButton {
-    background: @surface@; color: @text@; border: 1px solid @line@; border-radius: @r1@;
-    padding: 5px 14px; min-height: 18px;
+    background: @raised@; color: @text@; border: 1px solid @line@; border-radius: @r1@;
+    padding: 4px 10px; min-height: 20px;
 }
-QPushButton:hover { background: @raised@; border-color: @subtle@; }
-QPushButton:pressed { background: @pane@; padding-top: 6px; padding-bottom: 4px; }
-QPushButton:focus { border: 1px solid @accent@; }
-QPushButton:default { background: @accent@; color: @onAccent@; border: 1px solid @accentPress@; font-weight: 600; }
+QPushButton:hover { background: @pane@; }
+QPushButton:pressed { background: @paneHover@; }
+QPushButton:focus { border: 1px solid @focus@; }
+QPushButton:default { background: @accent@; color: @onAccent@; border: 1px solid @accentPress@; }
 QPushButton:default:hover { background: @accentHover@; }
 QPushButton:default:pressed { background: @accentPress@; }
 QPushButton:disabled { color: @subtle@; background: @raised@; border-color: @line2@; }
 QPushButton:checked { background: @accentTint@; color: @accentText@; border-color: @accent@; }
-QDialogButtonBox QPushButton { min-width: 84px; }
+QDialogButtonBox QPushButton { min-width: 80px; }
 
-/* ---------- панели инструментов, строка состояния ---------- */
-QToolBar { background: @surface@; border: none; border-bottom: 1px solid @line@; spacing: 2px; padding: 5px 8px; }
-QToolBar::separator { background: @line@; width: 1px; margin: 5px 6px; }
-QToolButton { background: transparent; color: @text@; border: 1px solid transparent; border-radius: @r1@; padding: 4px 8px; }
-QToolButton:hover { background: @pane@; }
-QToolButton:pressed { background: @paneHover@; }
-QToolButton:focus { border: 1px solid @accent@; }
+/* ---------- панели инструментов: «минимальные» кнопки; строка состояния ---------- */
+QToolBar { background: @surface@; border: none; border-bottom: 1px solid @line@; spacing: 2px; padding: 5px 10px; }
+QToolBar::separator { background: @line@; width: 1px; margin: 4px 6px; }
+QToolButton { background: transparent; color: @text@; border: 1px solid transparent; border-radius: @r1@;
+    padding: 4px 8px; min-height: 20px; }
+QToolButton:hover { background: @neutralTag@; }
+QToolButton:pressed { background: @neutralTagHover@; }
+QToolButton:focus { border: 1px solid @focus@; }
 QToolButton:checked { background: @accentTint@; color: @accentText@; }
-QToolButton#primaryAction { background: @accent@; color: @onAccent@; font-weight: 600; padding: 4px 12px; }
+QToolButton#primaryAction { background: @accent@; color: @onAccent@; padding: 4px 12px; }
 QToolButton#primaryAction:hover { background: @accentHover@; }
 QToolButton#primaryAction:pressed { background: @accentPress@; }
 QToolBarExtension { border-radius: @r1@; }
@@ -205,46 +218,45 @@ QStatusBar { background: @surface@; color: @muted@; border-top: 1px solid @line@
 QStatusBar QLabel { color: @muted@; }
 QStatusBar::item { border: none; }
 
-/* ---------- поля ввода ---------- */
+/* ---------- поля ввода (InputGroup, HTMLSelect): высота 30 px, фокус — рамка Blue3 ---------- */
 QLineEdit, QPlainTextEdit, QTextEdit, QDateTimeEdit, QDateEdit, QTimeEdit, QSpinBox {
-    background: @surface@; border: 1px solid @line@; border-bottom: 1px solid @subtle@; border-radius: @r1@;
-    padding: 4px 6px; selection-background-color: @sel@; selection-color: @selText@;
+    background: @surface@; border: 1px solid @inputBorder@; border-radius: @r1@;
+    padding: 4px 8px; min-height: 20px; selection-background-color: @textSel@; selection-color: @text@;
 }
-QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QDateTimeEdit:hover, QSpinBox:hover { background: @raised@; }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QDateTimeEdit:focus, QSpinBox:focus {
-    background: @surface@; border: 1px solid @line@; border-bottom: 2px solid @accent@;
-}
-QLineEdit:disabled, QDateTimeEdit:disabled { background: @raised@; color: @subtle@; border-bottom-color: @line@; }
+QPlainTextEdit, QTextEdit { min-height: 0px; }
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QDateTimeEdit:focus, QSpinBox:focus { border: 1px solid @focus@; }
+QLineEdit:disabled, QDateTimeEdit:disabled { background: @raised@; color: @subtle@; border-color: @line2@; }
 QTextBrowser { background: @surface@; border: 1px solid @line@; border-radius: @r1@; }
 QComboBox {
-    background: @surface@; border: 1px solid @line@; border-radius: @r1@; padding: 3px 8px; min-height: 20px;
+    background: @raised@; border: 1px solid @line@; border-radius: @r1@; padding: 4px 8px; min-height: 20px;
 }
-QComboBox:hover { background: @raised@; border-color: @subtle@; }
-QComboBox:focus { border-color: @accent@; }
-QComboBox::drop-down { width: 22px; border: none; }
+QComboBox:hover { background: @pane@; }
+QComboBox:focus { border-color: @focus@; }
+QComboBox::drop-down { width: 24px; border: none; }
 QComboBox::down-arrow { image: url(@ARROW@); width: 10px; height: 10px; }
 QComboBox QAbstractItemView {
     background: @surface@; border: 1px solid @line@; outline: none;
-    selection-background-color: @accentTint@; selection-color: @text@; padding: 3px;
+    selection-background-color: @neutralTag@; selection-color: @text@; padding: 5px;
 }
 
-/* ---------- списки, таблицы, деревья ---------- */
+/* ---------- таблицы (Blueprint Table: 12 px, заголовок полужирный, выделение Blue3 20 %) ---------- */
 QTableView, QTreeView, QListView {
     background: @surface@; border: 1px solid @line@; border-radius: @r2@;
     gridline-color: @line2@; selection-background-color: @sel@; selection-color: @selText@; outline: none;
 }
+QTableView { font-size: @fsSmall@; }
 /* у таблиц правила ::item не задаются: иначе Qt перестаёт показывать цвета строк (цепочки дел, скорые заседания) */
-QTreeView::item:hover, QListView::item:hover { background: @raised@; }
+QTreeView::item:hover, QListView::item:hover { background: @neutralTag@; }
 QTreeView::item:selected, QListView::item:selected { background: @sel@; color: @selText@; }
 QTableView QTableCornerButton::section { background: @raised@; border: none; }
 QHeaderView { background: @raised@; border: none; border-top-left-radius: @r2@; border-top-right-radius: @r2@;
     qproperty-defaultAlignment: "AlignLeft|AlignVCenter"; }
 QHeaderView::section {
-    background: @raised@; color: @muted@; font-weight: 600;
+    background: @raised@; color: @text@; font-weight: 600; font-size: @fsSmall@;
     border: none; border-bottom: 1px solid @line@; border-right: 1px solid @line2@;
-    padding: 6px 6px;
+    padding: 5px 8px;
 }
-QHeaderView::section:hover { background: @pane@; color: @text@; }
+QHeaderView::section:hover { background: @pane@; }
 
 /* ---------- полосы прокрутки ---------- */
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
@@ -254,58 +266,59 @@ QScrollBar::handle:hover { background: @subtle@; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; background: none; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
-/* ---------- группы, флажки, шкала выполнения ---------- */
+/* ---------- группы (Card), флажки (Checkbox 16 px), шкала выполнения ---------- */
 QGroupBox {
     background: @surface@; border: 1px solid @line@; border-radius: @r2@;
-    margin-top: 22px; padding: 12px 10px 10px 10px; font-weight: 600;
+    margin-top: 24px; padding: 14px 12px 12px 12px; font-weight: 600;
 }
-QGroupBox::title { subcontrol-origin: margin; left: 2px; padding: 0 0 4px 0; color: @text@; }
+QGroupBox::title { subcontrol-origin: margin; left: 2px; padding: 0 0 6px 0; color: @text@; }
 QGroupBox QWidget { font-weight: 400; }
-QCheckBox, QRadioButton { spacing: 7px; }
+QCheckBox, QRadioButton { spacing: 8px; }
 QCheckBox::indicator, QTreeView::indicator, QListView::indicator {
-    width: 14px; height: 14px; border: 1px solid @muted@; border-radius: @r1@; background: @surface@;
+    width: 14px; height: 14px; border: 1px solid @inputBorder@; border-radius: 2px; background: @raised@;
 }
-QCheckBox::indicator:hover, QTreeView::indicator:hover { border-color: @accent@; }
+QCheckBox::indicator:hover, QTreeView::indicator:hover { background: @pane@; }
 QCheckBox::indicator:checked, QTreeView::indicator:checked, QListView::indicator:checked {
-    background: @accent@; border-color: @accent@; image: url(@CHECK@);
+    background: @accent@; border-color: @accentPress@; image: url(@CHECK@);
 }
-QTreeView::indicator:indeterminate { background: @accent@; border-color: @accent@; image: url(@PART@); }
-QCheckBox::indicator:disabled { background: @raised@; border-color: @line@; }
-QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @muted@; border-radius: @r2@; background: @surface@; }
+QTreeView::indicator:indeterminate { background: @accent@; border-color: @accentPress@; image: url(@PART@); }
+QCheckBox::indicator:disabled { background: @pane@; border-color: @line2@; }
+QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @inputBorder@; border-radius: 8px; background: @raised@; }
 QRadioButton::indicator:checked { background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
-    stop:0 @accent@, stop:0.45 @accent@, stop:0.55 @surface@, stop:1 @surface@); border-color: @accent@; }
+    stop:0 @onAccent@, stop:0.3 @onAccent@, stop:0.4 @accent@, stop:1 @accent@); border-color: @accentPress@; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: @bg@; }
-QProgressBar { border: none; border-radius: 3px; background: @line2@; text-align: center; height: 6px; color: @text@; }
-QProgressBar::chunk { background: @accent@; border-radius: 3px; }
+QProgressBar { border: none; border-radius: 4px; background: @neutralTag@; text-align: center; height: 8px; color: @text@; }
+QProgressBar::chunk { background: @accent@; border-radius: 4px; }
 QSplitter::handle { background: @line@; }
-QToolTip { background: @text@; color: @canvas@; border: none; padding: 5px 8px; border-radius: @r1@; }
-QMenu { background: @surface@; border: 1px solid @line@; padding: 4px; border-radius: @r2@; }
-QMenu::item { padding: 5px 22px 5px 26px; border-radius: @r1@; }
-QMenu::item:selected { background: @pane@; color: @text@; }
-QMenu::separator { height: 1px; background: @line2@; margin: 4px 8px; }
-QMenu::section { color: @muted@; font-weight: 600; padding: 4px 10px; }
+QToolTip { background: @tooltipBg@; color: @tooltipText@; border: none; padding: 8px 10px; border-radius: @r1@; }
+QMenu { background: @surface@; border: 1px solid @line@; padding: 5px; border-radius: @r1@; }
+QMenu::item { padding: 5px 16px 5px 28px; border-radius: 2px; }
+QMenu::item:selected { background: @neutralTag@; color: @text@; }
+QMenu::separator { height: 1px; background: @line2@; margin: 5px 6px; }
+QMenu::section { color: @muted@; font-weight: 600; padding: 5px 7px; }
 
-/* ---------- пустое состояние списков ---------- */
-QLabel#emptyState { color: @muted@; background: transparent; font-size: @fsTitle@; }
+/* ---------- пустое состояние (NonIdealState) ---------- */
+QLabel#emptyState { color: @muted@; background: transparent; }
 
-/* ---------- боковая панель действий ---------- */
+/* ---------- боковая панель действий: пункты как Menu, подписи групп как MenuDivider ---------- */
 QFrame#taskpane { background: @pane@; border: none; border-right: 1px solid @line@; }
 QFrame#taskpane QScrollArea, QFrame#taskpane QScrollArea > QWidget > QWidget { background: transparent; border: none; }
 QLabel.tpHeader, QLabel.tpHeaderMain {
-    background: transparent; color: @muted@; font-weight: 600; padding: 0 8px 4px 8px;
+    background: transparent; color: @text@; font-weight: 600; padding: 0 7px 4px 7px;
 }
 QFrame.tpBody, QFrame.tpBodyMain { background: transparent; border: none; }
 QPushButton.tpLink {
-    background: transparent; border: none; border-radius: @r1@;
-    color: @text@; text-align: left; padding: 5px 8px; min-height: 16px;
+    background: transparent; border: none; border-radius: 2px;
+    color: @text@; text-align: left; padding: 5px 7px; min-height: 18px;
 }
-QPushButton.tpLink:hover { background: @paneHover@; }
-QPushButton.tpLink:pressed { background: @line@; }
-QPushButton.tpLink:focus { border: 1px solid @accent@; }
+QPushButton.tpLink:hover { background: @neutralTag@; }
+QPushButton.tpLink:pressed { background: @neutralTagHover@; }
+QPushButton.tpLink:focus { border: 1px solid @focus@; }
 QLabel.tpText {
-    background: @surface@; color: @text@; border: 1px solid @line@; border-radius: @r2@; padding: 10px;
+    background: @surface@; color: @text@; border: 1px solid @line@; border-radius: @r2@; padding: 12px;
 }
 """
+
 
 # ================================================================ варианты оформления на общей основе
 # Все варианты, кроме «Windows XP» и «Стандартного», построены на одном шаблоне BRAND_QSS: у каждого своя палитра,
@@ -320,14 +333,17 @@ def _mix(a, b, t):
 
 
 def _palette(base, dark=False):
-    """Полная палитра из основных цветов: недостающие оттенки вычисляются."""
+    """Полная палитра из основных цветов по правилам Blueprint: недостающие оттенки вычисляются.
+    Цвета назначения (success / warning / danger) — Blueprint: в светлых темах Green3 / Orange3 / Red3,
+    в тёмных — Green4 / Orange4 / Red4; подложки меток — тот же цвет с прозрачностью 15 % (в тёмных 25 %)."""
     p = dict(base)
     acc, surf, text = p["accent"], p["surface"], p["text"]
+    a = 0.25 if dark else 0.15
     p.setdefault("onAccent", "#FFFFFF")
     p.setdefault("accentHover", _mix(acc, "#FFFFFF" if dark else "#000000", 0.12))
     p.setdefault("accentPress", _mix(acc, "#000000", 0.25))
-    p.setdefault("accentTint", _mix(surf, acc, 0.22 if dark else 0.12))
-    p.setdefault("accentText", _mix(acc, "#FFFFFF", 0.35) if dark else _mix(acc, "#000000", 0.35))
+    p.setdefault("accentTint", _mix(surf, acc, a))
+    p.setdefault("accentText", _mix(acc, "#FFFFFF", 0.35) if dark else _mix(acc, "#000000", 0.2))
     p.setdefault("raised", _mix(surf, text, 0.04))
     p.setdefault("pane", _mix(p["canvas"], text, 0.05))
     p.setdefault("paneHover", _mix(p["pane"], text, 0.08))
@@ -341,16 +357,29 @@ def _palette(base, dark=False):
     p.setdefault("sel", acc)
     p.setdefault("selText", p["onAccent"])
     if dark:
-        p.setdefault("danger", "#FF7B72"); p.setdefault("dangerTint", _mix(surf, "#F85149", 0.2))
-        p.setdefault("warning", "#E3B341"); p.setdefault("warningTint", _mix(surf, "#D29922", 0.22))
-        p.setdefault("infoTint", _mix(surf, "#58A6FF", 0.16)); p.setdefault("okTint", _mix(surf, "#3FB950", 0.18))
+        for k, v in (("ok", BP["green4"]), ("warning", BP["orange4"]), ("danger", BP["red4"]),
+                     ("okText", BP["green5"]), ("warningText", BP["orange5"]), ("dangerText", BP["red5"])):
+            p.setdefault(k, v)
     else:
-        p.setdefault("danger", "#B42318"); p.setdefault("dangerTint", "#FDECEA")
-        p.setdefault("warning", "#8A5300"); p.setdefault("warningTint", "#FFF1CC")
-        p.setdefault("infoTint", "#EAF0F7"); p.setdefault("okTint", p["accentTint"])
+        for k, v in (("ok", BP["green3"]), ("warning", BP["orange3"]), ("danger", BP["red3"]),
+                     ("okText", BP["green2"]), ("warningText", BP["orange2"]), ("dangerText", BP["red2"])):
+            p.setdefault(k, v)
+    p.setdefault("okTint", _mix(surf, p["ok"], a))
+    p.setdefault("warningTint", _mix(surf, p["warning"], a))
+    p.setdefault("dangerTint", _mix(surf, p["danger"], a))
+    p.setdefault("infoTint", _mix(surf, BP["blue4"] if dark else BP["blue3"], a * 0.7))
+    p.setdefault("warningTagHover", _mix(surf, p["warning"], a + 0.1))
+    p.setdefault("dangerTagHover", _mix(surf, p["danger"], a + 0.1))
+    p.setdefault("neutralTag", _mix(surf, BP["g3"], a))
+    p.setdefault("neutralTagHover", _mix(surf, BP["g3"], a + 0.12))
     p.setdefault("dangerBorder", _mix(p["dangerTint"], p["danger"], 0.35))
     p.setdefault("warnBorder", _mix(p["warningTint"], p["warning"], 0.35))
-    p.setdefault("icon", p["text2"])
+    p.setdefault("focus", acc)
+    p.setdefault("inputBorder", _mix(surf, text, 0.22))
+    p.setdefault("textSel", _mix(surf, "#7DBCFF", 0.45 if dark else 0.6))
+    p.setdefault("tooltipBg", _mix(text, surf, 0.12))
+    p.setdefault("tooltipText", surf)
+    p.setdefault("icon", p["muted"])
     return p
 
 
@@ -553,9 +582,14 @@ QLabel.tpText { background: #0000AA; color: #55FFFF; border: 1px solid #55FFFF; 
 QToolTip { background: #00AAAA; color: #000000; border: none; }
 """),
 
-    "graphite": dict(title="Графит (тёмное)", dark=True, font=SEGOE, pal={
-        "accent": "#3574F0", "canvas": "#1E1F22", "surface": "#2B2D30", "raised": "#313337", "pane": "#232428",
-        "text": "#DFE1E5", "muted": "#9DA0A8", "line": "#43454A", "line2": "#393B40", "accentText": "#8FB3FF"},
+    # тёмная тема Blueprint (.bp6-dark): фон Dark Gray1, панели Dark Gray2/3, текст Light Gray5, ссылки Blue5
+    "graphite": dict(title="Тёмное (Blueprint)", dark=True, font=SEGOE, pal={
+        "accent": BP["blue3"], "accentHover": BP["blue2"], "accentPress": BP["blue1"], "accentText": BP["blue5"],
+        "canvas": BP["dg1"], "surface": BP["dg2"], "raised": BP["dg3"], "pane": BP["dg1"], "paneHover": BP["dg3"],
+        "line": _mix(BP["dg2"], "#FFFFFF", 0.2), "line2": _mix(BP["dg2"], "#FFFFFF", 0.1),
+        "text": BP["lg5"], "text2": BP["lg3"], "muted": BP["g4"], "subtle": BP["g3"], "icon": BP["g4"], "scroll": BP["dg5"],
+        "sel": _mix(BP["dg2"], BP["blue3"], 0.4), "selText": BP["lg5"], "focus": BP["blue4"],
+        "tooltipBg": BP["lg3"], "tooltipText": BP["dg1"]},
         extra=""),
 
     "contrast": dict(title="Высокий контраст", dark=True, font=SEGOE, fs="10pt", pal={
@@ -672,8 +706,10 @@ def build_qss(name):
     """Готовая таблица стилей для варианта на общей основе (без картинок — они подставляются в apply)."""
     t = THEMES[name]
     p = _palette(t["pal"], t.get("dark", False))
+    fs = t.get("fs", "14px")
     vals = dict(p, font=t.get("font", SEGOE), titleFont=t.get("titleFont", t.get("font", SEGOE)),
-                fs=t.get("fs", "9pt"), fsTitle=t.get("fsTitle", "12pt"), r1=t.get("r1", "4px"), r2=t.get("r2", "8px"))
+                fs=fs, fsSmall=t.get("fsSmall", "12px" if "fs" not in t else fs), fsTitle=t.get("fsTitle", "16px"),
+                r1=t.get("r1", "4px"), r2=t.get("r2", "4px"))
     s = BRAND_QSS + t.get("extra", "")
     for k in sorted(vals, key=len, reverse=True):
         s = s.replace(f"@{k}@", vals[k])
@@ -765,7 +801,12 @@ def apply(app, name="brand"):
         _P = _palette(t["pal"], t.get("dark", False))
         app.setStyle("Fusion")
         fam = t.get("font", SEGOE).split(",")[0].strip().strip('"')
-        app.setFont(QFont(fam, int(float(t.get("fs", "9pt").rstrip("pt")))))
+        f = QFont(fam); size = t.get("fs", "14px")
+        if size.endswith("px"):
+            f.setPixelSize(int(float(size[:-2])))
+        else:
+            f.setPointSizeF(float(size.rstrip("pt")))
+        app.setFont(f)
         s = build_qss(name)
         try:
             im = _brand_images(name, _P)

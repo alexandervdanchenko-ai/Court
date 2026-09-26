@@ -76,7 +76,7 @@ def date_key(s, empty="9999"):
 
 CHECK_MARKS = {"ok": ("✓", None), "partial": ("⚠ частично", "#FFE0B2"), "error": ("✗ сбой", "#F8C8C8")}
 # фирменное оформление: значок вместо символа; (значок, цвет, надпись, фон из theme.TOKENS)
-CHECK_ICONS = {"ok": ("ok", "accent", "", None), "partial": ("partial", "warning", "частично", "check_partial"),
+CHECK_ICONS = {"ok": ("ok", "ok", "", None), "partial": ("partial", "warning", "частично", "check_partial"),
                "error": ("error", "danger", "сбой", "check_error")}
 CASE_COLUMNS = [c[1] for c in COLUMNS]
 HEADER_KEY = "cases_header_v2"
@@ -118,7 +118,7 @@ class CasesTab(QWidget):
         self.svc = service
         from PySide6.QtCore import QSize
         from . import icons, theme
-        tb = QToolBar(); tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); tb.setIconSize(QSize(18, 18))
+        tb = QToolBar(); tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); tb.setIconSize(QSize(16, 16))
         for text, slot, icon in [("Добавить дело", self.add_case, "add"),
                                  ("Добавить несколько…", self.add_many, "add_many"),
                                  ("Изменить", self.edit_case, "edit"),
@@ -188,7 +188,7 @@ class CasesTab(QWidget):
         hdr.setToolTip("Щелчок — сортировка; перетаскивание — порядок столбцов; правая кнопка — выбор столбцов")
         self.table.verticalHeader().setVisible(False)
         if theme.is_branded():
-            self.table.verticalHeader().setDefaultSectionSize(36)
+            self.table.verticalHeader().setDefaultSectionSize(32)
             hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         from .ui_common import EmptyState
         self.empty = EmptyState(self.table)
@@ -385,8 +385,8 @@ class CasesTab(QWidget):
         self.table.setSortingEnabled(True)
         self._apply_sort(refresh=False)
         if not rows:
-            self.empty.show_text("Дел пока нет.\nДобавьте первое дело кнопкой «Добавить дело» (Ctrl+N)."
-                                 if not allc else "Нет дел, подходящих под условия отбора.\n"
+            self.empty.show_text("Дел пока нет\nДобавьте первое дело кнопкой «Добавить дело» (Ctrl+N)."
+                                 if not allc else "Ничего не найдено\nНет дел, подходящих под условия отбора. "
                                  "Очистите поле «Найти» или выберите другое значение в списке «Показать».")
         else:
             self.empty.hide()
@@ -1027,7 +1027,7 @@ class MainWindow(QMainWindow):
         """Полоса с эмблемой, названием и сводкой по делам (щелчок по сводке отбирает дела в реестре)."""
         from PySide6.QtWidgets import QFrame
         from . import icons
-        bar = QFrame(); bar.setObjectName("brandbar"); bar.setFixedHeight(52)
+        bar = QFrame(); bar.setObjectName("brandbar"); bar.setFixedHeight(50)
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)

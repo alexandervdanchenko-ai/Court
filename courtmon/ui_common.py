@@ -122,7 +122,7 @@ class TaskPane:
     def __init__(self, width=None):
         from . import theme
         self.seal = theme.is_branded()
-        width = width or (232 if self.seal else 215)
+        width = width or (262 if self.seal else 215)
         from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
         self.frame = QFrame(); self.frame.setObjectName("taskpane"); self.frame.setFixedWidth(width)
         inner = QWidget()
@@ -169,15 +169,22 @@ class TaskPane:
 
 
 class EmptyState:
-    """Надпись посередине пустого списка: что делать дальше (вместо пустой белой таблицы)."""
+    """Пустое состояние списка по образцу Blueprint NonIdealState: крупный значок, заголовок и подсказка,
+    что делать дальше (вместо пустой белой таблицы)."""
 
-    def __init__(self, view):
+    def __init__(self, view, icon="empty"):
         from PySide6.QtCore import QObject
-        from PySide6.QtWidgets import QLabel
-        self.view = view
-        self.label = QLabel(view.viewport()); self.label.setObjectName("emptyState")
+        from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+        self.view, self.icon_name = view, icon
+        self.box = QWidget(view.viewport()); self.box.setObjectName("emptyStateBox")
+        self.box.setAttribute(Qt.WA_TransparentForMouseEvents)
+        v = QVBoxLayout(self.box); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(10)
+        self.pic = QLabel(); self.pic.setAlignment(Qt.AlignCenter)
+        self.label = QLabel(); self.label.setObjectName("emptyState")
         self.label.setAlignment(Qt.AlignCenter); self.label.setWordWrap(True); self.label.setProperty("nowrap", True)
-        self.label.hide()
+        self.label.setTextFormat(Qt.RichText)
+        v.addWidget(self.pic); v.addWidget(self.label)
+        self.box.hide()
 
         class _F(QObject):
             def eventFilter(_s, obj, ev):
@@ -190,11 +197,19 @@ class EmptyState:
 
     def _place(self):
         vp = self.view.viewport()
-        w = min(520, vp.width() - 40)
-        self.label.setGeometry((vp.width() - w) // 2, max(24, vp.height() // 3 - 30), w, 60)
+        w = min(460, vp.width() - 40)
+        self.box.setGeometry((vp.width() - w) // 2, max(24, vp.height() // 3 - 60), w, 150)
 
     def show_text(self, text):
-        self.label.setText(text); self._place(); self.label.show()
+        """Первая строка — заголовок, остальное — подсказка."""
+        from html import escape
+        from . import icons, theme
+        title, _, rest = text.partition("\n")
+        ic = icons.icon(self.icon_name, theme.color("subtle", "#8F99A8"))
+        self.pic.setPixmap(ic.pixmap(40, 40))
+        self.label.setText(f"<div style='font-size:16px; font-weight:600; color:{theme.color('text', '#1C2127')}'>"
+                           f"{escape(title)}</div><div style='margin-top:6px'>{escape(rest).replace(chr(10), '<br>')}</div>")
+        self._place(); self.box.show()
 
     def hide(self):
-        self.label.hide()
+        self.box.hide()
