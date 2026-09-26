@@ -1,5 +1,6 @@
 """Точка входа: Мониторинг судебных дел."""
 import getpass
+import os
 import sys
 import traceback
 
@@ -16,15 +17,24 @@ SERVER_NAME = f"CourtMonitor-{getpass.getuser()}"
 
 def excepthook(exc_type, exc, tb):
     from courtmon.tg_api import scrub
-    text = scrub("".join(traceback.format_exception(exc_type, exc, tb)))
+    from datetime import datetime
+    from courtmon import __version__
+    text = f"{datetime.now():%Y-%m-%d %H:%M:%S} версия {__version__}\n" + \
+        scrub("".join(traceback.format_exception(exc_type, exc, tb)))
     try:
         from courtmon.backup import rotate_log
         rotate_log(app_dir() / "error.log")
         (app_dir() / "error.log").open("a", encoding="utf-8").write(text + "\n")
     except Exception:
         pass
+    where = ""
+    try:
+        last = traceback.extract_tb(tb)[-1]
+        where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
+    except Exception:  # noqa
+        pass
     QMessageBox.critical(None, "Ошибка", "Произошла ошибка. Подробности записаны в файл error.log "
-                         "в рабочей папке программы.\n\n" + scrub(exc))
+                         f"в рабочей папке программы ({app_dir()}).\n\n{exc_type.__name__}: {scrub(exc)}{where}")
 
 
 def already_running() -> bool:

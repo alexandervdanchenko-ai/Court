@@ -261,9 +261,6 @@ class SettingsTab(QWidget):
     def cal_sync(self):
         from PySide6.QtWidgets import QApplication
         self._cal_save()
-        self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
-        self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
-        self.db.set_setting("rep_diploma", self.diploma.text().strip())
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             res = self.svc.sync_calendar(self.db, raise_errors=True)
@@ -455,6 +452,9 @@ class SettingsTab(QWidget):
         if self.backup_dir.text().strip():
             self.db.set_setting("backup_dir", self.backup_dir.text().strip())
         self._cal_save()
+        self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
+        self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
+        self.db.set_setting("rep_diploma", self.diploma.text().strip())
         self.db.set_setting("browser_path", self.browser_path.text().strip())
         self.db.set_setting("cases_dir", self.cases_dir.text().strip())
         self._ai_save()
