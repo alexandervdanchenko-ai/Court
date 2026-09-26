@@ -1,8 +1,6 @@
 """Проверки сроков, календаря, резервных копий, ГАС «Правосудие», цепочек и вспомогательных функций.
 Все данные искусственные."""
-import json
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 import pytest
 

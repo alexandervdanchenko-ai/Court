@@ -304,7 +304,7 @@ class CasesTab(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
-        from . import icons, theme
+        from . import theme  # noqa: F811
         spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
         empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
         for r, c in enumerate(rows):
