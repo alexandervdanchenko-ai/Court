@@ -151,3 +151,50 @@ def test_no_card_case_is_named_and_marked(db):
     assert monitor.case_label(db.case(cid)) == "дело без номера — суд не указан — доверитель Иванов"
     monitor.record_check(db, cid, monitor.CHECK_ERROR, monitor.NO_CARD_TEXT)
     assert db.case(cid)["check_status"] == "error"
+
+
+# ---------- Верховный Суд и Конституционный Суд (искусственные образцы по разметке сайтов) ----------
+VS_PAGE = """<html><body><div>Сбросить настройки</div><div>English</div><h1>Карточка производства</h1>
+<div><span>5-КГ26-1-К2.&nbsp;</span><span>Жалоба</span></div><div>01.06.2026</div>
+<div>Ключевые сведения</div><div><div>Дата поступления:</div><div>01.06.2026</div></div>
+<div><div>Суд 1-й инстанции:</div><div>Тестовый районный суд. Решение от 01.02.2025.<br>Номер дела 1-й инстанции: 2-100/2025</div></div>
+<div><div>Участники</div></div><div><div>В интересах:</div><div><span>ИСТЦОВ ИВАН ИВАНОВИЧ</span></div></div>
+<div>Ход рассмотрения</div><div><span>1</span><div><div>10.07.2026</div><div>Отказано в передаче жалобы для рассмотрения в судебном заседании</div></div></div>
+<div>ВЕРХОВНЫЙ СУД РОССИЙСКОЙ ФЕДЕРАЦИИ</div><div>Общая информация</div></body></html>"""
+
+KS_PAGE = """<html><body><form name="statusSearchForm" action="CurrentStatus.php"></form><ol class="container list-hover">
+<li class="row"><span class="col-md-2">100/15-01/2026</span> <span class="col-md-5">ИСТЦОВ ИВАН ИВАНОВИЧ</span>
+<span class="col-md-5">Находится на предварительном изучении</span></li></ol></body></html>"""
+
+
+def test_supreme_court_card(db):
+    from courtmon import highcourts as H
+    url = "https://www.vsrf.ru/lk/practice/claims/21-1"
+    card = H.parse_vsrf_card(VS_PAGE, url)
+    assert card.number == "5-КГ26-1-К2" and card.instance == "Верховный Суд РФ"
+    assert card.info["Номер дела в первой инстанции"] == "2-100/2025"
+    assert card.info["Суд (судебный участок) первой инстанции"] == "Тестовый районный суд"
+    assert monitor.case_result(card)[1] == "10.07.2026"
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "url": url, "monitored": 1})
+    monitor.apply_card(db, db.case(cid), card, None, download_acts=False)
+    c = db.case(cid)
+    assert c["court_name"] == "Верховный Суд Российской Федерации" and c["state"] == "Рассмотрено"
+    assert bot_views.defn(c) == "Заявитель: Истцов И.И."
+
+
+def test_constitutional_court_status_change(db):
+    from courtmon import highcourts as H
+    url = H.ksrf_url("100/15-01/2026")
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "url": url, "monitored": 1})
+    monitor.apply_card(db, db.case(cid), H.parse_ksrf(KS_PAGE, url), None, download_acts=False)
+    assert db.case(cid)["instance"] == "Конституционный Суд РФ"
+    changed = KS_PAGE.replace("Находится на предварительном изучении", "Вынесено определение от 01.10.2026")
+    out = monitor.apply_card(db, db.case(cid), H.parse_ksrf(changed, url), None, download_acts=False)
+    assert any("Состояние обращения" in x for x in out) and db.case(cid)["state"] == "Рассмотрено"
+
+
+def test_high_court_numbers_recognized():
+    from courtmon.parsing_input import detect
+    assert detect("5-КФ26-3174-К2")["platform"] == "vsrf"
+    assert detect("7443/15-01/2026")["platform"] == "ksrf"
+    assert detect("8Г-30619/2023")["platform"] is None

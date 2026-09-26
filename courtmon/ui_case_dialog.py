@@ -24,12 +24,19 @@ NO_COURT = "— суд будет определён по ссылке или в
 class _Fetcher(QObject):
     done = Signal(object, str)   # карточка или None, текст ошибки
 
-    def run(self, url, court, uid, category):
+    def run(self, url, court, uid, category, number=""):
         def work():
             from . import monitor, sudrf
             try:
                 s = sudrf.Session()
-                if url and sudrf.is_card_url(url):
+                from . import highcourts as HC
+                if url and HC.is_supported(url) or court and court["platform"] in ("vsrf", "ksrf"):
+                    target = url or HC.url_for(court, number)
+                    if not target:
+                        raise sudrf.SudrfError("Для Верховного и Конституционного Суда укажите ссылку на карточку "
+                                               "(обращение) или номер производства (обращения).")
+                    card = HC.fetch(s, target)
+                elif url and sudrf.is_card_url(url):
                     card = sudrf.fetch_card(s, url)
                 elif uid and court and court["url"]:
                     kart = K.for_case_any(court, category)
@@ -170,6 +177,15 @@ class CaseDialog(QDialog):
                 parts.append("суд определён по адресу сайта")
         if r["uid"]:
             self.uid.setText(r["uid"]); parts.append("УИД")
+        if r["number"] and r["platform"] in ("vsrf", "ksrf"):
+            self.number.setText(r["number"]); parts.append("номер производства в " + ("Верховном Суде РФ" if r["platform"] == "vsrf"
+                                                                                    else "Конституционном Суде РФ"))
+            court = next((c for c in self.db.courts() if c["platform"] == r["platform"]), None)
+            if court:
+                self.court.setCurrentIndex(self.court.findData(court["id"]))
+            self.instance.setCurrentText("Верховный Суд РФ" if r["platform"] == "vsrf" else "Конституционный Суд РФ")
+            self.hint.setText("Распознано: " + ", ".join(parts) + ".")
+            return self.fetch()
         if r["number"]:
             self.number.setText(r["number"]); parts.append("номер дела")
             n = r["number"].lower()
@@ -200,7 +216,7 @@ class CaseDialog(QDialog):
             return
         self.fetch_btn.setEnabled(False)
         self.hint.setText("Загружаю карточку дела с сайта суда…")
-        self.fetcher.run(url, court, uid, self.category.currentText())
+        self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip())
 
     def _fetched(self, card, err):
         self.fetch_btn.setEnabled(True)
@@ -221,7 +237,9 @@ class CaseDialog(QDialog):
         kind, inst = K.classify_title(card.title)
         if kind:
             self.category.setCurrentText(K.KINDS[kind])
-        if inst:
+        if card.instance:
+            self.instance.setCurrentText(card.instance)
+        elif inst:
             self.instance.setCurrentText(K.INSTANCES[inst])
         if card.info.get("Судья"):
             self.judge.setText(card.info["Судья"])

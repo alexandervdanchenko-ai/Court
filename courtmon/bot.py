@@ -526,6 +526,12 @@ class Bot:
             return self.api.send(cid, "Не распознано. Пришлите ссылку на карточку дела, УИД (вида 50RS0021-01-2026-004051-02) или номер.")
         data = {"category": CATEGORIES[0], "number": r["number"] or "", "uid": r["uid"] or "", "url": r["url"] or "",
                 "state": "В производстве", "monitored": 1}
+        if r["platform"] in ("vsrf", "ksrf") and not r["url"]:
+            court = next((x for x in self.db.courts() if x["platform"] == r["platform"]), None)
+            if court:
+                data["court_id"] = court["id"]
+                data["instance"] = "Верховный Суд РФ" if r["platform"] == "vsrf" else "Конституционный Суд РФ"
+                return self.ask_client(cid, data)
         if r["url"]:
             from urllib.parse import urlparse
             host = urlparse(r["url"]).netloc
@@ -538,7 +544,8 @@ class Bot:
                 court = self.db.ensure_court(r["url"], card)
                 self.api.send(cid, f"Суд «{e(court['name'])}» ({e(court['region'])}) добавлен в справочник автоматически.")
             if not court:
-                return self.api.send(cid, "По этой ссылке суд определить не удалось: поддерживаются сайты судов на sudrf.ru.")
+                return self.api.send(cid, "По этой ссылке суд определить не удалось: поддерживаются сайты судов на sudrf.ru, "
+                                          "Верховного Суда (vsrf.ru) и Конституционного Суда (ksrf.ru).")
             data["court_id"] = court["id"]
             return self.ask_client(cid, data)
         self.state[cid] = {"mode": "add_court", "data": data}
@@ -573,10 +580,10 @@ class Bot:
         self.state.pop(cid, None)
         c = self.db.case(new_id)
         self.api.send(cid, "Дело добавлено в мониторинг.\n\n" + case_card(self.db, c), buttons=case_buttons(c))
-        if c["url"] or c["uid"]:
+        court = self.db.court(c["court_id"]) if c["court_id"] else None
+        if c["url"] or c["uid"] or (court and court["platform"] in ("vsrf", "ksrf") and c["number"]):
             self.run_check(cid, [new_id])
         else:
-            court = self.db.court(c["court_id"])
             if court and court["url"] and court["platform"] == "sudrf":
                 self.start_site_search(cid, {"number": c["number"]}, [court["id"]], find_card_for=new_id,
                                        category=c["category"])
@@ -965,7 +972,7 @@ def auto_chain(res, max_cases=40):
         if not c["monitored"] or not (c["uid"] or c["fi_number"] or c["instance"] == "Первая инстанция") \
                 or (c["chain_checked"] or "") >= today:
             continue
-        if c["state"] not in ("Рассмотрено", "Обжалуется") or c["instance"] == "Кассация":
+        if c["state"] not in ("Рассмотрено", "Обжалуется") or c["instance"] in ("Верховный Суд РФ", "Конституционный Суд РФ"):
             continue
         ms, _ = chains.members(db, c["id"])
         if ms[-1]["id"] != c["id"]:

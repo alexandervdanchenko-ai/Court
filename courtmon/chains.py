@@ -149,7 +149,7 @@ def build(db, cases=None):
             dl, dh = _date(lo["entry_date"]), _date(hi["entry_date"])
             if dl and dh and dh < dl:
                 continue
-            if lo["court_region"] and hi["court_region"] and hi["court_region"] not in (lo["court_region"], "Кассация"):
+            if lo["court_region"] and hi["court_region"] and hi["court_region"] not in (lo["court_region"], "Кассация", "Высшие суды"):
                 continue
             dsu.union(lo["id"], hi["id"])
             basis.setdefault(lo["id"], "heur"); basis.setdefault(hi["id"], "heur")

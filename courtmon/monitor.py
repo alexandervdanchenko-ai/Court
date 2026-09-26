@@ -229,6 +229,18 @@ def find_all_instances(session, db, c):
             notes.append(f"{court['name']}: {ex}")
     if not any(cc["level"] == "cassation" for cc, _u, _k in out) and "cassation" not in have_levels:
         notes += captcha_notes
+    # Верховный Суд РФ: поиск по фамилии доверителя с отбором по номеру дела первой инстанции (капчи нет)
+    vs = next((x for x in db.courts() if x["platform"] == "vsrf" and x["enabled"]), None)
+    client = next((x["client"] for x in chain if x["client"]), "")
+    surname = (client or "").replace("«", " ").split()[0] if client else ""
+    if vs and fi_number and surname and len(surname) > 2 and "supreme" not in have_levels \
+            and ("cassation" in have_levels or any(cc["level"] == "cassation" for cc, _u, _k in out)):
+        from . import highcourts as HC
+        try:
+            for url, _num, _b in HC.vsrf_find(session, fio=surname, fi_number=fi_number)[:3]:
+                add(vs, url, HC.parse_vsrf_card(session.get(url, encoding="utf-8"), url))
+        except sudrf.SudrfError as ex:
+            notes.append(f"{vs['name']}: {ex}")
     if not uid and fi_number and "district" not in have_levels:
         stem = court_stem(fi_court)
         lower = next((x for x in db.courts() if court_stem(x["name"]) == stem and x["level"] == "district"), None)
@@ -426,7 +438,8 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
     В журнал изменение записывается с видом (новое событие, дата заседания, судья, судебный акт и т. д.)."""
     import json
     cid = c["id"]
-    first_load = db.events_count(cid) == 0
+    # первая загрузка — ещё нет ни событий, ни сохранённых сведений (у обращений в КС РФ движения нет вовсе)
+    first_load = db.events_count(cid) == 0 and not (c["site_snapshot"] if "site_snapshot" in c.keys() else None)
     changes = []       # (вид, подробности)
 
     snap_new = {"info": dict(card.info), "parties": [list(p) for p in card.parties],
@@ -491,7 +504,9 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         db.update_court(court["id"], vnkod=card.vnkod)
     # картотека: вид дела и инстанция — по заголовку карточки; код картотеки запоминается
     kind, inst = K.classify_title(card.title)
-    if inst and K.INSTANCES[inst] != c["instance"]:
+    if card.instance and card.instance != c["instance"]:
+        fields["instance"] = card.instance
+    elif inst and not card.instance and K.INSTANCES[inst] != c["instance"]:
         fields["instance"] = K.INSTANCES[inst]
     if kind and K.KINDS[kind] != c["category"]:
         fields["category"] = K.KINDS[kind]
@@ -598,6 +613,12 @@ def check_case(session, db, c):
         platform = "sudrf" if "sudrf.ru" in c["url"] else ("mos-gorsud" if "mos-gorsud.ru" in c["url"] else platform)
     if platform == "mos-gorsud":
         raise sudrf.SudrfError("Разборщик сайта mos-gorsud.ru будет подключён после получения образцов страниц.")
+    from . import highcourts as HC
+    if HC.is_supported(c["url"]) or platform in ("vsrf", "ksrf"):
+        url = c["url"] or (HC.url_for(court, (c["number"] or "").strip()) if court else "")
+        if not url:
+            raise NeedsCaptcha()      # нет ни ссылки, ни номера — сообщение «нет ссылки на карточку»
+        return apply_card(db, c, HC.fetch(session, url), session)
     url = resolve_card_url(session, db, c)
     card = sudrf.fetch_card(session, url)
     return apply_card(db, c, card, session)
@@ -609,5 +630,5 @@ def add_linked_case(db, base, court, url, card):
     return db.save_case({
         "category": K.KINDS.get(kind, base["category"]), "court_id": court["id"], "number": card.number,
         "uid": card.uid, "url": url, "client": base["client"], "status": base["status"],
-        "instance": K.INSTANCES.get(inst, ""), "state": "В производстве", "parties": base["parties"],
+        "instance": card.instance or K.INSTANCES.get(inst, ""), "state": "В производстве", "parties": base["parties"],
         "notes": f"Связано с делом {base['number'] or base['uid']} ({base['court_name']})", "monitored": 1})

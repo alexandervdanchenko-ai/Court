@@ -154,6 +154,12 @@ class Database:
             self.conn.execute("ALTER TABLE courts ADD COLUMN level TEXT")
         if "vnkod" not in cols:
             self.conn.execute("ALTER TABLE courts ADD COLUMN vnkod TEXT")
+        from .courts_seed import HIGH_COURTS
+        for name, region, platform, url in HIGH_COURTS:
+            self.conn.execute("INSERT OR IGNORE INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,?)",
+                              (name, region, platform, url, court_level(name)))
+            self.conn.execute("UPDATE courts SET platform = ?, url = ?, region = ?, level = ? WHERE name = ?",
+                              (platform, url, region, court_level(name), name))
         for r in self.conn.execute("SELECT id, name FROM courts WHERE level IS NULL").fetchall():
             self.conn.execute("UPDATE courts SET level = ? WHERE id = ?", (court_level(r["name"]), r["id"]))
         if self.get_setting("sites_v2") == "1":

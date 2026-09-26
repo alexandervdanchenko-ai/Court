@@ -11,6 +11,8 @@ CATEGORIES = [
 PLATFORMS = {
     "mos-gorsud": "Суды г. Москвы (mos-gorsud.ru)",
     "sudrf": "Суды на платформе sudrf.ru",
+    "vsrf": "Верховный Суд РФ (vsrf.ru)",
+    "ksrf": "Конституционный Суд РФ (ksrf.ru)",
 }
 
 STATUSES = [
@@ -31,6 +33,8 @@ INSTANCES = [
     "Первая инстанция",
     "Апелляция",
     "Кассация",
+    "Верховный Суд РФ",
+    "Конституционный Суд РФ",
 ]
 
 CASE_STATES = [

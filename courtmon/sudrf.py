@@ -59,6 +59,7 @@ class CaseCard:
     new: str = None
     tabs: list = field(default_factory=list)      # названия вкладок, как на сайте
     empty_tabs: list = field(default_factory=list)  # вкладки без данных / с сообщением о недоступности
+    instance: str = None     # инстанция, если её нельзя определить по заголовку (ВС РФ, КС РФ)
 
     def lower(self, key):
         """Сведения о рассмотрении в нижестоящем суде (апелляция, кассация)."""
@@ -99,7 +100,7 @@ class Session:
                 return c.value
         return None
 
-    def get(self, url) -> str:
+    def get(self, url, encoding="cp1251") -> str:
         host = urlparse(url).netloc
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:
@@ -112,11 +113,11 @@ class Session:
             self._last[host] = time.time()
         if r.status_code != 200:
             raise SudrfError(f"Сайт {host} вернул код {r.status_code}")
-        text = r.content.decode("cp1251", errors="replace")
+        text = r.content.decode(encoding, errors="replace")
         if UNAVAILABLE_RE.search(text) and "casenumber" not in text and 'id="tablcont"' not in text:
             raise SudrfError(f"Сайт {host}: раздел «Судебное делопроизводство» временно недоступен (сообщение сайта).")
         final = urlparse(r.url).netloc
-        if final and final != host and not final.endswith("sudrf.ru"):
+        if final and final.removeprefix("www.") != host.removeprefix("www.") and not final.endswith("sudrf.ru"):
             raise SudrfError(f"Сайт {host} перенаправляет на {final}; сведения этого суда публикуются там.")
         return text
 

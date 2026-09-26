@@ -91,6 +91,10 @@ MSK_SITES = [
 
 def court_level(name: str) -> str:
     n = name.lower()
+    if "верховный суд российской" in n:
+        return "supreme"
+    if "конституционный суд российской" in n:
+        return "constitutional"
     if "кассационн" in n:
         return "cassation"
     if "областной суд" in n or "московский городской суд" in n:
@@ -108,7 +112,14 @@ def seed():
         ("Первый кассационный суд общей юрисдикции", "Кассация", "sudrf", "https://1kas.sudrf.ru"),
         ("Второй кассационный суд общей юрисдикции", "Кассация", "sudrf", "https://2kas.sudrf.ru"),
     ]
+    rows += HIGH_COURTS
     return rows
+
+
+HIGH_COURTS = [
+    ("Верховный Суд Российской Федерации", "Высшие суды", "vsrf", "https://www.vsrf.ru"),
+    ("Конституционный Суд Российской Федерации", "Высшие суды", "ksrf", "https://www.ksrf.ru"),
+]
 
 
 # Коды субъектов РФ (первые две цифры кода суда и УИД)

@@ -69,8 +69,10 @@ def read_file(path):
 
 def _add_one(db, session, it, url, defaults):
     host = urlparse(url).netloc.lower()
+    from . import highcourts as HC
     try:
-        card = sudrf.fetch_card(session, url)
+        card = HC.fetch(session, url) if HC.is_supported(url) else sudrf.fetch_card(session, url)
+        url = card.url or url
     except sudrf.SudrfError as ex:
         return (url, f"ошибка: {ex}", "", "", None)
     court = db.court_by_host(host) or db.ensure_court(url, card)
@@ -80,7 +82,7 @@ def _add_one(db, session, it, url, defaults):
         "number": card.number, "uid": card.uid, "url": url,
         "client": it.get("client") or defaults.get("client", ""),
         "status": it.get("status") or defaults.get("status", ""),
-        "instance": K.INSTANCES.get(inst, "Первая инстанция"), "state": "В производстве",
+        "instance": card.instance or K.INSTANCES.get(inst, "Первая инстанция"), "state": "В производстве",
         "parties": "; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties),
         "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
     })
@@ -111,6 +113,9 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
             c = known[key]
             results[i] = (url, "уже есть в реестре", c["court_name"] or "", c["number"] or "", c["id"]); continue
         host = urlparse(url).netloc.lower()
+        from . import highcourts as HC
+        if HC.is_supported(url):
+            groups.setdefault(host, []).append((i, it, url)); continue
         if not host.endswith("sudrf.ru"):
             results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru", "", "", None); continue
         if not sudrf.is_card_url(url):

@@ -20,7 +20,7 @@ KINDS = {
     "offense": "Дело об административном правонарушении (КоАП РФ)",
 }
 CATEGORY_KIND = {v: k for k, v in KINDS.items()}
-INSTANCES = {1: "Первая инстанция", 2: "Апелляция", 3: "Кассация"}
+INSTANCES = {1: "Первая инстанция", 2: "Апелляция", 3: "Кассация", 4: "Верховный Суд РФ", 5: "Конституционный Суд РФ"}
 INSTANCE_NUM = {v: k for k, v in INSTANCES.items()}
 
 _G1 = ["G1_PARTS__NAMESS", "g1_case__CASE_NUMBERSS", "g1_case__JUDICIAL_UIDSS", "captcha", "captchaid",

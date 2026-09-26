@@ -71,6 +71,12 @@ def find_card_interactive(parent, db, case_id):
                                 f"Для суда «{c['court_name']}» не указан адрес сайта. Укажите его на вкладке «Суды» "
                                 "либо вставьте в карточку дела ссылку на страницу дела.")
         return False
+    if court["platform"] in ("vsrf", "ksrf"):
+        if not c["number"]:
+            QMessageBox.information(parent, "Нужен номер", "Укажите в карточке дела номер производства (ВС РФ) или номер "
+                                    "обращения (КС РФ) — программа найдёт его на сайте без проверочного кода.")
+            return False
+        return True      # сведения загрузятся при проверке по номеру
     if court["platform"] != "sudrf":
         QMessageBox.information(parent, "Пока недоступно", "Поиск на mos-gorsud.ru будет подключён после получения образцов страниц.")
         return False

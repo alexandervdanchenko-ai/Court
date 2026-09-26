@@ -24,7 +24,8 @@ def fit_to_screen(w, width=1100, height=720, frac_w=0.92, frac_h=0.88):
 
 def court_groups(courts):
     """Группы судов: кассационные, суды субъектов (апелляция), затем районные/городские по регионам."""
-    groups = [("Кассационные суды общей юрисдикции", sorted([c for c in courts if c["level"] == "cassation"],
+    groups = [("Высшие суды", [c for c in courts if c["level"] in ("supreme", "constitutional")]),
+              ("Кассационные суды общей юрисдикции", sorted([c for c in courts if c["level"] == "cassation"],
                                                          key=lambda c: c["url"] or c["name"])),
               ("Суды субъектов РФ (апелляционная инстанция)", [c for c in courts if c["level"] == "regional"])]
     regions = []
