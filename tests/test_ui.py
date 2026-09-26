@@ -46,6 +46,8 @@ def test_all_themes_start_and_switch(app, tmp_path, monkeypatch):
         for i in range(w.tabs.count()):
             w.tabs.setCurrentIndex(i); app.processEvents()
         other = keys[(keys.index(key) + 1) % len(keys)]
+        from courtmon.ui_case_dialog import CaseDialog
+        dlg = CaseDialog(db, db.cases()[0], w); dlg.show(); app.processEvents(); dlg.close()
         w.set_theme(other); app.processEvents()
         w.settings_tab.theme.setCurrentIndex(w.settings_tab.theme.findData(key))
         w.settings_tab.save(); app.processEvents()

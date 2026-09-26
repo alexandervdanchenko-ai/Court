@@ -7,6 +7,7 @@ import threading
 import time
 import traceback
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from . import kartoteki as K
 from . import chains, monitor, sudrf
@@ -433,6 +434,8 @@ class Bot:
             return self.find_appeal(cid, int(val))
         if kind == "al":
             return self.add_appeal(cid, val)
+        if kind == "rp":
+            return self.send_report(cid, int(val))
         if kind in ("cs", "ev", "ac", "ck", "mt"):
             c = self.db.case(int(val))
             if not c:
@@ -463,6 +466,24 @@ class Bot:
             self.db.tg_remove_group(int(val)); return self.api.send(cid, "Группа отключена.")
         if kind in ("sk", "sc", "sp", "sg", "sx", "sa", "ss", "sv", "sd", "ai"):
             return self.on_search_callback(chat, frm, kind, val, st)
+
+    def send_report(self, cid, case_id):
+        """Сводный отчёт по делу во всех инстанциях — файлом Word (формируется в фоне)."""
+        self.api.send(cid, "Формирую сводный отчёт по делу во всех инстанциях…")
+
+        def work():
+            import tempfile
+            from . import dossier
+            try:
+                db = Database(db_path())
+                path = Path(tempfile.mkdtemp()) / dossier.report_path(db, case_id).name
+                dossier.make_report(db, case_id, path)
+                self.api.document(cid, path.read_bytes(), path.name,
+                                  caption="Все инстанции, общая хронология и тексты сохранённых судебных актов")
+            except Exception as ex:  # noqa
+                log(f"Сводный отчёт: {ex}")
+                self.api.send(cid, f"Не удалось сформировать отчёт: {e(ex)}")
+        threading.Thread(target=work, daemon=True).start()
 
     def send_acts(self, cid, c):
         acts = self.db.acts(c["id"])

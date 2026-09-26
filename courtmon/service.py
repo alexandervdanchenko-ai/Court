@@ -229,7 +229,12 @@ class Service(QObject):
 
         def work():
             try:
-                DL.refresh_all(Database(db_path()))
+                db = Database(db_path())
+                from .monitor import remove_auto_duplicates
+                n = remove_auto_duplicates(db)
+                if n:
+                    self.status.emit(f"Удалено дублей дел, добавленных автоматически: {n}")
+                DL.refresh_all(db)
                 self.deadlines_done.emit()
             except Exception as ex:  # noqa
                 botmod.log(f"Расчёт сроков: {ex}")

@@ -226,6 +226,50 @@ def _search_by_lower(session, court, kart, fi_court, fi_number):
     return out
 
 
+def _bare(number):
+    return re.sub(r"\s+", "", (number or "").split("~")[0]).lower()
+
+
+def known_keys(db):
+    """Уже имеющиеся в реестре карточки: адрес (сайт + номер карточки) и пара «суд — номер дела».
+    Одна и та же карточка может иметь разные адреса (с srv_num, delo_id и без), поэтому сравнивается не строка адреса."""
+    from .batch import case_key
+    urls, pairs = set(), set()
+    for x in db.cases():
+        if x["url"]:
+            urls.add(case_key(x["url"]))
+        if x["court_id"] and x["number"]:
+            pairs.add((x["court_id"], _bare(x["number"])))
+    return urls, pairs
+
+
+def is_known(known, court, url, number):
+    from .batch import case_key
+    urls, pairs = known
+    return case_key(url) in urls or (court is not None and number and (court["id"], _bare(number)) in pairs)
+
+
+def remove_auto_duplicates(db):
+    """Удаляет дубли, которые программа сама добавила при поиске вышестоящих инстанций: та же карточка
+    (сайт и номер карточки), что и у дела, внесённого раньше. Дела, внесённые вручную, не удаляются."""
+    from .batch import case_key
+    seen, removed = {}, []
+    for x in sorted(db.cases(), key=lambda r: r["id"]):
+        if not x["url"]:
+            continue
+        k = case_key(x["url"])
+        if k in seen and (x["notes"] or "").startswith("Связано с делом"):
+            removed.append((x["id"], seen[k]))
+        else:
+            seen.setdefault(k, x["id"])
+    for dup, keep in removed:
+        c = db.case(dup)
+        db.delete_case(dup)
+        db.add_change(keep, f"Удалён дубль этого дела, добавленный автоматически при поиске инстанций "
+                            f"(№ {c['number'] or ''}, запись {dup})", "Сведения о деле")
+    return len(removed)
+
+
 def find_all_instances(session, db, c):
     """Поиск того же дела в других инстанциях, где его ещё нет в реестре; капча не требуется.
     С УИД — переход по УИД на сайтах судов. Без УИД — по реквизитам дела первой инстанции (суд и номер):
@@ -237,7 +281,7 @@ def find_all_instances(session, db, c):
     chain, _ = members(db, c["id"])
     uid = uid or next((K.normalize_uid(x["uid"]) for x in chain if x["uid"]), "")
     have_levels = {x["court_level"] for x in chain}
-    known = {x["url"] for x in db.cases() if x["url"]}
+    known = known_keys(db)
     fi_courts = {court_stem(x["fi_court"]) for x in chain if x["fi_court"]}
     fi_court, fi_number = next(((a, b) for a, b in (identity(x) for x in chain) if a and b), ("", ""))
     if not uid and not fi_number:
@@ -248,7 +292,7 @@ def find_all_instances(session, db, c):
 
     def add(court, url, card):
         dup = any(url == u or (cc["id"] == court["id"] and k.number == card.number) for cc, u, k in out)
-        if url not in known and not dup:
+        if not is_known(known, court, url, card.number) and not dup:
             out.append((court, url, card))
 
     for court in db.courts():

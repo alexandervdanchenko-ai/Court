@@ -146,7 +146,18 @@ class CaseDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
-        lay = QVBoxLayout(self); lay.addWidget(scroll); lay.addWidget(buttons)
+        lay = QVBoxLayout(self)
+        if case is not None:
+            # все производства по делу (объединение по УИД и цепочке) — сразу при открытии карточки
+            from PySide6.QtWidgets import QTabWidget
+            self.tabs = QTabWidget()
+            self.all_view = self._all_instances_tab(case["id"])
+            self.tabs.addTab(self.all_view, self._all_title)
+            self.tabs.addTab(scroll, "Карточка (редактирование)")
+            lay.addWidget(self.tabs)
+        else:
+            lay.addWidget(scroll)
+        lay.addWidget(buttons)
 
         self.fetcher = _Fetcher()
         self.fetcher.done.connect(self._fetched)
@@ -155,7 +166,53 @@ class CaseDialog(QDialog):
         if prefill:
             self._prefill(prefill)
         from .ui_common import fit_to_screen
-        fit_to_screen(self, 760, 820)
+        fit_to_screen(self, 1200 if case is not None else 760, 860 if case is not None else 820)
+
+    # ---------- все инстанции ----------
+    def _all_instances_tab(self, case_id):
+        from PySide6.QtWidgets import QTextBrowser
+        from . import dossier
+        self._case_id = case_id
+        d = dossier.collect(self.db, case_id)
+        n = len(d["procs"])
+        self._all_title = f"Все производства ({n})" if n > 1 else "Сведения по делу"
+        w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout()
+        rep = QPushButton("Сводный отчёт по УИД (Word)…"); rep.clicked.connect(self.make_report)
+        rep.setToolTip("Все сведения по всем инстанциям, общая хронология и тексты сохранённых судебных актов — в одном документе")
+        top.addWidget(rep); top.addStretch()
+        v.addLayout(top)
+        self.browser = QTextBrowser(); self.browser.setOpenLinks(False)
+        self.browser.anchorClicked.connect(self._open_link)
+        self.browser.setHtml(dossier.to_html(d))
+        v.addWidget(self.browser)
+        return w
+
+    def _open_link(self, url):
+        from PySide6.QtGui import QDesktopServices
+        if url.isLocalFile():
+            QDesktopServices.openUrl(url)
+        else:
+            from .browser import open_url
+            open_url(url.toString(), self.db)
+
+    def make_report(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QApplication, QFileDialog
+        from . import dossier
+        path, _ = QFileDialog.getSaveFileName(self, "Сводный отчёт по делу", str(dossier.report_path(self.db, self._case_id)),
+                                              "Документ Word (*.docx)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            dossier.make_report(self.db, self._case_id, path)
+        except Exception as ex:  # noqa
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Сводный отчёт", f"Не удалось сформировать отчёт: {ex}"); return
+        QApplication.restoreOverrideCursor()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     # ---------- распознавание ввода ----------
     def _set_court_by_host(self, url):

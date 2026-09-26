@@ -22,7 +22,7 @@ from .service import Service, setting
 
 # (ключ, заголовок, показывать по умолчанию, ширина)
 COLUMNS = [
-    ("hearing", "Ближайшее заседание", True, 125),
+    ("hearing", "Заседание", True, 150),
     ("client", "Доверитель", True, 150),
     ("sides", "Стороны", True, 200),
     ("instance", "Инстанция", True, 115),
@@ -141,7 +141,8 @@ class CasesTab(QWidget):
         tb2 = QToolBar()
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
-                           ("Цепочка дела", self.show_chain), ("Найти во всех инстанциях", self.find_appeal),
+                           ("Цепочка дела", self.show_chain), ("Сводный отчёт по УИД", self.uid_report),
+                           ("Найти во всех инстанциях", self.find_appeal),
                            ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
                            (None, None), ("В архив / из архива", self.toggle_archive),
                            (None, None), ("Поиск дел по фамилии", self.search_cases)]:
@@ -227,6 +228,7 @@ class CasesTab(QWidget):
                                                ("Изменить карточку", self.edit_case, "edit"),
                                                ("Движение дела", self.show_events, "events"),
                                                ("Цепочка дела", self.show_chain, "instances"),
+                                               ("Сводный отчёт по УИД", self.uid_report, "excel"),
                                                ("ИИ-помощник по делу", self.ai_helper, "ai"),
                                                ("Удалить дело", self.delete_case, "delete")], main=True)
             pane.add_group("Сайты судов", [("Проверить все дела", self.check_all, "refresh"),
@@ -266,6 +268,8 @@ class CasesTab(QWidget):
         chain_of, basis = CH.build(self.db, allc)
         from . import deadlines as DL
         near = DL.nearest_by_case(self.db)
+        from .dossier import last_hearings
+        past = last_hearings(self.db)
         rows = []
         sf = self.state_f.currentData()
         for c in allc:
@@ -311,12 +315,16 @@ class CasesTab(QWidget):
             k = chain_of[c["id"]]
             dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
             hearing = dt.toString("dd.MM.yyyy HH:mm") if dt is not None and dt.isValid() else (c["next_hearing"] or "")
+            # предстоящих заседаний нет — показывается последнее прошедшее (серым, с пометкой)
+            last = past.get(c["id"]) if not c["next_hearing"] else None
+            if last is not None:
+                hearing = last.strftime("%d.%m.%Y %H:%M") + " (прошло)"
             inst = c["instance"] or ""
             if sizes[k] > 1:
                 inst = ("↳ " if CH.inst_num(c) > 1 else "") + inst + (" (?)" if basis.get(c["id"]) == "heur" else "")
             sides = short_parties(c["parties"])
             vals = {
-                "hearing": (hearing, c["next_hearing"] or "9999"),
+                "hearing": (hearing, c["next_hearing"] or ("~" + last.strftime("%Y-%m-%d %H:%M") if last else "~~~~")),
                 "client": (c["client"], (c["client"] or "").lower()),
                 "sides": (sides, sides.lower()),
                 "instance": (inst, (CH.inst_num(c), inst)),
@@ -374,6 +382,11 @@ class CasesTab(QWidget):
             if (c["state"] or "") == "Архив":
                 for col in range(len(COLUMNS)):
                     self.table.item(r, col).setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
+            if last is not None:
+                hc = [x[0] for x in COLUMNS].index("hearing")
+                it = self.table.item(r, hc)
+                it.setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
+                it.setToolTip("Предстоящих заседаний нет; показано последнее прошедшее заседание")
             if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
                 it = self.table.item(r, 0)
                 it.setBackground(QBrush(QColor(theme.token("soon") or "#FFE38A")))
@@ -684,6 +697,23 @@ class CasesTab(QWidget):
             QMessageBox.information(self, "ИИ-помощник", "Выберите дело в списке."); return
         from .ui_ai import AIDialog
         AIDialog(self.db, cid, self).exec()
+
+    def uid_report(self):
+        """Сводный отчёт (Word) по делу во всех инстанциях — с общей хронологией и текстами судебных актов."""
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "Сводный отчёт", "Выберите дело в списке."); return
+        from PySide6.QtWidgets import QApplication
+        from . import dossier
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            path = dossier.make_report(self.db, cid)
+        except Exception as ex:  # noqa
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Сводный отчёт", f"Не удалось сформировать отчёт: {ex}"); return
+        QApplication.restoreOverrideCursor()
+        self.window().statusBar().showMessage(f"Сводный отчёт сохранён: {path}", 20000)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def show_chain(self):
         cid = self.current_id()

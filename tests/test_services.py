@@ -1,5 +1,6 @@
 """Проверки сроков, календаря, резервных копий, ГАС «Правосудие», цепочек и вспомогательных функций.
 Все данные искусственные."""
+import json
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -248,3 +249,34 @@ def test_summary_includes_deadlines(db):
     db.conn.commit()
     text = bot_views.summary_text(db)
     assert "Процессуальные сроки" in text and "Частная жалоба" in text and "Ответчик: ООО Тест" in text
+
+
+# ---------- все инстанции и сводный отчёт ----------
+def test_dossier_all_instances_and_report(db, tmp_path):
+    from courtmon import dossier, monitor
+    from courtmon.sudrf import Event
+    uid = "50RS0021-01-2026-000009-09"
+    a = db.save_case({"category": CIVIL, "number": "2-20/2026", "uid": uid, "instance": "Первая инстанция", "client": "Иванов",
+                      "monitored": 1, "url": "https://t.mo.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=1"})
+    b = db.save_case({"category": CIVIL, "number": "33-20/2026", "uid": uid, "instance": "Апелляция", "monitored": 1})
+    db.add_event(a, Event("Судебное заседание", "01.03.2026", "10:00", "зал 1", "Вынесено решение"))
+    db.add_event(b, Event("Судебное заседание", "01.06.2026", "11:00", "", "Решение оставлено без изменения"))
+    db.update_case_fields(a, site_snapshot=json.dumps({"info": {"Дата поступления": "10.01.2026"}, "parties": [["ИСТЕЦ", "Иванов"]]}))
+    act = tmp_path / "акт.html"; act.write_text("<html><body><p>РЕШЕНИЕ Именем Российской Федерации</p></body></html>", encoding="utf-8")
+    db.add_act(a, "Решение", "u1", str(act))
+    d = dossier.collect(db, b)
+    assert [p["case"]["id"] for p in d["procs"]] == [a, b] and d["uids"] == [uid]
+    assert [ev["event_date"] for _k, _c, ev in d["chrono"]] == ["01.03.2026", "01.06.2026"]
+    html_text = dossier.to_html(d)
+    assert "Общая хронология" in html_text and "Дата поступления" in html_text
+    path = dossier.make_report(db, b, tmp_path / "отчёт.docx")
+    import docx
+    text = "\n".join(p.text for p in docx.Document(str(path)).paragraphs)
+    assert "СВОДНЫЙ ОТЧЁТ" in text and "Именем Российской Федерации" in text
+    assert dossier.last_hearings(db)[a].strftime("%d.%m.%Y") == "01.03.2026"
+    # дубль той же карточки (другой вид адреса), добавленный автоматически, распознаётся и удаляется
+    assert monitor.is_known(monitor.known_keys(db), None,
+                            "https://t--mo.sudrf.ru/modules.php?name=sud_delo&srv_num=1&name_op=case&case_id=1&delo_id=5", "")
+    dup = db.save_case({"category": CIVIL, "number": "2-20/2026", "monitored": 1, "notes": "Связано с делом 33-20/2026",
+                        "url": "https://t.mo.sudrf.ru/modules.php?name=sud_delo&srv_num=1&name_op=case&case_id=1"})
+    assert monitor.remove_auto_duplicates(db) == 1 and db.case(dup) is None and db.case(a) is not None
