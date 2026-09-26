@@ -142,7 +142,8 @@ def defn(c):
     for role, name in _split_roles(c["parties"]):
         if role.startswith(("ЗАЯВИТЕЛЬ", "ЛИЦО", "ИСТЕЦ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ")):
             label = "Заявитель" if role.startswith("ЗАЯВИТЕЛЬ") else "Лицо" if role.startswith("ЛИЦО") else "Истец"
-            return f"{label}: {e(initials(re.sub(r'\s*\(.*?\)', '', name)))}"
+            clean = re.sub(r"\s*\(.*?\)", "", name)
+            return f"{label}: {e(initials(clean))}"
     return ""
 
 

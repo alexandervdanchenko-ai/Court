@@ -85,6 +85,22 @@ class SettingsTab(QWidget):
         self.theme.setCurrentIndex(0 if setting(db, "theme") == "xp" else 1)
         th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
         v3.addLayout(th)
+        from . import browser
+        bh = QHBoxLayout()
+        self.browser = QComboBox()
+        for k, t in browser.CHOICES.items():
+            self.browser.addItem(t, k)
+        self.browser.setCurrentIndex(max(0, self.browser.findData(setting(db, "browser"))))
+        self.browser_path = QLineEdit(db.get_setting("browser_path", ""))
+        self.browser_path.setPlaceholderText("путь к браузеру (для варианта «Другой»)")
+        bb = QPushButton("Обзор…"); bb.clicked.connect(self.browse_browser)
+        bt = QPushButton("Проверить"); bt.clicked.connect(self.test_browser)
+        bh.addWidget(QLabel("Открывать ссылки в:")); bh.addWidget(self.browser); bh.addWidget(self.browser_path, 1)
+        bh.addWidget(bb); bh.addWidget(bt)
+        v3.addLayout(bh)
+        self.browser_info = QLabel(""); v3.addWidget(self.browser_info)
+        self.browser.currentIndexChanged.connect(self._browser_info)
+        self._browser_info()
         lay.addWidget(g3)
 
         # --- папка для дел ---
@@ -183,6 +199,30 @@ class SettingsTab(QWidget):
         (self.db.tg_remove_user if kind == "u" else self.db.tg_remove_group)(ident)
         self.refresh_users()
 
+    def _browser_info(self):
+        from . import browser
+        k = self.browser.currentData()
+        self.browser_path.setEnabled(k == "custom")
+        if k in ("system", "custom"):
+            self.browser_info.setText("")
+            return
+        p = browser.find(k)
+        self.browser_info.setText(f"Найден: {p}" if p else
+                                  f"{browser.CHOICES[k]} на компьютере не найден — ссылки будут открываться браузером Windows по умолчанию.")
+
+    def browse_browser(self):
+        from PySide6.QtWidgets import QFileDialog
+        f, _ = QFileDialog.getOpenFileName(self, "Браузер", "", "Программы (*.exe)")
+        if f:
+            self.browser_path.setText(f)
+            self.browser.setCurrentIndex(self.browser.findData("custom"))
+
+    def test_browser(self):
+        self.db.set_setting("browser", self.browser.currentData())
+        self.db.set_setting("browser_path", self.browser_path.text().strip())
+        from .browser import open_url
+        open_url("https://sudrf.ru", self.db)
+
     def browse_cases_dir(self):
         from PySide6.QtWidgets import QFileDialog
         d = QFileDialog.getExistingDirectory(self, "Папка для дел", self.cases_dir.text())
@@ -271,6 +311,8 @@ class SettingsTab(QWidget):
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
         self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
+        self.db.set_setting("browser", self.browser.currentData())
+        self.db.set_setting("browser_path", self.browser_path.text().strip())
         self.db.set_setting("cases_dir", self.cases_dir.text().strip())
         self._ai_save()
         for k, w in (("rep_name", self.rep_name), ("rep_address", self.rep_address),

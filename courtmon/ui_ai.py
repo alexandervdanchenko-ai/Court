@@ -140,4 +140,5 @@ class AIDialog(QDialog):
     def open_site(self):
         court = self.db.court(self.c["court_id"]) if self.c["court_id"] else None
         url = (court["url"] if court and court["url"] else "") or "https://mos-gorsud.ru"
-        QDesktopServices.openUrl(QUrl(url))
+        from .browser import open_url
+        open_url(url, self.db)

@@ -22,6 +22,7 @@ DEFAULTS = {
     "theme": "xp",
     "auto_update": "1",
     "auto_install": "1",
+    "browser": "chrome",
 }
 
 

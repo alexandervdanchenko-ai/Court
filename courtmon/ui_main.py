@@ -355,7 +355,8 @@ class CasesTab(QWidget):
         if not url:
             QMessageBox.information(self, "Нет ссылки", "Для этого дела не указана ссылка на карточку.")
             return
-        QDesktopServices.openUrl(QUrl(url))
+        from .browser import open_url
+        open_url(url, self.db)
 
     def open_folder(self):
         cid = self.current_id()
