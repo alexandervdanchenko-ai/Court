@@ -88,7 +88,7 @@ def download(info, token="", progress=lambda done, total: None) -> Path:
     return target
 
 
-def install_and_restart(new_file: Path):
+def install_and_restart(new_file: Path, extra_args=()):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться)."""
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
@@ -105,7 +105,7 @@ def install_and_restart(new_file: Path):
     except OSError as e:
         raise UpdateError(f"Не удалось заменить файл программы (возможно, нет прав на запись в папку): {e}")
     flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen([str(cur), "--after-update"], close_fds=True, creationflags=flags)
+    subprocess.Popen([str(cur), "--after-update", *extra_args], close_fds=True, creationflags=flags)
 
 
 def cleanup_old():

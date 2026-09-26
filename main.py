@@ -75,6 +75,12 @@ def main():
 
     if "--minimized" not in sys.argv:
         w.show()
+    if "--after-update" in sys.argv:
+        from PySide6.QtCore import QTimer
+        from courtmon import __version__
+        QTimer.singleShot(2500, lambda: w._toast("Программа обновлена",
+                                                 f"Установлена версия {__version__}. Данные и настройки сохранены."))
+        w.statusBar().showMessage(f"Программа обновлена до версии {__version__}")
     return app.exec()
 
 

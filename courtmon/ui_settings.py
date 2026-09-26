@@ -128,9 +128,12 @@ class SettingsTab(QWidget):
         from . import updater
         g4 = QGroupBox("Обновления программы"); f4 = QFormLayout(g4)
         f4.addRow("Установлена:", QLabel(f"версия {__version__}, сборка {updater.current_build() or 'не определена'}"))
-        self.auto_update = QCheckBox("Проверять новые версии автоматически (при запуске и каждые 6 часов)")
+        self.auto_update = QCheckBox("Проверять новые версии автоматически (при запуске и каждый час)")
         self.auto_update.setChecked(setting(db, "auto_update") == "1")
         f4.addRow("", self.auto_update)
+        self.auto_install = QCheckBox("Устанавливать обновления автоматически и сразу перезапускать программу")
+        self.auto_install.setChecked(setting(db, "auto_install") == "1")
+        f4.addRow("", self.auto_install)
         self.gh_token = QLineEdit(db.get_setting("gh_token", "")); self.gh_token.setEchoMode(QLineEdit.Password)
         self.gh_token.setPlaceholderText("нужен, пока репозиторий программы закрытый (токен только для чтения)")
         f4.addRow("Токен GitHub:", self.gh_token)
@@ -267,6 +270,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
+        self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
         self.db.set_setting("cases_dir", self.cases_dir.text().strip())
         self._ai_save()
         for k, w in (("rep_name", self.rep_name), ("rep_address", self.rep_address),

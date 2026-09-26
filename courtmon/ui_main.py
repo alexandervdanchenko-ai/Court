@@ -784,6 +784,67 @@ class MainWindow(QMainWindow):
         check_now(self, self.db)
 
     def _update_found(self, info):
+        from .service import setting
+        if setting(self.db, "auto_install") == "1" and not getattr(self, "_auto_updating", False):
+            return self._auto_update(info)
+        self._notify_update(info)
+
+    # ---------- автоматическое обновление ----------
+    def _auto_update(self, info):
+        """Тихая загрузка новой версии; установка и перезапуск — как только программа не занята."""
+        import threading
+        from PySide6.QtCore import QObject, Signal
+        from . import updater
+        self._auto_updating = True
+        self.statusBar().showMessage(f"Загружается обновление до версии {info['version']}…")
+
+        class _Sig(QObject):
+            done = Signal(object, str)
+        self._upd_sig = _Sig()
+        self._upd_sig.done.connect(lambda path, err: self._auto_downloaded(info, path, err))
+        token = self.db.get_setting("gh_token", "")
+
+        def work():
+            try:
+                self._upd_sig.done.emit(updater.download(info, token), "")
+            except Exception as ex:  # noqa
+                self._upd_sig.done.emit(None, str(ex))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _auto_downloaded(self, info, path, err):
+        from . import updater
+        if path is None or not updater.is_frozen():
+            self._auto_updating = False
+            if err:
+                self.statusBar().showMessage(f"Обновление не загружено: {err}")
+            self._notify_update(info)
+            return
+        self._ready_update = (info, path)
+        self._try_install()
+
+    def _try_install(self):
+        """Установка, когда нет открытых окон ввода (карточка дела, поиск, помощник) и не идёт проверка дел;
+        иначе повтор через минуту — несохранённый ввод не теряется."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from . import updater
+        info, path = self._ready_update
+        if QApplication.activeModalWidget() is not None or self.svc.busy():
+            self.statusBar().showMessage(f"Обновление {info['version']} загружено и будет установлено, "
+                                         "как только закроются открытые окна и завершится проверка дел.")
+            QTimer.singleShot(60_000, self._try_install)
+            return
+        extra = [] if self.isVisible() else ["--minimized"]
+        try:
+            updater.install_and_restart(path, extra)
+        except updater.UpdateError as ex:
+            self._auto_updating = False
+            self.statusBar().showMessage(f"Обновление не установлено: {ex}")
+            self._notify_update(info)
+            return
+        self.quit_app()
+
+    def _notify_update(self, info):
         from PySide6.QtWidgets import QSystemTrayIcon
         self._pending_update = info
         self.db.set_setting("update_notified", str(info["build"]))

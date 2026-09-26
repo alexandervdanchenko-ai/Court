@@ -21,6 +21,7 @@ DEFAULTS = {
     "auto_chain": "1",
     "theme": "xp",
     "auto_update": "1",
+    "auto_install": "1",
 }
 
 
@@ -112,6 +113,10 @@ class Service(QObject):
         self.db.tg_new_invite(code)
         return code
 
+    def busy(self):
+        """Идёт проверка дел — перезапускать программу нельзя."""
+        return self._running_check
+
     def check_update_background(self):
         """Фоновая проверка новой версии; о найденной сообщается один раз (всплывающее сообщение в трее)."""
         from . import updater
@@ -123,7 +128,8 @@ class Service(QObject):
                 info = updater.latest(token)
             except Exception:  # noqa — фоновая проверка ошибок не показывает
                 return
-            if info["build"] > updater.current_build() and info["build"] > notified:
+            silent = setting(Database(db_path()), "auto_install") == "1"
+            if info["build"] > updater.current_build() and (silent or info["build"] > notified):
                 self.update_available.emit(info)
         threading.Thread(target=work, daemon=True).start()
 
@@ -175,7 +181,7 @@ class Service(QObject):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться."""
         if setting(self.db, "auto_update") == "1" and datetime.now() >= self._next_update_check:
-            self._next_update_check = datetime.now() + timedelta(hours=6)
+            self._next_update_check = datetime.now() + timedelta(hours=1)
             self.check_update_background()
         if self._bot_wanted and self.bot is None and self._last_attempt \
                 and datetime.now() - self._last_attempt > timedelta(minutes=5):
