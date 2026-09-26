@@ -275,6 +275,18 @@ class CasesTab(QWidget):
             self.table.horizontalHeader().restoreState(QByteArray.fromBase64(st.encode()))
             self._restoring = False
 
+    def select_case(self, cid):
+        """Выделить дело в реестре (при необходимости сбросив фильтры) и прокрутить к нему."""
+        for attempt in range(2):
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, 0)
+                if it and it.data(Qt.UserRole) == cid:
+                    self.table.selectRow(r)
+                    self.table.scrollToItem(it, QAbstractItemView.PositionAtCenter)
+                    return True
+            self.filter.clear(); self.cat.setCurrentIndex(0); self.refresh()
+        return False
+
     def show_details(self):
         if not self.details:
             return
@@ -628,6 +640,7 @@ class ChangesTab(QWidget):
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
+        self.open_case = None      # задаётся главным окном: переход к карточке дела
         self.kind = QComboBox()
         self.kind.addItem("Все виды изменений")
         self.kind.addItems(["Новое событие", "Назначено заседание", "Дата заседания", "Изменено событие", "Удалено событие",
@@ -647,10 +660,45 @@ class ChangesTab(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(22)
         for i, w in enumerate([125, 220, 140, 150, 170]):
             self.table.setColumnWidth(i, w)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setToolTip("Двойной щелчок — карточка дела; правая кнопка — другие действия")
+        self.table.doubleClicked.connect(lambda *_: self._go("card"))
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addWidget(self.table)
         self.refresh()
+
+    def current_case(self):
+        r = self.table.currentRow()
+        if r < 0 or not self.table.item(r, 0):
+            return None
+        return self.table.item(r, 0).data(Qt.UserRole)
+
+    def _go(self, what):
+        cid = self.current_case()
+        if cid is None:
+            return
+        if not self.db.case(cid):
+            QMessageBox.information(self, "Дело удалено", "Это дело удалено из реестра; запись журнала сохранена для истории.")
+            return
+        if self.open_case:
+            self.open_case(cid, what)
+
+    def _menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        if self.current_case() is None:
+            return
+        m = QMenu(self)
+        m.addAction("Открыть карточку дела", lambda: self._go("card"))
+        m.addAction("Показать в реестре дел", lambda: self._go("list"))
+        m.addAction("Движение дела", lambda: self._go("events"))
+        m.addAction("Цепочка дела", lambda: self._go("chain"))
+        m.addAction("Открыть на сайте суда", lambda: self._go("site"))
+        m.addAction("Папка дела", lambda: self._go("folder"))
+        m.exec(self.table.viewport().mapToGlobal(pos))
 
     def refresh(self):
         want = self.kind.currentText() if self.kind.currentIndex() > 0 else None
@@ -670,7 +718,7 @@ class ChangesTab(QWidget):
             if text.startswith(k + ": "):
                 text = text[len(k) + 2:]
             for col, v in enumerate([ch["detected_at"], ch["court_name"], ch["number"], ch["client"], k, text]):
-                it = ro_item(v)
+                it = ro_item(v, ch["case_id"])
                 if col == 4:
                     f = it.font(); f.setBold(True); it.setFont(f)
                 if k in KIND_COLORS:
@@ -697,6 +745,7 @@ class MainWindow(QMainWindow):
         self.settings_tab = SettingsTab(db, self.svc)
         self.tabs.addTab(self.settings_tab, "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
+        self.changes_tab.open_case = self.open_case_from_journal
         self.setCentralWidget(self.tabs)
         self.statusBar().showMessage("Готово")
         self._quit = False
@@ -768,6 +817,24 @@ class MainWindow(QMainWindow):
         ev.accept()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
+
+    def open_case_from_journal(self, cid, what="card"):
+        """Переход из журнала изменений к делу: карточка, строка реестра, движение, цепочка, сайт, папка."""
+        ct = self.cases_tab
+        self.tabs.setCurrentWidget(ct)
+        ct.select_case(cid)
+        if what == "card":
+            ct.edit_case()
+        elif what == "events":
+            ct.show_events()
+        elif what == "chain":
+            ct.show_chain()
+        elif what == "site":
+            ct.open_url()
+        elif what == "folder":
+            ct.open_folder()
+        if what != "list":
+            self.changes_tab.refresh()
 
     def _tab_changed(self, i):
         w = self.tabs.widget(i)
