@@ -13,6 +13,7 @@
 import base64
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -428,37 +429,177 @@ EXPAND_JS = """(async () => {
 NEXT_JS = """(() => {
   const li = Array.from(document.querySelectorAll('ul.pager li')).find(x => /Следующая/.test(x.textContent));
   if (!li || li.classList.contains('disabled')) return false;
-  const first = (document.querySelector('table.table-history > tbody > tr') || {}).innerText || '';
-  window.__cmFirst = first;
-  const a = li.querySelector('a'); a.addEventListener('click', e => e.preventDefault(), {once: true}); a.click();
+  const a = li.querySelector('a'); if (!a) return false;
+  a.addEventListener('click', e => e.preventDefault(), {once: true}); a.click();
   return true;
 })()"""
 
 
-def fetch_appeals(db=None, pages=2):
-    """Обращения с первых страниц раздела «Обращения» вместе с историей рассмотрения.
-    Возвращает (список, None) или ([], причина), если окно не открыто или вход не выполнен."""
+API_PART = "/api/appealsHistory"
+PERIOD_MONTHS = 6          # поиск на сайте — за период не более шести месяцев
+PAGE_LOADED_JS = ("document.querySelector('table.table-history tbody tr') || "
+                  "Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === 'Найти') || "
+                  "document.querySelector('button.esiaLogin') || /Авторизация пользователя/.test(document.body.innerText)")
+DATE_JS = """((idx) => {
+  const h = document.getElementById(idx ? 'date_end' : 'date_start');
+  if (!h) return null;
+  const v = h.value;
+  if (!v) return '';
+  const d = new Date(v);
+  if (isNaN(d)) return v;
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear();
+})"""
+SET_DATE_JS = """((idx, text) => {
+  const h = document.getElementById(idx ? 'date_end' : 'date_start');
+  const e = h && h.parentElement.querySelector('input[type=text]');
+  if (!e) return false;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, text);
+  e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true}));
+  e.dispatchEvent(new Event('blur', {bubbles: true}));
+  return true;
+})"""
+
+
+def add_months(d, n):
+    """Дата через n месяцев (n < 0 — назад); день, которого нет в месяце, заменяется последним днём месяца."""
+    import calendar
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    return d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def periods(years=3, today=None):
+    """Шестимесячные периоды поиска от сегодняшнего дня назад: [(с, по)], новые — первыми."""
+    from datetime import date, timedelta
+    end = today or date.today()
+    stop = add_months(end, -12 * max(1, int(years)))
+    out = []
+    while end > stop:
+        start = add_months(end, -PERIOD_MONTHS) + timedelta(days=1)
+        out.append((max(start, stop), end))
+        end = start - timedelta(days=1)
+    return out
+
+
+def _open_appeals(t, cfg=None, status=None):
+    """Страница «Обращения» с проверкой входа (при входе по паролю — повторный вход). Возвращает причину неудачи или None."""
+    t.navigate(APPEALS_URL)
+    t.wait(PAGE_LOADED_JS, 40)
+    st = t.eval(LOGGED_JS) or {}
+    if not st.get("loggedIn") and cfg and cfg.get("method") == "password" and cfg.get("password"):
+        ok, msg = login_loop(t, cfg, status, timeout=300 if cfg.get("interactive") else 120,
+                             stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
+        if not ok:
+            return f"требуется вход в ГАС «Правосудие»: {msg}"
+        t.navigate(APPEALS_URL)
+        t.wait(PAGE_LOADED_JS, 40)
+        st = t.eval(LOGGED_JS) or {}
+    if not st.get("loggedIn"):
+        return "требуется вход в ГАС «Правосудие»"
+    if not t.wait("Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === 'Найти')", 20):
+        return "раздел «Обращения» не загрузился (возможно, технические работы на сайте)"
+    return None
+
+
+def _set_period(t, start, end):
+    """Период поиска «Дата регистрации с … по …» (даты — datetime.date). Возвращает True, если установлен."""
+    for idx, d in ((0, start), (1, end)):
+        text = d.strftime("%d.%m.%Y")
+        cur = t.eval(DATE_JS + f"({idx})")
+        if cur == text or (idx == 1 and cur == "" and d >= datetime.now().date()):
+            continue                     # «по» не указано — поиск по сегодняшний день
+        sel = "#date_end" if idx else "#date_start"
+        _type(t, f"{sel} ~ input[type=text]", text)        # как человек: выделить поле и напечатать дату
+        t.eval("(() => { const e = document.activeElement; if (e && e.blur) e.blur(); document.body.click(); })()")
+        time.sleep(0.4)
+        if t.eval(DATE_JS + f"({idx})") != text:
+            t.eval(SET_DATE_JS + f"({idx}, {json.dumps(text)})")
+            time.sleep(0.4)
+        if t.eval(DATE_JS + f"({idx})") != text:
+            return False
+    return True
+
+
+def _api_call(t, action_js, timeout=40):
+    """Действие на странице (нажатие «Найти», переход на следующую страницу) с ожиданием ответа сайта.
+    Возвращает число обращений в ответе (или None, если его не удалось определить)."""
+    t.events.clear()
+    if not t.eval(action_js):
+        return 0
+    req = t.wait_for(lambda ev: ev.get("method") == "Network.requestWillBeSent"
+                     and API_PART in ev.get("params", {}).get("request", {}).get("url", ""), 15)
+    if req is None:          # запрос не распознан — даём странице время
+        time.sleep(4)
+        return None
+    rid = req["params"]["requestId"]
+    fin = t.wait_for(lambda ev: ev.get("method") in ("Network.loadingFinished", "Network.loadingFailed")
+                     and ev.get("params", {}).get("requestId") == rid, timeout)
+    count = None
+    if fin and fin["method"] == "Network.loadingFinished":
+        try:
+            body = t.call("Network.getResponseBody", requestId=rid).get("body", "")
+            data = json.loads(body)
+            items = data.get("items") if isinstance(data, dict) else None
+            if items is None and isinstance(data, dict):
+                items = next((v for v in data.values() if isinstance(v, list)), None)
+            count = len(items) if isinstance(items, list) else None
+        except Exception:  # noqa
+            count = None
+    if count == 0:
+        return 0
+    t.wait("document.querySelector('table.table-history tbody tr')", 10)
+    time.sleep(0.5)
+    return count
+
+
+FIND_JS = """(() => {
+  const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === 'Найти');
+  if (!b) return false; b.click(); return true;
+})()"""
+
+
+def _collect(t, max_pages, out, seen):
+    """Все страницы результатов текущего поиска (с историей рассмотрения)."""
+    for page in range(max(1, max_pages)):
+        html = t.eval(EXPAND_JS, timeout=90) or ""
+        for a in parse_appeals(html):
+            if a["number"] not in seen:
+                seen.add(a["number"]); out.append(a)
+        if page + 1 >= max_pages:
+            break
+        if _api_call(t, NEXT_JS) == 0:
+            break
+
+
+def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
+    """Обращения из раздела «Обращения» вместе с историей рассмотрения. Поиск на сайте выполняется кнопкой «Найти»
+    за период не более шести месяцев: без period_list — за последние шесть месяцев (как предлагает сайт),
+    иначе — по каждому периоду [(с, по)] из списка. Возвращает (список, None) или ([], причина)."""
     ch = chrome(db)
     if not ch.running():
         return [], "окно ГАС «Правосудие» не открыто"
+    say = status or (lambda _m: None)
     with ch.tab(EJ, APPEALS_URL) as t:
-        t.navigate(APPEALS_URL)
-        ok = t.wait("document.querySelector('table.table-history tbody tr') || /Авторизация пользователя|Войти/.test(document.body.innerText)"
-                    " && !/Выход/.test(document.body.innerText) || /не найден|Нет данных/i.test(document.body.innerText)", 40)
-        st = t.eval(LOGGED_JS) or {}
-        if not st.get("loggedIn"):
-            return [], "требуется вход в ГАС «Правосудие»"
-        if not ok:
-            return [], "раздел «Обращения» не загрузился (возможно, технические работы на сайте)"
+        t.call("Network.enable")
+        problem = _open_appeals(t, cfg, status)
+        if problem:
+            return [], problem
         out, seen = [], set()
-        for page in range(max(1, pages)):
-            html = t.eval(EXPAND_JS, timeout=90) or ""
-            for a in parse_appeals(html):
-                if a["number"] not in seen:
-                    seen.add(a["number"]); out.append(a)
-            if page + 1 >= pages or not t.eval(NEXT_JS):
-                break
-            t.wait("((document.querySelector('table.table-history > tbody > tr') || {}).innerText || '') !== window.__cmFirst", 20)
+        for i, per in enumerate(period_list or [None]):
+            if per is not None:
+                say(f"Обращения за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
+                if not _set_period(t, *per):
+                    problem = f"не удалось установить период поиска {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y}; архив не загружен"
+                    if not out and i == 0:           # хотя бы последние шесть месяцев (период сайта по умолчанию)
+                        t.navigate(APPEALS_URL)
+                        t.wait(PAGE_LOADED_JS, 40)
+                        if _api_call(t, FIND_JS) != 0:
+                            _collect(t, pages, out, seen)
+                    return out, problem
+            if _api_call(t, FIND_JS) == 0:
+                continue
+            _collect(t, pages, out, seen)
         return out, None
 
 
@@ -526,9 +667,10 @@ def _mark_deadlines(db, c, a, log):
     db.conn.commit()
 
 
-def sync(db, appeals, download_files=True):
-    """Сохраняет обращения; возвращает изменения [(номер обращения, case_id или None, текст)]."""
-    first = db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0] == 0
+def sync(db, appeals, download_files=True, quiet=False):
+    """Сохраняет обращения; возвращает изменения [(номер обращения, case_id или None, текст)].
+    quiet — загрузка архива: о ранее поданных обращениях не сообщается как о новых."""
+    first = quiet or db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0] == 0
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     changes = []
     for a in appeals:
@@ -606,14 +748,20 @@ def _save_files(db, a, c, items):
                 pass
 
 
-def refresh(db, pages=2):
-    """Полный цикл: чтение раздела «Обращения» и сохранение. Возвращает (изменения, причина неудачи или None)."""
-    appeals, problem = fetch_appeals(db, pages)
-    if problem:
+def refresh(db, pages=10, cfg=None, status=None, archive_years=None):
+    """Полный цикл: поиск в разделе «Обращения» и сохранение. Обычное обновление — за последние шесть месяцев;
+    archive_years — загрузка архива за указанное число лет (по шестимесячным периодам).
+    Возвращает (изменения, причина неудачи или None)."""
+    plist = periods(archive_years) if archive_years else None
+    appeals, problem = fetch_appeals(db, pages, plist, cfg, status)
+    if problem and not appeals:
         return [], problem
-    changes = sync(db, appeals)
-    db.set_setting("gas_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
-    return changes, None
+    changes = sync(db, appeals, quiet=bool(archive_years))
+    if not problem:
+        db.set_setting("gas_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+        if archive_years:
+            db.set_setting("gas_archive_done", datetime.now().strftime("%Y-%m-%d"))
+    return changes, problem
 
 
 # ---------- обращение граждан (59-ФЗ): заполнение формы ----------
@@ -673,16 +821,28 @@ FILL_JS = r"""(async (d) => {
 })"""
 
 
-def fill_letter(db, data):
+def fill_letter(db, data, cfg=None, status=None):
     """Заполнение формы «Обращения граждан» в окне ГАС «Правосудие». data: region, court, subject, text,
     response ('email'|'post'), files [пути]. Возвращает перечень выполненного; «!» — что сделать вручную."""
     ch = chrome(db)
     if not ch.running():
-        raise RuntimeError("Окно ГАС «Правосудие» не открыто: нажмите «Открыть ГАС «Правосудие»» и войдите по электронной подписи.")
+        if cfg and cfg.get("method") == "password" and cfg.get("password"):
+            ch.launch(APPEALS_URL)
+        else:
+            raise RuntimeError("Окно ГАС «Правосудие» не открыто: нажмите «Открыть ГАС «Правосудие» и войти».")
     with ch.tab(EJ, LETTERS_URL) as t:
+        # состояние входа определяется на свежезагруженной странице (открытая вкладка могла устареть)
+        t.navigate(LETTERS_URL)
+        t.wait("document.getElementById('subject') || document.querySelector('button.esiaLogin') || "
+               "/Авторизация пользователя/.test(document.body.innerText)", 40)
         st = t.eval(LOGGED_JS) or {}
+        if not st.get("loggedIn") and cfg and cfg.get("method") == "password" and cfg.get("password"):
+            ok, msg = login_loop(t, dict(cfg, interactive=True), status, timeout=300, start_url=LETTERS_URL)
+            if not ok:
+                raise RuntimeError(f"Вход в ГАС «Правосудие» не выполнен: {msg}")
+            st = t.eval(LOGGED_JS) or {}
         if not st.get("loggedIn"):
-            raise RuntimeError("Вход в ГАС «Правосудие» не выполнен: войдите по электронной подписи в открытом окне.")
+            raise RuntimeError("Вход в ГАС «Правосудие» не выполнен: нажмите «Открыть ГАС «Правосудие» и войти» и повторите.")
         t.navigate(LETTERS_URL)
         if not t.wait("document.getElementById('subject') && document.getElementById('text')", 30):
             raise RuntimeError("Форма «Обращения граждан» не загрузилась.")

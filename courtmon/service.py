@@ -274,8 +274,9 @@ class Service(QObject):
                 self.toast.emit("Календарь не обновлён", str(ex)[:200])
             return None
 
-    def gas_refresh(self, manual=False):
-        """ГАС «Правосудие»: чтение раздела «Обращения» в открытом окне браузера (в фоне).
+    def gas_refresh(self, manual=False, archive_years=None):
+        """ГАС «Правосудие»: поиск в разделе «Обращения» в окне браузера (в фоне) — за последние шесть месяцев,
+        а при первом обновлении и по кнопке «Загрузить архив» — за несколько лет по шестимесячным периодам.
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
         if self._gas_running:
             return False
@@ -285,18 +286,18 @@ class Service(QObject):
         def work():
             db = Database(db_path())
             try:
-                changes, problem = gas.refresh(db)
                 cfg = gas.login_config(db)
-                if problem and "вход" in problem and cfg["method"] == "password" and cfg["auto"] and cfg["password"] \
-                        and gas.chrome(db).running():
-                    # сеанс завершился — войти заново по логину и паролю Госуслуг (с кодом — если указан ключ)
-                    self.gas_status.emit("Сеанс ГАС «Правосудие» завершён — выполняю вход по логину и паролю Госуслуг…")
-                    ok, msg = gas.auto_login(gas.port_of(db), cfg, self.gas_status.emit,
-                                             timeout=300 if manual else 120, stop_at_otp=not manual and not cfg["totp"])
-                    if ok:
-                        changes, problem = gas.refresh(db)
-                    else:
-                        problem = f"требуется вход в ГАС «Правосудие»: {msg}"
+                if not cfg["auto"] and not manual:
+                    cfg = None                    # повторный вход при фоновой проверке отключён
+                elif cfg:
+                    cfg["interactive"] = manual
+                years = archive_years
+                if years is None and not db.get_setting("gas_archive_done", ""):
+                    try:
+                        years = max(1, int(db.get_setting("gas_archive_years", "3") or 3))
+                    except ValueError:
+                        years = 3
+                changes, problem = gas.refresh(db, cfg=cfg, status=self.gas_status.emit, archive_years=years)
                 if problem:
                     self.gas_status.emit(problem)
                     day = datetime.now().strftime("%Y-%m-%d")
@@ -307,7 +308,10 @@ class Service(QObject):
                             if "одноразовый код" in problem else
                             "войдите заново (в программе: вкладка «ГАС «Правосудие»» → «Открыть ГАС «Правосудие» и войти»)."))
                     return
-                self.gas_status.emit(f"Обращения обновлены: {datetime.now():%H:%M}" + (f", изменений: {len(changes)}" if changes else ""))
+                total = db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0]
+                self.gas_status.emit(f"Обращения обновлены: {datetime.now():%H:%M}; в таблице {total}"
+                                     + (f", изменений: {len(changes)}" if changes else "")
+                                     + (f" (архив за {years} г. загружен)" if years else ""))
                 if changes:
                     res = {"changes": [(f"№ {num}", "", f"{gas.KIND}: {text}",
                                         gas.APPEALS_URL, cid) for num, cid, text in changes]}

@@ -143,3 +143,100 @@ def test_wrong_password_is_reported(site, browser):
     with _open(browser, site + "/login.html") as t:
         ok, msg = gas.login_loop(t, cfg, None, timeout=60, start_url=site + "/login.html")
     assert not ok and "Неверный логин или пароль" in msg
+
+
+# ---------- раздел «Обращения»: поиск кнопкой «Найти» по шестимесячным периодам ----------
+APPEALS_PAGE = r"""<html><body><div>Данченко А. В.</div><div>Выход</div>
+<form><div><input type="hidden" id="date_start" value="2026-03-26T21:00:00.000Z"><input type="text" class="form-control" value="27.03.2026"></div>
+<div><input type="hidden" id="date_end" value=""><input type="text" class="form-control" value=""></div>
+<button type="button" class="btn btn-default">Очистить</button><button type="button" class="btn btn-primary" id="find">Найти</button></form>
+<div id="res"></div>
+<script>
+  for (const id of ['date_start', 'date_end']) {
+    const h = document.getElementById(id), e = h.parentElement.querySelector('input[type=text]');
+    e.addEventListener('input', () => {
+      const m = e.value.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+      h.value = m ? new Date(+m[3], +m[2] - 1, +m[1]).toISOString() : '';
+    });
+  }
+  let page = 1;
+  const row = it => `<tbody><tr><td></td><td><div><div>№ ${it.number}</div><div>от ${it.date}</div></div></td>
+    <td><div><span><a>Тестовый суд</a> (Московская область)</span></div></td><td><span>Обращения граждан</span></td>
+    <td><div><span class="appeal-status-text">Зарегистрировано</span></div></td></tr>
+    <tr class="tr-expanded"><td></td><td colspan="4"><table class="table status-history"><tbody>
+    <tr><td>${it.date}</td><td><b>Зарегистрировано</b></td><td></td></tr></tbody></table></td></tr></tbody>`;
+  async function load() {
+    const q = new URLSearchParams({start: document.getElementById('date_start').value,
+                                   end: document.getElementById('date_end').value, page: page});
+    const data = await (await fetch('/api/appealsHistory?' + q)).json();
+    document.getElementById('res').innerHTML = data.items.length ?
+      '<table class="table-history">' + data.items.map(row).join('') + '</table>' +
+      '<ul class="pager"><li class="' + (data.more ? '' : 'disabled') + '"><a href="#">Следующая</a></li></ul>' : 'Ничего не найдено';
+    const a = document.querySelector('ul.pager a');
+    if (a) a.addEventListener('click', ev => { ev.preventDefault(); page += 1; load(); });
+  }
+  document.getElementById('find').addEventListener('click', () => { page = 1; load(); });
+</script></body></html>"""
+
+
+@pytest.fixture()
+def appeals_site():
+    import json
+    from urllib.parse import parse_qs, urlparse
+    requests_seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            u = urlparse(self.path)
+            if u.path == "/api/appealsHistory":
+                q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
+                requests_seen.append(q)
+                recent = q["start"].startswith("2026-03")
+                page = int(q["page"])
+                if recent:
+                    items = [{"number": f"50RS0001-900-26-000000{i}", "date": "20.09.2026"} for i in ((1, 2) if page == 1 else (3,))]
+                    body = {"items": items, "more": page == 1}
+                elif q["start"].startswith("2025-09"):
+                    body = {"items": [{"number": "50RS0001-900-25-0000009", "date": "10.12.2025"}], "more": False}
+                else:
+                    body = {"items": [], "more": False}
+                data, ctype = json.dumps(body).encode(), "application/json"
+            else:
+                data, ctype = APPEALS_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", requests_seen
+    srv.shutdown()
+
+
+def test_periods_are_six_months_back():
+    from datetime import date
+    p = gas.periods(1, today=date(2026, 9, 26))
+    assert p == [(date(2026, 3, 27), date(2026, 9, 26)), (date(2025, 9, 27), date(2026, 3, 26))]
+    assert gas.add_months(date(2026, 8, 31), -6) == date(2026, 2, 28)
+    assert len(gas.periods(3, today=date(2026, 9, 26))) == 6
+
+
+def test_search_presses_find_and_walks_periods_and_pages(appeals_site, browser):
+    from datetime import date
+    site, seen_requests = appeals_site
+    with _open(browser, site + "/appeals/") as t:
+        t.call("Network.enable")
+        out, seen = [], set()
+        for per in gas.periods(2, today=date(2026, 9, 26)):
+            assert gas._set_period(t, *per)
+            if gas._api_call(t, gas.FIND_JS) == 0:
+                continue
+            gas._collect(t, 10, out, seen)
+    assert [a["number"] for a in out] == ["50RS0001-900-26-0000001", "50RS0001-900-26-0000002",
+                                          "50RS0001-900-26-0000003", "50RS0001-900-25-0000009"]
+    assert all(a["history"] for a in out)
+    assert len(seen_requests) == 5          # 2 страницы первого периода + по одному запросу на остальные три периода

@@ -151,8 +151,12 @@ class Tab:
 
     def wait_event(self, name, timeout=15):
         """Ожидание события протокола (например, Page.fileChooserOpened)."""
+        return self.wait_for(lambda ev: ev.get("method") == name, timeout)
+
+    def wait_for(self, pred, timeout=15):
+        """Ожидание события протокола, удовлетворяющего условию pred(событие)."""
         for i, ev in enumerate(self.events):
-            if ev.get("method") == name:
+            if pred(ev):
                 return self.events.pop(i)
         t0 = time.time()
         self.ws.settimeout(1)
@@ -161,7 +165,11 @@ class Tab:
                 msg = json.loads(self.ws.recv())
             except Exception:  # noqa — таймаут чтения
                 continue
-            if msg.get("method") == name:
+            if "method" not in msg:
+                continue
+            if pred(msg):
                 return msg
             self.events.append(msg)
+            if len(self.events) > 2000:
+                del self.events[:1000]
         return None

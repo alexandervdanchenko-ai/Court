@@ -23,6 +23,11 @@ class _Sig(QObject):
     done = Signal(object, str)
 
 
+class _Text(QObject):
+    """Передача текста о ходе работы из фоновой задачи в окно."""
+    text = Signal(str)
+
+
 def _run(fn, cb):
     """Выполнение fn в фоне; cb(результат, ошибка) — в основном потоке."""
     sig = _Sig()
@@ -45,6 +50,7 @@ class GasTab(QWidget):
         self.open_case = None
         top = QHBoxLayout()
         for text, slot in (("Открыть ГАС «Правосудие» и войти", self.open_site), ("Обновить обращения", self.refresh_site),
+                           ("Загрузить архив…", self.load_archive),
                            ("Новое обращение (59-ФЗ)…", self.new_letter), ("Первоначальная настройка", self.setup_help)):
             b = QPushButton(text); b.clicked.connect(slot); top.addWidget(b)
             if slot == self.open_site:
@@ -107,6 +113,23 @@ class GasTab(QWidget):
         status = self.svc.gas_status.emit          # сигнал — передача текста из фоновой задачи в окно
         self._sigs.append(_run(lambda: gas.open_site(port, cfg, status), done))
 
+    def load_archive(self):
+        from PySide6.QtWidgets import QInputDialog
+        try:
+            default = int(self.db.get_setting("gas_archive_years", "3") or 3)
+        except ValueError:
+            default = 3
+        years, ok = QInputDialog.getInt(self, "Архив обращений",
+                                        "Сайт ищет обращения за периоды не длиннее шести месяцев. Программа переберёт "
+                                        "периоды от сегодняшнего дня назад.\n\nЗагрузить обращения за последние (лет):",
+                                        default, 1, 15)
+        if not ok:
+            return
+        self.db.set_setting("gas_archive_years", str(years))
+        self._status(f"Загружаю обращения за {years} г. (по шестимесячным периодам)…")
+        if not self.svc.gas_refresh(manual=True, archive_years=years):
+            self._status("Обновление уже выполняется — повторите позже.")
+
     def refresh_site(self):
         self._status("Читаю раздел «Обращения»…")
         if not self.svc.gas_refresh(manual=True):
@@ -128,6 +151,9 @@ class GasTab(QWidget):
             "напомнит в Telegram).\n\n"
             "Вход по электронной подписи: в окне программы один раз установите расширение «CryptoPro Extension "
             "for CAdES Browser Plug-in» и входите через «Войти с помощью электронной подписи» (PIN-код Рутокена).\n\n"
+            "Обновление: сайт показывает обращения только после нажатия «Найти» и ищет за период не длиннее шести "
+            "месяцев. Программа сама нажимает «Найти» (последние шесть месяцев), а при первом обновлении и по кнопке "
+            "«Загрузить архив…» перебирает шестимесячные периоды назад (по умолчанию за 3 года).\n\n"
             "Пока окно открыто и вход выполнен, программа читает раздел «Обращения» (по умолчанию каждые 30 минут) "
             "и сообщает об изменениях статусов. Обращения программа только заполняет — отправляете их вы сами."))
 
@@ -326,4 +352,8 @@ class LetterDialog(QDialog):
                                 + "<br><b>Проверьте форму в окне браузера и нажмите «Отправить».</b> После отправки обращение "
                                   "появится на вкладке при следующем обновлении.")
         port = gas.port_of(self.db)
-        self._sigs.append(_run(lambda: gas.fill_letter(port, data), done))
+        cfg = gas.login_config(self.db)
+        cfg["interactive"] = True
+        progress = _Text(); progress.text.connect(self.result.setText)
+        self._sigs.append(progress)
+        self._sigs.append(_run(lambda: gas.fill_letter(port, data, cfg, progress.text.emit), done))
