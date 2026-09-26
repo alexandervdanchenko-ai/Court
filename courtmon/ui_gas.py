@@ -139,7 +139,8 @@ class GasTab(QWidget):
             for col, (text, key) in enumerate(vals):
                 it = _Item(text, key or "", r["id"])
                 if col == 5 and r["status"] in STATUS_COLORS:
-                    it.setBackground(QBrush(QColor(STATUS_COLORS[r["status"]])))
+                    from . import theme as _t
+                    it.setBackground(QBrush(QColor(_t.tint(STATUS_COLORS[r["status"]]))))
                 self.table.setItem(i, col, it)
         self.table.setSortingEnabled(True)
         logs = self.db.conn.execute("SELECT * FROM gas_log ORDER BY id DESC LIMIT 100").fetchall()
@@ -248,7 +249,7 @@ class LetterDialog(QDialog):
         f.addRow("Файлы:", self.files); f.addRow("", fb); f.addRow("Ответ направить:", rb)
         note = QLabel("Фамилия, имя, отчество, адрес, телефон и электронная почта подставляются сайтом из вашей учётной записи "
                       "(ЕСИА). Программа заполнит форму в окне ГАС «Правосудие»; проверьте её и нажмите «Отправить» сами.")
-        note.setWordWrap(True); note.setStyleSheet("color:#555")
+        note.setWordWrap(True); from . import theme as _t; note.setStyleSheet(f"color:{_t.tint('#555')}")
         self.result = QLabel(""); self.result.setWordWrap(True)
         bb = QDialogButtonBox()
         self.go = bb.addButton("Заполнить форму на сайте", QDialogButtonBox.AcceptRole)

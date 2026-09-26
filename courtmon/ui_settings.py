@@ -82,10 +82,11 @@ class SettingsTab(QWidget):
             v3.addWidget(w)
         th = QHBoxLayout()
         self.theme = QComboBox()
-        self.theme.addItem("Фирменное «Сургуч и чернила»", "seal")
+        self.theme.addItem("Фирменное", "brand")
         self.theme.addItem("Windows XP (проводник)", "xp")
         self.theme.addItem("Стандартное", "standard")
-        self.theme.setCurrentIndex(max(0, self.theme.findData(setting(db, "theme"))))
+        from . import theme as _theme
+        self.theme.setCurrentIndex(max(0, self.theme.findData(_theme.normalize(setting(db, "theme")))))
         th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
         v3.addLayout(th)
         from . import browser

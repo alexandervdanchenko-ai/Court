@@ -119,7 +119,7 @@ class DeadlinesTab(QWidget):
                       "дата рассмотрения апелляции) — без учёта нерабочих дней. Срок отмечается выполненным, когда в реестре "
                       "появляется дело следующей инстанции, на сайте — поступившая жалоба или жалоба подана через "
                       "ГАС «Правосудие». Прочие сроки добавляются вручную.")
-        note.setWordWrap(True); note.setStyleSheet("color:#555")
+        note.setWordWrap(True); from . import theme as _t; note.setStyleSheet(f"color:{_t.tint('#555')}")
         lay = QVBoxLayout(self); lay.addLayout(top); lay.addWidget(note); lay.addWidget(self.table)
         self.refresh()
 
@@ -146,15 +146,16 @@ class DeadlinesTab(QWidget):
                     (r["court_name"], r["court_name"] or ""), (r["client"], r["client"] or ""),
                     ((r["basis"] or "") + (f"; {r['note']}" if r["note"] else ""), r["basis"] or ""),
                     ("выполнено" if r["done"] else ("авто" if r["auto"] else "вручную"), r["done"])]
+            from . import theme as _t
             color = None
             if not r["done"] and n is not None:
-                color = "#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4" if n <= 7 else None
+                color = _t.tint("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4" if n <= 7 else None)
             for col, (text, key) in enumerate(vals):
                 it = _Item(text, key, r["id"])
                 if color:
                     it.setBackground(QBrush(QColor(color)))
                 if r["done"]:
-                    it.setForeground(QBrush(QColor("#888888")))
+                    it.setForeground(QBrush(QColor(_t.token("archived") or "#888888")))
                 if col == 6:
                     it.setToolTip(text)
                 self.table.setItem(i, col, it)

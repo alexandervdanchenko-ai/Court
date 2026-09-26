@@ -1,8 +1,7 @@
 """Оформление программы.
 
-«seal» — фирменное оформление «Сургуч и чернила» (по умолчанию): бумажный фон, тёмно-синие «чернила»,
-красный «сургуч» как акцент, латунь для важного (ближайшие заседания); тёмная боковая панель действий,
-фирменная полоса с эмблемой и сводкой по делам.
+«brand» — фирменное оформление (по умолчанию): светлая холодная серая гамма, один акцент (приглушённый
+изумрудный), значки Fluent, полоса с эмблемой и сводкой по делам, сворачиваемая боковая панель действий.
 «xp» — оформление в стиле проводника Windows XP (тема «Luna», синяя): бежевый фон окон, шрифт Tahoma,
 кнопки со скруглёнными краями и оранжевой подсветкой при наведении, заголовки списков с оранжевой
 полосой, синее выделение, «панель задач» проводника слева с синим градиентом."""
@@ -127,191 +126,213 @@ QLabel.tpText { color: #000000; padding: 2px 4px; }
 """
 
 
-# ================================================================ «Сургуч и чернила»
+# ================================================================ фирменное оформление
+# Принципы (по правилам taste-skill для переработки интерфейса):
+# одна холодная серая гамма без тёплых оттенков; один акцент («лампа», приглушённый изумрудный);
+# красный и янтарный только как смысловые состояния (сбой, скорое заседание), не как украшение;
+# одна тема на всё окно (светлая, без тёмных вставок); одна система скруглений: 4 px у элементов
+# управления, 8 px у контейнеров; шрифт Segoe UI (системный для Windows), без засечек; заголовки разделов
+# обычным регистром, без разрядки.
 PALETTE = {
-    # чернила — основной (тексты, линии, боковая панель)
-    "ink900": "#161E33", "ink800": "#1F2A44", "ink700": "#2E3B5E", "ink500": "#56648A", "ink300": "#A9B1C7",
-    "ink100": "#E4E7F0", "ink50": "#F1F3F8",
-    # сургуч — акцент (выбор, главное действие, сбои)
-    "wax700": "#7E1F1B", "wax600": "#9E2B25", "wax500": "#B8372F", "wax100": "#F6E4E1",
-    # латунь — важное (ближайшие заседания, заголовки панели)
-    "brass600": "#9A7A2E", "brass500": "#B08D3C", "brass300": "#D9BE78", "brass100": "#F5EBCF",
-    # бумага и нейтральные
-    "paper": "#F6F3EC", "paper2": "#EFEBE1", "surface": "#FFFFFF", "line": "#DCD5C6", "line2": "#E9E4D8",
-    "text": "#1B1D23", "muted": "#6B6557",
-    # состояния
-    "ok": "#2F7D4F", "okbg": "#E1F0E6", "warn": "#B7791F", "warnbg": "#FCEFD6", "err": "#9E2B25", "errbg": "#F6E4E1",
+    "accent": "#177A5C", "accentHover": "#136A50", "accentPress": "#0F5A44", "accentTint": "#E4F2EC",
+    "accentText": "#0E4F3B",
+    "canvas": "#F4F5F7", "surface": "#FFFFFF", "raised": "#F9FAFB", "pane": "#EDEFF2", "paneHover": "#E1E4E9",
+    "line": "#D9DDE3", "line2": "#E8EBEF", "text": "#16181D", "text2": "#3D434F", "muted": "#5B616E", "subtle": "#8A909C",
+    "danger": "#B42318", "dangerTint": "#FDECEA", "warning": "#8A5300", "warningTint": "#FFF1CC",
+    "infoTint": "#EAF0F7",
 }
 
-SEAL_QSS = """
+BRAND_QSS = """
 * { font-family: "Segoe UI", "Segoe UI Variable Text", "Arial", sans-serif; font-size: 9pt; }
-QMainWindow, QDialog, QWidget#page { background: @paper@; }
+QMainWindow, QDialog, QWidget#page { background: @canvas@; }
 QWidget { color: @text@; }
-QLabel:disabled { color: @ink300@; }
+QLabel:disabled { color: @subtle@; }
 
-/* ---------- фирменная полоса ---------- */
-QFrame#brandbar {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 @ink900@, stop:0.6 @ink800@, stop:1 @ink700@);
-    border: none; border-bottom: 2px solid @brass500@;
+/* ---------- полоса с названием и сводкой ---------- */
+QFrame#brandbar { background: @surface@; border: none; }
+QLabel#brandTitle { font-size: 12pt; font-weight: 600; color: @text@; }
+QPushButton.stat {
+    background: @raised@; color: @text2@; border: 1px solid @line@; border-radius: 4px;
+    padding: 4px 10px; min-height: 16px; font-weight: 600;
 }
-QFrame#brandbar QLabel { color: #FFFFFF; background: transparent; }
-QLabel#brandTitle { font-family: "Georgia", "Cambria", "Times New Roman", serif; font-size: 15pt; font-weight: bold; color: #FFFFFF; }
-QLabel#brandSub { color: @brass300@; font-size: 8pt; }
-QPushButton.chip {
-    background: rgba(255, 255, 255, 0.07); color: #E9ECF4; border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 13px; padding: 4px 12px; min-height: 16px; font-weight: 600;
-}
-QPushButton.chip:hover { background: rgba(255, 255, 255, 0.14); border-color: @brass300@; }
-QPushButton.chipBrass { background: @brass500@; color: @ink900@; border: 1px solid @brass300@; border-radius: 13px;
-    padding: 4px 12px; min-height: 16px; font-weight: 700; }
-QPushButton.chipBrass:hover { background: @brass300@; }
-QPushButton.chipWax { background: @wax600@; color: #FFFFFF; border: 1px solid @wax500@; border-radius: 13px;
-    padding: 4px 12px; min-height: 16px; font-weight: 700; }
-QPushButton.chipWax:hover { background: @wax500@; }
+QPushButton.stat:hover { background: @pane@; border-color: @subtle@; }
+QPushButton.statWarn { background: @warningTint@; color: @warning@; border: 1px solid #F2D58A; border-radius: 4px;
+    padding: 4px 10px; min-height: 16px; font-weight: 600; }
+QPushButton.statWarn:hover { border-color: @warning@; }
+QPushButton.statDanger { background: @dangerTint@; color: @danger@; border: 1px solid #F4C0BA; border-radius: 4px;
+    padding: 4px 10px; min-height: 16px; font-weight: 600; }
+QPushButton.statDanger:hover { border-color: @danger@; }
 
 /* ---------- вкладки ---------- */
-QTabWidget::pane { border: none; border-top: 1px solid @line@; background: @paper@; top: -1px; }
-QTabBar { background: transparent; }
+QTabWidget::pane { border: none; border-top: 1px solid @line@; background: @canvas@; top: -1px; }
+QTabWidget::tab-bar { left: 8px; }
+QTabBar { background: @surface@; }
 QTabBar::tab {
-    background: transparent; color: @muted@; border: none; border-bottom: 3px solid transparent;
-    padding: 8px 16px 7px 12px; margin-right: 2px; font-weight: 600;
+    background: transparent; color: @muted@; border: none; border-bottom: 2px solid transparent;
+    padding: 7px 14px 7px 10px; margin-right: 2px;
 }
-QTabBar::tab:hover { color: @ink800@; border-bottom: 3px solid @line@; }
-QTabBar::tab:selected { color: @ink800@; border-bottom: 3px solid @wax600@; }
+QTabBar::tab:hover { color: @text@; }
+QTabBar::tab:selected { color: @text@; font-weight: 600; border-bottom: 2px solid @accent@; }
 
 /* ---------- кнопки ---------- */
 QPushButton {
-    background: @surface@; color: @ink800@; border: 1px solid @line@; border-radius: 6px;
+    background: @surface@; color: @text@; border: 1px solid @line@; border-radius: 4px;
     padding: 5px 14px; min-height: 18px;
 }
-QPushButton:hover { border-color: @ink500@; background: @ink50@; }
-QPushButton:pressed { background: @ink100@; }
-QPushButton:default { background: @wax600@; color: #FFFFFF; border: 1px solid @wax700@; font-weight: 600; }
-QPushButton:default:hover { background: @wax500@; }
-QPushButton:disabled { color: @ink300@; background: @paper2@; border-color: @line2@; }
-QPushButton:checked { background: @ink800@; color: #FFFFFF; border-color: @ink800@; }
-QDialogButtonBox QPushButton { min-width: 80px; }
+QPushButton:hover { background: @raised@; border-color: @subtle@; }
+QPushButton:pressed { background: @pane@; padding-top: 6px; padding-bottom: 4px; }
+QPushButton:focus { border: 1px solid @accent@; }
+QPushButton:default { background: @accent@; color: #FFFFFF; border: 1px solid @accentPress@; font-weight: 600; }
+QPushButton:default:hover { background: @accentHover@; }
+QPushButton:default:pressed { background: @accentPress@; }
+QPushButton:disabled { color: @subtle@; background: @raised@; border-color: @line2@; }
+QPushButton:checked { background: @accentTint@; color: @accentText@; border-color: @accent@; }
+QDialogButtonBox QPushButton { min-width: 84px; }
 
 /* ---------- панели инструментов, строка состояния ---------- */
-QToolBar { background: @surface@; border: none; border-bottom: 1px solid @line@; spacing: 2px; padding: 4px 6px; }
-QToolBar::separator { background: @line@; width: 1px; margin: 4px 6px; }
-QToolButton { background: transparent; color: @ink800@; border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; }
-QToolButton:hover { background: @ink50@; border: 1px solid @ink100@; }
-QToolButton:pressed { background: @ink100@; }
-QToolButton:checked { background: @wax100@; border: 1px solid @wax600@; }
-QStatusBar { background: @ink800@; color: #E4E7F0; border: none; }
-QStatusBar QLabel { color: #E4E7F0; }
+QToolBar { background: @surface@; border: none; border-bottom: 1px solid @line@; spacing: 2px; padding: 5px 8px; }
+QToolBar::separator { background: @line@; width: 1px; margin: 5px 6px; }
+QToolButton { background: transparent; color: @text@; border: 1px solid transparent; border-radius: 4px; padding: 4px 8px; }
+QToolButton:hover { background: @pane@; }
+QToolButton:pressed { background: @paneHover@; }
+QToolButton:focus { border: 1px solid @accent@; }
+QToolButton:checked { background: @accentTint@; color: @accentText@; }
+QToolButton#primaryAction { background: @accent@; color: #FFFFFF; font-weight: 600; padding: 4px 12px; }
+QToolButton#primaryAction:hover { background: @accentHover@; }
+QToolButton#primaryAction:pressed { background: @accentPress@; }
+QToolBarExtension { border-radius: 4px; }
+QStatusBar { background: @surface@; color: @muted@; border-top: 1px solid @line@; }
+QStatusBar QLabel { color: @muted@; }
 QStatusBar::item { border: none; }
 
 /* ---------- поля ввода ---------- */
 QLineEdit, QPlainTextEdit, QTextEdit, QDateTimeEdit, QDateEdit, QTimeEdit, QSpinBox {
-    background: @surface@; border: 1px solid @line@; border-radius: 6px; padding: 4px 6px;
-    selection-background-color: @ink700@; selection-color: #FFFFFF;
+    background: @surface@; border: 1px solid @line@; border-bottom: 1px solid @subtle@; border-radius: 4px;
+    padding: 4px 6px; selection-background-color: @accent@; selection-color: #FFFFFF;
 }
-QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QDateTimeEdit:hover, QSpinBox:hover { border-color: @ink300@; }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QDateTimeEdit:focus, QSpinBox:focus { border: 1px solid @wax600@; }
-QLineEdit:disabled, QDateTimeEdit:disabled { background: @paper2@; color: @ink300@; }
-QTextBrowser { background: @surface@; border: 1px solid @line@; border-radius: 6px; }
+QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QDateTimeEdit:hover, QSpinBox:hover { background: @raised@; }
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QDateTimeEdit:focus, QSpinBox:focus {
+    background: @surface@; border: 1px solid @line@; border-bottom: 2px solid @accent@;
+}
+QLineEdit:disabled, QDateTimeEdit:disabled { background: @raised@; color: @subtle@; border-bottom-color: @line@; }
+QTextBrowser { background: @surface@; border: 1px solid @line@; border-radius: 4px; }
 QComboBox {
-    background: @surface@; border: 1px solid @line@; border-radius: 6px; padding: 3px 8px; min-height: 20px;
+    background: @surface@; border: 1px solid @line@; border-radius: 4px; padding: 3px 8px; min-height: 20px;
 }
-QComboBox:hover { border-color: @ink300@; }
-QComboBox:focus { border-color: @wax600@; }
+QComboBox:hover { background: @raised@; border-color: @subtle@; }
+QComboBox:focus { border-color: @accent@; }
 QComboBox::drop-down { width: 22px; border: none; }
 QComboBox::down-arrow { image: url(@ARROW@); width: 10px; height: 10px; }
 QComboBox QAbstractItemView {
     background: @surface@; border: 1px solid @line@; outline: none;
-    selection-background-color: @ink800@; selection-color: #FFFFFF; padding: 2px;
+    selection-background-color: @accentTint@; selection-color: @text@; padding: 3px;
 }
 
 /* ---------- списки, таблицы, деревья ---------- */
 QTableView, QTreeView, QListView {
-    background: @surface@; alternate-background-color: #FAF8F3; border: 1px solid @line@; border-radius: 4px;
-    gridline-color: @line2@; selection-background-color: @ink700@; selection-color: #FFFFFF; outline: none;
+    background: @surface@; border: 1px solid @line@; border-radius: 8px;
+    gridline-color: @line2@; selection-background-color: @accent@; selection-color: #FFFFFF; outline: none;
 }
-QTableView::item:hover, QTreeView::item:hover, QListView::item:hover { background: @ink50@; }
-QTableView::item:selected, QTreeView::item:selected, QListView::item:selected { background: @ink700@; color: #FFFFFF; }
-QTableView QTableCornerButton::section { background: @paper2@; border: none; }
-QHeaderView { background: @paper2@; }
+/* у таблиц правила ::item не задаются: иначе Qt перестаёт показывать цвета строк (цепочки дел, скорые заседания) */
+QTreeView::item:hover, QListView::item:hover { background: @raised@; }
+QTreeView::item:selected, QListView::item:selected { background: @accent@; color: #FFFFFF; }
+QTableView QTableCornerButton::section { background: @raised@; border: none; }
+QHeaderView { background: @raised@; border: none; border-top-left-radius: 8px; border-top-right-radius: 8px;
+    qproperty-defaultAlignment: "AlignLeft|AlignVCenter"; }
 QHeaderView::section {
-    background: @paper2@; color: @ink700@; font-weight: 600;
-    border: none; border-right: 1px solid @line@; border-bottom: 1px solid @line@;
-    padding: 5px 5px;
+    background: @raised@; color: @muted@; font-weight: 600;
+    border: none; border-bottom: 1px solid @line@; border-right: 1px solid @line2@;
+    padding: 6px 6px;
 }
-QHeaderView::section:hover { background: @ink100@; }
-QHeaderView::section:checked { background: @paper2@; }
+QHeaderView::section:hover { background: @pane@; color: @text@; }
 
 /* ---------- полосы прокрутки ---------- */
-QScrollBar:vertical { background: transparent; width: 11px; margin: 2px; }
-QScrollBar:horizontal { background: transparent; height: 11px; margin: 2px; }
-QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: @ink300@; border-radius: 3px; min-height: 28px; min-width: 28px; }
-QScrollBar::handle:hover { background: @ink500@; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: #C3C8D0; border-radius: 3px; min-height: 28px; min-width: 28px; }
+QScrollBar::handle:hover { background: @subtle@; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; background: none; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 /* ---------- группы, флажки, шкала выполнения ---------- */
 QGroupBox {
     background: @surface@; border: 1px solid @line@; border-radius: 8px;
-    margin-top: 16px; padding: 12px 8px 8px 8px;
+    margin-top: 22px; padding: 12px 10px 10px 10px; font-weight: 600;
 }
-QGroupBox::title {
-    subcontrol-origin: margin; left: 12px; padding: 0 6px; color: @wax600@; font-weight: 700;
-}
+QGroupBox::title { subcontrol-origin: margin; left: 2px; padding: 0 0 4px 0; color: @text@; }
+QGroupBox QWidget { font-weight: 400; }
 QCheckBox, QRadioButton { spacing: 7px; }
 QCheckBox::indicator, QTreeView::indicator, QListView::indicator {
-    width: 14px; height: 14px; border: 2px solid @ink500@; border-radius: 4px; background: @surface@;
+    width: 14px; height: 14px; border: 1px solid @muted@; border-radius: 4px; background: @surface@;
 }
-QCheckBox::indicator:hover, QTreeView::indicator:hover { border-color: @wax600@; }
+QCheckBox::indicator:hover, QTreeView::indicator:hover { border-color: @accent@; }
 QCheckBox::indicator:checked, QTreeView::indicator:checked, QListView::indicator:checked {
-    background: @ink800@; border-color: @ink800@; image: url(@CHECK@);
+    background: @accent@; border-color: @accent@; image: url(@CHECK@);
 }
-QTreeView::indicator:indeterminate { background: @ink500@; border-color: @ink500@; image: url(@PART@); }
-QCheckBox::indicator:disabled { background: @paper2@; border-color: @line@; }
-QRadioButton::indicator { width: 14px; height: 14px; border: 2px solid @ink500@; border-radius: 8px; background: @surface@; }
+QTreeView::indicator:indeterminate { background: @accent@; border-color: @accent@; image: url(@PART@); }
+QCheckBox::indicator:disabled { background: @raised@; border-color: @line@; }
+QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @muted@; border-radius: 8px; background: @surface@; }
 QRadioButton::indicator:checked { background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
-    stop:0 @wax600@, stop:0.45 @wax600@, stop:0.55 @surface@, stop:1 @surface@); border-color: @wax600@; }
-QScrollArea, QScrollArea > QWidget > QWidget { background: @paper@; }
-QProgressBar { border: none; border-radius: 4px; background: @ink100@; text-align: center; height: 8px; color: @ink800@; }
-QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 @wax700@, stop:1 @wax500@); border-radius: 4px; }
+    stop:0 @accent@, stop:0.45 @accent@, stop:0.55 @surface@, stop:1 @surface@); border-color: @accent@; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: @canvas@; }
+QProgressBar { border: none; border-radius: 3px; background: @line2@; text-align: center; height: 6px; color: @text@; }
+QProgressBar::chunk { background: @accent@; border-radius: 3px; }
 QSplitter::handle { background: @line@; }
-QToolTip { background: @ink800@; color: #FFFFFF; border: 1px solid @brass500@; padding: 5px 7px; border-radius: 4px; }
-QMenu { background: @surface@; border: 1px solid @line@; padding: 4px; }
-QMenu::item { padding: 5px 22px 5px 24px; border-radius: 4px; }
-QMenu::item:selected { background: @ink800@; color: #FFFFFF; }
-QMenu::separator { height: 1px; background: @line@; margin: 4px 8px; }
-QMenu::section { color: @wax600@; font-weight: 700; padding: 4px 10px; }
-QMessageBox QLabel { color: @text@; }
+QToolTip { background: @text@; color: #FFFFFF; border: none; padding: 5px 8px; border-radius: 4px; }
+QMenu { background: @surface@; border: 1px solid @line@; padding: 4px; border-radius: 8px; }
+QMenu::item { padding: 5px 22px 5px 26px; border-radius: 4px; }
+QMenu::item:selected { background: @pane@; color: @text@; }
+QMenu::separator { height: 1px; background: @line2@; margin: 4px 8px; }
+QMenu::section { color: @muted@; font-weight: 600; padding: 4px 10px; }
+
+/* ---------- пустое состояние списков ---------- */
+QLabel#emptyState { color: @muted@; background: transparent; font-size: 10pt; }
 
 /* ---------- боковая панель действий ---------- */
-QFrame#taskpane {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @ink800@, stop:1 @ink900@);
-    border: none; border-right: 1px solid @ink900@;
-}
+QFrame#taskpane { background: @pane@; border: none; border-right: 1px solid @line@; }
 QFrame#taskpane QScrollArea, QFrame#taskpane QScrollArea > QWidget > QWidget { background: transparent; border: none; }
-QFrame#taskpane QScrollBar::handle:vertical { background: @ink500@; }
 QLabel.tpHeader, QLabel.tpHeaderMain {
-    background: transparent; color: @brass300@; font-size: 7.5pt; font-weight: 700; padding: 2px 8px 5px 8px;
-    border-bottom: 1px solid rgba(217, 190, 120, 0.28);
+    background: transparent; color: @muted@; font-weight: 600; padding: 0 8px 4px 8px;
 }
 QFrame.tpBody, QFrame.tpBodyMain { background: transparent; border: none; }
 QPushButton.tpLink {
-    background: transparent; border: none; border-left: 3px solid transparent; border-radius: 0px;
-    color: #E4E7F0; text-align: left; padding: 5px 6px 5px 7px; min-height: 16px;
+    background: transparent; border: none; border-radius: 4px;
+    color: @text@; text-align: left; padding: 5px 8px; min-height: 16px;
 }
-QPushButton.tpLink:hover { background: rgba(255, 255, 255, 0.07); color: #FFFFFF; border-left: 3px solid @wax500@; }
-QPushButton.tpLink:pressed { background: rgba(255, 255, 255, 0.12); }
+QPushButton.tpLink:hover { background: @paneHover@; }
+QPushButton.tpLink:pressed { background: @line@; }
+QPushButton.tpLink:focus { border: 1px solid @accent@; }
 QLabel.tpText {
-    background: @paper@; color: @text@; border-radius: 6px; padding: 8px 9px; border-left: 3px solid @brass500@;
+    background: @surface@; color: @text@; border: 1px solid @line@; border-radius: 8px; padding: 10px;
 }
 """
 
-# цвета, которые окна программы используют в своих таблицах (у каждого оформления — свои)
+# цвета, которые окна программы используют в своих таблицах (у каждого оформления свои)
 TOKENS = {
-    "xp": {"soon": "#FFE38A", "archived": "#888888", "error_text": "#B00000"},
-    "seal": {"soon": PALETTE["brass100"], "archived": "#9A9588", "error_text": PALETTE["wax600"]},
-    "standard": {"soon": "#FFE38A", "archived": "#888888", "error_text": "#B00000"},
+    "xp": {"soon": "#FFE38A", "archived": "#888888", "error_text": "#B00000",
+           "check_partial": "#FFE0B2", "check_error": "#F8C8C8"},
+    "brand": {"soon": PALETTE["warningTint"], "archived": PALETTE["subtle"], "error_text": PALETTE["danger"],
+              "check_partial": PALETTE["warningTint"], "check_error": PALETTE["dangerTint"]},
+    "standard": {"soon": "#FFE38A", "archived": "#888888", "error_text": "#B00000",
+                 "check_partial": "#FFE0B2", "check_error": "#F8C8C8"},
 }
-_current = "seal"
+LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
+_current = "brand"
+
+# журнал изменений в фирменном оформлении: четыре смысловые группы вместо полутора десятков оттенков
+_KIND_GROUPS = {
+    "ok": ("Судебный акт", "Результат рассмотрения", "Проверка восстановлена", "Исполнительный лист"),
+    "warn": ("Назначено заседание", "Дата заседания", "Обжалование"),
+    "danger": ("Удалено событие", "Судебный акт снят с публикации", "Ошибка", "Сбой проверки"),
+    "info": ("Изменено событие", "Судья", "Состояние дела", "Участники"),
+}
+_KIND_TINT = {"ok": PALETTE["accentTint"], "warn": PALETTE["warningTint"], "danger": PALETTE["dangerTint"],
+              "info": PALETTE["infoTint"]}
+
+
+def normalize(name):
+    name = LEGACY.get(name, name)
+    return name if name in TOKENS else "brand"
 
 
 def current():
@@ -323,28 +344,61 @@ def token(key):
 
 
 def has_taskpane(name=None):
-    return (name or _current) in ("xp", "seal")
+    return normalize(name or _current) in ("xp", "brand")
 
 
-def _seal_qss():
-    s = SEAL_QSS
+def kind_color(kind, fallback=None):
+    """Фон строки журнала для вида изменения: в фирменном оформлении по смысловой группе."""
+    if _current != "brand":
+        return fallback
+    for group, kinds in _KIND_GROUPS.items():
+        if kind in kinds:
+            return _KIND_TINT[group]
+    return None
+
+
+_LEGACY_TINTS = {
+    "danger": ("#F4B8B8", "#F8C8C8", "#FBE3E3", "#F9D9D9"),
+    "warnStrong": ("#FFD59A",),
+    "warn": ("#FFF3C4", "#FFE7B8", "#FFE38A", "#FFE0B2"),
+    "ok": ("#DCEFD8", "#E3F4E1", "#D9F0D3", "#D5EBD0"),
+    "info": ("#D5E8F7", "#E8EEFB", "#DDEFF7", "#E0F2F4", "#F1E6FA", "#E6E1F7", "#F6EEDF"),
+    "muted": ("#555", "#555555", "#888888"),
+}
+_BRAND_TINTS = {"danger": PALETTE["dangerTint"], "warnStrong": "#FFE2A3", "warn": PALETTE["warningTint"],
+                "ok": PALETTE["accentTint"], "info": PALETTE["infoTint"], "muted": PALETTE["muted"]}
+
+
+def tint(color):
+    """Цвет из окон программы, приведённый к фирменной гамме (в других оформлениях возвращается как есть)."""
+    if _current != "brand" or not color:
+        return color
+    c = color.upper()
+    for group, olds in _LEGACY_TINTS.items():
+        if c in olds:
+            return _BRAND_TINTS[group]
+    return color
+
+
+def _brand_qss():
+    s = BRAND_QSS
     for k in sorted(PALETTE, key=len, reverse=True):
         s = s.replace(f"@{k}@", PALETTE[k])
     return s
 
 
-def _seal_images():
+def _brand_images():
     from .icons import save_png
     from .paths import app_dir
     d = app_dir() / "theme"
     d.mkdir(exist_ok=True)
     svgs = {
-        "seal_arrow": f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" '
-                      f'stroke="{PALETTE["ink700"]}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        "seal_check": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.6 6.2l2.3 2.3 4.5-5" fill="none" '
-                      'stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        "seal_part": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M3 6h6" stroke="#FFFFFF" '
-                     'stroke-width="1.8" stroke-linecap="round"/></svg>',
+        "brand_arrow": f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" '
+                       f'stroke="{PALETTE["text2"]}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "brand_check": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.6 6.2l2.3 2.3 4.5-5" fill="none" '
+                       'stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "brand_part": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M3 6h6" stroke="#FFFFFF" '
+                      'stroke-width="1.6" stroke-linecap="round"/></svg>',
     }
     out = {}
     for name, svg in svgs.items():
@@ -382,20 +436,20 @@ def _images():
     return out
 
 
-def apply(app, name="xp"):
-    """name: 'seal' — фирменное «Сургуч и чернила»; 'xp' — Windows XP; 'standard' — стандартное оформление системы."""
+def apply(app, name="brand"):
+    """name: 'brand' — фирменное; 'xp' — Windows XP; 'standard' — стандартное оформление системы."""
     global _current
     from PySide6.QtGui import QFont
-    _current = name if name in TOKENS else "seal"
+    _current = normalize(name)
     name = _current
-    if name == "seal":
+    if name == "brand":
         app.setStyle("Fusion")
         app.setFont(QFont("Segoe UI", 9))
-        qss = _seal_qss()
+        qss = _brand_qss()
         try:
-            im = _seal_images()
-            qss = qss.replace("@ARROW@", im["seal_arrow"]).replace("@CHECK@", im["seal_check"]).replace("@PART@", im["seal_part"])
-        except Exception:  # noqa — без значков оформление всё равно применяется
+            im = _brand_images()
+            qss = qss.replace("@ARROW@", im["brand_arrow"]).replace("@CHECK@", im["brand_check"]).replace("@PART@", im["brand_part"])
+        except Exception:  # noqa: без значков оформление всё равно применяется
             qss = qss.replace("image: url(@ARROW@);", "").replace("image: url(@CHECK@);", "").replace("image: url(@PART@);", "")
         app.setStyleSheet(qss)
     elif name == "xp":

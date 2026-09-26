@@ -75,6 +75,9 @@ def date_key(s, empty="9999"):
 
 
 CHECK_MARKS = {"ok": ("✓", None), "partial": ("⚠ частично", "#FFE0B2"), "error": ("✗ сбой", "#F8C8C8")}
+# фирменное оформление: значок вместо символа; (значок, цвет, надпись, фон из theme.TOKENS)
+CHECK_ICONS = {"ok": ("ok", "#177A5C", "", None), "partial": ("partial", "#8A5300", "частично", "check_partial"),
+               "error": ("error", "#B42318", "сбой", "check_error")}
 CASE_COLUMNS = [c[1] for c in COLUMNS]
 HEADER_KEY = "cases_header_v2"
 
@@ -128,7 +131,12 @@ class CasesTab(QWidget):
                                  ("В Excel", self.export_excel, "excel")]:
             if text is None:
                 tb.addSeparator(); continue
-            a = QAction(icons.icon(icon), text, self); a.triggered.connect(slot); tb.addAction(a)
+            brand_primary = theme.current() == "brand" and icon == "add"
+            a = QAction(icons.icon(icon, "#FFFFFF") if brand_primary else icons.icon(icon), text, self)
+            a.triggered.connect(slot); tb.addAction(a)
+            if brand_primary:
+                tb.widgetForAction(a).setObjectName("primaryAction")   # единственное главное действие окна
+        self.tb = tb
         self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
         tb2 = QToolBar()
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
@@ -162,7 +170,7 @@ class CasesTab(QWidget):
         self.filter.setMinimumWidth(220)
         for cb in (self.cat, self.state_f, self.sort_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); cb.setMinimumContentsLength(16)
-        fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.current() == "seal" else (4, 2, 4, 2)))
+        fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.current() == "brand" else (4, 2, 4, 2)))
         fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
         fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
         fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
@@ -179,8 +187,11 @@ class CasesTab(QWidget):
         hdr.customContextMenuRequested.connect(self.header_menu)
         hdr.setToolTip("Щелчок — сортировка; перетаскивание — порядок столбцов; правая кнопка — выбор столбцов")
         self.table.verticalHeader().setVisible(False)
-        if theme.current() == "seal":
+        if theme.current() == "brand":
             self.table.verticalHeader().setDefaultSectionSize(36)
+            hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        from .ui_common import EmptyState
+        self.empty = EmptyState(self.table)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.doubleClicked.connect(self.edit_case)
@@ -233,6 +244,15 @@ class CasesTab(QWidget):
             pane.finish()
             outer.addWidget(pane.frame)
             tb2.setVisible(False)    # те же действия — на панели задач
+            self.pane = pane
+            if theme.current() == "brand":
+                hidden = self.db.get_setting("pane_hidden") == "1"
+                pane.frame.setVisible(not hidden)
+                tg = QAction(icons.icon("pane_show" if hidden else "pane_hide"), "", self)
+                tg.setToolTip("Показать или скрыть боковую панель действий")
+                tg.triggered.connect(lambda: self._toggle_pane(tg))
+                first = tb.actions()[0]
+                tb.insertAction(first, tg); tb.insertSeparator(first)
             self.table.itemSelectionChanged.connect(self.show_details)
         outer.addWidget(right)
         self.refresh()
@@ -283,7 +303,7 @@ class CasesTab(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
-        from . import theme
+        from . import icons, theme
         spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
         empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
         for r, c in enumerate(rows):
@@ -330,6 +350,10 @@ class CasesTab(QWidget):
             ci = [x[0] for x in COLUMNS].index("check")
             mark, color = CHECK_MARKS.get(c["check_status"] or "", ("", None))
             it = self.table.item(r, ci)
+            if theme.current() == "brand" and c["check_status"] in CHECK_ICONS:
+                ic_name, ic_color, label, tok = CHECK_ICONS[c["check_status"]]
+                it.setIcon(icons.icon(ic_name, ic_color)); it.setText(label)
+                color = theme.token(tok) if tok else None
             if color:
                 it.setBackground(QBrush(QColor(color)))
             if c["check_status"] in ("error", "partial"):
@@ -359,6 +383,12 @@ class CasesTab(QWidget):
                                                  "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
         self.table.setSortingEnabled(True)
         self._apply_sort(refresh=False)
+        if not rows:
+            self.empty.show_text("Дел пока нет.\nДобавьте первое дело кнопкой «Добавить дело» (Ctrl+N)."
+                                 if not allc else "Нет дел, подходящих под условия отбора.\n"
+                                 "Очистите поле «Найти» или выберите другое значение в списке «Показать».")
+        else:
+            self.empty.hide()
         if self.details is not None:
             self.show_details()
         if self.on_stats:
@@ -370,6 +400,13 @@ class CasesTab(QWidget):
                 if d is not None and d.isValid() and d >= now and now.daysTo(d) <= 7:
                     week += 1
             self.on_stats(len(live), week, failed)
+
+    def _toggle_pane(self, action):
+        from . import icons
+        vis = not self.pane.frame.isVisible()
+        self.pane.frame.setVisible(vis)
+        action.setIcon(icons.icon("pane_hide" if vis else "pane_show"))
+        self.db.set_setting("pane_hidden", "0" if vis else "1")
 
     def _state_changed(self, *_):
         self.db.set_setting("cases_state_filter", self.state_f.currentData())
@@ -900,6 +937,7 @@ class ChangesTab(QWidget):
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def refresh(self):
+        from . import theme
         want = self.kind.currentText() if self.kind.currentIndex() > 0 else None
         q = self.find.text().strip().lower()
         rows = []
@@ -920,8 +958,9 @@ class ChangesTab(QWidget):
                 it = ro_item(v, ch["case_id"])
                 if col == 4:
                     f = it.font(); f.setBold(True); it.setFont(f)
-                if k in KIND_COLORS:
-                    it.setBackground(QBrush(QColor(KIND_COLORS[k])))
+                bg = theme.kind_color(k, KIND_COLORS.get(k))
+                if bg:
+                    it.setBackground(QBrush(QColor(bg)))
                 if col == 5:
                     it.setToolTip(text)
                 self.table.setItem(r, col, it)
@@ -955,19 +994,21 @@ class MainWindow(QMainWindow):
         self.changes_tab.open_case = self.open_case_from_journal
         from . import icons, theme
         from PySide6.QtCore import QSize
-        seal = theme.current() == "seal"
+        brand = theme.current() == "brand"
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
                     "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
-        self.tabs.setIconSize(QSize(18, 18) if seal else QSize(16, 16))
-        if seal:
+        self.tabs.setIconSize(QSize(16, 16))
+        if brand:
+            self.tabs.setDocumentMode(True)
             central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
             cl.addWidget(self._brand_bar()); cl.addWidget(self.tabs)
             self.setCentralWidget(central)
             self.cases_tab.on_stats = self._show_stats
             self.cases_tab.refresh()
+            self.cases_tab.table.setFocus()
         else:
             self.setCentralWidget(self.tabs)
         self.statusBar().showMessage("Готово")
@@ -981,25 +1022,22 @@ class MainWindow(QMainWindow):
         self._announce_update()
 
     def _brand_bar(self):
-        """Фирменная полоса: эмблема, название и сводка по делам (щелчок по сводке — отбор дел в реестре)."""
+        """Полоса с эмблемой, названием и сводкой по делам (щелчок по сводке отбирает дела в реестре)."""
         from PySide6.QtWidgets import QFrame
         from . import icons
-        bar = QFrame(); bar.setObjectName("brandbar"); bar.setFixedHeight(58)
-        h = QHBoxLayout(bar); h.setContentsMargins(16, 6, 16, 6); h.setSpacing(12)
-        logo = QLabel(); pm = icons.logo_pixmap(84); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
+        bar = QFrame(); bar.setObjectName("brandbar"); bar.setFixedHeight(52)
+        h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
+        logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
-        tv = QVBoxLayout(); tv.setSpacing(0); tv.setContentsMargins(0, 0, 0, 0)
         title = QLabel("Мониторинг судебных дел"); title.setObjectName("brandTitle")
-        sub = QLabel(f"реестр дел · сайты судов · уведомления  —  версия {__version__}"); sub.setObjectName("brandSub")
-        for lbl in (title, sub):
-            lbl.setProperty("nowrap", True); lbl.setWordWrap(False)
-        tv.addStretch(); tv.addWidget(title); tv.addWidget(sub); tv.addStretch()
-        h.addLayout(tv); h.addStretch()
+        title.setProperty("nowrap", True); title.setWordWrap(False)
+        h.addWidget(title); h.addStretch()
         self._chips = {}
-        for key, cls, tip, filt in (("active", "chip", "Дела на контроле (без архива) — показать все, кроме архива", "active"),
-                                    ("week", "chipBrass", "Заседания в ближайшие 7 дней — показать дела, требующие контроля", "control"),
-                                    ("failed", "chipWax", "Дела со сбоем последней проверки — показать их", "failed")):
+        for key, cls, tip, filt in (("active", "stat", "Показать все дела, кроме архива", "active"),
+                                    ("week", "statWarn", "Заседания в ближайшие 7 дней. Показать дела, требующие контроля", "control"),
+                                    ("failed", "statDanger", "Показать дела со сбоем последней проверки", "failed")):
             b = QPushButton(); b.setProperty("class", cls); b.setCursor(Qt.PointingHandCursor); b.setToolTip(tip)
+            b.setFocusPolicy(Qt.TabFocus)
             b.clicked.connect(lambda _=False, f=filt: self._filter_from_chip(f))
             h.addWidget(b); self._chips[key] = b
         return bar
