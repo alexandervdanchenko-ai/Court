@@ -16,7 +16,14 @@ SERVER_NAME = f"CourtMonitor-{getpass.getuser()}"
 
 
 def excepthook(exc_type, exc, tb):
+    from courtmon import actionlog
     from courtmon.tg_api import scrub
+    actionlog.record(f"ОШИБКА: {exc_type.__name__}: {scrub(exc)}")
+    report = None
+    try:
+        report = actionlog.write_report(exc_type, exc, tb)
+    except Exception:  # noqa
+        pass
     from datetime import datetime
     from courtmon import __version__
     text = f"{datetime.now():%Y-%m-%d %H:%M:%S} версия {__version__}\n" + \
@@ -33,8 +40,23 @@ def excepthook(exc_type, exc, tb):
         where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
     except Exception:  # noqa
         pass
-    QMessageBox.critical(None, "Ошибка", "Произошла ошибка. Подробности записаны в файл error.log "
-                         f"в рабочей папке программы ({app_dir()}).\n\n{exc_type.__name__}: {scrub(exc)}{where}")
+    box = QMessageBox(QMessageBox.Critical, "Ошибка",
+                      f"Произошла ошибка.\n\n{exc_type.__name__}: {scrub(exc)}{where}\n\n"
+                      + (f"Отчёт об ошибке и действиях, которые ей предшествовали, сохранён в файл:\n{report}\n\n"
+                         "Пришлите этот файл разработчику." if report else
+                         f"Подробности записаны в файл error.log в папке {app_dir()}."))
+    if report:
+        open_btn = box.addButton("Открыть отчёт", QMessageBox.ActionRole)
+        folder_btn = box.addButton("Открыть папку отчётов", QMessageBox.ActionRole)
+    box.addButton(QMessageBox.Close)
+    box.exec()
+    if report:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(report)))
+        elif box.clickedButton() is folder_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(report.parent)))
 
 
 def already_running() -> bool:
@@ -67,6 +89,10 @@ def main():
     app.setWindowIcon(icons.app_icon())
     if already_running():
         return 0
+    from courtmon import actionlog
+    previous_crash = actionlog.setup(app_dir())
+    actionlog.install_qt(app)
+    app.aboutToQuit.connect(actionlog.shutdown)
     QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
     server = QLocalServer()
     server.listen(SERVER_NAME)
@@ -79,6 +105,7 @@ def main():
     from courtmon import theme
     from courtmon.service import setting
     theme.apply(app, setting(db, "theme"))
+    actionlog.set_theme(setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     w = MainWindow(db)
 
@@ -93,6 +120,10 @@ def main():
         w.show()
     if restored:
         QMessageBox.information(w, "Восстановление базы", restored)
+    if previous_crash:
+        QMessageBox.information(w, "Программа была аварийно завершена",
+                                "При прошлом запуске программа аварийно завершилась. Отчёт о сбое и действиях, "
+                                f"которые ему предшествовали, сохранён в файл:\n{previous_crash}\n\nПришлите этот файл разработчику.")
     if "--after-update" in sys.argv:
         from PySide6.QtCore import QTimer
         from courtmon import __version__

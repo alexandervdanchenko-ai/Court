@@ -232,6 +232,13 @@ class SettingsTab(QWidget):
                       "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
         info.setTextFormat(Qt.RichText); info.setWordWrap(True)
         lay.addWidget(info)
+        eb = QPushButton("Открыть папку отчётов об ошибках")
+        def _open_reports():
+            from . import actionlog
+            actionlog.reports_dir().mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(actionlog.reports_dir())))
+        eb.clicked.connect(_open_reports)
+        lay.addWidget(eb, alignment=Qt.AlignLeft)
         ob = QPushButton("Открыть рабочую папку")
         ob.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
         lay.addWidget(ob, alignment=Qt.AlignLeft); lay.addStretch()

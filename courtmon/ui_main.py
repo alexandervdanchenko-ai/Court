@@ -1099,6 +1099,9 @@ class MainWindow(QMainWindow):
         from . import theme
         if key == theme.current():
             return
+        from . import actionlog
+        actionlog.record(f"Смена оформления: «{theme.current()}» → «{key}»")
+        actionlog.set_theme(key)
         self.db.set_setting("theme", key)
         theme.apply(QApplication.instance(), key)
         title = dict(theme.choices()).get(key, key)

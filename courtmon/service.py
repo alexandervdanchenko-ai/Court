@@ -180,12 +180,17 @@ class Service(QObject):
         if self._running_check:
             return False
         self._running_check = True
+        from . import actionlog
+        actionlog.record(f"Проверка дел начата ({source}): дел {len(ids)}")
         chain = setting(self.db, "auto_chain") == "1"
 
         def work():
             try:
                 res = botmod.run_checks(ids)
                 res["source"] = source
+                from . import actionlog
+                actionlog.record(f"Проверка дел завершена: проверено {res['checked']}, изменений {len(res['changes'])}, "
+                                 f"ошибок {len(res['errors'])}" + ("; " + "; ".join(res["errors"][:5]) if res["errors"] else ""))
                 if source.startswith("по расписанию") and chain:
                     try:
                         botmod.auto_chain(res)

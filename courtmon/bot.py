@@ -87,6 +87,11 @@ LOG_LIMIT = 2 * 1024 * 1024   # при превышении bot.log переим
 
 def log(text):
     try:
+        from . import actionlog
+        actionlog.record("Фоновая служба: " + str(text)[:500])
+    except Exception:  # noqa
+        pass
+    try:
         p = app_dir() / "bot.log"
         if p.exists() and p.stat().st_size > LOG_LIMIT:
             old = p.with_name("bot.log.1")
