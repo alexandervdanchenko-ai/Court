@@ -19,7 +19,7 @@ DEFAULTS = {
     "notify_windows": "1",
     "close_to_tray": "1",
     "auto_chain": "1",
-    "theme": "xp",
+    "theme": "seal",
     "auto_update": "1",
     "auto_install": "1",
     "browser": "chrome",

@@ -111,22 +111,23 @@ class CasesTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.svc = service
-        from PySide6.QtWidgets import QStyle
-        st = self.style()
-        tb = QToolBar(); tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        for text, slot, icon in [("Добавить дело", self.add_case, QStyle.SP_FileDialogNewFolder),
-                                 ("Добавить несколько…", self.add_many, QStyle.SP_FileDialogListView),
-                                 ("Изменить", self.edit_case, QStyle.SP_FileDialogDetailedView),
-                                 ("Удалить", self.delete_case, QStyle.SP_TrashIcon), (None, None, None),
-                                 ("Проверить все", self.check_all, QStyle.SP_BrowserReload),
-                                 ("Поиск", self.search_cases, QStyle.SP_FileDialogContentsView),
-                                 ("ИИ-помощник", self.ai_helper, QStyle.SP_MessageBoxQuestion), (None, None, None),
-                                 ("Папка дела", self.open_folder, QStyle.SP_DirOpenIcon),
-                                 ("На сайте суда", self.open_url, QStyle.SP_DriveNetIcon),
-                                 ("В Excel", self.export_excel, QStyle.SP_DialogSaveButton)]:
+        from PySide6.QtCore import QSize
+        from . import icons, theme
+        tb = QToolBar(); tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); tb.setIconSize(QSize(18, 18))
+        for text, slot, icon in [("Добавить дело", self.add_case, "add"),
+                                 ("Добавить несколько…", self.add_many, "add_many"),
+                                 ("Изменить", self.edit_case, "edit"),
+                                 ("Удалить", self.delete_case, "delete"), (None, None, None),
+                                 ("Проверить все", self.check_all, "refresh"),
+                                 ("Поиск", self.search_cases, "search"),
+                                 ("ИИ-помощник", self.ai_helper, "ai"), (None, None, None),
+                                 ("Папка дела", self.open_folder, "folder"),
+                                 ("На сайте суда", self.open_url, "web"),
+                                 ("В Excel", self.export_excel, "excel")]:
             if text is None:
                 tb.addSeparator(); continue
-            a = QAction(st.standardIcon(icon), text, self); a.triggered.connect(slot); tb.addAction(a)
+            a = QAction(icons.icon(icon), text, self); a.triggered.connect(slot); tb.addAction(a)
+        self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
         tb2 = QToolBar()
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
@@ -156,7 +157,10 @@ class CasesTab(QWidget):
             self.sort_f.addItem(label, key)
         self.sort_f.setToolTip("Порядок строк; также можно щёлкнуть по заголовку любого столбца")
         self.sort_f.currentIndexChanged.connect(self._apply_sort)
-        fl = QHBoxLayout(); fl.setContentsMargins(4, 2, 4, 2)
+        self.filter.setMinimumWidth(220)
+        for cb in (self.cat, self.state_f, self.sort_f):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); cb.setMinimumContentsLength(16)
+        fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.current() == "seal" else (4, 2, 4, 2)))
         fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
         fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
         fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
@@ -173,6 +177,8 @@ class CasesTab(QWidget):
         hdr.customContextMenuRequested.connect(self.header_menu)
         hdr.setToolTip("Щелчок — сортировка; перетаскивание — порядок столбцов; правая кнопка — выбор столбцов")
         self.table.verticalHeader().setVisible(False)
+        if theme.current() == "seal":
+            self.table.verticalHeader().setDefaultSectionSize(36)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.doubleClicked.connect(self.edit_case)
@@ -201,19 +207,26 @@ class CasesTab(QWidget):
         rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.table)
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
-        if setting(db, "theme") == "xp":
+        if theme.has_taskpane(setting(db, "theme")):
             pane = TaskPane()
-            pane.add_group("Работа с делами", [("Добавить дело", self.add_case), ("Добавить несколько дел", self.add_many),
-                                               ("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
-                                               ("Цепочка дела", self.show_chain), ("ИИ-помощник по делу", self.ai_helper),
-                                               ("Удалить дело", self.delete_case)], main=True)
-            pane.add_group("Сайты судов", [("Проверить все дела", self.check_all), ("Проверить выбранное", self.check_selected),
-                                           ("Найти во всех инстанциях", self.find_appeal),
-                                           ("Найти карточку на сайте", self.find_card), ("Поиск дел по фамилии", self.search_cases)])
-            pane.add_group("Связи", [("Связать с делом…", self.link_case), ("Отвязать от цепочки", self.unlink_case),
-                                     ("В архив / из архива", self.toggle_archive)])
-            pane.add_group("Другие места", [("Папка дела", self.open_folder), ("Открыть на сайте суда", self.open_url),
-                                            ("Выгрузить в Excel", self.export_excel)])
+            pane.add_group("Работа с делами", [("Добавить дело", self.add_case, "add"),
+                                               ("Добавить несколько дел", self.add_many, "add_many"),
+                                               ("Изменить карточку", self.edit_case, "edit"),
+                                               ("Движение дела", self.show_events, "events"),
+                                               ("Цепочка дела", self.show_chain, "instances"),
+                                               ("ИИ-помощник по делу", self.ai_helper, "ai"),
+                                               ("Удалить дело", self.delete_case, "delete")], main=True)
+            pane.add_group("Сайты судов", [("Проверить все дела", self.check_all, "refresh"),
+                                           ("Проверить выбранное", self.check_selected, "check_one"),
+                                           ("Найти во всех инстанциях", self.find_appeal, "courts"),
+                                           ("Найти карточку на сайте", self.find_card, "find_card"),
+                                           ("Поиск дел по фамилии", self.search_cases, "search")])
+            pane.add_group("Связи", [("Связать с делом…", self.link_case, "link"),
+                                     ("Отвязать от цепочки", self.unlink_case, "unlink"),
+                                     ("В архив / из архива", self.toggle_archive, "archive")])
+            pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
+                                            ("Открыть на сайте суда", self.open_url, "web"),
+                                            ("Выгрузить в Excel", self.export_excel, "excel")])
             self.details = pane.add_details()
             pane.finish()
             outer.addWidget(pane.frame)
@@ -266,6 +279,7 @@ class CasesTab(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
+        from . import theme
         spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
         empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
         for r, c in enumerate(rows):
@@ -320,10 +334,10 @@ class CasesTab(QWidget):
                 it.setToolTip(f"Последняя проверка прошла полностью: {c['last_ok'] or c['last_checked'] or ''}")
             if (c["state"] or "") == "Архив":
                 for col in range(len(COLUMNS)):
-                    self.table.item(r, col).setForeground(QBrush(QColor("#888888")))
+                    self.table.item(r, col).setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
             if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
                 it = self.table.item(r, 0)
-                it.setBackground(QBrush(QColor("#FFE38A")))
+                it.setBackground(QBrush(QColor(theme.token("soon") or "#FFE38A")))
                 f = it.font(); f.setBold(True); it.setFont(f)
                 it.setToolTip("Заседание в ближайшие 7 дней")
             if basis.get(c["id"]) == "heur":
@@ -333,6 +347,15 @@ class CasesTab(QWidget):
         self._apply_sort(refresh=False)
         if self.details is not None:
             self.show_details()
+        if self.on_stats:
+            failed = sum(1 for c in allc if c["check_status"] in ("error", "partial") and (c["state"] or "") != "Архив")
+            live = [c for c in allc if (c["state"] or "") != "Архив"]
+            week = 0
+            for c in live:
+                d = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
+                if d is not None and d.isValid() and d >= now and now.daysTo(d) <= 7:
+                    week += 1
+            self.on_stats(len(live), week, failed)
 
     def _state_changed(self, *_):
         self.db.set_setting("cases_state_filter", self.state_f.currentData())
@@ -449,7 +472,8 @@ class CasesTab(QWidget):
             rows.append(f"Рассмотрено: {h(c['decision_date'] or '')} {h(c['result'] or '')}")
         rows.append(f"Проверено: {h(c['last_checked'] or 'не проводилась')}")
         if c["check_status"] in ("error", "partial"):
-            rows.append(f"<span style='color:#B00000'><b>⚠ Сбой проверки:</b> {h(c['check_error'] or '')}</span>")
+            from . import theme
+            rows.append(f"<span style='color:{theme.token('error_text') or '#B00000'}'><b>⚠ Сбой проверки:</b> {h(c['check_error'] or '')}</span>")
         self.details.setText("<br>".join(rows))
 
     def current_id(self):
@@ -905,7 +929,20 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.settings_tab, "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.changes_tab.open_case = self.open_case_from_journal
-        self.setCentralWidget(self.tabs)
+        from . import icons, theme
+        from PySide6.QtCore import QSize
+        seal = theme.current() == "seal"
+        for i, name in enumerate(("cases", "journal", "courts", "settings")):
+            self.tabs.setTabIcon(i, icons.icon(name))
+        self.tabs.setIconSize(QSize(18, 18) if seal else QSize(16, 16))
+        if seal:
+            central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
+            cl.addWidget(self._brand_bar()); cl.addWidget(self.tabs)
+            self.setCentralWidget(central)
+            self.cases_tab.on_stats = self._show_stats
+            self.cases_tab.refresh()
+        else:
+            self.setCentralWidget(self.tabs)
         self.statusBar().showMessage("Готово")
         self._quit = False
         self._make_tray()
@@ -915,6 +952,49 @@ class MainWindow(QMainWindow):
         if db.get_setting("tg_token"):
             self.svc.start_bot()
         self._announce_update()
+
+    def _brand_bar(self):
+        """Фирменная полоса: эмблема, название и сводка по делам (щелчок по сводке — отбор дел в реестре)."""
+        from PySide6.QtWidgets import QFrame
+        from . import icons
+        bar = QFrame(); bar.setObjectName("brandbar"); bar.setFixedHeight(58)
+        h = QHBoxLayout(bar); h.setContentsMargins(16, 6, 16, 6); h.setSpacing(12)
+        logo = QLabel(); pm = icons.logo_pixmap(84); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
+        h.addWidget(logo)
+        tv = QVBoxLayout(); tv.setSpacing(0); tv.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("Мониторинг судебных дел"); title.setObjectName("brandTitle")
+        sub = QLabel(f"реестр дел · сайты судов · уведомления  —  версия {__version__}"); sub.setObjectName("brandSub")
+        for lbl in (title, sub):
+            lbl.setProperty("nowrap", True); lbl.setWordWrap(False)
+        tv.addStretch(); tv.addWidget(title); tv.addWidget(sub); tv.addStretch()
+        h.addLayout(tv); h.addStretch()
+        self._chips = {}
+        for key, cls, tip, filt in (("active", "chip", "Дела на контроле (без архива) — показать все, кроме архива", "active"),
+                                    ("week", "chipBrass", "Заседания в ближайшие 7 дней — показать дела, требующие контроля", "control"),
+                                    ("failed", "chipWax", "Дела со сбоем последней проверки — показать их", "failed")):
+            b = QPushButton(); b.setProperty("class", cls); b.setCursor(Qt.PointingHandCursor); b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, f=filt: self._filter_from_chip(f))
+            h.addWidget(b); self._chips[key] = b
+        return bar
+
+    def _show_stats(self, active, week, failed):
+        if not getattr(self, "_chips", None):
+            return
+        def form(n, one, few, many):
+            n10, n100 = n % 10, n % 100
+            return one if n10 == 1 and n100 != 11 else few if 2 <= n10 <= 4 and not 12 <= n100 <= 14 else many
+        self._chips["active"].setText(f"{active} {form(active, 'дело', 'дела', 'дел')} на контроле")
+        self._chips["week"].setText(f"{week} {form(week, 'заседание', 'заседания', 'заседаний')} за 7 дней")
+        self._chips["week"].setVisible(week > 0)
+        self._chips["failed"].setText(f"{failed} {form(failed, 'сбой', 'сбоя', 'сбоев')} проверки")
+        self._chips["failed"].setVisible(failed > 0)
+
+    def _filter_from_chip(self, key):
+        ct = self.cases_tab
+        self.tabs.setCurrentWidget(ct)
+        i = ct.state_f.findData(key)
+        if i >= 0:
+            ct.state_f.setCurrentIndex(i)
 
     def _announce_update(self):
         """После установки новой версии (в том числе автоматической) — сообщение о том, что изменилось."""
@@ -927,15 +1007,16 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(3000, lambda: self._toast("Мониторинг судебных дел обновлён", msg))
 
     def _make_tray(self):
-        from PySide6.QtWidgets import QMenu, QStyle, QSystemTrayIcon
-        self.tray = QSystemTrayIcon(self.style().standardIcon(QStyle.SP_FileDialogDetailedView), self)
+        from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+        from . import icons
+        self.tray = QSystemTrayIcon(icons.app_icon(), self)
         self.tray.setToolTip("Мониторинг судебных дел")
         m = QMenu()
-        m.addAction("Открыть", self.show_normal)
-        m.addAction("Проверить все дела", self.cases_tab.check_all)
-        m.addAction("Проверить обновления", self.check_updates)
+        m.addAction(icons.icon("open"), "Открыть", self.show_normal)
+        m.addAction(icons.icon("refresh"), "Проверить все дела", self.cases_tab.check_all)
+        m.addAction(icons.icon("update"), "Проверить обновления", self.check_updates)
         m.addSeparator()
-        m.addAction("Выход", self.quit_app)
+        m.addAction(icons.icon("exit"), "Выход", self.quit_app)
         self.tray.setContextMenu(m)
         self.tray.activated.connect(lambda r: self.show_normal() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()

@@ -81,8 +81,11 @@ class SettingsTab(QWidget):
         for w in (self.win_notify, self.to_tray, self.autostart):
             v3.addWidget(w)
         th = QHBoxLayout()
-        self.theme = QComboBox(); self.theme.addItem("Windows XP (проводник)", "xp"); self.theme.addItem("Стандартное", "standard")
-        self.theme.setCurrentIndex(0 if setting(db, "theme") == "xp" else 1)
+        self.theme = QComboBox()
+        self.theme.addItem("Фирменное «Сургуч и чернила»", "seal")
+        self.theme.addItem("Windows XP (проводник)", "xp")
+        self.theme.addItem("Стандартное", "standard")
+        self.theme.setCurrentIndex(max(0, self.theme.findData(setting(db, "theme"))))
         th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
         v3.addLayout(th)
         from . import browser
@@ -324,8 +327,8 @@ class SettingsTab(QWidget):
             from PySide6.QtWidgets import QApplication
             from . import theme
             theme.apply(QApplication.instance(), self.theme.currentData())
-            QMessageBox.information(self, "Оформление", "Оформление применено. Панель задач слева на вкладке «Дела» "
-                                    "появится или исчезнет после перезапуска программы.")
+            QMessageBox.information(self, "Оформление", "Оформление применено. Боковая панель действий, фирменная полоса "
+                                    "и значки полностью обновятся после перезапуска программы.")
         try:
             set_autostart(self.autostart.isChecked())
         except OSError as ex:

@@ -51,6 +51,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
+    from courtmon import icons
+    app.setWindowIcon(icons.app_icon())
     if already_running():
         return 0
     QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал

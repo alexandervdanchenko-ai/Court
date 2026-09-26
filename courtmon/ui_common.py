@@ -9,6 +9,8 @@ PLATFORM_TITLE = {"mos-gorsud": "mos-gorsud.ru", "sudrf": "sudrf.ru"}
 def fit_to_screen(w, width=1100, height=720, frac_w=0.92, frac_h=0.88):
     """Окно не больше видимой области экрана; все надписи переносятся по словам."""
     for lbl in w.findChildren(QLabel):
+        if lbl.property("nowrap"):
+            continue
         if lbl.pixmap() is None or lbl.pixmap().isNull():
             lbl.setWordWrap(True)
     screen = (w.screen() if hasattr(w, "screen") and w.screen() else QGuiApplication.primaryScreen())
@@ -114,13 +116,19 @@ class CourtTree(QTreeWidget):
 
 
 class TaskPane:
-    """«Панель задач» слева, как в проводнике Windows XP: группы со ссылками-действиями и блок «Подробно»."""
+    """Панель действий слева: группы со ссылками-действиями и блок «Подробно».
+    В оформлении XP — «панель задач» проводника; в фирменном — тёмная боковая панель со значками."""
 
-    def __init__(self, width=215):
+    def __init__(self, width=None):
+        from . import theme
+        self.seal = theme.current() == "seal"
+        width = width or (236 if self.seal else 215)
         from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
         self.frame = QFrame(); self.frame.setObjectName("taskpane"); self.frame.setFixedWidth(width)
         inner = QWidget()
-        self.lay = QVBoxLayout(inner); self.lay.setContentsMargins(10, 10, 10, 10); self.lay.setSpacing(12)
+        self.lay = QVBoxLayout(inner)
+        self.lay.setContentsMargins(*((12, 16, 12, 12) if self.seal else (10, 10, 10, 10)))
+        self.lay.setSpacing(18 if self.seal else 12)
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         outer = QVBoxLayout(self.frame); outer.setContentsMargins(0, 0, 0, 0); outer.addWidget(scroll)
@@ -129,18 +137,26 @@ class TaskPane:
     def _group(self, title, main=False):
         from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
         box = QWidget(); v = QVBoxLayout(box); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
-        head = QLabel(title); head.setProperty("class", "tpHeaderMain" if main else "tpHeader")
+        head = QLabel(title.upper() if self.seal else title)
+        head.setProperty("class", "tpHeaderMain" if main else "tpHeader")
+        if self.seal:
+            from PySide6.QtGui import QFont
+            f = head.font(); f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 112); head.setFont(f)
         body = QFrame(); body.setProperty("class", "tpBodyMain" if main else "tpBody")
-        bl = QVBoxLayout(body); bl.setContentsMargins(8, 6, 8, 8); bl.setSpacing(1)
+        bl = QVBoxLayout(body); bl.setContentsMargins(*((0, 4, 0, 4) if self.seal else (8, 6, 8, 8))); bl.setSpacing(1)
         v.addWidget(head); v.addWidget(body)
         self.lay.addWidget(box)
         return bl
 
     def add_group(self, title, links, main=False):
         from PySide6.QtWidgets import QPushButton
+        from PySide6.QtCore import QSize
         bl = self._group(title, main)
-        for text, slot in links:
+        for text, slot, *ic in links:
             b = QPushButton(text); b.setProperty("class", "tpLink"); b.setCursor(Qt.PointingHandCursor)
+            if self.seal and ic and ic[0]:
+                from . import icons
+                b.setIcon(icons.icon(ic[0], "#C9CFE0", "#D9BE78")); b.setIconSize(QSize(16, 16))
             b.setFlat(True); b.clicked.connect(slot)
             bl.addWidget(b)
 
