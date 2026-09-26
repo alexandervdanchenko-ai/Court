@@ -61,6 +61,32 @@ class Chrome:
             time.sleep(0.5)
         raise CdpError("Chrome запущен, но не отвечает на порту управления. Закройте окно ГАС «Правосудие» и повторите.")
 
+    def background_tab(self, url="about:blank"):
+        """Вкладка в фоне (не выходит на передний план и не мешает работе в окне); закрывается по завершении."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def ctx():
+            try:
+                ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+            except (requests.RequestException, ValueError, KeyError) as ex:
+                raise CdpError(f"Нет связи с окном браузера: {ex}")
+            browser = Tab(ws)
+            try:
+                tid = browser.call("Target.createTarget", url=url, background=True)["targetId"]
+                tab = Tab(f"ws://127.0.0.1:{self.port}/devtools/page/{tid}")
+                try:
+                    yield tab
+                finally:
+                    tab.close()
+                    try:
+                        browser.call("Target.closeTarget", targetId=tid, timeout=10)
+                    except CdpError:
+                        pass
+            finally:
+                browser.close()
+        return ctx()
+
     def pages(self):
         try:
             return [t for t in requests.get(self.base + "/json/list", timeout=5).json() if t.get("type") == "page"]

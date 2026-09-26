@@ -163,6 +163,15 @@ class SettingsTab(QWidget):
                              "Логин, пароль и ключ хранятся в базе программы в открытом виде."))
         lay.addWidget(g9)
 
+        # --- телефонный справочник судов ---
+        g10 = QGroupBox("Телефонный справочник судов"); f10 = QFormLayout(g10)
+        self.pb_on = QCheckBox("Обновлять справочник автоматически, пока открыто окно браузера программы")
+        self.pb_on.setChecked(db.get_setting("phonebook_enabled", "1") == "1")
+        f10.addRow("", self.pb_on)
+        self.pb_days = QLineEdit(db.get_setting("phonebook_days", "7")); self.pb_days.setMaximumWidth(60)
+        f10.addRow("Обновлять раз в (дней):", self.pb_days)
+        lay.addWidget(g10)
+
         # --- календарь iPhone ---
         g8 = QGroupBox("Календарь iPhone (iCloud)"); f8 = QFormLayout(g8)
         self.cal_on = QCheckBox("Заносить заседания и процессуальные сроки в календарь iPhone (после каждой проверки)")
@@ -488,6 +497,8 @@ class SettingsTab(QWidget):
         self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
         self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
         self.db.set_setting("rep_diploma", self.diploma.text().strip())
+        self.db.set_setting("phonebook_enabled", "1" if self.pb_on.isChecked() else "0")
+        self.db.set_setting("phonebook_days", self.pb_days.text().strip() or "7")
         self.db.set_setting("gas_login_method", self.gas_method.currentData() or "password")
         self.db.set_setting("esia_login", self.esia_login.text().strip())
         self.db.set_setting("esia_password", self.esia_password.text())

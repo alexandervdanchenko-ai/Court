@@ -48,6 +48,8 @@ class Service(QObject):
     toast = Signal(str, str)      # заголовок, текст — для уведомления Windows
     gas_status = Signal(str)      # ГАС «Правосудие»: состояние чтения обращений
     gas_done = Signal()
+    phonebook_status = Signal(str)   # телефонный справочник судов: ход обновления
+    phonebook_done = Signal()
     deadlines_done = Signal()     # сроки пересчитаны
 
     def __init__(self, db):
@@ -59,6 +61,8 @@ class Service(QObject):
         self.timer.start(30_000)
         self._running_check = False
         self._gas_running = False
+        self._pb_running = False
+        self._next_pb = datetime.now() + timedelta(minutes=5)
         self._deadlines_day = None
         self._next_gas = datetime.now() + timedelta(minutes=2)
         self._bot_wanted = False
@@ -334,6 +338,37 @@ class Service(QObject):
         threading.Thread(target=work, daemon=True).start()
         return True
 
+    def phonebook_refresh(self, courts=None, manual=False):
+        """Телефонный справочник судов: чтение сайтов судов в окне браузера программы (в фоне).
+        courts — [(id, наименование, адрес сайта)] или None (суды, которым пора обновиться; вручную — все суды с делами).
+        В Telegram ничего не отправляется."""
+        if self._pb_running:
+            return False
+        self._pb_running = True
+        from . import gas
+        from . import phonebook as PB
+
+        def work():
+            db = Database(db_path())
+            try:
+                todo = courts
+                if todo is None:
+                    todo = [(c, n, u) for c, n, u, _ in PB.courts_with_cases(db)] if manual else PB.due(db)
+                if not todo:
+                    self.phonebook_status.emit("Справочник актуален.")
+                    return
+                ok, errors, changed = PB.refresh(db, gas.port_of(db), todo, self.phonebook_status.emit, launch=manual)
+                self.phonebook_status.emit(f"Справочник обновлён {datetime.now():%d.%m.%Y %H:%M}: судов {ok}"
+                                           + (f", не удалось — {errors}" if errors else "")
+                                           + (f", изменений в сведениях — {changed}" if changed else ", изменений нет"))
+            except Exception as ex:  # noqa
+                self.phonebook_status.emit(f"Справочник не обновлён: {ex}")
+            finally:
+                self._pb_running = False
+                self.phonebook_done.emit()
+        threading.Thread(target=work, daemon=True, name="Телефонный справочник").start()
+        return True
+
     def _notify_text(self, db, text):
         token = db.get_setting("tg_token", "")
         if token:
@@ -357,6 +392,11 @@ class Service(QObject):
             from . import gas
             if gas.chrome(self.db).running():
                 self.gas_refresh()
+        if self.db.get_setting("phonebook_enabled", "1") == "1" and datetime.now() >= self._next_pb:
+            self._next_pb = datetime.now() + timedelta(hours=6)
+            from . import gas
+            if gas.chrome(self.db).running() and not self._gas_running:
+                self.phonebook_refresh()          # только суды, сведения о которых старше заданного срока
         day = datetime.now().strftime("%Y-%m-%d")
         if self.db.get_setting("last_backup_day") != day:
             self.db.set_setting("last_backup_day", day)

@@ -124,6 +124,15 @@ CREATE TABLE IF NOT EXISTS gas_log (
     detected_at TEXT,
     text TEXT
 );
+CREATE TABLE IF NOT EXISTS court_phonebook (
+    court_id INTEGER PRIMARY KEY REFERENCES courts(id) ON DELETE CASCADE,
+    updated_at TEXT,
+    checked_at TEXT,
+    data TEXT,
+    error TEXT,
+    changes TEXT,
+    changed_at TEXT
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

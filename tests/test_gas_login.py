@@ -254,3 +254,36 @@ def test_logged_in_detected_when_logout_text_is_hidden(site, browser):
         assert st["loggedIn"] and st["user"] == "Иванов И. И."
         t.navigate(site + "/login.html")
         assert not t.eval(logged_js)["loggedIn"] and t.eval(gas.STAGE_JS)["stage"] == "ej-login"
+
+
+def test_phonebook_reads_court_site_in_background_tab(browser, tmp_path, monkeypatch):
+    """Телефонный справочник: сайт суда читается в фоновой вкладке окна браузера программы, вкладка закрывается."""
+    from courtmon import paths, phonebook as PB
+    from courtmon.db import Database
+    sample = (Path(__file__).parent / "data" / "phonebook_sample.html").read_text(encoding="utf-8")
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = sample.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    db = Database(tmp_path / "t.db")
+    cid = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
+    before = len(browser.pages())
+    try:
+        ok, errors, changed = PB.refresh(db, browser.port, [(cid, "Тестовый суд", f"http://127.0.0.1:{srv.server_address[1]}/")])
+    finally:
+        srv.shutdown()
+    assert (ok, errors) == (1, 0)
+    names = [e["name"] for e in PB.all_entries(PB.load(db, cid)["data"])]
+    assert "Петров Пётр Сергеевич" in names
+    assert len(browser.pages()) == before          # фоновая вкладка закрыта

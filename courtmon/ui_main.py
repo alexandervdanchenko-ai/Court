@@ -142,6 +142,7 @@ class CasesTab(QWidget):
         for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
                            ("Цепочка дела", self.show_chain), ("Сводный отчёт по УИД", self.uid_report),
+                           ("Телефоны суда", self.phonebook),
                            ("Найти во всех инстанциях", self.find_appeal),
                            ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
                            (None, None), ("В архив / из архива", self.toggle_archive),
@@ -229,6 +230,7 @@ class CasesTab(QWidget):
                                                ("Движение дела", self.show_events, "events"),
                                                ("Цепочка дела", self.show_chain, "instances"),
                                                ("Сводный отчёт по УИД", self.uid_report, "excel"),
+                                               ("Телефоны суда", self.phonebook, "courts"),
                                                ("ИИ-помощник по делу", self.ai_helper, "ai"),
                                                ("Удалить дело", self.delete_case, "delete")], main=True)
             pane.add_group("Сайты судов", [("Проверить все дела", self.check_all, "refresh"),
@@ -698,6 +700,16 @@ class CasesTab(QWidget):
         from .ui_ai import AIDialog
         AIDialog(self.db, cid, self).exec()
 
+    def phonebook(self):
+        """Телефонный справочник судов (отдельное окно) — сразу на суде выбранного дела."""
+        from .ui_phonebook import open_window
+        cid = self.current_id()
+        court = None
+        if cid is not None:
+            r = self.db.conn.execute("SELECT court_id FROM cases WHERE id = ?", (cid,)).fetchone()
+            court = r["court_id"] if r else None
+        open_window(self.db, self.svc, self, court)
+
     def uid_report(self):
         """Сводный отчёт (Word) по делу во всех инстанциях — с общей хронологией и текстами судебных актов."""
         cid = self.current_id()
@@ -830,10 +842,11 @@ class CourtDialog(QDialog):
 
 
 class CourtsTab(QWidget):
-    def __init__(self, db, parent=None):
+    def __init__(self, db, parent=None, service=None):
         super().__init__(parent)
         from .ui_common import CourtTree
         self.db = db
+        self.svc = service
         info = QLabel("Галочки определяют, в каких судах по умолчанию ведётся поиск (галочка группы отмечает или снимает "
                       "все суды группы). Наименование и адрес сайта можно исправить двойным щелчком.")
         info.setWordWrap(True)
@@ -841,13 +854,19 @@ class CourtsTab(QWidget):
         btns = QHBoxLayout()
         for text, slot in [("Отметить все", lambda: self.tree.set_all(True)), ("Снять все", lambda: self.tree.set_all(False)),
                            ("Развернуть группы", self.tree.expandAll), ("Свернуть группы", self.tree.collapseAll),
-                           ("Добавить суд", self.add), ("Удалить суд", self.delete)]:
+                           ("Добавить суд", self.add), ("Удалить суд", self.delete),
+                           ("Телефонный справочник судов…", self.phonebook)]:
             b = QPushButton(text); b.clicked.connect(slot); btns.addWidget(b)
         btns.addStretch()
         lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addWidget(self.tree)
 
     def refresh(self):
         self.tree.reload()
+
+    def phonebook(self):
+        from .ui_phonebook import open_window
+        it = self.tree.currentItem()
+        open_window(self.db, self.svc, self, it.data(0, Qt.UserRole) if it else None)
 
     def add(self):
         d = CourtDialog(self)
@@ -1020,7 +1039,7 @@ class MainWindow(QMainWindow):
         self.gas_tab = GasTab(db, self.svc)
         self.gas_tab.open_case = self.open_case_from_journal
         self.tabs.addTab(self.gas_tab, "ГАС «Правосудие»")
-        self.tabs.addTab(CourtsTab(db), "Суды")
+        self.tabs.addTab(CourtsTab(db, service=self.svc), "Суды")
         self.settings_tab = SettingsTab(db, self.svc)
         self.tabs.addTab(self.settings_tab, "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
