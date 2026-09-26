@@ -13,7 +13,7 @@ from datetime import datetime
 
 from .kartoteki import INSTANCE_NUM, normalize_uid
 
-BASIS = {"manual": "вручную", "uid": "по УИД", "lower": "по номеру дела нижестоящего суда", "heur": "предположительно (стороны, суд, даты)"}
+BASIS = {"manual": "вручную", "uid": "по УИД", "lower": "по суду и номеру дела первой инстанции", "heur": "предположительно (стороны, суд, даты)"}
 ROLE_WORDS = {"истец", "ответчик", "заявитель", "третье", "лицо", "представитель", "истца", "ответчика", "ооо", "ао", "пао",
               "зао", "оао", "ип", "гу", "фгуп", "мку", "гбу", "лица", "(заявитель)", "административный", "заинтересованное"}
 
@@ -119,6 +119,18 @@ def build(db, cases=None):
                 if dsu.find(a["id"]) != dsu.find(b["id"]):
                     dsu.union(a["id"], b["id"])
                     basis.setdefault(a["id"], "lower"); basis.setdefault(b["id"], "lower")
+    # 3б. апелляция и кассация без УИД: одинаковые реквизиты дела первой инстанции (суд + номер) — одна цепочка,
+    #     даже если самого дела первой инстанции в реестре нет
+    groups = {}
+    for a in auto:
+        if a["fi_number"] and a["fi_court"]:
+            for n in numbers(a["fi_number"]):
+                groups.setdefault((court_stem(a["fi_court"]), n), []).append(a["id"])
+    for ids in groups.values():
+        for i in ids[1:]:
+            if dsu.find(ids[0]) != dsu.find(i):
+                dsu.union(ids[0], i)
+                basis.setdefault(ids[0], "lower"); basis.setdefault(i, "lower")
     # 4. эвристика при отсутствии УИД
     for a in auto:
         for b in auto:

@@ -133,9 +133,17 @@ def head(c):
 
 
 def defn(c):
-    from .display import defendant
-    d = defendant(c["parties"])
-    return f"Ответчик: {e(d)}" if d else ""
+    """«Ответчик: …»; где ответчика нет (материалы, жалобы по ст. 125 УПК РФ) — заявитель или лицо."""
+    from .display import SECOND_SIDE, _split_roles, defendant, initials
+    roles = _split_roles(c["parties"])
+    has_def = any(any(r.startswith(x) for x in SECOND_SIDE) for r, _n in roles) or (not roles and " к " in (c["parties"] or ""))
+    if has_def:
+        return f"Ответчик: {e(defendant(c['parties']))}"
+    for role, name in _split_roles(c["parties"]):
+        if role.startswith(("ЗАЯВИТЕЛЬ", "ЛИЦО", "ИСТЕЦ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ")):
+            label = "Заявитель" if role.startswith("ЗАЯВИТЕЛЬ") else "Лицо" if role.startswith("ЛИЦО") else "Истец"
+            return f"{label}: {e(initials(re.sub(r'\s*\(.*?\)', '', name)))}"
+    return ""
 
 
 HALL_RE = re.compile(r"зал|каб|^[A-Za-zА-Яа-я]?\s?-?\d{1,4}\b|^№", re.I)
@@ -217,6 +225,8 @@ def case_card(db, c):
     if who:
         lines.append(" · ".join(who))
     lines.append(venue(db, c))
+    if c["fi_number"] and c["instance"] != "Первая инстанция":
+        lines.append(f"1-я инстанция: № {e(c['fi_number'].split('~')[0].strip())} ({e(c['fi_court'] or '')})")
     lines.append(f"Заседание: {e(fmt_dt(c['next_hearing']))}" if c["next_hearing"] else "Заседание: не назначено")
     today = datetime.now().strftime("%Y-%m-%d")
     evs = [x for x in db.events(c["id"])
@@ -306,6 +316,9 @@ def chain_card(db, case_id):
     missing = [x for x in ("Первая инстанция", "Апелляция", "Кассация") if x not in levels]
     if missing:
         lines.append("\nНет в реестре: " + ", ".join(m.lower() for m in missing))
+        fi = next((c for c in ms if c["fi_number"]), None)
+        if "Первая инстанция" in missing and fi:
+            lines.append(f"1-я инстанция: № {e(fi['fi_number'].split('~')[0].strip())} ({e(fi['fi_court'] or '')})")
     return "\n".join(lines), ms
 
 

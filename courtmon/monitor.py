@@ -133,42 +133,101 @@ def _region_ok(court, uid, fi_court=""):
     return reg is None or court["region"] == reg
 
 
+def identity(c):
+    """Реквизиты, по которым дело можно опознать без УИД: суд и номер дела первой инстанции."""
+    if (c["instance"] or "Первая инстанция") == "Первая инстанция" and c["number"]:
+        return c["court_name"] or "", c["number"]
+    return c["fi_court"] or "", c["fi_number"] or ""
+
+
+def _same_lower(card, fi_court, fi_number):
+    """Карточка вышестоящего суда относится к делу первой инстанции (суд, номер)?"""
+    from .chains import court_stem, numbers
+    num = card.lower("Номер дела в первой инстанции")
+    court = card.lower("Суд (судебный участок) первой инстанции")
+    return bool(numbers(num) & numbers(fi_number)) and (not court or not fi_court or court_stem(court) == court_stem(fi_court))
+
+
+def _search_by_lower(session, court, kart, fi_court, fi_number):
+    """Поиск в вышестоящем суде по номеру дела первой инстанции — только там, где сайт не требует капчи."""
+    form = session.get(sudrf.search_form_url(court["url"], kart))
+    png, _ = sudrf.extract_captcha(form)
+    if png:
+        return None      # нужна капча — автоматически не ищем
+    kart = sudrf.complete_kartoteka(session, court["url"], kart)
+    num = fi_number.split("~")[0].split("(")[0].strip()
+    url = sudrf.search_url(court["url"], kart, number_i=num)
+    out = []
+    for row in sudrf.parse_search(session.get(url), url)[:8]:
+        card = sudrf.parse_card(session.get(row.url), row.url)
+        if _same_lower(card, fi_court, fi_number):
+            out.append((row.url, card))
+    return out
+
+
 def find_all_instances(session, db, c):
-    """Поиск того же дела (по УИД) во всех инстанциях, где его ещё нет в реестре; капча не требуется.
-    Возвращает список (суд, ссылка, карточка)."""
-    uid = K.normalize_uid(c["uid"] or "")
-    if not uid:
-        raise sudrf.SudrfError("У дела не указан УИД; другие инстанции можно найти поиском по номеру дела "
-                               "первой инстанции (апелляция, кассация) или связать дела вручную.")
+    """Поиск того же дела в других инстанциях, где его ещё нет в реестре; капча не требуется.
+    С УИД — переход по УИД на сайтах судов. Без УИД — по реквизитам дела первой инстанции (суд и номер):
+    в кассационных судах, не требующих капчи, поиск по номеру дела первой инстанции.
+    Возвращает (найденное [(суд, ссылка, карточка)], замечания)."""
     from .chains import members, court_stem
+    uid = K.normalize_uid(c["uid"] or "")
     chain, _ = members(db, c["id"])
+    uid = uid or next((K.normalize_uid(x["uid"]) for x in chain if x["uid"]), "")
     have_levels = {x["court_level"] for x in chain}
     known = {x["url"] for x in db.cases() if x["url"]}
     fi_courts = {court_stem(x["fi_court"]) for x in chain if x["fi_court"]}
+    fi_court, fi_number = next(((a, b) for a, b in (identity(x) for x in chain) if a and b), ("", ""))
+    if not uid and not fi_number:
+        raise sudrf.SudrfError("У дела нет ни УИД, ни сведений о деле первой инстанции (суд и номер); "
+                               "другие инстанции можно связать вручную («Связать с делом…»).")
     kind_cat = c["category"]
-    out, errors = [], []
+    out, notes, captcha_notes = [], [], []
+
+    def add(court, url, card):
+        dup = any(url == u or (cc["id"] == court["id"] and k.number == card.number) for cc, u, k in out)
+        if url not in known and not dup:
+            out.append((court, url, card))
+
     for court in db.courts():
         if court["platform"] != "sudrf" or not court["url"] or not court["enabled"] and court["level"] == "district":
             continue
         if court["level"] in have_levels and court["level"] != "cassation":
             continue
-        if not _region_ok(court, uid):
-            continue
-        if court["level"] == "district":
-            # суд первой инстанции: код суда совпадает с началом УИД либо суд назван в карточке вышестоящего суда
-            if not (court["vnkod"] == uid[:8] or court_stem(court["name"]) in fi_courts):
-                continue
         kart = K.for_case(db, kind_cat, court["level"])
         if not kart:
             continue
         try:
-            for url, card in uid_candidates(session, court, uid, kart):
-                dup = any(url == u or (cc["id"] == court["id"] and k.number == card.number) for cc, u, k in out)
-                if url not in known and not dup:
-                    out.append((court, url, card))
+            if uid:
+                if not _region_ok(court, uid):
+                    continue
+                if court["level"] == "district" and not (court["vnkod"] == uid[:8] or court_stem(court["name"]) in fi_courts):
+                    continue
+                for url, card in uid_candidates(session, court, uid, kart):
+                    add(court, url, card)
+            elif court["level"] == "cassation" and "cassation" not in have_levels:
+                found = _search_by_lower(session, court, kart, fi_court, fi_number)
+                if found is None:
+                    captcha_notes.append(f"{court['name']}: поиск по номеру дела первой инстанции требует проверочного кода — "
+                                 "выполните его через «Поиск дел» (критерий «Номер дела в 1-й инстанции»)")
+                for url, card in found or []:
+                    add(court, url, card)
         except sudrf.SudrfError as ex:
-            errors.append(f"{court['name']}: {ex}")
-    return out, errors
+            notes.append(f"{court['name']}: {ex}")
+    if not any(cc["level"] == "cassation" for cc, _u, _k in out) and "cassation" not in have_levels:
+        notes += captcha_notes
+    if not uid and fi_number and "district" not in have_levels:
+        stem = court_stem(fi_court)
+        lower = next((x for x in db.courts() if court_stem(x["name"]) == stem and x["level"] == "district"), None)
+        if lower is None:
+            notes.append(f"Суд первой инстанции «{fi_court}» не найден в справочнике.")
+        elif lower["platform"] != "sudrf" or not lower["url"]:
+            notes.append(f"Дело первой инстанции № {fi_number} ({lower['name']}): сайт суда пока не поддерживается "
+                         "программой — внесите дело вручную, оно свяжется с этой цепочкой по номеру.")
+        else:
+            notes.append(f"Дело первой инстанции № {fi_number} ({lower['name']}): найдите его кнопкой «Найти карточку "
+                         "на сайте» (сайт требует проверочный код) или добавьте по ссылке — оно свяжется с цепочкой.")
+    return out, notes
 
 
 def find_other_instances(session, db, c):

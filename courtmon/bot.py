@@ -933,7 +933,8 @@ def auto_chain(res, max_cases=40):
     for c in db.cases():
         if done >= max_cases:
             break
-        if not c["monitored"] or not c["uid"] or (c["chain_checked"] or "") >= today:
+        if not c["monitored"] or not (c["uid"] or c["fi_number"] or c["instance"] == "Первая инстанция") \
+                or (c["chain_checked"] or "") >= today:
             continue
         if c["state"] not in ("Рассмотрено", "Обжалуется") or c["instance"] == "Кассация":
             continue
