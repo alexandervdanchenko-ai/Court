@@ -115,6 +115,15 @@ class Database:
         self.conn = sqlite3.connect(str(path), timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("PRAGMA busy_timeout = 30000")
+        # журнал WAL: чтение (окно программы, бот) не ждёт завершения записи (проверка дел).
+        # Если база лежит в папке, синхронизируемой OneDrive (например, «Документы» перенесены в OneDrive),
+        # WAL не включается: служба синхронизации может скопировать основной файл без журнала.
+        if "onedrive" not in str(path).lower():
+            try:
+                self.conn.execute("PRAGMA journal_mode = WAL")
+            except sqlite3.OperationalError:
+                pass
         self.conn.executescript(SCHEMA)
         if self.conn.execute("SELECT COUNT(*) FROM courts").fetchone()[0] == 0:
             self.conn.executemany(

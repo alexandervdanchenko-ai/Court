@@ -128,8 +128,11 @@ class AIDialog(QDialog):
         if not text:
             return
         from .docgen import save_docx
-        name = safe_name(f"{datetime.now():%Y-%m-%d} {self.task.currentText()}")[:100] + ".docx"
-        path = Path(self.folder) / name
+        base = safe_name(f"{datetime.now():%Y-%m-%d} {self.task.currentText()}")[:100]
+        path = Path(self.folder) / (base + ".docx")
+        n = 2
+        while path.exists():          # прежний документ не перезаписывается
+            path = Path(self.folder) / f"{base} ({n}).docx"; n += 1
         try:
             save_docx(path, text)
         except Exception as ex:  # noqa

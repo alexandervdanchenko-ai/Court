@@ -76,9 +76,18 @@ SEARCH_CRITERIA = [
 PERIODS = [("any", "Без ограничения"), ("y0", "С начала года"), ("12m", "За 12 месяцев"), ("own", "Указать период")]
 
 
+LOG_LIMIT = 2 * 1024 * 1024   # при превышении bot.log переименовывается в bot.log.1 (хранится одна прежняя копия)
+
+
 def log(text):
     try:
-        with (app_dir() / "bot.log").open("a", encoding="utf-8") as f:
+        p = app_dir() / "bot.log"
+        if p.exists() and p.stat().st_size > LOG_LIMIT:
+            old = p.with_name("bot.log.1")
+            if old.exists():
+                old.unlink()
+            p.rename(old)
+        with p.open("a", encoding="utf-8") as f:
             f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {scrub(text)}\n")
     except Exception:
         pass

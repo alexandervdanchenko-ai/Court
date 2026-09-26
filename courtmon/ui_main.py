@@ -180,8 +180,19 @@ class CasesTab(QWidget):
             self.table.setColumnWidth(i, col[3])
             self.table.setColumnHidden(i, not col[2])
         self._restore_header()
+        from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QKeySequence, QShortcut
+        # состояние столбцов сохраняется через 0,5 с после последнего изменения (а не при каждом сдвиге границы)
+        self._header_timer = QTimer(self); self._header_timer.setSingleShot(True); self._header_timer.setInterval(500)
+        self._header_timer.timeout.connect(self._save_header_now)
         hdr.sectionMoved.connect(self._save_header)
         hdr.sectionResized.connect(self._save_header)
+        # привычные клавиши: F5 — проверить выбранное дело, Ctrl+F — поиск, Delete — удалить, Enter — карточка
+        QShortcut(QKeySequence("F5"), self, self.check_selected)
+        QShortcut(QKeySequence("Ctrl+F"), self, lambda: (self.filter.setFocus(), self.filter.selectAll()))
+        QShortcut(QKeySequence("Ctrl+N"), self, self.add_case)
+        QShortcut(QKeySequence.Delete, self.table, self.delete_case, context=Qt.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key_Return), self.table, self.edit_case, context=Qt.WidgetShortcut)
         hdr.setSortIndicator(-1, Qt.AscendingOrder)   # исходно — порядок цепочками
 
         from .service import setting
@@ -388,6 +399,9 @@ class CasesTab(QWidget):
     def _save_header(self, *_):
         if getattr(self, "_restoring", False):
             return
+        self._header_timer.start()
+
+    def _save_header_now(self):
         state = bytes(self.table.horizontalHeader().saveState().toBase64()).decode()
         self.db.set_setting(HEADER_KEY, state)
 
@@ -891,6 +905,17 @@ class MainWindow(QMainWindow):
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
         if db.get_setting("tg_token"):
             self.svc.start_bot()
+        self._announce_update()
+
+    def _announce_update(self):
+        """После установки новой версии (в том числе автоматической) — сообщение о том, что изменилось."""
+        from PySide6.QtCore import QTimer
+        prev = self.db.get_setting("last_run_version", "")
+        self.db.set_setting("last_run_version", __version__)
+        if prev and prev != __version__:
+            msg = f"Программа обновлена: версия {prev} → {__version__}. Что нового — в файле README на GitHub."
+            self.statusBar().showMessage(msg, 60_000)
+            QTimer.singleShot(3000, lambda: self._toast("Мониторинг судебных дел обновлён", msg))
 
     def _make_tray(self):
         from PySide6.QtWidgets import QMenu, QStyle, QSystemTrayIcon

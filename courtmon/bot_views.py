@@ -254,7 +254,7 @@ def case_card(db, c):
     if c["fi_number"] and c["instance"] != "Первая инстанция":
         lines.append(f"1-я инстанция: № {e(c['fi_number'].split('~')[0].strip())} ({e(c['fi_court'] or '')})")
     lines.append(f"Заседание: {e(fmt_dt(c['next_hearing']))}" if c["next_hearing"] else "Заседание: не назначено")
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = msk_now().strftime("%Y-%m-%d")      # даты на сайтах судов — московские
     evs = [x for x in db.events(c["id"])
            if "/".join(reversed((x["event_date"] or "").split("."))).replace("/", "-") <= today]
     st = e(c["state"] or "—")
@@ -427,8 +427,9 @@ def xlsx_rows(headers, rows, title="Результаты"):
     ws.append(headers)
     for r in rows:
         ws.append(list(r))
+    from openpyxl.utils import get_column_letter
     for i in range(len(headers)):
-        ws.column_dimensions[chr(65 + i)].width = 30
+        ws.column_dimensions[get_column_letter(i + 1)].width = 30
     bio = io.BytesIO(); wb.save(bio)
     return bio.getvalue()
 

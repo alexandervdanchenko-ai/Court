@@ -439,7 +439,8 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             snap_new["miss"] = miss_count
     if card.empty_tabs:
         problems.append("нет данных на вкладках " + ", ".join(f"«{t.capitalize()}»" for t in card.empty_tabs))
-    if not card.events and db.events_count(cid) and any(("ДВИЖЕНИЕ" in t or "СЛУШАНИЯ" in t) for t in old_snap.get("tabs", ["ДВИЖЕНИЕ"])):
+    move_tab = any(("ДВИЖЕНИЕ" in t or "СЛУШАНИЯ" in t) for t in missing + card.empty_tabs)
+    if not move_tab and not card.events and db.events_count(cid) and any(("ДВИЖЕНИЕ" in t or "СЛУШАНИЯ" in t) for t in old_snap.get("tabs", ["ДВИЖЕНИЕ"])):
         problems.append("не отображается движение дела")
     partial = bool(problems)
     if partial:
