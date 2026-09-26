@@ -65,10 +65,13 @@ def test_gas_background_tasks_do_not_use_database(app, tmp_path, monkeypatch):
     from courtmon.ui_gas import GasTab
     monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
     db = Database(tmp_path / "t.db")
+    db.set_setting("esia_login", "user@example.ru"); db.set_setting("esia_password", "pw")
     seen = {}
 
-    def fake_open(arg):
+    def fake_open(arg, cfg=None, status=None):
         seen["arg"], seen["thread"] = arg, threading.current_thread() is not threading.main_thread()
+        seen["cfg"] = cfg
+        status("проверка")                    # текст о ходе входа из фоновой задачи
         gas.chrome(arg)                       # не должно обращаться к базе
         return None
     monkeypatch.setattr(gas, "open_site", fake_open)
@@ -79,5 +82,6 @@ def test_gas_background_tasks_do_not_use_database(app, tmp_path, monkeypatch):
         if "arg" in seen and tab.open_btn.isEnabled():
             break
     assert isinstance(seen["arg"], int) and seen["thread"]
+    assert seen["cfg"]["method"] == "password" and seen["cfg"]["login"] == "user@example.ru"
     assert "Не удалось" not in tab.state.text() and tab.open_btn.isEnabled()
     tab.svc.timer.stop()

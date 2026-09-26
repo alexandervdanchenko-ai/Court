@@ -126,6 +126,28 @@ class SettingsTab(QWidget):
         f9.addRow("", self.gas_on)
         self.gas_interval = QLineEdit(db.get_setting("gas_interval", "30")); self.gas_interval.setMaximumWidth(60)
         f9.addRow("Интервал, минут:", self.gas_interval)
+        from . import gas as _gas
+        self.gas_method = QComboBox()
+        for k, v in _gas.LOGIN_METHODS.items():
+            self.gas_method.addItem(v, k)
+        self.gas_method.setCurrentIndex(max(0, self.gas_method.findData(db.get_setting("gas_login_method", "password"))))
+        f9.addRow("Способ входа:", self.gas_method)
+        self.esia_login = QLineEdit(db.get_setting("esia_login", ""))
+        self.esia_login.setPlaceholderText("телефон, эл. почта или СНИЛС")
+        f9.addRow("Логин Госуслуг:", self.esia_login)
+        self.esia_password = QLineEdit(db.get_setting("esia_password", ""))
+        self.esia_password.setEchoMode(QLineEdit.Password)
+        show = QCheckBox("показать")
+        show.toggled.connect(lambda on: self.esia_password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        pwh = QHBoxLayout(); pwh.addWidget(self.esia_password); pwh.addWidget(show)
+        f9.addRow("Пароль Госуслуг:", pwh)
+        self.esia_totp = QLineEdit(db.get_setting("esia_totp", ""))
+        self.esia_totp.setEchoMode(QLineEdit.Password)
+        self.esia_totp.setPlaceholderText("необязательно: пусто — одноразовый код вводите сами")
+        f9.addRow("Ключ аутентификатора:", self.esia_totp)
+        self.gas_auto = QCheckBox("Входить заново автоматически, когда сеанс ГАС «Правосудие» завершится")
+        self.gas_auto.setChecked(db.get_setting("gas_autologin", "1") == "1")
+        f9.addRow("", self.gas_auto)
         self.diploma = QLineEdit(db.get_setting("rep_diploma", ""))
         self.diploma.setPlaceholderText("скан диплома о высшем юридическом образовании (PDF)")
         dpb = QPushButton("Обзор…"); dpb.clicked.connect(self.browse_diploma)
@@ -133,8 +155,12 @@ class SettingsTab(QWidget):
         f9.addRow("Диплом:", dph)
         f9.addRow("", QLabel("Диплом прикладывается к апелляционным и кассационным жалобам и к документам по делам, "
                              "рассматриваемым по КАС РФ (подача процессуальных документов будет добавлена позднее). "
-                             "Вход в ГАС «Правосудие» — только по вашей электронной подписи в отдельном окне браузера; "
-                             "пароль от Госуслуг программа не хранит."))
+                             "Вход выполняется в отдельном окне Chrome с постоянным профилем программы (основной профиль Chrome "
+                             "для управления программой недоступен с версии Chrome 136). При входе по паролю программа "
+                             "сама вводит логин и пароль; одноразовый код вводите вы. Если указать секретный ключ "
+                             "приложения-аутентификатора (строка из букв и цифр, которую Госуслуги показывают при "
+                             "подключении аутентификатора рядом с QR-кодом), код программа введёт сама. "
+                             "Логин, пароль и ключ хранятся в базе программы в открытом виде."))
         lay.addWidget(g9)
 
         # --- календарь iPhone ---
@@ -462,6 +488,11 @@ class SettingsTab(QWidget):
         self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
         self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
         self.db.set_setting("rep_diploma", self.diploma.text().strip())
+        self.db.set_setting("gas_login_method", self.gas_method.currentData() or "password")
+        self.db.set_setting("esia_login", self.esia_login.text().strip())
+        self.db.set_setting("esia_password", self.esia_password.text())
+        self.db.set_setting("esia_totp", self.esia_totp.text().strip())
+        self.db.set_setting("gas_autologin", "1" if self.gas_auto.isChecked() else "0")
         self.db.set_setting("browser_path", self.browser_path.text().strip())
         self.db.set_setting("cases_dir", self.cases_dir.text().strip())
         self._ai_save()

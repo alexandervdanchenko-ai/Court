@@ -286,13 +286,26 @@ class Service(QObject):
             db = Database(db_path())
             try:
                 changes, problem = gas.refresh(db)
+                cfg = gas.login_config(db)
+                if problem and "вход" in problem and cfg["method"] == "password" and cfg["auto"] and cfg["password"] \
+                        and gas.chrome(db).running():
+                    # сеанс завершился — войти заново по логину и паролю Госуслуг (с кодом — если указан ключ)
+                    self.gas_status.emit("Сеанс ГАС «Правосудие» завершён — выполняю вход по логину и паролю Госуслуг…")
+                    ok, msg = gas.auto_login(gas.port_of(db), cfg, self.gas_status.emit,
+                                             timeout=300 if manual else 120, stop_at_otp=not manual and not cfg["totp"])
+                    if ok:
+                        changes, problem = gas.refresh(db)
+                    else:
+                        problem = f"требуется вход в ГАС «Правосудие»: {msg}"
                 if problem:
                     self.gas_status.emit(problem)
                     day = datetime.now().strftime("%Y-%m-%d")
                     if "вход" in problem and not manual and db.get_setting("gas_login_note") != day and gas.chrome(db).running():
                         db.set_setting("gas_login_note", day)
-                        self._notify_text(db, "ГАС «Правосудие»: сеанс завершён — войдите по электронной подписи "
-                                              "(в программе: вкладка «ГАС «Правосудие»» → «Открыть ГАС «Правосудие»»).")
+                        self._notify_text(db, "ГАС «Правосудие»: сеанс завершён — " + (
+                            "введите одноразовый код из приложения-аутентификатора в окне ГАС «Правосудие» на компьютере."
+                            if "одноразовый код" in problem else
+                            "войдите заново (в программе: вкладка «ГАС «Правосудие»» → «Открыть ГАС «Правосудие» и войти»)."))
                     return
                 self.gas_status.emit(f"Обращения обновлены: {datetime.now():%H:%M}" + (f", изменений: {len(changes)}" if changes else ""))
                 if changes:

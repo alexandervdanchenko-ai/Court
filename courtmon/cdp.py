@@ -1,9 +1,10 @@
 """Управление отдельным окном Google Chrome по протоколу Chrome DevTools (CDP).
 
 Используется для ГАС «Правосудие»: программа запускает Chrome с собственным профилем (ваш обычный профиль Chrome
-не затрагивается) и порт отладки, доступный только с этого компьютера (127.0.0.1). Вход на сайт выполняете вы сами
-(по электронной подписи — через плагин КриптоПро, установленный в этом профиле); программа работает в уже открытом
-сеансе: читает страницы и заполняет формы, но ничего не отправляет.
+не затрагивается) и порт отладки, доступный только с этого компьютера (127.0.0.1). Основной профиль Chrome для этого
+использовать нельзя: начиная с версии 136 Chrome не допускает управление основным профилем (ключ --remote-debugging-port
+игнорируется), а его файлы cookie и пароли зашифрованы ключом, привязанным к этому профилю. Профиль программы
+постоянный: вход и файлы cookie сохраняются между запусками.
 """
 import json
 import os
@@ -51,7 +52,8 @@ class Chrome:
         args = [exe, f"--remote-debugging-port={self.port}", f"--remote-allow-origins=http://127.0.0.1:{self.port}",
                 f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check", *self.extra_args, url]
         flags = 0x00000008 if os.name == "nt" else 0     # DETACHED_PROCESS
-        subprocess.Popen(args, close_fds=True, creationflags=flags)
+        subprocess.Popen(args, close_fds=True, creationflags=flags, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         t0 = time.time()
         while time.time() - t0 < wait:
             if self.running():

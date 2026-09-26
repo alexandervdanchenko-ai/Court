@@ -1,7 +1,8 @@
 """ГАС «Правосудие» (ej.sudrf.ru): обращения, поданные в электронном виде, и подготовка новых обращений.
 
-Отдельный сервис программы. Работа ведётся в отдельном окне Chrome (см. cdp.py), в котором вы сами входите на сайт
-по электронной подписи. Программа:
+Отдельный сервис программы. Работа ведётся в отдельном окне Chrome (см. cdp.py). Вход — по логину и паролю Госуслуг
+из настроек (программа заполняет форму сама; одноразовый код вводите вы либо программа, если указан секретный ключ
+приложения-аутентификатора) или по электронной подписи. Программа:
 - читает раздел «Обращения» (номер, суд, дело, вид, статус, история рассмотрения) и сообщает об изменениях;
 - сохраняет квитанции об отправке и протоколы проверки подписи;
 - заполняет форму «Обращения граждан» (Федеральный закон от 02.05.2006 № 59-ФЗ) по вашим данным,
@@ -151,20 +152,241 @@ def chrome(db_or_port=None):
     return Chrome(profile_dir(), port)
 
 
-def open_site(db=None):
-    """Открыть окно ГАС «Правосудие» (вход выполняет пользователь)."""
+def open_site(db=None, cfg=None, status=None):
+    """Открыть окно ГАС «Правосудие». При входе по логину и паролю Госуслуг (cfg — см. login_config)
+    программа сама заполняет форму входа; одноразовый код вводит пользователь (или программа — если в настройках
+    указан секретный ключ приложения-аутентификатора). Возвращает текст о результате."""
     ch = chrome(db)
     if ch.running():
-        with ch.tab(EJ, APPEALS_URL) as t:
+        with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
             t.call("Page.bringToFront")
-        return ch
-    ch.launch(APPEALS_URL)
-    return ch
+    else:
+        ch.launch(APPEALS_URL)
+    if not cfg or cfg.get("method") != "password":
+        return "Окно открыто. Войдите по электронной подписи: «Войти с помощью электронной подписи», сертификат, PIN-код."
+    ok, msg = auto_login(ch.port, cfg, status)
+    return msg
+
+
+# ---------- вход по логину и паролю Госуслуг ----------
+ESIA = "https://esia.gosuslugi.ru"
+LOGIN_TABS = (EJ, ESIA)
+LOGIN_METHODS = {"password": "Логин и пароль Госуслуг (+ одноразовый код)", "sign": "Электронная подпись (УКЭП)"}
+
+
+def login_config(db):
+    """Параметры входа из настроек. Читать в потоке базы, в фоновые задачи передавать готовый словарь."""
+    return {"method": db.get_setting("gas_login_method", "password") or "password",
+            "login": (db.get_setting("esia_login", "") or "").strip(),
+            "password": db.get_setting("esia_password", "") or "",
+            "totp": (db.get_setting("esia_totp", "") or "").strip(),
+            "auto": db.get_setting("gas_autologin", "1") == "1"}
+
+
+def totp(secret, now=None, step=30, digits=6):
+    """Одноразовый код (RFC 6238, как в Google Authenticator) по секретному ключу в кодировке Base32."""
+    import hashlib
+    import hmac
+    import struct
+    import time
+    key = re.sub(r"[\s-]", "", secret or "").upper()
+    if not key:
+        raise ValueError("не указан секретный ключ")
+    try:
+        raw = base64.b32decode(key + "=" * (-len(key) % 8))
+    except Exception:  # noqa
+        raise ValueError("секретный ключ указан неверно (ожидается строка из латинских букв A–Z и цифр 2–7)")
+    counter = int((time.time() if now is None else now) // step)
+    h = hmac.new(raw, struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** digits).zfill(digits)
+
+
+def _digits(s):
+    d = re.sub(r"\D", "", s or "")
+    return ("7" + d[1:]) if len(d) == 11 and d[0] in "78" else d
+
+
+STAGE_JS = r"""(() => {
+  const t = document.body ? document.body.innerText : '';
+  const esia = /gosuslugi\.ru$/.test(location.host);
+  const errs = () => Array.from(document.querySelectorAll('[class*="error"], [class*="Error"], .text-red, [role="alert"]'))
+      .filter(e => e.offsetParent !== null).map(e => e.innerText.trim()).filter(Boolean).join(' ').slice(0, 300);
+  if (!esia && /(^|[^А-Яа-яЁё])Выход([^А-Яа-яЁё]|$)/.test(t) && !/Авторизация пользователя/.test(t)) return {stage: 'logged'};
+  if (document.querySelector('button.esiaLogin')) {
+    const c = document.querySelector('#iAgree');
+    return {stage: 'ej-login', agreed: !c || c.checked};
+  }
+  const otp = document.querySelectorAll('input[autocomplete="one-time-code"]');
+  if (otp.length) return {stage: 'otp', n: otp.length, err: errs(),
+                          filled: Array.from(otp).map(i => i.value).join('')};
+  const pw = document.querySelector('#password');
+  if (pw) {
+    const lg = document.querySelector('#login');
+    const other = Array.from(document.querySelectorAll('button')).some(b => /Другой пользователь/.test(b.textContent));
+    return {stage: 'password', hasLogin: !!lg, loginVal: lg ? lg.value : '', other: other, err: errs(),
+            remembered: other ? ((t.match(/\+?\d[\d\s()-]{9,}\d/) || [''])[0]) : ''};
+  }
+  if (esia) return {stage: 'esia-other', text: t.slice(0, 300)};
+  if (location.host === 'ej.sudrf.ru') return {stage: 'ej-other'};
+  return {stage: 'other', url: location.href};
+})()"""
+
+CLICK_JS = r"""((sel, text) => {
+  const el = Array.from(document.querySelectorAll(sel)).find(b => b.offsetParent !== null &&
+      (!text || b.textContent.trim() === text));
+  if (!el) return false;
+  el.click(); return true;
+})"""
+
+
+def _type(t, selector, text):
+    """Ввод текста в поле так, как это делает человек (поддерживается любыми формами сайта)."""
+    ok = t.eval("(() => { const e = document.querySelector(%s); if (!e) return false; e.focus();"
+                " if (e.select) e.select(); return true; })()" % json.dumps(selector))
+    if ok:
+        t.call("Input.insertText", text=text)
+        t.eval("(() => { const e = document.activeElement; if (e) e.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    return bool(ok)
+
+
+def _enter_code(t, code, n):
+    """Одноразовый код: по одной цифре в каждое поле (если поле одно — весь код в него)."""
+    if n <= 1:
+        _type(t, 'input[autocomplete="one-time-code"]', code)
+        return
+    for i, digit in enumerate(code[:n]):
+        t.eval("(() => { const e = document.querySelectorAll('input[autocomplete=\"one-time-code\"]')[%d];"
+               " if (e) { e.focus(); if (e.select) e.select(); } })()" % i)
+        t.call("Input.insertText", text=digit)
+
+
+def _click(t, selector, text=""):
+    return bool(t.eval(CLICK_JS + "(%s, %s)" % (json.dumps(selector), json.dumps(text))))
+
+
+def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=APPEALS_URL):
+    """Пошаговый вход: согласие и «Войти» на ej.sudrf.ru → логин и пароль на Госуслугах → одноразовый код.
+    Возвращает (успех, сообщение). stop_at_otp — не ждать ввода кода пользователем (для фоновой проверки)."""
+    import time
+    say = status or (lambda _m: None)
+    if not cfg.get("password"):
+        return False, "В настройках не указан пароль от Госуслуг (Настройки → ГАС «Правосудие»)."
+    t0 = time.time()
+    sent_pw = 0.0
+    pw_tries = 0
+    ej_clicks = 0
+    navs = 0
+    last_code = ""
+    asked_code = False
+    other_since = None
+    while time.time() - t0 < timeout:
+        try:
+            st = t.eval(STAGE_JS) or {}
+        except Exception:  # noqa — страница перезагружается
+            time.sleep(1)
+            continue
+        stage = st.get("stage")
+        if stage not in ("ej-other", "other"):
+            other_since = None
+        if stage == "logged":
+            say("Вход в ГАС «Правосудие» выполнен.")
+            return True, "Вход в ГАС «Правосудие» выполнен."
+        if stage == "ej-login":
+            if ej_clicks >= 3:
+                return False, "Страница входа ГАС «Правосудие» не переходит на Госуслуги — войдите вручную."
+            if not st.get("agreed"):
+                _click(t, "#iAgree")
+            _click(t, "button.esiaLogin")
+            ej_clicks += 1
+            say("Переход на страницу входа Госуслуг…")
+            time.sleep(3)
+            continue
+        if stage == "password":
+            if st.get("err") and sent_pw:
+                return False, "Госуслуги не приняли логин или пароль: " + st["err"]
+            if sent_pw and time.time() - sent_pw < 15:
+                time.sleep(1)
+                continue
+            if pw_tries >= 2:
+                return False, "Госуслуги не пропускают дальше страницы пароля — войдите вручную."
+            want = _digits(cfg.get("login"))
+            have = _digits(st.get("remembered"))
+            if st.get("other") and want and have and len(want) == 11 and want != have:
+                _click(t, "button", "Другой пользователь")        # на странице запомнен другой пользователь
+                time.sleep(2)
+                continue
+            if st.get("hasLogin"):
+                if not cfg.get("login"):
+                    return False, "В настройках не указан логин Госуслуг (телефон, эл. почта или СНИЛС)."
+                if (st.get("loginVal") or "").strip() != cfg["login"]:
+                    _type(t, "#login", cfg["login"])
+            _type(t, "#password", cfg["password"])
+            time.sleep(0.3)
+            if not _click(t, "button.plain-button:not(.plain-button_white)", "Войти"):
+                _click(t, "button", "Войти")
+            sent_pw = time.time()
+            pw_tries += 1
+            say("Логин и пароль Госуслуг введены…")
+            continue
+        if stage == "otp":
+            secret = cfg.get("totp")
+            if secret:
+                try:
+                    code = totp(secret)
+                except ValueError as ex:
+                    return False, f"Секретный ключ аутентификатора: {ex}."
+                if code != last_code:
+                    if last_code:
+                        say("Код не принят — пробую следующий…")
+                    _enter_code(t, code, st.get("n") or 1)
+                    last_code = code
+                    say("Одноразовый код введён…")
+                time.sleep(2)
+                continue
+            if not asked_code:
+                asked_code = True
+                try:
+                    t.call("Page.bringToFront")
+                except Exception:  # noqa
+                    pass
+                say("Введите в окне браузера одноразовый код из приложения-аутентификатора.")
+                if stop_at_otp:
+                    return False, "Госуслуги ждут одноразовый код: введите его в окне ГАС «Правосудие»."
+            time.sleep(1)
+            continue
+        if stage in ("ej-other", "other"):
+            other_since = other_since or time.time()
+            if time.time() - other_since < 6:       # возможно, промежуточная страница (возврат с Госуслуг)
+                time.sleep(1)
+                continue
+            other_since = None
+            if navs >= 2:
+                return False, "Не удалось открыть страницу входа ГАС «Правосудие»."
+            navs += 1
+            t.navigate(start_url)
+            time.sleep(1)
+            continue
+        time.sleep(1)          # промежуточные страницы Госуслуг
+    return False, "Вход не завершён за отведённое время — завершите его в окне браузера."
+
+
+def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
+    """Вход в ГАС «Правосудие» по логину и паролю Госуслуг в окне программы (порт — номер порта окна)."""
+    from .cdp import CdpError
+    ch = chrome(port)
+    try:
+        if not ch.running():
+            ch.launch(APPEALS_URL)
+        with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
+            return login_loop(t, cfg, status, timeout, stop_at_otp)
+    except CdpError as ex:
+        return False, f"Нет связи с окном браузера: {ex}"
 
 
 LOGGED_JS = """(() => {
   const t = document.body ? document.body.innerText : '';
-  return {url: location.href, loggedIn: location.host === 'ej.sudrf.ru' && /\\bВыход\\b/.test(t) && !/Авторизация пользователя/.test(t),
+  return {url: location.href, loggedIn: location.host === 'ej.sudrf.ru' && /(^|[^А-Яа-яЁё])Выход([^А-Яа-яЁё]|$)/.test(t) && !/Авторизация пользователя/.test(t),
           user: ((t.match(/\\n([А-ЯЁ][а-яё-]+ [А-ЯЁ]\\.\\s*[А-ЯЁ]\\.)\\s*\\n\\s*Выход/) || [])[1] || '').replace(/\\s+/g, ' ')};
 })()"""
 
@@ -225,7 +447,7 @@ def fetch_appeals(db=None, pages=2):
                     " && !/Выход/.test(document.body.innerText) || /не найден|Нет данных/i.test(document.body.innerText)", 40)
         st = t.eval(LOGGED_JS) or {}
         if not st.get("loggedIn"):
-            return [], "требуется вход в ГАС «Правосудие» (по электронной подписи)"
+            return [], "требуется вход в ГАС «Правосудие»"
         if not ok:
             return [], "раздел «Обращения» не загрузился (возможно, технические работы на сайте)"
         out, seen = [], set()
@@ -403,7 +625,7 @@ FILL_JS = r"""(async (d) => {
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
     el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  const norm = s => (s || '').toLowerCase().replace(/ё/g, 'е').replace(/\bг\.\s*/g, 'города ').replace(/[«»"().,]/g, ' ').replace(/\s+/g, ' ').trim();
+  const norm = s => (s || '').toLowerCase().replace(/ё/g, 'е').replace(/(^|\s)г\.\s*/g, '$1города ').replace(/[«»"().,]/g, ' ').replace(/\s+/g, ' ').trim();
   const pick = (sel, text) => {
     const want = norm(text); if (!want) return null;
     const ws = want.split(' ');
