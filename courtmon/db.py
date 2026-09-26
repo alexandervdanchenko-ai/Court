@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS settings (
 
 CASE_FIELDS = [
     "category", "court_id", "number", "uid", "url", "client", "status",
-    "instance", "state", "parties", "next_hearing", "notes", "monitored",
+    "instance", "state", "parties", "next_hearing", "notes", "monitored", "folder",
 ]
 # поля, заполняемые с сайта суда (не входят в форму карточки)
 SITE_FIELDS = ["fi_number", "fi_court", "entry_date", "decision_date", "chain_override", "chain_checked", "judge"]
@@ -123,7 +123,7 @@ class Database:
 
     def _migrate(self):
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
-        for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge"):
+        for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder"):
             if col not in ccols:
                 self.conn.execute(f"ALTER TABLE cases ADD COLUMN {col} TEXT")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(courts)")}

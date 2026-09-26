@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea,
 )
 
@@ -80,13 +80,49 @@ class SettingsTab(QWidget):
         self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)"); self.autostart.setChecked(autostart_enabled())
         for w in (self.win_notify, self.to_tray, self.autostart):
             v3.addWidget(w)
-        from PySide6.QtWidgets import QComboBox
         th = QHBoxLayout()
         self.theme = QComboBox(); self.theme.addItem("Windows XP (проводник)", "xp"); self.theme.addItem("Стандартное", "standard")
         self.theme.setCurrentIndex(0 if setting(db, "theme") == "xp" else 1)
         th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
         v3.addLayout(th)
         lay.addWidget(g3)
+
+        # --- папка для дел ---
+        g5 = QGroupBox("Материалы дел"); f5 = QFormLayout(g5)
+        self.cases_dir = QLineEdit(db.get_setting("cases_dir", "") or str(cases_root()))
+        bd = QPushButton("Обзор…"); bd.clicked.connect(self.browse_cases_dir)
+        dh = QHBoxLayout(); dh.addWidget(self.cases_dir); dh.addWidget(bd)
+        f5.addRow("Папка для дел:", dh)
+        f5.addRow("", QLabel("Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
+                             "сохраняться туда и синхронизироваться с облаком. Для отдельного дела можно указать "
+                             "собственную папку в его карточке («Папка дела»)."))
+        lay.addWidget(g5)
+
+        # --- ИИ ---
+        from . import ai
+        g6 = QGroupBox("ИИ-помощник"); f6 = QFormLayout(g6)
+        self.ai_provider = QComboBox()
+        for k, p in ai.PROVIDERS.items():
+            self.ai_provider.addItem(p["title"], k)
+        self.ai_provider.setCurrentIndex(max(0, self.ai_provider.findData(db.get_setting("ai_provider", "deepseek"))))
+        self.ai_base, self.ai_key, self.ai_model = QLineEdit(), QLineEdit(), QLineEdit()
+        self.ai_key.setEchoMode(QLineEdit.Password)
+        self.ai_proxy = QLineEdit(db.get_setting("ai_proxy", "")); self.ai_proxy.setPlaceholderText("необязательно")
+        self.ai_context = QLineEdit(db.get_setting("ai_context", "")); self.ai_context.setPlaceholderText("по умолчанию — по выбранному сервису")
+        self.ai_provider.currentIndexChanged.connect(self._ai_load)
+        f6.addRow("Сервис:", self.ai_provider); f6.addRow("Адрес:", self.ai_base); f6.addRow("Ключ доступа:", self.ai_key)
+        f6.addRow("Модель:", self.ai_model); f6.addRow("Прокси:", self.ai_proxy)
+        f6.addRow("Объём материалов, знаков:", self.ai_context)
+        at = QPushButton("Проверить подключение к модели"); at.clicked.connect(self.ai_test)
+        f6.addRow("", at)
+        f6.addRow("", QLabel("При облачном сервисе материалы дела (включая персональные данные) передаются этому сервису; "
+                             "при локальной модели (Ollama, LM Studio) — остаются на компьютере."))
+        self.rep_name = QLineEdit(db.get_setting("rep_name", "")); self.rep_address = QLineEdit(db.get_setting("rep_address", ""))
+        self.rep_phone = QLineEdit(db.get_setting("rep_phone", "")); self.rep_email = QLineEdit(db.get_setting("rep_email", ""))
+        f6.addRow("Представитель (ФИО):", self.rep_name); f6.addRow("Адрес для извещений:", self.rep_address)
+        f6.addRow("Телефон:", self.rep_phone); f6.addRow("Электронная почта:", self.rep_email)
+        lay.addWidget(g6)
+        self._ai_load()
 
         # --- обновления ---
         from . import updater
@@ -144,6 +180,44 @@ class SettingsTab(QWidget):
         (self.db.tg_remove_user if kind == "u" else self.db.tg_remove_group)(ident)
         self.refresh_users()
 
+    def browse_cases_dir(self):
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Папка для дел", self.cases_dir.text())
+        if d:
+            self.cases_dir.setText(d)
+
+    def _ai_load(self):
+        from . import ai
+        k = self.ai_provider.currentData()
+        p = ai.PROVIDERS[k]
+        self.ai_base.setText(self.db.get_setting(f"ai_base_{k}", "") or p["base"])
+        self.ai_key.setText(self.db.get_setting(f"ai_key_{k}", ""))
+        self.ai_key.setEnabled(p["key"])
+        self.ai_model.setText(self.db.get_setting(f"ai_model_{k}", "") or p["model"])
+        self._ai_current = k
+
+    def _ai_save(self):
+        k = self._ai_current
+        self.db.set_setting("ai_provider", k)
+        self.db.set_setting(f"ai_base_{k}", self.ai_base.text().strip())
+        self.db.set_setting(f"ai_key_{k}", self.ai_key.text().strip())
+        self.db.set_setting(f"ai_model_{k}", self.ai_model.text().strip())
+        self.db.set_setting("ai_proxy", self.ai_proxy.text().strip())
+        self.db.set_setting("ai_context", self.ai_context.text().strip())
+
+    def ai_test(self):
+        from PySide6.QtWidgets import QApplication
+        from . import ai
+        self._ai_save()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            ans = ai.test(ai.settings(self.db))
+            QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "ИИ-помощник", f"Модель ответила: «{ans}». Подключение работает.")
+        except ai.AIError as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "ИИ-помощник", str(ex))
+
     def check_updates(self):
         self.db.set_setting("gh_token", self.gh_token.text().strip())
         from .ui_update import check_now
@@ -193,6 +267,11 @@ class SettingsTab(QWidget):
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
+        self.db.set_setting("cases_dir", self.cases_dir.text().strip())
+        self._ai_save()
+        for k, w in (("rep_name", self.rep_name), ("rep_address", self.rep_address),
+                     ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
+            self.db.set_setting(k, w.text().strip())
         self.db.set_setting("gh_token", self.gh_token.text().strip())
         if self.theme.currentData() != setting(self.db, "theme"):
             self.db.set_setting("theme", self.theme.currentData())

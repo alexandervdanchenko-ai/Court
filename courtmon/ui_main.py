@@ -83,7 +83,8 @@ class CasesTab(QWidget):
                                  ("Изменить", self.edit_case, QStyle.SP_FileDialogDetailedView),
                                  ("Удалить", self.delete_case, QStyle.SP_TrashIcon), (None, None, None),
                                  ("Проверить все", self.check_all, QStyle.SP_BrowserReload),
-                                 ("Поиск", self.search_cases, QStyle.SP_FileDialogContentsView), (None, None, None),
+                                 ("Поиск", self.search_cases, QStyle.SP_FileDialogContentsView),
+                                 ("ИИ-помощник", self.ai_helper, QStyle.SP_MessageBoxQuestion), (None, None, None),
                                  ("Папка дела", self.open_folder, QStyle.SP_DirOpenIcon),
                                  ("На сайте суда", self.open_url, QStyle.SP_DriveNetIcon),
                                  ("В Excel", self.export_excel, QStyle.SP_DialogSaveButton)]:
@@ -141,7 +142,8 @@ class CasesTab(QWidget):
             pane = TaskPane()
             pane.add_group("Работа с делами", [("Добавить дело", self.add_case), ("Добавить несколько дел", self.add_many),
                                                ("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
-                                               ("Цепочка дела", self.show_chain), ("Удалить дело", self.delete_case)], main=True)
+                                               ("Цепочка дела", self.show_chain), ("ИИ-помощник по делу", self.ai_helper),
+                                               ("Удалить дело", self.delete_case)], main=True)
             pane.add_group("Сайты судов", [("Проверить все дела", self.check_all), ("Проверить выбранное", self.check_selected),
                                            ("Найти во всех инстанциях", self.find_appeal),
                                            ("Найти карточку на сайте", self.find_card), ("Поиск дел по фамилии", self.search_cases)])
@@ -431,6 +433,13 @@ class CasesTab(QWidget):
         ids = [add_linked_case(self.db, c, court, url, card) for court, url, card in found]
         self.refresh()
         self._check(ids)
+
+    def ai_helper(self):
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "ИИ-помощник", "Выберите дело в списке."); return
+        from .ui_ai import AIDialog
+        AIDialog(self.db, cid, self).exec()
 
     def show_chain(self):
         cid = self.current_id()

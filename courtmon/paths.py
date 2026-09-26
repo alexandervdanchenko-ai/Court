@@ -30,6 +30,20 @@ def db_path() -> Path:
 
 
 def cases_root() -> Path:
-    p = app_dir() / "Дела"
-    p.mkdir(parents=True, exist_ok=True)
+    """Папка для дел: из настроек (например, папка внутри OneDrive) или «Документы\Мониторинг дел\Дела»."""
+    import sqlite3
+    custom = ""
+    try:
+        con = sqlite3.connect(str(db_path()), timeout=5)
+        row = con.execute("SELECT value FROM settings WHERE key = 'cases_dir'").fetchone()
+        con.close()
+        custom = (row[0] or "").strip() if row else ""
+    except sqlite3.Error:
+        pass
+    p = Path(custom) if custom else app_dir() / "Дела"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        p = app_dir() / "Дела"
+        p.mkdir(parents=True, exist_ok=True)
     return p

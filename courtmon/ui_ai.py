@@ -1,0 +1,143 @@
+"""Окно «ИИ-помощник по делу»: анализ всех материалов дела и подготовка документов."""
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+    QPushButton, QSplitter, QVBoxLayout, QWidget,
+)
+
+from . import ai, ai_tasks, casefiles
+from .db import Database
+from .monitor import case_folder, safe_name
+from .paths import db_path
+
+
+class _Runner(QObject):
+    done = Signal(str, str, str)   # текст, ошибка, сведения о расходе
+
+    def run(self, cfg, messages):
+        def work():
+            try:
+                text, usage = ai.chat(cfg, messages)
+                u = f"модель {cfg['model']}; токенов: запрос {usage.get('prompt_tokens', '?')}, ответ {usage.get('completion_tokens', '?')}" if usage else ""
+                self.done.emit(text, "", u)
+            except Exception as ex:  # noqa
+                self.done.emit("", str(ex), "")
+        threading.Thread(target=work, daemon=True).start()
+
+
+class AIDialog(QDialog):
+    def __init__(self, db, case_id, parent=None):
+        super().__init__(parent)
+        self.db, self.case_id = db, case_id
+        self.c = db.case(case_id)
+        self.cfg = ai.settings(db)
+        self.setWindowTitle(f"ИИ-помощник — дело {self.c['number'] or self.c['uid'] or ''}")
+        self.folder = case_folder(self.c)
+
+        head = QLabel(f"<b>{self.c['number'] or ''}</b> — {self.c['court_name'] or ''}; доверитель: {self.c['client'] or '—'}<br>"
+                      f"Папка дела: {self.folder}<br>Модель: {ai.PROVIDERS.get(self.cfg['provider'], {}).get('title', '')}, "
+                      f"{self.cfg['model'] or 'не указана'}")
+        head.setTextFormat(Qt.RichText); head.setWordWrap(True)
+
+        self.task = QComboBox(); self.task.addItems(list(ai_tasks.TASKS))
+        self.task.currentTextChanged.connect(lambda t: self.task_text.setPlainText(ai_tasks.flat(ai_tasks.TASKS.get(t, ""))))
+        self.task_text = QPlainTextEdit(ai_tasks.flat(ai_tasks.TASKS[self.task.currentText()]))
+        self.task_text.setPlaceholderText("Опишите задачу своими словами")
+        self.extra = QPlainTextEdit()
+        self.extra.setPlaceholderText("Дополнительные сведения, которых нет в материалах. Например: «заявление о выдаче "
+                                      "исполнительного листа подано 12.08.2026 через ГАС „Правосудие“, ответа нет».")
+        self.extra.setMaximumHeight(70)
+
+        self.files = QListWidget()
+        for f in casefiles.list_files(self.folder):
+            it = QListWidgetItem(f"{f.relative_to(self.folder)}   ({datetime.fromtimestamp(f.stat().st_mtime):%d.%m.%Y}, "
+                                 f"{max(1, f.stat().st_size // 1024)} КБ)")
+            it.setData(Qt.UserRole, str(f)); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Checked)
+            self.files.addItem(it)
+        fb = QHBoxLayout()
+        for text, on in (("Отметить все", True), ("Снять все", False)):
+            b = QPushButton(text); b.clicked.connect(lambda _=False, on=on: self._mark(on)); fb.addWidget(b)
+        of = QPushButton("Открыть папку"); of.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder))))
+        fb.addWidget(of); fb.addStretch()
+
+        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(QLabel("Задача:")); ll.addWidget(self.task); ll.addWidget(self.task_text, 2)
+        ll.addWidget(QLabel("Дополнительные сведения:")); ll.addWidget(self.extra)
+        ll.addWidget(QLabel(f"Материалы из папки дела ({self.files.count()} файлов; сведения программы и судебные акты "
+                            "включаются всегда):"))
+        ll.addLayout(fb); ll.addWidget(self.files, 3)
+
+        self.result = QPlainTextEdit(); self.result.setPlaceholderText("Здесь появится результат. Его можно править.")
+        self.info = QLabel(""); self.info.setWordWrap(True); self.info.setStyleSheet("color:#555")
+        self.go = QPushButton("Выполнить"); self.go.clicked.connect(self.run)
+        save = QPushButton("Сохранить в папку дела (.docx)"); save.clicked.connect(self.save)
+        copy = QPushButton("Копировать"); copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.result.toPlainText()))
+        site = QPushButton("Открыть сайт суда"); site.clicked.connect(self.open_site)
+        rb = QHBoxLayout(); rb.addWidget(self.go); rb.addStretch(); rb.addWidget(copy); rb.addWidget(save); rb.addWidget(site)
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(QLabel("Результат (черновик, подготовленный моделью, — проверьте факты, даты и ссылки на нормы):"))
+        rl.addWidget(self.result, 1); rl.addWidget(self.info); rl.addLayout(rb)
+
+        split = QSplitter(Qt.Horizontal); split.addWidget(left); split.addWidget(right); split.setSizes([420, 620])
+        lay = QVBoxLayout(self); lay.addWidget(head); lay.addWidget(split, 1)
+        self.runner = _Runner(); self.runner.done.connect(self._done)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 1150, 760)
+
+    def _mark(self, on):
+        for i in range(self.files.count()):
+            self.files.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def _rep(self):
+        g = self.db.get_setting
+        rows = [("ФИО", g("rep_name", "")), ("Адрес для извещений", g("rep_address", "")),
+                ("Телефон", g("rep_phone", "")), ("Электронная почта", g("rep_email", ""))]
+        rows = [f"{a}: {b}" for a, b in rows if b]
+        return "\n".join(rows) if rows else "не заполнены (оставь места в квадратных скобках)"
+
+    def run(self):
+        task = self.task_text.toPlainText().strip()
+        if not task:
+            QMessageBox.information(self, "Задача", "Опишите задачу."); return
+        files = [self.files.item(i).data(Qt.UserRole) for i in range(self.files.count())
+                 if self.files.item(i).checkState() == Qt.Checked]
+        db = Database(db_path())
+        context, used, cut = casefiles.build_context(db, self.c, files, self.cfg["context"])
+        user = (f"ЗАДАЧА:\n{task}\n\nДОПОЛНИТЕЛЬНЫЕ СВЕДЕНИЯ ОТ ПРЕДСТАВИТЕЛЯ:\n{self.extra.toPlainText().strip() or 'нет'}\n\n"
+                f"СВЕДЕНИЯ О ПРЕДСТАВИТЕЛЕ (для реквизитов документа):\n{self._rep()}\n\n"
+                f"СЕГОДНЯШНЯЯ ДАТА: {datetime.now():%d.%m.%Y}\n\nМАТЕРИАЛЫ ДЕЛА:\n{context}")
+        self.go.setEnabled(False)
+        self.info.setText(f"Отправлено материалов: {len(used)} (≈{len(context) // 1000} тыс. знаков)"
+                          + (f"; не вошли из-за ограничения объёма: {len(cut)}" if cut else "") + ". Ожидание ответа…")
+        self.runner.run(self.cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}])
+
+    def _done(self, text, err, usage):
+        self.go.setEnabled(True)
+        if err:
+            self.info.setText(f"Ошибка: {err}"); return
+        self.result.setPlainText(text)
+        self.info.setText(self.info.text().replace("Ожидание ответа…", "Готово. ") + usage)
+
+    def save(self):
+        text = self.result.toPlainText().strip()
+        if not text:
+            return
+        from .docgen import save_docx
+        name = safe_name(f"{datetime.now():%Y-%m-%d} {self.task.currentText()}")[:100] + ".docx"
+        path = Path(self.folder) / name
+        try:
+            save_docx(path, text)
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Сохранение", f"Не удалось сохранить: {ex}"); return
+        self.info.setText(f"Сохранено: {path}")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def open_site(self):
+        court = self.db.court(self.c["court_id"]) if self.c["court_id"] else None
+        url = (court["url"] if court and court["url"] else "") or "https://mos-gorsud.ru"
+        QDesktopServices.openUrl(QUrl(url))

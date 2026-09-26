@@ -95,6 +95,12 @@ class CaseDialog(QDialog):
         hw = QWidget(); hw.setLayout(hbox)
 
         self.notes = QPlainTextEdit(); self.notes.setFixedHeight(80)
+        self.folder = QLineEdit(); self.folder.setPlaceholderText("папка с материалами дела (например, в OneDrive); по умолчанию создаётся автоматически")
+        fb = QPushButton("Обзор…"); fb.clicked.connect(self.browse_folder)
+        ff = QPushButton("Найти"); ff.setToolTip("Найти папку дела в «Папке для дел» по номеру или фамилии доверителя")
+        ff.clicked.connect(self.find_folder)
+        fh = QHBoxLayout(); fh.setContentsMargins(0, 0, 0, 0); fh.addWidget(self.folder); fh.addWidget(fb); fh.addWidget(ff)
+        self.folder_w = QWidget(); self.folder_w.setLayout(fh)
         self.monitored = QCheckBox("Отслеживать изменения по делу"); self.monitored.setChecked(True)
 
         form = QFormLayout()
@@ -114,6 +120,7 @@ class CaseDialog(QDialog):
         form.addRow("Доверитель:", self.client)
         form.addRow("Процессуальный статус:", self.status)
         form.addRow("Примечания:", self.notes)
+        form.addRow("Папка дела:", self.folder_w)
         form.addRow("", self.monitored)
 
         inner = QWidget(); inner.setLayout(form)
@@ -242,6 +249,28 @@ class CaseDialog(QDialog):
         if not self.client.text().strip():
             self.client.setFocus()
 
+    # ---------- папка дела ----------
+    def browse_folder(self):
+        from PySide6.QtWidgets import QFileDialog
+        from .paths import cases_root
+        d = QFileDialog.getExistingDirectory(self, "Папка дела", self.folder.text() or str(cases_root()))
+        if d:
+            self.folder.setText(d)
+
+    def find_folder(self):
+        from .monitor import suggest_folder
+        c = {"number": self.number.text(), "client": self.client.text(), "uid": self.uid.text(), "id": 0, "folder": ""}
+
+        class R(dict):
+            def keys(self):
+                return super().keys()
+        found = suggest_folder(R(c))
+        if found:
+            self.folder.setText(found)
+            self.hint.setText(f"Найдена папка: {found}")
+        else:
+            self.hint.setText("Подходящая папка в «Папке для дел» не найдена; укажите её кнопкой «Обзор…».")
+
     # ---------- загрузка и сохранение ----------
     def _prefill(self, p):
         if p.get("category"):
@@ -279,6 +308,7 @@ class CaseDialog(QDialog):
                 self.has_hearing.setChecked(True)
                 self.hearing.setDateTime(dt)
         self.notes.setPlainText(c["notes"] or "")
+        self.folder.setText((c["folder"] if "folder" in c.keys() else "") or "")
         self.monitored.setChecked(bool(c["monitored"]))
 
     def _accept(self):
@@ -320,5 +350,6 @@ class CaseDialog(QDialog):
             "next_hearing": self.hearing.dateTime().toString(DT_FMT) if self.has_hearing.isChecked() else None,
             "notes": self.notes.toPlainText().strip(),
             "monitored": 1 if self.monitored.isChecked() else 0,
+            "folder": self.folder.text().strip() or None,
         }, **{k: v for k, v in self.site_data.items() if k != "judge"}, judge=self.judge.text().strip() or None)
         self.accept()

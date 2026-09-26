@@ -23,9 +23,38 @@ def safe_name(s: str) -> str:
 
 
 def case_folder(c) -> Path:
+    """Папка дела: указанная в карточке (например, существующая папка в OneDrive), иначе —
+    «Папка для дел\Доверитель\Номер дела»."""
+    own = (c["folder"] if "folder" in c.keys() else "") or ""
+    if own and Path(own).exists():
+        return Path(own)
     p = cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def suggest_folder(c):
+    """Поиск существующей папки дела в «Папке для дел» по номеру дела или фамилии доверителя (до 3 уровней)."""
+    root = cases_root()
+    keys = []
+    num = (c["number"] or "").split("~")[0].strip()
+    if num:
+        keys.append(num.replace("/", "-").lower()); keys.append(num.split("/")[0].lower())
+    if c["client"]:
+        keys.append(c["client"].split()[0].lower())
+    best = None
+    try:
+        for depth, pattern in ((1, "*"), (2, "*/*"), (3, "*/*/*")):
+            for d in root.glob(pattern):
+                if not d.is_dir():
+                    continue
+                name = d.name.lower().replace("/", "-")
+                score = sum(2 if k and k == keys[0] and k in name else 1 for k in keys if k and k in name)
+                if score and (best is None or score > best[0]):
+                    best = (score, d)
+    except OSError:
+        return None
+    return str(best[1]) if best else None
 
 
 def _dt(date, time_="00:00"):
