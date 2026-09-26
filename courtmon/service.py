@@ -50,6 +50,8 @@ class Service(QObject):
     gas_done = Signal()
     phonebook_status = Signal(str)   # телефонный справочник судов: ход обновления
     phonebook_done = Signal()
+    sites_status = Signal(str)       # актуализация адресов сайтов судов: ход работы
+    sites_done = Signal(str, str)    # отчёт, ошибка
     deadlines_done = Signal()     # сроки пересчитаны
 
     def __init__(self, db):
@@ -367,6 +369,26 @@ class Service(QObject):
                 self._pb_running = False
                 self.phonebook_done.emit()
         threading.Thread(target=work, daemon=True, name="Телефонный справочник").start()
+        return True
+
+    def actualize_sites(self, region):
+        """Актуализация адресов сайтов судов субъекта РФ через окно браузера программы (в фоне)."""
+        if getattr(self, "_sites_running", False):
+            return False
+        self._sites_running = True
+        from . import court_sites as CS
+        from . import gas
+
+        def work():
+            db = Database(db_path())
+            try:
+                rep, source = CS.actualize(db, gas.port_of(db), region, self.sites_status.emit, launch=True)
+                self.sites_done.emit(CS.report_text(region, rep, source), "")
+            except Exception as ex:  # noqa
+                self.sites_done.emit("", str(ex))
+            finally:
+                self._sites_running = False
+        threading.Thread(target=work, daemon=True, name="Адреса сайтов судов").start()
         return True
 
     def _notify_text(self, db, text):

@@ -858,10 +858,49 @@ class CourtsTab(QWidget):
                            ("Телефонный справочник судов…", self.phonebook)]:
             b = QPushButton(text); b.clicked.connect(slot); btns.addWidget(b)
         btns.addStretch()
-        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addWidget(self.tree)
+        # актуализация адресов сайтов судов выбранного субъекта РФ (через окно браузера программы)
+        from .courts_seed import REGION_CODES
+        sites = QHBoxLayout()
+        self.region = QComboBox()
+        present = [r["region"] for r in db.conn.execute(
+            "SELECT region, COUNT(*) n FROM courts WHERE platform = 'sudrf' GROUP BY region ORDER BY n DESC")]
+        for r in [x for x in present if x in REGION_CODES.values()] + sorted(v for v in REGION_CODES.values() if v not in present):
+            self.region.addItem(r)
+        self.sites_btn = QPushButton("Актуализировать адреса сайтов судов региона")
+        self.sites_btn.clicked.connect(self.actualize_sites)
+        self.sites_state = QLabel("")
+        sites.addWidget(QLabel("Субъект РФ:")); sites.addWidget(self.region, 1); sites.addWidget(self.sites_btn)
+        sites.addWidget(self.sites_state, 2)
+        if self.svc is not None:
+            self.svc.sites_status.connect(self.sites_state.setText)
+            self.svc.sites_done.connect(self._sites_done)
+        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addLayout(sites); lay.addWidget(self.tree)
 
     def refresh(self):
         self.tree.reload()
+
+    def actualize_sites(self):
+        if self.svc is None:
+            return
+        region = self.region.currentText()
+        if self.svc.actualize_sites(region):
+            self.sites_btn.setEnabled(False)
+            self.sites_state.setText(f"Получаю перечень судов ({region}) в окне браузера программы…")
+        else:
+            self.sites_state.setText("Актуализация уже выполняется…")
+
+    def _sites_done(self, text, err):
+        self.sites_btn.setEnabled(True)
+        self.refresh()
+        if err:
+            self.sites_state.setText("Не выполнено.")
+            QMessageBox.warning(self, "Адреса сайтов судов", f"Не удалось актуализировать адреса: {err}")
+            return
+        self.sites_state.setText("Готово.")
+        box = QMessageBox(self); box.setWindowTitle("Адреса сайтов судов")
+        box.setText(text.split("\n")[0]); box.setDetailedText(text); box.setInformativeText(
+            "\n".join(x for x in text.split("\n")[1:6] if x))
+        box.show()
 
     def phonebook(self):
         from .ui_phonebook import open_window
