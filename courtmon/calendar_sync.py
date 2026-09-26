@@ -1,0 +1,270 @@
+"""Заседания и процессуальные сроки в календаре: файл iCalendar (.ics) и синхронизация с календарём iCloud
+(стандартный «Календарь» iPhone) по протоколу CalDAV.
+
+Для iCloud нужен пароль приложения (appleid.apple.com → «Вход и безопасность» → «Пароли приложений»):
+обычный пароль Apple ID по CalDAV не принимается. Программа ведёт отдельный календарь (по умолчанию
+«Судебные дела»): добавляет и обновляет события, удаляет ставшие неактуальными; события, созданные вами
+вручную в других календарях, не затрагиваются.
+"""
+import json
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from xml.etree import ElementTree as ET
+
+import requests
+
+from . import deadlines as DL
+from .monitor import HEARING_RE
+
+MSK = timezone(timedelta(hours=3))
+PRODID = "-//CourtMonitor//Monitoring sudebnyh del//RU"
+PAST_DAYS = 14          # прошедшие заседания остаются в календаре две недели
+
+
+# ---------- события ----------
+def _esc(s):
+    return (str(s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "")
+            .replace("\n", "\\n"))
+
+
+def _fold(line):
+    """Строки длиннее 75 байт переносятся (RFC 5545, п. 3.1)."""
+    b = line.encode("utf-8")
+    if len(b) <= 75:
+        return line
+    parts, cur = [], b""
+    for ch in line:
+        cb = ch.encode("utf-8")
+        if len(cur) + len(cb) > (75 if not parts else 74):
+            parts.append(cur.decode("utf-8")); cur = b""
+        cur += cb
+    parts.append(cur.decode("utf-8"))
+    return "\r\n ".join(parts)
+
+
+def _utc(dt):
+    return dt.replace(tzinfo=MSK).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def collect(db, today=None):
+    """Список событий календаря: [{uid, kind, summary, start, end|all_day, location, description, alarms}]."""
+    from .bot_views import defn, hall
+    from .display import court_short, initials
+    import html
+    today = today or datetime.now(MSK).replace(tzinfo=None)
+    out = []
+    for c in db.cases():
+        if (c["state"] or "") == "Архив":
+            continue
+        num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
+        who = re.sub(r"<[^>]+>", "", defn(c))
+        seen = set()
+        cands = []
+        for ev in db.events(c["id"]):
+            if not HEARING_RE.search(ev["name"] or ""):
+                continue
+            try:
+                dt = datetime.strptime(f"{ev['event_date']} {ev['event_time'] or '10:00'}", "%d.%m.%Y %H:%M")
+            except ValueError:
+                continue
+            cands.append((dt, ev["name"], ev["result"] or ""))
+        if c["next_hearing"]:
+            try:
+                cands.append((datetime.strptime(c["next_hearing"], "%Y-%m-%d %H:%M"), "Судебное заседание", ""))
+            except ValueError:
+                pass
+        for dt, name, result in cands:
+            if dt < today - timedelta(days=PAST_DAYS) or dt in seen:
+                continue
+            seen.add(dt)
+            h = hall(db, c, dt)
+            if h and not re.search(r"зал|каб", h, re.I):
+                h = "зал " + h
+            desc = [f"Дело № {num}", html.unescape(who)]
+            if c["client"]:
+                desc.append(f"Доверитель: {c['client']}")
+            if c["judge"]:
+                desc.append(f"Судья: {initials(c['judge'])}")
+            if result and result.split(";")[0].strip() not in (h or "") and dt < today:
+                desc.append(f"Результат: {result}")
+            if c["url"]:
+                desc.append(c["url"])
+            out.append({
+                "uid": f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",
+                "summary": f"{'Предв. заседание' if 'предвар' in name.lower() else 'Заседание'}: {num} — "
+                           f"{html.unescape(who).split(': ', 1)[-1]}",
+                "start": dt, "end": dt + timedelta(hours=1),
+                "location": court_short(c["court_name"] or "") + (f", {h}" if h else ""),
+                "description": "\n".join(x for x in desc if x),
+                "alarms": ["-P1D", "-PT2H"], "url": c["url"] or "",
+            })
+    for r in DL.open_deadlines(db):
+        due = DL.parse_date(r["due_date"])
+        if not due:
+            continue
+        c = db.case(r["case_id"])
+        num = ((c["number"] if c else "") or "дело").split("~")[0].strip()
+        who = re.sub(r"<[^>]+>", "", defn(c)) if c else ""
+        out.append({
+            "uid": f"deadline-{r['id']}@courtmonitor",
+            "summary": f"⚠ Срок: {r['title']} — {num}",
+            "all_day": due,
+            "location": court_short(r["court_name"] or ""),
+            "description": "\n".join(x for x in (html.unescape(who), f"Основание: {r['basis']}" if r["basis"] else "",
+                                                 r["note"] or "", c["url"] if c and c["url"] else "") if x),
+            # за 3 дня и накануне, в 9:00
+            "alarms": ["-P2DT15H", "-PT15H"], "url": (c["url"] if c else "") or "",
+        })
+    return out
+
+
+def vevent(e, stamp=None):
+    stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VEVENT", f"UID:{e['uid']}", f"DTSTAMP:{stamp}"]
+    if e.get("all_day"):
+        d = e["all_day"]
+        lines += [f"DTSTART;VALUE=DATE:{d:%Y%m%d}", f"DTEND;VALUE=DATE:{d + timedelta(days=1):%Y%m%d}", "TRANSP:TRANSPARENT"]
+    else:
+        lines += [f"DTSTART:{_utc(e['start'])}", f"DTEND:{_utc(e['end'])}"]
+    lines += [f"SUMMARY:{_esc(e['summary'])}"]
+    if e.get("location"):
+        lines.append(f"LOCATION:{_esc(e['location'])}")
+    if e.get("description"):
+        lines.append(f"DESCRIPTION:{_esc(e['description'])}")
+    if e.get("url"):
+        lines.append(f"URL:{e['url']}")
+    for trig in e.get("alarms", []):
+        lines += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_esc(e['summary'])}", f"TRIGGER:{trig}", "END:VALARM"]
+    lines.append("END:VEVENT")
+    return lines
+
+
+def calendar_text(events, name="Судебные дела"):
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", f"PRODID:{PRODID}", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+             f"X-WR-CALNAME:{_esc(name)}", "X-WR-TIMEZONE:Europe/Moscow"]
+    for e in events:
+        lines += vevent(e)
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(_fold(x) for x in lines) + "\r\n"
+
+
+def ics_bytes(db, name="Судебные дела"):
+    return calendar_text(collect(db), name).encode("utf-8")
+
+
+# ---------- CalDAV ----------
+NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
+
+
+class CalDavError(Exception):
+    pass
+
+
+class CalDav:
+    def __init__(self, url, user, password, timeout=40):
+        self.base = url or "https://caldav.icloud.com/"
+        self.s = requests.Session()
+        self.s.auth = (user, password)
+        self.s.headers.update({"User-Agent": "CourtMonitor CalDAV"})
+        self.timeout = timeout
+
+    def _req(self, method, url, body=None, depth=None, ctype="application/xml; charset=utf-8", ok=(200, 201, 204, 207)):
+        h = {"Content-Type": ctype}
+        if depth is not None:
+            h["Depth"] = str(depth)
+        try:
+            r = self.s.request(method, url, data=body.encode("utf-8") if isinstance(body, str) else body,
+                               headers=h, timeout=self.timeout)
+        except requests.RequestException as ex:
+            raise CalDavError(f"Сервер календаря не отвечает: {ex}")
+        if r.status_code == 401:
+            raise CalDavError("Сервер календаря отклонил вход: проверьте Apple ID и пароль приложения "
+                              "(нужен именно пароль приложения, а не пароль Apple ID).")
+        if r.status_code not in ok:
+            raise CalDavError(f"Сервер календаря вернул код {r.status_code} ({method}).")
+        return r
+
+    def _propfind(self, url, props, depth=0):
+        body = ('<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" '
+                'xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>' + props + "</d:prop></d:propfind>")
+        r = self._req("PROPFIND", url, body, depth)
+        return r.url, ET.fromstring(r.content)
+
+    def calendar_url(self, name):
+        from urllib.parse import urljoin
+        url, x = self._propfind(self.base, "<d:current-user-principal/>")
+        href = x.find(".//d:current-user-principal/d:href", NS)
+        if href is None:
+            raise CalDavError("Сервер календаря не сообщил адрес учётной записи.")
+        principal = urljoin(url, href.text.strip())
+        url, x = self._propfind(principal, "<c:calendar-home-set/>")
+        href = x.find(".//c:calendar-home-set/d:href", NS)
+        if href is None:
+            raise CalDavError("Сервер календаря не сообщил адрес календарей.")
+        home = urljoin(url, href.text.strip())
+        url, x = self._propfind(home, "<d:displayname/><d:resourcetype/>", depth=1)
+        for resp in x.findall("d:response", NS):
+            is_cal = resp.find(".//d:resourcetype/c:calendar", NS) is not None
+            dn = resp.find(".//d:displayname", NS)
+            if is_cal and dn is not None and (dn.text or "").strip() == name:
+                return urljoin(url, resp.find("d:href", NS).text.strip())
+        new = urljoin(home if home.endswith("/") else home + "/", f"{uuid.uuid4()}/")
+        body = ('<?xml version="1.0" encoding="utf-8"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+                f"<d:set><d:prop><d:displayname>{name}</d:displayname>"
+                "<c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>"
+                "</d:prop></d:set></c:mkcalendar>")
+        self._req("MKCALENDAR", new, body, ok=(200, 201))
+        return new
+
+    def put(self, cal_url, e):
+        text = calendar_text([e])
+        self._req("PUT", cal_url + _fname(e["uid"]), text, ctype="text/calendar; charset=utf-8", ok=(200, 201, 204))
+
+    def delete(self, cal_url, uid):
+        self._req("DELETE", cal_url + _fname(uid), ok=(200, 204, 404))
+
+
+def _fname(uid):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", uid) + ".ics"
+
+
+def _digest(e):
+    import hashlib
+    return hashlib.md5(json.dumps({k: str(v) for k, v in e.items()}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def sync(db, client=None):
+    """Синхронизация с календарём CalDAV. Возвращает (добавлено/обновлено, удалено).
+    Отправляются только изменившиеся события (по контрольной сумме)."""
+    user, pwd = db.get_setting("caldav_user", ""), db.get_setting("caldav_password", "")
+    if not (user and pwd) and client is None:
+        raise CalDavError("Не указаны Apple ID и пароль приложения.")
+    name = db.get_setting("caldav_calendar", "") or "Судебные дела"
+    client = client or CalDav(db.get_setting("caldav_url", ""), user, pwd)
+    cal = db.get_setting("caldav_cal_url", "")
+    if not cal or db.get_setting("caldav_cal_name", "") != name:
+        cal = client.calendar_url(name)
+        db.set_setting("caldav_cal_url", cal); db.set_setting("caldav_cal_name", name)
+        db.set_setting("caldav_state", "{}")
+    try:
+        state = json.loads(db.get_setting("caldav_state", "{}") or "{}")
+    except ValueError:
+        state = {}
+    events = collect(db)
+    put = removed = 0
+    new_state = {}
+    for e in events:
+        dg = _digest(e)
+        new_state[e["uid"]] = dg
+        if state.get(e["uid"]) != dg:
+            client.put(cal, e); put += 1
+    for uid in set(state) - set(new_state):
+        client.delete(cal, uid); removed += 1
+    db.set_setting("caldav_state", json.dumps(new_state))
+    db.set_setting("caldav_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    return put, removed
+
+
+def enabled(db):
+    return db.get_setting("caldav_enabled", "0") == "1" and bool(db.get_setting("caldav_user", ""))

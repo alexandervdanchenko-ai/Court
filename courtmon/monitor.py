@@ -649,6 +649,13 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             except sudrf.SudrfError as e:
                 changes.append((KIND_ERROR, f"Не удалось скачать судебный акт «{name}»: {e}"))
 
+    # процессуальные сроки обжалования (по решению, вступлению в силу)
+    try:
+        from . import chains as CH, deadlines as DL
+        chain, _ = CH.members(db, cid)
+        changes += DL.refresh_case(db, db.case(cid), chain)
+    except Exception as ex:  # noqa — расчёт сроков не должен мешать проверке дела
+        changes.append((KIND_ERROR, f"Не удалось рассчитать процессуальные сроки: {ex}"))
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
     out = [f"{k}: {t}" for k, t in changes]

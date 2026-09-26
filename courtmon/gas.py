@@ -1,0 +1,490 @@
+"""ГАС «Правосудие» (ej.sudrf.ru): обращения, поданные в электронном виде, и подготовка новых обращений.
+
+Отдельный сервис программы. Работа ведётся в отдельном окне Chrome (см. cdp.py), в котором вы сами входите на сайт
+по электронной подписи. Программа:
+- читает раздел «Обращения» (номер, суд, дело, вид, статус, история рассмотрения) и сообщает об изменениях;
+- сохраняет квитанции об отправке и протоколы проверки подписи;
+- заполняет форму «Обращения граждан» (Федеральный закон от 02.05.2006 № 59-ФЗ) по вашим данным,
+  но НЕ отправляет её: проверку и нажатие «Отправить» выполняете вы.
+
+Разметка проверена на страницах сайта от 26.09.2026 (раздел «Обращения», форма «Обращения граждан»).
+"""
+import base64
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+from bs4 import BeautifulSoup
+
+from .paths import app_dir
+
+EJ = "https://ej.sudrf.ru"
+APPEALS_URL = EJ + "/appeals/"
+LETTERS_URL = EJ + "/letters/"
+KIND = "ГАС «Правосудие»"
+
+REGIONS = ['Алтайский край', 'Амурская область', 'Архангельская область', 'Астраханская область', 'Белгородская область',
+           'Брянская область', 'Владимирская область', 'Волгоградская область', 'Вологодская область', 'Воронежская область',
+           'Город Москва', 'Город Санкт-Петербург', 'Город Севастополь', 'Донецкая Народная Республика',
+           'Еврейская автономная область', 'Забайкальский край', 'Ивановская область', 'Иркутская область',
+           'Кабардино-Балкарская Республика', 'Калининградская область', 'Калужская область', 'Камчатский край',
+           'Карачаево-Черкесская Республика', 'Кемеровская область - Кузбасс', 'Кировская область', 'Костромская область',
+           'Краснодарский край', 'Красноярский край', 'Курганская область', 'Курская область', 'Ленинградская область',
+           'Липецкая область', 'Луганская Народная Республика', 'Магаданская область', 'Московская область',
+           'Мурманская область', 'Ненецкий автономный округ', 'Нижегородская область', 'Новгородская область',
+           'Новосибирская область', 'Омская область', 'Оренбургская область', 'Орловская область', 'Пензенская область',
+           'Пермский край', 'Приморский край', 'Псковская область', 'Республика Адыгея', 'Республика Алтай',
+           'Республика Башкортостан', 'Республика Бурятия', 'Республика Дагестан', 'Республика Ингушетия',
+           'Республика Калмыкия', 'Республика Карелия', 'Республика Коми', 'Республика Крым', 'Республика Марий Эл',
+           'Республика Мордовия', 'Республика Саха (Якутия)', 'Республика Северная Осетия-Алания', 'Республика Татарстан',
+           'Республика Тыва', 'Республика Хакасия', 'Ростовская область', 'Рязанская область', 'Самарская область',
+           'Саратовская область', 'Сахалинская область', 'Свердловская область', 'Смоленская область',
+           'Ставропольский край', 'Тамбовская область', 'Тверская область', 'Территории за пределами РФ', 'Томская область',
+           'Тульская область', 'Тюменская область', 'Удмуртская Республика', 'Ульяновская область', 'Хабаровский край',
+           'Ханты-Мансийский автономный округ - Югра (Тюменская область)', 'Херсонская область', 'Челябинская область',
+           'Чеченская Республика', 'Чувашская Республика - Чувашия', 'Чукотский автономный округ',
+           'Ямало-Ненецкий автономный округ', 'Ярославская область']
+
+# субъект РФ в справочнике судов программы -> регион на сайте
+REGION_ALIASES = {"г. Москва": "Город Москва", "г. Санкт-Петербург": "Город Санкт-Петербург",
+                  "г. Севастополь": "Город Севастополь", "Кассация": "Город Москва"}
+
+
+def profile_dir():
+    return app_dir() / "ГАС-браузер"
+
+
+def files_dir():
+    p = app_dir() / "ГАС Правосудие"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def region_for(court_region):
+    r = REGION_ALIASES.get(court_region or "", court_region or "")
+    return r if r in REGIONS else ""
+
+
+# ---------- разбор раздела «Обращения» ----------
+def _txt(el):
+    return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip() if el is not None else ""
+
+
+def parse_appeals(html):
+    """Строки таблицы обращений: [{number, date, court, region, case_number, kind, status, process_id, history}]."""
+    soup = BeautifulSoup(html, "lxml")
+    table = soup.select_one("table.table-history")
+    if table is None:
+        return []
+    out = []
+    cur = None
+    bodies = table.find_all("tbody", recursive=False) or [table]
+    for tr in [tr for b in bodies for tr in b.find_all("tr", recursive=False)]:
+        if "tr-expanded" in (tr.get("class") or []):
+            if cur is not None:
+                cur["history"] = _parse_history(tr)
+            continue
+        tds = tr.find_all("td", recursive=False)
+        if len(tds) < 5:
+            continue
+        head = _txt(tds[1])
+        m = re.search(r"№\s*(\S+)", head)
+        d = re.search(r"от\s*(\d{2}\.\d{2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)", head)
+        court_a = tds[2].find("a")
+        court = _txt(court_a) if court_a else ""
+        rest = _txt(tds[2])
+        region = ""
+        rm = re.search(r"\(([^()]+)\)", rest[len(court):] if court and rest.startswith(court) else rest)
+        if rm:
+            region = rm.group(1).strip()
+        cm = re.search(r"Дело\s*№\s*(.+?)$", rest)
+        kind = _txt(tds[3])
+        extra = re.search(r"Обращения граждан\s*\(\s*(.+?)\s*\)\s*$", kind) or re.search(r"Обращения граждан\s*\(\s*(.+?)\s*\)", rest)
+        if extra:
+            kind = f"Обращение гражданина: {extra.group(1)}"
+        status_el = tds[4].select_one(".appeal-status-text")
+        copy = tds[4].find("a", href=re.compile(r"process_id="))
+        pid = re.search(r"process_id=([\w-]+)", copy["href"]).group(1) if copy else ""
+        cur = {"number": m.group(1) if m else "", "date": d.group(1) if d else "", "court": court, "region": region,
+               "case_number": cm.group(1).strip() if cm else "", "kind": kind,
+               "status": _txt(status_el) if status_el else _txt(tds[4]).split("История")[0].strip(),
+               "process_id": pid, "history": None}
+        if cur["number"]:
+            out.append(cur)
+    return out
+
+
+def _parse_history(tr):
+    items = []
+    for row in tr.select("table.status-history tr"):
+        tds = row.find_all("td", recursive=False)
+        if len(tds) < 2:
+            continue
+        b = tds[1].find("b")
+        i = tds[1].find("i")
+        files = []
+        if len(tds) > 2:
+            for a in tds[2].find_all("a", href=True):
+                name = _txt(a)
+                signed = "Подписано" in _txt(a.parent)
+                files.append({"name": name, "url": a["href"], "signed": signed})
+        items.append({"time": _txt(tds[0]), "status": _txt(b) if b else _txt(tds[1]),
+                      "comment": _txt(i) if i else "", "files": files})
+    return items
+
+
+# ---------- работа в окне браузера ----------
+def chrome(db=None):
+    from .cdp import DEFAULT_PORT, Chrome
+    port = int((db.get_setting("gas_port", "") if db else "") or DEFAULT_PORT)
+    return Chrome(profile_dir(), port)
+
+
+def open_site(db=None):
+    """Открыть окно ГАС «Правосудие» (вход выполняет пользователь)."""
+    ch = chrome(db)
+    if ch.running():
+        with ch.tab(EJ, APPEALS_URL) as t:
+            t.call("Page.bringToFront")
+        return ch
+    ch.launch(APPEALS_URL)
+    return ch
+
+
+LOGGED_JS = """(() => {
+  const t = document.body ? document.body.innerText : '';
+  return {url: location.href, loggedIn: location.host === 'ej.sudrf.ru' && /\\bВыход\\b/.test(t) && !/Авторизация пользователя/.test(t),
+          user: ((t.match(/\\n([А-ЯЁ][а-яё-]+ [А-ЯЁ]\\.\\s*[А-ЯЁ]\\.)\\s*\\n\\s*Выход/) || [])[1] || '').replace(/\\s+/g, ' ')};
+})()"""
+
+
+def state(db=None):
+    """Состояние: {'browser': bool, 'loggedIn': bool, 'user': str, 'url': str}."""
+    ch = chrome(db)
+    if not ch.running():
+        return {"browser": False, "loggedIn": False, "user": "", "url": ""}
+    try:
+        with ch.tab(EJ, APPEALS_URL) as t:
+            r = t.eval(LOGGED_JS) or {}
+    except Exception as ex:  # noqa
+        return {"browser": True, "loggedIn": False, "user": "", "url": "", "error": str(ex)}
+    r["browser"] = True
+    return r
+
+
+EXPAND_JS = """(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const rows = () => Array.from(document.querySelectorAll('table.table-history > tbody > tr:not(.tr-expanded)'));
+  for (const tr of rows()) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains('tr-expanded')) continue;
+    const a = Array.from(tr.querySelectorAll('a')).find(x => /История рассмотрения/.test(x.textContent));
+    if (a) { a.addEventListener('click', e => e.preventDefault(), {once: true}); a.click(); await sleep(250); }
+  }
+  for (let i = 0; i < 40; i++) {
+    const r = rows();
+    const done = r.filter(tr => tr.nextElementSibling && tr.nextElementSibling.classList.contains('tr-expanded')
+                     && tr.nextElementSibling.querySelector('table.status-history tr')).length;
+    if (done >= r.length) break;
+    await sleep(500);
+  }
+  const t = document.querySelector('table.table-history');
+  return t ? t.outerHTML : '';
+})()"""
+
+NEXT_JS = """(() => {
+  const li = Array.from(document.querySelectorAll('ul.pager li')).find(x => /Следующая/.test(x.textContent));
+  if (!li || li.classList.contains('disabled')) return false;
+  const first = (document.querySelector('table.table-history > tbody > tr') || {}).innerText || '';
+  window.__cmFirst = first;
+  const a = li.querySelector('a'); a.addEventListener('click', e => e.preventDefault(), {once: true}); a.click();
+  return true;
+})()"""
+
+
+def fetch_appeals(db=None, pages=2):
+    """Обращения с первых страниц раздела «Обращения» вместе с историей рассмотрения.
+    Возвращает (список, None) или ([], причина), если окно не открыто или вход не выполнен."""
+    ch = chrome(db)
+    if not ch.running():
+        return [], "окно ГАС «Правосудие» не открыто"
+    with ch.tab(EJ, APPEALS_URL) as t:
+        t.navigate(APPEALS_URL)
+        ok = t.wait("document.querySelector('table.table-history tbody tr') || /Авторизация пользователя|Войти/.test(document.body.innerText)"
+                    " && !/Выход/.test(document.body.innerText) || /не найден|Нет данных/i.test(document.body.innerText)", 40)
+        st = t.eval(LOGGED_JS) or {}
+        if not st.get("loggedIn"):
+            return [], "требуется вход в ГАС «Правосудие» (по электронной подписи)"
+        if not ok:
+            return [], "раздел «Обращения» не загрузился (возможно, технические работы на сайте)"
+        out, seen = [], set()
+        for page in range(max(1, pages)):
+            html = t.eval(EXPAND_JS, timeout=90) or ""
+            for a in parse_appeals(html):
+                if a["number"] not in seen:
+                    seen.add(a["number"]); out.append(a)
+            if page + 1 >= pages or not t.eval(NEXT_JS):
+                break
+            t.wait("((document.querySelector('table.table-history > tbody > tr') || {}).innerText || '') !== window.__cmFirst", 20)
+        return out, None
+
+
+def download(db, url, target: Path):
+    """Скачивание файла из истории обращения в открытом сеансе (через браузер)."""
+    ch = chrome(db)
+    js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
+          " const cd = r.headers.get('content-disposition') || ''; const b = new Uint8Array(await r.arrayBuffer());"
+          " let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
+          " return {data: btoa(s), cd: cd, type: r.headers.get('content-type') || ''}; })()") % json.dumps(url)
+    with ch.tab(EJ, APPEALS_URL) as t:
+        r = t.eval(js, timeout=120) or {}
+    if r.get("error") or not r.get("data"):
+        return None
+    ext = ""
+    m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", r.get("cd", ""))
+    if m:
+        ext = Path(m.group(1)).suffix
+    if not ext:
+        ext = ".pdf" if "pdf" in r.get("type", "") else ".html" if "html" in r.get("type", "") else ""
+    target = target.with_suffix(ext) if ext else target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(base64.b64decode(r["data"]))
+    return target
+
+
+# ---------- сохранение и изменения ----------
+def _link_case(db, a):
+    """Дело реестра, к которому относится обращение (по номеру дела и суду)."""
+    from .chains import court_stem, numbers
+    nums = numbers(a["case_number"]) if a["case_number"] else set()
+    raw = (a["case_number"] or "").strip().lower()
+    if not nums and not raw:
+        return None
+    best = None
+    for c in db.cases():
+        cn = numbers(c["number"] or "")
+        hit = (nums and (cn & nums or numbers(c["fi_number"] or "") & nums)) or \
+              (raw and raw == (c["number"] or "").split("~")[0].strip().lower())
+        if not hit:
+            continue
+        same_court = court_stem(c["court_name"] or "") == court_stem(a["court"])
+        if same_court:
+            return c
+        best = best or c
+    return best
+
+
+def _mark_deadlines(db, c, a, log):
+    """Жалоба подана через ГАС — соответствующий срок в цепочке дела отмечается выполненным."""
+    from . import chains as CH
+    from . import deadlines as DL
+    kind = "cassation" if re.search(r"кассационн", a["kind"], re.I) else "appeal" if re.search(r"апелляционн", a["kind"], re.I) else None
+    if not kind:
+        return
+    filed = DL.parse_date(a["date"])
+    ms, _ = CH.members(db, c["id"])
+    for m in ms:
+        for d in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind = ? AND done = 0", (m["id"], kind)):
+            base = DL.parse_date(d["base_date"])
+            if filed and base and filed >= base:
+                db.conn.execute("UPDATE deadlines SET done = 1, note = ? WHERE id = ?",
+                                (f"подана через ГАС «Правосудие» {a['date']} (№ {a['number']})", d["id"]))
+                log.append((m["id"], f"Срок «{d['title']}» отмечен выполненным: жалоба подана {a['date']} (№ {a['number']})"))
+    db.conn.commit()
+
+
+def sync(db, appeals, download_files=True):
+    """Сохраняет обращения; возвращает изменения [(номер обращения, case_id или None, текст)]."""
+    first = db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0] == 0
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    changes = []
+    for a in appeals:
+        row = db.conn.execute("SELECT * FROM gas_appeals WHERE number = ?", (a["number"],)).fetchone()
+        c = _link_case(db, a)
+        cid = c["id"] if c else (row["case_id"] if row else None)
+        hist = a["history"]
+        if hist is None and row is not None:
+            hist = json.loads(row["history"] or "[]")
+        hist = hist or []
+        label = f"№ {a['number']} ({a['court']}{', дело № ' + a['case_number'] if a['case_number'] else ''}; {a['kind']})"
+        if row is None:
+            db.conn.execute(
+                "INSERT INTO gas_appeals(number, reg_date, court, region, case_number, kind, status, process_id, history, "
+                "case_id, first_seen, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (a["number"], a["date"], a["court"], a["region"], a["case_number"], a["kind"], a["status"], a["process_id"],
+                 json.dumps(hist, ensure_ascii=False), cid, now, now))
+            if not first:
+                changes.append((a["number"], cid, f"Новое обращение {label}: {a['status']}"))
+            new_items = hist
+        else:
+            old_hist = json.loads(row["history"] or "[]")
+            new_items = hist[len(old_hist):] if len(hist) > len(old_hist) else []
+            if row["status"] != a["status"]:
+                comment = next((h["comment"] for h in reversed(hist) if h.get("comment")), "")
+                changes.append((a["number"], cid, f"{label}: статус «{row['status']}» → «{a['status']}»"
+                                + (f". {comment}" if comment else "")))
+            elif new_items and old_hist:
+                changes.append((a["number"], cid, f"{label}: " + "; ".join(h["status"] for h in new_items)))
+            db.conn.execute("UPDATE gas_appeals SET status = ?, history = ?, case_id = COALESCE(?, case_id), court = ?, "
+                            "region = ?, case_number = ?, kind = ?, updated_at = ? WHERE id = ?",
+                            (a["status"], json.dumps(hist, ensure_ascii=False), cid, a["court"], a["region"],
+                             a["case_number"], a["kind"], now if (row["status"] != a["status"] or new_items) else row["updated_at"],
+                             row["id"]))
+        db.conn.commit()
+        if c is not None:
+            log = []
+            _mark_deadlines(db, c, a, log)
+            for case_id, text in log:
+                db.add_change(case_id, text, "Процессуальный срок")
+        if download_files and new_items and (not first or _recent(a["date"])):
+            _save_files(db, a, c, new_items)
+    for number, cid, text in changes:
+        appeal = db.conn.execute("SELECT id FROM gas_appeals WHERE number = ?", (number,)).fetchone()
+        db.conn.execute("INSERT INTO gas_log(appeal_id, detected_at, text) VALUES (?,?,?)",
+                        (appeal["id"] if appeal else None, now, text))
+        if cid:
+            db.add_change(cid, text, KIND)
+    db.conn.commit()
+    return changes
+
+
+def _recent(d, days=30):
+    from . import deadlines as DL
+    x = DL.parse_date(d)
+    return bool(x and (datetime.now().date() - x).days <= days)
+
+
+def _save_files(db, a, c, items):
+    """Квитанции об отправке и протоколы проверки подписи — в папку дела (подпапка «ГАС Правосудие»)."""
+    from .monitor import case_folder, safe_name
+    try:
+        folder = (case_folder(c) / "ГАС Правосудие") if c is not None else files_dir() / safe_name(a["number"])
+    except Exception:  # noqa
+        folder = files_dir() / safe_name(a["number"])
+    for h in items:
+        for f in h.get("files", []):
+            if not re.match(r"Квитанция|Протокол проверки", f["name"]):
+                continue
+            url = f["url"] if f["url"].startswith("http") else EJ + f["url"]
+            name = safe_name(f"{a['date'][:10]} {a['number']} {f['name']}")[:150]
+            try:
+                download(db, url, folder / name)
+            except Exception:  # noqa — файл можно открыть на сайте
+                pass
+
+
+def refresh(db, pages=2):
+    """Полный цикл: чтение раздела «Обращения» и сохранение. Возвращает (изменения, причина неудачи или None)."""
+    appeals, problem = fetch_appeals(db, pages)
+    if problem:
+        return [], problem
+    changes = sync(db, appeals)
+    db.set_setting("gas_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    return changes, None
+
+
+# ---------- обращение граждан (59-ФЗ): заполнение формы ----------
+FILL_JS = r"""(async (d) => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const report = [];
+  const setVal = (el, v) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const norm = s => (s || '').toLowerCase().replace(/ё/g, 'е').replace(/\bг\.\s*/g, 'города ').replace(/[«»"().,]/g, ' ').replace(/\s+/g, ' ').trim();
+  const pick = (sel, text) => {
+    const want = norm(text); if (!want) return null;
+    const ws = want.split(' ');
+    let best = null, score = 0;
+    for (const o of sel.options) {
+      const n = norm(o.textContent); if (!n || n === '—') continue;
+      if (n === want) return o;
+      const ns = n.split(' ');
+      const s = ws.filter(w => ns.includes(w)).length + (ns[0] === ws[0] ? 2 : 0);
+      if (s > score) { score = s; best = o; }
+    }
+    return score >= 3 ? best : null;
+  };
+  const btn = re => Array.from(document.querySelectorAll('button')).find(b => re.test(b.textContent));
+  // получатель
+  if (d.region) {
+    const open = btn(/Выбрать получателя/); if (open) { open.click(); await sleep(600); }
+    const reg = document.querySelector('#currentRegion');
+    if (reg) {
+      const o = pick(reg, d.region);
+      if (o) {
+        setVal(reg, o.value); report.push('регион: ' + o.textContent.trim());
+        let court = null;
+        for (let i = 0; i < 30; i++) {
+          const cs = document.querySelector('#currentCourt');
+          if (cs && cs.options.length > 1) { court = pick(cs, d.court); if (court) { setVal(cs, court.value); break; } }
+          await sleep(300);
+        }
+        if (court) {
+          report.push('получатель: ' + court.textContent.trim());
+          const save = Array.from(document.querySelectorAll('.modal-footer button')).find(b => /Сохранить/.test(b.textContent));
+          if (save) { save.click(); await sleep(400); }
+        } else report.push('!получатель не найден в списке — выберите его в открытом окне');
+      } else report.push('!регион не найден — выберите получателя вручную');
+    } else report.push('!окно выбора получателя не открылось');
+  }
+  const set = (id, v, label) => { const el = document.getElementById(id); if (el && v != null && v !== '') { setVal(el, v); report.push(label); } };
+  set('subject', d.subject, 'тема');
+  set('text', d.text, 'текст обращения');
+  if (d.response) {
+    const b = document.querySelector('button[name="response"][value="' + d.response + '"]');
+    if (b) { b.click(); report.push('способ ответа'); }
+  }
+  return report;
+})"""
+
+
+def fill_letter(db, data):
+    """Заполнение формы «Обращения граждан» в окне ГАС «Правосудие». data: region, court, subject, text,
+    response ('email'|'post'), files [пути]. Возвращает перечень выполненного; «!» — что сделать вручную."""
+    ch = chrome(db)
+    if not ch.running():
+        raise RuntimeError("Окно ГАС «Правосудие» не открыто: нажмите «Открыть ГАС «Правосудие»» и войдите по электронной подписи.")
+    with ch.tab(EJ, LETTERS_URL) as t:
+        st = t.eval(LOGGED_JS) or {}
+        if not st.get("loggedIn"):
+            raise RuntimeError("Вход в ГАС «Правосудие» не выполнен: войдите по электронной подписи в открытом окне.")
+        t.navigate(LETTERS_URL)
+        if not t.wait("document.getElementById('subject') && document.getElementById('text')", 30):
+            raise RuntimeError("Форма «Обращения граждан» не загрузилась.")
+        payload = {k: data.get(k, "") for k in ("region", "court", "subject", "text", "response")}
+        report = t.eval(f"{FILL_JS}({json.dumps(payload, ensure_ascii=False)})", timeout=60) or []
+        files = [str(Path(f)) for f in data.get("files") or [] if Path(f).exists()]
+        if files:
+            report += _attach(t, files)
+        t.call("Page.bringToFront")
+        return report
+
+
+def _attach(t, files):
+    """Прикрепление файлов: перехват окна выбора файла, которое открывает кнопка «Добавить файл»."""
+    done = []
+    try:
+        t.call("Page.enable")
+        t.call("Page.setInterceptFileChooserDialog", enabled=True)
+        for f in files:
+            t.eval("(() => { const b = Array.from(document.querySelectorAll('button')).find(x => /Добавить файл/.test(x.textContent));"
+                   " if (b) b.click(); return !!b; })()")
+            ev = t.wait_event("Page.fileChooserOpened", 10)
+            if not ev:
+                done.append(f"!файл «{Path(f).name}» не прикреплён — добавьте его вручную")
+                continue
+            t.call("DOM.setFileInputFiles", files=[f], backendNodeId=ev["params"]["backendNodeId"])
+            done.append(f"файл: {Path(f).name}")
+            import time
+            time.sleep(0.8)
+    except Exception as ex:  # noqa
+        done.append(f"!файлы не прикреплены автоматически ({ex}) — добавьте их вручную")
+    finally:
+        try:
+            t.call("Page.setInterceptFileChooserDialog", enabled=False)
+        except Exception:  # noqa
+            pass
+    return done

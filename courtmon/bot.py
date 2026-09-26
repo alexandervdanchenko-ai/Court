@@ -29,6 +29,9 @@ COMMANDS = [
     ("changes", "Изменения: /changes 3 (за 3 дня)"),
     ("summary", "Сводка сейчас"),
     ("failed", "Дела со сбоями проверки"),
+    ("deadlines", "Процессуальные сроки на 30 дней"),
+    ("gas", "Обращения в ГАС «Правосудие»"),
+    ("ics", "Заседания и сроки файлом для Календаря"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
     ("add", "Добавить дело: /add ссылка | УИД | номер"),
@@ -48,6 +51,9 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /cases — дела по состоянию (в производстве, приостановлено, рассмотрено, давно не проверялись, все)
 /changes <i>N</i> — изменения за N дней (по умолчанию 1)
 /summary — сводка: заседания, изменения, сбои проверки
+/gas — обращения, поданные через ГАС «Правосудие», и их статусы
+/ics — заседания и сроки файлом для «Календаря» iPhone
+/deadlines — процессуальные сроки на 30 дней вперёд (и просроченные)
 /failed — дела, по которым сайт суда не ответил или отдал сведения не полностью (⚠️)
 
 <b>Сайты судов</b>
@@ -222,6 +228,12 @@ class Bot:
             "case": lambda: self.cmd_find(cid, arg), "hearings": lambda: self.cmd_hearings(cid, arg),
             "cases": lambda: self.cmd_cases(cid),
             "failed": lambda: self.send_case_list(cid, cases_by_state(self.db, "failed"), "Сбои проверки"),
+            "deadlines": lambda: self.cmd_deadlines(cid),
+            "gas": lambda: self.api.send(cid, __import__("courtmon.bot_views", fromlist=["x"]).gas_text(self.db)),
+            "ics": lambda: self.api.document(cid, __import__("courtmon.calendar_sync", fromlist=["x"]).ics_bytes(self.db),
+                                             "Судебные дела.ics",
+                                             caption="Заседания и сроки: откройте файл на iPhone — события добавятся в Календарь. "
+                                                     "Для постоянного обновления включите синхронизацию с iCloud в настройках программы."),
             "changes": lambda: self.cmd_changes(cid, arg),
             "summary": lambda: self.api.send(cid, summary_text(self.db)),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
@@ -314,6 +326,12 @@ class Bot:
                     pass
 
     # ---------- реестр ----------
+    def cmd_deadlines(self, cid):
+        from .bot_views import deadline_lines
+        lines = deadline_lines(self.db, 30)
+        self.api.send(cid, "<b>Процессуальные сроки на 30 дней</b>\n" + "\n".join(lines) if lines
+                      else "Невыполненных процессуальных сроков на ближайшие 30 дней нет.")
+
     def send_case_list(self, cid, cases, title, empty="Ничего не найдено."):
         """Результаты выводятся цепочками: одно дело во всех инстанциях — одна запись."""
         if not cases:

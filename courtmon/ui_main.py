@@ -42,6 +42,8 @@ COLUMNS = [
     ("result", "Результат", True, 220),
     ("opponent", "Ответчик", False, 160),
     ("check", "Проверка", True, 70),
+    # добавлено в 0.14.0
+    ("deadline", "Ближайший срок", True, 130),
 ]
 
 STATE_FILTERS = [
@@ -241,6 +243,8 @@ class CasesTab(QWidget):
         cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
         allc = self.db.cases()
         chain_of, basis = CH.build(self.db, allc)
+        from . import deadlines as DL
+        near = DL.nearest_by_case(self.db)
         rows = []
         sf = self.state_f.currentData()
         for c in allc:
@@ -310,6 +314,9 @@ class CasesTab(QWidget):
                 "result": (c["result"], (c["result"] or "").lower()),
                 "opponent": (c["opponent"] or defendant(c["parties"]), (c["opponent"] or defendant(c["parties"]) or "").lower()),
                 "check": (CHECK_MARKS.get(c["check_status"] or "", ("", None))[0], c["check_status"] or ""),
+                "deadline": ((f"{DL.fmt(DL.parse_date(near[c['id']]['due_date']))} {near[c['id']]['title'].split()[0].lower()}"
+                              if c["id"] in near else ""),
+                             near[c["id"]]["due_date"] if c["id"] in near else "9999"),
             }
             bg = colors.get(k)
             for col, (key, *_ignored) in enumerate(COLUMNS):
@@ -332,6 +339,13 @@ class CasesTab(QWidget):
                               + "\nСведения по делу в программе могут быть неактуальны.")
             elif c["check_status"] == "ok":
                 it.setToolTip(f"Последняя проверка прошла полностью: {c['last_ok'] or c['last_checked'] or ''}")
+            if c["id"] in near:
+                dcol = [x[0] for x in COLUMNS].index("deadline")
+                n = DL.days_left(near[c["id"]]["due_date"])
+                it = self.table.item(r, dcol)
+                it.setToolTip(f"{near[c['id']]['title']}: {DL.left_text(n)}\n{near[c['id']]['basis'] or ''}")
+                if n is not None and n <= 7:
+                    it.setBackground(QBrush(QColor("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4")))
             if (c["state"] or "") == "Архив":
                 for col in range(len(COLUMNS)):
                     self.table.item(r, col).setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
@@ -796,6 +810,7 @@ KIND_COLORS = {
     "Судья": "#F1E6FA", "Состояние дела": "#E0F2F4", "Участники": "#F6EEDF", "Ошибка": "#F9D9D9",
     "Результат рассмотрения": "#D9F0D3", "Обжалование": "#E6E1F7", "Исполнительный лист": "#DDEFF7",
     "Сбой проверки": "#F4B8B8", "Проверка восстановлена": "#D5EBD0",
+    "Процессуальный срок": "#FFD59A", "ГАС «Правосудие»": "#DCE6F7",
 }
 
 
@@ -828,7 +843,8 @@ class ChangesTab(QWidget):
         self.kind.addItems(["Новое событие", "Назначено заседание", "Дата заседания", "Изменено событие", "Удалено событие",
                             "Судебный акт", "Судебный акт снят с публикации", "Судья", "Состояние дела", "Участники",
                             "Сведения о деле", "Результат рассмотрения", "Обжалование", "Исполнительный лист",
-                            "Номер / УИД", "Суд", "Первая загрузка", "Сбой проверки", "Проверка восстановлена", "Ошибка"])
+                            "Номер / УИД", "Суд", "Первая загрузка", "Сбой проверки", "Проверка восстановлена",
+                            "Процессуальный срок", "ГАС «Правосудие»", "Ошибка"])
         self.kind.currentIndexChanged.connect(self.refresh)
         self.find = QLineEdit(); self.find.setPlaceholderText("номер дела, доверитель, суд, текст изменения…")
         self.find.textChanged.connect(self.refresh)
@@ -924,6 +940,14 @@ class MainWindow(QMainWindow):
         self.changes_tab = ChangesTab(db)
         self.tabs.addTab(self.cases_tab, "Дела")
         self.tabs.addTab(self.changes_tab, "Журнал изменений")
+        from .ui_deadlines import DeadlinesTab
+        self.deadlines_tab = DeadlinesTab(db)
+        self.deadlines_tab.open_case = self.open_case_from_journal
+        self.tabs.addTab(self.deadlines_tab, "Сроки")
+        from .ui_gas import GasTab
+        self.gas_tab = GasTab(db, self.svc)
+        self.gas_tab.open_case = self.open_case_from_journal
+        self.tabs.addTab(self.gas_tab, "ГАС «Правосудие»")
         self.tabs.addTab(CourtsTab(db), "Суды")
         self.settings_tab = SettingsTab(db, self.svc)
         self.tabs.addTab(self.settings_tab, "Настройки")
@@ -932,8 +956,11 @@ class MainWindow(QMainWindow):
         from . import icons, theme
         from PySide6.QtCore import QSize
         seal = theme.current() == "seal"
-        for i, name in enumerate(("cases", "journal", "courts", "settings")):
-            self.tabs.setTabIcon(i, icons.icon(name))
+        for i in range(self.tabs.count()):
+            name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
+                    "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
+            if name:
+                self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(18, 18) if seal else QSize(16, 16))
         if seal:
             central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
@@ -1112,6 +1139,18 @@ class MainWindow(QMainWindow):
 
     def show_normal(self):
         self.showNormal(); self.raise_(); self.activateWindow()
+
+    def restart_app(self):
+        """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
+        import os
+        import subprocess
+        import sys
+        from . import updater
+        args = [sys.executable] if updater.is_frozen() else [sys.executable, os.path.abspath(sys.argv[0])]
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
+        subprocess.Popen(args + ["--restart"] + ([] if self.isVisible() else ["--minimized"]),
+                         close_fds=True, creationflags=flags)
+        self.quit_app()
 
     def quit_app(self):
         self._quit = True

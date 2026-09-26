@@ -117,6 +117,68 @@ class SettingsTab(QWidget):
                              "собственную папку в его карточке («Папка дела»)."))
         lay.addWidget(g5)
 
+        # --- ГАС «Правосудие» ---
+        g9 = QGroupBox("ГАС «Правосудие»"); f9 = QFormLayout(g9)
+        self.gas_on = QCheckBox("Читать раздел «Обращения», пока открыто окно ГАС «Правосудие» и выполнен вход")
+        self.gas_on.setChecked(db.get_setting("gas_enabled", "1") == "1")
+        f9.addRow("", self.gas_on)
+        self.gas_interval = QLineEdit(db.get_setting("gas_interval", "30")); self.gas_interval.setMaximumWidth(60)
+        f9.addRow("Интервал, минут:", self.gas_interval)
+        self.diploma = QLineEdit(db.get_setting("rep_diploma", ""))
+        self.diploma.setPlaceholderText("скан диплома о высшем юридическом образовании (PDF)")
+        dpb = QPushButton("Обзор…"); dpb.clicked.connect(self.browse_diploma)
+        dph = QHBoxLayout(); dph.addWidget(self.diploma); dph.addWidget(dpb)
+        f9.addRow("Диплом:", dph)
+        f9.addRow("", QLabel("Диплом прикладывается к апелляционным и кассационным жалобам и к документам по делам, "
+                             "рассматриваемым по КАС РФ (подача процессуальных документов будет добавлена позднее). "
+                             "Вход в ГАС «Правосудие» — только по вашей электронной подписи в отдельном окне браузера; "
+                             "пароль от Госуслуг программа не хранит."))
+        lay.addWidget(g9)
+
+        # --- календарь iPhone ---
+        g8 = QGroupBox("Календарь iPhone (iCloud)"); f8 = QFormLayout(g8)
+        self.cal_on = QCheckBox("Заносить заседания и процессуальные сроки в календарь iPhone (после каждой проверки)")
+        self.cal_on.setChecked(db.get_setting("caldav_enabled", "0") == "1")
+        f8.addRow("", self.cal_on)
+        self.cal_user = QLineEdit(db.get_setting("caldav_user", "")); self.cal_user.setPlaceholderText("Apple ID (адрес электронной почты)")
+        self.cal_pass = QLineEdit(db.get_setting("caldav_password", "")); self.cal_pass.setEchoMode(QLineEdit.Password)
+        self.cal_pass.setPlaceholderText("пароль приложения вида xxxx-xxxx-xxxx-xxxx")
+        self.cal_name = QLineEdit(db.get_setting("caldav_calendar", "") or "Судебные дела")
+        f8.addRow("Apple ID:", self.cal_user); f8.addRow("Пароль приложения:", self.cal_pass); f8.addRow("Календарь:", self.cal_name)
+        f8.addRow("", QLabel("Пароль приложения создаётся на appleid.apple.com → «Вход и безопасность» → «Пароли приложений» "
+                             "(обычный пароль Apple ID календарь не принимает). Программа ведёт отдельный календарь с указанным "
+                             "названием: заседания — с напоминаниями за сутки и за 2 часа, сроки — событиями на весь день "
+                             "с напоминаниями за 3 дня и накануне."))
+        cb = QHBoxLayout()
+        b_cs = QPushButton("Синхронизировать сейчас"); b_cs.clicked.connect(self.cal_sync)
+        b_cf = QPushButton("Сохранить файл .ics…"); b_cf.clicked.connect(self.cal_file)
+        cb.addWidget(b_cs); cb.addWidget(b_cf); cb.addStretch()
+        f8.addRow("", cb)
+        self.cal_info = QLabel(("Последняя синхронизация: " + db.get_setting("caldav_last", "")) if db.get_setting("caldav_last", "") else "")
+        f8.addRow("", self.cal_info)
+        lay.addWidget(g8)
+
+        # --- резервные копии ---
+        from . import backup
+        g7 = QGroupBox("Резервные копии базы"); f7 = QFormLayout(g7)
+        self.backup_dir = QLineEdit(db.get_setting("backup_dir", "") or str(backup.backup_dir(db)))
+        bdb = QPushButton("Обзор…"); bdb.clicked.connect(self.browse_backup_dir)
+        bdh = QHBoxLayout(); bdh.addWidget(self.backup_dir); bdh.addWidget(bdb)
+        f7.addRow("Папка для копий:", bdh)
+        f7.addRow("", QLabel(f"Копия делается автоматически раз в сутки (при запуске программы и далее ежедневно); "
+                             f"хранятся {backup.KEEP} последних копий. Для защиты от поломки диска укажите папку "
+                             "в OneDrive — копии будут уходить в облако."))
+        kb = QHBoxLayout()
+        b_now = QPushButton("Сделать копию сейчас"); b_now.clicked.connect(lambda: (self.svc.backup_now(), self._backup_info()))
+        b_res = QPushButton("Восстановить из копии…"); b_res.clicked.connect(self.restore_backup)
+        b_open = QPushButton("Открыть папку копий")
+        b_open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(backup.backup_dir(self.db)))))
+        kb.addWidget(b_now); kb.addWidget(b_res); kb.addWidget(b_open); kb.addStretch()
+        f7.addRow("", kb)
+        self.backup_label = QLabel(""); f7.addRow("Последние копии:", self.backup_label)
+        self._backup_info()
+        lay.addWidget(g7)
+
         # --- ИИ ---
         from . import ai
         g6 = QGroupBox("ИИ-помощник"); f6 = QFormLayout(g6)
@@ -180,6 +242,79 @@ class SettingsTab(QWidget):
 
     def refresh(self):
         self.refresh_users()
+        self._backup_info()
+
+    def browse_diploma(self):
+        from PySide6.QtWidgets import QFileDialog
+        f, _ = QFileDialog.getOpenFileName(self, "Скан диплома", "", "Документы (*.pdf *.jpg *.png *.tif);;Все файлы (*)")
+        if f:
+            self.diploma.setText(f)
+
+    def _cal_save(self):
+        self.db.set_setting("caldav_enabled", "1" if self.cal_on.isChecked() else "0")
+        self.db.set_setting("caldav_user", self.cal_user.text().strip())
+        self.db.set_setting("caldav_password", self.cal_pass.text().strip())
+        self.db.set_setting("caldav_calendar", self.cal_name.text().strip() or "Судебные дела")
+
+    def cal_sync(self):
+        from PySide6.QtWidgets import QApplication
+        self._cal_save()
+        self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
+        self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
+        self.db.set_setting("rep_diploma", self.diploma.text().strip())
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            res = self.svc.sync_calendar(self.db, raise_errors=True)
+        except Exception as ex:  # noqa
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Календарь", str(ex)); return
+        QApplication.restoreOverrideCursor()
+        put, removed = res or (0, 0)
+        self.cal_info.setText(f"Последняя синхронизация: {self.db.get_setting('caldav_last', '')} "
+                              f"(обновлено событий {put}, удалено {removed})")
+
+    def cal_file(self):
+        from PySide6.QtWidgets import QFileDialog
+        from . import calendar_sync as CAL
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить календарь", str(app_dir() / "Судебные дела.ics"), "Календарь (*.ics)")
+        if path:
+            with open(path, "wb") as f:
+                f.write(CAL.ics_bytes(self.db, self.cal_name.text().strip() or "Судебные дела"))
+            QMessageBox.information(self, "Календарь", "Файл сохранён. Его можно открыть на iPhone (например, переслав себе "
+                                    "в Telegram) — события будут добавлены в календарь. Для постоянного обновления "
+                                    "используйте синхронизацию с iCloud.")
+
+    def _backup_info(self):
+        from . import backup
+        items = backup.list_backups(backup.backup_dir(self.db))[:3]
+        self.backup_label.setText("; ".join(f"{t:%d.%m.%Y %H:%M}" for _f, t in items) or "копий ещё нет")
+
+    def browse_backup_dir(self):
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Папка для резервных копий", self.backup_dir.text())
+        if d:
+            self.backup_dir.setText(d)
+            self.db.set_setting("backup_dir", d)
+            self._backup_info()
+
+    def restore_backup(self):
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        from . import backup
+        path, _ = QFileDialog.getOpenFileName(self, "Восстановить базу из копии", str(backup.backup_dir(self.db)),
+                                              "Копии базы (*.db)")
+        if not path:
+            return
+        problem = backup.check_backup(Path(path))
+        if problem:
+            QMessageBox.warning(self, "Восстановление", f"Эту копию использовать нельзя: {problem}."); return
+        if QMessageBox.question(self, "Восстановление базы",
+                                f"Восстановить базу из копии «{Path(path).name}»?\n\nВсе изменения после создания этой копии "
+                                "будут утеряны (текущая база предварительно сохранится в копию «перед восстановлением»). "
+                                "Программа перезапустится.") != QMessageBox.Yes:
+            return
+        backup.request_restore(Path(path))
+        self.window().restart_app()
 
     def refresh_users(self):
         rows = [(u["name"], "владелец" if u["role"] == "owner" else "коллега", u["muted"], ("u", u["user_id"]), u["role"] == "owner")
@@ -315,6 +450,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
         self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
         self.db.set_setting("browser", self.browser.currentData())
+        if self.backup_dir.text().strip():
+            self.db.set_setting("backup_dir", self.backup_dir.text().strip())
+        self._cal_save()
         self.db.set_setting("browser_path", self.browser_path.text().strip())
         self.db.set_setting("cases_dir", self.cases_dir.text().strip())
         self._ai_save()

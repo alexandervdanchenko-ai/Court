@@ -18,6 +18,8 @@ def excepthook(exc_type, exc, tb):
     from courtmon.tg_api import scrub
     text = scrub("".join(traceback.format_exception(exc_type, exc, tb)))
     try:
+        from courtmon.backup import rotate_log
+        rotate_log(app_dir() / "error.log")
         (app_dir() / "error.log").open("a", encoding="utf-8").write(text + "\n")
     except Exception:
         pass
@@ -29,7 +31,7 @@ def already_running() -> bool:
     """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии).
     После обновления новая версия сначала дожидается завершения прежней."""
     import time
-    if "--after-update" in sys.argv:
+    if "--after-update" in sys.argv or "--restart" in sys.argv:
         for _ in range(40):
             probe = QLocalSocket(); probe.connectToServer(SERVER_NAME)
             if not probe.waitForConnected(200):
@@ -61,6 +63,8 @@ def main():
 
     from courtmon import updater
     updater.cleanup_old()
+    from courtmon import backup
+    restored = backup.apply_pending_restore()     # восстановление из копии — до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
@@ -77,6 +81,8 @@ def main():
 
     if "--minimized" not in sys.argv:
         w.show()
+    if restored:
+        QMessageBox.information(w, "Восстановление базы", restored)
     if "--after-update" in sys.argv:
         from PySide6.QtCore import QTimer
         from courtmon import __version__

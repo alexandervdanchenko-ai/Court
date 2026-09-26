@@ -266,6 +266,10 @@ def case_card(db, c):
     r = result_text(c)
     if r:
         lines.append(r)
+    from . import deadlines as DL
+    for d in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND done = 0 ORDER BY due_date", (c["id"],)):
+        lines.append(f"Срок: {e(d['title'])} — до {e(DL.fmt(DL.parse_date(d['due_date'])))} "
+                     f"({e(DL.left_text(DL.days_left(d['due_date'])))})")
     mark = check_mark(c)
     if mark:
         lines.append(mark + (f" (последняя полная проверка {e(fmt_dt(c['last_ok']))})" if c["last_ok"] else ""))
@@ -436,6 +440,37 @@ def xlsx_rows(headers, rows, title="Результаты"):
     return bio.getvalue()
 
 
+def deadline_lines(db, within_days=30):
+    """Невыполненные сроки: дата, сколько осталось, ДЕЛО, ответчик, вид срока."""
+    from . import deadlines as DL
+    out = []
+    for r in DL.open_deadlines(db, within_days):
+        c = db.case(r["case_id"])
+        if not c:
+            continue
+        n = DL.days_left(r["due_date"])
+        mark = "❗" if n is not None and n <= 3 else ""
+        out.append(f"{mark}<b>{e(DL.fmt(DL.parse_date(r['due_date'])))}</b> ({e(DL.left_text(n))}) {head(c)} · {defn(c)}")
+        out.append(f"    {e(r['title'])}" + (f" — {e(r['basis'])}" if r["basis"] else ""))
+    return out
+
+
+def gas_text(db, limit=15):
+    """Последние обращения в ГАС «Правосудие» со статусами."""
+    rows = db.conn.execute("SELECT * FROM gas_appeals ORDER BY id DESC").fetchall()
+    from . import deadlines as DL
+    rows = sorted(rows, key=lambda r: DL.parse_date(r["reg_date"]) or DL.parse_date("01.01.2000"), reverse=True)[:limit]
+    if not rows:
+        return ("Сведений об обращениях ещё нет: откройте в программе вкладку «ГАС «Правосудие»», "
+                "войдите по электронной подписи и нажмите «Обновить обращения».")
+    last = db.get_setting("gas_last", "")
+    out = ["<b>ГАС «Правосудие»: обращения</b>" + (f" (обновлено {e(last)})" if last else "")]
+    for r in rows:
+        out.append(f"• {e((r['reg_date'] or '')[:10])} <b>{e(r['status'])}</b> — {e(r['kind'])}"
+                   + (f", дело № {e(r['case_number'])}" if r["case_number"] else "") + f"\n    {e(r['court'])}")
+    return "\n".join(out)
+
+
 def summary_text(db):
     now = msk_now()
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -446,12 +481,20 @@ def summary_text(db):
         hs = hearings(db, a, b)
         lines.append(f"\n<b>{label}:</b> " + ("заседаний нет" if not hs else ""))
         lines += hearing_lines(db, hs)
+    dl = deadline_lines(db, 7)
+    if dl:
+        lines.append("\n<b>Процессуальные сроки (7 дней и просроченные):</b>")
+        lines += dl
     since = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
     ch = db.changes_since(since)
     lines.append("\n<b>Изменения за сутки:</b> " + ("нет" if not ch else ""))
     lines += grouped_changes(db, [(x["case_id"], x["kind"] if "kind" in x.keys() else None, x["description"]) for x in ch[:40]])
     if len(ch) > 40:
         lines.append(f"… и ещё {len(ch) - 40} — /changes")
+    gl = db.conn.execute("SELECT * FROM gas_log WHERE detected_at >= ? ORDER BY id", (since[:16],)).fetchall()
+    if gl:
+        lines.append("\n<b>ГАС «Правосудие» за сутки:</b>")
+        lines += [f"– {e(x['text'])}" for x in gl[:15]]
     failed = [c for c in db.cases() if c["monitored"] and c["check_status"] in ("error", "partial")]
     if failed:
         lines.append(f"\n<b>Сбои проверки ({len(failed)}):</b> сведения по этим делам могут быть неактуальны")

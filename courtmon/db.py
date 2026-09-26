@@ -89,6 +89,41 @@ CREATE TABLE IF NOT EXISTS saved_searches (
     created_at TEXT,
     last_run TEXT
 );
+CREATE TABLE IF NOT EXISTS deadlines (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    kind TEXT,
+    title TEXT,
+    base_date TEXT,
+    due_date TEXT,
+    basis TEXT,
+    auto INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS deadlines_case ON deadlines(case_id, kind);
+CREATE TABLE IF NOT EXISTS gas_appeals (
+    id INTEGER PRIMARY KEY,
+    number TEXT UNIQUE,
+    reg_date TEXT,
+    court TEXT,
+    region TEXT,
+    case_number TEXT,
+    kind TEXT,
+    status TEXT,
+    process_id TEXT,
+    history TEXT,
+    case_id INTEGER REFERENCES cases(id) ON DELETE SET NULL,
+    first_seen TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS gas_log (
+    id INTEGER PRIMARY KEY,
+    appeal_id INTEGER REFERENCES gas_appeals(id) ON DELETE CASCADE,
+    detected_at TEXT,
+    text TEXT
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

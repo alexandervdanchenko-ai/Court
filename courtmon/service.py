@@ -46,6 +46,8 @@ class Service(QObject):
     status = Signal(str)          # состояние бота
     checked = Signal(dict)        # результат плановой проверки / проверки из программы
     toast = Signal(str, str)      # заголовок, текст — для уведомления Windows
+    gas_status = Signal(str)      # ГАС «Правосудие»: состояние чтения обращений
+    gas_done = Signal()
 
     def __init__(self, db):
         super().__init__()
@@ -55,6 +57,8 @@ class Service(QObject):
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
         self._running_check = False
+        self._gas_running = False
+        self._next_gas = datetime.now() + timedelta(minutes=2)
         self._bot_wanted = False
         self._bot_lock = threading.Lock()
         self._bot_gen = 0
@@ -204,15 +208,117 @@ class Service(QObject):
                 botmod.broadcast_changes(self.tg_api(db), db, res)
             except Exception as ex:  # noqa
                 botmod.log(f"Ошибка рассылки: {ex}")
+        self.sync_calendar(db)
         if res.get("changes") and setting(db, "notify_windows") == "1":
             n = len(res["changes"])
             first = res["changes"][0]
             self.toast.emit(f"Изменения по делам: {n}", f"{first[0]}: {first[2]}"[:240])
         self.checked.emit(res)
 
+    def backup_now(self, note=""):
+        """Резервная копия базы в фоне; результат — в строке состояния."""
+        from . import backup
+        folder = backup.backup_dir(self.db)
+
+        def work():
+            try:
+                p = backup.make_backup(folder, note=note)
+                self.status.emit(f"Резервная копия базы сохранена: {p.name}")
+            except Exception as ex:  # noqa
+                botmod.log(f"Резервная копия: {ex}")
+                self.status.emit(f"Не удалось сохранить резервную копию базы: {ex}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def sync_calendar(self, db=None, raise_errors=False):
+        """Синхронизация заседаний и сроков с календарём iPhone (iCloud), если она включена в настройках."""
+        from . import calendar_sync as CAL
+        db = db or Database(db_path())
+        if not CAL.enabled(db) and not raise_errors:
+            return None
+        try:
+            put, removed = CAL.sync(db)
+            if put or removed:
+                self.status.emit(f"Календарь: обновлено событий {put}, удалено {removed}")
+            return put, removed
+        except Exception as ex:  # noqa
+            botmod.log(f"Календарь: {ex}")
+            if raise_errors:
+                raise
+            if db.get_setting("caldav_error_day") != datetime.now().strftime("%Y-%m-%d"):
+                db.set_setting("caldav_error_day", datetime.now().strftime("%Y-%m-%d"))
+                self.toast.emit("Календарь не обновлён", str(ex)[:200])
+            return None
+
+    def gas_refresh(self, manual=False):
+        """ГАС «Правосудие»: чтение раздела «Обращения» в открытом окне браузера (в фоне).
+        Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
+        if self._gas_running:
+            return False
+        self._gas_running = True
+        from . import gas
+
+        def work():
+            db = Database(db_path())
+            try:
+                changes, problem = gas.refresh(db)
+                if problem:
+                    self.gas_status.emit(problem)
+                    day = datetime.now().strftime("%Y-%m-%d")
+                    if "вход" in problem and not manual and db.get_setting("gas_login_note") != day and gas.chrome(db).running():
+                        db.set_setting("gas_login_note", day)
+                        self._notify_text(db, "ГАС «Правосудие»: сеанс завершён — войдите по электронной подписи "
+                                              "(в программе: вкладка «ГАС «Правосудие»» → «Открыть ГАС «Правосудие»»).")
+                    return
+                self.gas_status.emit(f"Обращения обновлены: {datetime.now():%H:%M}" + (f", изменений: {len(changes)}" if changes else ""))
+                if changes:
+                    res = {"changes": [(f"№ {num}", "", f"{gas.KIND}: {text}",
+                                        gas.APPEALS_URL, cid) for num, cid, text in changes]}
+                    token = db.get_setting("tg_token", "")
+                    if token:
+                        try:
+                            botmod.broadcast_changes(self.tg_api(db), db, res)
+                        except Exception as ex:  # noqa
+                            botmod.log(f"Рассылка ГАС: {ex}")
+                    if setting(db, "notify_windows") == "1":
+                        self.toast.emit(f"ГАС «Правосудие»: изменений {len(changes)}", changes[0][2][:240])
+                    self.checked.emit({"source": "ГАС", "checked": 0, "changes": [], "errors": [], "need_card": []})
+            except Exception as ex:  # noqa
+                import traceback
+                botmod.log("ГАС «Правосудие»: " + traceback.format_exc())
+                self.gas_status.emit(f"Ошибка при чтении обращений: {ex}")
+            finally:
+                self._gas_running = False
+                self.gas_done.emit()
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _notify_text(self, db, text):
+        token = db.get_setting("tg_token", "")
+        if token:
+            api = self.tg_api(db)
+            for chat_id in db.tg_recipients():
+                try:
+                    api.send(chat_id, text)
+                except Exception:  # noqa
+                    pass
+        self.toast.emit("ГАС «Правосудие»", text[:240])
+
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
-        повторная попытка запуска бота, если он не смог подключиться."""
+        повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        if self.db.get_setting("gas_enabled", "1") == "1" and datetime.now() >= self._next_gas:
+            try:
+                minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
+            except ValueError:
+                minutes = 30
+            self._next_gas = datetime.now() + timedelta(minutes=minutes)
+            from . import gas
+            if gas.chrome(self.db).running():
+                self.gas_refresh()
+        day = datetime.now().strftime("%Y-%m-%d")
+        if self.db.get_setting("last_backup_day") != day:
+            self.db.set_setting("last_backup_day", day)
+            self.backup_now()
         if setting(self.db, "auto_update") == "1" and datetime.now() >= self._next_update_check:
             self._next_update_check = datetime.now() + timedelta(hours=1)
             self.check_update_background()
