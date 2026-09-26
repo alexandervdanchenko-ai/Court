@@ -643,7 +643,8 @@ class ChangesTab(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSortingEnabled(True)
-        self.table.setWordWrap(True)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().setDefaultSectionSize(22)
         for i, w in enumerate([125, 220, 140, 150, 170]):
             self.table.setColumnWidth(i, w)
         lay = QVBoxLayout(self)
@@ -674,9 +675,11 @@ class ChangesTab(QWidget):
                     f = it.font(); f.setBold(True); it.setFont(f)
                 if k in KIND_COLORS:
                     it.setBackground(QBrush(QColor(KIND_COLORS[k])))
+                if col == 5:
+                    it.setToolTip(text)
                 self.table.setItem(r, col, it)
-        self.table.resizeRowsToContents()
         self.table.setSortingEnabled(True)
+        self.table.sortItems(0, Qt.DescendingOrder)
 
 
 class MainWindow(QMainWindow):
