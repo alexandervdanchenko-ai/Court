@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   build:
@@ -22,10 +23,24 @@ jobs:
       - name: Установка зависимостей
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller==6.11.1 pytest
+          pip install -r requirements.txt pyinstaller==6.11.1 pytest pytest-timeout
 
       - name: Проверки (тесты) — при ошибке выпуск не публикуется
-        run: python -m pytest -q tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python -m pytest -q tests --timeout=300 --timeout-method=thread -p no:cacheprovider 2>&1 | tee pytest.log
+
+      - name: Отчёт о сбое проверок (заявка в репозитории)
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tail -c 60000 pytest.log > report.txt || echo "журнал проверок отсутствует" > report.txt
+          gh issue create --title "Сбой проверок: сборка ${{ github.run_number }}" --body-file report.txt || true
 
       - name: Номер сборки
         shell: bash
