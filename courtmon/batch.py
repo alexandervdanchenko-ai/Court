@@ -17,7 +17,7 @@ def case_key(url):
     p = urlparse(url)
     q = parse_qs(p.query)
     host = p.netloc.lower().replace("--", ".").removeprefix("www.")
-    ident = (q.get("case_id") or q.get("case_uid") or [p.path + p.query])[0]
+    ident = (q.get("case_id") or q.get("case_uid") or q.get("_uid") or [p.path + p.query])[0]
     return f"{host}|{ident}"
 
 
@@ -70,7 +70,7 @@ def read_file(path):
 def _add_one(db, session, it, url, defaults):
     host = urlparse(url).netloc.lower()
     try:
-        card = sudrf.parse_card(session.get(url), url)
+        card = sudrf.fetch_card(session, url)
     except sudrf.SudrfError as ex:
         return (url, f"ошибка: {ex}", "", "", None)
     court = db.court_by_host(host) or db.ensure_court(url, card)
@@ -114,7 +114,7 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
         if not host.endswith("sudrf.ru"):
             results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru", "", "", None); continue
         if not sudrf.is_card_url(url):
-            results[i] = (url, "это не ссылка на карточку дела (нужна страница дела с параметром case_id)", "", "", None)
+            results[i] = (url, "это не ссылка на карточку дела (откройте на сайте суда страницу самого дела и скопируйте её адрес)", "", "", None)
             continue
         groups.setdefault(host.replace("--", "."), []).append((i, it, url))
     total, done, lock = len(items), [sum(1 for r in results if r)], threading.Lock()

@@ -30,7 +30,7 @@ class _Fetcher(QObject):
             try:
                 s = sudrf.Session()
                 if url and sudrf.is_card_url(url):
-                    card = sudrf.parse_card(s.get(url), url)
+                    card = sudrf.fetch_card(s, url)
                 elif uid and court and court["url"]:
                     kart = K.for_case_any(court, category)
                     found = monitor.uid_candidates(s, court, uid, kart) if kart else []

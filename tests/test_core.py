@@ -136,3 +136,18 @@ def test_parse_period_and_change_text():
 
 def test_natural_order():
     assert sorted(["2-1370/2026", "2-240/2026"], key=natural_key) == ["2-240/2026", "2-1370/2026"]
+
+
+def test_uid_style_link_is_card():
+    url = ("https://kalininsky--twr.sudrf.ru/modules.php?name=sud_delo&name_op=case&_uid=ce493795-f4d5-4b3a-8b1f-fddc2dc2f603"
+           "&_deloId=1540005&_caseType=0&_new=0&srv_num=2&_hideJudge=1")
+    assert sudrf.is_card_url(url)
+    v = sudrf.card_url_variants(url)
+    assert v[0] == url and "case_uid=ce493795-f4d5-4b3a-8b1f-fddc2dc2f603" in v[1] and "delo_id=1540005" in v[1]
+
+
+def test_no_card_case_is_named_and_marked(db):
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "client": "Иванов", "monitored": 1})
+    assert monitor.case_label(db.case(cid)) == "дело без номера — суд не указан — доверитель Иванов"
+    monitor.record_check(db, cid, monitor.CHECK_ERROR, monitor.NO_CARD_TEXT)
+    assert db.case(cid)["check_status"] == "error"

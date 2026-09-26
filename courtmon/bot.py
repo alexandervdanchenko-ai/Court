@@ -495,10 +495,13 @@ class Bot:
         def work():
             try:
                 res = run_checks(ids)
-                broadcast_changes(self.api, Database(db_path()), res)
+                ldb = Database(db_path())      # своё соединение с базой для этого потока
+                broadcast_changes(self.api, ldb, res)
                 msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(res['changes'])}."
                 if res["need_card"]:
-                    msg += f"\nДел без ссылки на карточку: {len(res['need_card'])} — добавьте ссылку или найдите карточку в программе."
+                    names = [monitor.case_label(x) for x in (ldb.case(i) for i in res["need_card"]) if x]
+                    msg += ("\nНе удалось открыть карточку на сайте суда (нужна ссылка на страницу дела — "
+                            "укажите её в карточке дела в программе):\n" + "\n".join(f"– {e(n)}" for n in names[:10]))
                 if res["errors"]:
                     msg += "\nОшибки:\n" + "\n".join("• " + e(x) for x in res["errors"][:10])
                 self.api.send(cid, msg)
@@ -901,6 +904,7 @@ def _check_group(ids):
             res["checked"] += 1
         except monitor.NeedsCaptcha:
             res["need_card"].append(cid)
+            _fail(db, res, cid, label, c, monitor.NO_CARD_TEXT)
         except sudrf.SudrfError as ex:
             res["errors"].append(f"{label}: {ex}")
             _fail(db, res, cid, label, c, str(ex))

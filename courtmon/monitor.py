@@ -13,6 +13,19 @@ FINAL_RE = re.compile(r"удовлетвор|отказано|прекращен
 SUSPEND_RE = re.compile(r"приостановлен", re.I)
 
 
+NO_CARD_TEXT = ("программа не может открыть карточку дела на сайте суда: в деле нет ссылки на карточку, "
+                "а найти её по УИД без проверочного кода не удалось")
+
+
+def case_label(c):
+    """Как назвать дело в сообщении, чтобы его можно было найти: номер или УИД, суд, доверитель."""
+    num = (c["number"] or "").split("~")[0].strip() or c["uid"] or "дело без номера"
+    parts = [num, c["court_name"] or "суд не указан"]
+    if c["client"]:
+        parts.append(f"доверитель {c['client']}")
+    return " — ".join(parts)
+
+
 class NeedsCaptcha(Exception):
     """Для дела неизвестна ссылка на карточку; её нужно один раз найти поиском (с капчей)."""
 
@@ -466,6 +479,14 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         changes.append((KIND_COURT, f"Суд уточнён по адресу сайта: было «{c['court_name'] or 'не указан'}», "
                                     f"стало «{host_court['name']}»"))
     court = host_court or court_of(db, c)
+    if court and court["name"].startswith("Суд (") and card.court_name.strip():
+        # суд был добавлен по адресу сайта, до загрузки карточки, — уточняем наименование и регион
+        from .courts_seed import REGION_CODES, court_level
+        name = card.court_name.strip()
+        region = REGION_CODES.get((card.vnkod or "")[:2]) or REGION_CODES.get((card.uid or "")[:2]) or court["region"]
+        if not db.conn.execute("SELECT 1 FROM courts WHERE name = ? AND id <> ?", (name, court["id"])).fetchone():
+            db.update_court(court["id"], name=name, region=region, level=court_level(name))
+            court = db.court(court["id"])
     if court and card.vnkod and not court["vnkod"]:
         db.update_court(court["id"], vnkod=card.vnkod)
     # картотека: вид дела и инстанция — по заголовку карточки; код картотеки запоминается
@@ -578,8 +599,7 @@ def check_case(session, db, c):
     if platform == "mos-gorsud":
         raise sudrf.SudrfError("Разборщик сайта mos-gorsud.ru будет подключён после получения образцов страниц.")
     url = resolve_card_url(session, db, c)
-    html = session.get(url)
-    card = sudrf.parse_card(html, url)
+    card = sudrf.fetch_card(session, url)
     return apply_card(db, c, card, session)
 
 

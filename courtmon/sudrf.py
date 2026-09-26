@@ -479,8 +479,37 @@ def find_vnkod(html: str):
 
 
 def is_card_url(url: str) -> bool:
+    """Ссылка на карточку дела: по внутреннему номеру (case_id) либо по идентификатору дела (case_uid / _uid —
+    так выглядят ссылки, которые сайты судов некоторых регионов выдают при копировании адреса карточки)."""
     q = parse_qs(urlparse(url).query)
-    return q.get("name_op", [""])[0] == "case" and "case_id" in q
+    return q.get("name_op", [""])[0] == "case" and any(k in q for k in ("case_id", "case_uid", "_uid"))
+
+
+def fetch_card(session, url):
+    """Загрузка и разбор карточки дела с перебором равнозначных адресов (см. card_url_variants)."""
+    last = None
+    for variant in card_url_variants(url):
+        try:
+            return parse_card(session.get(variant), url)
+        except SudrfError as ex:
+            last = ex
+    raise last
+
+
+def card_url_variants(url: str):
+    """Варианты адреса карточки. Ссылку вида «…name_op=case&_uid=…&_deloId=…&_new=…» некоторые сайты открывают
+    только в новом интерфейсе; тогда пробуется равнозначный адрес классического модуля с case_uid и delo_id."""
+    out = [https(url)]
+    p = urlparse(url)
+    q = {k: v[0] for k, v in parse_qs(p.query).items()}
+    if "_uid" in q and "case_id" not in q:
+        alt = {"name": "sud_delo", "srv_num": q.get("srv_num", "1"), "name_op": "case", "case_uid": q["_uid"]}
+        if q.get("_deloId"):
+            alt["delo_id"] = q["_deloId"]
+        if q.get("_new"):
+            alt["new"] = q["_new"]
+        out.append(https(f"{p.scheme}://{p.netloc}{p.path}?" + "&".join(f"{k}={v}" for k, v in alt.items())))
+    return out
 
 
 def act_text(html: str) -> str:
