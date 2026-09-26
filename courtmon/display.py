@@ -92,3 +92,40 @@ def pastel(i):
 def natural_key(s):
     """Естественный порядок номеров: 2-240/2026 раньше 2-1370/2026."""
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s or "")]
+
+
+def initials(name):
+    """«Аникушина Мария Владимировна» -> «Аникушина М.В.»; организации и уже сокращённые — без изменений."""
+    n = re.sub(r"\s+", " ", (name or "").replace("«", "").replace("»", "").replace('"', "")).strip()
+    if not n or ORG_RE.search(n):
+        return n
+    w = n.split(" ")
+    prefix = ""
+    if w[0].upper() == "ИП":
+        prefix, w = "ИП ", w[1:]
+    if len(w) >= 2 and all(re.match(r"^[А-ЯЁA-Z][а-яёa-z\-]+$", x) for x in w[:3]):
+        return prefix + w[0] + " " + "".join(x[0] + "." for x in w[1:3])
+    return prefix + " ".join(w)
+
+
+def defendant(parties):
+    """Ответчик (административный ответчик, должник) в краткой форме; для уголовных дел и материалов — лицо."""
+    roles = _split_roles(parties)
+    second = [initials(n) for r, n in roles if any(r.startswith(x) for x in SECOND_SIDE)]
+    if second:
+        return ", ".join(dict.fromkeys(second))
+    persons = [initials(re.sub(r"\s*\(.*?\)", "", n)) for r, n in roles if r.startswith(("ЛИЦО", "ПОДСУДИМ", "ОСУЖД"))]
+    if persons:
+        return ", ".join(dict.fromkeys(persons))
+    m = re.match(r"^.+?\s+к\s+(.+?)(?:\s+о\s+.*)?$", (parties or "").strip())
+    return initials(m.group(1)) if m else ""
+
+
+def court_short(name):
+    n = name or ""
+    for a, b in (("районный суд г. Москвы", "райсуд"), ("городской суд Московской области", "горсуд МО"),
+                 ("районный суд Московской области", "райсуд МО"), ("Московский областной суд", "Мособлсуд"),
+                 ("Московский городской суд", "Мосгорсуд"), ("кассационный суд общей юрисдикции", "КСОЮ"),
+                 ("Первый ", "1-й "), ("Второй ", "2-й ")):
+        n = n.replace(a, b)
+    return n.strip()

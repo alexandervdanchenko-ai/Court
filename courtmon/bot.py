@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from . import kartoteki as K
 from . import chains, monitor, sudrf
-from .bot_views import (link, case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
+from .bot_views import (link, grouped_changes, hearing_lines, case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
                         events_text, group_chains, hearings,
                         msk_now, parse_period, search_cases, summary_text, xlsx_cases,
                         xlsx_rows)
@@ -316,7 +316,7 @@ class Bot:
             flat = [c for g in groups for c in g]
             self.api.document(cid, xlsx_cases(flat), f"{title[:40]} {datetime.now():%Y-%m-%d}.xlsx",
                               caption=f"{title}: дел (цепочек) — {len(groups)}, перечень — в файле.")
-        lines, btn = [f"<b>{e(title)}</b> — дел: {len(groups)}"], []
+        lines, btn = [f"<b>{e(title)}</b> ({len(groups)})"], []
         for i, ms in enumerate(groups[:LIMIT], 1):
             lines.append(f"{i}. {chain_line(ms)}")
             btn.append({"text": f"{i}. {(ms[-1]['number'] or ms[-1]['uid'] or '')[:20]}",
@@ -338,19 +338,14 @@ class Bot:
         hs = hearings(self.db, start, end)
         label = f"{start:%d.%m.%Y}" + (f" – {(end - timedelta(days=1)):%d.%m.%Y}" if end - start > timedelta(days=1) else "")
         if not hs:
-            return self.api.send(cid, f"Заседаний за период {label} нет.")
-        if len(hs) > LIMIT:
-            self.api.document(cid, xlsx_rows(["Дата и время", "Номер дела", "Доверитель", "Суд", "Событие"],
-                                             [(f"{dt:%d.%m.%Y %H:%M}", c["number"], c["client"], c["court_name"], n)
+            return self.api.send(cid, f"Заседаний {label} нет.")
+        if len(hs) > 25:
+            self.api.document(cid, xlsx_rows(["Дата и время", "Номер дела", "Доверитель", "Суд", "Судья", "Событие", "Ссылка"],
+                                             [(f"{dt:%d.%m.%Y %H:%M}", c["number"], c["client"], c["court_name"], c["judge"], n, c["url"])
                                               for dt, c, n, _ in hs], "Заседания"),
                               f"Заседания {label}.xlsx", caption=f"Заседаний: {len(hs)}")
-        lines = [f"<b>Заседания {label}</b> — {len(hs)}:"]
-        btn = []
-        for i, (dt, c, name, res) in enumerate(hs[:LIMIT], 1):
-            lines.append(f"{i}. {dt:%d.%m %H:%M} — <b>{e(c['number'] or c['uid'])}</b>{link(c['url'])}, {e(c['client'] or '')}, "
-                         f"{e(c['court_name'])} ({e(name)}{'; ' + e(res) if res else ''})")
-            btn.append({"text": f"{i}. {(c['number'] or '')[:20]}", "callback_data": f"cs:{c['id']}"})
-        self.api.send(cid, "\n".join(lines), buttons=[btn[i:i + 2] for i in range(0, len(btn), 2)])
+        lines = [f"<b>Заседания {label}</b> ({len(hs)})"] + hearing_lines(self.db, hs[:25])
+        self.api.send(cid, "\n".join(lines))
 
     def cmd_cases(self, cid):
         rows = [[{"text": "В производстве", "callback_data": "st:В производстве"},
@@ -370,14 +365,13 @@ class Bot:
         ch = self.db.changes_since(since)
         if not ch:
             return self.api.send(cid, f"Изменений за {days} дн. нет.")
-        if len(ch) > LIMIT:
-            return self.api.document(cid, xlsx_rows(["Дата", "Номер дела", "Доверитель", "Суд", "Изменение"],
-                                                    [(x["detected_at"], x["number"], x["client"], x["court_name"], x["description"]) for x in ch],
-                                                    "Изменения"),
-                                     f"Изменения за {days} дн.xlsx", caption=f"Изменений: {len(ch)}")
-        lines = [f"<b>Изменения за {days} дн.</b>"]
-        for x in ch:
-            lines.append(f"• {e(x['detected_at'][:16])} — <b>{e(x['number'])}</b>{link(x['url'])} ({e(x['client'] or '')}): {e(x['description'])}")
+        if len(ch) > 40:
+            self.api.document(cid, xlsx_rows(["Дата", "Номер дела", "Доверитель", "Суд", "Вид", "Изменение", "Ссылка"],
+                                             [(x["detected_at"], x["number"], x["client"], x["court_name"], x["kind"],
+                                               x["description"], x["url"]) for x in ch], "Изменения"),
+                              f"Изменения за {days} дн.xlsx", caption=f"Изменений: {len(ch)}")
+        lines = [f"<b>Изменения за {days} дн.</b>"] + grouped_changes(
+            self.db, [(x["case_id"], x["kind"], x["description"]) for x in ch[-40:]])
         self.api.send(cid, "\n".join(lines))
 
     # ---------- кнопки ----------
@@ -888,7 +882,7 @@ def _check_group(ids):
             c = db.case(cid)  # номер мог появиться после первой загрузки
             label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
             for ch in changes:
-                res["changes"].append((label, c["client"], ch, c["url"]))
+                res["changes"].append((label, c["client"], ch, c["url"], cid))
             res["checked"] += 1
         except monitor.NeedsCaptcha:
             res["need_card"].append(cid)
@@ -959,7 +953,7 @@ def auto_chain(res, max_cases=40):
                                   f"{c['number'] or c['uid']}")
             res["changes"].append((label, c["client"], f"Найдено в вышестоящей инстанции ({card.title}); "
                                                        f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг",
-                                   url))
+                                   url, new_id))
             try:
                 for ch in monitor.check_case(session, db, db.case(new_id)):
                     pass
@@ -969,13 +963,17 @@ def auto_chain(res, max_cases=40):
 
 
 def broadcast_changes(api, db, res):
-    """Немедленные уведомления об изменениях во все разрешённые чаты."""
+    """Немедленные уведомления: по каждому делу — ДЕЛО (ссылка), ответчик и перечень изменений."""
     if not res.get("changes"):
         return
-    lines = ["<b>Изменения по делам</b>"]
-    for label, client, ch, *rest in res["changes"]:
-        url = rest[0] if rest else ""
-        lines.append(f"• <b>{e(label)}</b>{link(url)}{' [' + e(client) + ']' if client else ''}: {e(ch)}")
+    items = []
+    for x in res["changes"]:
+        cid = x[4] if len(x) > 4 else None
+        kind, _, text = (x[2] or "").partition(": ")
+        items.append((cid, kind if text else None, text or x[2]))
+    lines = ["<b>Изменения</b>"] + grouped_changes(db, items)
+    # изменения по делам, которые не удалось сопоставить с реестром
+    lines += [f"– {e(x[0])}: {e(x[2])}" for x in res["changes"] if len(x) <= 4 or not x[4]]
     text = "\n".join(lines)
     for chat_id in db.tg_recipients():
         try:

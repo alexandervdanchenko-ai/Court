@@ -118,24 +118,7 @@ def hearings(db, start, end):
     return sorted(out.values(), key=lambda x: x[0])
 
 
-# ---------- оформление ----------
-def case_line(c):
-    parts = [f"<b>{e(c['number'] or c['uid'] or 'без номера')}</b>{link(c['url'])}"]
-    if c["client"]:
-        parts.append(e(c["client"]))
-    from .display import short_category, short_parties
-    parts.append(e(c["court_name"]))
-    s = " — ".join(parts)
-    sp = short_parties(c["parties"])
-    if sp:
-        s += f"\n    {e(sp)} ({e(short_category(c['category']))})"
-    if c["next_hearing"]:
-        s += f"\n    заседание: {e(fmt_dt(c['next_hearing']))}"
-    if c["state"]:
-        s += f" · {e(c['state'])}"
-    return s
-
-
+# ---------- оформление (сжато: ДЕЛО-ссылка, ответчик, суть) ----------
 def fmt_dt(s):
     try:
         return datetime.strptime(s, "%Y-%m-%d %H:%M").strftime("%d.%m.%Y %H:%M")
@@ -143,25 +126,135 @@ def fmt_dt(s):
         return s or ""
 
 
+def head(c):
+    """«ДЕЛО» (ссылка на карточку) и номер дела (без номера материала после «~»)."""
+    num = e((c["number"] or "").split("~")[0].strip() or c["uid"] or "без номера")
+    return (f'<a href="{html.escape(c["url"], quote=True)}">ДЕЛО</a> <b>{num}</b>' if c["url"] else f"ДЕЛО <b>{num}</b>")
+
+
+def defn(c):
+    from .display import defendant
+    d = defendant(c["parties"])
+    return f"Ответчик: {e(d)}" if d else ""
+
+
+HALL_RE = re.compile(r"зал|каб|^[A-Za-zА-Яа-я]?\s?-?\d{1,4}\b|^№", re.I)
+
+
+def hall(db, c, dt=None):
+    """Зал судебного заседания: для указанного (или ближайшего) заседания, иначе — последнего."""
+    target = dt.strftime("%d.%m.%Y %H:%M") if dt else (fmt_dt(c["next_hearing"]) if c["next_hearing"] else "")
+    best = None
+    for ev in db.events(c["id"]):
+        if not HEARING_RE.search(ev["name"] or ""):
+            continue
+        place = (ev["place"] if "place" in ev.keys() else None) or ""
+        if not place:
+            first = (ev["result"] or "").split(";")[0].strip()
+            place = first if HALL_RE.search(first) else ""
+        if not place:
+            continue
+        if f"{ev['event_date']} {ev['event_time'] or ''}".strip() == target:
+            return place
+        best = place
+    return best or ""
+
+
+def venue(db, c, dt=None):
+    """«Суд, зал · судья» — для запроса конкретного дела или заседаний на дату."""
+    from .display import court_short, initials
+    parts = [e(court_short(c["court_name"]))]
+    h = hall(db, c, dt)
+    if h:
+        parts[0] += f", {'' if re.search(r'зал', h, re.I) else 'зал '}{e(h)}"
+    if c["judge"]:
+        parts.append(f"судья {e(initials(c['judge']))}")
+    return " · ".join(p for p in parts if p)
+
+
+def change_text(kind, text):
+    """Сжатая запись изменения: без повторения вида изменения в тексте."""
+    t = text or ""
+    if kind and t.startswith(kind + ": "):
+        t = t[len(kind) + 2:]
+    t = re.sub(r"^Изменено «[^»]+»: ", "", t)
+    t = re.sub(r"^Изменилась дата ближайшего заседания: ", "", t)
+    t = re.sub(r"^Сведения о деле загружены с сайта суда: ", "", t)
+    t = re.sub(r"^(Предварительное )?[Сс]удебное заседание — ", "", t) if kind == "Назначено заседание" else t
+    t = t.replace(" — сохранён в папку дела", "").replace("Опубликован судебный акт ", "опубликован ")
+    t = re.sub(r"[Бб]ыло «(.*?)», стало «(.*?)»", r"\1 → \2", t)
+    t = re.sub(r"[Бб]ыло ([^,]+), стало (.+)$", r"\1 → \2", t)
+    t = t.replace("событий в движении — ", "событий ").replace("участников — ", "участников ")
+    kind = {"Состояние дела": "Состояние"}.get(kind, kind)
+    return f"{kind}: {t}" if kind else t
+
+
+def case_line(c):
+    """Строка списка: ДЕЛО, ответчик, состояние и ближайшее заседание."""
+    parts = [head(c)]
+    d = defn(c)
+    if d:
+        parts.append(d)
+    tail = []
+    if c["next_hearing"]:
+        tail.append(f"засед. {e(fmt_dt(c['next_hearing']))}")
+    if c["state"]:
+        tail.append(e(c["state"]))
+    return " · ".join(parts) + (f" · {' · '.join(tail)}" if tail else "")
+
+
+def last_changes(db, c, n=3):
+    rows = db.conn.execute("SELECT * FROM changes WHERE case_id = ? ORDER BY id DESC LIMIT ?", (c["id"], n)).fetchall()
+    return [f"– {e(r['detected_at'][:10][8:10] + '.' + r['detected_at'][5:7])} {e(change_text(r['kind'], r['description']))}"
+            for r in rows]
+
+
 def case_card(db, c):
-    lines = [f"<b>Дело {e(c['number'] or c['uid'] or '(номер будет получен с сайта суда)')}</b>{link(c['url'])}",
-             f"Суд: {e(c['court_name'])}",
-             f"Категория: {e(c['category'])}"]
-    if c["uid"]:
-        lines.append(f"УИД: <code>{e(c['uid'])}</code>")
-    for label, key in (("Доверитель", "client"), ("Статус", "status"), ("Инстанция", "instance"),
-                       ("Состояние", "state"), ("Стороны", "parties"), ("Примечания", "notes")):
-        if c[key]:
-            lines.append(f"{label}: {e(c[key])}")
-    lines.append(f"Ближайшее заседание: {e(fmt_dt(c['next_hearing'])) if c['next_hearing'] else 'не назначено / не известно'}")
-    evs = db.events(c["id"])
+    """Конкретное дело: ДЕЛО, ответчик, суд, зал, судья, заседание, состояние, последние изменения."""
+    inst = {"Первая инстанция": "I инстанция", "Апелляция": "апелляция", "Кассация": "кассация"}.get(c["instance"], "")
+    lines = [head(c) + (f" ({inst})" if inst else "")]
+    who = [x for x in (defn(c), f"доверитель {e(c['client'])}" if c["client"] else "") if x]
+    if who:
+        lines.append(" · ".join(who))
+    lines.append(venue(db, c))
+    lines.append(f"Заседание: {e(fmt_dt(c['next_hearing']))}" if c["next_hearing"] else "Заседание: не назначено")
+    today = datetime.now().strftime("%Y-%m-%d")
+    evs = [x for x in db.events(c["id"])
+           if "/".join(reversed((x["event_date"] or "").split("."))).replace("/", "-") <= today]
+    st = e(c["state"] or "—")
     if evs:
         last = evs[-1]
-        lines.append(f"Последнее событие: {e(last['event_date'])} {e(last['event_time'])} — {e(last['name'])}"
-                     + (f" ({e(last['result'])})" if last["result"] else ""))
-    lines.append(f"Отслеживание: {'включено' if c['monitored'] else 'выключено'}; "
-                 f"последняя проверка: {e(c['last_checked'] or 'не проводилась')}")
+        st += f" · последнее: {e(last['event_date'][:5])} {e(last['name'])}" + (f" — {e(last['result'].split(';')[-1].strip())}" if last["result"] else "")
+    lines.append(f"Состояние: {st}")
+    ch = last_changes(db, c)
+    if ch:
+        lines.append("Изменения:"); lines += ch
     return "\n".join(lines)
+
+
+def hearing_lines(db, hs):
+    """Заседания: время, ДЕЛО, ответчик; суд, зал, судья."""
+    out = []
+    for dt, c, name, _res in hs:
+        out.append(f"<b>{dt:%d.%m %H:%M}</b> {head(c)}" + (f" · {defn(c)}" if defn(c) else "")
+                   + ("" if re.match(r"^Судебное заседание$", name or "") else f" · {e(name)}"))
+        out.append(f"    {venue(db, c, dt)}")
+    return out
+
+
+def grouped_changes(db, items):
+    """items: [(case_id, kind, text)] -> сжатые блоки по делам: ДЕЛО · Ответчик, затем изменения."""
+    by = {}
+    for cid, kind, text in items:
+        by.setdefault(cid, []).append(change_text(kind, text))
+    out = []
+    for cid, lst in by.items():
+        c = db.case(cid) if cid else None
+        if not c:
+            continue
+        out.append(head(c) + (f" · {defn(c)}" if defn(c) else ""))
+        out += [f"– {e(t)}" for t in lst]
+    return out
 
 
 INST_SHORT = {"Первая инстанция": "I инст.", "Апелляция": "Апелляция", "Кассация": "Кассация"}
@@ -184,49 +277,35 @@ def group_chains(db, cases):
 
 
 def chain_line(ms):
-    """Одна строка списка: доверитель и цепочка инстанций."""
-    head = e(ms[0]["client"] or "") or e(ms[0]["parties"] or "")[:60]
-    parts = []
-    for c in ms:
-        st = f", {e(c['state'])}" if c["state"] else ""
-        parts.append(f"{INST_SHORT.get(c['instance'], e(c['instance'] or ''))}: <b>{e(c['number'] or c['uid'] or '')}</b>"
-                     f"{link(c['url'])} ({e(short_court(c['court_name']))}{st})")
-    return f"{head}\n    " + "\n    → ".join(parts)
+    """Одна строка списка по цепочке: ДЕЛО последней инстанции, ответчик, состояние; нижестоящие — ссылками."""
+    last = ms[-1]
+    s = case_line(last)
+    if len(ms) > 1:
+        s += "\n    " + " → ".join(f"{INST_SHORT.get(c['instance'], '')}: {head(c)}" for c in ms)
+    return s
 
 
 def short_court(name):
-    n = name or ""
-    for a, b in (("районный суд г. Москвы", "райсуд"), ("городской суд Московской области", "горсуд МО"),
-                 ("Московский областной суд", "Мособлсуд"), ("кассационный суд общей юрисдикции", "КСОЮ"),
-                 ("Первый", "1"), ("Второй", "2")):
-        n = n.replace(a, b)
-    return n.strip()
+    from .display import court_short
+    return court_short(name)
 
 
 def chain_card(db, case_id):
     ms, basis = CH.members(db, case_id)
-    base = ms[0]
-    uid = next((c["uid"] for c in ms if c["uid"]), "")
-    lines = [f"<b>Дело {e(base['client'] or '')}</b>" + (f" — УИД <code>{e(uid)}</code>" if uid else "")]
-    if base["parties"]:
-        lines.append(f"Стороны: {e(base['parties'])}")
-    levels = {c["instance"] for c in ms}
+    base = ms[-1]
+    lines = [" · ".join(x for x in (defn(base), f"доверитель {e(base['client'])}" if base["client"] else "") if x) or "Дело"]
     for c in ms:
-        lines.append(f"\n<b>{e(c['instance'] or 'Инстанция не определена')}</b> — {e(c['court_name'])}")
-        lines.append(f"№ {e(c['number'] or '—')}{link(c['url'])}; состояние: {e(c['state'] or '—')}"
-                     + (f"; дата рассмотрения {e(c['decision_date'])}" if c["decision_date"] else ""))
-        evs = db.events(c["id"])
-        if evs:
-            last = evs[-1]
-            lines.append(f"Последнее: {e(last['event_date'])} {e(last['name'])}" + (f" — {e(last['result'])}" if last["result"] else ""))
+        st = e(c["state"] or "—") + (f" {e(c['decision_date'])}" if c["decision_date"] else "")
+        lines.append(f"\n<b>{e(INST_SHORT.get(c['instance'], c['instance'] or ''))}</b> {head(c)} · {st}")
+        lines.append(venue(db, c))
         if c["next_hearing"]:
             lines.append(f"Заседание: {e(fmt_dt(c['next_hearing']))}")
-        if len(ms) > 1 and basis.get(c["id"]) and basis[c["id"]] != "uid":
-            lines.append(f"<i>связь: {e(CH.BASIS[basis[c['id']]])}</i>")
+        if len(ms) > 1 and basis.get(c["id"]) == "heur":
+            lines.append("<i>связь предположительная</i>")
+    levels = {c["instance"] for c in ms}
     missing = [x for x in ("Первая инстанция", "Апелляция", "Кассация") if x not in levels]
-    if missing and len(ms) >= 1:
-        lines.append("\nВ реестре нет: " + ", ".join(m.lower() for m in missing)
-                     + ("" if uid else " (без УИД автоматический поиск невозможен)"))
+    if missing:
+        lines.append("\nНет в реестре: " + ", ".join(m.lower() for m in missing))
     return "\n".join(lines), ms
 
 
@@ -308,20 +387,17 @@ def summary_text(db):
     lines = [f"<b>Сводка на {now:%d.%m.%Y}</b>"]
     for label, a, b in (("Сегодня", today, today + timedelta(days=1)),
                         ("Завтра", today + timedelta(days=1), today + timedelta(days=2)),
-                        ("Далее на неделе", today + timedelta(days=2), today + timedelta(days=8))):
+                        ("На неделе", today + timedelta(days=2), today + timedelta(days=8))):
         hs = hearings(db, a, b)
-        lines.append(f"\n<b>{label}:</b> " + ("нет заседаний" if not hs else f"заседаний — {len(hs)}"))
-        for dt, c, name, _ in hs:
-            lines.append(f"• {dt:%d.%m %H:%M} — {e(c['number'] or c['uid'])}{link(c['url'])}, {e(c['client'] or '')}, "
-                         f"{e(c['court_name'])} ({e(name)})")
+        lines.append(f"\n<b>{label}:</b> " + ("заседаний нет" if not hs else ""))
+        lines += hearing_lines(db, hs)
     since = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
     ch = db.changes_since(since)
-    lines.append(f"\n<b>Изменения за сутки:</b> " + ("нет" if not ch else str(len(ch))))
-    for x in ch[:25]:
-        lines.append(f"• {e(x['number'])}{link(x['url'])} ({e(x['client'] or '')}): {e(x['description'])}")
-    if len(ch) > 25:
-        lines.append(f"… и ещё {len(ch) - 25}; полный перечень — команда /changes")
+    lines.append("\n<b>Изменения за сутки:</b> " + ("нет" if not ch else ""))
+    lines += grouped_changes(db, [(x["case_id"], x["kind"] if "kind" in x.keys() else None, x["description"]) for x in ch[:40]])
+    if len(ch) > 40:
+        lines.append(f"… и ещё {len(ch) - 40} — /changes")
     stale = cases_by_state(db, "stale")
     if stale:
-        lines.append(f"\nДел без успешной проверки более 3 дней: {len(stale)} (команда /cases → «Давно не проверялись»).")
+        lines.append(f"\nНе проверялись более 3 дней: {len(stale)} — /cases")
     return "\n".join(lines)

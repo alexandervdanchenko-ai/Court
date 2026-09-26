@@ -131,6 +131,8 @@ class Database:
         if "ekey" not in ecols:
             self.conn.execute("ALTER TABLE events ADD COLUMN ekey TEXT")
             self.conn.execute("UPDATE events SET ekey = COALESCE(name,'') || '|' || COALESCE(event_date,'') || '|' || COALESCE(event_time,'')")
+        if "place" not in ecols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN place TEXT")
         if "removed" not in ecols:
             self.conn.execute("ALTER TABLE events ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
         chcols = {r[1] for r in self.conn.execute("PRAGMA table_info(changes)")}
@@ -295,10 +297,10 @@ class Database:
 
     def add_event(self, case_id, ev) -> bool:
         cur = self.conn.execute(
-            """INSERT OR IGNORE INTO events(case_id, event_date, event_time, name, result, fingerprint, detected_at, ekey, removed)
-               VALUES (?,?,?,?,?,?,?,?,0)""",
+            """INSERT OR IGNORE INTO events(case_id, event_date, event_time, name, result, fingerprint, detected_at, ekey, removed, place)
+               VALUES (?,?,?,?,?,?,?,?,0,?)""",
             (case_id, ev.date, ev.time, ev.name, self.ev_details(ev), ev.fingerprint(), now(),
-             f"{ev.name}|{ev.date}|{ev.time}"),
+             f"{ev.name}|{ev.date}|{ev.time}", ev.place or None),
         )
         return cur.rowcount > 0
 
@@ -308,8 +310,8 @@ class Database:
     def update_event(self, event_id, ev):
         import sqlite3 as _s
         try:
-            self.conn.execute("UPDATE events SET result = ?, fingerprint = ?, removed = 0 WHERE id = ?",
-                              (self.ev_details(ev), ev.fingerprint(), event_id))
+            self.conn.execute("UPDATE events SET result = ?, fingerprint = ?, removed = 0, place = ? WHERE id = ?",
+                              (self.ev_details(ev), ev.fingerprint(), ev.place or None, event_id))
         except _s.IntegrityError:
             self.conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
 
