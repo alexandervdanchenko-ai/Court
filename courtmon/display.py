@@ -11,9 +11,11 @@ SHORT_CATEGORY = {
     "Дело об административном правонарушении (КоАП РФ)": "КоАП",
 }
 
-FIRST_SIDE = ("ИСТЕЦ", "ЗАЯВИТЕЛЬ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ", "ЛИЦО", "ПОДСУДИМЫЙ", "ОСУЖДЕННЫЙ", "ОСУЖДЁННЫЙ",
+FIRST_SIDE = ("ИСТЕЦ", "ЗАЯВИТЕЛЬ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ", "ЛИЦО", "Ф.И.О. ЛИЦА", "ПРИВЛЕКАЕМОЕ ЛИЦО", "ПОДСУДИМЫЙ", "ОСУЖДЕННЫЙ", "ОСУЖДЁННЫЙ",
               "ВЗЫСКАТЕЛЬ", "КРЕДИТОР")
 SECOND_SIDE = ("ОТВЕТЧИК", "АДМИНИСТРАТИВНЫЙ ОТВЕТЧИК", "ДОЛЖНИК")
+# лица, в отношении которых ведётся производство (уголовные дела, материалы, КоАП)
+PERSON_ROLES = ("ЛИЦО", "Ф.И.О. ЛИЦА", "ПРИВЛЕКАЕМОЕ ЛИЦО", "ПОДСУДИМ", "ОСУЖД", "ОБВИНЯЕМ")
 ORG_RE = re.compile(r"\b(ООО|АО|ПАО|ЗАО|ОАО|НАО|ГУП|МУП|ФГУП|ГБУ|ГКУ|МБУ|МКУ|ФГБУ|ФКУ|ГУ|АНО|НКО|ТСЖ|СНТ|ОСФР|ИФНС|УФНС|"
                     r"ГИТ|ФССП|МВД|УМВД|ОМВД|ГУ МВД|прокурат\w*|администрац\w*|департамент\w*|министерств\w*|"
                     r"управлени\w*|инспекци\w*|фонд\w*|банк\w*)\b", re.I)
@@ -44,7 +46,7 @@ def _split_roles(parties):
     """«Истец: А; Ответчик: Б; Представитель: В» -> [(роль, наименование), ...]."""
     out = []
     for part in re.split(r"\s*;\s*|\n", parties or ""):
-        m = re.match(r"^\s*([А-ЯЁа-яё()\s\-]+?)\s*:\s*(.+)$", part)
+        m = re.match(r"^\s*([А-ЯЁа-яё().,\s\-]+?)\s*:\s*(.+)$", part)
         if m:
             out.append((m.group(1).upper().replace("Ё", "Е").strip(), m.group(2).strip()))
     return out
@@ -114,7 +116,7 @@ def defendant(parties):
     second = [initials(n) for r, n in roles if any(r.startswith(x) for x in SECOND_SIDE)]
     if second:
         return ", ".join(dict.fromkeys(second))
-    persons = [initials(re.sub(r"\s*\(.*?\)", "", n)) for r, n in roles if r.startswith(("ЛИЦО", "ПОДСУДИМ", "ОСУЖД"))]
+    persons = [initials(re.sub(r"\s*\(.*?\)", "", n)) for r, n in roles if r.startswith(PERSON_ROLES)]
     if persons:
         return ", ".join(dict.fromkeys(persons))
     m = re.match(r"^.+?\s+к\s+(.+?)(?:\s+о\s+.*)?$", (parties or "").strip())

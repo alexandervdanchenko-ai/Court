@@ -54,6 +54,9 @@ def cases_by_state(db, state):
             lc = c["last_checked"]
             if c["monitored"] and (not lc or datetime.strptime(lc[:16], "%Y-%m-%d %H:%M") < now - timedelta(days=3)):
                 out.append(c)
+        elif state == "failed":
+            if c["monitored"] and c["check_status"] in ("error", "partial"):
+                out.append(c)
         elif state == "all":
             out.append(c)
         elif c["state"] == state:
@@ -133,17 +136,40 @@ def head(c):
 
 
 def defn(c):
-    """«Ответчик: …»; где ответчика нет (материалы, жалобы по ст. 125 УПК РФ) — заявитель или лицо."""
-    from .display import SECOND_SIDE, _split_roles, defendant, initials
+    """Сторона ответчика — указывается во всех ответах о делах и заседаниях.
+    Порядок: указанная вручную противная сторона → ответчик (адм. ответчик, должник) по сведениям сайта →
+    для уголовных дел, материалов и КоАП — лицо, в отношении которого ведётся производство → заявитель."""
+    from .display import PERSON_ROLES, SECOND_SIDE, _split_roles, defendant, initials
+    opp = (c["opponent"] if "opponent" in c.keys() else "") or ""
+    if opp.strip():
+        return f"Ответчик: {e(opp.strip())}"
     roles = _split_roles(c["parties"])
     has_def = any(any(r.startswith(x) for x in SECOND_SIDE) for r, _n in roles) or (not roles and " к " in (c["parties"] or ""))
     if has_def:
         return f"Ответчик: {e(defendant(c['parties']))}"
-    for role, name in _split_roles(c["parties"]):
-        if role.startswith(("ЗАЯВИТЕЛЬ", "ЛИЦО", "ИСТЕЦ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ")):
-            label = "Заявитель" if role.startswith("ЗАЯВИТЕЛЬ") else "Лицо" if role.startswith("ЛИЦО") else "Истец"
-            clean = re.sub(r"\s*\(.*?\)", "", name)
-            return f"{label}: {e(initials(clean))}"
+    for prefixes, label in ((("ПРИВЛЕКАЕМОЕ ЛИЦО",), "Привлекаемое лицо"), (PERSON_ROLES, "Лицо"),
+                            (("ЗАЯВИТЕЛЬ", "ИСТЕЦ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ"), "Заявитель")):
+        names = [initials(re.sub(r"\s*\(.*?\)", "", n)) for r, n in roles if r.startswith(prefixes)]
+        if names:
+            return f"{label}: {e(', '.join(dict.fromkeys(names)))}"
+    return "Ответчик: не указан"
+
+
+def result_text(c):
+    """«Рассмотрено 16.01.2026: производство прекращено» — итог рассмотрения по сведениям сайта."""
+    res = (c["result"] if "result" in c.keys() else "") or ""
+    if not res and not c["decision_date"]:
+        return ""
+    return "Итог" + (f" {e(c['decision_date'])}" if c["decision_date"] else "") + (f": {e(res)}" if res else "")
+
+
+def check_mark(c):
+    """Пометка о сбое последней проверки (сайт недоступен, вкладки не загрузились)."""
+    st = (c["check_status"] if "check_status" in c.keys() else "") or ""
+    if st == "error":
+        return "⚠️ сайт суда не отвечал при последней проверке"
+    if st == "partial":
+        return "⚠️ сведения получены не полностью: " + e(c["check_error"] or "")
     return ""
 
 
@@ -200,15 +226,14 @@ def change_text(kind, text):
 
 def case_line(c):
     """Строка списка: ДЕЛО, ответчик, состояние и ближайшее заседание."""
-    parts = [head(c)]
-    d = defn(c)
-    if d:
-        parts.append(d)
+    parts = [head(c), defn(c)]
     tail = []
     if c["next_hearing"]:
         tail.append(f"засед. {e(fmt_dt(c['next_hearing']))}")
     if c["state"]:
-        tail.append(e(c["state"]))
+        tail.append(e(c["state"]) + (f" {e(c['decision_date'])}" if c["decision_date"] and c["state"] != "В производстве" else ""))
+    if (c["check_status"] if "check_status" in c.keys() else "") in ("error", "partial"):
+        tail.append("⚠️")
     return " · ".join(parts) + (f" · {' · '.join(tail)}" if tail else "")
 
 
@@ -237,6 +262,12 @@ def case_card(db, c):
         last = evs[-1]
         st += f" · последнее: {e(last['event_date'][:5])} {e(last['name'])}" + (f" — {e(last['result'].split(';')[-1].strip())}" if last["result"] else "")
     lines.append(f"Состояние: {st}")
+    r = result_text(c)
+    if r:
+        lines.append(r)
+    mark = check_mark(c)
+    if mark:
+        lines.append(mark + (f" (последняя полная проверка {e(fmt_dt(c['last_ok']))})" if c["last_ok"] else ""))
     ch = last_changes(db, c)
     if ch:
         lines.append("Изменения:"); lines += ch
@@ -247,9 +278,12 @@ def hearing_lines(db, hs):
     """Заседания: время, ДЕЛО, ответчик; суд, зал, судья."""
     out = []
     for dt, c, name, _res in hs:
-        out.append(f"<b>{dt:%d.%m %H:%M}</b> {head(c)}" + (f" · {defn(c)}" if defn(c) else "")
+        out.append(f"<b>{dt:%d.%m %H:%M}</b> {head(c)} · {defn(c)}"
                    + ("" if re.match(r"^Судебное заседание$", name or "") else f" · {e(name)}"))
         out.append(f"    {venue(db, c, dt)}")
+        mark = check_mark(c)
+        if mark:
+            out.append(f"    {mark}")
     return out
 
 
@@ -263,7 +297,7 @@ def grouped_changes(db, items):
         c = db.case(cid) if cid else None
         if not c:
             continue
-        out.append(head(c) + (f" · {defn(c)}" if defn(c) else ""))
+        out.append(f"{head(c)} · {defn(c)}")
         out += [f"– {e(t)}" for t in lst]
     return out
 
@@ -306,7 +340,8 @@ def chain_card(db, case_id):
     base = ms[-1]
     lines = [" · ".join(x for x in (defn(base), f"доверитель {e(base['client'])}" if base["client"] else "") if x) or "Дело"]
     for c in ms:
-        st = e(c["state"] or "—") + (f" {e(c['decision_date'])}" if c["decision_date"] else "")
+        st = e(c["state"] or "—") + (f" {e(c['decision_date'])}" if c["decision_date"] else "") \
+            + (f": {e(c['result'])}" if c["result"] else "")
         lines.append(f"\n<b>{e(INST_SHORT.get(c['instance'], c['instance'] or ''))}</b> {head(c)} · {st}")
         lines.append(venue(db, c))
         if c["next_hearing"]:
@@ -370,14 +405,17 @@ def events_text(db, c):
 
 
 def xlsx_cases(cases, title="Дела"):
+    from .display import defendant
     wb = Workbook()
     ws = wb.active; ws.title = title[:31]
-    ws.append(["Номер дела", "УИД", "Доверитель", "Суд", "Категория", "Статус", "Состояние",
-               "Ближайшее заседание", "Стороны", "Ссылка"])
+    ws.append(["Номер дела", "УИД", "Доверитель", "Ответчик", "Суд", "Категория", "Статус", "Состояние",
+               "Поступило", "Рассмотрено", "Результат", "Ближайшее заседание", "Стороны", "Ссылка"])
     for c in cases:
-        ws.append([c["number"], c["uid"], c["client"], c["court_name"], c["category"], c["status"],
-                   c["state"], fmt_dt(c["next_hearing"]), c["parties"], c["url"]])
-    for col, w in zip("ABCDEFGHIJ", [20, 28, 24, 36, 24, 18, 16, 18, 50, 40]):
+        k = c.keys()
+        ws.append([c["number"], c["uid"], c["client"], (c["opponent"] if "opponent" in k else None) or defendant(c["parties"]),
+                   c["court_name"], c["category"], c["status"], c["state"], c["entry_date"], c["decision_date"],
+                   c["result"] if "result" in k else "", fmt_dt(c["next_hearing"]), c["parties"], c["url"]])
+    for col, w in zip("ABCDEFGHIJKLMN", [20, 28, 24, 24, 36, 24, 18, 16, 12, 12, 40, 18, 50, 40]):
         ws.column_dimensions[col].width = w
     bio = io.BytesIO(); wb.save(bio)
     return bio.getvalue()
@@ -411,6 +449,14 @@ def summary_text(db):
     lines += grouped_changes(db, [(x["case_id"], x["kind"] if "kind" in x.keys() else None, x["description"]) for x in ch[:40]])
     if len(ch) > 40:
         lines.append(f"… и ещё {len(ch) - 40} — /changes")
+    failed = [c for c in db.cases() if c["monitored"] and c["check_status"] in ("error", "partial")]
+    if failed:
+        lines.append(f"\n<b>Сбои проверки ({len(failed)}):</b> сведения по этим делам могут быть неактуальны")
+        for c in failed[:15]:
+            lines.append(f"– {head(c)} · {e(c['check_error'] or 'сайт суда не отвечал')}"
+                         + (f" (последняя полная проверка {e(fmt_dt(c['last_ok']))})" if c["last_ok"] else ""))
+        if len(failed) > 15:
+            lines.append(f"… и ещё {len(failed) - 15} — /failed")
     stale = cases_by_state(db, "stale")
     if stale:
         lines.append(f"\nНе проверялись более 3 дней: {len(stale)} — /cases")

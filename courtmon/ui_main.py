@@ -36,7 +36,43 @@ COLUMNS = [
     ("parties", "Стороны (полностью)", False, 280),
     ("notes", "Примечания", False, 200),
     ("checked", "Проверено", True, 115),
+    # добавлены в 0.12.0 (в конце списка — чтобы сохранённый порядок столбцов пользователя не сбился)
+    ("entry", "Поступило", True, 80),
+    ("decided", "Рассмотрено", True, 85),
+    ("result", "Результат", True, 220),
+    ("opponent", "Ответчик", False, 160),
+    ("check", "Проверка", True, 70),
 ]
+
+STATE_FILTERS = [
+    ("active", "Все, кроме архива"),
+    ("control", "Требуют контроля (без рассмотренных, завершённых, архива)"),
+    ("В производстве", "В производстве"),
+    ("Приостановлено", "Приостановлено"),
+    ("Рассмотрено", "Рассмотрено"),
+    ("Обжалуется", "Обжалуется"),
+    ("Завершено", "Завершено"),
+    ("Архив", "Архив"),
+    ("failed", "Сбои проверки"),
+    ("all", "Все дела"),
+]
+
+SORTS = [
+    ("chain", "По цепочкам и заседаниям", None, None),
+    ("old", "По дате поступления: сначала старые", "entry", Qt.AscendingOrder),
+    ("new", "По дате поступления: сначала новые", "entry", Qt.DescendingOrder),
+    ("dec_old", "По дате рассмотрения: сначала давние", "decided", Qt.AscendingOrder),
+    ("dec_new", "По дате рассмотрения: сначала недавние", "decided", Qt.DescendingOrder),
+]
+
+
+def date_key(s, empty="9999"):
+    """«16.01.2026» -> «2026-01-16» (для сортировки); пустые даты — в конце списка."""
+    m = re.match(r"(\d{2})\.(\d{2})\.(\d{4})", s or "")
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else empty
+
+
+CHECK_MARKS = {"ok": ("✓", None), "partial": ("⚠ частично", "#FFE0B2"), "error": ("✗ сбой", "#F8C8C8")}
 CASE_COLUMNS = [c[1] for c in COLUMNS]
 HEADER_KEY = "cases_header_v2"
 
@@ -96,6 +132,7 @@ class CasesTab(QWidget):
                            ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
                            ("Цепочка дела", self.show_chain), ("Найти во всех инстанциях", self.find_appeal),
                            ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
+                           (None, None), ("В архив / из архива", self.toggle_archive),
                            (None, None), ("Поиск дел по фамилии", self.search_cases)]:
             if text is None:
                 tb2.addSeparator(); continue
@@ -106,8 +143,23 @@ class CasesTab(QWidget):
         self.filter.textChanged.connect(self.refresh)
         self.cat = QComboBox(); self.cat.addItem("Все категории"); self.cat.addItems(CATEGORIES)
         self.cat.currentIndexChanged.connect(self.refresh)
+        self.state_f = QComboBox()
+        for key, label in STATE_FILTERS:
+            self.state_f.addItem(label, key)
+        self.state_f.setToolTip("Какие дела показывать: рассмотренные и завершённые дела можно скрыть, "
+                                "а неактуальные — перенести в архив (кнопка «В архив»)")
+        i = self.state_f.findData(self.db.get_setting("cases_state_filter") or "active")
+        self.state_f.setCurrentIndex(max(0, i))
+        self.state_f.currentIndexChanged.connect(self._state_changed)
+        self.sort_f = QComboBox()
+        for key, label, _c, _o in SORTS:
+            self.sort_f.addItem(label, key)
+        self.sort_f.setToolTip("Порядок строк; также можно щёлкнуть по заголовку любого столбца")
+        self.sort_f.currentIndexChanged.connect(self._apply_sort)
         fl = QHBoxLayout(); fl.setContentsMargins(4, 2, 4, 2)
         fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
+        fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
+        fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
 
         self.table = QTableWidget(0, len(CASE_COLUMNS))
         self.table.setHorizontalHeaderLabels(CASE_COLUMNS)
@@ -147,7 +199,8 @@ class CasesTab(QWidget):
             pane.add_group("Сайты судов", [("Проверить все дела", self.check_all), ("Проверить выбранное", self.check_selected),
                                            ("Найти во всех инстанциях", self.find_appeal),
                                            ("Найти карточку на сайте", self.find_card), ("Поиск дел по фамилии", self.search_cases)])
-            pane.add_group("Связи", [("Связать с делом…", self.link_case), ("Отвязать от цепочки", self.unlink_case)])
+            pane.add_group("Связи", [("Связать с делом…", self.link_case), ("Отвязать от цепочки", self.unlink_case),
+                                     ("В архив / из архива", self.toggle_archive)])
             pane.add_group("Другие места", [("Папка дела", self.open_folder), ("Открыть на сайте суда", self.open_url),
                                             ("Выгрузить в Excel", self.export_excel)])
             self.details = pane.add_details()
@@ -165,10 +218,21 @@ class CasesTab(QWidget):
         allc = self.db.cases()
         chain_of, basis = CH.build(self.db, allc)
         rows = []
+        sf = self.state_f.currentData()
         for c in allc:
             if cat and c["category"] != cat:
                 continue
-            hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes")).lower()
+            st = c["state"] or "В производстве"
+            if sf == "active" and st == "Архив":
+                continue
+            if sf == "control" and st in ("Рассмотрено", "Завершено", "Архив") and not c["next_hearing"]:
+                continue
+            if sf == "failed" and c["check_status"] not in ("error", "partial"):
+                continue
+            if sf not in ("active", "control", "failed", "all") and st != sf:
+                continue
+            hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
+                                                      "result", "opponent")).lower()
             if text and text not in hay:
                 continue
             rows.append(c)
@@ -181,7 +245,7 @@ class CasesTab(QWidget):
         sizes = {}
         for c in rows:
             sizes[chain_of[c["id"]]] = sizes.get(chain_of[c["id"]], 0) + 1
-        from .display import natural_key, pastel, short_category, short_parties
+        from .display import defendant, natural_key, pastel, short_category, short_parties
         # цвет — общий для дел с одинаковым УИД и для всех дел одной цепочки (одно дело в разных инстанциях)
         colors, n = {}, 0
         for c in rows:
@@ -191,6 +255,8 @@ class CasesTab(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         now = QDateTime.currentDateTime()
+        spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
+        empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
         for r, c in enumerate(rows):
             k = chain_of[c["id"]]
             dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
@@ -214,6 +280,11 @@ class CasesTab(QWidget):
                 "parties": (c["parties"], (c["parties"] or "").lower()),
                 "notes": (c["notes"], (c["notes"] or "").lower()),
                 "checked": (c["last_checked"], c["last_checked"] or ""),
+                "entry": (c["entry_date"], date_key(c["entry_date"], empty)),
+                "decided": (c["decision_date"], date_key(c["decision_date"], empty)),
+                "result": (c["result"], (c["result"] or "").lower()),
+                "opponent": (c["opponent"] or defendant(c["parties"]), (c["opponent"] or defendant(c["parties"]) or "").lower()),
+                "check": (CHECK_MARKS.get(c["check_status"] or "", ("", None))[0], c["check_status"] or ""),
             }
             bg = colors.get(k)
             for col, (key, *_ignored) in enumerate(COLUMNS):
@@ -224,6 +295,21 @@ class CasesTab(QWidget):
                 if key == "uid" and bg is not None:
                     it.setToolTip("Одним цветом выделено одно дело в разных инстанциях (одинаковый УИД или связь в цепочке)")
                 self.table.setItem(r, col, it)
+            ci = [x[0] for x in COLUMNS].index("check")
+            mark, color = CHECK_MARKS.get(c["check_status"] or "", ("", None))
+            it = self.table.item(r, ci)
+            if color:
+                it.setBackground(QBrush(QColor(color)))
+            if c["check_status"] in ("error", "partial"):
+                it.setToolTip(("Сайт суда не ответил или вернул ошибку" if c["check_status"] == "error"
+                               else "Сведения получены не полностью") + f":\n{c['check_error'] or ''}\n"
+                              + (f"Последняя полная проверка: {c['last_ok']}" if c["last_ok"] else "Полных проверок ещё не было")
+                              + "\nСведения по делу в программе могут быть неактуальны.")
+            elif c["check_status"] == "ok":
+                it.setToolTip(f"Последняя проверка прошла полностью: {c['last_ok'] or c['last_checked'] or ''}")
+            if (c["state"] or "") == "Архив":
+                for col in range(len(COLUMNS)):
+                    self.table.item(r, col).setForeground(QBrush(QColor("#888888")))
             if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
                 it = self.table.item(r, 0)
                 it.setBackground(QBrush(QColor("#FFE38A")))
@@ -233,8 +319,45 @@ class CasesTab(QWidget):
                 self.table.item(r, 3).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
                                                  "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
         self.table.setSortingEnabled(True)
+        self._apply_sort(refresh=False)
         if self.details is not None:
             self.show_details()
+
+    def _state_changed(self, *_):
+        self.db.set_setting("cases_state_filter", self.state_f.currentData())
+        self.refresh()
+
+    def _apply_sort(self, *_, refresh=True):
+        key = self.sort_f.currentData()
+        spec = next((x for x in SORTS if x[0] == key), SORTS[0])
+        if spec[2] is None:
+            if refresh:
+                self.reset_sort()
+            return
+        if refresh:
+            self.refresh()       # ключи дат зависят от направления сортировки
+            return
+        col = [x[0] for x in COLUMNS].index(spec[2])
+        self.table.sortItems(col, spec[3])
+        self.table.horizontalHeader().setSortIndicator(col, spec[3])
+
+    def toggle_archive(self):
+        """Архив: дело скрывается из основного списка и не проверяется; из архива — возвращается под контроль."""
+        cid = self.current_id()
+        if cid is None:
+            return
+        c = self.db.case(cid)
+        if (c["state"] or "") == "Архив":
+            self.db.update_case_fields(cid, state="Рассмотрено" if c["decision_date"] else "В производстве", monitored=1)
+            self.db.add_change(cid, "Дело возвращено из архива и снова отслеживается", "Состояние дела")
+        else:
+            if QMessageBox.question(self, "В архив", f"Перенести дело {c['number'] or c['uid']} в архив?\n"
+                                    "Дело будет скрыто из списка (фильтр «Все, кроме архива») и перестанет проверяться "
+                                    "на сайте суда. Сведения и журнал сохраняются; вернуть можно той же кнопкой.") != QMessageBox.Yes:
+                return
+            self.db.update_case_fields(cid, state="Архив", monitored=0)
+            self.db.add_change(cid, f"Дело перенесено в архив (было «{c['state'] or 'не указано'}»)", "Состояние дела")
+        self.refresh()
 
     # ---------- столбцы: выбор, порядок, ширина ----------
     def header_menu(self, pos):
@@ -250,6 +373,7 @@ class CasesTab(QWidget):
         m.exec(self.table.horizontalHeader().mapToGlobal(pos))
 
     def reset_sort(self):
+        self.sort_f.blockSignals(True); self.sort_f.setCurrentIndex(0); self.sort_f.blockSignals(False)
         self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
         self.refresh()
 
@@ -284,7 +408,9 @@ class CasesTab(QWidget):
                     self.table.selectRow(r)
                     self.table.scrollToItem(it, QAbstractItemView.PositionAtCenter)
                     return True
-            self.filter.clear(); self.cat.setCurrentIndex(0); self.refresh()
+            self.filter.clear(); self.cat.setCurrentIndex(0)
+            self.state_f.blockSignals(True); self.state_f.setCurrentIndex(self.state_f.findData("all")); self.state_f.blockSignals(False)
+            self.refresh()
         return False
 
     def show_details(self):
@@ -303,7 +429,13 @@ class CasesTab(QWidget):
                 rows.append(f"{label}: {h(c[key])}")
         if c["next_hearing"]:
             rows.append(f"Заседание: <b>{h(c['next_hearing'])}</b>")
+        if c["entry_date"]:
+            rows.append(f"Поступило: {h(c['entry_date'])}")
+        if c["decision_date"] or c["result"]:
+            rows.append(f"Рассмотрено: {h(c['decision_date'] or '')} {h(c['result'] or '')}")
         rows.append(f"Проверено: {h(c['last_checked'] or 'не проводилась')}")
+        if c["check_status"] in ("error", "partial"):
+            rows.append(f"<span style='color:#B00000'><b>⚠ Сбой проверки:</b> {h(c['check_error'] or '')}</span>")
         self.details.setText("<br>".join(rows))
 
     def current_id(self):
@@ -615,6 +747,8 @@ KIND_COLORS = {
     "Судебный акт": "#E3F4E1", "Назначено заседание": "#FFF3C4", "Дата заседания": "#FFE7B8",
     "Изменено событие": "#E8EEFB", "Удалено событие": "#FBE3E3", "Судебный акт снят с публикации": "#FBE3E3",
     "Судья": "#F1E6FA", "Состояние дела": "#E0F2F4", "Участники": "#F6EEDF", "Ошибка": "#F9D9D9",
+    "Результат рассмотрения": "#D9F0D3", "Обжалование": "#E6E1F7", "Исполнительный лист": "#DDEFF7",
+    "Сбой проверки": "#F4B8B8", "Проверка восстановлена": "#D5EBD0",
 }
 
 
@@ -646,7 +780,8 @@ class ChangesTab(QWidget):
         self.kind.addItem("Все виды изменений")
         self.kind.addItems(["Новое событие", "Назначено заседание", "Дата заседания", "Изменено событие", "Удалено событие",
                             "Судебный акт", "Судебный акт снят с публикации", "Судья", "Состояние дела", "Участники",
-                            "Сведения о деле", "Номер / УИД", "Суд", "Первая загрузка", "Ошибка"])
+                            "Сведения о деле", "Результат рассмотрения", "Обжалование", "Исполнительный лист",
+                            "Номер / УИД", "Суд", "Первая загрузка", "Сбой проверки", "Проверка восстановлена", "Ошибка"])
         self.kind.currentIndexChanged.connect(self.refresh)
         self.find = QLineEdit(); self.find.setPlaceholderText("номер дела, доверитель, суд, текст изменения…")
         self.find.textChanged.connect(self.refresh)

@@ -251,6 +251,52 @@ KIND_INFO = "Сведения о деле"
 KIND_NUMBER = "Номер / УИД"
 KIND_COURT = "Суд"
 KIND_ERROR = "Ошибка"
+KIND_RESULT = "Результат рассмотрения"
+KIND_WRIT = "Исполнительный лист"
+KIND_APPEAL = "Обжалование"
+KIND_FAIL = "Сбой проверки"
+KIND_RESTORED = "Проверка восстановлена"
+
+# состояние последней проверки дела
+CHECK_OK, CHECK_PARTIAL, CHECK_ERROR = "ok", "partial", "error"
+
+
+def _info_kind(key):
+    if key.startswith("Исполнительный лист"):
+        return KIND_WRIT
+    if key.startswith("Обжалование"):
+        return KIND_APPEAL
+    if key.endswith("Судья") and ":" not in key:
+        return KIND_JUDGE
+    if "Результат" in key or key.startswith("Дата рассмотрения") or "Дата определения" in key:
+        return KIND_RESULT
+    return KIND_INFO
+
+
+def record_check(db, cid, status, message=""):
+    """Фиксирует итог проверки дела. В журнал (и в уведомления) попадают только переходы:
+    «сбой» — при первой неудаче после успешной проверки, «восстановлена» — при первой успешной после сбоя.
+    Повторяющиеся сбои не дублируются, чтобы журнал не засорялся."""
+    c = db.case(cid)
+    if not c:
+        return []
+    old = c["check_status"] or CHECK_OK
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    fields = {"check_status": status, "check_error": (message or None) if status != CHECK_OK else None}
+    out = []
+    if status == CHECK_OK:
+        fields["last_ok"] = stamp
+        if old != CHECK_OK:
+            out.append((KIND_RESTORED, "Сведения с сайта суда снова получены полностью"
+                                       + (f" (ранее: {c['check_error']})" if c["check_error"] else "")))
+    elif old != status:
+        what = "Сайт суда недоступен или вернул ошибку" if status == CHECK_ERROR else "Сведения с сайта получены не полностью"
+        last = f"; последняя полная проверка — {_fmt_dt(c['last_ok'])}" if c["last_ok"] else ""
+        out.append((KIND_FAIL, f"{what}: {message}{last}. Сведения в программе могут быть неактуальны"))
+    db.update_case_fields(cid, **fields)
+    for kind_, text in out:
+        db.add_change(cid, text, kind_)
+    return [f"{k}: {t}" for k, t in out]
 
 
 def _ev_text(ev):
@@ -271,7 +317,7 @@ def _fmt_dt(s):
         return s or "—"
 
 
-def _sync_events(db, cid, card, first_load, changes):
+def _sync_events(db, cid, card, first_load, changes, partial=False):
     """Сравнение движения дела на сайте с сохранённым: новые, изменённые и удалённые с сайта события."""
     stored = {}
     for r in db.all_events(cid):
@@ -287,7 +333,7 @@ def _sync_events(db, cid, card, first_load, changes):
                 added += 1
                 if not first_load:
                     kind = KIND_HEARING if HEARING_RE.search(ev.name) and (_dt(ev.date, ev.time) or datetime.min) >= datetime.now() \
-                        else KIND_EVENT_NEW
+                        else KIND_APPEAL if ev.name.startswith("Обжалование") else KIND_EVENT_NEW
                     changes.append((kind, _ev_text(ev)))
             continue
         same = next((r for r in cands if (r["result"] or "") == details), None)
@@ -302,7 +348,7 @@ def _sync_events(db, cid, card, first_load, changes):
             changes.append((KIND_EVENT_CHANGED, f"{ev.name} {ev.date} {ev.time}".strip()
                             + f": было «{old}», стало «{details or 'без результата'}»"))
     # события, исчезнувшие с сайта
-    if card.events:     # пустое движение — скорее сбой страницы, чем удаление всего
+    if card.events and not partial:     # пустое движение или неполная страница — скорее сбой, чем удаление
         for rows in stored.values():
             for r in rows:
                 if r["id"] not in seen_ids and not r["removed"]:
@@ -318,14 +364,16 @@ def _sync_events(db, cid, card, first_load, changes):
     return added
 
 
-def _diff_snapshot(old, new, changes):
+def _diff_snapshot(old, new, changes, partial=False):
     """Сравнение сведений карточки (вкладки «Дело», «Рассмотрение в нижестоящем суде» и др.) и участников."""
     oi, ni = old.get("info", {}), new.get("info", {})
     for k in sorted(set(oi) | set(ni)):
         a, b = oi.get(k), ni.get(k)
         if a == b:
             continue
-        kind = KIND_JUDGE if k.endswith("Судья") and ":" not in k else KIND_INFO
+        kind = _info_kind(k)
+        if b is None and partial:
+            continue      # вкладка не загрузилась — это не удаление сведений
         if a is None:
             changes.append((kind, f"Появились сведения «{k}»: {b}"))
         elif b is None:
@@ -335,13 +383,29 @@ def _diff_snapshot(old, new, changes):
     op, np_ = {tuple(x) for x in old.get("parties", [])}, {tuple(x) for x in new.get("parties", [])}
     for role, name in sorted(np_ - op):
         changes.append((KIND_PARTIES, f"Новый участник: {role.capitalize()} — {name}"))
-    for role, name in sorted(op - np_):
+    for role, name in sorted(op - np_ if not partial else ()):
         changes.append((KIND_PARTIES, f"Исключён участник: {role.capitalize()} — {name}"))
     oa, na = set(old.get("acts", [])), set(new.get("acts", []))
-    for name in sorted(oa - na):
+    for name in sorted(oa - na if not partial else ()):
         changes.append((KIND_ACT_REMOVED, f"Судебный акт «{name}» больше не опубликован на сайте (сохранённая копия остаётся в папке дела)"))
-    if old.get("number") and new.get("number") and old["number"] != new["number"]:
+    def bare(n):     # до 0.12.0 номер материала сохранялся вместе со словом «МАТЕРИАЛ №»
+        return re.sub(r"^\s*(ДЕЛО|МАТЕРИАЛ|ЖАЛОБА|ПРОИЗВОДСТВО)\s*№\s*", "", n or "")
+    if old.get("number") and new.get("number") and bare(old["number"]) != bare(new["number"]):
         changes.append((KIND_NUMBER, f"Изменился номер дела: было «{old['number']}», стало «{new['number']}»"))
+
+
+MISSING_TAB_LIMIT = 6   # столько проверок подряд вкладка может отсутствовать, прежде чем считаться снятой с сайта
+
+
+def case_result(card):
+    """(результат, дата) рассмотрения по сведениям карточки."""
+    info = card.info
+    res = info.get("Результат рассмотрения") or info.get("Результат изучения жалобы") or ""
+    date = info.get("Дата рассмотрения") or info.get("Дата решения") or info.get("Дата определения по итогам изучения") or ""
+    if not res:
+        persons = [v for k, v in info.items() if k.startswith("Результат в отношении лица")]
+        res = "; ".join(persons)
+    return res, date
 
 
 def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
@@ -351,19 +415,46 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
     cid = c["id"]
     first_load = db.events_count(cid) == 0
     changes = []       # (вид, подробности)
-    added = _sync_events(db, cid, card, first_load, changes)
+
+    snap_new = {"info": dict(card.info), "parties": [list(p) for p in card.parties],
+                "acts": [n for n, _k, _b in card.inline_acts] + [n for n, _u in card.acts], "number": card.number,
+                "tabs": list(card.tabs)}
+    old_raw = c["site_snapshot"] if "site_snapshot" in c.keys() else None
+    try:
+        old_snap = json.loads(old_raw) if old_raw else {}
+    except ValueError:
+        old_snap = {}
+    # неполная загрузка: пропала вкладка, которая была раньше, вкладка пуста / «информация временно недоступна»,
+    # либо не отображается движение дела, которое ранее было
+    problems = []
+    missing = [t for t in old_snap.get("tabs", []) if t not in card.tabs]
+    if missing:
+        miss_count = old_snap.get("miss", 0) + 1
+        if miss_count >= MISSING_TAB_LIMIT:
+            # вкладка долго отсутствует — считаем, что суд перестал её публиковать
+            changes.append((KIND_INFO, "Вкладки больше не публикуются на сайте: " + ", ".join(f"«{t.capitalize()}»" for t in missing)))
+        else:
+            problems.append("не загрузились вкладки " + ", ".join(f"«{t.capitalize()}»" for t in missing))
+            snap_new["tabs"] += missing
+            snap_new["miss"] = miss_count
+    if card.empty_tabs:
+        problems.append("нет данных на вкладках " + ", ".join(f"«{t.capitalize()}»" for t in card.empty_tabs))
+    if not card.events and db.events_count(cid) and any(("ДВИЖЕНИЕ" in t or "СЛУШАНИЯ" in t) for t in old_snap.get("tabs", ["ДВИЖЕНИЕ"])):
+        problems.append("не отображается движение дела")
+    partial = bool(problems)
+    if partial:
+        # сохраняем прежние сведения, которых сейчас нет на странице, чтобы при восстановлении не было ложных «новых» записей
+        for k, v in old_snap.get("info", {}).items():
+            snap_new["info"].setdefault(k, v)
+        known = {tuple(p) for p in snap_new["parties"]}
+        snap_new["parties"] += [p for p in old_snap.get("parties", []) if tuple(p) not in known]
+        snap_new["acts"] += [a for a in old_snap.get("acts", []) if a not in snap_new["acts"]]
+    added = _sync_events(db, cid, card, first_load, changes, partial)
     if first_load and added:
         changes.append((KIND_FIRST, f"Сведения о деле загружены с сайта суда: событий в движении — {added}"
                                     + (f", участников — {len(card.parties)}" if card.parties else "")))
-
-    snap_new = {"info": card.info, "parties": [list(p) for p in card.parties],
-                "acts": [n for n, _k, _b in card.inline_acts] + [n for n, _u in card.acts], "number": card.number}
-    old_raw = c["site_snapshot"] if "site_snapshot" in c.keys() else None
-    if old_raw and not first_load:
-        try:
-            _diff_snapshot(json.loads(old_raw), snap_new, changes)
-        except ValueError:
-            pass
+    if old_snap and not first_load:
+        _diff_snapshot(old_snap, snap_new, changes, partial)
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url,
               "site_snapshot": json.dumps(snap_new, ensure_ascii=False)}
@@ -397,9 +488,11 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         fields["fi_court"] = fi_court
     if card.info.get("Дата поступления"):
         fields["entry_date"] = card.info["Дата поступления"]
-    dd = card.info.get("Дата рассмотрения") or card.info.get("Дата решения")
+    res, dd = case_result(card)
     if dd:
         fields["decision_date"] = dd
+    if res and res != (c["result"] or ""):
+        fields["result"] = res
     if card.info.get("Судья"):
         fields["judge"] = card.info["Судья"]
         if c["judge"] and c["judge"] != card.info["Судья"] and not old_raw and not first_load:
@@ -434,12 +527,12 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             changes.append((KIND_HEARING_DATE, f"Ближайшее заседание: {_fmt_dt(new_hearing)}"))
 
     new_state = None
-    if c["state"] in (None, "", "В производстве", "Приостановлено") and card.events:
-        last = card.events[-1]
-        txt = " ".join([last.name, last.result, last.basis])
+    if c["state"] in (None, "", "В производстве", "Приостановлено") and (card.events or res):
+        last = card.events[-1] if card.events else None
+        txt = " ".join([last.name, last.result, last.basis]) if last else ""
         if SUSPEND_RE.search(txt):
             new_state = "Приостановлено"
-        elif (card.info.get("Результат рассмотрения") or any(FINAL_RE.search(e.result or "") for e in card.events)) \
+        elif (res or any(FINAL_RE.search(e.result or "") for e in card.events)) \
                 and not future:
             new_state = "Рассмотрено"
         elif c["state"] == "Приостановлено" and re.search(r"возобновлен", txt, re.I):
@@ -471,7 +564,9 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
 
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
-    return [f"{k}: {t}" for k, t in changes]
+    out = [f"{k}: {t}" for k, t in changes]
+    out += record_check(db, cid, CHECK_PARTIAL if partial else CHECK_OK, "; ".join(problems))
+    return out
 
 
 def check_case(session, db, c):

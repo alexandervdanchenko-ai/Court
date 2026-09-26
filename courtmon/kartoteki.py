@@ -96,7 +96,7 @@ def classify_title(title: str):
         kind = "civil"
     else:
         kind = None
-    if "кассац" in t:
+    if "кассац" in t or "вступивш" in t:
         inst = 3
     elif "апелляц" in t:
         inst = 2

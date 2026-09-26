@@ -100,7 +100,9 @@ CASE_FIELDS = [
     "instance", "state", "parties", "next_hearing", "notes", "monitored", "folder",
 ]
 # поля, заполняемые с сайта суда (не входят в форму карточки)
-SITE_FIELDS = ["fi_number", "fi_court", "entry_date", "decision_date", "chain_override", "chain_checked", "judge"]
+SITE_FIELDS = ["fi_number", "fi_court", "entry_date", "decision_date", "chain_override", "chain_checked", "judge", "result"]
+# поля формы, которые сохраняются и в пустом виде (пользователь может их очистить)
+OPTIONAL_FIELDS = ["opponent"]
 
 
 def now() -> str:
@@ -124,7 +126,7 @@ class Database:
     def _migrate(self):
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
         for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder",
-                    "site_snapshot"):
+                    "site_snapshot", "result", "check_status", "check_error", "last_ok", "opponent"):
             if col not in ccols:
                 self.conn.execute(f"ALTER TABLE cases ADD COLUMN {col} TEXT")
         ecols = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}
@@ -224,6 +226,7 @@ class Database:
         if data.get("uid"):
             data = dict(data, uid=normalize_uid(data["uid"]))
         extra = {k: data[k] for k in SITE_FIELDS if data.get(k)}
+        extra.update({k: (data[k] or None) for k in OPTIONAL_FIELDS if k in data})
         data = {k: data.get(k) for k in CASE_FIELDS}
         data.update(extra)
         if case_id is None:

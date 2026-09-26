@@ -28,6 +28,7 @@ COMMANDS = [
     ("cases", "Дела по состоянию"),
     ("changes", "Изменения: /changes 3 (за 3 дня)"),
     ("summary", "Сводка сейчас"),
+    ("failed", "Дела со сбоями проверки"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
     ("add", "Добавить дело: /add ссылка | УИД | номер"),
@@ -46,7 +47,8 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /hearings — заседания на неделю; также: <i>сегодня, завтра, месяц, 01.10, 01.10-15.10</i>
 /cases — дела по состоянию (в производстве, приостановлено, рассмотрено, давно не проверялись, все)
 /changes <i>N</i> — изменения за N дней (по умолчанию 1)
-/summary — сводка: заседания и изменения
+/summary — сводка: заседания, изменения, сбои проверки
+/failed — дела, по которым сайт суда не ответил или отдал сведения не полностью (⚠️)
 
 <b>Сайты судов</b>
 /search — поиск в картотеках (гражданские, административные, уголовные, материалы; первая инстанция, апелляция, кассация) по фамилии/наименованию, ИНН, ОГРН, номеру, УИД, номеру дела 1-й инстанции, с периодом; если сайт требует капчу — бот пришлёт её, ответьте цифрами
@@ -209,7 +211,9 @@ class Bot:
         handlers = {
             "help": lambda: self.api.send(cid, HELP), "find": lambda: self.cmd_find(cid, arg),
             "case": lambda: self.cmd_find(cid, arg), "hearings": lambda: self.cmd_hearings(cid, arg),
-            "cases": lambda: self.cmd_cases(cid), "changes": lambda: self.cmd_changes(cid, arg),
+            "cases": lambda: self.cmd_cases(cid),
+            "failed": lambda: self.send_case_list(cid, cases_by_state(self.db, "failed"), "Сбои проверки"),
+            "changes": lambda: self.cmd_changes(cid, arg),
             "summary": lambda: self.api.send(cid, summary_text(self.db)),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
@@ -353,6 +357,8 @@ class Bot:
                 [{"text": "Рассмотрено", "callback_data": "st:Рассмотрено"},
                  {"text": "Обжалуется", "callback_data": "st:Обжалуется"}],
                 [{"text": "Давно не проверялись", "callback_data": "st:stale"},
+                 {"text": "Сбои проверки", "callback_data": "st:failed"}],
+                [{"text": "Архив", "callback_data": "st:Архив"},
                  {"text": "Все дела (Excel)", "callback_data": "st:all"}]]
         self.api.send(cid, "Выберите состояние:", buttons=rows)
 
@@ -414,7 +420,7 @@ class Bot:
                                      buttons=case_buttons(c))
         if kind == "st":
             cases = cases_by_state(self.db, val)
-            title = {"stale": "Давно не проверялись", "all": "Все дела"}.get(val, val)
+            title = {"stale": "Давно не проверялись", "all": "Все дела", "failed": "Сбои проверки (сведения могут быть неактуальны)"}.get(val, val)
             if val == "all" and cases:
                 return self.api.document(cid, xlsx_cases(cases), f"Реестр дел {datetime.now():%Y-%m-%d}.xlsx",
                                          caption=f"Всего дел: {len(cases)}")
@@ -888,9 +894,19 @@ def _check_group(ids):
             res["need_card"].append(cid)
         except sudrf.SudrfError as ex:
             res["errors"].append(f"{label}: {ex}")
+            _fail(db, res, cid, label, c, str(ex))
         except Exception as ex:  # noqa
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
+            _fail(db, res, cid, label, c, f"непредвиденная ошибка — {ex}")
     return res
+
+
+def _fail(db, res, cid, label, c, message):
+    try:
+        for ch in monitor.record_check(db, cid, monitor.CHECK_ERROR, message):
+            res["changes"].append((label, c["client"], ch, c["url"], cid))
+    except Exception:  # noqa — учёт сбоя не должен прерывать проверку остальных дел
+        pass
 
 
 def _site_of(db, c):

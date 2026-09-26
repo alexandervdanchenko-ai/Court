@@ -83,6 +83,13 @@ class CaseDialog(QDialog):
         self.judge = QLineEdit()
         self.parties = QPlainTextEdit(); self.parties.setFixedHeight(70)
         self.parties.setPlaceholderText("Заполняется с сайта; можно дописать предмет спора")
+        self.opponent = QLineEdit()
+        self.opponent.setPlaceholderText("определяется по сторонам автоматически; укажите, если ответчика на сайте нет "
+                                         "(например, орган, чьи действия обжалуются)")
+        self.opponent.setToolTip("Показывается в ответах бота о делах и заседаниях («Ответчик: …»)")
+        self.site_info = QLabel(""); self.site_info.setWordWrap(True)
+        self.site_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.site_info.setStyleSheet("color: #333;")
 
         self.has_hearing = QCheckBox("назначено")
         self.hearing = QDateTimeEdit(QDateTime.currentDateTime())
@@ -115,8 +122,10 @@ class CaseDialog(QDialog):
         form.addRow("Инстанция:", self.instance)
         form.addRow("Судья:", self.judge)
         form.addRow("Стороны, предмет:", self.parties)
+        form.addRow("Ответчик:", self.opponent)
         form.addRow("Состояние:", self.state)
         form.addRow("Ближайшее заседание:", hw)
+        form.addRow("Сведения с сайта:", self.site_info)
         form.addRow("Доверитель:", self.client)
         form.addRow("Процессуальный статус:", self.status)
         form.addRow("Примечания:", self.notes)
@@ -231,7 +240,9 @@ class CaseDialog(QDialog):
         if fut:
             self.has_hearing.setChecked(True)
             self.hearing.setDateTime(QDateTime.fromString(min(fut).strftime("%Y-%m-%d %H:%M"), DT_FMT))
-        if card.info.get("Результат рассмотрения") or card.info.get("Дата рассмотрения"):
+        from .monitor import case_result
+        res, res_date = case_result(card)
+        if res or card.info.get("Дата рассмотрения"):
             self.state.setCurrentText("Рассмотрено")
         elif card.events and "приостановлен" in (card.events[-1].result + card.events[-1].basis).lower():
             self.state.setCurrentText("Приостановлено")
@@ -239,8 +250,12 @@ class CaseDialog(QDialog):
             "fi_number": card.lower("Номер дела в первой инстанции"),
             "fi_court": card.lower("Суд (судебный участок) первой инстанции"),
             "entry_date": card.info.get("Дата поступления"),
-            "decision_date": card.info.get("Дата рассмотрения") or card.info.get("Дата решения"),
+            "decision_date": res_date,
+            "result": res,
             "judge": card.info.get("Судья")}.items() if v}
+        self.site_info.setText("; ".join(x for x in (
+            f"поступило {card.info.get('Дата поступления')}" if card.info.get("Дата поступления") else "",
+            f"рассмотрено {res_date}" if res_date else "", f"результат: {res}" if res else "") if x) or "—")
         last = card.events[-1] if card.events else None
         self.hint.setText(f"Загружено с сайта: {card.title}, дело № {card.number}; событий в движении: {len(card.events)}"
                           + (f"; последнее — {last.date} {last.name}" if last else "")
@@ -302,6 +317,12 @@ class CaseDialog(QDialog):
         self.state.setCurrentText(c["state"] or CASE_STATES[0])
         self.judge.setText(c["judge"] or "" if "judge" in c.keys() else "")
         self.parties.setPlainText(c["parties"] or "")
+        from .display import defendant
+        self.opponent.setText(c["opponent"] or "")
+        auto = defendant(c["parties"])
+        if auto:
+            self.opponent.setPlaceholderText(f"по сторонам: {auto} (оставьте пустым, чтобы использовать это)")
+        self._show_site_info(c)
         if c["next_hearing"]:
             dt = QDateTime.fromString(c["next_hearing"], DT_FMT)
             if dt.isValid():
@@ -310,6 +331,24 @@ class CaseDialog(QDialog):
         self.notes.setPlainText(c["notes"] or "")
         self.folder.setText((c["folder"] if "folder" in c.keys() else "") or "")
         self.monitored.setChecked(bool(c["monitored"]))
+
+    def _show_site_info(self, c):
+        from html import escape as h
+        parts = []
+        if c["entry_date"]:
+            parts.append(f"поступило {h(c['entry_date'])}")
+        if c["decision_date"]:
+            parts.append(f"рассмотрено {h(c['decision_date'])}")
+        if c["result"]:
+            parts.append(f"результат: <b>{h(c['result'])}</b>")
+        st = c["check_status"] or ""
+        if st in ("error", "partial"):
+            parts.append("<span style='color:#B00000'><b>сбой последней проверки</b>: "
+                         f"{h(c['check_error'] or '')}"
+                         + (f" (последняя полная проверка {h(c['last_ok'])})" if c["last_ok"] else "") + "</span>")
+        elif c["last_ok"]:
+            parts.append(f"последняя полная проверка {h(c['last_ok'])}")
+        self.site_info.setText("; ".join(parts) or "—")
 
     def _accept(self):
         url = self.url.text().strip()
@@ -351,5 +390,6 @@ class CaseDialog(QDialog):
             "notes": self.notes.toPlainText().strip(),
             "monitored": 1 if self.monitored.isChecked() else 0,
             "folder": self.folder.text().strip() or None,
+            "opponent": self.opponent.text().strip() or None,
         }, **{k: v for k, v in self.site_data.items() if k != "judge"}, judge=self.judge.text().strip() or None)
         self.accept()

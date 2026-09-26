@@ -57,6 +57,8 @@ class CaseCard:
     court_name: str = ""
     delo_id: str = None
     new: str = None
+    tabs: list = field(default_factory=list)      # названия вкладок, как на сайте
+    empty_tabs: list = field(default_factory=list)  # вкладки без данных / с сообщением о недоступности
 
     def lower(self, key):
         """Сведения о рассмотрении в нижестоящем суде (апелляция, кассация)."""
@@ -156,6 +158,21 @@ def _pick(heads, row, *keys):
     return ""
 
 
+def _parse_appeal_tab(card, div, header):
+    """Вкладка «Обжалование в вышестоящий суд»: сведения о жалобе и её движение."""
+    n = 0
+    for tr in div.find_all("tr"):
+        if tr.find("table"):
+            continue          # строка-обёртка вложенной таблицы
+        c = _cells(tr)
+        if len(c) == 1 and re.match(r"ЖАЛОБА\s*№", c[0]):
+            n += 1
+        elif len(c) == 2 and c[0]:
+            card.info["Обжалование: " + c[0]] = _norm_cat(c[1])
+        elif len(c) >= 6 and c[0] and c[0] != "Событие" and re.match(r"\d\d\.\d\d\.\d{4}", c[1] or ""):
+            card.events.append(Event("Обжалование: " + c[0], c[1], "", "", c[2], c[3], c[4], c[5]))
+
+
 def parse_card(html: str, url: str) -> CaseCard:
     soup = BeautifulSoup(html, "lxml")
     content = soup.find(id="content")
@@ -166,7 +183,7 @@ def parse_card(html: str, url: str) -> CaseCard:
     card = CaseCard(url=url)
     t = content.find(class_="title")
     card.title = t.get_text(" ", strip=True) if t else ""
-    card.number = re.sub(r"^\s*ДЕЛО\s*№\s*", "", content.find(class_="casenumber").get_text(" ", strip=True))
+    card.number = re.sub(r"^\s*(ДЕЛО|МАТЕРИАЛ|ЖАЛОБА|ПРОИЗВОДСТВО)\s*№\s*", "", content.find(class_="casenumber").get_text(" ", strip=True))
     card.vnkod = find_vnkod(html)
     head = soup.select_one(".heading_title") or soup.find("title")
     card.court_name = head.get_text(" ", strip=True) if head else ""
@@ -182,6 +199,7 @@ def parse_card(html: str, url: str) -> CaseCard:
 
     for div in content.find_all("div", id=re.compile(r"^cont\d+$")):
         header = tabs.get(div["id"])
+        named = bool(header)
         if not header:
             th = div.find("th")
             header = th.get_text(" ", strip=True).upper() if th else ""
@@ -192,12 +210,34 @@ def parse_card(html: str, url: str) -> CaseCard:
                 name = names.get(d["id"], "Судебный акт")
                 card.inline_acts.append((name, f"{url}#{d['id']}", str(d)))
             continue
+        if named:
+            card.tabs.append(header)
+            text = div.get_text(" ", strip=True)
+            if UNAVAILABLE_RE.search(text) or len(text) <= len(header) + 2:
+                card.empty_tabs.append(header)
+        if "ОБЖАЛОВАНИЕ" in header:
+            _parse_appeal_tab(card, div, header)
+            continue
         heads, rows = _table_rows(div)
+        if "ИСПОЛНИТЕЛЬН" in header:
+            n = 0
+            for c in rows:
+                date = _pick(heads, c, "дата выдачи")
+                if not date:
+                    continue
+                n += 1
+                parts = [f"выдан {date}"]
+                for key in ("статус", "кому", "номер электронного", "серия"):
+                    v = _pick(heads, c, key)
+                    if v:
+                        parts.append(v)
+                card.info[f"Исполнительный лист {n}"] = "; ".join(parts)
+            continue
         if "ДВИЖЕНИЕ" in header or "СЛУШАНИЯ" in header:
             for c in rows:
                 if len(c) >= 8 and c[0]:
                     card.events.append(Event(*c[:8]))
-        elif "ЖАЛОБ" in header:
+        elif "ЖАЛОБЫ" in header:
             # жалобы (кассация): включаются в движение дела
             for c in rows:
                 date = _pick(heads, c, "дата поступления")
@@ -208,6 +248,13 @@ def parse_card(html: str, url: str) -> CaseCard:
                 res = _pick(heads, c, "результат изучения")
                 card.events.append(Event(f"Поступила жалоба ({status.lower()}{': ' + who if who else ''})".replace("(: ", "("),
                                          date, "", "", res, "", "", ""))
+                decided = _pick(heads, c, "дата вынесения определения")
+                card.info["Дата поступления жалобы"] = date
+                if res:
+                    card.info["Результат изучения жалобы"] = res
+                if decided:
+                    card.info["Дата определения по итогам изучения"] = decided
+                    card.events.append(Event("Определение по итогам изучения жалобы", decided, "", "", res, "", "", ""))
         elif header == "ЛИЦА":
             # уголовные дела: лица, в отношении которых ведётся производство
             for c in rows:
@@ -215,12 +262,16 @@ def parse_card(html: str, url: str) -> CaseCard:
                 if name:
                     arts = _pick(heads, c, "перечень статей", "статьи")
                     card.parties.append(("ЛИЦО", name + (f" ({arts})" if arts else "")))
+                    res = _pick(heads, c, "результат в отношении")
+                    when = _pick(heads, c, "дата рассмотрения")
+                    if res:
+                        card.info[f"Результат в отношении лица ({name})"] = res + (f" ({when})" if when else "")
         elif "СТОРОНЫ" in header or "УЧАСТНИК" in header:
             for c in rows:
                 if len(c) >= 2 and c[1]:
                     card.parties.append((c[0], c[1]))
         else:
-            prefix = "" if header in ("ДЕЛО", "ПРОИЗВОДСТВО", "") else header.capitalize() + ": "
+            prefix = "" if header in ("ДЕЛО", "ПРОИЗВОДСТВО", "МАТЕРИАЛ", "ЖАЛОБА", "") else header.capitalize() + ": "
             for tr in div.find_all("tr"):
                 c = _cells(tr)
                 if len(c) == 2 and c[0]:
