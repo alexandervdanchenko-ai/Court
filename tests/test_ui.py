@@ -20,10 +20,15 @@ def test_all_themes_start_and_switch(app, tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
     monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: print("ПРЕДУПРЕЖДЕНИЕ:", a[1:3])))
-    monkeypatch.setattr(QMessageBox, "critical", staticmethod(lambda *a, **k: print("ОШИБКА:", a[1:3])))
+    problems = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: problems.append(("предупреждение", a[1:3]))))
+    monkeypatch.setattr(QMessageBox, "critical", staticmethod(lambda *a, **k: problems.append(("ошибка", a[1:3]))))
     from PySide6.QtWidgets import QDialog
-    monkeypatch.setattr(QDialog, "exec", lambda self, *a: print("ОКНО:", self.windowTitle()) or 0)
+    monkeypatch.setattr(QDialog, "exec", lambda self, *a: problems.append(("окно", self.windowTitle())) or 0)
+    import sys
+    import traceback
+    monkeypatch.setattr(sys, "excepthook", lambda t, e, tb: problems.append(
+        ("исключение", "".join(traceback.format_exception(t, e, tb)))))
     from courtmon import service
     monkeypatch.setattr(service, "set_autostart", lambda on: None, raising=False)
     import courtmon.ui_settings as us
@@ -45,3 +50,4 @@ def test_all_themes_start_and_switch(app, tmp_path, monkeypatch):
         w.settings_tab.theme.setCurrentIndex(w.settings_tab.theme.findData(key))
         w.settings_tab.save(); app.processEvents()
         w.svc.timer.stop(); w.tray.hide(); w.close(); w.deleteLater(); app.processEvents()
+    assert not problems, "\n".join(f"{k}: {v}" for k, v in problems)
