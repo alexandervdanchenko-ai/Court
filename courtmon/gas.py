@@ -135,9 +135,19 @@ def _parse_history(tr):
 
 
 # ---------- работа в окне браузера ----------
-def chrome(db=None):
-    from .cdp import DEFAULT_PORT, Chrome
-    port = int((db.get_setting("gas_port", "") if db else "") or DEFAULT_PORT)
+def port_of(db=None):
+    """Порт управления окном браузера ГАС. Читается из базы в том потоке, где база открыта."""
+    from .cdp import DEFAULT_PORT
+    try:
+        return int((db.get_setting("gas_port", "") if db is not None else "") or DEFAULT_PORT)
+    except (ValueError, TypeError):
+        return DEFAULT_PORT
+
+
+def chrome(db_or_port=None):
+    """Окно браузера ГАС. Принимает номер порта (для фоновых задач) либо базу (только в её собственном потоке)."""
+    from .cdp import Chrome
+    port = db_or_port if isinstance(db_or_port, int) else port_of(db_or_port)
     return Chrome(profile_dir(), port)
 
 

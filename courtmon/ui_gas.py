@@ -47,6 +47,8 @@ class GasTab(QWidget):
         for text, slot in (("Открыть ГАС «Правосудие» (вход по ЭП)", self.open_site), ("Обновить обращения", self.refresh_site),
                            ("Новое обращение (59-ФЗ)…", self.new_letter), ("Первоначальная настройка", self.setup_help)):
             b = QPushButton(text); b.clicked.connect(slot); top.addWidget(b)
+            if slot == self.open_site:
+                self.open_btn = b
         top.addStretch()
         self.state = QLabel("—"); self.state.setWordWrap(True)
         self.find = QLineEdit(); self.find.setPlaceholderText("номер, суд, дело, вид, статус…")
@@ -89,10 +91,14 @@ class GasTab(QWidget):
 
     def open_site(self):
         def done(_r, err):
+            self.open_btn.setEnabled(True)
             self._status(f"Не удалось открыть окно: {err}" if err else
                          "Окно ГАС «Правосудие» открыто. Войдите: «Войти с помощью электронной подписи» (Рутокен, PIN-код). "
                          "После входа нажмите «Обновить обращения».")
-        self._sigs.append(_run(lambda: gas.open_site(self.db), done))
+        port = gas.port_of(self.db)          # база читается здесь, в основном потоке
+        self.open_btn.setEnabled(False)
+        self._status("Открываю окно ГАС «Правосудие»…")
+        self._sigs.append(_run(lambda: gas.open_site(port), done))
 
     def refresh_site(self):
         self._status("Читаю раздел «Обращения»…")
@@ -179,7 +185,8 @@ class GasTab(QWidget):
                 if err:
                     from .browser import open_url
                     open_url(u, self.db)
-            self._sigs.append(_run(lambda: _open_in_gas(self.db, u), done))
+            port = gas.port_of(self.db)
+            self._sigs.append(_run(lambda: _open_in_gas(port, u), done))
         else:
             QDesktopServices.openUrl(url)
 
@@ -306,4 +313,5 @@ class LetterDialog(QDialog):
                                 + ("<br><b>Сделайте вручную:</b> " + "; ".join(_h(x) for x in todo) if todo else "")
                                 + "<br><b>Проверьте форму в окне браузера и нажмите «Отправить».</b> После отправки обращение "
                                   "появится на вкладке при следующем обновлении.")
-        self._sigs.append(_run(lambda: gas.fill_letter(self.db, data), done))
+        port = gas.port_of(self.db)
+        self._sigs.append(_run(lambda: gas.fill_letter(port, data), done))

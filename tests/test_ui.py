@@ -53,3 +53,31 @@ def test_all_themes_start_and_switch(app, tmp_path, monkeypatch):
         w.settings_tab.save(); app.processEvents()
         w.svc.timer.stop(); w.tray.hide(); w.close(); w.deleteLater(); app.processEvents()
     assert not problems, "\n".join(f"{k}: {v}" for k, v in problems)
+
+
+def test_gas_background_tasks_do_not_use_database(app, tmp_path, monkeypatch):
+    """Фоновые задачи ГАС не должны обращаться к базе, открытой в основном потоке (ошибка SQLite о потоках)."""
+    import threading
+    import time
+    from courtmon import gas, paths
+    from courtmon.db import Database
+    from courtmon.service import Service
+    from courtmon.ui_gas import GasTab
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    db = Database(tmp_path / "t.db")
+    seen = {}
+
+    def fake_open(arg):
+        seen["arg"], seen["thread"] = arg, threading.current_thread() is not threading.main_thread()
+        gas.chrome(arg)                       # не должно обращаться к базе
+        return None
+    monkeypatch.setattr(gas, "open_site", fake_open)
+    tab = GasTab(db, Service(db))
+    tab.open_site()
+    for _ in range(50):
+        app.processEvents(); time.sleep(0.05)
+        if "arg" in seen and tab.open_btn.isEnabled():
+            break
+    assert isinstance(seen["arg"], int) and seen["thread"]
+    assert "Не удалось" not in tab.state.text() and tab.open_btn.isEnabled()
+    tab.svc.timer.stop()

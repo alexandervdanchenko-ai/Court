@@ -67,6 +67,8 @@ def record(text):
     """Запись действия (время — с точностью до секунды)."""
     line = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {_scrub(text)}"
     with _lock:
+        if _actions and _actions[-1] == line:
+            return          # одно и то же событие, полученное дважды (например, окном и полем ввода)
         _actions.append(line)
         p = _state["log"]
         if p is None:
