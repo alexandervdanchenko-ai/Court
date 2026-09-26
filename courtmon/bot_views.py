@@ -201,7 +201,7 @@ def venue(db, c, dt=None):
     parts = [e(court_short(c["court_name"]))]
     h = hall(db, c, dt)
     if h:
-        parts[0] += f", {'' if re.search(r'зал', h, re.I) else 'зал '}{e(h)}"
+        parts[0] += f", {'' if re.search(r'зал|каб', h, re.I) else 'зал '}{e(h)}"
     if c["judge"]:
         parts.append(f"судья {e(initials(c['judge']))}")
     return " · ".join(p for p in parts if p)

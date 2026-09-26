@@ -2,7 +2,7 @@
 import re
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from . import kartoteki as K
 from . import sudrf
@@ -96,10 +96,57 @@ def court_of(db, c):
     return db.court(c["court_id"]) if c["court_id"] else None
 
 
+def _v4_store(db):
+    import json
+    try:
+        return json.loads(db.get_setting("sudrf_v4_hosts", "{}") or "{}")
+    except ValueError:
+        return {}
+
+
+_V4 = {}      # копия списка сайтов в новом оформлении (обновляется при разборе карточек)
+
+
+def remember_v4(db, card):
+    """Сайт суда в новом оформлении модуля: запоминаем адрес и номер здания (srv_num) — для поиска по УИД без капчи."""
+    import json
+    if card.layout != "v4":
+        return
+    host = urlparse(card.url).netloc.lower().replace("--", ".")
+    srv = parse_qs(urlparse(card.url).query).get("srv_num", ["1"])[0]
+    data = _v4_store(db)
+    if srv not in data.get(host, []):
+        data.setdefault(host, []).append(srv)
+        db.set_setting("sudrf_v4_hosts", json.dumps(data))
+    _V4.clear(); _V4.update(data)
+
+
+def v4_servers(court):
+    if not court or not court["url"]:
+        return []
+    return _V4.get(urlparse(court["url"]).netloc.lower().replace("--", "."), [])
+
+
+def load_v4(db):
+    _V4.clear(); _V4.update(_v4_store(db))
+
+
 def uid_candidates(session, court, uid, kart):
     """Карточки дел с данным УИД на сайте суда (без капчи): переход по УИД, а для кассационных
     судов с проверенной картотекой — поиск по УИД через форму (капчи там нет)."""
     uid = K.normalize_uid(uid)
+    v4 = v4_servers(court)
+    if v4:
+        out = []
+        for srv in v4:
+            url = sudrf.v4_uid_url(court["url"], uid, srv)
+            for row in sudrf.parse_search(session.get(url), url)[:6]:
+                card = sudrf.fetch_card(session, row.url)
+                if K.normalize_uid(card.uid) == uid and row.url not in [u for u, _c in out]:
+                    out.append((row.url, card))
+            if out:
+                break
+        return out
     vnkod = court["vnkod"] or sudrf.KNOWN_VNKOD.get(urlparse(sudrf.base_url(court["url"])).netloc.lower().replace("--", "."))
     if court["level"] == "district":
         vnkod = uid[:8]
@@ -127,6 +174,7 @@ def resolve_card_url(session, db, c):
     """Ссылка на карточку дела: из дела, либо переход по УИД (без капчи) с проверкой совпадения УИД."""
     if c["url"] and sudrf.is_card_url(c["url"]):
         return c["url"]
+    load_v4(db)
     court = court_of(db, c)
     if c["uid"] and court and court["url"]:
         kart = K.for_case(db, c["category"], court["level"])
@@ -184,6 +232,7 @@ def find_all_instances(session, db, c):
     в кассационных судах, не требующих капчи, поиск по номеру дела первой инстанции.
     Возвращает (найденное [(суд, ссылка, карточка)], замечания)."""
     from .chains import members, court_stem
+    load_v4(db)
     uid = K.normalize_uid(c["uid"] or "")
     chain, _ = members(db, c["id"])
     uid = uid or next((K.normalize_uid(x["uid"]) for x in chain if x["uid"]), "")
@@ -511,6 +560,7 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
     if kind and K.KINDS[kind] != c["category"]:
         fields["category"] = K.KINDS[kind]
     K.learn(db, card.title, card.delo_id, card.new)
+    remember_v4(db, card)
     if card.uid:
         u = K.normalize_uid(card.uid)
         if u != (c["uid"] or ""):

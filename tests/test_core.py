@@ -143,7 +143,7 @@ def test_uid_style_link_is_card():
            "&_deloId=1540005&_caseType=0&_new=0&srv_num=2&_hideJudge=1")
     assert sudrf.is_card_url(url)
     v = sudrf.card_url_variants(url)
-    assert v[0] == url and "case_uid=ce493795-f4d5-4b3a-8b1f-fddc2dc2f603" in v[1] and "delo_id=1540005" in v[1]
+    assert "_hideJudge=0" in v[0] and v[1] == url and "case_uid=ce493795-f4d5-4b3a-8b1f-fddc2dc2f603" in v[2] and "delo_id=1540005" in v[2]
 
 
 def test_no_card_case_is_named_and_marked(db):
@@ -198,3 +198,36 @@ def test_high_court_numbers_recognized():
     assert detect("5-КФ26-3174-К2")["platform"] == "vsrf"
     assert detect("7443/15-01/2026")["platform"] == "ksrf"
     assert detect("8Г-30619/2023")["platform"] is None
+
+
+# ---------- новое оформление модуля sudrf (сайты ряда регионов) ----------
+V4_CARD = """<html><head><title>Тестовый районный суд Тверской области</title></head><body><div id="modSdpContent">
+<div id="search_results"><div class="name-instanse"> Гражданские дела - первая инстанция </div>
+<div class="container" id="case_window"><div class="case-num">ДЕЛО № 2-5/2026 ~ М1/2026</div>
+<ul id="case_bookmarks"><li id="tab_id_Case">Дело</li><li id="tab_id_EventList">Движение дела</li><li id="tab_id_PersonList">Стороны</li></ul>
+<div class="lawcase-tab-content" id="tab_content_Case"><table class="law-case-table"><tbody>
+<tr><td><b>Уникальный идентификатор дела</b></td><td><a>69RS0001-02-2026-000001-11</a></td></tr>
+<tr><td><b>Дата поступления</b></td><td>16.06.2026</td></tr><tr><td><b>Судья</b></td><td>Судьина Анна Петровна</td></tr></tbody></table></div>
+<div class="lawcase-tab-content" id="tab_content_EventList"><table class="law-case-table list none-mobile"><thead><tr>
+<td>Наименование события</td><td>Дата</td><td>Время слушания</td><td>Место проведения</td><td>Результат события</td>
+<td>Основание</td><td>Примечание</td><td>Дата размещения</td></tr></thead><tbody>
+<tr><td>Судебное заседание</td><td>22.10.2030</td><td>14:30</td><td>кабинет 9</td><td></td><td></td><td></td><td>18.09.2026</td></tr></tbody></table>
+<div class="mobile-lawcase-item block-mobile"><h2>22.10.2030 14:30</h2><ul><li><b>Судебное заседание</b></li></ul></div></div>
+<div class="lawcase-tab-content" id="tab_content_PersonList"><table class="law-case-table list none-mobile"><thead><tr>
+<td>Вид лица, участвующего в деле</td><td>Фамилия / наименование</td><td>ИНН</td></tr></thead><tbody>
+<tr><td>ИСТЕЦ</td><td>Истцов Иван Иванович</td><td></td></tr><tr><td>ОТВЕТЧИК</td><td>ООО "Работодатель"</td><td>1</td></tr>
+</tbody></table></div></div></div></div></body></html>"""
+
+
+def test_v4_card(db):
+    url = "https://test.twr.sudrf.ru/modules.php?name=sud_delo&name_op=case&_uid=abc&_deloId=1540005&_new=0&srv_num=2"
+    card = sudrf.parse_card(V4_CARD, url)
+    assert card.layout == "v4" and card.number == "2-5/2026 ~ М1/2026"
+    assert card.uid == "69RS0001-02-2026-000001-11" and card.info["Судья"] == "Судьина Анна Петровна"
+    assert len(card.events) == 1 and card.events[0].place == "кабинет 9"
+    assert ("ОТВЕТЧИК", 'ООО "Работодатель"') in card.parties
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "url": url, "monitored": 1})
+    monitor.apply_card(db, db.case(cid), card, None, download_acts=False)
+    c = db.case(cid)
+    assert c["next_hearing"] == "2030-10-22 14:30" and c["judge"] == "Судьина Анна Петровна"
+    assert monitor.v4_servers({"url": "https://test--twr.sudrf.ru"}) == ["2"]

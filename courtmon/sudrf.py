@@ -59,6 +59,7 @@ class CaseCard:
     new: str = None
     tabs: list = field(default_factory=list)      # названия вкладок, как на сайте
     empty_tabs: list = field(default_factory=list)  # вкладки без данных / с сообщением о недоступности
+    layout: str = "classic"  # оформление модуля на сайте суда: classic или v4 (новое)
     instance: str = None     # инстанция, если её нельзя определить по заголовку (ВС РФ, КС РФ)
 
     def lower(self, key):
@@ -174,36 +175,11 @@ def _parse_appeal_tab(card, div, header):
             card.events.append(Event("Обжалование: " + c[0], c[1], "", "", c[2], c[3], c[4], c[5]))
 
 
-def parse_card(html: str, url: str) -> CaseCard:
-    soup = BeautifulSoup(html, "lxml")
-    content = soup.find(id="content")
-    if content is None or content.find(class_="casenumber") is None:
-        if UNAVAILABLE_RE.search(html):
-            raise SudrfError("Сайт суда сообщает: информация временно недоступна.")
-        raise SudrfError("Страница не похожа на карточку дела (возможно, сайт запросил проверку или изменил разметку).")
-    card = CaseCard(url=url)
-    t = content.find(class_="title")
-    card.title = t.get_text(" ", strip=True) if t else ""
-    card.number = re.sub(r"^\s*(ДЕЛО|МАТЕРИАЛ|ЖАЛОБА|ПРОИЗВОДСТВО)\s*№\s*", "", content.find(class_="casenumber").get_text(" ", strip=True))
-    card.vnkod = find_vnkod(html)
-    head = soup.select_one(".heading_title") or soup.find("title")
-    card.court_name = head.get_text(" ", strip=True) if head else ""
-    q = parse_qs(urlparse(url).query)
-    m = re.search(r"name_op=r_juid[^\"']*?delo_id=(\d+)", html)
-    card.delo_id = (m.group(1) if m else None) or q.get("delo_id", [None])[0]
-    card.new = q.get("new", [None])[0]
-
-    # названия вкладок: tab1 -> cont1 и т.д.
-    tabs = {}
-    for li in content.find_all("li", id=re.compile(r"^tab\d+$")):
-        tabs["cont" + li["id"][3:]] = li.get_text(" ", strip=True).upper()
-
-    for div in content.find_all("div", id=re.compile(r"^cont\d+$")):
-        header = tabs.get(div["id"])
-        named = bool(header)
-        if not header:
-            th = div.find("th")
-            header = th.get_text(" ", strip=True).upper() if th else ""
+def _parse_tabs(card, divs, url):
+    """Разбор вкладок карточки: [(название вкладки, div[, название взято из закладки])]."""
+    for item in divs:
+        header, div = item[0], item[1]
+        named = item[2] if len(item) > 2 else True
         if "СУДЕБНЫЕ АКТЫ" in header:
             names = {li["id"].replace("tab_doc", "cont_doc"): li.get_text(" ", strip=True)
                      for li in div.find_all("li", id=re.compile(r"^tab_doc\d+$"))}
@@ -277,6 +253,81 @@ def parse_card(html: str, url: str) -> CaseCard:
                 c = _cells(tr)
                 if len(c) == 2 and c[0]:
                     card.info[prefix + c[0]] = _norm_cat(c[1])
+
+
+V4_TABS = {"Case": "ДЕЛО", "EventList": "ДВИЖЕНИЕ ДЕЛА", "PersonList": "СТОРОНЫ"}
+
+
+def _parse_card_v4(soup, html, url):
+    """Карточка в новом оформлении модуля (сайты судов ряда регионов, например Тверской области):
+    #case_window, .case-num, вкладки li#tab_id_X и div#tab_content_X; содержимое вкладок — те же таблицы."""
+    win = soup.find(id="case_window")
+    card = CaseCard(url=url, layout="v4")
+    t = soup.find(class_="name-instanse")
+    card.title = t.get_text(" ", strip=True) if t else ""
+    card.number = re.sub(r"^\s*(ДЕЛО|МАТЕРИАЛ|ЖАЛОБА|ПРОИЗВОДСТВО)\s*№\s*", "", win.find(class_="case-num").get_text(" ", strip=True))
+    card.vnkod = find_vnkod(html)
+    head = soup.select_one(".heading_title") or soup.find("title")
+    card.court_name = head.get_text(" ", strip=True) if head else ""
+    q = parse_qs(urlparse(url).query)
+    card.delo_id = q.get("_deloId", q.get("delo_id", [None]))[0]
+    card.new = q.get("_new", q.get("new", [None]))[0]
+    names = {li["id"][len("tab_id_"):]: li.get_text(" ", strip=True).upper()
+             for li in win.find_all("li", id=re.compile(r"^tab_id_"))}
+    divs = []
+    for div in win.find_all("div", id=re.compile(r"^tab_content_")):
+        key = div["id"][len("tab_content_"):]
+        # мобильная версия дублирует таблицы блоками — берём только таблицу
+        for m in div.find_all(class_=re.compile(r"mobile-lawcase|block-mobile")):
+            m.decompose()
+        divs.append((names.get(key) or V4_TABS.get(key) or key.upper(), div, True))
+    _parse_tabs(card, divs, url)
+    for a in win.find_all("a", href=True):
+        if "name_op=doc" in a["href"] or "_doc=1" in a["href"]:
+            name = a.get_text(" ", strip=True) or "Судебный акт"
+            href = https(urljoin(url, a["href"]))
+            if href not in [x[1] for x in card.acts]:
+                card.acts.append((name, href))
+    return card
+
+
+def parse_card(html: str, url: str) -> CaseCard:
+    soup = BeautifulSoup(html, "lxml")
+    content = soup.find(id="content")
+    v4 = soup.find(id="case_window")
+    if v4 is not None and v4.find(class_="case-num") is not None:
+        return _parse_card_v4(soup, html, url)
+    if content is None or content.find(class_="casenumber") is None:
+        if UNAVAILABLE_RE.search(html):
+            raise SudrfError("Сайт суда сообщает: информация временно недоступна.")
+        raise SudrfError("Страница не похожа на карточку дела (возможно, сайт запросил проверку или изменил разметку).")
+    card = CaseCard(url=url)
+    t = content.find(class_="title")
+    card.title = t.get_text(" ", strip=True) if t else ""
+    card.number = re.sub(r"^\s*(ДЕЛО|МАТЕРИАЛ|ЖАЛОБА|ПРОИЗВОДСТВО)\s*№\s*", "", content.find(class_="casenumber").get_text(" ", strip=True))
+    card.vnkod = find_vnkod(html)
+    head = soup.select_one(".heading_title") or soup.find("title")
+    card.court_name = head.get_text(" ", strip=True) if head else ""
+    q = parse_qs(urlparse(url).query)
+    m = re.search(r"name_op=r_juid[^\"']*?delo_id=(\d+)", html)
+    card.delo_id = (m.group(1) if m else None) or q.get("delo_id", [None])[0]
+    card.new = q.get("new", [None])[0]
+
+    # названия вкладок: tab1 -> cont1 и т.д.
+    tabs = {}
+    for li in content.find_all("li", id=re.compile(r"^tab\d+$")):
+        tabs["cont" + li["id"][3:]] = li.get_text(" ", strip=True).upper()
+
+    divs = []
+    for div in content.find_all("div", id=re.compile(r"^cont\d+$")):
+        header = tabs.get(div["id"])
+        if not header:
+            th = div.find("th")
+            header = th.get_text(" ", strip=True).upper() if th else ""
+            divs.append((header, div, False))
+        else:
+            divs.append((header, div, True))
+    _parse_tabs(card, divs, url)
     for a in content.find_all("a", href=True):
         if "name_op=doc" in a["href"]:
             name = a.get_text(" ", strip=True) or "Судебный акт"
@@ -289,13 +340,16 @@ def parse_card(html: str, url: str) -> CaseCard:
 def parse_search(html: str, url: str):
     """Результаты поиска; колонки определяются по заголовкам (у разных видов поиска они различаются)."""
     soup = BeautifulSoup(html, "lxml")
-    content = soup.find(id="content")
+    content = soup.find(id="content") or soup.find(id="modSdpContent")
     if content is None:
         raise SudrfError("Не удалось прочитать результаты поиска.")
     text = content.get_text(" ", strip=True)
     if re.search(r"(неверн|неправильн)\w*\s+(проверочн|код|символ)", text, re.I):
         raise SudrfError("Сайт сообщил, что проверочный код введён неверно.")
     table = content.find("table", id="tablcont")
+    if table is None:     # новое оформление модуля
+        box = soup.find(id="search_results") or content
+        table = box.find("table", class_="law-case-table")
     rows = []
     if table is None:
         return rows
@@ -332,7 +386,8 @@ def parse_search(html: str, url: str):
         parties = tds[i_info].get_text("\n", strip=True).replace("\xa0", " ") if i_info is not None and len(tds) > i_info else ""
         if i_court is not None and g(i_court):
             parties = f"СУД: {g(i_court)}\n" + parties
-        acts = [urljoin(url, a["href"]) for td in tds for a in td.find_all("a", href=True) if "name_op=doc" in a["href"]]
+        acts = [urljoin(url, a["href"]) for td in tds for a in td.find_all("a", href=True)
+                if "name_op=doc" in a["href"] or "_doc=1" in a["href"]]
         rows.append(SearchRow(g(i_num), https(urljoin(url, link["href"])), g(i_date), parties, g(i_judge), g(i_ddate), g(i_dec), acts))
     return rows
 
@@ -497,12 +552,22 @@ def fetch_card(session, url):
     raise last
 
 
+def v4_uid_url(court_url, uid, srv_num="1"):
+    """Поиск по УИД в новом оформлении модуля — без проверочного кода (так работает ссылка на УИД в карточке дела)."""
+    return (f"{base_url(https(court_url))}/modules.php?name=sud_delo&name_op=r&srv_num={srv_num}"
+            f"&token=judicial_uid&case__judicial_uidss={quote(uid)}&_ord=asc")
+
+
 def card_url_variants(url: str):
     """Варианты адреса карточки. Ссылку вида «…name_op=case&_uid=…&_deloId=…&_new=…» некоторые сайты открывают
     только в новом интерфейсе; тогда пробуется равнозначный адрес классического модуля с case_uid и delo_id."""
     out = [https(url)]
     p = urlparse(url)
     q = {k: v[0] for k, v in parse_qs(p.query).items()}
+    if "_uid" in q and q.get("_hideJudge") != "0":
+        # _hideJudge=1 скрывает судью; с _hideJudge=0 карточка показывает его
+        shown = re.sub(r"_hideJudge=\d", "_hideJudge=0", url) if "_hideJudge=" in url else url + "&_hideJudge=0"
+        out.insert(0, https(shown))
     if "_uid" in q and "case_id" not in q:
         alt = {"name": "sud_delo", "srv_num": q.get("srv_num", "1"), "name_op": "case", "case_uid": q["_uid"]}
         if q.get("_deloId"):
