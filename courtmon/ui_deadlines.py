@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import deadlines as DL
+from .ui_windows import show_window
 
 COLS = ["Истекает", "Осталось", "Срок", "Номер дела", "Суд", "Доверитель", "Основание", "Отметка"]
 
@@ -169,33 +170,37 @@ class DeadlinesTab(QWidget):
         return self.db.conn.execute("SELECT * FROM deadlines WHERE id = ?", (did,)).fetchone()
 
     def add(self, case_id=None):
-        d = DeadlineDialog(self.db, case_id=case_id if isinstance(case_id, int) else None, parent=self)
-        if d.exec():
-            v = d.values()
-            if v["case_id"] is None:
-                return
-            self.db.conn.execute(
-                "INSERT INTO deadlines(case_id, kind, title, base_date, due_date, basis, auto, done, note, created_at) "
-                "VALUES (?,?,?,?,?,?,0,0,?,?)",
-                (v["case_id"], "manual", v["title"], v["base_date"], v["due_date"], "внесён вручную", v["note"],
-                 datetime.now().strftime("%Y-%m-%d %H:%M")))
-            self.db.conn.commit()
-            self.db.add_change(v["case_id"], f"{v['title']}: срок истекает {DL.fmt(DL.parse_date(v['due_date']))} (внесён вручную)",
-                               "Процессуальный срок")
-            self.refresh()
+        show_window(DeadlineDialog(self.db, case_id=case_id if isinstance(case_id, int) else None, parent=self),
+                    on_accept=self._add_saved)
+
+    def _add_saved(self, d):
+        v = d.values()
+        if v["case_id"] is None:
+            return
+        self.db.conn.execute(
+            "INSERT INTO deadlines(case_id, kind, title, base_date, due_date, basis, auto, done, note, created_at) "
+            "VALUES (?,?,?,?,?,?,0,0,?,?)",
+            (v["case_id"], "manual", v["title"], v["base_date"], v["due_date"], "внесён вручную", v["note"],
+             datetime.now().strftime("%Y-%m-%d %H:%M")))
+        self.db.conn.commit()
+        self.db.add_change(v["case_id"], f"{v['title']}: срок истекает {DL.fmt(DL.parse_date(v['due_date']))} (внесён вручную)",
+                           "Процессуальный срок")
+        self.refresh()
 
     def edit(self):
         row = self.current()
         if row is None:
             return
-        d = DeadlineDialog(self.db, row=row, parent=self)
-        if d.exec():
-            v = d.values()
-            # исправленный вручную срок больше не пересчитывается автоматически
-            self.db.conn.execute("UPDATE deadlines SET title = ?, base_date = ?, due_date = ?, note = ?, auto = 0 WHERE id = ?",
-                                 (v["title"], v["base_date"], v["due_date"], v["note"], row["id"]))
-            self.db.conn.commit()
-            self.refresh()
+        show_window(DeadlineDialog(self.db, row=row, parent=self), on_accept=lambda d: self._edit_saved(d, row),
+                    key=("deadline", row["id"]))
+
+    def _edit_saved(self, d, row):
+        v = d.values()
+        # исправленный вручную срок больше не пересчитывается автоматически
+        self.db.conn.execute("UPDATE deadlines SET title = ?, base_date = ?, due_date = ?, note = ?, auto = 0 WHERE id = ?",
+                             (v["title"], v["base_date"], v["due_date"], v["note"], row["id"]))
+        self.db.conn.commit()
+        self.refresh()
 
     def toggle_done(self):
         row = self.current()

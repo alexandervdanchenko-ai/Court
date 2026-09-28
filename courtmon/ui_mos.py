@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from . import moslk
 from . import mosgorsud as MG
 from .ui_gas import _Item, _h, _run
+from .ui_windows import show_window
 
 DOC_COLS = ["Дата подачи", "Номер документа", "Суд", "В интересах кого", "Номер дела", "Статус", "Изменено", "Дело в реестре"]
 ACC_COLS = ["Дата подачи", "Номер ходатайства", "Номер дела", "Статус", "Комментарий", "Изменено", "Дело в реестре"]
@@ -207,8 +208,9 @@ class MosTab(QWidget):
                              "в интересах которого подан документ. Сведения каждого дела загружаются с портала."))
         lay.addWidget(all_box); lay.addWidget(lst); lay.addWidget(bb)
         dlg.resize(760, 520)
-        if dlg.exec() != QDialog.Accepted:
-            return
+        show_window(dlg, on_accept=lambda _d: self._import_chosen(lst), key="mos-import")
+
+    def _import_chosen(self, lst):
         chosen = [lst.item(i).data(Qt.UserRole) for i in range(lst.count()) if lst.item(i).checkState() == Qt.Checked]
         if not chosen:
             return
@@ -237,17 +239,18 @@ class MosTab(QWidget):
         self._sigs.append(_run(work, done))
 
     def search_portal(self):
-        SearchDialog(self.db, self).exec()
-        self.refresh()
-        win = self.window()
-        if hasattr(win, "cases_tab"):
-            win.cases_tab.refresh()
+        def closed(_d):
+            self.refresh()
+            win = self.window()
+            if hasattr(win, "cases_tab"):
+                win.cases_tab.refresh()
+        show_window(SearchDialog(self.db, self), on_close=closed, key="mos-search")
 
     def new_access(self):
-        AccessDialog(self.db, self._current_case(), self).exec()
+        show_window(AccessDialog(self.db, self._current_case(), self))
 
     def new_document(self):
-        DocDialog(self.db, self._current_case(), self).exec()
+        show_window(DocDialog(self.db, self._current_case(), self))
 
     def _current_case(self):
         """Дело, выбранное в реестре (для заполнения реквизитов)."""

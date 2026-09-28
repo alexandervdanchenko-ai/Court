@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import gas
+from .ui_windows import show_window
 
 COLS = ["Дата", "Номер обращения", "Суд", "Дело", "Вид", "Статус", "Изменено", "Дело в реестре"]
 STATUS_COLORS = {"Отклонено": "#F4B8B8", "Возвращено": "#F4B8B8", "Отказано": "#F4B8B8",
@@ -158,8 +159,7 @@ class GasTab(QWidget):
             "и сообщает об изменениях статусов. Обращения программа только заполняет — отправляете их вы сами."))
 
     def new_letter(self):
-        d = LetterDialog(self.db, self)
-        d.exec()
+        show_window(LetterDialog(self.db, self))
 
     # ---------- таблица ----------
     def refresh(self):

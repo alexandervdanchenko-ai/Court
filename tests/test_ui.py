@@ -85,3 +85,40 @@ def test_gas_background_tasks_do_not_use_database(app, tmp_path, monkeypatch):
     assert seen["cfg"]["method"] == "password" and seen["cfg"]["login"] == "user@example.ru"
     assert "Не удалось" not in tab.state.text() and tab.open_btn.isEnabled()
     tab.svc.timer.stop()
+
+
+def test_auxiliary_windows_are_modeless(app, tmp_path, monkeypatch):
+    """Вспомогательные окна не блокируют главное и друг друга: карточка дела, справочник, журнал, поиск открыты
+    одновременно; «Сохранить» в карточке сохраняет дело; повторное открытие карточки того же дела не создаёт копию."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QDialog
+    from courtmon import paths, ui_windows
+    from courtmon.db import Database
+    from courtmon.ui_main import MainWindow
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    for name in ("question", "information", "warning", "critical"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.No))
+    monkeypatch.setattr(QDialog, "exec", lambda self, *a: (_ for _ in ()).throw(AssertionError(f"модальное окно: {self.windowTitle()}")))
+    db = Database(tmp_path / "t.db")
+    court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "number": "2-1/2026", "client": "Иванов", "monitored": 0,
+                        "court_id": court})
+    w = MainWindow(db); w.show(); app.processEvents()
+    tab = w.cases_tab
+    tab.refresh(); tab.table.selectRow(0); app.processEvents()
+    tab.edit_case(); tab.show_events(); tab.search_cases(); tab.phonebook(); app.processEvents()
+    wins = ui_windows.open_windows()
+    assert len(wins) == 3 and all(x.windowModality() == Qt.NonModal and not x.isModal() for x in wins)
+    assert QApplication.activeModalWidget() is None
+    tab.edit_case(); app.processEvents()                       # то же дело — то же окно
+    cards = [x for x in ui_windows.open_windows() if x.__class__.__name__ == "CaseDialog"]
+    assert len(cards) == 1
+    card = cards[0]
+    card.client.setText("Петров")
+    card._accept(); app.processEvents(); app.processEvents()
+    assert db.case(cid)["client"] == "Петров"
+    assert card not in ui_windows.open_windows()
+    for x in ui_windows.open_windows():
+        x.close()
+    w.svc.timer.stop(); w.tray.hide(); w.close(); w.deleteLater(); app.processEvents()

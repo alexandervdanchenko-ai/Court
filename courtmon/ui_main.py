@@ -14,6 +14,7 @@ from . import __version__
 from .constants import CATEGORIES, PLATFORMS
 from .export import export
 from .paths import app_dir
+from .ui_windows import show_window
 from .ui_case_dialog import CaseDialog, DT_FMT
 from .monitor import case_folder, add_linked_case
 from .ui_check import EventsDialog, SearchDialog, find_card_interactive
@@ -550,29 +551,29 @@ class CasesTab(QWidget):
         return self.table.item(r, 0).data(Qt.UserRole)
 
     def add_case(self):
-        d = CaseDialog(self.db, parent=self)
-        if d.exec():
+        def save(d):
             cid = self.db.save_case(d.result_data)
             self.refresh()
             if d.result_data["monitored"]:
                 self._check([cid])
+        show_window(CaseDialog(self.db, parent=self), on_accept=save)
 
     def add_many(self):
         from .ui_batch import BatchDialog
-        d = BatchDialog(self)
-        d.exec()
-        self.refresh()
-        if d.added_ids:
-            self.window().statusBar().showMessage(f"Добавлено дел: {len(d.added_ids)}")
+        def closed(d):
+            self.refresh()
+            if d.added_ids:
+                self.window().statusBar().showMessage(f"Добавлено дел: {len(d.added_ids)}")
+        show_window(BatchDialog(self), on_close=closed, key="batch")
 
     def edit_case(self, *_):
         cid = self.current_id()
         if cid is None:
             return
-        d = CaseDialog(self.db, self.db.case(cid), parent=self)
-        if d.exec():
+        def save(d):
             self.db.save_case(d.result_data, cid)
             self.refresh()
+        show_window(CaseDialog(self.db, self.db.case(cid), parent=self), on_accept=save, key=("case", cid))
 
     def delete_case(self):
         cid = self.current_id()
@@ -651,12 +652,12 @@ class CasesTab(QWidget):
         box = QMessageBox(self); box.setWindowTitle("Результат проверки")
         box.setText(f"Проверено дел: {res['checked']}.")
         box.setDetailedText("\n".join(lines)) if len(lines) > 12 else box.setInformativeText("\n".join(lines))
-        box.exec()
+        show_window(box)
 
     def show_events(self):
         cid = self.current_id()
         if cid is not None:
-            EventsDialog(self.db, cid, self).exec()
+            show_window(EventsDialog(self.db, cid, self), key=("events", cid))
 
     def find_card(self):
         cid = self.current_id()
@@ -698,7 +699,7 @@ class CasesTab(QWidget):
         if cid is None:
             QMessageBox.information(self, "ИИ-помощник", "Выберите дело в списке."); return
         from .ui_ai import AIDialog
-        AIDialog(self.db, cid, self).exec()
+        show_window(AIDialog(self.db, cid, self), key=("ai", cid))
 
     def phonebook(self):
         """Телефонный справочник судов (отдельное окно) — сразу на суде выбранного дела."""
@@ -730,7 +731,7 @@ class CasesTab(QWidget):
     def show_chain(self):
         cid = self.current_id()
         if cid is not None:
-            ChainDialog(self.db, cid, self).exec()
+            show_window(ChainDialog(self.db, cid, self), on_close=lambda _d: self.refresh(), key=("chain", cid))
 
     def link_case(self):
         from . import chains as CH
@@ -763,14 +764,14 @@ class CasesTab(QWidget):
     def search_cases(self):
         d = SearchDialog(self.db, self)
         d.add_requested.connect(self._add_from_search)
-        d.exec()
+        show_window(d, key="search")
 
     def _add_from_search(self, pre):
-        d = CaseDialog(self.db, parent=self, prefill=pre)
-        if d.exec():
+        def save(d):
             cid = self.db.save_case(d.result_data)
             self.refresh()
             self._check([cid])
+        show_window(CaseDialog(self.db, parent=self, prefill=pre), on_accept=save)
 
     def export_excel(self):
         default = str(app_dir() / f"Реестр дел {datetime.now():%Y-%m-%d}.xlsx")
@@ -908,14 +909,16 @@ class CourtsTab(QWidget):
         open_window(self.db, self.svc, self, it.data(0, Qt.UserRole) if it else None)
 
     def add(self):
-        d = CourtDialog(self)
-        if d.exec() and d.name.text().strip():
+        def save(d):
+            if not d.name.text().strip():
+                return
             try:
                 self.db.add_court(d.name.text().strip(), d.region.text().strip(),
                                   d.platform.currentData(), d.url.text().strip())
             except Exception as e:
                 QMessageBox.warning(self, "Ошибка", f"Не удалось добавить суд: {e}")
             self.refresh()
+        show_window(CourtDialog(self), on_accept=save)
 
     def delete(self):
         it = self.tree.currentItem()
