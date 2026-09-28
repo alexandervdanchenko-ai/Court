@@ -122,3 +122,31 @@ def test_auxiliary_windows_are_modeless(app, tmp_path, monkeypatch):
     for x in ui_windows.open_windows():
         x.close()
     w.svc.timer.stop(); w.tray.hide(); w.close(); w.deleteLater(); app.processEvents()
+
+
+def test_main_window_fits_screen_and_maximizes(app, tmp_path, monkeypatch):
+    """Главное окно не шире экрана ноутбука (строки кнопок переносятся), размер не ограничен сверху,
+    при первом запуске окно развёрнуто, положение и размер сохраняются между запусками."""
+    from PySide6.QtCore import Qt
+    from courtmon import paths, theme
+    from courtmon.db import Database
+    from courtmon.ui_main import MainWindow
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    db = Database(tmp_path / "t.db")
+    for key in ("brand", "standard"):
+        db.set_setting("theme", key); theme.apply(app, key)
+        for k in ("main_geometry", "main_maximized"):
+            db.conn.execute("DELETE FROM settings WHERE key = ?", (k,))
+        w = MainWindow(db); w.show(); app.processEvents()
+        assert w.isMaximized()
+        assert w.minimumSizeHint().width() <= 1000, w.minimumSizeHint()
+        for i in range(w.tabs.count()):
+            assert w.tabs.widget(i).minimumSizeHint().width() <= 1000, w.tabs.tabText(i)
+        assert w.maximumSize().width() > 10000 and w.maximumSize().height() > 10000
+        w.showNormal(); w.resize(700, 520); app.processEvents()
+        w._save_window()
+        assert db.get_setting("main_maximized") == "0"
+        w.svc.timer.stop(); w.tray.hide(); w._quit = True; w.deleteLater(); app.processEvents()
+        w = MainWindow(db); w.show(); app.processEvents()
+        assert not w.isMaximized() and w.width() == 700
+        w.svc.timer.stop(); w.tray.hide(); w._quit = True; w.deleteLater(); app.processEvents()

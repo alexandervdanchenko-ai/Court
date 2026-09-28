@@ -1345,8 +1345,10 @@ class MainWindow(QMainWindow):
         self._quit = False
         self._make_tray()
         self.svc.toast.connect(self._toast)
-        from .ui_common import fit_to_screen
+        from .ui_common import fit_to_screen, wrap_rows
+        wrap_rows(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
+        self._restore_window()
         if db.get_setting("tg_token"):
             self.svc.start_bot()
         self._announce_update()
@@ -1541,7 +1543,35 @@ class MainWindow(QMainWindow):
             UpdateDialog(self._pending_update, self.db.get_setting("gh_token", ""), self).exec()
 
     def show_normal(self):
-        self.showNormal(); self.raise_(); self.activateWindow()
+        """Показать окно (из трея, при повторном запуске): развёрнутое окно остаётся развёрнутым."""
+        st = self.windowState() & ~Qt.WindowMinimized
+        self.setWindowState(st)
+        if st & (Qt.WindowMaximized | Qt.WindowFullScreen):
+            self.show()
+        else:
+            self.showNormal()
+        self.raise_(); self.activateWindow()
+
+    # ---------- размер и положение главного окна ----------
+    def _restore_window(self):
+        """Положение и размер окна — как при прошлом закрытии; при первом запуске окно развёрнуто на весь экран."""
+        from PySide6.QtCore import QByteArray
+        geo = self.db.get_setting("main_geometry")
+        restored = False
+        if geo:
+            try:
+                restored = self.restoreGeometry(QByteArray.fromBase64(geo.encode()))
+            except Exception:  # noqa
+                restored = False
+        if not restored or self.db.get_setting("main_maximized", "1") == "1":
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
+
+    def _save_window(self):
+        try:
+            self.db.set_setting("main_geometry", bytes(self.saveGeometry().toBase64()).decode())
+            self.db.set_setting("main_maximized", "1" if self.isMaximized() or self.isFullScreen() else "0")
+        except Exception:  # noqa — сохранение положения окна не должно мешать закрытию
+            pass
 
     def restart_app(self):
         """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
@@ -1562,6 +1592,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, ev):
+        self._save_window()
         if not self._quit and setting(self.db, "close_to_tray") == "1":
             ev.ignore(); self.hide()
             self._toast("Программа продолжает работать",

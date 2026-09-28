@@ -1,7 +1,140 @@
 """Общие элементы интерфейса: размеры окон по экрану, перечень судов с группировкой."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QLabel, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator
+from PySide6.QtWidgets import (
+    QAbstractButton, QAbstractSpinBox, QBoxLayout, QComboBox, QHBoxLayout, QLabel, QLayout, QLineEdit, QSizePolicy,
+    QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QWidget,
+)
+
+
+class FlowLayout(QLayout):
+    """Строка элементов, переносящаяся на следующую строку, если не помещается по ширине окна
+    (как слова в абзаце). Минимальная ширина — ширина самого широкого элемента."""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self._sp = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for it in self._items:
+            size = size.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _do(self, rect, test):
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, line_h = r.x(), r.y(), 0
+        visible = [it for it in self._items if not (it.widget() and it.widget().isHidden())]
+        for it in visible:
+            hint = it.sizeHint().expandedTo(it.minimumSize())
+            w = min(hint.width(), r.width())
+            if x + w > r.right() + 1 and line_h > 0:
+                x, y, line_h = r.x(), y + line_h + self._sp, 0
+            if not test:
+                it.setGeometry(QRect(QPoint(x, y), QSize(w, hint.height())))
+            x += w + self._sp
+            line_h = max(line_h, hint.height())
+        return y + line_h - rect.y() + m.bottom()
+
+
+_trash = []
+_SMALL = (QAbstractButton, QLabel, QComboBox, QLineEdit, QAbstractSpinBox)
+
+
+def wrap_rows(root, min_width=460):
+    """Строки кнопок и фильтров (QHBoxLayout), которые не помещаются в узкое окно, заменяются переносящимися
+    строками (FlowLayout). Благодаря этому окно программы можно уменьшить до ширины экрана ноутбука
+    и развернуть на весь экран при любом разрешении и масштабе. Подпись «Показать:» остаётся рядом со своим списком."""
+    for lay in root.findChildren(QHBoxLayout):
+        try:
+            if lay.minimumSize().width() < min_width:
+                continue
+        except RuntimeError:
+            continue
+        parent = lay.parent()
+        widgets, ok = [], True
+        for i in range(lay.count()):
+            it = lay.itemAt(i)
+            if it.spacerItem() is not None:
+                continue
+            wd = it.widget()
+            if wd is None or not isinstance(wd, _SMALL):
+                ok = False
+                break
+            widgets.append(wd)
+        if not ok or not widgets or not isinstance(parent, (QBoxLayout, QWidget)):
+            continue
+        if isinstance(parent, QWidget) and parent.layout() is not lay:
+            continue
+        while lay.count():
+            lay.takeAt(0)
+        # подписи вида «Показать:» объединяются со следующим элементом
+        units, i = [], 0
+        while i < len(widgets):
+            wd = widgets[i]
+            if isinstance(wd, QLabel) and wd.text().rstrip().endswith(":") and i + 1 < len(widgets):
+                pair = QWidget(); hl = QHBoxLayout(pair); hl.setContentsMargins(0, 0, 0, 0); hl.setSpacing(4)
+                hl.addWidget(wd); hl.addWidget(widgets[i + 1])
+                units.append(pair); i += 2
+            else:
+                units.append(wd); i += 1
+        for u in units:
+            for le in ([u] if isinstance(u, QLineEdit) else u.findChildren(QLineEdit)):
+                le.setMinimumWidth(max(le.minimumWidth(), 220))
+        m = lay.contentsMargins()
+        flow = FlowLayout(spacing=max(4, lay.spacing()))
+        flow.setContentsMargins(m)
+        for u in units:
+            flow.addWidget(u)
+        if isinstance(parent, QBoxLayout):
+            idx = parent.indexOf(lay)
+            parent.removeItem(lay)
+            box = QWidget(); box.setLayout(flow)
+            box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            parent.insertWidget(idx, box)
+            lay.deleteLater()
+        else:
+            _trash.append(QWidget()); _trash[-1].setLayout(lay)     # старая раскладка отсоединяется от окна
+            parent.setLayout(flow)
+    # минимальные размеры пересчитываются сразу, иначе окно при первом показе получит прежнюю (большую) ширину
+    widgets = [root] + root.findChildren(QWidget)
+    for wd in reversed(widgets):         # сначала вложенные, затем охватывающие
+        wd.updateGeometry()
+        if wd.layout() is not None:
+            wd.layout().invalidate()
+            wd.layout().activate()
 
 PLATFORM_TITLE = {"mos-gorsud": "mos-gorsud.ru", "sudrf": "sudrf.ru"}
 
@@ -19,7 +152,7 @@ def fit_to_screen(w, width=1100, height=720, frac_w=0.92, frac_h=0.88):
         return
     g = screen.availableGeometry()
     ww, hh = min(width, int(g.width() * frac_w)), min(height, int(g.height() * frac_h))
-    w.setMaximumSize(g.width(), g.height())
+    # максимальный размер не ограничивается: окно можно развернуть на весь экран и перенести на другой монитор
     w.resize(ww, hh)
     w.move(g.x() + (g.width() - ww) // 2, g.y() + max(0, (g.height() - hh) // 2))
 

@@ -35,6 +35,11 @@ def show_window(dlg, on_accept=None, on_close=None, key=None):
         if old is not None and _alive(old) and old.isVisible():
             dlg.deleteLater()
             return raise_window(old)
+    try:     # строки кнопок переносятся — окно помещается на экран ноутбука
+        from .ui_common import wrap_rows
+        wrap_rows(dlg)
+    except Exception:  # noqa
+        pass
     dlg.setWindowModality(Qt.NonModal)
     dlg.setModal(False)
     dlg.setWindowFlags(dlg.windowFlags() | Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
