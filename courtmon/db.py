@@ -124,6 +124,31 @@ CREATE TABLE IF NOT EXISTS gas_log (
     detected_at TEXT,
     text TEXT
 );
+CREATE TABLE IF NOT EXISTS mos_lk (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,             -- doc: «Мои документы»; access: «Мои ходатайства» (доступ к материалам дела)
+    ext_id TEXT NOT NULL,
+    number TEXT,
+    filed TEXT,
+    court TEXT,
+    party TEXT,
+    case_number TEXT,
+    status TEXT,
+    status_url TEXT,
+    comment TEXT,
+    url TEXT,
+    history TEXT,
+    case_id INTEGER REFERENCES cases(id) ON DELETE SET NULL,
+    first_seen TEXT,
+    updated_at TEXT,
+    UNIQUE(kind, ext_id)
+);
+CREATE TABLE IF NOT EXISTS mos_lk_log (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER REFERENCES mos_lk(id) ON DELETE CASCADE,
+    detected_at TEXT,
+    text TEXT
+);
 CREATE TABLE IF NOT EXISTS court_phonebook (
     court_id INTEGER PRIMARY KEY REFERENCES courts(id) ON DELETE CASCADE,
     updated_at TEXT,
@@ -174,7 +199,15 @@ class Database:
                 "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
             )
         self._migrate()
+        self._migrate_mos()
         self.conn.commit()
+
+    def _migrate_mos(self):
+        if self.get_setting("mos_platform_v1") != "1":
+            # суды г. Москвы публикуют сведения о делах на портале mos-gorsud.ru (адрес раздела суда уточняется
+            # по первой загруженной карточке дела)
+            self.conn.execute("UPDATE courts SET platform = 'mos-gorsud' WHERE region = 'г. Москва' AND platform = 'sudrf'")
+            self.set_setting("mos_platform_v1", "1")
 
     def _migrate(self):
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
@@ -312,6 +345,8 @@ class Database:
         from urllib.parse import urlparse
         from .courts_seed import CODE_LEVEL, REGION_CODES, court_level
         host = urlparse(url).netloc.lower()
+        if "mos-gorsud.ru" in host:
+            return self.mos_court(url, getattr(card, "court_name", "") or "")
         c = self.court_by_host(host)
         if c or not host.endswith("sudrf.ru"):
             return c
@@ -339,10 +374,43 @@ class Database:
         from urllib.parse import urlparse
         norm = lambda h: (h or "").lower().replace("--", ".").removeprefix("www.")
         host = norm(host)
+        if host == "mos-gorsud.ru":
+            return None        # один сайт для всех судов Москвы: суд определяется по разделу адреса (см. mos_court)
         for c in self.courts():
             if c["url"] and host and norm(urlparse(c["url"]).netloc) == host:
                 return c
         return None
+
+    def mos_court(self, url, name=""):
+        """Суд г. Москвы по адресу на портале mos-gorsud.ru (раздел /rs/<суд> или /mgs) и наименованию с портала.
+        Найденному суду записывается адрес его раздела на портале; если суда нет в справочнике, он добавляется."""
+        from . import mosgorsud as MG
+        from .court_sites import name_key
+        path = MG.court_path(url)
+        if not path:
+            return None
+        base = MG.BASE + path
+        for c in self.courts():
+            if c["url"] and MG.is_mos(c["url"]) and MG.court_path(c["url"]) == path:
+                return c
+        found = None
+        key = name_key(name)
+        if key:
+            for c in self.courts():
+                if c["region"] == "г. Москва" and name_key(c["name"]) == key:
+                    found = c
+                    break
+        if found is None and not name:
+            return None
+        if found is not None:
+            self.conn.execute("UPDATE courts SET url = ?, platform = 'mos-gorsud' WHERE id = ?", (base, found["id"]))
+        else:
+            from .courts_seed import court_level
+            full = name if "городской суд" in name.lower() or "г. Москв" in name else f"{name} г. Москвы"
+            self.conn.execute("INSERT OR IGNORE INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,?)",
+                              (full, "г. Москва", "mos-gorsud", base, court_level(full)))
+        self.conn.commit()
+        return next((c for c in self.courts() if c["url"] and MG.is_mos(c["url"]) and MG.court_path(c["url"]) == path), None)
 
     def update_case_fields(self, case_id, **fields):
         if not fields:

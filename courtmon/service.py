@@ -50,6 +50,8 @@ class Service(QObject):
     gas_done = Signal()
     phonebook_status = Signal(str)   # телефонный справочник судов: ход обновления
     phonebook_done = Signal()
+    mos_status = Signal(str)         # личный кабинет mos-gorsud.ru: состояние чтения
+    mos_done = Signal()
     sites_status = Signal(str)       # актуализация адресов сайтов судов: ход работы
     sites_done = Signal(str, str)    # отчёт, ошибка
     deadlines_done = Signal()     # сроки пересчитаны
@@ -64,6 +66,8 @@ class Service(QObject):
         self._running_check = False
         self._gas_running = False
         self._pb_running = False
+        self._mos_running = False
+        self._next_mos = datetime.now() + timedelta(minutes=3)
         self._next_pb = datetime.now() + timedelta(minutes=5)
         self._deadlines_day = None
         self._next_gas = datetime.now() + timedelta(minutes=2)
@@ -371,6 +375,49 @@ class Service(QObject):
         threading.Thread(target=work, daemon=True, name="Телефонный справочник").start()
         return True
 
+    def mos_refresh(self, manual=False):
+        """Личный кабинет mos-gorsud.ru: чтение «Мои документы» и «Мои ходатайства» в окне браузера программы (в фоне).
+        Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
+        if self._mos_running:
+            return False
+        self._mos_running = True
+        from . import gas
+        from . import moslk
+
+        def work():
+            db = Database(db_path())
+            try:
+                changes, problem = moslk.refresh(db, gas.port_of(db), self.mos_status.emit)
+                if problem:
+                    self.mos_status.emit(problem)
+                    day = datetime.now().strftime("%Y-%m-%d")
+                    if "вход" in problem and not manual and db.get_setting("mos_login_note") != day:
+                        db.set_setting("mos_login_note", day)
+                        self._notify_text(db, "Личный кабинет mos-gorsud.ru: сеанс завершён — войдите заново "
+                                              "(в программе: вкладка «Мосгорсуд» → «Открыть личный кабинет»).")
+                    return
+                total = db.conn.execute("SELECT COUNT(*) FROM mos_lk").fetchone()[0]
+                self.mos_status.emit(f"Личный кабинет прочитан {datetime.now():%H:%M}; записей: {total}"
+                                     + (f", изменений: {len(changes)}" if changes else ""))
+                if changes:
+                    res = {"changes": [(f"№ {num}", "", text, moslk.MG.LK_DOCS, cid) for num, cid, text in changes]}
+                    if db.get_setting("tg_token", ""):
+                        try:
+                            botmod.broadcast_changes(self.tg_api(db), db, res)
+                        except Exception as ex:  # noqa
+                            botmod.log(f"Рассылка (mos-gorsud.ru): {ex}")
+                    if setting(db, "notify_windows") == "1":
+                        self.toast.emit(f"Личный кабинет mos-gorsud.ru: изменений {len(changes)}", changes[0][2][:240])
+            except Exception as ex:  # noqa
+                import traceback
+                botmod.log("Личный кабинет mos-gorsud.ru: " + traceback.format_exc())
+                self.mos_status.emit(f"Ошибка при чтении личного кабинета: {ex}")
+            finally:
+                self._mos_running = False
+                self.mos_done.emit()
+        threading.Thread(target=work, daemon=True, name="Личный кабинет mos-gorsud.ru").start()
+        return True
+
     def actualize_sites(self, region):
         """Актуализация адресов сайтов судов субъекта РФ через окно браузера программы (в фоне)."""
         if getattr(self, "_sites_running", False):
@@ -414,6 +461,15 @@ class Service(QObject):
             from . import gas
             if gas.chrome(self.db).running():
                 self.gas_refresh()
+        if self.db.get_setting("mos_lk_enabled", "1") == "1" and datetime.now() >= self._next_mos:
+            try:
+                minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
+            except ValueError:
+                minutes = 30
+            self._next_mos = datetime.now() + timedelta(minutes=minutes)
+            from . import gas
+            if gas.chrome(self.db).running():
+                self.mos_refresh()
         if self.db.get_setting("phonebook_enabled", "1") == "1" and datetime.now() >= self._next_pb:
             self._next_pb = datetime.now() + timedelta(hours=6)
             from . import gas

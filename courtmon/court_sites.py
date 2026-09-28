@@ -141,6 +141,9 @@ def apply(db, region, items, add_missing=True):
                     rep["added"].append(f"{it['name']} — {it['site']}")
             continue
         matched.add(c["id"])
+        if c["platform"] == "mos-gorsud" and (c["url"] or "").strip():
+            rep["same"] += 1          # суды Москвы: сведения о делах — на портале mos-gorsud.ru, адрес не меняется
+            continue
         old_host, new_host = norm_host(c["url"]), norm_host(it["site"])
         fields = {}
         if old_host != new_host or not (c["url"] or "").strip():

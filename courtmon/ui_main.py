@@ -1078,6 +1078,10 @@ class MainWindow(QMainWindow):
         self.gas_tab = GasTab(db, self.svc)
         self.gas_tab.open_case = self.open_case_from_journal
         self.tabs.addTab(self.gas_tab, "ГАС «Правосудие»")
+        from .ui_mos import MosTab
+        self.mos_tab = MosTab(db, self.svc)
+        self.mos_tab.open_case = self.open_case_from_journal
+        self.tabs.addTab(self.mos_tab, "Мосгорсуд")
         self.tabs.addTab(CourtsTab(db, service=self.svc), "Суды")
         self.settings_tab = SettingsTab(db, self.svc)
         self.tabs.addTab(self.settings_tab, "Настройки")
@@ -1088,7 +1092,7 @@ class MainWindow(QMainWindow):
         brand = theme.is_branded()
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
-                    "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
+                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(16, 16))

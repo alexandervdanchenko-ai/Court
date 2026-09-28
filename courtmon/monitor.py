@@ -5,10 +5,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import kartoteki as K
+from . import mosgorsud as MG
 from . import sudrf
 from .paths import cases_root
 
-HEARING_RE = re.compile(r"заседани|собеседовани|подготовка дела", re.I)
+# заседания и беседы; записи описи документов и местонахождения дела (mos-gorsud.ru) заседаниями не являются
+HEARING_RE = re.compile(r"^(?!Документ:|Местонахождение).*?(?:заседани|собеседовани|подготовка дела|^беседа)", re.I | re.S)
 FINAL_RE = re.compile(r"удовлетвор|отказано|прекращено|оставлен без рассмотрения|возвращ|вынесено решение|рассмотрено", re.I)
 SUSPEND_RE = re.compile(r"приостановлен", re.I)
 
@@ -295,6 +297,14 @@ def find_all_instances(session, db, c):
         if not is_known(known, court, url, card.number) and not dup:
             out.append((court, url, card))
 
+    if any(MG.is_card_url(x["url"] or "") for x in chain):
+        try:
+            for court, url, card in mos_linked(session, db, c, known):
+                add(court, url, card)
+                have_levels.add(court["level"])
+        except sudrf.SudrfError as ex:
+            notes.append(f"mos-gorsud.ru: {ex}")
+
     for court in db.courts():
         if court["platform"] != "sudrf" or not court["url"] or not court["enabled"] and court["level"] == "district":
             continue
@@ -580,6 +590,8 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
               "site_snapshot": json.dumps(snap_new, ensure_ascii=False)}
     # суд определяется по адресу сайта (исправляет ошибочно выбранный суд)
     host_court = db.court_by_host(urlparse(card.url).netloc) or db.ensure_court(card.url, card)
+    if card.links:
+        snap_new["links"] = [list(x) for x in card.links]
     if host_court and host_court["id"] != c["court_id"]:
         fields["court_id"] = host_court["id"]
         changes.append((KIND_COURT, f"Суд уточнён по адресу сайта: было «{c['court_name'] or 'не указан'}», "
@@ -689,7 +701,12 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             if db.act_known(cid, url):
                 continue
             try:
-                save_act(name, url, sudrf.act_text(session.get(url)), url)
+                if MG.is_doc_url(url):          # mos-gorsud.ru: документ скачивается файлом (PDF, Word)
+                    path = MG.download_doc(session, url, case_folder(db.case(cid)), name, getattr(session, "browser_port", None))
+                    db.add_act(cid, name, url, str(path))
+                    changes.append((KIND_ACT, f"Опубликован документ «{name}» — сохранён в папку дела"))
+                else:
+                    save_act(name, url, sudrf.act_text(session.get(url)), url)
             except sudrf.SudrfError as e:
                 changes.append((KIND_ERROR, f"Не удалось скачать судебный акт «{name}»: {e}"))
 
@@ -713,7 +730,9 @@ def check_case(session, db, c):
     if c["url"]:
         platform = "sudrf" if "sudrf.ru" in c["url"] else ("mos-gorsud" if "mos-gorsud.ru" in c["url"] else platform)
     if platform == "mos-gorsud":
-        raise sudrf.SudrfError("Разборщик сайта mos-gorsud.ru будет подключён после получения образцов страниц.")
+        session.browser_port = _browser_port(db)
+        url = c["url"] if MG.is_card_url(c["url"] or "") else find_mos_card(session, db, c)
+        return apply_card(db, c, MG.fetch_card(session, url, session.browser_port), session)
     from . import highcourts as HC
     if HC.is_supported(c["url"]) or platform in ("vsrf", "ksrf"):
         url = c["url"] or (HC.url_for(court, (c["number"] or "").strip()) if court else "")
@@ -723,6 +742,63 @@ def check_case(session, db, c):
     url = resolve_card_url(session, db, c)
     card = sudrf.fetch_card(session, url)
     return apply_card(db, c, card, session)
+
+
+def _browser_port(db):
+    """Порт окна браузера программы (через него читаются страницы, если сайт требует проверку браузера)."""
+    try:
+        from .gas import port_of
+        return port_of(db)
+    except Exception:  # noqa — база из другого потока и т. п.
+        return None
+
+
+def find_mos_card(session, db, c):
+    """Карточка дела на mos-gorsud.ru по УИД или номеру дела (поиск портала капчи не требует)."""
+    court = court_of(db, c)
+    port = getattr(session, "browser_port", None)
+    uid = K.normalize_uid(c["uid"] or "")
+    queries = []
+    if uid:
+        queries.append(MG.search_url(uid=uid))
+    if c["number"]:
+        queries.append(MG.search_url(number=c["number"].strip(), court=court["url"] if court and MG.is_mos(court["url"] or "") else ""))
+    want_path = MG.court_path(court["url"]) if court and MG.is_mos(court["url"] or "") else ""
+    for q in queries:
+        try:
+            rows = MG.parse_search(MG.fetch(session, q, port), q)
+        except sudrf.SudrfError:
+            continue
+        rows = [r for r in rows if not want_path or MG.court_path(r[1]) == want_path] or rows
+        num = _bare(c["number"] or "")
+        exact = [r for r in rows if num and _bare(r[0]) == num]
+        if exact or (uid and len(rows) == 1):
+            return (exact or rows)[0][1]
+    raise NeedsCaptcha()
+
+
+def mos_linked(session, db, c, known):
+    """Дела других инстанций по ссылкам в карточках mos-gorsud.ru (вышестоящая / нижестоящая инстанция)."""
+    from .chains import members
+    port = getattr(session, "browser_port", None) or _browser_port(db)
+    chain, _ = members(db, c["id"])
+    todo = [x["url"] for x in chain if MG.is_card_url(x["url"] or "")]
+    seen, out = set(u.split("?")[0] for u in todo), []
+    for _ in range(6):
+        if not todo:
+            break
+        url = todo.pop(0)
+        card = MG.fetch_card(session, url, port)
+        for _label, link in card.links:
+            if link in seen:
+                continue
+            seen.add(link)
+            lc = MG.fetch_card(session, link, port)
+            court = db.mos_court(link, lc.court_name)
+            if court and not is_known(known, court, link, lc.number):
+                out.append((court, link, lc))
+            todo.append(link)
+    return out
 
 
 def add_linked_case(db, base, court, url, card):

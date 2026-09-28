@@ -21,14 +21,22 @@ DT_FMT = "yyyy-MM-dd HH:mm"
 NO_COURT = "— суд будет определён по ссылке или выберите из списка —"
 
 
+class _Row(dict):
+    """Минимальная «строка дела» для поиска карточки до сохранения дела."""
+    def keys(self):
+        return list(super().keys())
+
+
 class _Fetcher(QObject):
     done = Signal(object, str)   # карточка или None, текст ошибки
 
-    def run(self, url, court, uid, category, number=""):
+    def run(self, url, court, uid, category, number="", port=None):
         def work():
             from . import monitor, sudrf
+            from . import mosgorsud as MG
             try:
                 s = sudrf.Session()
+                s.browser_port = port
                 from . import highcourts as HC
                 if url and HC.is_supported(url) or court and court["platform"] in ("vsrf", "ksrf"):
                     target = url or HC.url_for(court, number)
@@ -36,8 +44,17 @@ class _Fetcher(QObject):
                         raise sudrf.SudrfError("Для Верховного и Конституционного Суда укажите ссылку на карточку "
                                                "(обращение) или номер производства (обращения).")
                     card = HC.fetch(s, target)
+                elif url and MG.is_card_url(url):
+                    card = MG.fetch_card(s, url, port)
                 elif url and sudrf.is_card_url(url):
                     card = sudrf.fetch_card(s, url)
+                elif (uid or number) and court and court["platform"] == "mos-gorsud":
+                    from .db import Database
+                    from .paths import db_path
+                    tdb = Database(db_path())
+                    fake = {"uid": uid, "number": number, "court_id": court["id"]}
+                    found = monitor.find_mos_card(s, tdb, _Row(fake))
+                    card = MG.fetch_card(s, found, port)
                 elif uid and court and court["url"]:
                     kart = K.for_case_any(court, category)
                     found = monitor.uid_candidates(s, court, uid, kart) if kart else []
@@ -273,7 +290,8 @@ class CaseDialog(QDialog):
             return
         self.fetch_btn.setEnabled(False)
         self.hint.setText("Загружаю карточку дела с сайта суда…")
-        self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip())
+        from .gas import port_of
+        self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip(), port_of(self.db))
 
     def _fetched(self, card, err):
         self.fetch_btn.setEnabled(True)

@@ -1,0 +1,161 @@
+"""Суды г. Москвы (mos-gorsud.ru): разбор карточек, проверка дела, другие инстанции по ссылкам, личный кабинет.
+Образцы — страницы портала от 28.09.2026 (фамилии участников и судей заменены)."""
+from pathlib import Path
+
+import pytest
+
+from courtmon import monitor, moslk
+from courtmon import mosgorsud as MG
+
+DATA = Path(__file__).parent / "data"
+CIVIL = "https://www.mos-gorsud.ru/rs/butyrskij/services/cases/civil/details/d1d73821-9df0-11f0-a75c-091555e9d5ce"
+APPEAL = "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/9c67e0d0-2e79-11f1-ba5c-6b63d60e8bb6"
+MATERIAL = "https://www.mos-gorsud.ru/rs/meshchanskij/services/cases/criminal-materials/details/ec950560-97b5-11f1-a8e7-855af7c8bce0"
+EXEC = "https://www.mos-gorsud.ru/rs/meshchanskij/services/cases/civil-exec/details/9099f3b0-b00c-11f0-8801-d108cae1f54f"
+PAGES = {CIVIL: "mos_civil.html", APPEAL: "mos_appeal.html", MATERIAL: "mos_material.html", EXEC: "mos_exec.html"}
+
+
+@pytest.fixture()
+def db(tmp_path, monkeypatch):
+    from courtmon import paths
+    from courtmon.db import Database
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "cases_root", lambda: tmp_path / "Дела")
+    return Database(tmp_path / "t.db")
+
+
+def page(url):
+    return (DATA / PAGES[url.split("?")[0]]).read_text(encoding="utf-8")
+
+
+class FakeSession:
+    browser_port = None
+
+    def __init__(self):
+        self.asked = []
+
+    def get(self, url, encoding="cp1251"):
+        self.asked.append(url)
+        return page(url)
+
+
+def test_civil_first_instance_card():
+    c = MG.parse_card(page(CIVIL), CIVIL)
+    assert c.number == "02-6633/2025" and c.uid == "77RS0003-02-2025-011439-70"
+    assert c.court_name == "Бутырский районный суд" and c.instance == "Первая инстанция"
+    assert c.info["Судья"] == "Сидорова А.А." and c.info["Дата поступления"] == "26.09.2025"
+    assert c.info["Результат рассмотрения"] == "Удовлетворено" and c.info["Дата рассмотрения"] == "23.12.2025"
+    assert c.info["Номер материала (жалобы)"] == "М-6101/2025"
+    assert c.parties == [("ИСТЕЦ", "Иванов И.И."), ("ОТВЕТЧИК", 'ООО "Ромашка"')]
+    assert c.links == [("Номер дела в суде вышестоящей инстанции", APPEAL)]
+    assert c.tabs == ["ДВИЖЕНИЕ ДЕЛА", "СУДЕБНЫЕ ЗАСЕДАНИЯ", "ДОКУМЕНТЫ"] and not c.empty_tabs
+    hearings = [e for e in c.events if monitor.HEARING_RE.search(e.name)]
+    assert len(hearings) == 6 and hearings[-1].time == "15:00" and hearings[-1].place == "зал 526"
+    assert any(e.name == "Вынесено решение" and e.basis == "Решение" for e in c.events)
+    assert any(e.name.startswith("Местонахождение дела: Направлено в апелляционную") for e in c.events)
+    assert c.acts == [("Решение от 23.12.2025", "https://www.mos-gorsud.ru/rs/butyrskij/cases/docs/content/3c466920-dffe-11f0-93b8-5f4cdae731b7")]
+    assert c.info["Исполнительный лист 1"].startswith("Бумажный исполнительный лист; ФС №046909922")
+    from courtmon import kartoteki as K
+    assert K.classify_title(c.title) == ("civil", 1)
+
+
+def test_appeal_card_and_lower_court():
+    c = MG.parse_card(page(APPEAL), APPEAL)
+    assert c.number == "33-17916/2026" and c.instance == "Апелляция" and c.court_name == "Московский городской суд"
+    assert c.info["Номер дела в первой инстанции"] == "02-6633/2025"
+    assert c.info["Суд (судебный участок) первой инстанции"] == "Бутырский районный суд"
+    assert c.info["Дата рассмотрения"] == "23.04.2026" and c.info["Результат рассмотрения"].startswith("Оставить")
+    assert c.links == [("Номер дела в суде нижестоящей инстанции", CIVIL)]
+    assert len(c.acts) == 2
+
+
+def test_material_and_exec_cards():
+    m = MG.parse_card(page(MATERIAL), MATERIAL)
+    assert m.number == "3/12-0464/2026" and m.parties == [("ЗАЯВИТЕЛЬ", "Петров П.П. (Ст. 125 УПК РФ)")]
+    assert m.info["Результат рассмотрения"] == "Отказано в принятии" and m.info["Дата рассмотрения"] == "26.08.2026"
+    assert not m.acts                                    # «Публикация запрещена» — не документ для скачивания
+    assert any(e.note == "публикация запрещена" for e in m.events)
+    from courtmon import kartoteki as K
+    assert K.classify_title(m.title) == ("material", 1)
+    x = MG.parse_card(page(EXEC), EXEC)
+    assert x.number == "13-2540/2026" and x.info["Прежний номер"] == "13-5455/2025"
+    assert x.info["Результат рассмотрения"] == "Отказано в удовлетворении"
+
+
+def test_not_a_card():
+    from courtmon.sudrf import SudrfError
+    with pytest.raises(SudrfError):
+        MG.parse_card("<html><body>Проверка браузера</body></html>", CIVIL)
+
+
+def test_check_case_resolves_moscow_court_and_downloads_documents(db, monkeypatch, tmp_path):
+    saved = []
+
+    def fake_download(session, url, folder, name, port=None):
+        p = tmp_path / (name + ".pdf"); p.write_bytes(b"%PDF"); saved.append(url); return p
+    monkeypatch.setattr(MG, "download_doc", fake_download)
+    court = db.conn.execute("SELECT * FROM courts WHERE name LIKE 'Бутырский%'").fetchone()
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "court_id": court["id"], "number": "02-6633/2025",
+                        "url": CIVIL + "?uid=77RS0003-02-2025-011439-70&formType=fullForm", "client": "Иванов И.И.",
+                        "monitored": 1, "state": "В производстве"})
+    out = monitor.check_case(FakeSession(), db, db.case(cid))
+    c = db.case(cid)
+    assert c["uid"] == "77RS0003-02-2025-011439-70" and c["judge"] == "Сидорова А.А."
+    assert c["result"] == "Удовлетворено" and c["decision_date"] == "23.12.2025" and c["state"] == "Рассмотрено"
+    court = db.court(c["court_id"])
+    assert court["name"].startswith("Бутырский") and court["platform"] == "mos-gorsud"
+    assert court["url"] == "https://www.mos-gorsud.ru/rs/butyrskij"
+    assert saved == ["https://www.mos-gorsud.ru/rs/butyrskij/cases/docs/content/3c466920-dffe-11f0-93b8-5f4cdae731b7"]
+    assert any("загружены" in x for x in out)
+    # вторая проверка — без новых изменений
+    assert not [x for x in monitor.check_case(FakeSession(), db, db.case(cid)) if not x.startswith("Проверка")]
+
+
+def test_other_instances_by_links(db, monkeypatch):
+    monkeypatch.setattr(MG, "download_doc", lambda *a, **k: Path(__file__))
+    court = db.conn.execute("SELECT * FROM courts WHERE name LIKE 'Бутырский%'").fetchone()
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "court_id": court["id"], "number": "02-6633/2025",
+                        "url": CIVIL, "client": "Иванов И.И.", "monitored": 1, "uid": "77RS0003-02-2025-011439-70"})
+    monitor.check_case(FakeSession(), db, db.case(cid))
+    monkeypatch.setattr(monitor, "uid_candidates", lambda *a, **k: [])      # сайты sudrf.ru в проверке не участвуют
+    found, _notes = monitor.find_all_instances(FakeSession(), db, db.case(cid))
+    mos = [(c["name"], u, k.number) for c, u, k in found if MG.is_mos(u)]
+    assert mos == [("Московский городской суд", APPEAL, "33-17916/2026")]
+
+
+def test_moscow_court_created_when_missing(db):
+    c = db.mos_court("https://www.mos-gorsud.ru/rs/novyj/services/cases/civil/details/x", "Новый районный суд")
+    assert c["name"] == "Новый районный суд г. Москвы" and c["platform"] == "mos-gorsud" and c["region"] == "г. Москва"
+    assert db.court_by_host("www.mos-gorsud.ru") is None      # один сайт для всех судов — по адресу раздела
+
+
+def test_lk_documents_and_petitions(db):
+    docs = MG.parse_lk_docs((DATA / "mos_lk_docs.html").read_text(encoding="utf-8"))
+    acc = MG.parse_lk_access((DATA / "mos_lk_access.html").read_text(encoding="utf-8"))
+    assert MG.lk_logged_in((DATA / "mos_lk_docs.html").read_text(encoding="utf-8"))
+    assert MG.lk_pages((DATA / "mos_lk_docs.html").read_text(encoding="utf-8")) == 6
+    d = docs[1]
+    assert d["number"] == "27023/2026" and d["court"] == "Тверской районный суд" and d["case_number"] == "02а-1053/2026"
+    assert d["status"].startswith("Приобщён к судебному делу") and d["status_case"] == "02а-1053/2026"
+    assert "/rs/tverskoj/services/cases/kas/details/" in d["status_url"]
+    assert acc[3]["status"] == "Доступ предоставлен до 22.06.2027" and "Останкинский" in acc[3]["comment"]
+    # первая загрузка — без уведомлений; затем новый статус
+    assert moslk.sync(db, "doc", docs) == [] and moslk.sync(db, "access", acc) == []
+    court = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Тверской%'").fetchone()
+    cid = db.save_case({"category": "Административное дело (КАС РФ)", "court_id": court["id"], "number": "02а-1053/2026",
+                        "monitored": 1})
+    docs[1]["status"] = "Отказано в приобщении"
+    ch = moslk.sync(db, "doc", docs)
+    assert len(ch) == 1 and ch[0][1] == cid and "Отказано в приобщении" in ch[0][2]
+    assert any("Личный кабинет" in r["kind"] for r in db.conn.execute("SELECT kind FROM changes WHERE case_id = ?", (cid,)))
+    missing = moslk.missing_cases(db)
+    assert [m["number"] for m in missing] == ["3/12-0189/2026", "М-2064/2026"]      # дело 02а-1053/2026 уже в реестре (по номеру)
+    assert all(MG.is_card_url(m["url"]) for m in missing)
+
+
+def test_batch_key_and_search_parsing():
+    from courtmon.batch import case_key
+    assert case_key(CIVIL + "?participant=x") == case_key(CIVIL.replace("www.", ""))
+    html = f'<table><tr><td><a href="{CIVIL}">02-6633/2025</a></td><td>Иванов И.И.</td></tr></table>'
+    assert MG.parse_search(html) == [("02-6633/2025", CIVIL, "02-6633/2025 Иванов И.И.")]
+    assert "uid=77RS0003" in MG.search_url(uid="77RS0003-02-2025-011439-70")

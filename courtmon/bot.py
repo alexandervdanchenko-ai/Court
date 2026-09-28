@@ -580,6 +580,15 @@ class Bot:
             from urllib.parse import urlparse
             host = urlparse(r["url"]).netloc
             court = self.db.court_by_host(host)
+            from . import mosgorsud as MG
+            if not court and MG.is_card_url(r["url"]):
+                try:
+                    card = MG.fetch_card(sudrf.Session(), r["url"])
+                except sudrf.SudrfError as ex:
+                    return self.api.send(cid, f"Не удалось открыть карточку дела: {e(ex)}")
+                court = self.db.mos_court(r["url"], card.court_name)
+                data["number"] = data["number"] or card.number
+                data["uid"] = data["uid"] or card.uid
             if not court and host.endswith("sudrf.ru"):
                 try:
                     card = sudrf.parse_card(sudrf.Session().get(r["url"]), r["url"])
@@ -589,7 +598,7 @@ class Bot:
                 self.api.send(cid, f"Суд «{e(court['name'])}» ({e(court['region'])}) добавлен в справочник автоматически.")
             if not court:
                 return self.api.send(cid, "По этой ссылке суд определить не удалось: поддерживаются сайты судов на sudrf.ru, "
-                                          "Верховного Суда (vsrf.ru) и Конституционного Суда (ksrf.ru).")
+                                          "карточки дел mos-gorsud.ru, сайты Верховного Суда (vsrf.ru) и Конституционного Суда (ksrf.ru).")
             data["court_id"] = court["id"]
             return self.ask_client(cid, data)
         self.state[cid] = {"mode": "add_court", "data": data}

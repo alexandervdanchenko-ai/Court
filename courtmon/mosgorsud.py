@@ -1,0 +1,460 @@
+"""Суды общей юрисдикции г. Москвы: портал mos-gorsud.ru.
+
+Разметка проверена на страницах от 28.09.2026:
+- карточки дел: гражданское дело первой инстанции (Бутырский районный суд), гражданское дело апелляционной
+  инстанции (Московский городской суд), материал по уголовному делу (ст. 125 УПК РФ) и заявление в порядке
+  исполнения по гражданскому делу (Мещанский районный суд);
+- личный кабинет: «Мои документы» (подача процессуальных документов в электронном виде), «Мои ходатайства»
+  (доступ к материалам судебного дела).
+
+Карточка дела: блок .card-sud (строки .row: .left — наименование, .right — значение), вкладки
+.tablist__panel («Движение дела»: история состояний и местонахождения; «Судебные заседания»; «Документы»: опись,
+исполнительные документы). Ссылки на карточки вышестоящей и нижестоящей инстанций — в строках «Номер дела в суде
+вышестоящей (нижестоящей) инстанции». Тексты документов — по ссылкам «Скачать файл» (…/cases/docs/content/…).
+
+Страницы загружаются обычным запросом; если сайт вместо страницы вернёт проверку или ошибку, а окно браузера
+программы (см. gas.py) открыто, страница читается в его фоновой вкладке.
+"""
+import base64
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote, urljoin, urlparse
+
+from bs4 import BeautifulSoup
+
+from .sudrf import CaseCard, Event, SudrfError
+
+HOST = "mos-gorsud.ru"
+BASE = "https://www.mos-gorsud.ru"
+LK_DOCS = BASE + "/lk/docs/list"
+LK_ACCESS = BASE + "/lk/access/list"
+SEARCH = BASE + "/search"
+
+# вид дела по адресу раздела (…/services/cases/<раздел>/details/…)
+SECTION_KIND = [("criminal-materials", "Материалы по уголовным делам"), ("appeal-criminal", "Уголовные дела"),
+                ("cassation-criminal", "Уголовные дела"), ("criminal", "Уголовные дела"),
+                ("kas", "Административные дела (КАС РФ)"), ("appeal-admin", "Административные дела (КАС РФ)"),
+                ("admin-offense", "Дела об административных правонарушениях"),
+                ("administrative", "Дела об административных правонарушениях"),
+                ("civil", "Гражданские дела")]
+
+
+def is_mos(url):
+    return HOST in (urlparse(url or "").netloc or "").lower()
+
+
+def is_card_url(url):
+    return is_mos(url) and "/services/cases/" in (url or "") and "/details/" in (url or "")
+
+
+def is_doc_url(url):
+    return is_mos(url) and "/docs/content/" in (url or "")
+
+
+def court_path(url):
+    """«/rs/butyrskij» или «/mgs» — раздел суда на портале."""
+    parts = [p for p in urlparse(url or "").path.split("/") if p]
+    if len(parts) >= 2 and parts[0] in ("rs", "ms"):
+        return f"/{parts[0]}/{parts[1]}"
+    if parts and parts[0] == "mgs":
+        return "/mgs"
+    return ""
+
+
+def court_url(url):
+    p = court_path(url)
+    return BASE + p if p else ""
+
+
+def section_of(url):
+    m = re.search(r"/services/cases/([\w-]+)/details/", url or "")
+    return m.group(1) if m else ""
+
+
+def instance_of(url):
+    s = section_of(url)
+    if s.startswith("appeal"):
+        return "Апелляция"
+    if s.startswith("cassation"):
+        return "Кассация"
+    return "Первая инстанция"
+
+
+def _t(el):
+    if el is None:
+        return ""
+    for x in el.select(".copy__copy, .copy__copied, .hint"):
+        x.decompose()
+    return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).replace(" ,", ",").strip()
+
+
+DATE_TAIL = re.compile(r",?\s*(\d{2}\.\d{2}\.\d{4})\s*$")
+
+
+def _split_date(value):
+    """«Удовлетворено, 23.12.2025» -> («Удовлетворено», «23.12.2025»)."""
+    m = DATE_TAIL.search(value or "")
+    if not m:
+        return (value or "").strip(), ""
+    return value[:m.start()].strip(" ,"), m.group(1)
+
+
+def _parties(right):
+    """«<p>Истец</p>Иванов И.И.<br/>…» -> [(ИСТЕЦ, Иванов И.И.), …]; текст между переводами строк — одна запись."""
+    out, role, buf = [], "", []
+
+    def flush():
+        text = re.sub(r"\s+", " ", " ".join(buf)).strip()
+        if text:
+            out.append((role or "УЧАСТНИК", text))
+        buf.clear()
+    for node in right.children:
+        name = getattr(node, "name", None)
+        if name == "p":
+            flush()
+            role = _t(node).upper()
+        elif name == "br":
+            flush()
+        else:
+            buf.append(node.get_text(" ", strip=True) if name else str(node))
+    flush()
+    return out
+
+
+def _rows(table):
+    heads = [_t(th).lower() for th in table.select("thead th")]
+    rows = []
+    for tr in table.select("tbody tr"):
+        tds = tr.find_all("td", recursive=False)
+        if not tds:
+            continue
+        rows.append(([_t(td) for td in tds], tr))
+    return heads, rows
+
+
+def _col(heads, row, *keys):
+    for i, h in enumerate(heads):
+        if any(k in h for k in keys) and i < len(row):
+            return row[i]
+    return ""
+
+
+def parse_card(html, url):
+    """Карточка дела mos-gorsud.ru -> CaseCard (те же поля, что и для сайтов sudrf.ru)."""
+    soup = BeautifulSoup(html or "", "lxml")
+    for x in soup(["script", "style", "svg", "noscript"]):
+        x.decompose()
+    box = soup.select_one(".card-sud")
+    if box is None:
+        if re.search(r"Доступ ограничен|Access denied|DDoS|проверк\w+ браузер", html or "", re.I):
+            raise SudrfError("Сайт mos-gorsud.ru запросил проверку браузера.")
+        raise SudrfError("Страница не похожа на карточку дела mos-gorsud.ru (возможно, сайт изменил разметку).")
+    card = CaseCard(url=url, layout="mos")
+    crumbs = [(_t(li), (li.find("a") or {}).get("href", "") if li.find("a") else "") for li in soup.select("ul.breadcrumb li")]
+    court = next(((t, h) for t, h in crumbs if re.search(r"\bсуд\b", t, re.I)), ("", ""))
+    card.court_name = court[0]
+    section = next((t for t, _h in crumbs if t.startswith("Информация по") and "судебным делам" not in t), "")
+    inst = instance_of(url)
+    card.instance = inst
+    kind = next((k for key, k in SECTION_KIND if key in section_of(url)), "")
+    # заголовок в том виде, в каком его понимает классификатор картотек (вид дела и инстанция)
+    card.title = f"{section or kind} — " + {"Первая инстанция": "первая инстанция", "Апелляция": "апелляция",
+                                            "Кассация": "кассация"}[inst]
+    links = []
+    for row in box.select(".row"):
+        left, right = row.select_one(".left"), row.select_one(".right")
+        if left is None or right is None:
+            continue
+        label = _t(left).replace("Cудья", "Судья")          # на сайте в слове «Судья» латинская «C»
+        a = right.find("a", href=True)
+        if label in ("Стороны", "Заявитель", "Лица", "Участники", "Подсудимый", "Лицо, в отношении которого ведется производство"):
+            parts = _parties(right)
+            if label != "Стороны" and parts and parts[0][0] == "УЧАСТНИК":
+                parts = [(label.upper(), n) for _r, n in parts]
+            card.parties += parts
+            continue
+        value = _t(right)
+        card.info[label] = value
+        if a is not None and is_card_url(urljoin(url, a["href"])):
+            links.append((label, urljoin(url, a["href"]).split("?")[0]))
+        if label.startswith("Номер дела") or label.startswith("Номер жалобы"):
+            if "связанного" in label or "инстанции" in label:
+                continue
+            main = re.split(r"\s*[∼~]\s*|\s+\(", value)
+            card.number = main[0].strip()
+            rest = value[len(main[0]):].strip(" ∼~()")
+            if rest:
+                card.info["Номер материала (жалобы)" if "∼" in value or "~" in value else "Прежний номер"] = rest.strip(" ∼~()")
+    card.links = links
+    info = card.info
+    # единые наименования сведений (как на сайтах sudrf.ru): дата поступления, судья, результат, первая инстанция
+    for k in ("Дата поступления", "Дата регистрации", "Дата поступления дела в апелляционную инстанцию",
+              "Дата поступления дела в кассационную инстанцию"):
+        if info.get(k):
+            info.setdefault("Дата поступления", info[k])
+            break
+    for k in ("Решение первой инстанции", "Результат рассмотрения", "Решение по заявлению", "Решение суда"):
+        if info.get(k):
+            res, when = _split_date(info[k])
+            if k != "Результат рассмотрения":
+                info["Результат рассмотрения"] = res
+            else:
+                info[k] = res
+            if when:
+                info["Дата рассмотрения"] = when
+            break
+    if not info.get("Дата рассмотрения"):
+        for k in ("Дата рассмотрения дела в первой инстанции", "Дата окончания"):
+            if info.get(k):
+                info["Дата рассмотрения"] = info[k]
+                break
+    lower_num = info.get("Номер дела в суде нижестоящей инстанции")
+    if lower_num:
+        info["Номер дела в первой инстанции"] = lower_num
+    lower = info.get("Суд первой инстанции, судья")
+    if lower:
+        m = re.match(r"(.+?)\s*\((.+)\)\s*$", lower)
+        info["Суд (судебный участок) первой инстанции"] = (m.group(1) if m else lower).strip()
+        if m:
+            info["Судья первой инстанции"] = m.group(2).strip()
+
+    # вкладки
+    panels = soup.select("li.tablist__panel")
+    names = {li.get("data-tab"): _t(li).upper() for li in soup.select("li.tablist__tab")}
+    states = []
+    for p in panels:
+        tab = names.get(p.get("data-tab"), "")
+        if tab:
+            card.tabs.append(tab)
+            if not p.find("table") and len(_t(p)) <= len(tab) + 40:
+                card.empty_tabs.append(tab)
+        for table in p.find_all("table"):
+            heads, rows = _rows(table)
+            h = " ".join(heads)
+            if "состояние" in h:
+                for c, _tr in rows:
+                    if c and c[0]:
+                        ev = Event(_col(heads, c, "состояние"), _col(heads, c, "дата"), basis=_col(heads, c, "основание"))
+                        card.events.append(ev)
+                        states.append(ev)
+            elif "местонахождение" in h:
+                for c, _tr in rows:
+                    if c and c[0]:
+                        card.events.append(Event("Местонахождение дела: " + _col(heads, c, "местонахождение"),
+                                                 _col(heads, c, "дата"), note=_col(heads, c, "комментарий")))
+            elif "зал" in h or "стадия" in h:
+                for c, _tr in rows:
+                    when = _col(heads, c, "дата и время", "дата")
+                    if not when:
+                        continue
+                    d, _s, tm = when.partition(" ")
+                    hall = _col(heads, c, "зал")
+                    card.events.append(Event(_col(heads, c, "стадия") or "Судебное заседание", d, tm.strip(),
+                                             f"зал {hall}" if hall else "", _col(heads, c, "результат"),
+                                             _col(heads, c, "основание"), _col(heads, c, "тип")))
+            elif "вид документа" in h:
+                for c, tr in rows:
+                    kind_ = _col(heads, c, "вид документа")
+                    when = _col(heads, c, "дата документа", "дата")
+                    if not kind_:
+                        continue
+                    a = next((x for x in tr.find_all("a", href=True) if is_doc_url(urljoin(url, x["href"]))), None)
+                    prohibited = tr.find("a", class_="jsProhibitedAct") is not None
+                    card.events.append(Event("Документ: " + kind_, when, note="публикация запрещена" if prohibited else ""))
+                    if a is not None:
+                        href = urljoin(url, a["href"])
+                        name = f"{kind_} от {when}" if when else kind_
+                        if href not in [x[1] for x in card.acts]:
+                            card.acts.append((name, href))
+            elif "серия" in h or "исполнени" in h or "бланка" in h:
+                n = 0
+                for c, _tr in rows:
+                    parts = [x for x in (_col(heads, c, "наименование"), _col(heads, c, "серия"), _col(heads, c, "номер документа"),
+                                         _col(heads, c, "статус"), _col(heads, c, "кому")) if x]
+                    if parts:
+                        n += 1
+                        card.info[f"Исполнительный лист {n}"] = "; ".join(parts)
+    # результат для материалов без строки «Решение…»: состояние на дату рассмотрения
+    if not info.get("Результат рассмотрения") and info.get("Дата рассмотрения"):
+        same = [e for e in states if e.date == info["Дата рассмотрения"] and not re.match(r"вступил|обжалован", e.name, re.I)]
+        if same:
+            info["Результат рассмотрения"] = same[-1].name
+    return card
+
+
+# ---------- загрузка страниц ----------
+def _browser_html(port, url, timeout=40):
+    """Страница через фоновую вкладку окна браузера программы (если оно открыто)."""
+    from .cdp import Chrome
+    from .gas import profile_dir
+    ch = Chrome(profile_dir(), port)
+    if not port or not ch.running():
+        return None
+    with ch.background_tab() as tab:
+        tab.navigate(url, timeout=timeout)
+        tab.wait("document.querySelector('.card-sud, table, .content') !== null", 20)
+        return tab.eval("document.documentElement.outerHTML", timeout=30) or ""
+
+
+def fetch(session, url, port=None):
+    """HTML страницы: обычный запрос, при отказе сайта — окно браузера программы."""
+    err = None
+    try:
+        html = session.get(url, encoding="utf-8")
+        if "card-sud" in html or "/services/cases/" not in url:
+            return html
+        err = SudrfError("Сайт mos-gorsud.ru вернул страницу без сведений о деле.")
+    except SudrfError as ex:
+        err = ex
+    try:
+        html = _browser_html(port, url)
+    except Exception:  # noqa
+        html = None
+    if html:
+        return html
+    raise SudrfError(f"{err}. Если сайт требует проверку браузера — откройте окно браузера программы "
+                     "(вкладка «ГАС «Правосудие»»), тогда карточки будут читаться через него.")
+
+
+def fetch_card(session, url, port=None):
+    url = url.replace("://mos-gorsud.ru", "://www.mos-gorsud.ru")
+    return parse_card(fetch(session, url, port), url.split("?")[0] if "participant=" in url else url)
+
+
+def download_doc(session, url, folder: Path, name, port=None):
+    """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу."""
+    data, ext = None, ""
+    try:
+        r = session.s.get(url, timeout=60)
+        ctype = r.headers.get("Content-Type", "")
+        if r.status_code == 200 and "text/html" not in ctype:
+            data = r.content
+            ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
+    except Exception:  # noqa
+        data = None
+    if data is None and port:
+        from .cdp import Chrome
+        from .gas import profile_dir
+        ch = Chrome(profile_dir(), port)
+        if ch.running():
+            js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
+                  " const b = new Uint8Array(await r.arrayBuffer()); let s = '';"
+                  " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
+                  " return {data: btoa(s), cd: r.headers.get('content-disposition') || '', type: r.headers.get('content-type') || ''}; })()"
+                  ) % json.dumps(url)
+            with ch.background_tab(BASE + "/") as tab:
+                tab.wait("document.readyState === 'complete'", 20)
+                res = tab.eval(js, timeout=120) or {}
+            if res.get("data") and "text/html" not in res.get("type", ""):
+                data = base64.b64decode(res["data"])
+                ext = _ext(res.get("cd", ""), res.get("type", ""))
+    if not data:
+        raise SudrfError(f"не удалось скачать документ «{name}»")
+    from .monitor import safe_name
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + (ext or ".pdf"))
+    path.write_bytes(data)
+    return path
+
+
+def _ext(cd, ctype):
+    m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", cd or "", re.I)
+    if m and "." in m.group(1):
+        return "." + m.group(1).rsplit(".", 1)[1].lower()[:5]
+    for key, e in (("pdf", ".pdf"), ("msword", ".doc"), ("wordprocessing", ".docx"), ("rtf", ".rtf"), ("zip", ".zip")):
+        if key in (ctype or ""):
+            return e
+    return ".pdf"
+
+
+# ---------- поиск ----------
+def search_url(number="", participant="", uid="", court=""):
+    """Поиск по делам на портале (форма «Поиск по судебным делам»)."""
+    q = []
+    if uid:
+        q += ["formType=fullForm", f"uid={quote(uid)}"]
+    if court:
+        q.append(f"courtAlias={quote(court_path(court).rsplit('/', 1)[-1])}")
+    if participant:
+        q.append(f"participant={quote(participant)}")
+    if number:
+        q.append(f"caseNumber={quote(number)}")
+    return SEARCH + "?" + "&".join(q)
+
+
+def parse_search(html, url=BASE):
+    """Результаты поиска: [(номер, ссылка на карточку, текст строки)]. Разбор не зависит от оформления таблицы:
+    берутся ссылки на карточки дел и текст строки, в которой они находятся."""
+    soup = BeautifulSoup(html or "", "lxml")
+    out, seen = [], set()
+    for a in soup.find_all("a", href=True):
+        href = urljoin(url, a["href"])
+        if not is_card_url(href):
+            continue
+        key = href.split("?")[0]
+        if key in seen:
+            continue
+        seen.add(key)
+        row = a.find_parent("tr") or a.parent
+        out.append((_t(a), key, _t(row)))
+    return out
+
+
+# ---------- личный кабинет ----------
+LOGGED_JS = "!!document.querySelector('a[href*=\"/lk/logout\"]')"
+
+
+def lk_logged_in(html):
+    return "/lk/logout" in (html or "")
+
+
+def parse_lk_docs(html, url=LK_DOCS):
+    """«Мои документы»: [{id, number, filed, court, party, case_number, status, status_case, status_url, comment, url}]."""
+    soup = BeautifulSoup(html or "", "lxml")
+    out = []
+    table = soup.select_one("table.docs-table")
+    if table is None:
+        return out
+    for tr in table.select("tbody tr"):
+        tds = tr.find_all("td", recursive=False)
+        if len(tds) < 6:
+            continue
+        link = tds[1].find("a", href=True)
+        st_a = tds[5].find("a", href=True)
+        status = _t(tds[5])
+        m = re.match(r"(.*?)\s*№\s*(\S+)?\s*(?:\((\d{2}\.\d{2}\.\d{4})\))?\s*$", status)
+        out.append({"id": (tr.get("data-href") or (link["href"] if link else "")).rsplit("/", 1)[-1],
+                    "number": _t(tds[1]), "filed": _t(tds[0]), "court": _t(tds[2]), "party": _t(tds[3]),
+                    "case_number": _t(tds[4]), "status": status,
+                    "status_url": urljoin(url, st_a["href"]) if st_a else "",
+                    "status_case": (_t(st_a) if st_a else (m.group(2) if m and m.group(2) else "")),
+                    "comment": _t(tds[6]) if len(tds) > 6 else "",
+                    "url": urljoin(url, link["href"]) if link else ""})
+    return out
+
+
+def parse_lk_access(html, url=LK_ACCESS):
+    """«Мои ходатайства» (доступ к материалам дела): [{id, number, filed, case_number, status, comment, url, details}]."""
+    soup = BeautifulSoup(html or "", "lxml")
+    out = []
+    table = soup.select_one("table.petition-table")
+    if table is None:
+        return out
+    for tr in table.select("tbody tr"):
+        tds = tr.find_all("td", recursive=False)
+        if len(tds) < 4:
+            continue
+        link = tds[1].find("a", href=True)
+        out.append({"id": (tr.get("data-href") or (link["href"] if link else "")).rsplit("/", 1)[-1],
+                    "number": _t(tds[1]), "filed": _t(tds[0]), "case_number": _t(tds[2]), "status": _t(tds[3]),
+                    "comment": _t(tds[4]) if len(tds) > 4 else "",
+                    "url": urljoin(url, link["href"]) if link else ""})
+    return out
+
+
+def lk_pages(html):
+    """Число страниц списка личного кабинета (по ссылкам ?page=N)."""
+    pages = [int(x) for x in re.findall(r"[?&]page=(\d+)", html or "")]
+    return max(pages) if pages else 1

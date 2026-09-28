@@ -61,6 +61,7 @@ class CaseCard:
     empty_tabs: list = field(default_factory=list)  # вкладки без данных / с сообщением о недоступности
     layout: str = "classic"  # оформление модуля на сайте суда: classic или v4 (новое)
     instance: str = None     # инстанция, если её нельзя определить по заголовку (ВС РФ, КС РФ)
+    links: list = field(default_factory=list)     # (сведение, ссылка) — карточки других инстанций (mos-gorsud.ru)
 
     def lower(self, key):
         """Сведения о рассмотрении в нижестоящем суде (апелляция, кассация)."""

@@ -77,8 +77,32 @@ def find_card_interactive(parent, db, case_id):
                                     "обращения (КС РФ) — программа найдёт его на сайте без проверочного кода.")
             return False
         return True      # сведения загрузятся при проверке по номеру
+    if court["platform"] == "mos-gorsud":
+        from PySide6.QtWidgets import QApplication
+        from . import monitor
+        from .gas import port_of
+        if not (c["uid"] or c["number"]):
+            QMessageBox.information(parent, "Нужен номер или УИД", "Укажите в карточке дела номер дела или УИД.")
+            return False
+        session = sudrf.Session()
+        session.browser_port = port_of(db)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            url = monitor.find_mos_card(session, db, c)
+        except monitor.NeedsCaptcha:
+            url = None
+        except sudrf.SudrfError as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(parent, "Ошибка", str(e)); return False
+        QApplication.restoreOverrideCursor()
+        if not url:
+            QMessageBox.information(parent, "Не найдено", "Портал mos-gorsud.ru не нашёл дело с такими реквизитами. "
+                                    "Откройте карточку дела на портале и вставьте её адрес в карточку дела в программе.")
+            return False
+        db.update_case_fields(case_id, url=url)
+        return True
     if court["platform"] != "sudrf":
-        QMessageBox.information(parent, "Пока недоступно", "Поиск на mos-gorsud.ru будет подключён после получения образцов страниц.")
+        QMessageBox.information(parent, "Пока недоступно", "Поиск на сайте этого суда пока не поддерживается.")
         return False
     kart = K.for_case(db, c["category"], court["level"])
     if not kart:

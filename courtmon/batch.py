@@ -17,6 +17,8 @@ def case_key(url):
     p = urlparse(url)
     q = parse_qs(p.query)
     host = p.netloc.lower().replace("--", ".").removeprefix("www.")
+    if host == "mos-gorsud.ru":
+        return f"{host}|{p.path.rstrip('/')}"
     ident = (q.get("case_id") or q.get("case_uid") or q.get("_uid") or [p.path + p.query])[0]
     return f"{host}|{ident}"
 
@@ -71,7 +73,11 @@ def _add_one(db, session, it, url, defaults):
     host = urlparse(url).netloc.lower()
     from . import highcourts as HC
     try:
-        card = HC.fetch(session, url) if HC.is_supported(url) else sudrf.fetch_card(session, url)
+        from . import mosgorsud as MG
+        if MG.is_card_url(url):
+            card = MG.fetch_card(session, url, getattr(session, "browser_port", None))
+        else:
+            card = HC.fetch(session, url) if HC.is_supported(url) else sudrf.fetch_card(session, url)
         url = card.url or url
     except sudrf.SudrfError as ex:
         return (url, f"ошибка: {ex}", "", "", None)
@@ -116,8 +122,15 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
         from . import highcourts as HC
         if HC.is_supported(url):
             groups.setdefault(host, []).append((i, it, url)); continue
+        from . import mosgorsud as MG
+        if MG.is_mos(url):
+            if not MG.is_card_url(url):
+                results[i] = (url, "это не ссылка на карточку дела mos-gorsud.ru (откройте страницу дела и скопируйте её адрес)",
+                              "", "", None)
+                continue
+            groups.setdefault("mos-gorsud.ru", []).append((i, it, url)); continue
         if not host.endswith("sudrf.ru"):
-            results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru", "", "", None); continue
+            results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru или mos-gorsud.ru", "", "", None); continue
         if not sudrf.is_card_url(url):
             results[i] = (url, "это не ссылка на карточку дела (откройте на сайте суда страницу самого дела и скопируйте её адрес)", "", "", None)
             continue
@@ -127,6 +140,7 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
     def work(group):
         gdb = Database(db_path())
         session = sudrf.Session()
+        session.browser_port = monitor._browser_port(gdb)
         for i, it, url in group:
             if stop():
                 results[i] = (url, "не обработано (остановлено)", "", "", None)
