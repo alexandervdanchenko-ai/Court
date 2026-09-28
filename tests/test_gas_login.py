@@ -1,6 +1,7 @@
 """Вход в ГАС «Правосудие» по логину и паролю Госуслуг: одноразовые коды и пошаговое заполнение форм входа
 (на упрощённых копиях страниц ej.sudrf.ru и esia.gosuslugi.ru, в браузере без окна)."""
 import http.server
+import json
 import shutil
 import socket
 import threading
@@ -331,3 +332,41 @@ def test_mos_lk_login_through_gosuslugi_and_role(browser):
         srv.shutdown()
     assert ok, msg
     assert chosen and chosen[-1].endswith("role=3")          # выбрана роль из настроек
+
+
+def test_mos_portal_pages_through_program_browser(browser, monkeypatch, tmp_path):
+    """mos-gorsud.ru: карточка, которую портал формирует в браузере, и проверка «Я не робот» (её «проходит» страница
+    сама через 3 секунды — как если бы её прошёл пользователь) читаются через окно браузера программы."""
+    from courtmon import actionlog, mosgorsud as MG, sudrf
+    monkeypatch.setattr(actionlog, "reports_dir", lambda: tmp_path / "reports")
+    card = (Path(__file__).parent / "data" / "mos_civil.html").read_text(encoding="utf-8")
+    body = card[card.index("<body>") + 6:card.index("</body>")]
+    dynamic = ("<html><body><main class='content'>Загрузка…</main><script>setTimeout(() => {document.body.innerHTML = "
+               + json.dumps(body) + "}, 1500)</script></body></html>")
+    captcha = ("<html><body><iframe title='SmartCaptcha checkbox'></iframe><p>Я не робот</p><script>setTimeout(() => "
+               "{document.body.innerHTML = " + json.dumps(body) + "}, 3000)</script></body></html>")
+    pages = {"/rs/butyrskij/services/cases/civil/details/a1": dynamic, "/rs/butyrskij/services/cases/civil/details/a2": captcha}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            b = pages.get(self.path, "<html><body>нет</body></html>").encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    class NoRequests:
+        def get(self, url, encoding="cp1251"):
+            raise sudrf.SudrfError("обычный запрос отклонён")
+    try:
+        c = MG.parse_card(MG.fetch(NoRequests(), base + "/rs/butyrskij/services/cases/civil/details/a1", browser.port),
+                          "https://www.mos-gorsud.ru/rs/butyrskij/services/cases/civil/details/a1")
+        assert c.number == "02-6633/2025"
+        html = MG.fetch(NoRequests(), base + "/rs/butyrskij/services/cases/civil/details/a2", browser.port)
+        assert "card-sud" in html
+    finally:
+        srv.shutdown()

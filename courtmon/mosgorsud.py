@@ -285,39 +285,120 @@ def parse_card(html, url):
 
 
 # ---------- загрузка страниц ----------
-def _browser_html(port, url, timeout=40):
-    """Страница через фоновую вкладку окна браузера программы (если оно открыто)."""
+READY_JS = {
+    "card": "document.querySelector('.card-sud')",
+    "search": "document.querySelector('table.search-form__table') || /Ничего не найдено|не найдено/i.test(document.body.innerText)",
+    "other": "document.readyState === 'complete' && document.body && document.body.innerText.length > 200",
+}
+CAPTCHA_JS = ("!!document.querySelector('iframe[title*=\"SmartCaptcha\"], iframe[src*=\"smartcaptcha\"], .smart-captcha') "
+              "|| /Я не робот|подтвердите, что вы не робот|проверк\\w* браузер/i.test(document.body ? document.body.innerText : '')")
+
+
+def _kind(url):
+    if "/services/cases/" in url and "/details/" in url:
+        return "card"
+    if "/search" in url:
+        return "search"
+    return "other"
+
+
+def _good(html, kind):
+    if kind == "card":
+        return "card-sud" in html
+    if kind == "search":
+        return "search-form__table" in html or bool(re.search(r"Ничего не найдено|не найдено", html))
+    return bool(html)
+
+
+def _browser_html(port, url, timeout=40, visible_wait=120):
+    """Страница через окно браузера программы: сначала в фоновой вкладке; если портал показывает проверку
+    «Я не робот» (Yandex SmartCaptcha), страница открывается на переднем плане и программа ждёт, пока вы её пройдёте."""
     from .cdp import Chrome
     from .gas import profile_dir
     ch = Chrome(profile_dir(), port)
     if not port or not ch.running():
         return None
+    kind = _kind(url)
+    ready = READY_JS[kind]
     with ch.background_tab() as tab:
         tab.navigate(url, timeout=timeout)
-        tab.wait("document.querySelector('.card-sud, table, .content') !== null", 20)
-        return tab.eval("document.documentElement.outerHTML", timeout=30) or ""
+        ok = tab.wait(ready, 25)
+        html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
+        if ok and _good(html, kind):
+            return html
+        captcha = tab.eval(CAPTCHA_JS)
+    if not captcha:
+        _snapshot_html(html, url, "страница без сведений")
+        return html
+    with ch.tab(url, url) as t:                  # проверка «Я не робот»: пройти её может только человек
+        t.call("Page.bringToFront")
+        if t.wait(ready, visible_wait):
+            return t.eval("document.documentElement.outerHTML", timeout=30) or ""
+        html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
+    _snapshot_html(html, url, "проверка «Я не робот» не пройдена")
+    raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера программы "
+                     "и повторите")
+
+
+def _snapshot_html(html, url, what):
+    """Копия страницы в папку «Отчёты об ошибках» — для разбора, если портал ответил не так, как ожидалось."""
+    try:
+        from . import actionlog
+        folder = actionlog.reports_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"mos-gorsud {what} {datetime.now():%Y-%m-%d %H-%M-%S}.html"
+        path.write_text(f"<!-- {url} -->\n" + (html or ""), encoding="utf-8")
+        actionlog.record(f"mos-gorsud.ru: {what}; копия страницы — {path.name}")
+    except Exception:  # noqa
+        pass
 
 
 def fetch(session, url, port=None):
-    """HTML страницы: обычный запрос, при отказе сайта — окно браузера программы."""
-    err = None
+    """HTML страницы. Если окно браузера программы открыто, страница читается через него (портал формирует часть
+    страниц в браузере и может запросить проверку «Я не робот»); иначе — обычным запросом."""
+    kind = _kind(url)
+    errors = []
+    browser = False
+    if port:
+        try:
+            from .cdp import Chrome
+            from .gas import profile_dir
+            browser = Chrome(profile_dir(), port).running()
+        except Exception:  # noqa
+            browser = False
+    if browser:
+        try:
+            html = _browser_html(port, url)
+            if html and _good(html, kind):
+                return html
+            errors.append("окно браузера: страница не содержит сведений")
+        except SudrfError:
+            raise
+        except Exception as ex:  # noqa
+            errors.append(f"окно браузера: {ex}")
     try:
         html = session.get(url, encoding="utf-8")
-        if "card-sud" in html or "search-form__table" in html or ("/services/cases/" not in url and "/search" not in url):
+        if _good(html, kind):
             return html
-        if "/search" in url and ("Ничего не найдено" in html or "не найдено" in html):
-            return html
-        err = SudrfError("Сайт mos-gorsud.ru вернул страницу без сведений о деле.")
+        errors.append("портал вернул страницу без сведений (вероятно, проверку «Я не робот»)")
+        _snapshot_html(html, url, "ответ без сведений")
     except SudrfError as ex:
-        err = ex
-    try:
-        html = _browser_html(port, url)
-    except Exception:  # noqa
-        html = None
-    if html:
-        return html
-    raise SudrfError(f"{err}. Если сайт требует проверку браузера — откройте окно браузера программы "
-                     "(вкладка «ГАС «Правосудие»»), тогда карточки будут читаться через него.")
+        errors.append(str(ex))
+    if port and not browser:
+        # обычный запрос не дал сведений — открываем окно браузера программы и читаем страницу через него
+        try:
+            from .cdp import Chrome
+            from .gas import profile_dir
+            Chrome(profile_dir(), port).launch("about:blank")
+            html = _browser_html(port, url)
+            if html and _good(html, kind):
+                return html
+            errors.append("окно браузера: страница не содержит сведений")
+        except SudrfError:
+            raise
+        except Exception as ex:  # noqa
+            errors.append(f"окно браузера не открылось: {ex}")
+    raise SudrfError("mos-gorsud.ru: " + "; ".join(errors) + ". Копия ответа портала сохранена в папке «Отчёты об ошибках».")
 
 
 def fetch_card(session, url, port=None):
