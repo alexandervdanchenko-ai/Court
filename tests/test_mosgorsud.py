@@ -179,3 +179,47 @@ def test_find_mos_card_by_number(db):
     s = S()
     url = monitor.find_mos_card(s, db, {"uid": "", "number": "Ж-36890/2026", "court_id": court["id"]})
     assert url.endswith("/87414060-6ec1-11f1-97fb-77771f71df69") and "caseNumber=" in s.asked[0]
+
+
+def test_batch_add_by_search_links(db, monkeypatch, tmp_path):
+    """Пакетное добавление по ссылкам на поиск портала (…/search?query=УИД или номер) и по УИД без ссылки."""
+    from courtmon import batch, paths, sudrf
+    monkeypatch.setattr(paths, "db_path", lambda: tmp_path / "t.db")
+    monkeypatch.setattr(MG, "download_doc", lambda *a, **k: Path(__file__))
+    results_page = ('<table class="search-form__table"><thead><tr><th>№ дела</th><th>Стороны</th></tr></thead><tbody>'
+                    f'<tr><td><a href="{CIVIL}?participant=x">02-6633/2025</a></td><td></td></tr>'
+                    f'<tr><td><a href="{APPEAL}">33-17916/2026</a> (Ж-18170/2026)</td><td></td></tr></tbody></table>')
+
+    class S(FakeSession):
+        def get(self, url, encoding="cp1251"):
+            self.asked.append(url)
+            if "/search" in url:
+                return results_page if ("uid=77RS0003" in url or "caseNumber=02-6633" in url) else "<html>Ничего не найдено</html>"
+            return page(url)
+    monkeypatch.setattr(sudrf, "Session", S)
+    text = ("https://mos-gorsud.ru/search?query=77RS0003-02-2025-011439-70 ; Иванов И.И.\n"
+            "https://mos-gorsud.ru/search?query=02-6633/2025\n"
+            "https://mos-gorsud.ru/search?query=0046\n"
+            "77RS0003-02-2025-011439-70\n")
+    items = batch.parse_lines(text)
+    assert len(items) == 4 and items[3]["url"].endswith("query=77RS0003-02-2025-011439-70")
+    res = batch.add_many(db, items, {"status": "", "client": "", "monitored": True}, workers=1)
+    assert res[0][1] == "добавлено (02-6633/2025, 33-17916/2026)", res
+    assert res[1][1].startswith("уже в реестре") and res[3][1].startswith("повтор") or res[3][1].startswith("уже в реестре")
+    assert "ничего не найдено" in res[2][1]
+    from courtmon.db import Database
+    d = Database(tmp_path / "t.db")
+    cases = {c["number"]: c for c in d.cases()}
+    assert set(cases) == {"02-6633/2025", "33-17916/2026"} and cases["02-6633/2025"]["client"] == "Иванов И.И."
+    assert d.court(cases["33-17916/2026"]["court_id"])["name"] == "Московский городской суд"
+
+
+def test_moscow_courts_outside_portal_stay_on_sudrf(tmp_path):
+    from courtmon.db import Database
+    d = Database(tmp_path / "x.db")
+    d.conn.execute("INSERT INTO courts(name, region, platform, url, level) VALUES "
+                   "('Второй кассационный суд общей юрисдикции (Город Москва)', 'г. Москва', 'mos-gorsud', 'https://2kas.sudrf.ru', 'cassation')")
+    d.set_setting("mos_platform_v2", "0"); d.conn.commit()
+    d._migrate_mos()
+    assert d.conn.execute("SELECT platform FROM courts WHERE name LIKE 'Второй кассационный суд общей юрисдикции (Город%'").fetchone()[0] == "sudrf"
+    assert d.conn.execute("SELECT platform FROM courts WHERE name LIKE 'Бутырский%'").fetchone()[0] == "mos-gorsud"

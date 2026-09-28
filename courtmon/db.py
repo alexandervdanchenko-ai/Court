@@ -202,12 +202,20 @@ class Database:
         self._migrate_mos()
         self.conn.commit()
 
+    MOS_PORTAL = ("(name LIKE '%районный суд%' AND name NOT LIKE '%военн%') OR name = 'Московский городской суд'")
+
     def _migrate_mos(self):
         if self.get_setting("mos_platform_v1") != "1":
-            # суды г. Москвы публикуют сведения о делах на портале mos-gorsud.ru (адрес раздела суда уточняется
-            # по первой загруженной карточке дела)
-            self.conn.execute("UPDATE courts SET platform = 'mos-gorsud' WHERE region = 'г. Москва' AND platform = 'sudrf'")
+            # районные суды г. Москвы и Московский городской суд публикуют сведения о делах на портале mos-gorsud.ru
+            # (адрес раздела суда уточняется по первой загруженной карточке дела)
+            self.conn.execute(f"UPDATE courts SET platform = 'mos-gorsud' WHERE region = 'г. Москва' AND platform = 'sudrf' "
+                              f"AND ({self.MOS_PORTAL})")
             self.set_setting("mos_platform_v1", "1")
+        if self.get_setting("mos_platform_v2") != "1":
+            # исправление версий 0.25–0.26: кассационный, военные и другие суды г. Москвы остаются на sudrf.ru
+            self.conn.execute(f"UPDATE courts SET platform = 'sudrf' WHERE platform = 'mos-gorsud' AND url LIKE '%sudrf.ru%' "
+                              f"AND NOT ({self.MOS_PORTAL})")
+            self.set_setting("mos_platform_v2", "1")
 
     def _migrate(self):
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}

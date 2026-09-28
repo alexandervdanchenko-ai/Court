@@ -10,6 +10,7 @@ from . import monitor, sudrf
 
 URL_RE = re.compile(r"https?://[^\s<>\"';|]+", re.I)
 SEP_RE = re.compile(r"\s*[;\t|]\s*")
+UID77_RE = re.compile(r"\b77[A-ZА-Я]{2}\d{4}-\d{2}-\d{4}-\d{6}-\d{2}\b", re.I)
 
 
 def case_key(url):
@@ -18,7 +19,10 @@ def case_key(url):
     q = parse_qs(p.query)
     host = p.netloc.lower().replace("--", ".").removeprefix("www.")
     if host == "mos-gorsud.ru":
-        return f"{host}|{p.path.rstrip('/')}"
+        from . import mosgorsud as MG
+        if MG.is_card_url(url):
+            return f"{host}|{p.path.rstrip('/')}"
+        return f"{host}|{p.path.rstrip('/')}?{p.query}"          # ссылки на поиск различаются запросом
     ident = (q.get("case_id") or q.get("case_uid") or q.get("_uid") or [p.path + p.query])[0]
     return f"{host}|{ident}"
 
@@ -30,6 +34,9 @@ def parse_lines(text):
     for line in (text or "").splitlines():
         m = URL_RE.search(line)
         if not m:
+            u = UID77_RE.search(line)
+            if u:          # УИД суда г. Москвы без ссылки — поиск на портале mos-gorsud.ru
+                items.append({"url": "https://mos-gorsud.ru/search?query=" + u.group(0).upper(), "client": "", "status": ""})
             continue
         url = m.group(0).rstrip(".,)")
         after = line[m.end():]
@@ -99,6 +106,45 @@ def _add_one(db, session, it, url, defaults):
     return (url, "добавлено", court["name"] if court else "", card.number, cid)
 
 
+MAX_FOUND = 8      # по одной ссылке на поиск добавляется не больше стольких дел (иначе запрос слишком общий)
+
+
+def _add_by_query(db, session, it, url, defaults, added, lock):
+    """Ссылка на поиск mos-gorsud.ru (…/search?query=номер или УИД): дела находятся поиском портала и добавляются.
+    По УИД добавляются все найденные производства (инстанции), по номеру — совпадающие с ним."""
+    from . import mosgorsud as MG
+    try:
+        rows = MG.resolve_query(session, MG.query_of(url), getattr(session, "browser_port", None))
+    except sudrf.SudrfError as ex:
+        return (url, f"ошибка поиска на портале: {ex}", "", "", None)
+    if not rows:
+        return (url, "на портале mos-gorsud.ru ничего не найдено", "", "", None)
+    if len(rows) > MAX_FOUND:
+        return (url, f"найдено дел: {len(rows)} — запрос слишком общий, укажите полный номер (с годом) или УИД", "", "", None)
+    ok, have, errors, first = [], [], [], None
+    for r in rows:
+        key = case_key(r["url"])
+        with lock:
+            dup = key in added
+            added.add(key)
+        if dup:
+            have.append(r["number"]); continue
+        res = _add_one(db, session, it, r["url"], defaults)
+        if res[1].startswith("добавлено"):
+            ok.append(r["number"]); first = first or res
+        else:
+            errors.append(f"{r['number']}: {res[1]}")
+    parts = []
+    if ok:
+        parts.append(f"добавлено ({', '.join(ok)})")
+    if have:
+        parts.append(f"уже в реестре: {', '.join(have)}")
+    if errors:
+        parts.append("; ".join(errors))
+    court, number, cid = (first[2], first[3], first[4]) if first else ("", ", ".join(have), None)
+    return (url, "; ".join(parts) or "ничего не добавлено", court, number, cid)
+
+
 def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda: False, workers=6):
     """Добавляет дела; возвращает результаты в порядке списка (ссылка, итог, суд, номер, id дела).
     Повторы пропускаются. Ссылки на разные сайты обрабатываются одновременно, на один сайт — по очереди."""
@@ -124,7 +170,7 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
             groups.setdefault(host, []).append((i, it, url)); continue
         from . import mosgorsud as MG
         if MG.is_mos(url):
-            if not MG.is_card_url(url):
+            if not MG.is_card_url(url) and not MG.query_of(url):
                 results[i] = (url, "это не ссылка на карточку дела mos-gorsud.ru (откройте страницу дела и скопируйте её адрес)",
                               "", "", None)
                 continue
@@ -136,6 +182,7 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
             continue
         groups.setdefault(host.replace("--", "."), []).append((i, it, url))
     total, done, lock = len(items), [sum(1 for r in results if r)], threading.Lock()
+    added = set(known)          # карточки, уже имеющиеся в реестре или добавленные в этом пакете
 
     def work(group):
         gdb = Database(db_path())
@@ -148,6 +195,12 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
             with lock:
                 done[0] += 1
                 progress(done[0], total, url)
+            from . import mosgorsud as MG
+            if MG.is_mos(url) and not MG.is_card_url(url):
+                results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock)
+                continue
+            with lock:
+                added.add(case_key(url))
             results[i] = _add_one(gdb, session, it, url, defaults)
 
     if groups:

@@ -441,6 +441,44 @@ def parse_search(html, url=BASE):
     return out
 
 
+UID_RE = re.compile(r"^\d{2}[A-ZА-Я]{2}\d{4}-\d{2}-\d{4}-\d{6}-\d{2}$", re.I)
+
+
+def query_of(url):
+    """Запрос из ссылки на поиск портала: …/search?query=…, ?uid=…, ?caseNumber=…, ?participant=…"""
+    from urllib.parse import parse_qs
+    if not is_mos(url) or "/search" not in (url or ""):
+        return ""
+    q = parse_qs(urlparse(url).query)
+    for k in ("query", "uid", "caseNumber", "participant"):
+        v = (q.get(k) or [""])[0].strip()
+        if v:
+            return v
+    return ""
+
+
+def _bare(n):
+    return re.sub(r"\s+", "", (n or "").lower())
+
+
+def resolve_query(session, query, port=None):
+    """Дела по запросу быстрого поиска: УИД — все производства с этим УИД; номер дела — совпадающие номера
+    (полный номер или его начало без года: «10-10615» → 10-10615/2025 и т. п.). Возвращает строки результатов поиска."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    if UID_RE.match(query):
+        return search(session, port, uid=query.upper())
+    rows = search(session, port, number=query)
+    q = _bare(query)
+    exact = [r for r in rows if q in (_bare(r["number"]), _bare(r["alt"]))]
+    if exact:
+        return exact
+    prefix = [r for r in rows if any(_bare(x).startswith(q + "/") or _bare(x).startswith(q)
+                                     for x in (r["number"], r["alt"]) if x)]
+    return prefix or rows
+
+
 def search(session, port=None, **criteria):
     """Поиск на портале: все страницы результатов (по 500 записей)."""
     out, page = [], 1
