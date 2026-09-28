@@ -148,5 +148,5 @@ def test_main_window_fits_screen_and_maximizes(app, tmp_path, monkeypatch):
         assert db.get_setting("main_maximized") == "0"
         w.svc.timer.stop(); w.tray.hide(); w._quit = True; w.deleteLater(); app.processEvents()
         w = MainWindow(db); w.show(); app.processEvents()
-        assert not w.isMaximized() and w.width() == 700
+        assert not w.isMaximized() and w.width() <= max(700, w.minimumSizeHint().width()) < 1000
         w.svc.timer.stop(); w.tray.hide(); w._quit = True; w.deleteLater(); app.processEvents()

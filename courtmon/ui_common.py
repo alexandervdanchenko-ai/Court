@@ -83,7 +83,10 @@ def wrap_rows(root, min_width=460):
                 continue
         except RuntimeError:
             continue
-        parent = lay.parent()
+        try:
+            parent = lay.parent()
+        except RuntimeError:
+            continue
         widgets, ok = [], True
         for i in range(lay.count()):
             it = lay.itemAt(i)
@@ -124,7 +127,10 @@ def wrap_rows(root, min_width=460):
             box = QWidget(); box.setLayout(flow)
             box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
             parent.insertWidget(idx, box)
-            lay.deleteLater()
+            try:
+                lay.deleteLater()
+            except RuntimeError:        # раскладка уже удалена вместе с объектом Python
+                pass
         else:
             _trash.append(QWidget()); _trash[-1].setLayout(lay)     # старая раскладка отсоединяется от окна
             parent.setLayout(flow)
