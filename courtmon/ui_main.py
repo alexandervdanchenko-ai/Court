@@ -45,7 +45,12 @@ COLUMNS = [
     ("check", "Проверка", True, 70),
     # добавлено в 0.14.0
     ("deadline", "Ближайший срок", True, 130),
+    # добавлено в 0.27.0
+    ("groups", "Группы", False, 150),
 ]
+
+GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
+GROUP_ROLE = Qt.UserRole + 1      # ключ группы в строке-заголовке группы
 
 STATE_FILTERS = [
     ("active", "Все, кроме архива"),
@@ -146,6 +151,7 @@ class CasesTab(QWidget):
                            ("Телефоны суда", self.phonebook),
                            ("Найти во всех инстанциях", self.find_appeal),
                            ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
+                           ("Группы дела…", self.group_menu_here),
                            (None, None), ("В архив / из архива", self.toggle_archive),
                            (None, None), ("Поиск дел по фамилии", self.search_cases)]:
             if text is None:
@@ -170,13 +176,22 @@ class CasesTab(QWidget):
             self.sort_f.addItem(label, key)
         self.sort_f.setToolTip("Порядок строк; также можно щёлкнуть по заголовку любого столбца")
         self.sort_f.currentIndexChanged.connect(self._apply_sort)
+        self.group_f = QComboBox()
+        for key, label in GROUP_MODES:
+            self.group_f.addItem(label, key)
+        self.group_f.setToolTip("Группировка строк: по доверителям или по группам дел, созданным вами "
+                                "(правая кнопка мыши на деле — «Добавить в группу»). Щелчок по заголовку группы "
+                                "сворачивает и разворачивает её.")
+        self.group_f.setCurrentIndex(max(0, self.group_f.findData(self.db.get_setting("cases_group_mode") or "none")))
+        self.group_f.currentIndexChanged.connect(self._group_mode_changed)
         self.filter.setMinimumWidth(220)
-        for cb in (self.cat, self.state_f, self.sort_f):
+        for cb in (self.cat, self.state_f, self.sort_f, self.group_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); cb.setMinimumContentsLength(16)
         fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.is_branded() else (4, 2, 4, 2)))
         fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
         fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
         fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
+        fl.addWidget(QLabel("Группировать:")); fl.addWidget(self.group_f, 1)
 
         self.table = QTableWidget(0, len(CASE_COLUMNS))
         self.table.setHorizontalHeaderLabels(CASE_COLUMNS)
@@ -198,6 +213,9 @@ class CasesTab(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.doubleClicked.connect(self.edit_case)
+        self.table.cellClicked.connect(self._cell_clicked)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.table_menu)
         for i, col in enumerate(COLUMNS):
             self.table.setColumnWidth(i, col[3])
             self.table.setColumnHidden(i, not col[2])
@@ -241,6 +259,7 @@ class CasesTab(QWidget):
                                            ("Поиск дел по фамилии", self.search_cases, "search")])
             pane.add_group("Связи", [("Связать с делом…", self.link_case, "link"),
                                      ("Отвязать от цепочки", self.unlink_case, "unlink"),
+                                     ("Добавить в группу…", self.group_menu_here, "add_many"),
                                      ("В архив / из архива", self.toggle_archive, "archive")])
             pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
                                             ("Открыть на сайте суда", self.open_url, "web"),
@@ -275,6 +294,7 @@ class CasesTab(QWidget):
         past = last_hearings(self.db)
         rows = []
         sf = self.state_f.currentData()
+        groups_of = self.db.groups_by_case()
         for c in allc:
             if cat and c["category"] != cat:
                 continue
@@ -287,8 +307,8 @@ class CasesTab(QWidget):
                 continue
             if sf not in ("active", "control", "failed", "all") and st != sf:
                 continue
-            hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
-                                                      "result", "opponent")).lower()
+            hay = " ".join([str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
+                                                       "result", "opponent")] + [g for _i, g in groups_of.get(c["id"], [])]).lower()
             if text and text not in hay:
                 continue
             rows.append(c)
@@ -309,12 +329,23 @@ class CasesTab(QWidget):
             if sizes[key] > 1 and key not in colors:
                 colors[key] = QColor(theme.tint(pastel(n))); n += 1
         self.table.setSortingEnabled(False)
-        self.table.setRowCount(len(rows))
+        self.table.clearSpans()
         now = QDateTime.currentDateTime()
         from . import theme  # noqa: F811
         spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
         empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
-        for r, c in enumerate(rows):
+        layout = self._group_layout(rows, groups_of, spec, empty)
+        self.table.setRowCount(len(layout))
+        collapsed = self._collapsed()
+        hidden_rows, cur_key = set(), None
+        for r, entry in enumerate(layout):
+            if entry[0] == "h":
+                cur_key = entry[1]
+                self._header_row(r, entry, cur_key in collapsed)
+                continue
+            c = entry[1]
+            if cur_key is not None and cur_key in collapsed:
+                hidden_rows.add(r)
             k = chain_of[c["id"]]
             dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
             hearing = dt.toString("dd.MM.yyyy HH:mm") if dt is not None and dt.isValid() else (c["next_hearing"] or "")
@@ -346,6 +377,8 @@ class CasesTab(QWidget):
                 "result": (c["result"], (c["result"] or "").lower()),
                 "opponent": (c["opponent"] or defendant(c["parties"]), (c["opponent"] or defendant(c["parties"]) or "").lower()),
                 "check": (CHECK_MARKS.get(c["check_status"] or "", ("", None))[0], c["check_status"] or ""),
+                "groups": (", ".join(g for _i, g in groups_of.get(c["id"], [])),
+                           ", ".join(g for _i, g in groups_of.get(c["id"], [])).lower() or "~"),
                 "deadline": ((f"{DL.fmt(DL.parse_date(near[c['id']]['due_date']))} {near[c['id']]['title'].split()[0].lower()}"
                               if c["id"] in near else ""),
                              near[c["id"]]["due_date"] if c["id"] in near else "9999"),
@@ -398,8 +431,14 @@ class CasesTab(QWidget):
             if basis.get(c["id"]) == "heur":
                 self.table.item(r, 3).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
                                                  "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
-        self.table.setSortingEnabled(True)
-        self._apply_sort(refresh=False)
+        for r in range(self.table.rowCount()):
+            self.table.setRowHidden(r, r in hidden_rows)
+        if self._grouping():
+            # в режиме группировки порядок строк задаётся группами (внутри группы — по списку «Порядок»)
+            self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
+        else:
+            self.table.setSortingEnabled(True)
+            self._apply_sort(refresh=False)
         if not rows:
             self.empty.show_text("Дел пока нет\nДобавьте первое дело кнопкой «Добавить дело» (Ctrl+N)."
                                  if not allc else "Ничего не найдено\nНет дел, подходящих под условия отбора. "
@@ -417,6 +456,192 @@ class CasesTab(QWidget):
                 if d is not None and d.isValid() and d >= now and now.daysTo(d) <= 7:
                     week += 1
             self.on_stats(len(live), week, failed)
+
+    # ---------- группировка ----------
+    def _grouping(self):
+        return self.group_f.currentData() if self.group_f.currentData() in ("client", "group") else None
+
+    def _group_mode_changed(self, *_):
+        self.db.set_setting("cases_group_mode", self.group_f.currentData())
+        self.refresh()
+
+    def _collapsed(self):
+        import json
+        try:
+            return {tuple(x) for x in json.loads(self.db.get_setting("cases_groups_collapsed") or "[]")}
+        except (ValueError, TypeError):
+            return set()
+
+    def _set_collapsed(self, keys):
+        import json
+        self.db.set_setting("cases_groups_collapsed", json.dumps(sorted([list(k) for k in keys], key=str),
+                                                                 ensure_ascii=False))
+
+    def _group_layout(self, rows, groups_of, spec, empty):
+        """Строки таблицы: [("h", ключ, заголовок, дела)] и [("c", дело)]. Без группировки — только дела."""
+        mode = self._grouping()
+        if not mode:
+            return [("c", c) for c in rows]
+        from . import groups as G
+        if mode == "client":
+            parts = G.by_client(rows)
+        else:
+            text_filter = bool(self.filter.text().strip())
+            allg = [] if text_filter else [(g["id"], g["name"]) for g in self.db.case_groups()]
+            parts = G.by_group(rows, groups_of, allg)
+        if spec[2] in ("entry", "decided"):      # внутри группы — по выбранному порядку, иначе — по цепочкам
+            field = "entry_date" if spec[2] == "entry" else "decision_date"
+            for _k, _t, items in parts:
+                items.sort(key=lambda c: date_key(c[field], empty), reverse=spec[3] == Qt.DescendingOrder)
+        out = []
+        for key, title, items in parts:
+            out.append(("h", key, title, items))
+            out += [("c", c) for c in items]
+        return out
+
+    def _header_row(self, r, entry, collapsed):
+        from . import theme
+        _h, key, title, items = entry
+        n = len(items)
+        word = "дело" if n % 10 == 1 and n % 100 != 11 else "дела" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "дел"
+        near = sorted(c["next_hearing"] for c in items if c["next_hearing"]
+                      and c["next_hearing"] >= QDateTime.currentDateTime().toString(DT_FMT))
+        extra = ""
+        if near:
+            dt = QDateTime.fromString(near[0], DT_FMT)
+            extra = f" · ближайшее заседание {dt.toString('dd.MM.yyyy HH:mm') if dt.isValid() else near[0]}"
+        text = f"{'▸' if collapsed else '▾'}  {title} — {n} {word}{extra}"
+        bg = QColor(theme.token("group_bg") or theme.tint("#E3E9F2"))
+        for col in range(self.table.columnCount()):
+            it = QTableWidgetItem(text if col == 0 else "")
+            it.setFlags(Qt.ItemIsEnabled)
+            it.setData(Qt.UserRole, None)
+            it.setData(GROUP_ROLE, list(key))
+            it.setBackground(QBrush(bg))
+            f = it.font(); f.setBold(True); it.setFont(f)
+            it.setToolTip("Щелчок — свернуть или развернуть группу; правая кнопка — действия с группой")
+            self.table.setItem(r, col, it)
+        self.table.setSpan(r, 0, 1, self.table.columnCount())
+
+    def _group_key_at(self, r):
+        it = self.table.item(r, 0) if r >= 0 else None
+        k = it.data(GROUP_ROLE) if it is not None else None
+        return tuple(k) if k else None
+
+    def _cell_clicked(self, r, _c):
+        key = self._group_key_at(r)
+        if key is None:
+            return
+        keys = self._collapsed()
+        keys.symmetric_difference_update({key})
+        self._set_collapsed(keys)
+        self.refresh()
+        for i in range(self.table.rowCount()):
+            if self._group_key_at(i) == key:
+                self.table.scrollToItem(self.table.item(i, 0))
+                break
+
+    def _set_all_collapsed(self, on):
+        keys = self._collapsed()
+        here = {self._group_key_at(i) for i in range(self.table.rowCount())} - {None}
+        self._set_collapsed((keys | here) if on else (keys - here))
+        self.refresh()
+
+    def table_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        r = self.table.rowAt(pos.y())
+        key = self._group_key_at(r)
+        m = QMenu(self)
+        if key is not None:
+            if key[0] == "group" and key[1] is not None:
+                gid = key[1]
+                m.addAction("Переименовать группу…", lambda: self.rename_group(gid))
+                m.addAction("Удалить группу (дела останутся в реестре)", lambda: self.delete_group(gid))
+                m.addSeparator()
+            m.addAction("Свернуть все группы", lambda: self._set_all_collapsed(True))
+            m.addAction("Развернуть все группы", lambda: self._set_all_collapsed(False))
+        else:
+            if r >= 0:
+                self.table.selectRow(r)
+            cid = self.current_id()
+            if cid is None:
+                return
+            self._fill_group_menu(m, cid)
+            m.addSeparator()
+            for text, slot in (("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
+                               ("Цепочка дела", self.show_chain), ("Телефоны суда", self.phonebook),
+                               ("Папка дела", self.open_folder), ("На сайте суда", self.open_url)):
+                m.addAction(text, slot)
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _fill_group_menu(self, m, cid):
+        from . import chains as CH
+        mine = {g for g, _n in self.db.groups_by_case().get(cid, [])}
+        groups = self.db.case_groups()
+        add = m.addMenu("Добавить в группу")
+        for g in groups:
+            a = add.addAction(g["name"]); a.setCheckable(True); a.setChecked(g["id"] in mine)
+            a.triggered.connect(lambda on, gid=g["id"]: self._toggle_member(gid, cid, on))
+        if groups:
+            add.addSeparator()
+        add.addAction("Новая группа…", lambda: self.new_group([cid]))
+        chain, _ = CH.members(self.db, cid)
+        if len(chain) > 1:
+            addc = m.addMenu(f"Добавить в группу всю цепочку ({len(chain)} дел)")
+            ids = [x["id"] for x in chain]
+            for g in groups:
+                addc.addAction(g["name"], lambda gid=g["id"]: (self.db.add_to_group(gid, ids), self.refresh()))
+            if groups:
+                addc.addSeparator()
+            addc.addAction("Новая группа…", lambda: self.new_group(ids))
+        for g in groups:
+            if g["id"] in mine:
+                m.addAction(f"Убрать из группы «{g['name']}»",
+                            lambda gid=g["id"]: (self.db.remove_from_group(gid, [cid]), self.refresh()))
+
+    def group_menu_here(self):
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QMenu
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "Группы дел", "Выберите дело в списке."); return
+        m = QMenu(self)
+        self._fill_group_menu(m, cid)
+        m.exec(QCursor.pos())
+
+    def _toggle_member(self, gid, cid, on):
+        (self.db.add_to_group if on else self.db.remove_from_group)(gid, [cid])
+        self.refresh()
+
+    def new_group(self, case_ids=()):
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "Новая группа дел", "Название группы (например, «Трудовые споры — "
+                                        "ООО Ромашка», «Банкротство», «Срочное»):")
+        if not ok or not name.strip():
+            return None
+        gid = self.db.add_group(name)
+        if case_ids:
+            self.db.add_to_group(gid, list(case_ids))
+        self.refresh()
+        return gid
+
+    def rename_group(self, gid):
+        from PySide6.QtWidgets import QInputDialog
+        old = next((g["name"] for g in self.db.case_groups() if g["id"] == gid), "")
+        name, ok = QInputDialog.getText(self, "Переименовать группу", "Новое название:", text=old)
+        if ok and name.strip() and name.strip() != old:
+            try:
+                self.db.rename_group(gid, name)
+            except Exception as ex:  # noqa — например, группа с таким названием уже есть
+                QMessageBox.warning(self, "Группы дел", f"Не удалось переименовать: {ex}")
+            self.refresh()
+
+    def delete_group(self, gid):
+        g = next((g for g in self.db.case_groups() if g["id"] == gid), None)
+        if g and QMessageBox.question(self, "Удалить группу", f"Удалить группу «{g['name']}»? "
+                                      f"Дела ({g['n']}) останутся в реестре.") == QMessageBox.Yes:
+            self.db.delete_group(gid)
+            self.refresh()
 
     def _toggle_pane(self, action):
         from . import icons
@@ -510,6 +735,12 @@ class CasesTab(QWidget):
             for r in range(self.table.rowCount()):
                 it = self.table.item(r, 0)
                 if it and it.data(Qt.UserRole) == cid:
+                    if self.table.isRowHidden(r):      # дело в свёрнутой группе — группа разворачивается
+                        head = next((self._group_key_at(i) for i in range(r, -1, -1) if self._group_key_at(i)), None)
+                        if head:
+                            self._set_collapsed(self._collapsed() - {head})
+                            self.refresh()
+                            return self.select_case(cid)
                     self.table.selectRow(r)
                     self.table.scrollToItem(it, QAbstractItemView.PositionAtCenter)
                     return True

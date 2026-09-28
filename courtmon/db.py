@@ -51,6 +51,16 @@ CREATE TABLE IF NOT EXISTS changes (
     description TEXT,
     notified INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS case_groups (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS case_group_members (
+    group_id INTEGER NOT NULL REFERENCES case_groups(id) ON DELETE CASCADE,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, case_id)
+);
 CREATE TABLE IF NOT EXISTS acts (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -473,8 +483,58 @@ class Database:
         self.conn.commit()
 
     def delete_case(self, case_id):
+        self.conn.execute("DELETE FROM case_group_members WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM cases WHERE id = ?", (case_id,))
         self.conn.commit()
+
+    # --- группы дел (задаются пользователем; дело может входить в несколько групп) ---
+    def case_groups(self):
+        return self.conn.execute(
+            """SELECT case_groups.*, COUNT(case_group_members.case_id) AS n FROM case_groups
+               LEFT JOIN case_group_members ON case_group_members.group_id = case_groups.id
+               GROUP BY case_groups.id ORDER BY case_groups.name COLLATE NOCASE""").fetchall()
+
+    def add_group(self, name):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("не указано название группы")
+        row = self.conn.execute("SELECT id FROM case_groups WHERE name = ?", (name,)).fetchone()
+        if row:
+            return row["id"]
+        cur = self.conn.execute("INSERT INTO case_groups(name, created_at) VALUES (?, ?)", (name, now()))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def rename_group(self, group_id, name):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("не указано название группы")
+        self.conn.execute("UPDATE case_groups SET name = ? WHERE id = ?", (name, group_id))
+        self.conn.commit()
+
+    def delete_group(self, group_id):
+        """Удаляется только группа; дела остаются в реестре."""
+        self.conn.execute("DELETE FROM case_group_members WHERE group_id = ?", (group_id,))
+        self.conn.execute("DELETE FROM case_groups WHERE id = ?", (group_id,))
+        self.conn.commit()
+
+    def add_to_group(self, group_id, case_ids):
+        self.conn.executemany("INSERT OR IGNORE INTO case_group_members(group_id, case_id) VALUES (?, ?)",
+                              [(group_id, c) for c in case_ids])
+        self.conn.commit()
+
+    def remove_from_group(self, group_id, case_ids):
+        self.conn.executemany("DELETE FROM case_group_members WHERE group_id = ? AND case_id = ?",
+                              [(group_id, c) for c in case_ids])
+        self.conn.commit()
+
+    def groups_by_case(self):
+        """case_id -> [(group_id, название), …]"""
+        out = {}
+        for r in self.conn.execute("""SELECT m.case_id, g.id, g.name FROM case_group_members m
+                                      JOIN case_groups g ON g.id = m.group_id ORDER BY g.name COLLATE NOCASE"""):
+            out.setdefault(r[0], []).append((r[1], r[2]))
+        return out
 
     # --- журнал изменений ---
     def changes(self, limit=500):
