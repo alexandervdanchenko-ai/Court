@@ -550,3 +550,22 @@ def lk_pages(html):
     """Число страниц списка личного кабинета (по ссылкам ?page=N)."""
     pages = [int(x) for x in re.findall(r"[?&]page=(\d+)", html or "")]
     return max(pages) if pages else 1
+
+
+def lk_page_url(html, page, url=BASE):
+    """Ссылка на страницу page списка личного кабинета из ссылок постраничного вывода."""
+    soup = BeautifulSoup(html or "", "lxml")
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        if re.search(rf"[?&]page={page}(?:&|$)", href) and "/lk/" in urljoin(url, href) and _t(a) == str(page):
+            return urljoin(url, href)
+    for a in soup.find_all("a", href=True):
+        if re.search(rf"[?&]page={page}(?:&|$)", a["href"]) and "/lk/" in urljoin(url, a["href"]) and "sort=" in a["href"]:
+            return urljoin(url, a["href"])
+    return ""
+
+
+def lk_total(html):
+    """Число записей списка личного кабинета («По вашему запросу найдено записей: N»)."""
+    m = re.findall(r"найдено записей:\s*(\d+)", html or "", re.I)
+    return int(m[-1]) if m else 0

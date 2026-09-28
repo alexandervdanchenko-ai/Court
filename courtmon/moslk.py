@@ -35,6 +35,14 @@ def _link_case(db, it):
     return None
 
 
+def _recent(filed, days=7):
+    try:
+        d = datetime.strptime((filed or "")[:10], "%d.%m.%Y")
+    except ValueError:
+        return True
+    return (datetime.now() - d).days <= days
+
+
 def sync(db, kind, items):
     """Сохранение записей; возвращает изменения [(номер, case_id, текст)]. Первая загрузка — без уведомлений."""
     first = db.conn.execute("SELECT COUNT(*) FROM mos_lk WHERE kind = ?", (kind,)).fetchone()[0] == 0
@@ -53,7 +61,8 @@ def sync(db, kind, items):
                 (kind, it["id"], it["number"], it["filed"], it.get("court", ""), it.get("party", ""), it.get("case_number", ""),
                  it["status"], it.get("status_url", ""), it.get("comment", ""), it.get("url", ""), json.dumps(hist, ensure_ascii=False),
                  cid, now, now))
-            if not first:
+            if not first and _recent(it.get("filed")):
+                # о давно поданных документах (дочитанных с дальних страниц списка) не сообщается
                 changes.append((it["number"], cid, f"{KIND}: новая запись — {label}: {it['status']}"))
         else:
             hist = json.loads(row["history"] or "[]")
@@ -127,7 +136,7 @@ def open_and_login(port, cfg=None, status=None):
         return msg
 
 
-def fetch(port, pages=1, status=None, cfg=None):
+def fetch(port, pages=1, status=None, cfg=None, known=None):
     """Чтение списков личного кабинета в окне браузера программы.
     Возвращает ({kind: [записи]}, None) или ({}, причина)."""
     from .cdp import Chrome
@@ -141,8 +150,10 @@ def fetch(port, pages=1, status=None, cfg=None):
         for kind, (title, base) in KINDS.items():
             items, seen = [], set()
             page, last = 1, 1
-            while page <= min(last, pages):
-                url = base + (f"?page={page}" if page > 1 else "")
+            next_url = base
+            limit = pages
+            while page <= min(last, limit):
+                url = next_url
                 say(f"Личный кабинет mos-gorsud.ru: «{title}», страница {page}…")
                 tab.navigate(url, timeout=40)
                 tab.wait("document.querySelector('table.docs-table, table.petition-table') || "
@@ -160,6 +171,11 @@ def fetch(port, pages=1, status=None, cfg=None):
                         return {}, f"требуется вход в личный кабинет mos-gorsud.ru: {msg}"
                     return {}, "требуется вход в личный кабинет mos-gorsud.ru"
                 last = MG.lk_pages(html)
+                total = MG.lk_total(html)
+                if page == 1 and total and (known or {}).get(kind, 0) < total:
+                    limit = 30               # в программе записей меньше, чем на сайте, — читаются все страницы
+                elif page == 1:
+                    limit = pages
                 rows = MG.parse_lk_docs(html, url) if kind == "doc" else MG.parse_lk_access(html, url)
                 for r in rows:
                     if r["id"] not in seen:
@@ -167,14 +183,16 @@ def fetch(port, pages=1, status=None, cfg=None):
                 if not rows:
                     break
                 page += 1
+                # адрес следующей страницы — как в ссылках самой страницы (у «Мои ходатайства» в них есть порядок сортировки)
+                next_url = MG.lk_page_url(html, page, url) or f"{base}?page={page}"
             out[kind] = items
     return out, None
 
 
 def refresh(db, port, status=None, cfg=None):
     """Полный цикл: при первом обновлении читаются все страницы, затем — первые две (новые записи — сверху)."""
-    first = db.conn.execute("SELECT COUNT(*) FROM mos_lk").fetchone()[0] == 0
-    data, problem = fetch(port, pages=30 if first else 2, status=status, cfg=cfg)
+    known = {k: n for k, n in db.conn.execute("SELECT kind, COUNT(*) FROM mos_lk GROUP BY kind").fetchall()}
+    data, problem = fetch(port, pages=2, status=status, cfg=cfg, known=known)
     if problem:
         return [], problem
     changes = []

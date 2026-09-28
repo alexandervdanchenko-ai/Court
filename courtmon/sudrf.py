@@ -107,12 +107,23 @@ class Session:
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:
             time.sleep(wait)
-        try:
-            r = self.s.get(url, timeout=TIMEOUT)
-        except requests.RequestException as e:
-            raise SudrfError(f"Сайт {host} не отвечает: {e}")
-        finally:
-            self._last[host] = time.time()
+        for attempt in range(3):
+            try:
+                r = self.s.get(url, timeout=TIMEOUT)
+            except requests.RequestException as e:
+                raise SudrfError(f"Сайт {host} не отвечает: {e}")
+            finally:
+                self._last[host] = time.time()
+            if r.status_code not in (429, 503) or attempt == 2:
+                break
+            # сайт ограничил частоту обращений («слишком много запросов») — пауза и повтор
+            try:
+                delay = min(120, max(5, int(r.headers.get("Retry-After", "") or 0)))
+            except ValueError:
+                delay = 0
+            time.sleep(delay or (20 * (attempt + 1)))
+        if r.status_code == 429:
+            raise SudrfError(f"Сайт {host} временно ограничил число обращений (код 429); проверка будет повторена позже")
         if r.status_code != 200:
             raise SudrfError(f"Сайт {host} вернул код {r.status_code}")
         text = r.content.decode(encoding, errors="replace")

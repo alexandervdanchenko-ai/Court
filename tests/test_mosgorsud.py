@@ -223,3 +223,30 @@ def test_moscow_courts_outside_portal_stay_on_sudrf(tmp_path):
     d._migrate_mos()
     assert d.conn.execute("SELECT platform FROM courts WHERE name LIKE 'Второй кассационный суд общей юрисдикции (Город%'").fetchone()[0] == "sudrf"
     assert d.conn.execute("SELECT platform FROM courts WHERE name LIKE 'Бутырский%'").fetchone()[0] == "mos-gorsud"
+
+
+def test_lk_paging_helpers():
+    html = ('<a href="https://www.mos-gorsud.ru/lk/access/list?sort=p.ts&direction=desc&page=2">2</a>'
+            '<div>По вашему запросу найдено записей: 62</div>')
+    assert MG.lk_page_url(html, 2, MG.LK_ACCESS).endswith("sort=p.ts&direction=desc&page=2")
+    assert MG.lk_total(html) == 62 and MG.lk_page_url(html, 3, MG.LK_ACCESS) == ""
+    assert moslk._recent("01.01.2020 10:00:00") is False and moslk._recent("") is True
+
+
+def test_sudrf_retries_on_429(monkeypatch):
+    from courtmon import sudrf
+    calls = []
+
+    class R:
+        def __init__(self, code):
+            self.status_code, self.headers, self.content, self.url = code, {"Retry-After": "7"}, "ok".encode(), "https://x.sudrf.ru/"
+    s = sudrf.Session()
+    monkeypatch.setattr(s.s, "get", lambda url, timeout: calls.append(url) or R(429 if len(calls) < 2 else 200))
+    slept = []
+    monkeypatch.setattr(sudrf.time, "sleep", lambda d: slept.append(d))
+    assert s.get("https://x.sudrf.ru/") == "ok" and len(calls) == 2 and 7 in slept
+    calls.clear()
+    monkeypatch.setattr(s.s, "get", lambda url, timeout: calls.append(url) or R(429))
+    with pytest.raises(sudrf.SudrfError, match="429"):
+        s.get("https://y.sudrf.ru/")
+    assert len(calls) == 3
