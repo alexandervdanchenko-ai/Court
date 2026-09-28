@@ -642,8 +642,13 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             changes.append((KIND_JUDGE, f"Сменился судья: было «{c['judge']}», стало «{card.info['Судья']}»"))
     if card.number and card.number != (c["number"] or ""):
         fields["number"] = card.number
-    if not c["parties"] and card.parties:
-        fields["parties"] = "; ".join(f"{k.capitalize()}: {v}" for k, v in card.parties)
+    if card.parties:
+        # сведения о сторонах с сайта заносятся, если их ещё нет либо на сайте они стали полнее (были скрыты);
+        # введённые пользователем или восполненные по делу с тем же УИД сведения скрытыми не заменяются
+        from . import parties as PT
+        site = "; ".join(f"{k.capitalize()}: {v}" for k, v in card.parties)
+        if not c["parties"] or (PT.has_hidden(c["parties"]) and PT.score(site) > PT.score(c["parties"])):
+            fields["parties"] = site
 
     now = datetime.now()
     # предстоящим считается заседание без результата: если результат уже внесён (отложено, перерыв,
@@ -719,6 +724,11 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         changes.append((KIND_ERROR, f"Не удалось рассчитать процессуальные сроки: {ex}"))
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
+    try:     # стороны, доверитель и ответчик — по делам с тем же УИД (в отдельных производствах сведения скрыты)
+        from . import parties as PT
+        PT.share(db, [cid])
+    except Exception:  # noqa — восполнение сведений не должно мешать проверке дела
+        pass
     out = [f"{k}: {t}" for k, t in changes]
     out += record_check(db, cid, CHECK_PARTIAL if partial else CHECK_OK, "; ".join(problems))
     return out

@@ -42,8 +42,14 @@ def short_name(name):
     return words[0]
 
 
-def _split_roles(parties):
+# сведения о лице скрыты на сайте суда («Информация скрыта», обезличивание)
+HIDDEN_RE = re.compile(r"скрыт|обезлич|деперсонал|не\s+публику|^[\s*.\-–—_хХxX]*$", re.I)
+
+
+def _split_roles(parties, keep_hidden=True):
     """«Истец: А; Ответчик: Б; Представитель: В» -> [(роль, наименование), ...]."""
+    if not keep_hidden:
+        return [(r, n) for r, n in _split_roles(parties) if not HIDDEN_RE.search(n)]
     out = []
     for part in re.split(r"\s*;\s*|\n", parties or ""):
         m = re.match(r"^\s*([А-ЯЁа-яё().,\s\-]+?)\s*:\s*(.+)$", part)
@@ -57,7 +63,7 @@ def short_parties(parties):
     Представители, третьи лица, прокурор и т. п. не показываются."""
     if not parties:
         return ""
-    roles = _split_roles(parties)
+    roles = _split_roles(parties, keep_hidden=False)
     if roles:
         first = [short_name(n) for r, n in roles if any(r.startswith(x.replace("Ё", "Е")) for x in FIRST_SIDE)]
         second = [short_name(n) for r, n in roles if any(r.startswith(x) for x in SECOND_SIDE)]
@@ -65,6 +71,8 @@ def short_parties(parties):
         second = list(dict.fromkeys(x for x in second if x))
         if first or second:
             return ", ".join(first) + (" — " + ", ".join(second) if second else "")
+    if not roles and _split_roles(parties):
+        return "стороны скрыты"
     # свободная запись вида «Иванов И.И. к ООО «Ромашка» о взыскании…»
     m = re.match(r"^(.+?)\s+к\s+(.+?)(?:\s+о\s+.*)?$", parties.strip())
     if m:
@@ -114,7 +122,7 @@ def initials(name):
 
 def defendant(parties):
     """Ответчик (административный ответчик, должник) в краткой форме; для уголовных дел и материалов — лицо."""
-    roles = _split_roles(parties)
+    roles = _split_roles(parties, keep_hidden=False)
     second = [initials(n) for r, n in roles if any(r.startswith(x) for x in SECOND_SIDE)]
     if second:
         return ", ".join(dict.fromkeys(second))

@@ -244,6 +244,10 @@ class Service(QObject):
                 n = remove_auto_duplicates(db)
                 if n:
                     self.status.emit(f"Удалено дублей дел, добавленных автоматически: {n}")
+                from . import parties as PT
+                n = PT.share(db)
+                if n:
+                    self.status.emit(f"Сведения о сторонах восполнены по делам с тем же УИД: {n}")
                 DL.refresh_all(db)
                 self.deadlines_done.emit()
             except Exception as ex:  # noqa
