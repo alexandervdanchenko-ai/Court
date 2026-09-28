@@ -250,3 +250,38 @@ def test_sudrf_retries_on_429(monkeypatch):
     with pytest.raises(sudrf.SudrfError, match="429"):
         s.get("https://y.sudrf.ru/")
     assert len(calls) == 3
+
+
+def test_chain_links_cassation_without_uid_to_moscow_case(db):
+    """Кассация (2КСОЮ) без УИД связывается с делом районного суда Москвы по номеру дела первой инстанции,
+    хотя mos-gorsud.ru пишет номер с ведущими нулями («3/12-0168/2025»), а sudrf.ru — без них («3/12-168/2025»)."""
+    from courtmon import chains as CH
+    mos = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Симоновский%'").fetchone()["id"]
+    kas = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Второй кассационный%'").fetchone()["id"]
+    a = db.save_case({"category": "Материал по УПК РФ", "court_id": mos, "number": "3/12-0168/2025", "monitored": 1,
+                      "instance": "Первая инстанция", "uid": "77RS0024-02-2025-000001-01"})
+    b = db.save_case({"category": "Материал по УПК РФ", "court_id": kas, "number": "7У-5044/2026", "monitored": 1,
+                      "instance": "Кассация"})
+    db.update_case_fields(b, fi_number="3/12-168/2025", fi_court="Симоновский районный суд")
+    chain_of, basis = CH.build(db)
+    assert chain_of[a] == chain_of[b]
+
+
+def test_search_dialog_includes_moscow_courts(db, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from courtmon.ui_check import SearchDialog
+    court = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Бутырский%'").fetchone()["id"]
+    monkeypatch.setattr(MG, "search", lambda session, port=None, **kw: [
+        {"number": "02-6633/2025", "alt": "", "url": CIVIL, "parties": [("ИСТЕЦ", "Иванов И.И.")], "state": "Рассмотрено",
+         "category": "74 - Иные", "judge": "", "court": "Бутырский районный суд", "section": "", "first": "", "appeal": ""},
+        {"number": "33-1/2026", "alt": "", "url": APPEAL, "parties": [], "state": "", "category": "", "judge": "",
+         "court": "Московский городской суд", "section": "", "first": "", "appeal": ""}])
+    dlg = SearchDialog(db)
+    monkeypatch.setattr(dlg.courts, "checked_ids", lambda: [court])
+    dlg.crit.setCurrentIndex(dlg.crit.findData("uid")); dlg.query.setText("77RS0003-02-2025-011439-70")
+    dlg.search()
+    assert dlg.table.rowCount() == 1 and dlg.table.item(0, 1).text() == "02-6633/2025"   # только отмеченный суд
+    dlg.close()

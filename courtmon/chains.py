@@ -27,8 +27,10 @@ def numbers(n: str):
     main = n.split("~")[0]
     out = set()
     for part in re.findall(r"[0-9а-яa-z]{1,4}[-/][0-9/\-]+/\d{4}", main):
-        part = re.sub(r"^0(?=\d)", "", part)   # «02-4855/2026» и «2-4855/2026» — один номер
-        out.add(part)
+        # «02-4855/2026» и «2-4855/2026», «3/12-0168/2025» (mos-gorsud.ru) и «3/12-168/2025» (sudrf.ru) — один номер
+        head, _sl, year = part.rpartition("/")
+        head = re.sub(r"(?<!\d)0+(?=\d)", "", head)
+        out.add(f"{head}/{year}" if head else part)
     return out
 
 

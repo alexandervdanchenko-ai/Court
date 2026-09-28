@@ -190,7 +190,8 @@ class SearchDialog(QDialog):
         top.addLayout(r1); top.addLayout(r2)
 
         from .ui_common import CourtTree
-        self.courts = CourtTree(db, mode="select", available=lambda c: c["platform"] == "sudrf" and bool(c["url"]))
+        self.courts = CourtTree(db, mode="select",
+                                available=lambda c: (c["platform"] == "sudrf" and bool(c["url"])) or c["platform"] == "mos-gorsud")
         self.courts.setMinimumHeight(140)
         cb = QHBoxLayout()
         for text, slot in [("Отметить все", lambda: self.courts.set_all(True)), ("Снять все", lambda: self.courts.set_all(False)),
@@ -233,7 +234,11 @@ class SearchDialog(QDialog):
         session = sudrf.Session()
         self.rows = []; self.table.setRowCount(0)
         errors = []
-        for court_id in self.courts.checked_ids():
+        ids = self.courts.checked_ids()
+        mos = [i for i in ids if (self.db.court(i)["platform"] or "") == "mos-gorsud"]
+        if mos:
+            errors += self._search_mos(session, key, q, set(mos))
+        for court_id in [i for i in ids if i not in mos]:
             court = self.db.court(court_id)
             self.status.setText(f"Поиск: {court['name']}…"); QApplication.processEvents()
             try:
@@ -254,6 +259,39 @@ class SearchDialog(QDialog):
                     self.table.setItem(n, col, cell)
             self.table.resizeRowsToContents()
         self.status.setText(f"Найдено дел: {len(self.rows)}." + (" Ошибки: " + "; ".join(errors) if errors else ""))
+
+    def _add_row(self, court, r):
+        self.rows.append((court, r))
+        n = self.table.rowCount(); self.table.insertRow(n)
+        for col, v in enumerate([court["name"], r.number, r.entry_date, r.parties, r.judge, r.decision, r.decision_date]):
+            cell = QTableWidgetItem(v); cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(n, col, cell)
+
+    def _search_mos(self, session, key, q, ids):
+        """Суды г. Москвы: один запрос к поиску портала mos-gorsud.ru (капчи нет), результаты — по отмеченным судам."""
+        from . import mosgorsud as MG
+        from .gas import port_of
+        crit = {"name": "participant", "number": "number", "uid": "uid"}.get(key)
+        if not crit:
+            return ["суды г. Москвы (mos-gorsud.ru): поиск по ИНН, ОГРН и номеру дела в 1-й инстанции порталом не "
+                    "поддерживается — используйте фамилию (наименование), номер дела или УИД"]
+        self.status.setText("Поиск: суды г. Москвы (mos-gorsud.ru)…"); QApplication.processEvents()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            found = MG.search(session, port_of(self.db), **{crit: q.upper() if crit == "uid" else q})
+        except sudrf.SudrfError as e:
+            return [f"суды г. Москвы (mos-gorsud.ru): {e}"]
+        finally:
+            QApplication.restoreOverrideCursor()
+        for r in found:
+            court = self.db.mos_court(r["url"], r["court"] or "")
+            if court is None or court["id"] not in ids:
+                continue
+            parties = "; ".join(f"{a.capitalize()}: {b}" for a, b in r["parties"])
+            number = r["number"] + (f" ~ {r['alt']}" if r["alt"] else "")
+            self._add_row(court, sudrf.SearchRow(number, r["url"], "", "\n".join(x for x in (r["category"], parties) if x),
+                                                  r["judge"], "", r["state"], []))
+        return []
 
     def add_selected(self):
         r = self.table.currentRow()
