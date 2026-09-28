@@ -287,3 +287,47 @@ def test_phonebook_reads_court_site_in_background_tab(browser, tmp_path, monkeyp
     names = [e["name"] for e in PB.all_entries(PB.load(db, cid)["data"])]
     assert "Петров Пётр Сергеевич" in names
     assert len(browser.pages()) == before          # фоновая вкладка закрыта
+
+
+ROLE = """<html><body><h1>Войдите как</h1>
+<a class="role-choice__item" href="/lk/home?role=1">Частное лицо Иванов Иван Иванович</a>
+<a class="role-choice__item" href="/lk/home?role=3">Юридическое лицо ООО «Ромашка»</a></body></html>"""
+LK_HOME = """<html><body><a href="/lk/logout">Выход</a><h1>Личный кабинет</h1></body></html>"""
+
+
+def test_mos_lk_login_through_gosuslugi_and_role(browser):
+    """Личный кабинет mos-gorsud.ru: вход через Госуслуги (логин, пароль, код) и выбор роли."""
+    from courtmon import moslk
+    pages = {"/lk": "<html><body><a href='/lk/login'>Войти</a></body></html>",
+             "/lk/login": "<html><head><meta http-equiv='refresh' content='0; url=/esia.html'></head></html>",
+             "/esia.html": ESIA, "/otp.html": OTP.replace("/done.html?code=", "/lk/role?code="),
+             "/lk/role": ROLE, "/lk/home": LK_HOME}
+    chosen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/lk/home":
+                chosen.append(self.path)
+            body = pages.get(path, "<html><body>нет</body></html>").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    cfg = {"method": "password", "login": "user@example.ru", "password": "secret pass",
+           "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "auto": True, "mos_role": "Юридическое лицо"}
+    try:
+        with _open(browser, base + "/lk") as t:
+            ok, msg = moslk.login(t, cfg, None, timeout=60, logged_js="!!document.querySelector('a[href*=\"/lk/logout\"]')",
+                                  login_url=base + "/lk/login")
+    finally:
+        srv.shutdown()
+    assert ok, msg
+    assert chosen and chosen[-1].endswith("role=3")          # выбрана роль из настроек

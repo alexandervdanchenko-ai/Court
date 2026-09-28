@@ -303,7 +303,9 @@ def fetch(session, url, port=None):
     err = None
     try:
         html = session.get(url, encoding="utf-8")
-        if "card-sud" in html or "/services/cases/" not in url:
+        if "card-sud" in html or "search-form__table" in html or ("/services/cases/" not in url and "/search" not in url):
+            return html
+        if "/search" in url and ("Ничего не найдено" in html or "не найдено" in html):
             return html
         err = SudrfError("Сайт mos-gorsud.ru вернул страницу без сведений о деле.")
     except SudrfError as ex:
@@ -370,35 +372,87 @@ def _ext(cd, ctype):
 
 
 # ---------- поиск ----------
-def search_url(number="", participant="", uid="", court=""):
-    """Поиск по делам на портале (форма «Поиск по судебным делам»)."""
-    q = []
-    if uid:
-        q += ["formType=fullForm", f"uid={quote(uid)}"]
-    if court:
-        q.append(f"courtAlias={quote(court_path(court).rsplit('/', 1)[-1])}")
-    if participant:
-        q.append(f"participant={quote(participant)}")
-    if number:
-        q.append(f"caseNumber={quote(number)}")
+def search_url(number="", participant="", uid="", court="", page=1, limit=500):
+    """Поиск по судебным делам портала (форма «Поиск по судебным делам»; капча не требуется).
+    court — адрес раздела суда на портале или его обозначение (butyrskij)."""
+    alias = court_path(court).rsplit("/", 1)[-1] if court and "/" in court else (court or "")
+    q = [f"courtAlias={quote(alias)}", f"participant={quote(participant or '')}", f"caseNumber={quote(number or '')}",
+         f"uid={quote(uid or '')}"]
+    if page > 1:
+        q.append(f"page={page}")
+    q.append(f"limit={limit}")
     return SEARCH + "?" + "&".join(q)
 
 
 def parse_search(html, url=BASE):
-    """Результаты поиска: [(номер, ссылка на карточку, текст строки)]. Разбор не зависит от оформления таблицы:
-    берутся ссылки на карточки дел и текст строки, в которой они находятся."""
+    """Результаты поиска (таблица search-form__table): [{number, alt, url, parties, state, category, judge, court,
+    section, first, appeal}]. Если таблица не найдена, берутся любые ссылки на карточки дел."""
     soup = BeautifulSoup(html or "", "lxml")
+    table = soup.select_one("table.search-form__table")
     out, seen = [], set()
+    if table is not None:
+        heads = [_t(th).lower() for th in table.select("thead th")]
+        for tr in table.select("tbody tr"):
+            tds = tr.find_all("td", recursive=False)
+            a = tds[0].find("a", href=True) if tds else None
+            if a is None:
+                continue
+            href = urljoin(url, a["href"]).split("?")[0]
+            if href in seen or not is_card_url(href):
+                continue
+            seen.add(href)
+            row = {"number": _t(a), "url": href, "alt": "", "parties": [], "state": "", "category": "", "judge": "",
+                   "court": "", "section": "", "first": "", "appeal": ""}
+            m = re.search(r"\(\s*([^()]+?)\s*\)\s*$", _t(tds[0]))
+            if m and m.group(1) != row["number"]:
+                row["alt"] = m.group(1)
+            for i, h in enumerate(heads):
+                if i >= len(tds) or i == 0:
+                    continue
+                td = tds[i]
+                if "стороны" in h:
+                    right = td.select_one(".right")
+                    row["parties"] = _parties(right) if right is not None else [("УЧАСТНИК", _t(td))]
+                elif "состояние" in h:
+                    row["state"] = _t(td)
+                elif "категория" in h:
+                    full = td.select_one("[data-full-text]")
+                    row["category"] = full["data-full-text"] if full is not None else _t(td)
+                elif "судья" in h:
+                    row["judge"] = _t(td)
+                elif "список дел" in h:
+                    row["section"] = _t(td)
+                    m2 = re.search(r"\(([^()]+)\)\s*$", row["section"])
+                    row["court"] = m2.group(1).strip() if m2 else ""
+                elif "первой" in h:
+                    row["first"] = _t(td)
+                elif "апелляц" in h:
+                    row["appeal"] = _t(td)
+            out.append(row)
+        return out
     for a in soup.find_all("a", href=True):
-        href = urljoin(url, a["href"])
-        if not is_card_url(href):
+        href = urljoin(url, a["href"]).split("?")[0]
+        if not is_card_url(href) or href in seen:
             continue
-        key = href.split("?")[0]
-        if key in seen:
-            continue
-        seen.add(key)
-        row = a.find_parent("tr") or a.parent
-        out.append((_t(a), key, _t(row)))
+        seen.add(href)
+        tr = a.find_parent("tr") or a.parent
+        out.append({"number": _t(a), "url": href, "alt": "", "parties": [], "state": _t(tr), "category": "", "judge": "",
+                    "court": "", "section": "", "first": "", "appeal": ""})
+    return out
+
+
+def search(session, port=None, **criteria):
+    """Поиск на портале: все страницы результатов (по 500 записей)."""
+    out, page = [], 1
+    while page <= 20:
+        url = search_url(page=page, **criteria)
+        html = fetch(session, url, port)
+        rows = parse_search(html, url)
+        out += [r for r in rows if r["url"] not in {x["url"] for x in out}]
+        pages = [int(x) for x in re.findall(r"[?&]page=(\d+)", html)]
+        if len(rows) < 500 or not pages or page >= max(pages):
+            break
+        page += 1
     return out
 
 

@@ -75,7 +75,59 @@ def sync(db, kind, items):
     return changes
 
 
-def fetch(port, pages=1, status=None):
+LK_URL = MG.BASE + "/lk"
+LOGIN_URL = MG.BASE + "/lk/login"
+LOGGED_JS = ("location.host.endsWith('mos-gorsud.ru') && !!document.querySelector('a[href*=\"/lk/logout\"]')"
+             " && !document.querySelector('a.role-choice__item')")
+ROLES = ["Частное лицо", "Индивидуальный предприниматель", "Юридическое лицо"]
+ROLES_JS = ("Array.from(document.querySelectorAll('a.role-choice__item')).map(a => "
+            "[a.innerText.replace(/\\s+/g, ' ').trim(), a.href])")
+
+
+def login(tab, cfg, status=None, timeout=300, stop_at_otp=False, logged_js=LOGGED_JS, login_url=LOGIN_URL):
+    """Вход в личный кабинет mos-gorsud.ru через Госуслуги (логин и пароль из настроек, одноразовый код — вы или
+    программа по ключу аутентификатора) и выбор роли («Войдите как»: частное лицо, ИП, юридическое лицо)."""
+    from . import gas
+    role = (cfg or {}).get("mos_role") or ROLES[0]
+    state = {"navs": 0}
+
+    def on_other(t, _st):
+        roles = t.eval(ROLES_JS) or []
+        if roles:
+            pick = next((h for text, h in roles if text.startswith(role)), roles[0][1])
+            t.navigate(pick)
+            return True
+        host = t.eval("location.host") or ""
+        if "gosuslugi.ru" not in host and state["navs"] < 3:
+            state["navs"] += 1
+            t.navigate(login_url)          # вход в личный кабинет перенаправляет на Госуслуги
+            return True
+        return False
+    return gas.login_loop(tab, cfg, status, timeout, stop_at_otp, start_url=login_url, logged_js=logged_js,
+                          on_other=on_other, done_text="Вход в личный кабинет mos-gorsud.ru выполнен.")
+
+
+def open_and_login(port, cfg=None, status=None):
+    """Открыть личный кабинет в окне браузера программы и, если настроен вход по логину и паролю Госуслуг, войти."""
+    from .cdp import Chrome
+    from .gas import profile_dir
+    ch = Chrome(profile_dir(), port)
+    if not ch.running():
+        ch.launch(LK_URL)
+    with ch.tab((MG.BASE, "https://esia.gosuslugi.ru", "https://mos-gorsud.ru"), LK_URL) as t:
+        t.call("Page.bringToFront")
+        if not t.eval(f"(() => {{ try {{ return !!({LOGGED_JS}); }} catch (e) {{ return false; }} }})()"):
+            t.navigate(LK_URL)
+            t.wait("document.readyState === 'complete'", 30)
+        if t.eval(f"(() => {{ try {{ return !!({LOGGED_JS}); }} catch (e) {{ return false; }} }})()"):
+            return "Личный кабинет открыт, вход выполнен."
+        if not cfg or cfg.get("method") != "password" or not cfg.get("password"):
+            return "Войдите в личный кабинет через Госуслуги в окне браузера программы."
+        ok, msg = login(t, cfg, status)
+        return msg
+
+
+def fetch(port, pages=1, status=None, cfg=None):
     """Чтение списков личного кабинета в окне браузера программы.
     Возвращает ({kind: [записи]}, None) или ({}, причина)."""
     from .cdp import Chrome
@@ -97,6 +149,15 @@ def fetch(port, pages=1, status=None):
                          "!document.querySelector('a[href*=\"/lk/logout\"]')", 25)
                 html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
                 if not MG.lk_logged_in(html):
+                    if cfg and cfg.get("method") == "password" and cfg.get("password") and not cfg.get("_tried"):
+                        cfg = dict(cfg, _tried=True)
+                        with ch.tab((MG.BASE, "https://esia.gosuslugi.ru", "https://mos-gorsud.ru"), LK_URL) as vt:
+                            vt.call("Page.bringToFront")
+                            ok, msg = login(vt, cfg, status, timeout=300 if cfg.get("interactive") else 120,
+                                            stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
+                        if ok:
+                            continue               # та же страница — уже после входа
+                        return {}, f"требуется вход в личный кабинет mos-gorsud.ru: {msg}"
                     return {}, "требуется вход в личный кабинет mos-gorsud.ru"
                 last = MG.lk_pages(html)
                 rows = MG.parse_lk_docs(html, url) if kind == "doc" else MG.parse_lk_access(html, url)
@@ -110,10 +171,10 @@ def fetch(port, pages=1, status=None):
     return out, None
 
 
-def refresh(db, port, status=None):
+def refresh(db, port, status=None, cfg=None):
     """Полный цикл: при первом обновлении читаются все страницы, затем — первые две (новые записи — сверху)."""
     first = db.conn.execute("SELECT COUNT(*) FROM mos_lk").fetchone()[0] == 0
-    data, problem = fetch(port, pages=30 if first else 2, status=status)
+    data, problem = fetch(port, pages=30 if first else 2, status=status, cfg=cfg)
     if problem:
         return [], problem
     changes = []

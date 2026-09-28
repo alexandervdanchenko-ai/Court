@@ -1,0 +1,34 @@
+"""Общие фикстуры проверок."""
+import shutil
+import socket
+from pathlib import Path
+
+import pytest
+
+
+def chrome_exe():
+    from courtmon.browser import find
+    for p in (find("chrome"), shutil.which("chromium"), shutil.which("google-chrome"), "/opt/pw-browsers/chromium"):
+        if p and Path(p).exists():
+            return p
+    return None
+
+
+@pytest.fixture()
+def browser(tmp_path):
+    """Chrome без окна с отдельным профилем (как окно браузера программы); без Chrome проверка пропускается."""
+    exe = chrome_exe()
+    if not exe:
+        pytest.skip("Chrome не установлен")
+    from courtmon.cdp import Chrome
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    ch = Chrome(tmp_path / "profile", port, exe=exe, extra_args=["--headless=new", "--no-sandbox", "--disable-gpu"])
+    ch.launch("about:blank", wait=30)
+    yield ch
+    try:
+        import requests
+        from courtmon.cdp import Tab
+        ws = requests.get(ch.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+        Tab(ws).call("Browser.close", timeout=5)
+    except Exception:  # noqa
+        pass

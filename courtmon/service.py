@@ -387,14 +387,20 @@ class Service(QObject):
         def work():
             db = Database(db_path())
             try:
-                changes, problem = moslk.refresh(db, gas.port_of(db), self.mos_status.emit)
+                cfg = gas.login_config(db)
+                cfg["interactive"] = manual
+                if not cfg["auto"] and not manual:
+                    cfg = None
+                changes, problem = moslk.refresh(db, gas.port_of(db), self.mos_status.emit, cfg)
                 if problem:
                     self.mos_status.emit(problem)
                     day = datetime.now().strftime("%Y-%m-%d")
                     if "вход" in problem and not manual and db.get_setting("mos_login_note") != day:
                         db.set_setting("mos_login_note", day)
-                        self._notify_text(db, "Личный кабинет mos-gorsud.ru: сеанс завершён — войдите заново "
-                                              "(в программе: вкладка «Мосгорсуд» → «Открыть личный кабинет»).")
+                        self._notify_text(db, "Личный кабинет mos-gorsud.ru: сеанс завершён — " + (
+                            "введите одноразовый код из приложения-аутентификатора в окне браузера программы на компьютере."
+                            if "одноразовый код" in problem else
+                            "войдите заново (в программе: вкладка «Мосгорсуд» → «Открыть личный кабинет»)."))
                     return
                 total = db.conn.execute("SELECT COUNT(*) FROM mos_lk").fetchone()[0]
                 self.mos_status.emit(f"Личный кабинет прочитан {datetime.now():%H:%M}; записей: {total}"

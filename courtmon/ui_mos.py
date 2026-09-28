@@ -5,8 +5,9 @@ import json
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import moslk
@@ -47,9 +48,15 @@ class MosTab(QWidget):
         self.open_case = None
         top = QHBoxLayout()
         for text, slot in (("Открыть личный кабинет mos-gorsud.ru", self.open_site), ("Обновить", self.refresh_site),
-                           ("Добавить дела из личного кабинета…", self.import_cases), ("Как это работает", self.help)):
+                           ("Добавить дела из личного кабинета…", self.import_cases),
+                           ("Поиск дел на портале…", self.search_portal)):
             b = QPushButton(text); b.clicked.connect(slot); top.addWidget(b)
         top.addStretch()
+        top2 = QHBoxLayout()
+        for text, slot in (("Подать ходатайство об ознакомлении…", self.new_access), ("Подать документ…", self.new_document),
+                           ("Как это работает", self.help)):
+            b = QPushButton(text); b.clicked.connect(slot); top2.addWidget(b)
+        top2.addStretch()
         self.state = QLabel("—"); self.state.setWordWrap(True)
         self.find = QLineEdit(); self.find.setPlaceholderText("номер, суд, дело, доверитель, статус…")
         self.find.textChanged.connect(self.refresh)
@@ -62,7 +69,7 @@ class MosTab(QWidget):
         self.details.anchorClicked.connect(lambda u: QDesktopServices.openUrl(u))
         split = QSplitter(Qt.Vertical); split.addWidget(self.inner); split.addWidget(self.details); split.setSizes([520, 200])
         fl = QHBoxLayout(); fl.addWidget(QLabel("Найти:")); fl.addWidget(self.find)
-        lay = QVBoxLayout(self); lay.addLayout(top); lay.addWidget(self.state); lay.addLayout(fl); lay.addWidget(split)
+        lay = QVBoxLayout(self); lay.addLayout(top); lay.addLayout(top2); lay.addWidget(self.state); lay.addLayout(fl); lay.addWidget(split)
         self.svc.mos_status.connect(self.state.setText)
         self.svc.mos_done.connect(self.refresh)
         last = db.get_setting("mos_lk_last", "")
@@ -160,14 +167,19 @@ class MosTab(QWidget):
             QDesktopServices.openUrl(QUrl(r["status_url"] or r["url"]))
 
     def open_site(self):
-        from .gas import port_of
-        port = port_of(self.db)
+        from .gas import login_config, port_of
+        port, cfg = port_of(self.db), login_config(self.db)
+        cfg["interactive"] = True
+        if cfg["method"] != "password" or not cfg["password"]:
+            cfg = None
         self.state.setText("Открываю личный кабинет в окне браузера программы…")
+        status = self.svc.mos_status.emit
 
-        def done(_r, err):
-            self.state.setText(f"Не удалось открыть окно: {err}" if err else
-                               "Войдите в личный кабинет (через mos.ru) и нажмите «Обновить». Вход сохраняется в окне программы.")
-        self._sigs.append(_run(lambda: open_lk(port), done))
+        def done(msg, err):
+            self.state.setText(f"Не удалось открыть окно: {err}" if err else (msg or "Окно открыто."))
+            if not err and msg and "выполнен" in msg:
+                self.refresh_site()
+        self._sigs.append(_run(lambda: moslk.open_and_login(port, cfg, status), done))
 
     def refresh_site(self):
         self.state.setText("Читаю личный кабинет mos-gorsud.ru…")
@@ -224,14 +236,338 @@ class MosTab(QWidget):
                 win.cases_tab.refresh()
         self._sigs.append(_run(work, done))
 
+    def search_portal(self):
+        SearchDialog(self.db, self).exec()
+        self.refresh()
+        win = self.window()
+        if hasattr(win, "cases_tab"):
+            win.cases_tab.refresh()
+
+    def new_access(self):
+        AccessDialog(self.db, self._current_case(), self).exec()
+
+    def new_document(self):
+        DocDialog(self.db, self._current_case(), self).exec()
+
+    def _current_case(self):
+        """Дело, выбранное в реестре (для заполнения реквизитов)."""
+        win = self.window()
+        try:
+            cid = win.cases_tab.current_id()
+            return self.db.case(cid) if cid else None
+        except Exception:  # noqa
+            return None
+
     def help(self):
         QMessageBox.information(self, "Мосгорсуд — как это работает", (
             "Дела судов г. Москвы (районные суды и Московский городской суд) отслеживаются по карточкам портала "
             "mos-gorsud.ru так же, как дела на сайтах sudrf.ru: движение дела, заседания, документы (опубликованные "
             "тексты скачиваются в папку дела), исполнительные листы. Дела других инстанций добавляются по ссылкам "
             "в карточках («Номер дела в суде вышестоящей / нижестоящей инстанции»).\n\n"
-            "Личный кабинет: нажмите «Открыть личный кабинет», войдите через mos.ru в окне браузера программы "
-            "(том же, что и для ГАС «Правосудие»). После этого программа читает «Мои документы» и «Мои ходатайства» "
+            "Личный кабинет: нажмите «Открыть личный кабинет». Вход — через Госуслуги: программа введёт логин и пароль "
+            "из настроек (как для ГАС «Правосудие»), одноразовый код вводите вы или программа по ключу аутентификатора, "
+            "затем выберет роль («Войдите как»: частное лицо, ИП или организация — Настройки → ГАС «Правосудие»). "
+            "После этого программа читает «Мои документы» и «Мои ходатайства» "
             "(каждые 30 минут, пока окно открыто), сообщает о новых записях и изменении статусов, связывает их с делами "
             "реестра. Кнопка «Добавить дела из личного кабинета» добавит в реестр дела, к которым приобщены поданные "
-            "вами документы, с доверителем — лицом, в интересах которого подан документ."))
+            "вами документы, с доверителем — лицом, в интересах которого подан документ.\n\n"
+            "«Поиск дел на портале» — поиск по фамилии (наименованию), номеру или УИД во всех судах Москвы без "
+            "проверочного кода; найденные дела можно добавить в реестр.\n\n"
+            "«Подать ходатайство об ознакомлении» и «Подать документ» — программа заполняет форму личного кабинета "
+            "(суд, производство, номер дела, представитель, заявитель, тип документа, файлы — с количеством страниц "
+            "в именах файлов), отправляете вы сами после проверки."))
+
+
+# ---------- общие элементы диалогов ----------
+def moscow_courts(db):
+    """Наименования судов г. Москвы так, как они указаны на портале (без «г. Москвы»)."""
+    out = []
+    for c in db.courts():
+        if c["region"] == "г. Москва":
+            out.append(c["name"].replace(" г. Москвы", "").strip())
+    return out
+
+
+class _Files(QWidget):
+    """Список файлов с кнопками «Добавить…» и «Убрать»."""
+
+    def __init__(self, title="Файлы", single=False, parent=None):
+        super().__init__(parent)
+        self.single = single
+        self.list = QListWidget(); self.list.setMaximumHeight(60 if single else 90)
+        add = QPushButton("Выбрать…"); add.clicked.connect(self.add)
+        rm = QPushButton("Убрать"); rm.clicked.connect(lambda: [self.list.takeItem(self.list.row(i)) for i in self.list.selectedItems()])
+        b = QVBoxLayout(); b.addWidget(add); b.addWidget(rm); b.addStretch()
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.list); lay.addLayout(b)
+        self.title = title
+
+    def add(self):
+        if self.single:
+            p, _ = QFileDialog.getOpenFileName(self, self.title, "", "Документы (*.pdf *.doc *.docx *.rtf *.jpg *.png *.tif *.sig);;Все файлы (*)")
+            paths = [p] if p else []
+            if paths:
+                self.list.clear()
+        else:
+            paths, _ = QFileDialog.getOpenFileNames(self, self.title, "", "Документы (*.pdf *.doc *.docx *.rtf *.jpg *.png *.tif *.sig);;Все файлы (*)")
+        for p in paths:
+            self.list.addItem(p)
+
+    def set(self, paths):
+        self.list.clear()
+        for p in paths:
+            if p:
+                self.list.addItem(p)
+
+    def files(self):
+        return [self.list.item(i).text() for i in range(self.list.count())]
+
+
+def _court_short(db, case):
+    if not case or not case["court_id"]:
+        return ""
+    c = db.court(case["court_id"])
+    return (c["name"] if c else "").replace(" г. Москвы", "").strip()
+
+
+def _report_html(rep):
+    from . import theme as _t
+    ok = [x for x in rep if not x.startswith("!")]
+    todo = [x[1:] for x in rep if x.startswith("!")]
+    return ("Заполнено: " + (", ".join(_h(x) for x in ok) if ok else "—") + "."
+            + ("<br><b>Сделайте вручную:</b> " + "; ".join(_h(x) for x in todo) if todo else ""))
+
+
+class AccessDialog(QDialog):
+    """Ходатайство об ознакомлении с материалами дела (доступ к материалам в личном кабинете)."""
+
+    def __init__(self, db, case=None, parent=None):
+        super().__init__(parent)
+        from . import mosforms as F
+        self.db, self._sigs = db, []
+        self.setWindowTitle("Ходатайство об ознакомлении с материалами дела (mos-gorsud.ru)")
+        self.court = QComboBox(); self.court.setEditable(True); self.court.addItems(moscow_courts(db))
+        self.process = QComboBox(); self.process.addItems(F.PROCESSES)
+        self.number = QLineEdit()
+        self.status = QComboBox(); self.status.setEditable(True)
+        self.status.addItems(["Представитель", "Истец", "Ответчик", "Заявитель", "Третье лицо", "Административный истец",
+                              "Административный ответчик", "Потерпевший", "Защитник"])
+        self.title = QLineEdit("Ходатайство об ознакомлении с материалами дела")
+        self.file = _Files("Файл ходатайства", single=True)
+        self.auth = _Files("Документы, подтверждающие участие в деле (доверенность и т. п.)")
+        self.agree = QCheckBox("Отметить обязательные согласия (конфиденциальность, ознакомление с оригиналами)")
+        self.agree.setChecked(True)
+        if case is not None:
+            self.court.setCurrentText(_court_short(db, case))
+            self.process.setCurrentText(F.CATEGORY_PROCESS.get(case["category"], F.PROCESSES[0]))
+            self.number.setText((case["number"] or "").split("~")[0].strip())
+        f = QFormLayout()
+        for label, w in (("Суд:", self.court), ("Производство:", self.process), ("Номер дела:", self.number),
+                         ("Статус участника:", self.status), ("Название документа:", self.title),
+                         ("Файл ходатайства:", self.file), ("Документы о полномочиях:", self.auth), ("", self.agree)):
+            f.addRow(label, w)
+        self.result = QLabel(""); self.result.setWordWrap(True)
+        self.go = QPushButton("Заполнить форму на сайте"); self.go.clicked.connect(self.fill)
+        close = QPushButton("Закрыть"); close.clicked.connect(self.reject)
+        bl = QHBoxLayout(); bl.addStretch(); bl.addWidget(self.go); bl.addWidget(close)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Программа заполнит форму «Подать ходатайство» в окне браузера программы (вход в личный "
+                             "кабинет должен быть выполнен). Количество страниц PDF-файлов указывается в именах копий "
+                             "файлов автоматически. Нажать «Подать ходатайство» нужно вам."))
+        lay.addLayout(f); lay.addWidget(self.result); lay.addLayout(bl)
+        self.resize(760, 560)
+
+    def fill(self):
+        from . import mosforms as F
+        from .gas import port_of
+        if not self.court.currentText().strip() or not self.number.text().strip():
+            QMessageBox.information(self, "Проверьте данные", "Укажите суд и номер дела."); return
+        data = {"court": self.court.currentText().strip(), "process": self.process.currentText(),
+                "number": self.number.text().strip(), "status": self.status.currentText().strip(),
+                "title": self.title.text().strip(), "file": (self.file.files() or [""])[0],
+                "authority": self.auth.files(), "agree": self.agree.isChecked()}
+        port = port_of(self.db)
+        self.go.setEnabled(False); self.result.setText("Заполняю форму…")
+
+        def done(rep, err):
+            self.go.setEnabled(True)
+            self.result.setText(f"<span style='color:#B00000'>{_h(err)}</span>" if err else _report_html(rep))
+        self._sigs.append(_run(lambda: F.fill_access(port, data), done))
+
+
+class DocDialog(QDialog):
+    """Подача процессуального документа в электронном виде (форма «Подать документ»)."""
+
+    def __init__(self, db, case=None, parent=None):
+        super().__init__(parent)
+        from . import mosforms as F
+        self.db, self._sigs = db, []
+        self.setWindowTitle("Подача документа в электронном виде (mos-gorsud.ru)")
+        self.court = QComboBox(); self.court.setEditable(True); self.court.addItems(moscow_courts(db))
+        self.process = QComboBox(); self.process.addItems(F.PROCESSES)
+        self.process.currentTextChanged.connect(self._types)
+        self.rep = QCheckBox("Я являюсь представителем"); self.rep.setChecked(True)
+        self.auth = _Files("Документ, подтверждающий полномочия (доверенность, ордер)")
+        self.diploma = QLineEdit(db.get_setting("rep_diploma", ""))
+        self.diploma.setPlaceholderText("диплом — прикладывается при обращении в Московский городской суд")
+        self.atype = QComboBox(); self.atype.addItems(["Физическое лицо", "Юридическое лицо", "Индивидуальный предприниматель"])
+        self.last, self.first, self.middle = QLineEdit(), QLineEdit(), QLineEdit()
+        self.dtype = QComboBox(); self.dtype.setEditable(True)
+        self.main = _Files("Документ (суть заявления)", single=True)
+        self.att = _Files("Приложения")
+        self.receipt = _Files("Квитанция об оплате госпошлины", single=True)
+        self.free = QCheckBox("Заявитель освобождён от уплаты госпошлины (ст. 333.35, 333.36 НК РФ)")
+        self._types(self.process.currentText())
+        if case is not None:
+            self.court.setCurrentText(_court_short(db, case))
+            self.process.setCurrentText(F.CATEGORY_PROCESS.get(case["category"], F.PROCESSES[0]))
+            parts = (case["client"] or "").replace(",", " ").split()
+            if len(parts) >= 2 and not any(x in (case["client"] or "") for x in ("ООО", "АО", "«", '"')):
+                self.last.setText(parts[0]); self.first.setText(parts[1]); self.middle.setText(" ".join(parts[2:]))
+            elif case["client"]:
+                self.atype.setCurrentText("Юридическое лицо")
+        fio = QHBoxLayout()
+        for w, ph in ((self.last, "Фамилия"), (self.first, "Имя"), (self.middle, "Отчество")):
+            w.setPlaceholderText(ph); fio.addWidget(w)
+        f = QFormLayout()
+        f.addRow("Суд:", self.court); f.addRow("Производство:", self.process); f.addRow("", self.rep)
+        f.addRow("Полномочия:", self.auth); f.addRow("Диплом:", self.diploma)
+        f.addRow("Заявитель:", self.atype); f.addRow("", _wrap(fio))
+        f.addRow("Тип документа:", self.dtype); f.addRow("Документ:", self.main); f.addRow("Приложения:", self.att)
+        f.addRow("Квитанция:", self.receipt); f.addRow("", self.free)
+        self.result = QLabel(""); self.result.setWordWrap(True)
+        self.s1 = QPushButton("Шаг 1: суд, представитель, заявитель"); self.s1.clicked.connect(self.step1)
+        self.s2 = QPushButton("Шаг «Электронный документ»: документ и файлы"); self.s2.clicked.connect(self.step2)
+        close = QPushButton("Закрыть"); close.clicked.connect(self.reject)
+        bl = QHBoxLayout(); bl.addStretch(); bl.addWidget(self.s1); bl.addWidget(self.s2); bl.addWidget(close)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Форма «Подать документ» заполняется в два приёма. Шаг 1 — суд, производство, представитель, "
+                             "документ о полномочиях, тип и ФИО заявителя; остальные сведения о заявителе (дата и место "
+                             "рождения, документ, телефон, адреса) дополните в окне браузера и нажмите «Продолжить». "
+                             "Затем — «Шаг «Электронный документ»»: тип документа и файлы. Отправляете вы сами."))
+        lay.addLayout(f); lay.addWidget(self.result); lay.addLayout(bl)
+        self.resize(820, 760)
+
+    def _types(self, process):
+        from . import mosforms as F
+        cur = self.dtype.currentText()
+        self.dtype.clear(); self.dtype.addItems(F.DOC_TYPES.get(process, []))
+        if cur:
+            self.dtype.setCurrentText(cur)
+
+    def _go(self, fn, data):
+        from .gas import port_of
+        port = port_of(self.db)
+        self.s1.setEnabled(False); self.s2.setEnabled(False); self.result.setText("Заполняю форму…")
+
+        def done(rep, err):
+            self.s1.setEnabled(True); self.s2.setEnabled(True)
+            self.result.setText(f"<span style='color:#B00000'>{_h(err)}</span>" if err else _report_html(rep))
+        self._sigs.append(_run(lambda: fn(port, data), done))
+
+    def step1(self):
+        from . import mosforms as F
+        if not self.court.currentText().strip():
+            QMessageBox.information(self, "Проверьте данные", "Укажите суд."); return
+        self._go(F.fill_document_step1, {
+            "court": self.court.currentText().strip(), "process": self.process.currentText(),
+            "representative": self.rep.isChecked(), "authority": self.auth.files(), "diploma": self.diploma.text().strip(),
+            "applicant_type": self.atype.currentText(), "last": self.last.text().strip(), "first": self.first.text().strip(),
+            "middle": self.middle.text().strip()})
+
+    def step2(self):
+        from . import mosforms as F
+        self._go(F.fill_document_step2, {
+            "doc_type": self.dtype.currentText().strip(), "main": (self.main.files() or [""])[0],
+            "attachments": self.att.files(), "receipt": (self.receipt.files() or [""])[0], "free": self.free.isChecked()})
+
+
+def _wrap(layout):
+    w = QWidget(); layout.setContentsMargins(0, 0, 0, 0); w.setLayout(layout)
+    return w
+
+
+class SearchDialog(QDialog):
+    """Поиск дел на портале mos-gorsud.ru (по сторонам, номеру, УИД) и добавление найденных в реестр."""
+    COLS = ["", "Номер дела", "Суд / список дел", "Стороны", "Состояние", "Категория", "В реестре"]
+
+    def __init__(self, db, parent=None):
+        super().__init__(parent)
+        self.db, self._sigs, self.rows = db, [], []
+        self.setWindowTitle("Поиск дел на портале mos-gorsud.ru")
+        self.part, self.num, self.uid = QLineEdit(), QLineEdit(), QLineEdit()
+        self.part.setPlaceholderText("Фамилия И.О. или наименование организации")
+        self.num.setPlaceholderText("например, 02-1234/2026"); self.uid.setPlaceholderText("77RS0003-02-2025-011439-70")
+        self.client = QLineEdit(); self.client.setPlaceholderText("доверитель для добавляемых дел (по умолчанию — из поля «Стороны»)")
+        find = QPushButton("Найти"); find.clicked.connect(self.search)
+        f = QFormLayout(); f.addRow("Стороны:", self.part); f.addRow("Номер дела:", self.num); f.addRow("УИД:", self.uid)
+        self.table = QTableWidget(0, len(self.COLS)); self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False); self.table.horizontalHeader().setStretchLastSection(True)
+        for i, w in enumerate([28, 150, 300, 320, 180, 260]):
+            self.table.setColumnWidth(i, w)
+        self.table.doubleClicked.connect(lambda i: QDesktopServices.openUrl(QUrl(self.rows[i.row()]["url"])))
+        self.state = QLabel(""); self.state.setWordWrap(True)
+        self.add_btn = QPushButton("Добавить отмеченные в реестр"); self.add_btn.clicked.connect(self.add)
+        close = QPushButton("Закрыть"); close.clicked.connect(self.reject)
+        bl = QHBoxLayout(); bl.addWidget(QLabel("Доверитель:")); bl.addWidget(self.client, 1); bl.addWidget(self.add_btn); bl.addWidget(close)
+        top = QHBoxLayout(); top.addLayout(f, 1); top.addWidget(find)
+        lay = QVBoxLayout(self); lay.addLayout(top); lay.addWidget(self.state); lay.addWidget(self.table); lay.addLayout(bl)
+        self.resize(1250, 720)
+
+    def search(self):
+        from .gas import port_of
+        crit = {"participant": self.part.text().strip(), "number": self.num.text().strip(), "uid": self.uid.text().strip()}
+        if not any(crit.values()):
+            QMessageBox.information(self, "Поиск", "Укажите стороны, номер дела или УИД."); return
+        port = port_of(self.db)
+        self.state.setText("Ищу на портале…")
+
+        def work():
+            from . import sudrf
+            return MG.search(sudrf.Session(), port, **crit)
+
+        def done(rows, err):
+            if err:
+                self.state.setText(f"Ошибка: {err}"); return
+            self.show_rows(rows or [])
+        self._sigs.append(_run(work, done))
+
+    def show_rows(self, rows):
+        from .batch import case_key
+        known = {case_key(c["url"]) for c in self.db.cases() if c["url"]}
+        self.rows = rows
+        self.table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            have = case_key(r["url"]) in known
+            chk = QTableWidgetItem(); chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            chk.setCheckState(Qt.Unchecked if have else Qt.Checked)
+            self.table.setItem(i, 0, chk)
+            vals = [r["number"] + (f" ({r['alt']})" if r["alt"] else ""), r["section"] or r["court"],
+                    "; ".join(f"{a.capitalize()}: {b}" for a, b in r["parties"]), r["state"], r["category"],
+                    "да" if have else ""]
+            for j, v in enumerate(vals, 1):
+                it = QTableWidgetItem(v); it.setFlags(it.flags() & ~Qt.ItemIsEditable); it.setToolTip(v)
+                self.table.setItem(i, j, it)
+        self.state.setText(f"Найдено дел: {len(rows)}; уже в реестре: "
+                           f"{sum(1 for i in range(len(rows)) if self.table.item(i, 6).text())}. Двойной щелчок — открыть карточку.")
+
+    def add(self):
+        chosen = [self.rows[i] for i in range(self.table.rowCount())
+                  if self.table.item(i, 0).checkState() == Qt.Checked and not self.table.item(i, 6).text()]
+        if not chosen:
+            return
+        client = self.client.text().strip() or self.part.text().strip()
+        self.add_btn.setEnabled(False); self.state.setText(f"Добавляю дела: {len(chosen)}…")
+        from . import batch
+
+        def work():
+            from .db import Database
+            from .paths import db_path
+            tdb = Database(db_path())
+            return batch.summary(batch.add_many(tdb, [{"url": r["url"], "client": client, "status": ""} for r in chosen],
+                                                {"status": "", "client": client, "monitored": True}))
+
+        def done(text, err):
+            self.add_btn.setEnabled(True)
+            self.state.setText(err or text)
+            self.show_rows(self.rows)
+        self._sigs.append(_run(work, done))

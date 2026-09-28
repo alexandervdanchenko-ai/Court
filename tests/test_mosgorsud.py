@@ -156,6 +156,26 @@ def test_lk_documents_and_petitions(db):
 def test_batch_key_and_search_parsing():
     from courtmon.batch import case_key
     assert case_key(CIVIL + "?participant=x") == case_key(CIVIL.replace("www.", ""))
-    html = f'<table><tr><td><a href="{CIVIL}">02-6633/2025</a></td><td>Иванов И.И.</td></tr></table>'
-    assert MG.parse_search(html) == [("02-6633/2025", CIVIL, "02-6633/2025 Иванов И.И.")]
-    assert "uid=77RS0003" in MG.search_url(uid="77RS0003-02-2025-011439-70")
+    rows = MG.parse_search((DATA / "mos_search.html").read_text(encoding="utf-8"), MG.SEARCH)
+    assert len(rows) == 3
+    r = rows[1]
+    assert r["number"] == "33-31341/2026" and r["alt"] == "Ж-36890/2026" and "?" not in r["url"]
+    assert r["parties"] == [("ИСТЕЦ", "Петров П.П."), ("ОТВЕТЧИК", 'ООО "Ромашка"')]
+    assert r["state"] == "Завершено, 09.09.2026" and r["court"] == "Московский городской суд"
+    assert r["category"].startswith("54 - Трудовые споры о взыскании невыплаченной заработной платы, других выплат (и")
+    url = MG.search_url(uid="77RS0003-02-2025-011439-70")
+    assert "uid=77RS0003-02-2025-011439-70" in url and "limit=500" in url and "courtAlias=" in url
+    # запасной разбор (другая разметка результатов)
+    html = f'<table><tr><td><a href="{CIVIL}?x=1">02-6633/2025</a></td><td>Иванов И.И.</td></tr></table>'
+    assert MG.parse_search(html)[0]["url"] == CIVIL
+
+
+def test_find_mos_card_by_number(db):
+    class S(FakeSession):
+        def get(self, url, encoding="cp1251"):
+            self.asked.append(url)
+            return (DATA / "mos_search.html").read_text(encoding="utf-8")
+    court = db.conn.execute("SELECT id FROM courts WHERE name = 'Московский городской суд'").fetchone()
+    s = S()
+    url = monitor.find_mos_card(s, db, {"uid": "", "number": "Ж-36890/2026", "court_id": court["id"]})
+    assert url.endswith("/87414060-6ec1-11f1-97fb-77771f71df69") and "caseNumber=" in s.asked[0]

@@ -181,7 +181,8 @@ def login_config(db):
             "login": (db.get_setting("esia_login", "") or "").strip(),
             "password": db.get_setting("esia_password", "") or "",
             "totp": (db.get_setting("esia_totp", "") or "").strip(),
-            "auto": db.get_setting("gas_autologin", "1") == "1"}
+            "auto": db.get_setting("gas_autologin", "1") == "1",
+            "mos_role": db.get_setting("mos_role", "Частное лицо") or "Частное лицо"}
 
 
 def totp(secret, now=None, step=30, digits=6):
@@ -272,7 +273,8 @@ def _click(t, selector, text=""):
     return bool(t.eval(CLICK_JS + "(%s, %s)" % (json.dumps(selector), json.dumps(text))))
 
 
-def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=APPEALS_URL):
+def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=APPEALS_URL, logged_js=None,
+               on_other=None, done_text="Вход в ГАС «Правосудие» выполнен."):
     """Пошаговый вход: согласие и «Войти» на ej.sudrf.ru → логин и пароль на Госуслугах → одноразовый код.
     Возвращает (успех, сообщение). stop_at_otp — не ждать ввода кода пользователем (для фоновой проверки)."""
     import time
@@ -289,16 +291,21 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
     other_since = None
     while time.time() - t0 < timeout:
         try:
+            if logged_js and t.eval(f"(() => {{ try {{ return !!({logged_js}); }} catch (e) {{ return false; }} }})()"):
+                say(done_text)
+                return True, done_text
             st = t.eval(STAGE_JS) or {}
         except Exception:  # noqa — страница перезагружается
             time.sleep(1)
             continue
         stage = st.get("stage")
+        if logged_js and stage == "logged":
+            stage = "other"          # признак входа другого сайта (ГАС) здесь не применяется
         if stage not in ("ej-other", "other"):
             other_since = None
         if stage == "logged":
-            say("Вход в ГАС «Правосудие» выполнен.")
-            return True, "Вход в ГАС «Правосудие» выполнен."
+            say(done_text)
+            return True, done_text
         if stage == "ej-login":
             if ej_clicks >= 3:
                 return False, "Страница входа ГАС «Правосудие» не переходит на Госуслуги — войдите вручную."
@@ -361,6 +368,10 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                 if stop_at_otp:
                     return False, "Госуслуги ждут одноразовый код: введите его в окне ГАС «Правосудие»."
             time.sleep(1)
+            continue
+        if stage in ("ej-other", "other") and on_other is not None and on_other(t, st):
+            other_since = None
+            time.sleep(2)
             continue
         if stage in ("ej-other", "other"):
             other_since = other_since or time.time()

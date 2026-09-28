@@ -1,0 +1,361 @@
+"""Заполнение форм личного кабинета mos-gorsud.ru в окне браузера программы:
+- «Подать ходатайство» (доступ к материалам судебного дела);
+- «Подать документ» (подача процессуальных документов в электронном виде): шаг 1 — суд, производство, способ
+  обращения «Я являюсь представителем», документ о полномочиях (и диплом — для Московского городского суда),
+  тип и ФИО заявителя; шаг «Электронный документ» — тип документа, файлы, освобождение от госпошлины.
+
+Программа только заполняет форму; проверку и нажатие «Подать ходатайство» / «Подать документ» выполняете вы.
+Разметка проверена на страницах от 28.09.2026: раскрывающиеся списки — компонент vue-select
+(.fild_wrapper > label + .v-select), способ обращения — .radiobox__button, файлы — input[type=file] после заголовка
+раздела (h3). Порядок подачи (руководства пользователя портала, версии 1.5 и 1.7): в именах файлов должно
+содержаться количество страниц — программа при необходимости дописывает его в имя копии файла.
+"""
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+
+from . import mosgorsud as MG
+
+DOCS_ADD = MG.BASE + "/lk/docs/add"
+ACCESS_ADD = MG.BASE + "/lk/access/add"
+PROCESSES = ["Гражданское (ГПК РФ)", "Административное (КАС РФ)", "Уголовное (УПК РФ)",
+             "Об административном правонарушении (КоАП РФ)"]
+CATEGORY_PROCESS = {"Гражданское дело (ГПК РФ)": PROCESSES[0], "Административное дело (КАС РФ)": PROCESSES[1],
+                    "Уголовное дело (УПК РФ)": PROCESSES[2], "Материал по УПК РФ": PROCESSES[2],
+                    "Дело об административном правонарушении (КоАП РФ)": PROCESSES[3]}
+# типы документов (руководство пользователя «Подача документов в суд в электронном виде», раздел 4)
+DOC_TYPES = {
+    PROCESSES[0]: ["Заявление", "Исковое заявление", "Встречное исковое заявление", "Апелляционная жалоба",
+                   "Апелляционное представление", "Частная жалоба", "Частное представление",
+                   "Замечания на протокол судебного заседания", "Заявление об ускорении рассмотрения дела",
+                   "Заявление о выдаче исполнительного листа", "Заявление о вынесении дополнительного решения",
+                   "Ходатайство (заявление)", "Возражение на апелляционную жалобу",
+                   "Заявление об отказе (отзыве) апелляционной жалобы (представления)",
+                   "Заявление об уточнении исковых требований", "Отзыв/возражение на исковое заявление",
+                   "Кассационная жалоба", "Ходатайство (заявление) о повторном предъявлении ИД к исполнению",
+                   "Заявление в порядке исполнения постановления"],
+    PROCESSES[1]: ["Административное исковое заявление", "Апелляционная жалоба", "Частная жалоба", "Ходатайство (заявление)",
+                   "Кассационная жалоба", "Ходатайство (заявление) в порядке административного судопроизводства "
+                   "(исполнения постановления)"],
+    PROCESSES[2]: ["Апелляционная жалоба", "Апелляционное представление", "Замечания на протокол судебного заседания",
+                   "Заявление об ускорении рассмотрения дела", "Заявление о выдаче исполнительного листа",
+                   "Ходатайство (заявление)", "Возражение на апелляционную жалобу",
+                   "Заявление об отказе (отзыве) апелляционной жалобы (представления)",
+                   "Жалоба по уголовному делу (в порядке ст. 125 УПК РФ)", "Кассационная жалоба"],
+    PROCESSES[3]: ["Жалоба на постановление об административном правонарушении",
+                   "Жалоба на решение, вынесенное по жалобе на постановление об административном правонарушении"],
+}
+# нужна квитанция об оплате госпошлины (либо отметка об освобождении)
+FEE_TYPES = {"Заявление", "Исковое заявление", "Встречное исковое заявление", "Апелляционная жалоба",
+             "Частная жалоба", "Кассационная жалоба", "Административное исковое заявление"}
+
+JS_LIB = r"""
+window.__cm = window.__cm || {};
+__cm.norm = s => (s || '').replace(/[* ]/g, ' ').replace(/ё/g, 'е').replace(/Ё/g, 'Е').replace(/\s+/g, ' ').trim().toLowerCase();
+__cm.visible = el => !!el && el.offsetParent !== null;
+__cm.scope = (heading) => {
+  if (!heading) return document;
+  const h = Array.from(document.querySelectorAll('h2, h3')).find(x => __cm.visible(x) && __cm.norm(x.textContent).startsWith(__cm.norm(heading)));
+  return h ? {h} : null;
+};
+__cm.after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+__cm.field = (label, nth, heading) => {
+  const sc = __cm.scope(heading);
+  if (!sc) return null;
+  const all = Array.from(document.querySelectorAll('.fild_wrapper')).filter(w => {
+    const l = w.querySelector('label');
+    return l && __cm.visible(w) && __cm.norm(l.textContent).startsWith(__cm.norm(label)) && (!sc.h || __cm.after(sc.h, w));
+  });
+  return all[nth || 0] || null;
+};
+__cm.center = el => { el.scrollIntoView({block: 'center'}); const r = el.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height}; };
+"""
+
+
+# ---------- действия как у человека ----------
+def _lib(tab):
+    tab.eval(JS_LIB + ";true")
+
+
+def mouse_click(tab, x, y):
+    for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+        tab.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1 if kind != "mouseMoved" else 0)
+
+
+def click_js(tab, element_js):
+    """Щелчок мышью по элементу, который возвращает выражение JavaScript (элемент прокручивается в видимую область)."""
+    _lib(tab)
+    pos = tab.eval(f"(() => {{ const el = {element_js}; return el ? __cm.center(el) : null; }})()")
+    if not pos or not pos.get("w"):
+        return False
+    mouse_click(tab, pos["x"], pos["y"])
+    return True
+
+
+def select(tab, label, value, nth=0, heading=None, wait=6):
+    """Выбор значения в раскрывающемся списке vue-select по подписи поля. Возвращает выбранный текст или ''."""
+    _lib(tab)
+    fld = f"__cm.field({json.dumps(label)}, {nth}, {json.dumps(heading)})"
+    if not tab.eval(f"!!{fld}"):
+        return ""
+    current = tab.eval(f"(() => {{ const s = {fld}.querySelector('.vs__selected'); return s ? s.textContent.trim() : ''; }})()")
+    if current and _match(current, value):
+        return current
+    if not click_js(tab, f"{fld}.querySelector('.vs__dropdown-toggle')"):
+        return ""
+    searchable = tab.eval(f"(() => {{ const i = {fld}.querySelector('input.vs__search'); return !!i && !i.readOnly; }})()")
+    if searchable:
+        tab.call("Input.insertText", text=value)
+    t0 = time.time()
+    opts = []
+    while time.time() - t0 < wait:
+        opts = tab.eval(f"Array.from({fld}.querySelectorAll('li.vs__dropdown-option, ul[role=listbox] li'))"
+                        ".map(li => li.textContent.replace(/\\s+/g, ' ').trim())") or []
+        if opts:
+            break
+        time.sleep(0.3)
+    idx = _best(opts, value)
+    if idx < 0:
+        tab.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        return ""
+    click_js(tab, f"{fld}.querySelectorAll('li.vs__dropdown-option, ul[role=listbox] li')[{idx}]")
+    time.sleep(0.4)
+    return tab.eval(f"(() => {{ const s = {fld}.querySelector('.vs__selected'); return s ? s.textContent.trim() : ''; }})()") or ""
+
+
+def _norm(s):
+    return re.sub(r"\s+", " ", (s or "").replace("ё", "е").replace("Ё", "Е")).strip().lower()
+
+
+def _match(a, b):
+    return _norm(a) == _norm(b)
+
+
+def _best(options, value):
+    v = _norm(value)
+    if not v:
+        return -1
+    for test in (lambda o: o == v, lambda o: o.startswith(v), lambda o: v in o,
+                 lambda o: all(w in o for w in v.split())):
+        for i, o in enumerate(options):
+            if test(_norm(o)):
+                return i
+    return -1
+
+
+def fill_text(tab, label, value, nth=0, heading=None):
+    """Текст в поле по подписи (ввод «как человек»)."""
+    if value in (None, ""):
+        return False
+    _lib(tab)
+    ok = tab.eval(f"(() => {{ const w = __cm.field({json.dumps(label)}, {nth}, {json.dumps(heading)}); "
+                  "const e = w && w.querySelector('input:not([type=file]):not([type=checkbox]), textarea'); if (!e) return false;"
+                  " e.scrollIntoView({block: 'center'}); e.focus(); if (e.select) e.select(); return true; })()")
+    if ok:
+        tab.call("Input.insertText", text=str(value))
+        tab.eval("(() => { const e = document.activeElement; if (e) { e.dispatchEvent(new Event('change', {bubbles: true}));"
+                 " e.blur(); } })()")
+    return bool(ok)
+
+
+def click_text(tab, selector, text):
+    _lib(tab)
+    return click_js(tab, f"Array.from(document.querySelectorAll({json.dumps(selector)})).find(e => __cm.visible(e) && "
+                         f"__cm.norm(e.textContent).startsWith(__cm.norm({json.dumps(text)})))")
+
+
+def set_checkbox(tab, cid, on=True):
+    _lib(tab)
+    state = tab.eval(f"(() => {{ const e = document.getElementById({json.dumps(cid)}); return e ? e.checked : null; }})()")
+    if state is None:
+        return False
+    if bool(state) != bool(on):
+        label = f"document.querySelector('label[for=\"{cid}\"]') || document.getElementById({json.dumps(cid)})"
+        if not click_js(tab, label):
+            tab.eval(f"document.getElementById({json.dumps(cid)}).click()")
+    return True
+
+
+def attach(tab, heading, files, nth=0):
+    """Файлы в поле выбора файлов, следующее за заголовком раздела (h3/h2), начинающимся с heading."""
+    files = [str(Path(f)) for f in files if f and Path(f).exists()]
+    if not files:
+        return 0
+    _lib(tab)
+    expr = (f"(() => {{ const sc = __cm.scope({json.dumps(heading)}); if (!sc || !sc.h) return null;"
+            " return Array.from(document.querySelectorAll('input[type=file]')).filter(i => __cm.after(sc.h, i))"
+            f"[{nth}] || null; }})()")
+    r = tab.call("Runtime.evaluate", expression=expr, returnByValue=False)
+    oid = (r.get("result") or {}).get("objectId")
+    if not oid:
+        return 0
+    done = 0
+    for f in files:          # по одному файлу: компонент формы добавляет каждый выбранный файл в свой список
+        tab.call("DOM.setFileInputFiles", files=[f], objectId=oid)      # браузер сам сообщает странице о выборе файла
+        done += 1
+        time.sleep(0.8)
+    return done
+
+
+# ---------- файлы: количество страниц в имени ----------
+def pages_of(path):
+    p = Path(path)
+    if p.suffix.lower() == ".pdf":
+        try:
+            from pypdf import PdfReader
+            return len(PdfReader(str(p)).pages)
+        except Exception:  # noqa
+            return None
+    return None
+
+
+def with_pages(files, folder: Path):
+    """Копии файлов, в именах которых указано количество страниц (если его нет): «Доверенность (2 л.).pdf»."""
+    out = []
+    folder.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        p = Path(f)
+        if not p.exists():
+            continue
+        n = pages_of(p)
+        if n and not re.search(r"\d+\s*(л\.|лист|стр)", p.stem, re.I):
+            target = folder / f"{p.stem} ({n} л.){p.suffix}"
+            shutil.copy2(p, target)
+            out.append(str(target))
+        else:
+            out.append(str(p))
+    return out
+
+
+def work_dir():
+    from .paths import app_dir
+    return app_dir() / "Подача mos-gorsud"
+
+
+# ---------- формы ----------
+def _open(port, url):
+    from .cdp import Chrome
+    from .gas import profile_dir
+    ch = Chrome(profile_dir(), port)
+    if not ch.running():
+        raise RuntimeError("Окно браузера программы не открыто: вкладка «Мосгорсуд» → «Открыть личный кабинет».")
+    return ch
+
+
+def fill_access(port, data, url=ACCESS_ADD):
+    """Ходатайство об ознакомлении с материалами дела. data: court, process, number, status, title, file, pages,
+    authority [файлы], agree (bool). Возвращает перечень выполненного; «!» — что сделать вручную."""
+    ch = _open(port, url)
+    rep = []
+    with ch.tab(url.split("/lk/")[0], url) as t:
+        t.navigate(url)
+        if not t.wait("document.querySelector('.v-select') || !document.querySelector('a[href*=\"/lk/logout\"]')", 30) \
+                or not t.eval("!!document.querySelector('a[href*=\"/lk/logout\"]')"):
+            raise RuntimeError("Вход в личный кабинет mos-gorsud.ru не выполнен — нажмите «Открыть личный кабинет».")
+        time.sleep(1)
+        _step(rep, "суд", select(t, "Суд, в котором", data.get("court", "")), data.get("court"))
+        time.sleep(0.8)
+        _step(rep, "производство", select(t, "Производство", data.get("process", "")), data.get("process"))
+        _step(rep, "номер дела", fill_text(t, "Номер дела", data.get("number")), data.get("number"))
+        _step(rep, "статус участника", select(t, "Статус участника", data.get("status", "")), data.get("status"))
+        files = with_pages([data["file"]] if data.get("file") else [], work_dir())
+        if files:
+            pages = data.get("pages") or pages_of(files[0])
+            fill_text(t, "Название документа", data.get("title") or "Ходатайство об ознакомлении с материалами дела")
+            if pages:
+                fill_text(t, "Количество страниц", pages)
+            else:
+                rep.append("!укажите количество страниц ходатайства")
+            _step(rep, "файл ходатайства", attach(t, "1. Ходатайство", files), "да")
+        else:
+            rep.append("!приложите файл ходатайства")
+        auth = with_pages(data.get("authority") or [], work_dir())
+        if auth:
+            _step(rep, f"документы о полномочиях ({len(auth)})", attach(t, "2. Документы", auth), "да")
+        if data.get("agree", True):
+            set_checkbox(t, "confidential"); set_checkbox(t, "materialOverview")
+            rep.append("согласия отмечены")
+        t.call("Page.bringToFront")
+    rep.append("!проверьте форму и нажмите «Подать ходатайство»")
+    return rep
+
+
+def fill_document_step1(port, data, url=DOCS_ADD):
+    """«Подать документ», первый шаг. data: court, process, representative (bool), authority [файлы], diploma (файл),
+    applicant_type, last, first, middle. Возвращает перечень выполненного; «!» — что сделать вручную."""
+    ch = _open(port, url)
+    rep = []
+    with ch.tab(url.split("/lk/")[0], url) as t:
+        if "/lk/docs/add" not in (t.eval("location.href") or ""):
+            t.navigate(url)
+        if not t.wait("document.querySelector('.v-select') || !document.querySelector('a[href*=\"/lk/logout\"]')", 30) \
+                or not t.eval("!!document.querySelector('a[href*=\"/lk/logout\"]')"):
+            raise RuntimeError("Вход в личный кабинет mos-gorsud.ru не выполнен — нажмите «Открыть личный кабинет».")
+        time.sleep(1)
+        _step(rep, "суд", select(t, "Суд", data.get("court", "")), data.get("court"))
+        time.sleep(0.8)
+        _step(rep, "производство", select(t, "Производство", data.get("process", "")), data.get("process"))
+        if data.get("representative", True):
+            _step(rep, "способ обращения «Я являюсь представителем»",
+                  click_text(t, ".radiobox__button", "Я являюсь представителем"), "да")
+            time.sleep(0.8)
+            auth = with_pages(data.get("authority") or [], work_dir())
+            if auth:
+                _step(rep, "документ о полномочиях", attach(t, "Документ, подтверждающий полномочия", auth), "да")
+            else:
+                rep.append("!приложите документ, подтверждающий полномочия (доверенность)")
+            if data.get("diploma") and "Московский городской суд" in (data.get("court") or ""):
+                _step(rep, "диплом", attach(t, "Документ, подтверждающий", with_pages([data["diploma"]], work_dir()), nth=1)
+                      or attach(t, "Документ об образовании", with_pages([data["diploma"]], work_dir())), "да")
+        if data.get("last"):
+            _step(rep, "тип заявителя", select(t, "Тип субъекта", data.get("applicant_type") or "Физическое лицо",
+                                               heading="Заявители"), data.get("applicant_type") or "Физическое лицо")
+            time.sleep(0.5)
+            for label, key in (("Фамилия", "last"), ("Имя", "first"), ("Отчество", "middle")):
+                if data.get(key):
+                    _step(rep, label.lower(), fill_text(t, label, data[key], heading="Заявители"), data[key])
+        t.call("Page.bringToFront")
+    rep.append("!дополните сведения о заявителе (дата и место рождения, документ, телефон, адреса), затем нажмите "
+               "«Продолжить» и на шаге «Электронный документ» — «Заполнить: документ и файлы»")
+    return rep
+
+
+def fill_document_step2(port, data, url=DOCS_ADD):
+    """«Подать документ», шаг «Электронный документ». data: doc_type, main (файл), attachments [файлы], receipt (файл),
+    free (bool)."""
+    ch = _open(port, url)
+    rep = []
+    with ch.tab(url.split("/lk/")[0], url) as t:
+        _lib(t)
+        if not t.eval("Array.from(document.querySelectorAll('h2')).some(h => __cm.visible(h) && /Электронный документ/.test(h.textContent))"):
+            raise RuntimeError("Откройте в окне браузера шаг «Электронный документ» формы «Подать документ».")
+        _step(rep, "тип документа", select(t, "Тип документа", data.get("doc_type", ""), heading="Электронный документ"),
+              data.get("doc_type"))
+        time.sleep(0.8)
+        main = with_pages([data["main"]] if data.get("main") else [], work_dir())
+        if main:
+            _step(rep, "суть заявления (файл)", attach(t, "Суть заявления", main), "да")
+        else:
+            rep.append("!приложите файл документа")
+        att = with_pages(data.get("attachments") or [], work_dir())
+        if att:
+            _step(rep, f"приложения ({len(att)})", attach(t, "Приложения к заявлению", att), "да")
+        if data.get("receipt"):
+            _step(rep, "квитанция", attach(t, "Квитанция об оплате", with_pages([data["receipt"]], work_dir())), "да")
+        elif data.get("free"):
+            set_checkbox(t, "freePayment")
+            rep.append("отмечено освобождение от госпошлины")
+        elif data.get("doc_type") in FEE_TYPES:
+            rep.append("!приложите квитанцию об оплате госпошлины или отметьте освобождение от её уплаты")
+        t.call("Page.bringToFront")
+    rep.append("!заполните «Другие участники процесса» (если требуется) и нажмите «Подать документ»")
+    return rep
+
+
+def _step(rep, name, ok, value):
+    if not value:
+        return
+    rep.append(name if ok else f"!{name}: не удалось выбрать «{value}» — укажите вручную")

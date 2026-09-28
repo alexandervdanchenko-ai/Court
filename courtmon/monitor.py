@@ -769,11 +769,11 @@ def find_mos_card(session, db, c):
             rows = MG.parse_search(MG.fetch(session, q, port), q)
         except sudrf.SudrfError:
             continue
-        rows = [r for r in rows if not want_path or MG.court_path(r[1]) == want_path] or rows
+        rows = [r for r in rows if not want_path or MG.court_path(r["url"]) == want_path] or rows
         num = _bare(c["number"] or "")
-        exact = [r for r in rows if num and _bare(r[0]) == num]
+        exact = [r for r in rows if num and num in (_bare(r["number"]), _bare(r["alt"]))]
         if exact or (uid and len(rows) == 1):
-            return (exact or rows)[0][1]
+            return (exact or rows)[0]["url"]
     raise NeedsCaptcha()
 
 
