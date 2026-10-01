@@ -1,10 +1,15 @@
-"""Подключение языковых моделей через программный интерфейс в формате OpenAI (chat/completions).
-Этот формат поддерживают DeepSeek, OpenRouter (в том числе модели Hermes), а также локальные серверы
-Ollama и LM Studio. Сведения о деле передаются выбранному сервису; при локальной модели — никуда
-за пределы компьютера."""
+"""Подключение языковых моделей: Claude (Anthropic Messages API) и сервисы в формате OpenAI (chat/completions) —
+DeepSeek, OpenRouter (в том числе модели Hermes), локальные серверы Ollama и LM Studio. Сведения о деле
+передаются выбранному сервису; при локальной модели — никуда за пределы компьютера.
+
+Кроме разового запроса (chat) поддерживается работа с инструментами (agent_step): модель сама запрашивает
+сведения программы и вносит изменения через инструменты помощника (см. assistant.py)."""
 import requests
 
 PROVIDERS = {
+    "anthropic": {"title": "Claude (Anthropic) — облако", "base": "https://api.anthropic.com", "model": "claude-sonnet-5",
+                  "key": True, "context": 400000,
+                  "models": ["claude-sonnet-5", "claude-opus-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]},
     "deepseek": {"title": "DeepSeek (облако)", "base": "https://api.deepseek.com", "model": "deepseek-chat",
                  "key": True, "context": 120000},
     "openrouter": {"title": "OpenRouter — модели Hermes и другие (облако)", "base": "https://openrouter.ai/api/v1",
@@ -22,7 +27,7 @@ class AIError(Exception):
 
 
 def settings(db):
-    prov = db.get_setting("ai_provider", "deepseek")
+    prov = db.get_setting("ai_provider", "anthropic")
     p = PROVIDERS.get(prov, PROVIDERS["custom"])
     return {
         "provider": prov,
@@ -34,17 +39,65 @@ def settings(db):
     }
 
 
+ANTHROPIC_VERSION = "2023-06-01"
+
+
+def _session(cfg):
+    s = requests.Session()
+    if cfg.get("proxy"):
+        s.proxies = {"http": cfg["proxy"], "https": cfg["proxy"]}
+    return s
+
+
+def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, max_tokens=16000):
+    """Запрос к Claude (Messages API). Возвращает ответ сервиса (dict)."""
+    if not cfg.get("key"):
+        raise AIError("Не указан ключ доступа Claude API (console.anthropic.com → API Keys).")
+    body = {"model": cfg["model"], "max_tokens": max_tokens, "messages": list(messages), "temperature": temperature}
+    if system:
+        body["system"] = system
+    if tools:
+        body["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools]
+    headers = {"x-api-key": cfg["key"].strip(), "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
+    try:
+        r = _session(cfg).post(f"{cfg['base'] or 'https://api.anthropic.com'}/v1/messages", headers=headers,
+                               json=body, timeout=(15, timeout))
+    except requests.exceptions.ConnectionError:
+        raise AIError("Нет связи с Claude API; проверьте интернет или укажите прокси в настройках.")
+    except requests.exceptions.Timeout:
+        raise AIError("Claude API не ответил вовремя; попробуйте ещё раз или уменьшите объём материалов.")
+    try:
+        d = r.json()
+    except ValueError:
+        raise AIError(f"Claude API ответил кодом {r.status_code} не в ожидаемом формате.")
+    if r.status_code >= 400:
+        err = d.get("error") or {}
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        hint = {401: " Ключ не принят — проверьте ключ API.", 403: " Доступ запрещён (возможно, регион или прокси).",
+                429: " Превышен лимит запросов — повторите через минуту.", 529: " Сервис перегружен — повторите позже."
+                }.get(r.status_code, "")
+        if "credit" in (msg or "").lower():
+            hint = " На счёте API недостаточно средств (console.anthropic.com → Billing)."
+        raise AIError(f"Ошибка Claude API ({r.status_code}): {msg}.{hint}")
+    return d
+
+
 def chat(cfg, messages, temperature=0.2, timeout=300):
     if not cfg["base"] or not cfg["model"]:
         raise AIError("В настройках не указаны адрес сервиса или модель.")
+    if cfg["provider"] == "anthropic":
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        msgs = [{"role": m["role"], "content": m["content"]} for m in messages if m["role"] != "system"]
+        d = _anthropic(cfg, system, msgs, temperature=temperature, timeout=timeout)
+        text = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+        u = d.get("usage") or {}
+        return text, {"prompt_tokens": u.get("input_tokens"), "completion_tokens": u.get("output_tokens")}
     headers = {"Content-Type": "application/json"}
     if cfg.get("key"):
         headers["Authorization"] = f"Bearer {cfg['key'].strip()}"
     if cfg["provider"] == "openrouter":
         headers["X-Title"] = "CourtMonitor"
-    s = requests.Session()
-    if cfg.get("proxy"):
-        s.proxies = {"http": cfg["proxy"], "https": cfg["proxy"]}
+    s = _session(cfg)
     try:
         r = s.post(f"{cfg['base']}/chat/completions", headers=headers, timeout=(15, timeout),
                    json={"model": cfg["model"], "messages": messages, "temperature": temperature})
@@ -71,3 +124,75 @@ def chat(cfg, messages, temperature=0.2, timeout=300):
 def test(cfg):
     text, _ = chat(cfg, [{"role": "user", "content": "Ответь одним словом: работает?"}], timeout=60)
     return text.strip()[:100]
+
+
+# ---------------------------------------------------------------- работа с инструментами
+class Conversation:
+    """Разговор с моделью, которая может вызывать инструменты программы. Хранит историю в формате выбранного
+    сервиса (Anthropic — блоки content; OpenAI — tool_calls)."""
+
+    def __init__(self, cfg, system, tools):
+        self.cfg, self.system, self.tools = cfg, system, tools
+        self.anthropic = cfg["provider"] == "anthropic"
+        self.messages = [] if self.anthropic else [{"role": "system", "content": system}]
+        self.usage = {"in": 0, "out": 0}
+
+    def say(self, text):
+        self.messages.append({"role": "user", "content": text})
+
+    def step(self, timeout=300):
+        """Один ответ модели: (текст, [(id, имя инструмента, аргументы)]). Пустой список вызовов — ответ окончательный."""
+        if self.anthropic:
+            d = _anthropic(self.cfg, self.system, self.messages, self.tools, timeout=timeout)
+            content = d.get("content") or []
+            self.messages.append({"role": "assistant", "content": content})
+            u = d.get("usage") or {}
+            self.usage["in"] += u.get("input_tokens") or 0; self.usage["out"] += u.get("output_tokens") or 0
+            text = "".join(b.get("text", "") for b in content if b.get("type") == "text")
+            calls = [(b["id"], b["name"], b.get("input") or {}) for b in content if b.get("type") == "tool_use"]
+            return text, calls
+        return self._openai_step(timeout)
+
+    def results(self, results):
+        """Результаты инструментов: [(id, текст, ошибка)]."""
+        if self.anthropic:
+            self.messages.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": i, "content": text, "is_error": bool(err)} for i, text, err in results]})
+        else:
+            for i, text, _err in results:
+                self.messages.append({"role": "tool", "tool_call_id": i, "content": text})
+
+    def _openai_step(self, timeout):
+        import json
+        cfg = self.cfg
+        headers = {"Content-Type": "application/json"}
+        if cfg.get("key"):
+            headers["Authorization"] = f"Bearer {cfg['key'].strip()}"
+        body = {"model": cfg["model"], "messages": list(self.messages), "temperature": 0.2,
+                "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                            "parameters": t["schema"]}} for t in self.tools]}
+        try:
+            r = _session(cfg).post(f"{cfg['base']}/chat/completions", headers=headers, json=body, timeout=(15, timeout))
+            d = r.json()
+        except requests.exceptions.RequestException as ex:
+            raise AIError(f"Нет связи с сервисом модели: {ex}")
+        except ValueError:
+            raise AIError(f"Сервис ответил кодом {r.status_code} не в ожидаемом формате.")
+        if r.status_code >= 400 or "choices" not in d:
+            msg = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error")
+            raise AIError(f"Ошибка сервиса ({r.status_code}): {msg or d}. Возможно, модель не поддерживает инструменты.")
+        m = d["choices"][0]["message"]
+        u = d.get("usage") or {}
+        self.usage["in"] += u.get("prompt_tokens") or 0; self.usage["out"] += u.get("completion_tokens") or 0
+        msg = {"role": "assistant", "content": m.get("content") or ""}
+        calls = []
+        if m.get("tool_calls"):
+            msg["tool_calls"] = m["tool_calls"]
+            for tc in m["tool_calls"]:
+                try:
+                    args = json.loads(tc["function"].get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                calls.append((tc["id"], tc["function"]["name"], args))
+        self.messages.append(msg)
+        return m.get("content") or "", calls

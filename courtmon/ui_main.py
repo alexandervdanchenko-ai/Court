@@ -250,7 +250,8 @@ class CasesTab(QWidget):
                                                ("Цепочка дела", self.show_chain, "instances"),
                                                ("Сводный отчёт по УИД", self.uid_report, "excel"),
                                                ("Телефоны суда", self.phonebook, "courts"),
-                                               ("ИИ-помощник по делу", self.ai_helper, "ai"),
+                                               ("ИИ-помощник", self.ai_helper, "ai"),
+                                               ("Документ по делу (ИИ)", self.ai_document, "ai"),
                                                ("Удалить дело", self.delete_case, "delete")], main=True)
             pane.add_group("Сайты судов", [("Проверить все дела", self.check_all, "refresh"),
                                            ("Проверить выбранное", self.check_selected, "check_one"),
@@ -926,9 +927,15 @@ class CasesTab(QWidget):
         self._check(ids)
 
     def ai_helper(self):
+        """ИИ-помощник: разговор о делах и о программе; может изменять карточки и готовить документы."""
+        from .ui_assistant import AssistantWindow
+        show_window(AssistantWindow(self.db, self, self), key="assistant")
+
+    def ai_document(self):
+        """Подготовка документа по делу на основе материалов папки дела (задачи-шаблоны)."""
         cid = self.current_id()
         if cid is None:
-            QMessageBox.information(self, "ИИ-помощник", "Выберите дело в списке."); return
+            QMessageBox.information(self, "Документ по делу (ИИ)", "Выберите дело в списке."); return
         from .ui_ai import AIDialog
         show_window(AIDialog(self.db, cid, self), key=("ai", cid))
 

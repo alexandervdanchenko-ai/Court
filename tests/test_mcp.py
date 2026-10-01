@@ -135,3 +135,16 @@ def test_main_mcp_subprocess(tmp_path):
     assert [x["id"] for x in lines] == [1, 2], (p.stdout, p.stderr)
     assert json.loads(lines[1]["result"]["content"][0]["text"])["total"] == 0
     assert (tmp_path / "court_monitor.db").exists()
+
+
+def test_edit_tools_via_claude_desktop(tmp_path, monkeypatch):
+    db, a, _b = _db(tmp_path, monkeypatch)
+    M._SESSION.clear()
+    r, err = _call(db, "update_case", case_id=a, fields={"client": "Сидоров Олег Павлович", "opponent": "ООО «Ромашка»"})
+    assert not err and db.case(a)["client"] == "Сидоров Олег Павлович"
+    r, err = _call(db, "set_case_groups", case_id=a, add=["Трудовые споры"])
+    assert not err and [n for _i, n in db.groups_by_case()[a]] == ["Трудовые споры"]
+    r, _ = _call(db, "program_overview")
+    assert "guide" in r and r["cases_total"] == 2
+    r, _ = _call(db, "undo_changes")
+    assert r["reverted"] == 2 and db.case(a)["client"] == "Сидоров" and not db.groups_by_case().get(a)

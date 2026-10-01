@@ -313,46 +313,19 @@ def t_save_document(db, a):
         while path.exists():
             path = folder / f"{stem} ({n}){path.suffix}"; n += 1
     if fmt == "docx":
-        _write_docx(path, a.get("text") or "", a.get("title"))
+        from .docgen import save_docx       # оформление по ГОСТ Р 7.0.97 (как у документов ИИ-помощника)
+        lines = (a.get("text") or "").replace("\r\n", "\n").split("\n")
+        if a.get("title") and not any(ln.startswith("# ") for ln in lines):   # заголовок — после «шапки»
+            i = next((n for n, ln in enumerate(lines) if ln.strip() and not ln.startswith(">")), len(lines))
+            lines.insert(i, "# " + a["title"].strip().upper())
+        save_docx(path, "\n".join(ln[2:].strip().upper() if ln.startswith("# ") else ln[1:].strip() if ln.startswith(">")
+                                  else ln for ln in lines))
     elif a.get("base64"):
         path.write_bytes(base64.b64decode(a["base64"]))
     else:
         path.write_text(a.get("text") or "", encoding="utf-8")
     db.add_change(c["id"], f"Claude: в папку дела сохранён документ «{path.name}»", "Документ")
     return {"saved": str(path)}
-
-
-def _write_docx(path, text, title=None):
-    """Документ Word: Times New Roman 14, полуторный интервал, абзацный отступ 1,25 см, выравнивание по ширине
-    (ГОСТ Р 7.0.97). Строки, начинающиеся с «# », — заголовки по центру."""
-    import docx
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Cm, Pt
-    d = docx.Document()
-    sec = d.sections[0]
-    sec.left_margin, sec.right_margin, sec.top_margin, sec.bottom_margin = Cm(3), Cm(1.5), Cm(2), Cm(2)
-    st = d.styles["Normal"]
-    st.font.name = "Times New Roman"; st.font.size = Pt(14)
-    from docx.oxml.ns import qn
-    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
-    pf = st.paragraph_format
-    pf.line_spacing = 1.5; pf.space_after = Pt(0); pf.first_line_indent = Cm(1.25)
-    pf.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    if title:
-        p = d.add_paragraph(); r = p.add_run(title); r.bold = True
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.first_line_indent = Cm(0)
-    for line in (text or "").replace("\r\n", "\n").split("\n"):
-        if line.startswith("# "):
-            p = d.add_paragraph(); r = p.add_run(line[2:].strip()); r.bold = True
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.first_line_indent = Cm(0)
-        elif line.startswith(">"):        # блок справа (шапка документа)
-            p = d.add_paragraph(line[1:].strip())
-            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-            p.paragraph_format.left_indent = Cm(8); p.paragraph_format.first_line_indent = Cm(0)
-            p.paragraph_format.line_spacing = 1.0
-        else:
-            d.add_paragraph(line)
-    d.save(str(path))
 
 
 def t_add_note(db, a):
@@ -472,6 +445,38 @@ def t_prepare_mos_document(db, a):
     return _report(F.fill_document_step2(port_of(db), data))
 
 
+# ---------------------------------------------------------------- изменение карточек (общие с ИИ-помощником программы)
+_SESSION = {}
+
+
+def _session():
+    from . import assistant as A
+    if "s" not in _SESSION:
+        _SESSION["s"] = A.Session()
+    return _SESSION["s"]
+
+
+def t_update_case(db, a):
+    return _session().update_case(db, a)
+
+
+def t_set_case_groups(db, a):
+    return _session().set_groups(db, a)
+
+
+def t_link_cases(db, a):
+    return _session().link_cases(db, a)
+
+
+def t_program_overview(db, a):
+    from . import assistant as A
+    return dict(A.program_overview(db), guide=A.HELP)
+
+
+def t_undo_changes(db, a):
+    return {"reverted": _session().revert(db)}
+
+
 # ---------------------------------------------------------------- описание инструментов
 def _s(props, req=()):
     return {"type": "object", "properties": props, "required": list(req)}
@@ -514,6 +519,21 @@ TOOLS = [
      _s(dict(CASE, title=S, due_date=S, base_date=S, basis=S, note=S), ["title", "due_date"]), t_add_deadline, False),
     ("add_case", "Добавить дело в реестр по ссылке на карточку дела на сайте суда (sudrf.ru, mos-gorsud.ru).",
      _s({"url": S, "client": S, "status": S}, ["url"]), t_add_case, False),
+    ("update_case", "Изменить поля карточки дела: fields — объект {поле: значение}; поля: client (доверитель), opponent "
+                    "(ответчик), status, state (В производстве, Приостановлено, Рассмотрено, Обжалуется, Завершено, Архив), "
+                    "instance, category, parties, notes, folder, next_hearing (ДД.ММ.ГГГГ ЧЧ:ММ), url, uid, number, judge, "
+                    "monitored. Изменение записывается в журнал дела; отмена — undo_changes.",
+     {"type": "object", "properties": dict(CASE, fields={"type": "object"}), "required": ["fields"]}, t_update_case, False),
+    ("set_case_groups", "Добавить дело в группы дел или убрать из групп (группа создаётся при необходимости); "
+                        "whole_chain — вместе с делами других инстанций.",
+     _s(dict(CASE, add=FILES, remove=FILES, whole_chain={"type": "boolean"})), t_set_case_groups, False),
+    ("link_cases", "Связать дела в одну цепочку (одно дело в разных инстанциях).",
+     _s({"case_ids": {"type": "array", "items": I}}, ["case_ids"]), t_link_cases, False),
+    ("undo_changes", "Отменить все изменения карточек, групп, связей и сроков, внесённые через Claude с момента запуска "
+                     "Claude Desktop.", _s({}), t_undo_changes, False),
+    ("program_overview", "Сводка состояния программы (дела без доверителя или ссылки, сбои проверки, просроченные сроки, "
+                         "настройки) и описание возможностей программы — для рекомендаций по работе с ней.",
+     _s({}), t_program_overview, True),
     ("prepare_gas_appeal", "Заполнить форму обращения гражданина (59-ФЗ) в суд на сайте ГАС «Правосудие» в окне браузера "
                            "программы: суд, тема, текст, файлы. Не отправляет — отправляет пользователь.",
      _s(dict(CASE, court=S, region=S, subject=S, text=S, files=FILES,

@@ -227,7 +227,7 @@ class SettingsTab(QWidget):
         self.ai_provider = QComboBox()
         for k, p in ai.PROVIDERS.items():
             self.ai_provider.addItem(p["title"], k)
-        self.ai_provider.setCurrentIndex(max(0, self.ai_provider.findData(db.get_setting("ai_provider", "deepseek"))))
+        self.ai_provider.setCurrentIndex(max(0, self.ai_provider.findData(db.get_setting("ai_provider", "anthropic"))))
         self.ai_base, self.ai_key, self.ai_model = QLineEdit(), QLineEdit(), QLineEdit()
         self.ai_key.setEchoMode(QLineEdit.Password)
         self.ai_proxy = QLineEdit(db.get_setting("ai_proxy", "")); self.ai_proxy.setPlaceholderText("необязательно")
@@ -240,6 +240,10 @@ class SettingsTab(QWidget):
         f6.addRow("", at)
         f6.addRow("", QLabel("При облачном сервисе материалы дела (включая персональные данные) передаются этому сервису; "
                              "при локальной модели (Ollama, LM Studio) — остаются на компьютере."))
+        f6.addRow("", QLabel("Claude: ключ API создаётся на console.anthropic.com (API Keys); оплата API — отдельно от "
+                             "подписки Claude Pro/Max, по объёму запросов. Модели: claude-sonnet-5 (по умолчанию), "
+                             "claude-opus-5-5 (сложный анализ), claude-haiku-4-5-20251001 (быстро и дёшево). Из России "
+                             "сервис может быть недоступен без прокси — укажите его в поле «Прокси»."))
         self.rep_name = QLineEdit(db.get_setting("rep_name", "")); self.rep_address = QLineEdit(db.get_setting("rep_address", ""))
         self.rep_phone = QLineEdit(db.get_setting("rep_phone", "")); self.rep_email = QLineEdit(db.get_setting("rep_email", ""))
         f6.addRow("Представитель (ФИО):", self.rep_name); f6.addRow("Адрес для извещений:", self.rep_address)
@@ -438,6 +442,11 @@ class SettingsTab(QWidget):
         self.ai_key.setText(self.db.get_setting(f"ai_key_{k}", ""))
         self.ai_key.setEnabled(p["key"])
         self.ai_model.setText(self.db.get_setting(f"ai_model_{k}", "") or p["model"])
+        from PySide6.QtWidgets import QCompleter
+        comp = QCompleter(p.get("models", [])); comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setCompletionMode(QCompleter.UnfilteredPopupCompletion) if p.get("models") else None
+        self.ai_model.setCompleter(comp)
+        self.ai_model.setToolTip("Модели: " + ", ".join(p["models"]) if p.get("models") else "")
         self._ai_current = k
 
     def _ai_save(self):
