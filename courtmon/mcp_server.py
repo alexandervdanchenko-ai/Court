@@ -150,7 +150,7 @@ def t_get_case(db, a):
                            "place": e["place"] if "place" in e.keys() else None}) for e in ev[-n:]]
     if len(ev) > n:
         d["events_note"] = f"показаны последние {n} из {len(ev)} событий"
-    d["deadlines"] = [_clean({"title": r["title"], "due_date": r["due_date"], "base_date": r["base_date"],
+    d["deadlines"] = [_clean({"deadline_id": r["id"], "title": r["title"], "due_date": r["due_date"], "base_date": r["base_date"],
                               "basis": r["basis"], "done": bool(r["done"]), "note": r["note"]})
                       for r in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? ORDER BY due_date", (c["id"],))]
     d["acts"] = [_clean({"act_id": r["id"], "name": r["name"], "file": r["saved_path"], "url": r["url"],
@@ -473,6 +473,44 @@ def t_program_overview(db, a):
     return dict(A.program_overview(db), guide=A.HELP)
 
 
+def t_delete_case(db, a):
+    """Удаление дела из реестра (файлы в папке дела не удаляются). Сведения сохраняются для отмены (undo_changes)."""
+    if not a.get("confirm"):
+        raise ValueError("удаление выполняется только с confirm=true и после подтверждения пользователя")
+    c = _find_case(db, a)
+    snap = {"case": dict(db.conn.execute("SELECT * FROM cases WHERE id = ?", (c["id"],)).fetchone())}
+    for t in ("events", "acts", "deadlines", "changes", "case_group_members"):
+        snap[t] = [dict(r) for r in db.conn.execute(f"SELECT * FROM {t} WHERE case_id = ?", (c["id"],))]
+    db.delete_case(c["id"])
+    _session().undo.append(("restore_case", snap))
+    _log(f"удалено дело {c['id']} {c['number']} ({c['court_name']}): {a.get('reason') or ''}")
+    return {"deleted": {"case_id": c["id"], "number": c["number"], "court": c["court_name"]},
+            "note": "файлы в папке дела не удалены; отмена — undo_changes"}
+
+
+def t_set_deadline_done(db, a):
+    r = db.conn.execute("SELECT * FROM deadlines WHERE id = ?", (int(a["deadline_id"]),)).fetchone()
+    if r is None:
+        raise ValueError("срок не найден (deadline_id — из get_case)")
+    done = 1 if a.get("done", True) else 0
+    note = a.get("note")
+    db.conn.execute("UPDATE deadlines SET done = ?, note = COALESCE(?, note) WHERE id = ?", (done, note, r["id"]))
+    db.conn.commit()
+    _session().undo.append(("deadline_state", r["id"], r["done"], r["note"]))
+    db.add_change(r["case_id"], f"{r['title']}: срок отмечен {'выполненным' if done else 'невыполненным'} (через Claude)"
+                  + (f" — {note}" if note else ""), "Процессуальный срок")
+    return {"deadline_id": r["id"], "done": bool(done)}
+
+
+def t_export_calendar(db, a):
+    from . import calendar_sync as CAL
+    from .paths import app_dir
+    path = Path(a.get("path") or (app_dir() / "Судебные дела.ics"))
+    path.write_bytes(CAL.ics_bytes(db, a.get("name") or "Судебные дела"))
+    return {"saved": str(path), "note": "откройте файл двойным щелчком — заседания и сроки добавятся в календарь "
+                                       "(Outlook, Календарь Windows); на iPhone файл можно отправить себе в Telegram (/ics)"}
+
+
 def t_undo_changes(db, a):
     return {"reverted": _session().revert(db)}
 
@@ -529,6 +567,14 @@ TOOLS = [
      _s(dict(CASE, add=FILES, remove=FILES, whole_chain={"type": "boolean"})), t_set_case_groups, False),
     ("link_cases", "Связать дела в одну цепочку (одно дело в разных инстанциях).",
      _s({"case_ids": {"type": "array", "items": I}}, ["case_ids"]), t_link_cases, False),
+    ("delete_case", "Удалить дело из реестра (дубль, ошибочно добавленное дело). Только после явного согласия "
+                    "пользователя, с confirm=true. Файлы в папке дела сохраняются; отмена — undo_changes.",
+     _s(dict(CASE, confirm={"type": "boolean"}, reason=S), ["confirm"]), t_delete_case, False),
+    ("set_deadline_done", "Отметить процессуальный срок выполненным или невыполненным (deadline_id — из get_case), "
+                          "с пояснением.", _s({"deadline_id": I, "done": {"type": "boolean"}, "note": S}, ["deadline_id"]),
+     t_set_deadline_done, False),
+    ("export_calendar", "Выгрузить заседания и сроки в файл календаря .ics (без синхронизации).",
+     _s({"path": S, "name": S}), t_export_calendar, False),
     ("undo_changes", "Отменить все изменения карточек, групп, связей и сроков, внесённые через Claude с момента запуска "
                      "Claude Desktop.", _s({}), t_undo_changes, False),
     ("program_overview", "Сводка состояния программы (дела без доверителя или ссылки, сбои проверки, просроченные сроки, "
@@ -629,7 +675,32 @@ def _streams():
     return sys.stdin.buffer, sys.stdout.buffer
 
 
-def serve(fin, fout, db_factory=_db):
+def serve(fin, fout, db_factory=_db, parallel=False):
+    """Чтение запросов и запись ответов. parallel — запросы tools/call выполняются одновременно (Claude Desktop может
+    прислать несколько вызовов сразу; заполнение формы на сайте не должно задерживать чтение реестра)."""
+    import threading
+    import time
+    lock = threading.Lock()
+    pool = None
+    if parallel:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=4)
+
+    def write(out):
+        if out is None:
+            return
+        with lock:
+            fout.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+            fout.flush()
+
+    def work(msg):
+        t0 = time.time()
+        out = handle(msg, db_factory)
+        if msg.get("method") == "tools/call":
+            _log(f"{(msg.get('params') or {}).get('name')}: {time.time() - t0:.1f} с"
+                 + (" (ошибка)" if out and (out.get("error") or (out.get("result") or {}).get("isError")) else ""))
+        write(out)
+
     for raw in iter(fin.readline, b""):
         line = raw.strip()
         if not line:
@@ -637,14 +708,17 @@ def serve(fin, fout, db_factory=_db):
         try:
             msg = json.loads(line.decode("utf-8"))
         except ValueError:
-            out = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "неверный JSON"}}
+            write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "неверный JSON"}})
+            continue
+        if isinstance(msg, list):
+            outs = [x for x in (handle(m, db_factory) for m in msg) if x is not None]
+            write(outs or None)
+        elif pool is not None and msg.get("method") == "tools/call":
+            pool.submit(work, msg)
         else:
-            out = [handle(m, db_factory) for m in msg] if isinstance(msg, list) else handle(msg, db_factory)
-            if isinstance(out, list):
-                out = [x for x in out if x is not None] or None
-        if out is not None:
-            fout.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
-            fout.flush()
+            work(msg)
+    if pool is not None:
+        pool.shutdown(wait=True)
 
 
 def main():
@@ -656,14 +730,15 @@ def main():
     except Exception:  # noqa
         sys.stdout = sys.stderr = open(os.devnull, "w")
     _log("сервер запущен")
-    db = {}
+    import threading
+    local = threading.local()
 
-    def factory():                        # одна база на процесс (сервер однопоточный)
-        if "db" not in db:
-            db["db"] = _db()
-        return db["db"]
+    def factory():                        # своё подключение к базе в каждом потоке
+        if getattr(local, "db", None) is None:
+            local.db = _db()
+        return local.db
     try:
-        serve(fin, fout, factory)
+        serve(fin, fout, factory, parallel=True)
     except Exception:  # noqa
         _log(traceback.format_exc())
         return 1

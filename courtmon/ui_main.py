@@ -134,7 +134,8 @@ class CasesTab(QWidget):
                                  ("ИИ-помощник", self.ai_helper, "ai"), (None, None, None),
                                  ("Папка дела", self.open_folder, "folder"),
                                  ("На сайте суда", self.open_url, "web"),
-                                 ("В Excel", self.export_excel, "excel")]:
+                                 ("В Excel", self.export_excel, "excel"),
+                                 ("В календарь", self.export_ics, "events")]:
             if text is None:
                 tb.addSeparator(); continue
             brand_primary = theme.is_branded() and icon == "add"
@@ -264,7 +265,8 @@ class CasesTab(QWidget):
                                      ("В архив / из архива", self.toggle_archive, "archive")])
             pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
                                             ("Открыть на сайте суда", self.open_url, "web"),
-                                            ("Выгрузить в Excel", self.export_excel, "excel")])
+                                            ("Выгрузить в Excel", self.export_excel, "excel"),
+                                            ("Заседания и сроки в календарь (.ics)", self.export_ics, "events")])
             self.details = pane.add_details()
             pane.finish()
             outer.addWidget(pane.frame)
@@ -1010,6 +1012,23 @@ class CasesTab(QWidget):
             self.refresh()
             self._check([cid])
         show_window(CaseDialog(self.db, parent=self, prefill=pre), on_accept=save)
+
+    def export_ics(self):
+        """Заседания и процессуальные сроки — файлом .ics для Outlook, Календаря Windows или iPhone."""
+        from . import calendar_sync as CAL
+        path, _ = QFileDialog.getSaveFileName(self, "Заседания и сроки в календарь", str(app_dir() / "Судебные дела.ics"),
+                                              "Календарь (*.ics)")
+        if not path:
+            return
+        try:
+            with open(path, "wb") as f:
+                f.write(CAL.ics_bytes(self.db))
+        except OSError as ex:
+            QMessageBox.warning(self, "Календарь", f"Не удалось сохранить файл: {ex}"); return
+        if QMessageBox.question(self, "Календарь", "Файл сохранён. Открыть его сейчас (события будут предложены к "
+                                "добавлению в календарь по умолчанию — Outlook или «Календарь» Windows)?\n\n"
+                                "На iPhone: команда /ics в Telegram-боте присылает тот же файл.") == QMessageBox.Yes:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def export_excel(self):
         default = str(app_dir() / f"Реестр дел {datetime.now():%Y-%m-%d}.xlsx")

@@ -148,3 +148,36 @@ def test_edit_tools_via_claude_desktop(tmp_path, monkeypatch):
     assert "guide" in r and r["cases_total"] == 2
     r, _ = _call(db, "undo_changes")
     assert r["reverted"] == 2 and db.case(a)["client"] == "Сидоров" and not db.groups_by_case().get(a)
+
+
+def test_delete_deadline_calendar_and_parallel(tmp_path, monkeypatch):
+    db, a, b = _db(tmp_path, monkeypatch)
+    M._SESSION.clear()
+    msg, err = _call(db, "delete_case", case_id=b)
+    assert err and "confirm" in msg
+    r, err = _call(db, "delete_case", case_id=b, confirm=True, reason="дубль")
+    assert not err and db.case(b) is None
+    _call(db, "add_deadline", case_id=a, title="Кассационная жалоба", due_date="03.10.2026")
+    did = _call(db, "get_case", case_id=a)[0]["deadlines"][0]["deadline_id"]
+    r, err = _call(db, "set_deadline_done", deadline_id=did, note="не требуется")
+    assert not err and db.conn.execute("SELECT done FROM deadlines WHERE id = ?", (did,)).fetchone()[0] == 1
+    r, _ = _call(db, "export_calendar")
+    assert Path(r["saved"]).read_bytes().startswith(b"BEGIN:VCALENDAR")
+    r, _ = _call(db, "undo_changes")
+    assert db.case(b) is not None and db.case(b)["number"] == "33-1/2027"          # удалённое дело возвращено
+    assert db.conn.execute("SELECT done FROM deadlines WHERE id = ?", (did,)).fetchone()[0] == 0
+    # одновременные вызовы: каждый поток — со своим подключением к базе
+    import threading
+    local = threading.local()
+
+    def factory():
+        if getattr(local, "db", None) is None:
+            local.db = Database(tmp_path / "court_monitor.db")
+        return local.db
+    msgs = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "get_case", "arguments": {"case_id": a}}}
+            for i in range(1, 7)]
+    fin = io.BytesIO(b"".join(json.dumps(m).encode() + b"\n" for m in msgs))
+    fout = io.BytesIO()
+    M.serve(fin, fout, factory, parallel=True)
+    got = sorted(json.loads(x)["id"] for x in fout.getvalue().decode().splitlines())
+    assert got == [1, 2, 3, 4, 5, 6]

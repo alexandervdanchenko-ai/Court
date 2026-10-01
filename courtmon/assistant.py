@@ -3,7 +3,7 @@
 заполняет формы на сайтах судов (без отправки) и даёт рекомендации по делам и по работе с программой.
 
 Каждое изменение карточки записывается в журнал изменений дела и может быть отменено кнопкой «Отменить изменения»
-в окне помощника. Удалять дела помощник не может.
+в окне помощника. Удалять дела помощник может только с явного согласия пользователя (дубли, ошибочные дела).
 """
 import json
 from datetime import datetime
@@ -54,7 +54,8 @@ SYSTEM = """Ты — ИИ-помощник, встроенный в програ
    какое поле менять) сначала уточни. Массовые изменения (больше 5 дел) — сначала перечисли, что изменишь, и спроси
    подтверждение. После изменений кратко перечисли, что изменено; изменения можно отменить кнопкой
    «Отменить изменения».
-3. Удалять дела нельзя — предложи пользователю сделать это самому (кнопка «Удалить» на вкладке «Дела»).
+3. Удалять дела (delete_case) — только дубли и ошибочно добавленные дела и только после явного согласия пользователя
+   на удаление конкретных дел; удалённое можно вернуть кнопкой «Отменить изменения».
 4. Формы на сайтах (prepare_*) только заполняются; отправляет пользователь — напомни проверить форму и нажать кнопку.
 5. Рекомендации по делам: сроки, ближайшие заседания, что подготовить, риски — с опорой на сведения программы.
    Рекомендации по программе: опирайся на сводку program_overview и описание возможностей ниже; предлагай конкретные
@@ -197,8 +198,24 @@ class Session:
                 db.add_to_group(gid, ids)
             elif kind == "deadline":
                 db.conn.execute("DELETE FROM deadlines WHERE id = ?", (rest[0],)); db.conn.commit()
+            elif kind == "deadline_state":
+                did, done, note = rest
+                db.conn.execute("UPDATE deadlines SET done = ?, note = ? WHERE id = ?", (done, note, did)); db.conn.commit()
+            elif kind == "restore_case":
+                _restore_case(db, rest[0])
             n += 1
         return n
+
+
+def _restore_case(db, snap):
+    """Возврат удалённого дела со всеми сведениями (движение, акты, сроки, журнал, группы)."""
+    for table, rows in [("cases", [snap["case"]])] + [(t, snap.get(t) or []) for t in
+                                                     ("events", "acts", "deadlines", "changes", "case_group_members")]:
+        for r in rows:
+            cols = [k for k in r]
+            db.conn.execute(f"INSERT OR REPLACE INTO {table}({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                            [r[k] for k in cols])
+    db.conn.commit()
 
 
 def _short(v):
@@ -251,6 +268,9 @@ def tools(session: Session):
     for name, desc, schema, fn, _ro in M.TOOLS:
         if name in own:
             continue                    # в окне программы — свои варианты (с отменой изменений из окна)
+        if name in ("delete_case", "set_deadline_done"):
+            out.append({"name": name, "description": desc, "schema": schema, "fn": _with_session(session, fn)})
+            continue
         if name == "add_deadline":
             out.append({"name": name, "description": desc, "schema": schema, "fn": _deadline_with_undo(session)})
         else:
@@ -279,6 +299,21 @@ def tools(session: Session):
     return out
 
 
+def _with_session(session, fn):
+    """Инструмент сервера Claude Desktop с журналом отмены окна помощника."""
+    def call(db, a):
+        saved = M._SESSION.get("s")
+        M._SESSION["s"] = session
+        try:
+            return fn(db, a)
+        finally:
+            if saved is None:
+                M._SESSION.pop("s", None)
+            else:
+                M._SESSION["s"] = saved
+    return call
+
+
 def _deadline_with_undo(session):
     def fn(db, a):
         r = M.t_add_deadline(db, a)
@@ -288,7 +323,7 @@ def _deadline_with_undo(session):
     return fn
 
 
-WRITE_TOOLS = {"update_case", "set_case_groups", "link_cases", "add_note", "add_deadline", "add_case", "save_document"}
+WRITE_TOOLS = {"delete_case", "set_deadline_done", "export_calendar", "update_case", "set_case_groups", "link_cases", "add_note", "add_deadline", "add_case", "save_document"}
 
 
 def run_turn(conv, tool_list, db, text, on_event=lambda kind, data: None, max_steps=20):
