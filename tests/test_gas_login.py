@@ -102,9 +102,17 @@ def browser(tmp_path):
     if not exe:
         pytest.skip("Chrome не установлен")
     from courtmon.cdp import Chrome
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-    ch = Chrome(tmp_path / "profile", port, exe=exe, extra_args=["--headless=new", "--no-sandbox", "--disable-gpu"])
-    ch.launch("about:blank", wait=30)
+    from courtmon.cdp import CdpError
+    for attempt in range(3):          # на сервере сборки Chrome иногда запускается дольше обычного
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+        ch = Chrome(tmp_path / f"profile{attempt}", port, exe=exe,
+                    extra_args=["--headless=new", "--no-sandbox", "--disable-gpu"])
+        try:
+            ch.launch("about:blank", wait=45)
+            break
+        except CdpError:
+            if attempt == 2:
+                raise
     yield ch
     try:
         from courtmon.cdp import Tab
