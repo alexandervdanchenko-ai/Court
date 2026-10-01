@@ -20,7 +20,8 @@ def documents_dir() -> Path:
 
 
 def app_dir() -> Path:
-    p = documents_dir() / "Мониторинг дел"
+    # COURTMON_HOME — другая рабочая папка (проверки, переносная установка)
+    p = Path(os.environ["COURTMON_HOME"]) if os.environ.get("COURTMON_HOME") else documents_dir() / "Мониторинг дел"
     p.mkdir(parents=True, exist_ok=True)
     return p
 

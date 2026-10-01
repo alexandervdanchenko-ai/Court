@@ -1,0 +1,651 @@
+"""Подключение программы к Claude Desktop (Model Context Protocol, транспорт stdio).
+
+Claude Desktop запускает «CourtMonitor.exe --mcp» и обращается к программе через инструменты: реестр дел, движение,
+сроки, судебные акты, обращения ГАС «Правосудие», личный кабинет mos-gorsud.ru, телефонный справочник, папки дел.
+Подготовленный в Claude документ можно сохранить в папку дела, а форму обращения (ГАС «Правосудие»), ходатайства об
+ознакомлении или подачи документа (mos-gorsud.ru) — заполнить в окне браузера программы. Отправку обращения или
+документа выполняет пользователь сам, проверив форму: программа кнопку «Отправить» не нажимает.
+
+Протокол реализован без сторонних библиотек: JSON-RPC 2.0, одно сообщение — одна строка.
+"""
+import base64
+import json
+import os
+import re
+import sys
+import traceback
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+SERVER_NAME = "court-monitor"
+PROTOCOL = "2025-06-18"
+MAX_TEXT = 60000
+
+INSTRUCTIONS = (
+    "Инструменты программы «Мониторинг судебных дел» (CourtMonitor) юриста: реестр судебных дел и их движение, "
+    "процессуальные сроки, судебные акты, обращения через ГАС «Правосудие», документы личного кабинета mos-gorsud.ru, "
+    "телефоны судов. Дело указывается идентификатором case_id (из list_cases) либо номером дела. "
+    "Инструменты prepare_* только заполняют форму в окне браузера программы — отправляет пользователь сам; "
+    "сообщайте ему об этом и о том, что нужно сделать вручную.")
+
+
+# ---------------------------------------------------------------- вспомогательное
+def _db():
+    from .db import Database
+    from .paths import db_path
+    return Database(db_path())
+
+
+def _row(r, keys=None):
+    if r is None:
+        return None
+    d = dict(r)
+    return {k: d.get(k) for k in keys} if keys else d
+
+
+def _clean(d):
+    return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+
+
+def _case_brief(c, groups=None):
+    return _clean({"case_id": c["id"], "number": c["number"], "uid": c["uid"], "court": c["court_name"],
+                   "instance": c["instance"], "client": c["client"], "opponent": c["opponent"],
+                   "parties": c["parties"], "category": c["category"], "state": c["state"],
+                   "next_hearing": c["next_hearing"], "result": c["result"], "decision_date": c["decision_date"],
+                   "judge": c["judge"], "groups": groups or None})
+
+
+def _find_case(db, args):
+    cid = args.get("case_id")
+    if cid not in (None, ""):
+        c = db.case(int(cid))
+        if c is None:
+            raise ValueError(f"дело с case_id={cid} не найдено")
+        return c
+    num = (args.get("number") or "").strip().lower()
+    if not num:
+        raise ValueError("укажите case_id или number")
+    from .chains import numbers
+    want = numbers(num) or {num}
+    hits = [c for c in db.cases() if num in (c["number"] or "").lower() or want & numbers(c["number"] or "")
+            or num.upper() == (c["uid"] or "")]
+    if not hits:
+        raise ValueError(f"дело «{args.get('number')}» не найдено в реестре")
+    if len(hits) > 1:
+        raise ValueError("найдено несколько дел, уточните case_id: " +
+                         "; ".join(f"{c['id']}: {c['number']} ({c['court_name']})" for c in hits[:10]))
+    return hits[0]
+
+
+def _text_of(path: Path):
+    """Текст сохранённого документа (txt, html, pdf, docx)."""
+    ext = path.suffix.lower()
+    if ext in (".txt", ".md"):
+        return path.read_text(encoding="utf-8", errors="replace")
+    if ext in (".html", ".htm"):
+        from bs4 import BeautifulSoup
+        return BeautifulSoup(path.read_bytes(), "lxml").get_text("\n", strip=True)
+    if ext == ".pdf":
+        from pypdf import PdfReader
+        return "\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages)
+    if ext == ".docx":
+        import docx
+        return "\n".join(p.text for p in docx.Document(str(path)).paragraphs)
+    if ext == ".rtf":
+        raw = path.read_text(encoding="cp1251", errors="replace")
+        return re.sub(r"\\[a-z]+-?\d* ?|[{}]", "", raw)
+    raise ValueError(f"текст из файлов {ext or 'без расширения'} не извлекается")
+
+
+def _cut(text, limit=MAX_TEXT):
+    text = text or ""
+    return text if len(text) <= limit else text[:limit] + f"\n…[текст сокращён: показано {limit} из {len(text)} знаков]"
+
+
+# ---------------------------------------------------------------- инструменты: чтение
+def t_list_cases(db, a):
+    from .groups import client_key
+    text = (a.get("query") or "").lower().strip()
+    client = client_key(a.get("client") or "")
+    state = a.get("state") or "active"
+    group = (a.get("group") or "").lower().strip()
+    gm = db.groups_by_case()
+    out = []
+    for c in db.cases():
+        st = c["state"] or "В производстве"
+        if state == "active" and st == "Архив":
+            continue
+        if state not in ("active", "all") and st != state:
+            continue
+        if client and client not in client_key(c["client"]):
+            continue
+        names = [n for _i, n in gm.get(c["id"], [])]
+        if group and not any(group in n.lower() for n in names):
+            continue
+        hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
+                                                 "result", "opponent")).lower() + " " + " ".join(names).lower()
+        if text and text not in hay:
+            continue
+        out.append(_case_brief(c, names))
+    limit = int(a.get("limit") or 200)
+    return {"total": len(out), "cases": out[:limit]}
+
+
+def t_get_case(db, a):
+    from . import chains as CH
+    from .monitor import case_folder
+    c = _find_case(db, a)
+    gm = db.groups_by_case()
+    d = _case_brief(c, [n for _i, n in gm.get(c["id"], [])])
+    d.update(_clean({"url": c["url"], "notes": c["notes"], "entry_date": c["entry_date"], "status": c["status"],
+                     "first_instance_number": c["fi_number"], "first_instance_court": c["fi_court"],
+                     "last_checked": c["last_checked"], "check_error": c["check_error"]}))
+    try:
+        d["folder"] = str(case_folder(c))
+    except Exception:  # noqa
+        pass
+    ev = db.events(c["id"])
+    n = int(a.get("events") or 40)
+    d["events"] = [_clean({"date": e["event_date"], "time": e["event_time"], "name": e["name"], "result": e["result"],
+                           "place": e["place"] if "place" in e.keys() else None}) for e in ev[-n:]]
+    if len(ev) > n:
+        d["events_note"] = f"показаны последние {n} из {len(ev)} событий"
+    d["deadlines"] = [_clean({"title": r["title"], "due_date": r["due_date"], "base_date": r["base_date"],
+                              "basis": r["basis"], "done": bool(r["done"]), "note": r["note"]})
+                      for r in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? ORDER BY due_date", (c["id"],))]
+    d["acts"] = [_clean({"act_id": r["id"], "name": r["name"], "file": r["saved_path"], "url": r["url"],
+                         "detected_at": r["detected_at"]})
+                 for r in db.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (c["id"],))]
+    chain, basis = CH.members(db, c["id"])
+    if len(chain) > 1:
+        d["chain"] = [_clean({"case_id": x["id"], "number": x["number"], "court": x["court_name"],
+                              "instance": x["instance"], "state": x["state"], "link": CH.BASIS.get(basis.get(x["id"]), "")})
+                      for x in chain]
+    return d
+
+
+def t_upcoming(db, a):
+    from . import deadlines as DL
+    days = int(a.get("days") or 14)
+    now = datetime.now()
+    till = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
+    hearings = [_clean({"when": c["next_hearing"], "case_id": c["id"], "number": c["number"], "court": c["court_name"],
+                        "client": c["client"], "opponent": c["opponent"]})
+                for c in db.cases() if c["next_hearing"] and now.strftime("%Y-%m-%d %H:%M") <= c["next_hearing"] <= till]
+    hearings.sort(key=lambda x: x["when"])
+    dl = [_clean({"due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]), "title": r["title"],
+                  "case_id": r["case_id"], "number": r["number"], "court": r["court_name"], "client": r["client"],
+                  "basis": r["basis"]}) for r in DL.open_deadlines(db, days)]
+    return {"period_days": days, "hearings": hearings, "deadlines": dl}
+
+
+def t_list_changes(db, a):
+    days = int(a.get("days") or 7)
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    q = ("SELECT changes.*, cases.number, cases.client, courts.name AS court_name FROM changes "
+         "LEFT JOIN cases ON cases.id = changes.case_id LEFT JOIN courts ON courts.id = cases.court_id "
+         "WHERE changes.detected_at >= ?")
+    params = [since]
+    if a.get("case_id"):
+        q += " AND changes.case_id = ?"; params.append(int(a["case_id"]))
+    q += " ORDER BY changes.detected_at DESC LIMIT ?"
+    params.append(int(a.get("limit") or 200))
+    return {"changes": [_clean({"when": r["detected_at"], "kind": r["kind"], "text": r["description"],
+                                "case_id": r["case_id"], "number": r["number"], "court": r["court_name"],
+                                "client": r["client"]}) for r in db.conn.execute(q, params)]}
+
+
+def t_read_act(db, a):
+    r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
+    if r is None:
+        raise ValueError("судебный акт не найден")
+    if not r["saved_path"] or not Path(r["saved_path"]).exists():
+        raise ValueError("файл акта не сохранён на компьютере: " + (r["url"] or ""))
+    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_of(Path(r["saved_path"])))}
+
+
+def t_case_files(db, a):
+    from .monitor import case_folder
+    c = _find_case(db, a)
+    root = case_folder(c)
+    files = []
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and len(files) < 500:
+            st = p.stat()
+            files.append({"path": str(p), "name": str(p.relative_to(root)), "size": st.st_size,
+                          "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+    return {"folder": str(root), "files": files}
+
+
+def _inside_case_folders(db, path: Path):
+    from .monitor import case_folder, cases_root
+    roots = [cases_root()]
+    for c in db.cases():
+        if c["folder"]:
+            roots.append(Path(c["folder"]))
+    from .paths import app_dir
+    roots.append(app_dir())
+    rp = path.resolve()
+    return any(str(rp).lower().startswith(str(r.resolve()).lower()) for r in roots if str(r))
+
+
+def t_read_file(db, a):
+    p = Path(a["path"])
+    if not p.exists() or not p.is_file():
+        raise ValueError("файл не найден")
+    if not _inside_case_folders(db, p):
+        raise ValueError("читать можно только файлы из папок дел и папки программы")
+    return {"file": str(p), "text": _cut(_text_of(p))}
+
+
+def t_list_gas_appeals(db, a):
+    text = (a.get("query") or "").lower()
+    rows = db.conn.execute("SELECT * FROM gas_appeals ORDER BY reg_date DESC, id DESC").fetchall()
+    out = []
+    for r in rows:
+        hay = " ".join(str(r[k] or "") for k in ("number", "court", "case_number", "kind", "status")).lower()
+        if text and text not in hay:
+            continue
+        if a.get("status") and (a["status"].lower() not in (r["status"] or "").lower()):
+            continue
+        out.append(_clean({"number": r["number"], "date": r["reg_date"], "court": r["court"], "case_number": r["case_number"],
+                           "kind": r["kind"], "status": r["status"], "case_id": r["case_id"]}))
+    lim = int(a.get("limit") or 100)
+    return {"total": len(out), "appeals": out[:lim]}
+
+
+def t_list_mos_lk(db, a):
+    kind = "access" if (a.get("kind") or "docs").startswith("acc") else "doc"
+    rows = db.conn.execute("SELECT * FROM mos_lk WHERE kind = ? ORDER BY filed DESC, id DESC", (kind,)).fetchall()
+    out = [_clean({"number": r["number"], "filed": r["filed"], "court": r["court"], "party": r["party"],
+                   "case_number": r["case_number"], "status": r["status"], "comment": r["comment"], "case_id": r["case_id"]})
+           for r in rows]
+    return {"kind": "ходатайства об ознакомлении" if kind == "access" else "поданные документы",
+            "total": len(out), "items": out[:int(a.get("limit") or 100)]}
+
+
+def t_find_court(db, a):
+    q = (a.get("query") or "").lower().replace("ё", "е")
+    out = [_clean({"court_id": c["id"], "name": c["name"], "region": c["region"], "site": c["url"], "platform": c["platform"]})
+           for c in db.courts() if q in (c["name"] or "").lower().replace("ё", "е")]
+    return {"courts": out[:50]}
+
+
+def t_court_contacts(db, a):
+    from . import phonebook as PB
+    if a.get("case_id") or a.get("number"):
+        c = _find_case(db, a)
+        court = db.court(c["court_id"])
+    else:
+        q = (a.get("court") or "").lower().replace("ё", "е")
+        hits = [c for c in db.courts() if q and q in (c["name"] or "").lower().replace("ё", "е")]
+        if not hits:
+            raise ValueError("суд не найден; уточните наименование (find_court)")
+        court = hits[0]
+    if court is None:
+        raise ValueError("суд дела не определён")
+    pb = PB.load(db, court["id"])
+    entries = PB.all_entries(pb["data"]) if pb else []
+    q = (a.get("query") or "").lower()
+    if q:
+        entries = [e for e in entries if q in PB.describe(e).lower()]
+    head = (pb["data"].get("header") if pb else None) or {}
+    return _clean({"court": court["name"], "site": court["url"], "address": head.get("address"),
+                   "phones": head.get("phones"), "email": head.get("email"),
+                   "updated": pb["updated_at"] if pb else None,
+                   "entries": [PB.describe(e) for e in entries[:150]],
+                   "note": None if pb else "справочник по этому суду ещё не собран (вкладка «Суды» → «Телефонный справочник»)"})
+
+
+# ---------------------------------------------------------------- инструменты: запись
+def t_save_document(db, a):
+    """Сохранение подготовленного документа в папку дела."""
+    from .monitor import case_folder, safe_name
+    c = _find_case(db, a)
+    folder = case_folder(c)
+    name = safe_name(a.get("filename") or "Документ")
+    fmt = (a.get("format") or Path(name).suffix.lstrip(".") or "docx").lower()
+    if not name.lower().endswith("." + fmt):
+        name = f"{name}.{fmt}"
+    path = folder / name
+    if path.exists() and not a.get("overwrite"):
+        stem, n = path.stem, 2
+        while path.exists():
+            path = folder / f"{stem} ({n}){path.suffix}"; n += 1
+    if fmt == "docx":
+        _write_docx(path, a.get("text") or "", a.get("title"))
+    elif a.get("base64"):
+        path.write_bytes(base64.b64decode(a["base64"]))
+    else:
+        path.write_text(a.get("text") or "", encoding="utf-8")
+    db.add_change(c["id"], f"Claude: в папку дела сохранён документ «{path.name}»", "Документ")
+    return {"saved": str(path)}
+
+
+def _write_docx(path, text, title=None):
+    """Документ Word: Times New Roman 14, полуторный интервал, абзацный отступ 1,25 см, выравнивание по ширине
+    (ГОСТ Р 7.0.97). Строки, начинающиеся с «# », — заголовки по центру."""
+    import docx
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Cm, Pt
+    d = docx.Document()
+    sec = d.sections[0]
+    sec.left_margin, sec.right_margin, sec.top_margin, sec.bottom_margin = Cm(3), Cm(1.5), Cm(2), Cm(2)
+    st = d.styles["Normal"]
+    st.font.name = "Times New Roman"; st.font.size = Pt(14)
+    from docx.oxml.ns import qn
+    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
+    pf = st.paragraph_format
+    pf.line_spacing = 1.5; pf.space_after = Pt(0); pf.first_line_indent = Cm(1.25)
+    pf.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    if title:
+        p = d.add_paragraph(); r = p.add_run(title); r.bold = True
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.first_line_indent = Cm(0)
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        if line.startswith("# "):
+            p = d.add_paragraph(); r = p.add_run(line[2:].strip()); r.bold = True
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.first_line_indent = Cm(0)
+        elif line.startswith(">"):        # блок справа (шапка документа)
+            p = d.add_paragraph(line[1:].strip())
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            p.paragraph_format.left_indent = Cm(8); p.paragraph_format.first_line_indent = Cm(0)
+            p.paragraph_format.line_spacing = 1.0
+        else:
+            d.add_paragraph(line)
+    d.save(str(path))
+
+
+def t_add_note(db, a):
+    c = _find_case(db, a)
+    stamp = datetime.now().strftime("%d.%m.%Y")
+    notes = ((c["notes"] or "").rstrip() + f"\n{stamp}: {a['text'].strip()}").strip()
+    db.update_case_fields(c["id"], notes=notes)
+    db.add_change(c["id"], f"Claude: добавлено примечание «{a['text'].strip()[:200]}»", "Примечание")
+    return {"case_id": c["id"], "notes": notes}
+
+
+def t_add_deadline(db, a):
+    from . import deadlines as DL
+    c = _find_case(db, a)
+    due = DL.parse_date(a["due_date"])
+    if due is None:
+        raise ValueError("дата окончания срока не распознана (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД)")
+    base = DL.parse_date(a.get("base_date") or "")
+    db.conn.execute(
+        "INSERT INTO deadlines(case_id, kind, title, base_date, due_date, basis, auto, done, note, created_at) "
+        "VALUES (?,?,?,?,?,?,0,0,?,?)",
+        (c["id"], "manual", a["title"], DL.fmt(base) if base else "", due.isoformat(), a.get("basis") or "внесён через Claude",
+         a.get("note") or "", datetime.now().strftime("%Y-%m-%d %H:%M")))
+    db.conn.commit()
+    db.add_change(c["id"], f"{a['title']}: срок истекает {DL.fmt(due)} (внесён через Claude)", "Процессуальный срок")
+    return {"case_id": c["id"], "title": a["title"], "due_date": due.isoformat()}
+
+
+def t_add_case(db, a):
+    from . import batch
+    res = batch.add_many(db, [{"url": a["url"], "client": a.get("client") or "", "status": a.get("status") or ""}],
+                         {"status": a.get("status") or "", "client": a.get("client") or "", "monitored": True})
+    return {"result": batch.summary(res), "case_id": res[0][4] if res and res[0] else None}
+
+
+# ---------------------------------------------------------------- инструменты: заполнение форм
+_SEND_NOTE = ("Форма заполнена в окне браузера программы. Отправку выполняет пользователь: проверить форму и нажать "
+              "кнопку отправки на сайте.")
+
+
+def _report(rep):
+    return {"filled": [x for x in rep if not x.startswith("!")], "to_do_manually": [x[1:] for x in rep if x.startswith("!")],
+            "note": _SEND_NOTE}
+
+
+def _files(a, key="files"):
+    v = a.get(key) or []
+    v = [v] if isinstance(v, str) else v
+    missing = [f for f in v if not Path(f).exists()]
+    if missing:
+        raise ValueError("файлы не найдены: " + "; ".join(missing))
+    return [str(Path(f)) for f in v]
+
+
+def t_prepare_gas_appeal(db, a):
+    from . import gas
+    court = a.get("court") or ""
+    region = a.get("region") or ""
+    if a.get("case_id") or a.get("number"):
+        c = _find_case(db, a)
+        court = court or (c["court_name"] or "")
+        region = region or gas.region_for(c["court_region"] or "") or ""
+    if not court:
+        raise ValueError("укажите суд-получатель (court) или дело")
+    if not region:
+        hit = next((x for x in db.courts() if (x["name"] or "") == court), None)
+        region = gas.region_for(hit["region"]) if hit else ""
+    data = {"region": region, "court": court, "subject": a["subject"], "text": a["text"],
+            "response": a.get("response") or "email", "files": _files(a)}
+    cfg = gas.login_config(db)
+    cfg["interactive"] = True
+    rep = gas.fill_letter(db, data, cfg, lambda m: None)
+    return _report(rep)
+
+
+def _mos_court(db, a):
+    if a.get("court"):
+        return a["court"]
+    c = _find_case(db, a)
+    court = db.court(c["court_id"])
+    return (court["name"] if court else "").replace(" г. Москвы", "").strip()
+
+
+def t_prepare_mos_access(db, a):
+    from . import mosforms as F
+    from .gas import port_of
+    num = a.get("number_on_site") or ""
+    process = a.get("process") or ""
+    if a.get("case_id") or a.get("number"):
+        c = _find_case(db, a)
+        num = num or (c["number"] or "").split("~")[0].strip()
+        process = process or F.CATEGORY_PROCESS.get(c["category"], F.PROCESSES[0])
+    data = {"court": _mos_court(db, a), "process": process or F.PROCESSES[0], "number": num,
+            "status": a.get("status") or "Представитель",
+            "title": a.get("title") or "Ходатайство об ознакомлении с материалами дела",
+            "file": (_files(a, "file") or [""])[0], "authority": _files(a, "authority"), "agree": True}
+    return _report(F.fill_access(port_of(db), data))
+
+
+def t_prepare_mos_document(db, a):
+    from . import mosforms as F
+    from .gas import port_of
+    step = int(a.get("step") or 1)
+    if step == 1:
+        process = a.get("process") or ""
+        if not process and (a.get("case_id") or a.get("number")):
+            process = F.CATEGORY_PROCESS.get(_find_case(db, a)["category"], F.PROCESSES[0])
+        data = {"court": _mos_court(db, a), "process": process or F.PROCESSES[0],
+                "representative": a.get("representative", True), "authority": _files(a, "authority"),
+                "diploma": (_files(a, "diploma") or [db.get_setting("rep_diploma", "") or ""])[0],
+                "applicant_type": a.get("applicant_type") or "Физическое лицо",
+                "last": a.get("last_name") or "", "first": a.get("first_name") or "", "middle": a.get("middle_name") or ""}
+        return _report(F.fill_document_step1(port_of(db), data))
+    data = {"doc_type": a.get("doc_type") or "", "main": (_files(a, "main") or [""])[0],
+            "attachments": _files(a, "attachments"), "receipt": (_files(a, "receipt") or [""])[0],
+            "free": bool(a.get("free"))}
+    return _report(F.fill_document_step2(port_of(db), data))
+
+
+# ---------------------------------------------------------------- описание инструментов
+def _s(props, req=()):
+    return {"type": "object", "properties": props, "required": list(req)}
+
+
+S = {"type": "string"}
+I = {"type": "integer"}
+CASE = {"case_id": dict(I, description="идентификатор дела (из list_cases)"),
+        "number": dict(S, description="номер дела или УИД, если case_id неизвестен")}
+FILES = {"type": "array", "items": S}
+
+TOOLS = [
+    ("list_cases", "Реестр дел: поиск по доверителю, номеру, УИД, суду, сторонам, группе. Возвращает case_id для других "
+                   "инструментов.", _s({"query": S, "client": S, "group": S,
+                                       "state": dict(S, description="active (без архива, по умолчанию), all или состояние: "
+                                                                    "В производстве, Рассмотрено, Архив…"),
+                                       "limit": I}), t_list_cases, True),
+    ("get_case", "Карточка дела: суд, стороны, судья, состояние, результат, движение (события), процессуальные сроки, "
+                 "судебные акты (act_id), цепочка инстанций, папка дела.", _s(dict(CASE, events=I)), t_get_case, True),
+    ("upcoming", "Ближайшие судебные заседания и истекающие процессуальные сроки.", _s({"days": I}), t_upcoming, True),
+    ("list_changes", "Журнал изменений по делам за последние дни (новые события, акты, заседания).",
+     _s({"days": I, "case_id": I, "limit": I}), t_list_changes, True),
+    ("read_act", "Текст сохранённого судебного акта (act_id — из get_case).", _s({"act_id": I}, ["act_id"]), t_read_act, True),
+    ("case_files", "Файлы в папке дела.", _s(CASE), t_case_files, True),
+    ("read_file", "Текст файла из папки дела (docx, pdf, txt, html, rtf).", _s({"path": S}, ["path"]), t_read_file, True),
+    ("list_gas_appeals", "Обращения, поданные через ГАС «Правосудие» (номер, суд, дело, вид, статус).",
+     _s({"query": S, "status": S, "limit": I}), t_list_gas_appeals, True),
+    ("list_mos_lk", "Личный кабинет mos-gorsud.ru: поданные документы (kind=docs) или ходатайства об ознакомлении "
+                    "(kind=access).", _s({"kind": S, "limit": I}), t_list_mos_lk, True),
+    ("find_court", "Поиск суда в справочнике программы по части наименования.", _s({"query": S}, ["query"]), t_find_court, True),
+    ("court_contacts", "Адрес, телефоны и телефонный справочник суда (по наименованию суда или по делу); query — "
+                       "отбор: фамилия судьи, канцелярия, экспедиция…", _s(dict(CASE, court=S, query=S)),
+     t_court_contacts, True),
+    ("save_document", "Сохранить подготовленный документ в папку дела: format=docx (оформление по ГОСТ Р 7.0.97; строки "
+                      "«# …» — заголовки по центру, строки «> …» — шапка справа), txt или md; либо файл в base64.",
+     _s(dict(CASE, filename=S, text=S, title=S, format=S, base64=S, overwrite={"type": "boolean"}), ["filename"]),
+     t_save_document, False),
+    ("add_note", "Добавить примечание к делу (с датой).", _s(dict(CASE, text=S), ["text"]), t_add_note, False),
+    ("add_deadline", "Добавить процессуальный срок к делу (due_date — последний день срока).",
+     _s(dict(CASE, title=S, due_date=S, base_date=S, basis=S, note=S), ["title", "due_date"]), t_add_deadline, False),
+    ("add_case", "Добавить дело в реестр по ссылке на карточку дела на сайте суда (sudrf.ru, mos-gorsud.ru).",
+     _s({"url": S, "client": S, "status": S}, ["url"]), t_add_case, False),
+    ("prepare_gas_appeal", "Заполнить форму обращения гражданина (59-ФЗ) в суд на сайте ГАС «Правосудие» в окне браузера "
+                           "программы: суд, тема, текст, файлы. Не отправляет — отправляет пользователь.",
+     _s(dict(CASE, court=S, region=S, subject=S, text=S, files=FILES,
+             response=dict(S, description="email (по умолчанию) или post")), ["subject", "text"]),
+     t_prepare_gas_appeal, False),
+    ("prepare_mos_access", "mos-gorsud.ru: заполнить ходатайство об ознакомлении с материалами дела (файл ходатайства, "
+                           "документы о полномочиях). Вход в личный кабинет должен быть выполнен. Не отправляет.",
+     _s(dict(CASE, court=S, process=S, number_on_site=S, status=S, title=S, file=S, authority=FILES)),
+     t_prepare_mos_access, False),
+    ("prepare_mos_document", "mos-gorsud.ru: заполнить форму «Подать документ». step=1 — суд, производство, представитель, "
+                             "доверенность, ФИО заявителя; step=2 (после «Продолжить» на сайте) — тип документа, файл, "
+                             "приложения, квитанция. Не отправляет.",
+     _s(dict(CASE, step=I, court=S, process=S, representative={"type": "boolean"}, authority=FILES, diploma=S,
+             applicant_type=S, last_name=S, first_name=S, middle_name=S, doc_type=S, main=S, attachments=FILES,
+             receipt=S, free={"type": "boolean"})), t_prepare_mos_document, False),
+]
+HANDLERS = {name: fn for name, _d, _s2, fn, _ro in TOOLS}
+
+
+def tools_list():
+    out = []
+    for name, desc, schema, _fn, ro in TOOLS:
+        out.append({"name": name, "description": desc, "inputSchema": schema,
+                    "annotations": {"readOnlyHint": ro, "destructiveHint": False, "openWorldHint": not ro}})
+    return out
+
+
+# ---------------------------------------------------------------- протокол
+def handle(msg, db_factory=_db):
+    """Обработка одного сообщения JSON-RPC; возвращает ответ или None (для уведомлений)."""
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    if mid is None:
+        return None                      # уведомления (notifications/initialized и др.) ответа не требуют
+    try:
+        if method == "initialize":
+            from . import __version__
+            return {"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": params.get("protocolVersion") or PROTOCOL,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "title": "Мониторинг судебных дел", "version": __version__},
+                "instructions": INSTRUCTIONS}}
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": mid, "result": {}}
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools_list()}}
+        if method in ("resources/list", "prompts/list"):
+            return {"jsonrpc": "2.0", "id": mid, "result": {method.split("/")[0]: []}}
+        if method == "tools/call":
+            name = params.get("name")
+            fn = HANDLERS.get(name)
+            if fn is None:
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"неизвестный инструмент {name}"}}
+            try:
+                db = db_factory()
+                result = fn(db, params.get("arguments") or {})
+                text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
+                return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
+                                                               "isError": False}}
+            except Exception as ex:  # noqa — ошибка инструмента сообщается модели, сервер продолжает работу
+                _log(f"{name}: {traceback.format_exc()}")
+                return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"Ошибка: {ex}"}],
+                                                               "isError": True}}
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"метод {method} не поддерживается"}}
+    except Exception as ex:  # noqa
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(ex)}}
+
+
+def _log(text):
+    try:
+        from .paths import app_dir
+        with (app_dir() / "mcp.log").open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+    except Exception:  # noqa
+        pass
+
+
+def _streams():
+    """Каналы ввода-вывода. Программа собрана как оконное приложение Windows: стандартные потоки Python там
+    не созданы, поэтому каналы, переданные Claude Desktop, открываются по описателям Windows."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import msvcrt
+            k = ctypes.windll.kernel32
+            k.GetStdHandle.restype = ctypes.c_void_p
+            hin, hout = k.GetStdHandle(-10), k.GetStdHandle(-11)
+            if hin not in (None, 0, ctypes.c_void_p(-1).value) and hout not in (None, 0, ctypes.c_void_p(-1).value):
+                fin = os.fdopen(msvcrt.open_osfhandle(hin, os.O_RDONLY | os.O_BINARY), "rb")
+                fout = os.fdopen(msvcrt.open_osfhandle(hout, os.O_BINARY), "wb", buffering=0)
+                return fin, fout
+        except Exception as ex:  # noqa
+            _log(f"описатели Windows: {ex}")
+    return sys.stdin.buffer, sys.stdout.buffer
+
+
+def serve(fin, fout, db_factory=_db):
+    for raw in iter(fin.readline, b""):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line.decode("utf-8"))
+        except ValueError:
+            out = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "неверный JSON"}}
+        else:
+            out = [handle(m, db_factory) for m in msg] if isinstance(msg, list) else handle(msg, db_factory)
+            if isinstance(out, list):
+                out = [x for x in out if x is not None] or None
+        if out is not None:
+            fout.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+            fout.flush()
+
+
+def main():
+    fin, fout = _streams()
+    # всё, что модули программы могут напечатать, уходит в журнал, а не в канал протокола
+    try:
+        from .paths import app_dir
+        sys.stdout = sys.stderr = open(app_dir() / "mcp.log", "a", encoding="utf-8", buffering=1)
+    except Exception:  # noqa
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+    _log("сервер запущен")
+    db = {}
+
+    def factory():                        # одна база на процесс (сервер однопоточный)
+        if "db" not in db:
+            db["db"] = _db()
+        return db["db"]
+    try:
+        serve(fin, fout, factory)
+    except Exception:  # noqa
+        _log(traceback.format_exc())
+        return 1
+    _log("сервер остановлен")
+    return 0

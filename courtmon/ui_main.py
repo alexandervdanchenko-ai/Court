@@ -1349,6 +1349,13 @@ class MainWindow(QMainWindow):
         wrap_rows(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
         self._restore_window()
+        if db.get_setting("claude_desktop") == "1":     # файл программы перенесён — запись в Claude Desktop обновляется
+            try:
+                from . import claude_desktop as CD
+                if CD.status() != "ok":
+                    CD.install()
+            except Exception:  # noqa
+                pass
         if db.get_setting("tg_token"):
             self.svc.start_bot()
         self._announce_update()

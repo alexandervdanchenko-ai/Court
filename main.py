@@ -1,4 +1,11 @@
 """Точка входа: Мониторинг судебных дел."""
+import sys
+
+if "--mcp" in sys.argv:
+    # запуск Claude Desktop как сервера инструментов (без окна программы)
+    from courtmon.mcp_server import main as _mcp_main
+    sys.exit(_mcp_main())
+
 import getpass
 import os
 import sys

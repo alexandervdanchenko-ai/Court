@@ -247,6 +247,23 @@ class SettingsTab(QWidget):
         lay.addWidget(g6)
         self._ai_load()
 
+        # --- Claude Desktop ---
+        g11 = QGroupBox("Claude Desktop (настольное приложение Claude)"); f11 = QFormLayout(g11)
+        f11.addRow("", QLabel("Программа подключается к Claude Desktop как набор инструментов (MCP): в чате Claude видит "
+                              "реестр дел, движение, сроки, судебные акты, обращения ГАС «Правосудие» и документы "
+                              "личного кабинета mos-gorsud.ru, сохраняет подготовленные документы в папку дела и заполняет "
+                              "формы обращений и подачи документов в окне браузера программы. Отправляете вы сами — "
+                              "программа кнопку «Отправить» не нажимает. Сведения о делах при этом передаются Claude."))
+        self.cd_state = QLabel("")
+        f11.addRow("Состояние:", self.cd_state)
+        cb = QHBoxLayout()
+        b_on = QPushButton("Подключить к Claude Desktop"); b_on.clicked.connect(self.claude_connect)
+        b_off = QPushButton("Отключить"); b_off.clicked.connect(self.claude_disconnect)
+        cb.addWidget(b_on); cb.addWidget(b_off); cb.addStretch()
+        f11.addRow("", cb)
+        lay.addWidget(g11)
+        self._claude_state()
+
         # --- обновления ---
         from . import updater
         g4 = QGroupBox("Обновления программы"); f4 = QFormLayout(g4)
@@ -481,6 +498,42 @@ class SettingsTab(QWidget):
         msg.setText(f"Передайте коллеге. Ему нужно открыть бота и отправить:\n\n/start {code}\n\n"
                     "Код одноразовый, действует 48 часов.")
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse); msg.exec()
+
+    # ---------- Claude Desktop ----------
+    def _claude_state(self):
+        from . import claude_desktop as CD
+        try:
+            st = CD.status()
+        except Exception as ex:  # noqa
+            st = f"error: {ex}"
+        self.cd_state.setText({"ok": "подключено (после подключения перезапустите Claude Desktop)",
+                               "other": "подключена другая копия программы — нажмите «Подключить»",
+                               "none": "не подключено"}.get(st, st))
+
+    def claude_connect(self):
+        from . import claude_desktop as CD
+        try:
+            paths = CD.install()
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Claude Desktop", f"Не удалось записать настройки Claude Desktop: {ex}"); return
+        self.db.set_setting("claude_desktop", "1")
+        self._claude_state()
+        QMessageBox.information(self, "Claude Desktop",
+                                "Программа добавлена в настройки Claude Desktop:\n" + "\n".join(str(p) for p in paths) +
+                                "\n\nПолностью закройте Claude Desktop (значок в трее → Выход) и запустите снова. В чате "
+                                "появятся инструменты «court-monitor». Примеры просьб:\n"
+                                "• «Какие заседания у меня на этой неделе?»\n"
+                                "• «Подготовь ходатайство об ознакомлении по делу 2-7201/2026 и сохрани в папку дела»\n"
+                                "• «Составь обращение в Люберецкий суд о выдаче решения и заполни форму в ГАС «Правосудие»».")
+
+    def claude_disconnect(self):
+        from . import claude_desktop as CD
+        try:
+            CD.uninstall()
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Claude Desktop", f"Не удалось изменить настройки Claude Desktop: {ex}"); return
+        self.db.set_setting("claude_desktop", "0")
+        self._claude_state()
 
     def save(self):
         from .service import parse_times

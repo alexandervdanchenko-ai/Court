@@ -98,7 +98,9 @@ def install_and_restart(new_file: Path, extra_args=()):
         if old.exists():
             old.unlink()
     except OSError:
-        pass
+        # прежний файл ещё занят (например, его запустил Claude Desktop как сервер инструментов) — другое имя
+        import time
+        old = cur.with_name(f"CourtMonitor.old-{int(time.time())}.exe")
     try:
         cur.rename(old)
         new_file.rename(cur)
@@ -111,9 +113,9 @@ def install_and_restart(new_file: Path, extra_args=()):
 def cleanup_old():
     """При запуске: удалить файл предыдущей версии, оставшийся после обновления."""
     if is_frozen():
-        for name in ("CourtMonitor.old.exe", "CourtMonitor.new.exe"):
+        here = Path(sys.executable).parent
+        for p in [here / "CourtMonitor.new.exe"] + list(here.glob("CourtMonitor.old*.exe")):
             try:
-                p = Path(sys.executable).with_name(name)
                 if p.exists():
                     p.unlink()
             except OSError:
