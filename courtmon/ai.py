@@ -7,6 +7,8 @@ DeepSeek, OpenRouter (в том числе модели Hermes), локальн�
 import requests
 
 PROVIDERS = {
+    "deepseek_web": {"title": "DeepSeek — через браузер (chat.deepseek.com, без ключа API)", "base": "", "model": "веб-чат",
+                     "key": False, "context": 90000, "web": True},
     "anthropic": {"title": "Claude (Anthropic) — облако", "base": "https://api.anthropic.com", "model": "claude-sonnet-5",
                   "key": True, "context": 400000,
                   "models": ["claude-sonnet-5", "claude-opus-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]},
@@ -36,7 +38,24 @@ def settings(db):
         "model": db.get_setting(f"ai_model_{prov}", "") or p["model"],
         "context": int(db.get_setting("ai_context", "") or p["context"]),
         "proxy": db.get_setting("ai_proxy", ""),
+        "web": bool(p.get("web")),
+        "port": _port(db) if p.get("web") else None,
     }
+
+
+def _port(db):
+    from .gas import port_of
+    return port_of(db)
+
+
+def _web(cfg, prompt, chat_url=None, timeout=900, status=None):
+    from . import webchat
+    try:
+        return webchat.ask(cfg["port"], prompt, chat_url=chat_url, timeout=timeout, status=status)
+    except webchat.WebChatError as ex:
+        raise AIError(str(ex))
+    except Exception as ex:  # noqa — браузер закрыт, вкладка потеряна и т. п.
+        raise AIError(f"Не удалось обратиться к DeepSeek в окне браузера: {ex}")
 
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -83,6 +102,10 @@ def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, 
 
 
 def chat(cfg, messages, temperature=0.2, timeout=300):
+    if cfg.get("web"):
+        from . import webchat
+        text, _url = _web(cfg, webchat.messages_prompt(messages), timeout=180 if timeout <= 60 else max(timeout, 900))
+        return text, {}
     if not cfg["base"] or not cfg["model"]:
         raise AIError("В настройках не указаны адрес сервиса или модель.")
     if cfg["provider"] == "anthropic":
@@ -134,14 +157,31 @@ class Conversation:
     def __init__(self, cfg, system, tools):
         self.cfg, self.system, self.tools = cfg, system, tools
         self.anthropic = cfg["provider"] == "anthropic"
+        self.web = bool(cfg.get("web"))
         self.messages = [] if self.anthropic else [{"role": "system", "content": system}]
         self.usage = {"in": 0, "out": 0}
+        self.chat_url = None           # веб-чат: адрес текущего разговора
+        self._pending = []
+        self.status = None
 
     def say(self, text):
+        if self.web:
+            self._pending.append(text)
+            return
         self.messages.append({"role": "user", "content": text})
 
     def step(self, timeout=300):
         """Один ответ модели: (текст, [(id, имя инструмента, аргументы)]). Пустой список вызовов — ответ окончательный."""
+        if self.web:
+            from . import webchat
+            body = "\n\n".join(self._pending)
+            self._pending = []
+            if self.chat_url is None:
+                body = "ИНСТРУКЦИИ:\n" + self.system + webchat.tools_text(self.tools) + "\n\nЗАПРОС ПОЛЬЗОВАТЕЛЯ:\n" + body
+            text, self.chat_url = _web(self.cfg, body, self.chat_url, timeout=max(timeout, 900), status=self.status)
+            calls, rest = webchat.parse_calls(text)
+            self._names = {cid: name for cid, name, _a in calls}
+            return rest, calls
         if self.anthropic:
             d = _anthropic(self.cfg, self.system, self.messages, self.tools, timeout=timeout)
             content = d.get("content") or []
@@ -155,6 +195,11 @@ class Conversation:
 
     def results(self, results):
         """Результаты инструментов: [(id, текст, ошибка)]."""
+        if self.web:
+            self._pending.append("РЕЗУЛЬТАТЫ ИНСТРУМЕНТОВ:\n" + "\n\n".join(
+                f"[{getattr(self, '_names', {}).get(i, i)}]{' ОШИБКА' if err else ''}: {text[:20000]}" for i, text, err in results)
+                + "\n\nПродолжай: при необходимости вызови следующий инструмент или дай окончательный ответ.")
+            return
         if self.anthropic:
             self.messages.append({"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": i, "content": text, "is_error": bool(err)} for i, text, err in results]})

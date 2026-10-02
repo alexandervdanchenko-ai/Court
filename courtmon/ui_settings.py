@@ -308,7 +308,18 @@ class SettingsTab(QWidget):
         f6.addRow("Модель:", self.ai_model); f6.addRow("Прокси:", self.ai_proxy)
         f6.addRow("Объём материалов, знаков:", self.ai_context)
         at = QPushButton("Проверить подключение к модели"); at.clicked.connect(self.ai_test)
-        f6.addRow("", at)
+        self.ai_web_btn = QPushButton("Открыть DeepSeek в окне браузера и войти"); self.ai_web_btn.clicked.connect(self.ai_web_open)
+        ah = QHBoxLayout(); ah.addWidget(at); ah.addWidget(self.ai_web_btn); ah.addStretch()
+        f6.addRow("", ah)
+        self.ai_web_note = QLabel("DeepSeek через браузер: программа пишет запросы в чат chat.deepseek.com во вкладке своего "
+                                  "окна браузера и читает ответы — ключ API не нужен. Один раз войдите в DeepSeek в этом окне "
+                                  "(вход сохраняется). Работает медленнее, чем через API; одновременно — один запрос; "
+                                  "объём материалов в одном сообщении ограничен (около 90 000 знаков). Материалы дела, "
+                                  "включая персональные данные, передаются сервису DeepSeek (серверы за пределами РФ — "
+                                  "учитывайте правила трансграничной передачи персональных данных, ст. 12 Федерального "
+                                  "закона № 152-ФЗ).")
+        self.ai_web_note.setWordWrap(True)
+        f6.addRow("", self.ai_web_note)
         f6.addRow("", QLabel("При облачном сервисе материалы дела (включая персональные данные) передаются этому сервису; "
                              "при локальной модели (Ollama, LM Studio) — остаются на компьютере."))
         f6.addRow("", QLabel("Claude: ключ API создаётся на console.anthropic.com (API Keys); оплата API — отдельно от "
@@ -623,6 +634,10 @@ class SettingsTab(QWidget):
         comp.setCompletionMode(QCompleter.UnfilteredPopupCompletion) if p.get("models") else None
         self.ai_model.setCompleter(comp)
         self.ai_model.setToolTip("Модели: " + ", ".join(p["models"]) if p.get("models") else "")
+        web = bool(p.get("web"))
+        for w in (self.ai_base, self.ai_model, self.ai_proxy):
+            w.setEnabled(not web)
+        self.ai_web_btn.setVisible(web); self.ai_web_note.setVisible(web)
         self._ai_current = k
 
     def _ai_save(self):
@@ -633,6 +648,13 @@ class SettingsTab(QWidget):
         self.db.set_setting(f"ai_model_{k}", self.ai_model.text().strip())
         self.db.set_setting("ai_proxy", self.ai_proxy.text().strip())
         self.db.set_setting("ai_context", self.ai_context.text().strip())
+
+    def ai_web_open(self):
+        from . import gas, webchat
+        try:
+            webchat.open_window(gas.port_of(self.db))
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "DeepSeek", f"Не удалось открыть окно браузера: {ex}")
 
     def ai_test(self):
         from PySide6.QtWidgets import QApplication
