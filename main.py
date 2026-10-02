@@ -73,6 +73,14 @@ def _ping(timeout=200):
     return probe if ok else None
 
 
+def _send(sock, data, wait=1500):
+    """Команда запущенной копии; ждём подтверждения, чтобы команда не потерялась при закрытии канала (Windows)."""
+    sock.write(data)
+    sock.flush()
+    sock.waitForBytesWritten(500)
+    sock.waitForReadyRead(wait)
+
+
 def already_running() -> bool:
     """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии).
     После обновления или перезапуска новая версия дожидается завершения прежней; если прежняя не завершилась
@@ -83,16 +91,13 @@ def already_running() -> bool:
             probe = _ping()
             if probe is None:
                 return False
-            if i == 60:                            # прежняя копия не закрылась сама — просим закрыться
-                probe.write(b"quit"); probe.flush(); probe.waitForBytesWritten(500)
+            _send(probe, b"quit" if i >= 60 else b"ping", 300)   # через полминуты просим прежнюю копию закрыться
             probe.disconnectFromServer()
             time.sleep(0.5)
         return False                               # прежняя копия «зависла» — всё равно запускаемся
     sock = _ping(500)
     if sock is not None:
-        sock.write(b"show")
-        sock.flush()
-        sock.waitForBytesWritten(500)
+        _send(sock, b"show")
         sock.disconnectFromServer()
         return True
     return False
@@ -127,17 +132,23 @@ def main():
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     w = MainWindow(db)
 
-    def on_message(c):
-        data = bytes(c.readAll())
+    def on_message(c, data):
+        c.setProperty("got", True)
+        try:
+            c.write(b"ok"); c.flush()
+        except RuntimeError:
+            pass
         if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
             w.quit_app()
-        else:
+        elif b"ping" not in data:    # повторный запуск программы — показать окно
             w.show_normal()
 
     def on_connect():
         c = server.nextPendingConnection()
         if c:
-            c.readyRead.connect(lambda: on_message(c))
+            c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
+            # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
+            c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
     server.newConnection.connect(on_connect)
 
     if "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:

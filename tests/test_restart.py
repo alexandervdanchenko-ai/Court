@@ -1,58 +1,89 @@
-"""Перезапуск после обновления: новая копия дожидается завершения прежней, при необходимости просит её закрыться,
-и всегда запускается сама (не остаётся «ни одной копии»)."""
+"""Перезапуск после обновления и повторный запуск: обмен командами с запущенной копией программы.
+«Запущенная копия» — отдельный процесс с тем же обработчиком команд, что и в main.py."""
 import os
+import subprocess
 import sys
+import textwrap
 import time
+from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = Path(__file__).resolve().parent.parent
 
-
-def _app():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def test_after_update_waits_and_asks_old_copy_to_quit(monkeypatch):
-    app = _app()
-    import main as M
+SERVER = textwrap.dedent("""
+    import sys, time
+    from PySide6.QtCore import QCoreApplication, QTimer
     from PySide6.QtNetwork import QLocalServer
-    monkeypatch.setattr(M, "SERVER_NAME", f"CourtMonitorTest-{os.getpid()}")
-    QLocalServer.removeServer(M.SERVER_NAME)
-    server = QLocalServer(); assert server.listen(M.SERVER_NAME)
-    got = []
-
+    name, out, quit_ok = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+    app = QCoreApplication([])
+    QLocalServer.removeServer(name)
+    srv = QLocalServer(); srv.listen(name)
+    log = open(out, "a", encoding="utf-8")
+    def note(x):
+        log.write(x + "\\n"); log.flush()
     def on_connect():
-        c = server.nextPendingConnection()
-        c.readyRead.connect(lambda: (got.append(bytes(c.readAll())), server.close() if b"quit" in got[-1] else None))
-    server.newConnection.connect(on_connect)
-    # «прежняя копия» обрабатывает соединения в цикле событий, пока новая ждёт
-    import time as _t
-    real_sleep = _t.sleep
-    monkeypatch.setattr(_t, "sleep", lambda s: (app.processEvents(), real_sleep(0.01)))
-    monkeypatch.setattr(sys, "argv", ["CourtMonitor.exe", "--after-update"])
-    t0 = time.time()
-    assert M.already_running() is False                 # новая версия запускается
-    assert any(b"quit" in x for x in got)                # прежняя копия получила просьбу закрыться
-    assert time.time() - t0 < 30
+        c = srv.nextPendingConnection()
+        def msg():
+            data = bytes(c.readAll()); c.setProperty("got", True); c.write(b"ok"); c.flush()
+            if b"quit" in data:
+                note("quit")
+                if quit_ok:
+                    QTimer.singleShot(100, app.quit)
+            elif b"ping" not in data:
+                note("show")
+        c.readyRead.connect(msg)
+        c.disconnected.connect(lambda: None if c.property("got") else note("show"))
+    srv.newConnection.connect(on_connect)
+    QTimer.singleShot(90000, app.quit)
+    note("ready")
+    app.exec()
+""")
 
 
-def test_second_launch_shows_existing_window(monkeypatch):
-    app = _app()
-    import main as M
-    from PySide6.QtNetwork import QLocalServer
-    monkeypatch.setattr(M, "SERVER_NAME", f"CourtMonitorTest2-{os.getpid()}")
-    QLocalServer.removeServer(M.SERVER_NAME)
-    server = QLocalServer(); assert server.listen(M.SERVER_NAME)
-    got = []
-    server.newConnection.connect(lambda: (lambda c: c.readyRead.connect(lambda: got.append(bytes(c.readAll())))
-                                          )(server.nextPendingConnection()))
-    monkeypatch.setattr(sys, "argv", ["CourtMonitor.exe"])
-    assert M.already_running() is True
-    for _ in range(50):
-        app.processEvents()
-        if got:
+def _start(tmp_path, name, quit_ok=True):
+    out = tmp_path / "log.txt"
+    script = tmp_path / "srv.py"
+    script.write_text(SERVER, encoding="utf-8")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    p = subprocess.Popen([sys.executable, str(script), name, str(out), "1" if quit_ok else "0"], env=env)
+    for _ in range(200):
+        if out.exists() and "ready" in out.read_text(encoding="utf-8"):
             break
-        time.sleep(0.02)
-    assert got and b"show" in got[0]
-    server.close()
+        time.sleep(0.05)
+    return p, out
+
+
+def _main(monkeypatch, name, argv):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    sys.path.insert(0, str(ROOT))
+    import main as M
+    monkeypatch.setattr(M, "SERVER_NAME", name)
+    monkeypatch.setattr(sys, "argv", argv)
+    return M
+
+
+def test_second_launch_shows_existing_window(tmp_path, monkeypatch):
+    name = f"CMTest-show-{os.getpid()}"
+    p, out = _start(tmp_path, name)
+    try:
+        M = _main(monkeypatch, name, ["CourtMonitor.exe"])
+        assert M.already_running() is True
+        time.sleep(0.5)
+        assert "show" in out.read_text(encoding="utf-8")
+    finally:
+        p.kill()
+
+
+def test_after_update_asks_old_copy_to_quit_and_starts(tmp_path, monkeypatch):
+    name = f"CMTest-upd-{os.getpid()}"
+    p, out = _start(tmp_path, name)
+    try:
+        M = _main(monkeypatch, name, ["CourtMonitor.exe", "--after-update"])
+        t0 = time.time()
+        assert M.already_running() is False              # новая версия запускается
+        log = out.read_text(encoding="utf-8")
+        assert "quit" in log and "show" not in log        # прежнюю попросили закрыться; её окно не «мигало»
+        assert time.time() - t0 < 70
+    finally:
+        p.kill()
