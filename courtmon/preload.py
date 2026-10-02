@@ -1,0 +1,35 @@
+"""Загрузка всех модулей программы при запуске.
+
+Собранная программа (один файл CourtMonitor.exe) читает код модулей из самого exe по мере надобности. Обновление
+подменяет файл CourtMonitor.exe, а копия программы, запущенная раньше (например, Claude Desktop держит запущенным
+сервер инструментов), продолжает работать — и при первом обращении к ещё не загруженному модулю читала бы его из
+нового файла с другим расположением данных («Error -3 while decompressing data»). Поэтому все модули загружаются
+сразу при старте, пока файл программы ещё тот же."""
+import importlib
+import pkgutil
+
+import courtmon
+
+# модули, которые не нужны без окна программы (сервер для Claude Desktop) и загружают графическую библиотеку
+UI_PREFIXES = ("ui_",)
+UI_MODULES = {"icons", "bp_icons", "theme", "actionlog"}
+
+
+def preload(include_ui=True):
+    loaded, failed = [], []
+    for m in pkgutil.iter_modules(courtmon.__path__):
+        if not include_ui and (m.name.startswith(UI_PREFIXES) or m.name in UI_MODULES):
+            continue
+        try:
+            importlib.import_module(f"courtmon.{m.name}")
+            loaded.append(m.name)
+        except Exception as ex:  # noqa — модуль, который не загружается, не мешает запуску остальных
+            failed.append((m.name, str(ex)))
+    # стандартные модули, которые программа подгружает «лениво»
+    for name in ("sqlite3", "json", "zipfile", "hashlib", "html", "concurrent.futures", "xml.etree.ElementTree",
+                 "email", "csv", "docx", "pypdf", "bs4", "lxml", "requests", "websocket"):
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa
+            pass
+    return loaded, failed

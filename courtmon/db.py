@@ -233,6 +233,9 @@ class Database:
                     "site_snapshot", "result", "check_status", "check_error", "last_ok", "opponent"):
             if col not in ccols:
                 self.conn.execute(f"ALTER TABLE cases ADD COLUMN {col} TEXT")
+        for table in ("tg_users", "tg_invites"):     # доступ доверителей к боту: к каким делам (доверитель)
+            if "client" not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN client TEXT")
         ecols = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}
         if "ekey" not in ecols:
             self.conn.execute("ALTER TABLE events ADD COLUMN ekey TEXT")
@@ -570,10 +573,10 @@ class Database:
     def tg_user(self, user_id):
         return self.conn.execute("SELECT * FROM tg_users WHERE user_id = ?", (user_id,)).fetchone()
 
-    def tg_add_user(self, user_id, name, role="member"):
+    def tg_add_user(self, user_id, name, role="member", client=None):
         self.conn.execute(
-            "INSERT OR REPLACE INTO tg_users(user_id, name, role, muted, added_at) VALUES (?,?,?,0,?)",
-            (user_id, name, role, now()))
+            "INSERT OR REPLACE INTO tg_users(user_id, name, role, muted, added_at, client) VALUES (?,?,?,0,?,?)",
+            (user_id, name, role, now(), client))
         self.conn.commit()
 
     def tg_remove_user(self, user_id):
@@ -602,13 +605,21 @@ class Database:
 
     def tg_recipients(self):
         """Чаты, получающие уведомления: личные чаты пользователей и разрешённые группы."""
-        ids = [r[0] for r in self.conn.execute("SELECT user_id FROM tg_users WHERE muted = 0")]
+        ids = [r[0] for r in self.conn.execute("SELECT user_id FROM tg_users WHERE muted = 0 AND role != 'client'")]
         ids += [r[0] for r in self.conn.execute("SELECT chat_id FROM tg_groups WHERE muted = 0")]
         return ids
 
-    def tg_new_invite(self, code, role="member"):
-        self.conn.execute("INSERT INTO tg_invites(code, role, created_at) VALUES (?,?,?)", (code, role, now()))
+    def tg_new_invite(self, code, role="member", client=None):
+        self.conn.execute("INSERT INTO tg_invites(code, role, created_at, client) VALUES (?,?,?,?)",
+                          (code, role, now(), client))
         self.conn.commit()
+
+    def tg_invite(self, code):
+        return self.conn.execute("SELECT * FROM tg_invites WHERE code = ?", (code,)).fetchone()
+
+    def tg_clients(self):
+        """Доверители, подключённые к боту (видят только свои дела)."""
+        return self.conn.execute("SELECT * FROM tg_users WHERE role = 'client' ORDER BY added_at").fetchall()
 
     def tg_use_invite(self, code, user_id):
         """Одноразовый код приглашения, действует 48 часов. Возвращает роль или None."""

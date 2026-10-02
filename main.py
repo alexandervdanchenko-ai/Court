@@ -122,6 +122,8 @@ def main():
 
     from courtmon import updater
     updater.cleanup_old()
+    from courtmon.preload import preload
+    preload()                                    # весь код — сразу (см. courtmon/preload.py)
     from courtmon import backup
     restored = backup.apply_pending_restore()     # восстановление из копии — до открытия базы
     db = Database(db_path())

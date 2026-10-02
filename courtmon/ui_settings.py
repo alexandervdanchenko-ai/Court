@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea,
 )
 
@@ -43,10 +43,15 @@ class SettingsTab(QWidget):
         ph = QHBoxLayout()
         b3 = QPushButton("Код привязки владельца"); b3.clicked.connect(self.pair_code)
         b4 = QPushButton("Код приглашения коллеги"); b4.clicked.connect(self.invite_code)
-        ph.addWidget(b3); ph.addWidget(b4); ph.addStretch()
+        b5 = QPushButton("Код доступа доверителя…"); b5.clicked.connect(self.client_invite)
+        ph.addWidget(b3); ph.addWidget(b4); ph.addWidget(b5); ph.addStretch()
         f.addRow("Доступ:", ph)
         f.addRow("", QLabel("Владелец привязывается один раз: получите код, откройте бота в Telegram и отправьте /start КОД.\n"
-                            "Коллеги подключаются по одноразовым кодам (действуют 48 часов). В группе владелец отправляет /allowgroup."))
+                            "Коллеги подключаются по одноразовым кодам (действуют 48 часов). В группе владелец отправляет /allowgroup.\n"
+                            "Доверитель по своему коду видит только дела, где он указан доверителем (сведения с сайтов судов)."))
+        self.client_notify = QCheckBox("Уведомлять доверителей об изменениях по их делам")
+        self.client_notify.setChecked(setting(db, "tg_client_notify") == "1")
+        f.addRow("", self.client_notify)
         self.users = QTableWidget(0, 4)
         self.users.setHorizontalHeaderLabels(["Имя / группа", "Роль", "Уведомления", ""])
         self.users.verticalHeader().setVisible(False); self.users.horizontalHeader().setStretchLastSection(True)
@@ -384,8 +389,13 @@ class SettingsTab(QWidget):
         self.window().restart_app()
 
     def refresh_users(self):
-        rows = [(u["name"], "владелец" if u["role"] == "owner" else "коллега", u["muted"], ("u", u["user_id"]), u["role"] == "owner")
-                for u in self.db.tg_users()]
+        def role(u):
+            if u["role"] == "owner":
+                return "владелец"
+            if u["role"] == "client":
+                return f"доверитель: {u['client'] or ''}"
+            return "коллега"
+        rows = [(u["name"], role(u), u["muted"], ("u", u["user_id"]), u["role"] == "owner") for u in self.db.tg_users()]
         rows += [(g["title"], "группа", g["muted"], ("g", g["chat_id"]), False) for g in self.db.tg_groups()]
         self.users.setRowCount(len(rows))
         for r, (name, role, muted, key, owner) in enumerate(rows):
@@ -508,6 +518,19 @@ class SettingsTab(QWidget):
                     "Код одноразовый, действует 48 часов.")
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse); msg.exec()
 
+    def client_invite(self):
+        from .groups import NO_CLIENT
+        names = sorted({(c["client"] or "").strip() for c in self.db.cases()} - {"", NO_CLIENT})
+        name, ok = QInputDialog.getItem(self, "Доступ доверителя", "Доверитель (как указан в карточках дел):", names, 0, True)
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        code = self.svc.new_invite("client", name)
+        msg = QMessageBox(self); msg.setWindowTitle("Код доступа доверителя")
+        msg.setText(f"Передайте доверителю ({name}). Ему нужно открыть бота и отправить:\n\n/start {code}\n\n"
+                    "Код одноразовый, действует 48 часов. Доверитель увидит только свои дела.")
+        msg.setTextInteractionFlags(Qt.TextSelectableByMouse); msg.exec()
+
     # ---------- Claude Desktop ----------
     def _claude_state(self):
         from . import claude_desktop as CD
@@ -552,6 +575,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("check_times", ", ".join(parse_times(self.check_times.text())))
         self.db.set_setting("summary_time", (parse_times(self.summary_time.text()) or ["08:00"])[0])
         self.db.set_setting("summary_enabled", "1" if self.summary_on.isChecked() else "0")
+        self.db.set_setting("tg_client_notify", "1" if self.client_notify.isChecked() else "0")
         self.db.set_setting("notify_windows", "1" if self.win_notify.isChecked() else "0")
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")

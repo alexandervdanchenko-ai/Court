@@ -573,8 +573,14 @@ class CasesTab(QWidget):
             m.addSeparator()
             for text, slot in (("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
                                ("Цепочка дела", self.show_chain), ("Телефоны суда", self.phonebook),
-                               ("Папка дела", self.open_folder), ("На сайте суда", self.open_url)):
+                               ("Папка дела", self.open_folder), ("На сайте суда", self.open_url),
+                               ("Анализ дела (Markdown, ИИ)", self.case_brief)):
                 m.addAction(text, slot)
+            from . import casebrief as CB
+            c = self.db.case(cid)
+            if c is not None and CB.brief_path(c).exists():
+                m.addAction("Открыть «Анализ дела.md»", lambda: QDesktopServices.openUrl(
+                    QUrl.fromLocalFile(str(CB.brief_path(self.db.case(cid))))))
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def _fill_group_menu(self, m, cid):
@@ -932,6 +938,20 @@ class CasesTab(QWidget):
         """ИИ-помощник: разговор о делах и о программе; может изменять карточки и готовить документы."""
         from .ui_assistant import AssistantWindow
         show_window(AssistantWindow(self.db, self, self), key="assistant")
+
+    def case_brief(self):
+        """Сводка по делу в Markdown: ИИ-помощник читает только новые файлы и дополняет «Анализ дела.md»."""
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "Анализ дела", "Выберите дело в списке."); return
+        c = self.db.case(cid)
+        from .ui_assistant import AssistantWindow
+        w = show_window(AssistantWindow(self.db, self, self), key="assistant")
+        num = (c["number"] or c["uid"] or "").split("~")[0].strip()
+        w.input.setPlainText(f"Подготовь или дополни сводку «Анализ дела.md» по делу № {num} (case_id {cid}): вызови "
+                             "brief_status, прочитай только новые и изменённые файлы и судебные акты, дополни сводку и "
+                             "сохрани её через save_brief.")
+        w.ask()
 
     def ai_document(self):
         """Подготовка документа по делу на основе материалов папки дела (задачи-шаблоны)."""

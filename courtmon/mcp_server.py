@@ -322,6 +322,26 @@ def t_get_template(db, a):
     return {"name": name, "task": text, "rules": T.SYSTEM}
 
 
+def t_brief_status(db, a):
+    from . import casebrief as CB
+    c = _find_case(db, a)
+    st = CB.status(db, c)
+    st["brief"] = _cut(st["brief"], 50000)
+    st["note"] = ("Сначала используй сводку (brief); читай только файлы из to_analyze (read_file / read_act), затем "
+                  "дополни сводку и сохрани её через save_brief, передав прочитанные файлы в analyzed, "
+                  "нечитаемые (сканы без текста) — в unreadable.")
+    return st
+
+
+def t_save_brief(db, a):
+    from . import casebrief as CB
+    c = _find_case(db, a)
+    r = CB.save(db, c, a["markdown"], a.get("analyzed") or [], a.get("unreadable") or [], a.get("skipped") or [])
+    db.add_change(c["id"], f"Сводка по делу обновлена: {Path(r['saved']).name} (в реестре файлов: {r['registry_files']})",
+                  "Документ")
+    return r
+
+
 def t_stale_requests(db, a):
     from . import stale
     return stale.report(db, int(a.get("days") or 0) or None)
@@ -583,6 +603,14 @@ TOOLS = [
                        "процессуальные документы, анализ.", _s({}), t_list_templates, True),
     ("get_template", "Задание шаблона по названию и общие правила составления документов (адресат, нормы, оформление). "
                      "Используй перед подготовкой обращения или заявления.", _s({"name": S}, ["name"]), t_get_template, True),
+    ("brief_status", "Сводка по делу «Анализ дела.md» из папки дела и реестр проанализированных файлов: возвращает "
+                     "текст сводки и только новые или изменённые файлы, которые ещё не анализировались. Используй перед "
+                     "анализом материалов дела.", _s(CASE), t_brief_status, True),
+    ("save_brief", "Сохранить сводку по делу в Markdown («Анализ дела.md» в папке дела) и пополнить реестр "
+                   "проанализированных файлов: analyzed — прочитанные файлы, unreadable — сканы без текста, skipped — "
+                   "не относящиеся к делу. Сводка содержит всю информацию по делу: стороны, суть, хронологию, "
+                   "доказательства, позиции, судебные акты, сроки, ближайшее заседание и план подготовки.",
+     _s(dict(CASE, markdown=S, analyzed=FILES, unreadable=FILES, skipped=FILES), ["markdown"]), t_save_brief, False),
     ("stale_requests", "Зависшие обращения и документы: поданные через ГАС «Правосудие» и личный кабинет mos-gorsud.ru "
                        "без движения дольше обычного срока, обращения без ответа дольше 30 дней (59-ФЗ), с подходящим "
                        "шаблоном жалобы.", _s({"days": I}), t_stale_requests, True),
@@ -761,6 +789,11 @@ def serve(fin, fout, db_factory=_db, parallel=False):
 
 def main():
     fin, fout = _streams()
+    try:                                     # весь код — сразу, пока файл программы не подменён обновлением
+        from .preload import preload
+        preload(include_ui=False)
+    except Exception:  # noqa
+        pass
     # всё, что модули программы могут напечатать, уходит в журнал, а не в канал протокола
     try:
         from .paths import app_dir

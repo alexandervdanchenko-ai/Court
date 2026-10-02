@@ -40,6 +40,7 @@ COMMANDS = [
     ("mute", "Отключить уведомления в этом чате"),
     ("unmute", "Включить уведомления в этом чате"),
     ("invite", "Код приглашения коллеги (владелец)"),
+    ("invite_client", "Код для доверителя: /invite_client Фамилия (владелец)"),
     ("users", "Пользователи и группы (владелец)"),
     ("help", "Справка"),
 ]
@@ -68,6 +69,8 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /mute, /unmute — отключить/включить уведомления в этом чате.
 
 <b>Доступ</b> (владелец): /invite — одноразовый код для коллеги (действует 48 часов); /users — список и удаление.
+/invite_client <i>Фамилия</i> — код для доверителя: он увидит только свои дела (суд, заседания, движение, результат)
+и будет получать уведомления об изменениях по ним.
 В группе: владелец отправляет /allowgroup, после чего бот доступен всем участникам группы; /denygroup — отозвать.
 В группе команды пишутся с кнопками меню или так: /find@бот текст."""
 
@@ -207,6 +210,10 @@ class Bot:
                 return
             cmd = cmd.lower(); arg = arg.strip()
 
+        user = self.db.tg_user(frm.get("id")) if chat["type"] == "private" else None
+        if user is not None and user["role"] == "client":      # доверитель — только свои дела
+            from . import bot_clients
+            return bot_clients.handle(self, chat, user, cmd, arg, text if not cmd else "")
         if cmd == "start":
             return self.cmd_start(chat, frm, arg)
         if cmd == "allowgroup":
@@ -246,6 +253,7 @@ class Bot:
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
             "mute": lambda: self.cmd_mute(cid, 1), "unmute": lambda: self.cmd_mute(cid, 0),
             "invite": lambda: self.cmd_invite(cid, frm), "users": lambda: self.cmd_users(cid, frm),
+            "invite_client": lambda: self.cmd_invite_client(cid, frm, arg),
             "denygroup": lambda: self.cmd_denygroup(chat, frm),
         }
         if cmd in handlers:
@@ -272,10 +280,16 @@ class Bot:
             self.db.set_setting("tg_pair_code", "")
             self.on_status(self.status_text())
             return self.api.send(chat["id"], "Вы зарегистрированы как <b>владелец</b> бота.\n\n" + HELP)
+        inv = self.db.tg_invite(code) if code else None
         role = self.db.tg_use_invite(code, uid) if code else None
         if role:
-            self.db.tg_add_user(uid, name, role)
+            client = inv["client"] if inv is not None and "client" in inv.keys() else None
+            self.db.tg_add_user(uid, name, role, client)
             self.on_status(self.status_text())
+            if role == "client":
+                from . import bot_clients
+                self.notify_owner(f"К боту подключился доверитель {e(name)} (дела: {e(client or '')}).")
+                return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + bot_clients.HELP)
             self.notify_owner(f"К боту подключился пользователь {e(name)}.")
             return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + HELP)
         self.api.send(chat["id"], "Код не принят. Отправьте /start и код приглашения, выданный владельцем.")
@@ -288,12 +302,28 @@ class Bot:
         self.api.send(cid, f"Код приглашения (одноразовый, действует 48 часов):\n<code>{code}</code>\n\n"
                            f"Коллеге нужно открыть @{e(self.username)} и отправить:\n<code>/start {code}</code>")
 
+    def cmd_invite_client(self, cid, frm, arg):
+        if not self.is_owner(frm.get("id")):
+            return self.api.send(cid, "Выдавать приглашения может только владелец.")
+        client = (arg or "").strip()
+        if not client:
+            return self.api.send(cid, "Укажите доверителя так, как он записан в реестре: /invite_client Иванов И.И.")
+        from . import bot_clients
+        n = len(bot_clients.cases_of(self.db, client))
+        code = f"{secrets.randbelow(10**8):08d}"
+        self.db.tg_new_invite(code, "client", client)
+        self.api.send(cid, f"Код для доверителя <b>{e(client)}</b> (дел в реестре: {n}; одноразовый, действует 48 часов):\n"
+                           f"<code>{code}</code>\n\nДоверителю нужно открыть @{e(self.username)} и отправить:\n"
+                           f"<code>/start {code}</code>\n\nОн увидит только свои дела: суд, судья, состояние, заседания, "
+                           "движение дела и результат; внутренние сведения программы ему не показываются.")
+
     def cmd_users(self, cid, frm):
         if not self.is_owner(frm.get("id")):
             return self.api.send(cid, "Список пользователей доступен только владельцу.")
         lines, rows = ["<b>Пользователи</b>"], []
         for u in self.db.tg_users():
-            lines.append(f"• {e(u['name'])} — {'владелец' if u['role'] == 'owner' else 'коллега'}"
+            role = {"owner": "владелец", "client": f"доверитель ({e(u['client'] or '')})"}.get(u["role"], "коллега")
+            lines.append(f"• {e(u['name'])} — {role}"
                          + (" (уведомления выкл.)" if u["muted"] else ""))
             if u["role"] != "owner":
                 rows.append([{"text": f"Удалить: {u['name'][:30]}", "callback_data": f"du:{u['user_id']}"}])
@@ -423,6 +453,10 @@ class Bot:
             return
         cid = chat["id"]
         kind, _, val = (q.get("data") or "").partition(":")
+        user = self.db.tg_user(frm.get("id")) if chat.get("type") == "private" else None
+        if user is not None and user["role"] == "client":
+            from . import bot_clients
+            return bot_clients.on_callback(self, chat, user, kind, val)
         st = self.state.get(cid)
         if kind == "ch":
             text, ms = chain_card(self.db, int(val))
@@ -1070,6 +1104,11 @@ def broadcast_changes(api, db, res):
             api.send(chat_id, text)
         except TgError as ex:
             log(f"Не удалось отправить уведомление в {chat_id}: {ex}")
+    try:                                 # доверителям — только изменения по их делам
+        from . import bot_clients
+        bot_clients.notify(api, db, [(cid, kind, text) for cid, kind, text in items], log)
+    except Exception as ex:  # noqa
+        log(f"Уведомления доверителям: {ex}")
 
 
 def broadcast_summary(api, db):

@@ -16,6 +16,7 @@ DEFAULTS = {
     "check_times": "07:30, 13:00, 18:00",
     "summary_time": "08:00",
     "summary_enabled": "1",
+    "tg_client_notify": "1",
     "notify_windows": "1",
     "close_to_tray": "1",
     "auto_chain": "1",
@@ -151,9 +152,9 @@ class Service(QObject):
         self.db.set_setting("tg_pair_code", code)
         return code
 
-    def new_invite(self):
+    def new_invite(self, role="member", client=None):
         code = f"{secrets.randbelow(10**8):08d}"
-        self.db.tg_new_invite(code)
+        self.db.tg_new_invite(code, role, client)
         return code
 
     def busy(self):
