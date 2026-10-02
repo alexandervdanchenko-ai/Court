@@ -66,19 +66,30 @@ def excepthook(exc_type, exc, tb):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(report.parent)))
 
 
+def _ping(timeout=200):
+    probe = QLocalSocket()
+    probe.connectToServer(SERVER_NAME)
+    ok = probe.waitForConnected(timeout)
+    return probe if ok else None
+
+
 def already_running() -> bool:
     """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии).
-    После обновления новая версия сначала дожидается завершения прежней."""
+    После обновления или перезапуска новая версия дожидается завершения прежней; если прежняя не завершилась
+    за полминуты, новая просит её закрыться и запускается сама — программа никогда не остаётся незапущенной."""
     import time
     if "--after-update" in sys.argv or "--restart" in sys.argv:
-        for _ in range(40):
-            probe = QLocalSocket(); probe.connectToServer(SERVER_NAME)
-            if not probe.waitForConnected(200):
-                break
-            probe.disconnectFromServer(); time.sleep(0.5)
-    sock = QLocalSocket()
-    sock.connectToServer(SERVER_NAME)
-    if sock.waitForConnected(500):
+        for i in range(120):                       # до ~60 с
+            probe = _ping()
+            if probe is None:
+                return False
+            if i == 60:                            # прежняя копия не закрылась сама — просим закрыться
+                probe.write(b"quit"); probe.flush(); probe.waitForBytesWritten(500)
+            probe.disconnectFromServer()
+            time.sleep(0.5)
+        return False                               # прежняя копия «зависла» — всё равно запускаемся
+    sock = _ping(500)
+    if sock is not None:
         sock.write(b"show")
         sock.flush()
         sock.waitForBytesWritten(500)
@@ -116,15 +127,22 @@ def main():
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     w = MainWindow(db)
 
+    def on_message(c):
+        data = bytes(c.readAll())
+        if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
+            w.quit_app()
+        else:
+            w.show_normal()
+
     def on_connect():
         c = server.nextPendingConnection()
         if c:
-            c.readyRead.connect(lambda: (c.readAll(), w.show_normal()))
-            w.show_normal()
+            c.readyRead.connect(lambda: on_message(c))
     server.newConnection.connect(on_connect)
 
-    if "--minimized" not in sys.argv:
-        w.show()
+    if "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
+        # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
+        w.show_normal()
     if restored:
         QMessageBox.information(w, "Восстановление базы", restored)
     if previous_crash:

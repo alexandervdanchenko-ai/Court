@@ -1550,9 +1550,8 @@ class MainWindow(QMainWindow):
                                          "как только закроются открытые окна и завершится проверка дел.")
             QTimer.singleShot(60_000, self._try_install)
             return
-        extra = [] if self.isVisible() else ["--minimized"]
         try:
-            updater.install_and_restart(path, extra)
+            updater.install_and_restart(path)          # новая версия открывается в окне
         except updater.UpdateError as ex:
             self._auto_updating = False
             self.statusBar().showMessage(f"Обновление не установлено: {ex}")
@@ -1614,8 +1613,7 @@ class MainWindow(QMainWindow):
         from . import updater
         args = [sys.executable] if updater.is_frozen() else [sys.executable, os.path.abspath(sys.argv[0])]
         flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
-        subprocess.Popen(args + ["--restart"] + ([] if self.isVisible() else ["--minimized"]),
-                         close_fds=True, creationflags=flags)
+        subprocess.Popen(args + ["--restart"], close_fds=True, creationflags=flags)
         self.quit_app()
 
     def quit_app(self):
