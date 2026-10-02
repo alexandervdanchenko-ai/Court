@@ -44,9 +44,10 @@ class AIDialog(QDialog):
                       f"{self.cfg['model'] or 'не указана'}")
         head.setTextFormat(Qt.RichText); head.setWordWrap(True)
 
-        self.task = QComboBox(); self.task.addItems(list(ai_tasks.TASKS))
-        self.task.currentTextChanged.connect(lambda t: self.task_text.setPlainText(ai_tasks.flat(ai_tasks.TASKS.get(t, ""))))
-        self.task_text = QPlainTextEdit(ai_tasks.flat(ai_tasks.TASKS[self.task.currentText()]))
+        self.task = QComboBox(); self.task.setMaxVisibleItems(30)
+        self.task_text = QPlainTextEdit()
+        self._fill_tasks()
+        self.task.currentIndexChanged.connect(self._task_changed)
         self.task_text.setPlaceholderText("Опишите задачу своими словами")
         self.extra = QPlainTextEdit()
         self.extra.setPlaceholderText("Дополнительные сведения, которых нет в материалах. Например: «заявление о выдаче "
@@ -66,7 +67,13 @@ class AIDialog(QDialog):
         fb.addWidget(of); fb.addStretch()
 
         left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(QLabel("Задача:")); ll.addWidget(self.task); ll.addWidget(self.task_text, 2)
+        tb = QHBoxLayout()
+        sv = QPushButton("Сохранить как шаблон…"); sv.clicked.connect(self.save_template)
+        sv.setToolTip("Сохранить текст задачи как собственный шаблон (с новым названием или вместо выбранного)")
+        dl = QPushButton("Удалить шаблон"); dl.clicked.connect(self.delete_template)
+        tb.addWidget(sv); tb.addWidget(dl); tb.addStretch()
+        ll.addWidget(QLabel("Задача (шаблон можно править):")); ll.addWidget(self.task); ll.addWidget(self.task_text, 2)
+        ll.addLayout(tb)
         ll.addWidget(QLabel("Дополнительные сведения:")); ll.addWidget(self.extra)
         ll.addWidget(QLabel(f"Материалы из папки дела ({self.files.count()} файлов; сведения программы и судебные акты "
                             "включаются всегда):"))
@@ -88,6 +95,50 @@ class AIDialog(QDialog):
         self.runner = _Runner(); self.runner.done.connect(self._done)
         from .ui_common import fit_to_screen
         fit_to_screen(self, 1150, 760)
+
+    # ---------- шаблоны ----------
+    def _fill_tasks(self, select=None):
+        self.task.blockSignals(True)
+        self.task.clear()
+        own = ai_tasks.custom(self.db)
+        groups = list(ai_tasks.GROUPS) + ([("Мои шаблоны", list(own))] if own else [])
+        for title, names in groups:
+            self.task.addItem(f"— {title} —", None)
+            self.task.model().item(self.task.count() - 1).setEnabled(False)
+            for n in names:
+                self.task.addItem(n, n)
+        self.task.blockSignals(False)
+        i = self.task.findData(select) if select else -1
+        if i < 0:
+            i = next(k for k in range(self.task.count()) if self.task.itemData(k))
+        self.task.setCurrentIndex(i)
+        self._task_changed()
+
+    def _task_changed(self, *_):
+        name = self.task.currentData()
+        if name:
+            self.task_text.setPlainText(ai_tasks.flat(ai_tasks.all_tasks(self.db).get(name, "")))
+
+    def save_template(self):
+        from PySide6.QtWidgets import QInputDialog
+        text = self.task_text.toPlainText().strip()
+        if not text:
+            QMessageBox.information(self, "Шаблон", "Текст задачи пуст."); return
+        name, ok = QInputDialog.getText(self, "Сохранить шаблон", "Название шаблона:", text=self.task.currentData() or "")
+        if not ok or not name.strip():
+            return
+        ai_tasks.save_custom(self.db, name.strip(), text)
+        self._fill_tasks(name.strip())
+
+    def delete_template(self):
+        name = self.task.currentData()
+        if name not in ai_tasks.custom(self.db):
+            QMessageBox.information(self, "Шаблон", "Удалить можно только собственный шаблон (раздел «Мои шаблоны»). "
+                                    "Встроенный шаблон можно изменить и сохранить под тем же названием — "
+                                    "будет использоваться ваш вариант."); return
+        if QMessageBox.question(self, "Шаблон", f"Удалить шаблон «{name}»?") == QMessageBox.Yes:
+            ai_tasks.delete_custom(self.db, name)
+            self._fill_tasks()
 
     def _mark(self, on):
         for i in range(self.files.count()):
@@ -128,7 +179,7 @@ class AIDialog(QDialog):
         if not text:
             return
         from .docgen import save_docx
-        base = safe_name(f"{datetime.now():%Y-%m-%d} {self.task.currentText()}")[:100]
+        base = safe_name(f"{datetime.now():%Y-%m-%d} {self.task.currentData() or 'Документ'}")[:100]
         path = Path(self.folder) / (base + ".docx")
         n = 2
         while path.exists():          # прежний документ не перезаписывается

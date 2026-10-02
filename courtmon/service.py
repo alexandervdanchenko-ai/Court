@@ -244,6 +244,17 @@ class Service(QObject):
                 n = remove_auto_duplicates(db)
                 if n:
                     self.status.emit(f"Удалено дублей дел, добавленных автоматически: {n}")
+                from . import kartoteki as K
+                for c in db.cases():                      # вид дела по адресу карточки и номеру (КАС, УПК)
+                    cat = K.fix_category(c)
+                    if cat:
+                        db.update_case_fields(c["id"], category=cat)
+                        db.add_change(c["id"], f"Вид дела уточнён по номеру и адресу карточки: «{cat}»", "Сведения о деле")
+                try:                                       # обращения ГАС и документы кабинета — к делам реестра
+                    from . import gas as GAS, moslk as MLK
+                    GAS.relink(db); MLK.relink(db)
+                except Exception as ex:  # noqa
+                    botmod.log(f"Привязка обращений: {ex}")
                 from . import parties as PT
                 n = PT.share(db)
                 if n:

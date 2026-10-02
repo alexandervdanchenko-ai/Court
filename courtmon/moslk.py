@@ -7,6 +7,7 @@
 поданные документы.
 """
 import json
+import re
 from datetime import datetime
 
 from . import mosgorsud as MG
@@ -16,23 +17,45 @@ KINDS = {"doc": ("Мои документы", MG.LK_DOCS), "access": ("Мои х
 
 
 def _link_case(db, it):
-    """Дело реестра, к которому относится запись: по ссылке на карточку или по номеру дела."""
+    """Дело реестра, к которому относится запись: по ссылке на карточку, по номеру дела (с учётом записи «02-4100/2026»
+    и «2-4100/2026»), по номеру из статуса («Приобщён к судебному делу № …», «Заведён первичный документ № М-…»)."""
+    from .chains import court_stem, numbers
     url = (it.get("status_url") or "").split("?")[0]
     if url:
         r = db.conn.execute("SELECT id FROM cases WHERE url LIKE ?", (url + "%",)).fetchone()
         if r:
             return r["id"]
-    for num in (it.get("status_case"), it.get("case_number")):
-        num = (num or "").split("∼")[0].strip()
-        if not num:
-            continue
-        rows = db.conn.execute("SELECT cases.id, courts.name AS court_name FROM cases LEFT JOIN courts ON courts.id = cases.court_id "
-                               "WHERE REPLACE(cases.number, ' ', '') = ?", (num.replace(" ", ""),)).fetchall()
-        court = (it.get("court") or "").lower()
-        rows = [r for r in rows if not court or (r["court_name"] or "").lower().startswith(court.split(" суд")[0])] or rows
-        if len(rows) == 1:
-            return rows[0]["id"]
-    return None
+    raw = " ".join(x or "" for x in (it.get("status_case"), it.get("case_number"), it.get("status")))
+    want = set()
+    for part in re.split(r"[∼~,;]| и ", raw):
+        want |= numbers(part)
+    want |= {re.sub(r"(?<!\d)0+(?=\d)", "", m.lower()) for m in re.findall(r"\b[МмMm][а-яa-z]?-\d+/\d{4}", raw)}
+    if not want:
+        return None
+    court = court_stem(it.get("court") or "")
+    hits = []
+    for c in db.cases():
+        cn = numbers(c["number"] or "") | numbers(c["fi_number"] or "")
+        mat = {re.sub(r"(?<!\d)0+(?=\d)", "", m.lower()) for m in re.findall(r"\b[МмMm][а-яa-z]?-\d+/\d{4}", c["number"] or "")}
+        if (cn | mat) & want:
+            hits.append(c)
+    same = [c for c in hits if not court or court_stem(c["court_name"] or "") == court]
+    hits = same or hits
+    return hits[0]["id"] if len(hits) == 1 or (hits and len({x["id"] for x in same}) == 1) else None
+
+
+def relink(db):
+    """Записи личного кабинета без дела — повторная привязка (например, после добавления дела в реестр)."""
+    n = 0
+    for r in db.conn.execute("SELECT * FROM mos_lk WHERE case_id IS NULL").fetchall():
+        it = dict(r)
+        it["status_case"] = ""
+        cid = _link_case(db, it)
+        if cid:
+            db.conn.execute("UPDATE mos_lk SET case_id = ? WHERE id = ?", (cid, r["id"]))
+            n += 1
+    db.conn.commit()
+    return n
 
 
 def _recent(filed, days=7):
@@ -75,6 +98,7 @@ def sync(db, kind, items):
             db.conn.execute(f"UPDATE mos_lk SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?",
                             (*fields.values(), row["id"]))
     db.conn.commit()
+    relink(db)
     for number, cid, text in changes:
         r = db.conn.execute("SELECT id FROM mos_lk WHERE kind = ? AND number = ?", (kind, number)).fetchone()
         db.conn.execute("INSERT INTO mos_lk_log(item_id, detected_at, text) VALUES (?,?,?)", (r["id"] if r else None, now, text))

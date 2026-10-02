@@ -81,6 +81,31 @@ def title_of(k):
     return kd + ("" if k["kind"] == "material" else " — " + INSTANCES[k["inst"]].lower())
 
 
+def fix_category(c, url=None, number=None):
+    """Вид дела, если в карточке указан вид по умолчанию (гражданское дело), а адрес или номер указывают на другой.
+    Возвращает новое значение или None."""
+    if (c["category"] or KINDS["civil"]) != KINDS["civil"]:
+        return None
+    k = kind_hint(url if url is not None else c["url"], number if number is not None else c["number"])
+    return KINDS[k] if k and k != "civil" else None
+
+
+def kind_hint(url="", number=""):
+    """Вид дела по адресу карточки и номеру дела, когда заголовок карточки его не называет (портал mos-gorsud.ru:
+    разделы /kas/, appeal-admin, cassation-admin; номера 2а-, 02а-, 33а-, 8а-, Ма-). None — признаков нет."""
+    u = (url or "").lower()
+    n = (number or "").strip().lower().replace(" ", "")
+    if re.search(r"/(kas|admin)[/-]|-admin/|appeal-admin|cassation-admin", u) or re.match(r"^(0?2а|33а|8а|ма|3а|88а)-", n):
+        return "admin"
+    if re.match(r"^3/\d+-", n):
+        return "material"
+    if re.search(r"/(uk|criminal)[/-]|-criminal/|appeal-criminal|cassation-criminal", u) or re.match(r"^(0?1-|7у-|22-|10-)", n):
+        return "criminal"
+    if re.search(r"/(koap|adm-offense|administrative-offense)[/-]", u):
+        return "offense"
+    return None
+
+
 def classify_title(title: str):
     """Заголовок карточки/картотеки -> (вид, инстанция). Например: «Уголовные дела - кассация» -> ('criminal', 3)."""
     t = (title or "").lower()

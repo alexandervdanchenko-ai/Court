@@ -687,6 +687,18 @@ def _link_case(db, a):
     return best
 
 
+def relink(db):
+    """Обращения без дела — повторная привязка к делам реестра (например, после добавления дела)."""
+    n = 0
+    for r in db.conn.execute("SELECT * FROM gas_appeals WHERE case_id IS NULL AND COALESCE(case_number, '') != ''").fetchall():
+        c = _link_case(db, {"case_number": r["case_number"], "court": r["court"] or ""})
+        if c:
+            db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (c["id"], r["id"]))
+            n += 1
+    db.conn.commit()
+    return n
+
+
 def _mark_deadlines(db, c, a, log):
     """Жалоба подана через ГАС — соответствующий срок в цепочке дела отмечается выполненным."""
     from . import chains as CH

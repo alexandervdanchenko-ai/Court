@@ -80,7 +80,7 @@ def _find_case(db, args):
 def _text_of(path: Path):
     """Текст сохранённого документа (txt, html, pdf, docx)."""
     ext = path.suffix.lower()
-    if ext in (".txt", ".md"):
+    if ext in (".txt", ".md", ".log", ".csv", ".json", ".xml", ".ini"):
         return path.read_text(encoding="utf-8", errors="replace")
     if ext in (".html", ".htm"):
         from bs4 import BeautifulSoup
@@ -156,6 +156,14 @@ def t_get_case(db, a):
     d["acts"] = [_clean({"act_id": r["id"], "name": r["name"], "file": r["saved_path"], "url": r["url"],
                          "detected_at": r["detected_at"]})
                  for r in db.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (c["id"],))]
+    ga = db.conn.execute("SELECT * FROM gas_appeals WHERE case_id = ? ORDER BY id DESC", (c["id"],)).fetchall()
+    if ga:
+        d["gas_appeals"] = [_clean({"number": r["number"], "date": r["reg_date"], "kind": r["kind"], "status": r["status"]})
+                            for r in ga[:30]]
+    lk = db.conn.execute("SELECT * FROM mos_lk WHERE case_id = ? ORDER BY id DESC", (c["id"],)).fetchall()
+    if lk:
+        d["mos_lk"] = [_clean({"kind": "ходатайство об ознакомлении" if r["kind"] == "access" else "документ",
+                               "number": r["number"], "filed": r["filed"], "status": r["status"]}) for r in lk[:30]]
     chain, basis = CH.members(db, c["id"])
     if len(chain) > 1:
         d["chain"] = [_clean({"case_id": x["id"], "number": x["number"], "court": x["court_name"],
@@ -295,6 +303,28 @@ def t_court_contacts(db, a):
                    "updated": pb["updated_at"] if pb else None,
                    "entries": [PB.describe(e) for e in entries[:150]],
                    "note": None if pb else "справочник по этому суду ещё не собран (вкладка «Суды» → «Телефонный справочник»)"})
+
+
+def t_list_templates(db, a):
+    from . import ai_tasks as T
+    own = T.custom(db)
+    groups = [{"group": g, "templates": names} for g, names in T.GROUPS]
+    if own:
+        groups.append({"group": "Мои шаблоны", "templates": list(own)})
+    return {"groups": groups, "note": "текст задания — get_template; общие правила составления документов — в get_template"}
+
+
+def t_get_template(db, a):
+    from . import ai_tasks as T
+    name, text = T.find(a.get("name") or "", db)
+    if name is None:
+        raise ValueError("шаблон не найден или название неоднозначно; список — list_templates")
+    return {"name": name, "task": text, "rules": T.SYSTEM}
+
+
+def t_stale_requests(db, a):
+    from . import stale
+    return stale.report(db, int(a.get("days") or 0) or None)
 
 
 # ---------------------------------------------------------------- инструменты: запись
@@ -548,6 +578,14 @@ TOOLS = [
     ("court_contacts", "Адрес, телефоны и телефонный справочник суда (по наименованию суда или по делу); query — "
                        "отбор: фамилия судьи, канцелярия, экспедиция…", _s(dict(CASE, court=S, query=S)),
      t_court_contacts, True),
+    ("list_templates", "Шаблоны задач для документов: обращения о нарушениях при движении дела (невыдача исполнительного "
+                       "листа или копии акта, неназначение заседания, ненаправление дела в вышестоящую инстанцию и др.), "
+                       "процессуальные документы, анализ.", _s({}), t_list_templates, True),
+    ("get_template", "Задание шаблона по названию и общие правила составления документов (адресат, нормы, оформление). "
+                     "Используй перед подготовкой обращения или заявления.", _s({"name": S}, ["name"]), t_get_template, True),
+    ("stale_requests", "Зависшие обращения и документы: поданные через ГАС «Правосудие» и личный кабинет mos-gorsud.ru "
+                       "без движения дольше обычного срока, обращения без ответа дольше 30 дней (59-ФЗ), с подходящим "
+                       "шаблоном жалобы.", _s({"days": I}), t_stale_requests, True),
     ("save_document", "Сохранить подготовленный документ в папку дела: format=docx (оформление по ГОСТ Р 7.0.97; строки "
                       "«# …» — заголовки по центру, строки «> …» — шапка справа), txt или md; либо файл в base64.",
      _s(dict(CASE, filename=S, text=S, title=S, format=S, base64=S, overwrite={"type": "boolean"}), ["filename"]),

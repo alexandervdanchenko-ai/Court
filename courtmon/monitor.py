@@ -629,6 +629,10 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         fields["fi_number"] = fi_num
     if fi_court:
         fields["fi_court"] = fi_court
+    cat = K.fix_category(c, card.url or c["url"], card.number or c["number"])
+    if cat:
+        fields["category"] = cat
+        changes.append((KIND_INFO, f"Вид дела уточнён по сведениям сайта суда: «{cat}»"))
     if card.info.get("Дата поступления"):
         fields["entry_date"] = card.info["Дата поступления"]
     res, dd = case_result(card)
