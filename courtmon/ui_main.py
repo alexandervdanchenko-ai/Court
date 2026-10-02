@@ -1365,6 +1365,7 @@ class MainWindow(QMainWindow):
         from .ui_deadlines import DeadlinesTab
         self.deadlines_tab = DeadlinesTab(db)
         self.deadlines_tab.open_case = self.open_case_from_journal
+        self.svc.synced.connect(lambda r: (self.cases_tab.refresh(), self.deadlines_tab.refresh()) if r.get("applied") else None)
         self.svc.deadlines_done.connect(self.deadlines_tab.refresh)
         self.svc.deadlines_done.connect(self.cases_tab.refresh)
         self.tabs.addTab(self.deadlines_tab, "Сроки")
@@ -1416,8 +1417,8 @@ class MainWindow(QMainWindow):
                     CD.install()
             except Exception:  # noqa
                 pass
-        if db.get_setting("tg_token"):
-            self.svc.start_bot()
+        if db.get_setting("tg_token") and not self.svc.sync_enabled():
+            self.svc.start_bot()        # при совместной работе бота запускает тот компьютер, который его ведёт
         self._announce_update()
 
     def _brand_bar(self):

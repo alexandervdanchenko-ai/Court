@@ -222,6 +222,8 @@ class Database:
             )
         self._migrate()
         self._migrate_mos()
+        from . import sync
+        sync.install(self.conn)        # служебные таблицы и триггеры синхронизации (работают, только если она включена)
         self.conn.commit()
 
     MOS_PORTAL = ("(name LIKE '%районный суд%' AND name NOT LIKE '%военн%') OR name = 'Московский городской суд'")

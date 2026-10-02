@@ -56,6 +56,8 @@ class Service(QObject):
     sites_status = Signal(str)       # актуализация адресов сайтов судов: ход работы
     sites_done = Signal(str, str)    # отчёт, ошибка
     deadlines_done = Signal()     # сроки пересчитаны
+    synced = Signal(dict)         # совместная работа: применены изменения с других компьютеров
+    _sync_result = Signal(dict)   # внутреннее: результат цикла синхронизации (из фонового потока)
 
     def __init__(self, db):
         super().__init__()
@@ -78,6 +80,20 @@ class Service(QObject):
         self._connecting = False
         self._last_attempt = None
         self._next_update_check = datetime.now() + timedelta(minutes=1)
+        # совместная работа
+        import time as _t
+        self._sync_running = False
+        self._sync_started = _t.time()
+        self._bot_since = None
+        self._next_sync = datetime.now() + timedelta(seconds=5)
+        self._sync_result.connect(self._on_sync)
+        try:
+            from PySide6.QtCore import QCoreApplication
+            app = QCoreApplication.instance()
+            if app is not None:
+                app.aboutToQuit.connect(self._sync_leave)
+        except Exception:  # noqa
+            pass
 
     # ---------- бот ----------
     def token(self):
@@ -101,6 +117,8 @@ class Service(QObject):
             self.new_pair_code()   # код привязки готов до запуска бота
         proxy, base = self.db.get_setting("tg_proxy", ""), self.db.get_setting("tg_api_base", "")
         self.status.emit("Подключение к Telegram…")
+        import time as _t
+        self._bot_since = self._bot_since or _t.time()
         with self._bot_lock:
             self._bot_gen += 1
             gen = self._bot_gen
@@ -133,6 +151,7 @@ class Service(QObject):
         return True
 
     def stop_bot(self):
+        self._bot_since = None
         with self._bot_lock:
             self._bot_wanted = False
             self._bot_gen += 1          # идущее подключение (если есть) будет отменено
@@ -481,6 +500,81 @@ class Service(QObject):
                     pass
         self.toast.emit("ГАС «Правосудие»", text[:240])
 
+    # ---------- совместная работа (несколько компьютеров) ----------
+    def sync_enabled(self):
+        from . import sync
+        try:
+            return sync.enabled(self.db)
+        except Exception:  # noqa
+            return False
+
+    def sync_now(self):
+        """Цикл синхронизации в фоне: выгрузка своих изменений, применение чужих, отметка компьютера."""
+        if self._sync_running:
+            return False
+        self._sync_running = True
+        able, since, started = bool(self.token()), self._bot_since, self._sync_started
+
+        def work():
+            from . import __version__
+            from . import sync
+            res = {}
+            try:
+                db = Database(db_path())
+                res = sync.run_once(db)
+                rootp = sync.root(db)
+                sync.heartbeat(db, rootp, bot_able=able, bot_since=since, started=started, version=__version__)
+                res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
+                res["me"] = sync.node_id(db)
+                sync.cleanup_slots(rootp)
+            except Exception as ex:  # noqa
+                res = {"error": str(ex)}
+                botmod.log(f"Синхронизация: {ex}")
+            finally:
+                self._sync_running = False
+            self._sync_result.emit(res)
+        threading.Thread(target=work, daemon=True, name="Синхронизация").start()
+        return True
+
+    def _on_sync(self, res):
+        """В основном потоке: кто ведёт Telegram-бота; обновление окна при изменениях с других компьютеров."""
+        if res.get("error"):
+            if self.db.get_setting("sync_error_day") != datetime.now().strftime("%Y-%m-%d"):
+                self.db.set_setting("sync_error_day", datetime.now().strftime("%Y-%m-%d"))
+                self.toast.emit("Синхронизация не выполнена", res["error"][:200])
+            self.synced.emit(res)
+            return
+        host, may = res.get("host"), res.get("may_host")
+        if self.token():
+            running = self._bot_wanted
+            if host == res.get("me") or (host is None and may):
+                if not running:
+                    self.start_bot()
+            elif running and host is not None and host != res.get("me"):
+                self.stop_bot()
+                self.status.emit("Бот работает на другом компьютере (совместная работа)")
+        self.synced.emit(res)
+
+    def _sync_leave(self):
+        if self.sync_enabled():
+            from . import sync
+            try:
+                sync.run_once(self.db)
+            except Exception:  # noqa
+                pass
+            sync.leave(self.db)
+
+    def _claim(self, slot):
+        """Совместная работа: однократная задача на одном компьютере. Без синхронизации — всегда 'won'."""
+        if not self.sync_enabled():
+            return "won"
+        from . import sync
+        try:
+            return sync.claim(self.db, slot)
+        except Exception as ex:  # noqa — общая папка недоступна: выполняем сами
+            botmod.log(f"Совместная работа, заявка {slot}: {ex}")
+            return "won"
+
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
@@ -520,10 +614,21 @@ class Service(QObject):
         if self._bot_wanted and not self._connecting and not self.bot_alive() and self._last_attempt \
                 and datetime.now() - self._last_attempt > timedelta(minutes=5):
             self.start_bot()
+        if datetime.now() >= self._next_sync and self.sync_enabled():
+            self._next_sync = datetime.now() + timedelta(seconds=30)
+            self.sync_now()
         now = msk_now()
         hm, today = now.strftime("%H:%M"), now.strftime("%Y-%m-%d")
         pending = [t for t in parse_times(setting(self.db, "check_times"))
                    if hm >= t and self.db.get_setting(f"done_check_{t}") != today]
+        if pending and not self._running_check:
+            verdict = self._claim(f"check_{today}_{pending[-1].replace(':', '')}")
+            if verdict == "lost":            # проверку выполняет другой компьютер
+                for t in pending:
+                    self.db.set_setting(f"done_check_{t}", today)
+                pending = []
+            elif verdict == "wait":
+                pending = []
         if pending and not self._running_check:
             # если программа была выключена и пропущено несколько плановых проверок — выполняется одна
             ids = [c["id"] for c in self.db.cases() if c["monitored"]]
@@ -532,8 +637,9 @@ class Service(QObject):
                     self.db.set_setting(f"done_check_{t}", today)
         st = parse_times(setting(self.db, "summary_time"))
         if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
-                and self.db.get_setting("done_summary") != today and not self._running_check:
-            token = self.token()
+                and self.db.get_setting("done_summary") != today and not self._running_check \
+                and self._claim(f"summary_{today}") != "wait":
+            token = self.token() if self._claim(f"summary_{today}") == "won" else ""
             api = self.tg_api()
             if token:
                 def send():

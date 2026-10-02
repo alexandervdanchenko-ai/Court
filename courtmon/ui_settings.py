@@ -182,6 +182,37 @@ class SettingsTab(QWidget):
         f10.addRow("Обновлять раз в (дней):", self.pb_days)
         lay.addWidget(g10)
 
+        # --- совместная работа ---
+        from . import sync as SY
+        g11 = QGroupBox("Совместная работа на нескольких компьютерах"); f11 = QFormLayout(g11)
+        self.sync_dir = QLineEdit(db.get_setting("sync_dir", ""))
+        self.sync_dir.setPlaceholderText("общая папка OneDrive, доступная всем компьютерам")
+        bdir = QPushButton("Обзор…"); bdir.clicked.connect(self._sync_browse)
+        hd = QHBoxLayout(); hd.addWidget(self.sync_dir, 1); hd.addWidget(bdir)
+        f11.addRow("Общая папка:", hd)
+        self.sync_name = QLineEdit(SY.node_name(db)); f11.addRow("Имя компьютера:", self.sync_name)
+        self.sync_pass = QLineEdit(); self.sync_pass.setEchoMode(QLineEdit.Password)
+        self.sync_pass.setPlaceholderText("одинаковая на всех компьютерах, не короче 8 символов; в облако не передаётся")
+        f11.addRow("Парольная фраза:", self.sync_pass)
+        sb = QHBoxLayout()
+        self.b_sync_on = QPushButton("Подключить этот компьютер"); self.b_sync_on.clicked.connect(self.sync_enable)
+        b_sync_now = QPushButton("Синхронизировать сейчас"); b_sync_now.clicked.connect(self.sync_run)
+        b_sync_off = QPushButton("Отключить"); b_sync_off.clicked.connect(self.sync_disable)
+        sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addStretch()
+        f11.addRow("", sb)
+        self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
+        f11.addRow("Состояние:", self.sync_info)
+        hint = QLabel("Дела, события, сроки, группы, планы к заседаниям, обращения и общие настройки передаются через "
+                      "общую папку в зашифрованном виде; пароли, токены входа и пути на компьютере остаются личными. "
+                      "«Папка для дел» на каждом компьютере должна указывать на одну и ту же общую папку OneDrive "
+                      "с материалами дел. Все компьютеры равноправны: Telegram-ботом автоматически управляет один из "
+                      "включённых компьютеров, плановую проверку и утреннюю сводку выполняет один из них.")
+        hint.setWordWrap(True)
+        f11.addRow("", hint)
+        lay.addWidget(g11)
+        self.svc.synced.connect(lambda _r: self._sync_state())
+        self._sync_state()
+
         # --- календарь по ссылке (без Apple ID) ---
         from . import calendar_sync as CAL
         g9 = QGroupBox("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
@@ -352,6 +383,72 @@ class SettingsTab(QWidget):
         f, _ = QFileDialog.getOpenFileName(self, "Скан диплома", "", "Документы (*.pdf *.jpg *.png *.tif);;Все файлы (*)")
         if f:
             self.diploma.setText(f)
+
+    def _sync_browse(self):
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Общая папка для синхронизации", self.sync_dir.text() or "")
+        if d:
+            self.sync_dir.setText(d)
+
+    def _sync_state(self):
+        from . import sync as SY
+        from datetime import datetime
+        try:
+            st = SY.status(self.db)
+        except Exception as ex:  # noqa
+            self.sync_info.setText(f"ошибка: {ex}"); return
+        if not st["enabled"]:
+            self.sync_info.setText("не подключено"); self.b_sync_on.setText("Подключить этот компьютер"); return
+        self.b_sync_on.setText("Переподключить (сменить папку или фразу)")
+        rows = [f"включено · последняя синхронизация: {st['last'] or '—'} · в очереди: {st['outbox']}"
+                + (f" · ожидают связанных записей: {st['pending']}" if st["pending"] else "")
+                + (f" · одновременных правок: {st['conflicts']}" if st["conflicts"] else "")]
+        for n in st["nodes"]:
+            seen = datetime.fromtimestamp(float(n.get("ts", 0))).strftime("%d.%m %H:%M")
+            mark = "🟢" if n.get("alive") else "⚪"
+            rows.append(f"{mark} {n.get('name', '')}" + (" (этот компьютер)" if n.get("node") == st["node"] else "")
+                        + f" — {seen}" + (" · ведёт Telegram-бота" if n.get("bot_since") and n.get("alive") else "")
+                        + (f" · версия {n['version']}" if n.get("version") else ""))
+        self.sync_info.setText("<br>".join(rows))
+
+    def sync_enable(self):
+        from . import sync as SY
+        folder = self.sync_dir.text().strip()
+        if not folder:
+            QMessageBox.warning(self, "Совместная работа", "Укажите общую папку (в OneDrive)."); return
+        if QMessageBox.question(self, "Совместная работа",
+                                "Данные этого компьютера будут объединены с данными других подключённых компьютеров "
+                                "(одинаковые дела объединяются по ссылке на карточку дела). Перед подключением "
+                                "будет сохранена резервная копия базы. Продолжить?") != QMessageBox.Yes:
+            return
+        try:
+            from . import backup
+            backup.make_backup(backup.backup_dir(self.db), note="перед подключением синхронизации")
+        except Exception as ex:  # noqa
+            if QMessageBox.question(self, "Совместная работа", f"Не удалось сохранить резервную копию: {ex}\n"
+                                    "Подключить без резервной копии?") != QMessageBox.Yes:
+                return
+        try:
+            r = SY.enable(self.db, folder, self.sync_pass.text(), self.sync_name.text())
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Совместная работа", str(ex)); return
+        self.sync_pass.clear()
+        QMessageBox.information(self, "Совместная работа", f"Компьютер подключён. Передано записей: {r['exported']}, "
+                                f"получено с других компьютеров: {r['applied']}.")
+        self._sync_state()
+        self.svc.sync_now()
+
+    def sync_run(self):
+        if not self.svc.sync_now():
+            QMessageBox.information(self, "Совместная работа", "Синхронизация уже выполняется.")
+
+    def sync_disable(self):
+        from . import sync as SY
+        if QMessageBox.question(self, "Совместная работа", "Отключить этот компьютер от совместной работы? Данные "
+                                "в программе сохранятся, но изменения перестанут передаваться.") != QMessageBox.Yes:
+            return
+        SY.disable(self.db)
+        self._sync_state()
 
     def _feed_save(self):
         self.db.set_setting("cal_feed_enabled", "1" if self.feed_on.isChecked() else "0")
