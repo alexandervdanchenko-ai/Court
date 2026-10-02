@@ -34,6 +34,7 @@ COMMANDS = [
     ("gas", "Обращения в ГАС «Правосудие»"),
     ("brief", "Сводка «Анализ дела»: /brief номер или фамилия"),
     ("plan", "План к заседаниям (7 дней) или /plan номер"),
+    ("writs", "Исполнительные листы: задержка, не запрошены"),
     ("ics", "Календарь: ссылка-подписка и файл .ics"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
@@ -59,6 +60,7 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /ics — календарь заседаний и сроков: ссылка-подписка (обновляется сама) и разовый файл .ics
 /deadlines — процессуальные сроки на 30 дней вперёд (и просроченные)
 /brief — сводки «Анализ дела» (только в личном чате); /brief <i>номер или фамилия</i> — сводка по делу текстом и файлом .md
+/writs — исполнительные листы: задержка выдачи, акт вступил в силу, а лист не запрошен, запрошенные
 /plan — что подготовить к заседаниям ближайших 7 дней; /plan <i>номер</i> — план по делу (пункты можно отмечать выполненными)
 /failed — дела, по которым сайт суда не ответил или отдал сведения не полностью (⚠️)
 
@@ -251,6 +253,7 @@ class Bot:
             "changes": lambda: self.cmd_changes(cid, arg),
             "brief": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle(self, chat, cid, arg),
             "plan": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle_plan(self, chat, cid, arg),
+            "writs": lambda: self.api.send(cid, *__import__("courtmon.bot_briefs", fromlist=["x"]).writs_text(self.db)),
             "summary": lambda: self.api.send(cid, summary_text(self.db, with_plan=chat["type"] == "private")),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),

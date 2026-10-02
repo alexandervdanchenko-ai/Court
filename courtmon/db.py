@@ -73,6 +73,24 @@ CREATE TABLE IF NOT EXISTS hearing_plan (
     created_at TEXT,
     done_at TEXT
 );
+CREATE TABLE IF NOT EXISTS writs (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'main',
+    source TEXT,
+    site_key TEXT,
+    requested TEXT,
+    request_way TEXT,
+    request_ref TEXT,
+    issued TEXT,
+    number TEXT,
+    recipient TEXT,
+    sent TEXT,
+    received TEXT,
+    note TEXT,
+    updated_at TEXT,
+    UNIQUE(case_id, site_key)
+);
 CREATE TABLE IF NOT EXISTS acts (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -247,6 +265,9 @@ class Database:
                     "site_snapshot", "result", "check_status", "check_error", "last_ok", "opponent"):
             if col not in ccols:
                 self.conn.execute(f"ALTER TABLE cases ADD COLUMN {col} TEXT")
+        if "case_manual" not in {r[1] for r in self.conn.execute("PRAGMA table_info(gas_appeals)")}:
+            # обращение связано с делом пользователем вручную — автоматическая привязка его не меняет
+            self.conn.execute("ALTER TABLE gas_appeals ADD COLUMN case_manual INTEGER NOT NULL DEFAULT 0")
         for table in ("tg_users", "tg_invites"):     # доступ доверителей к боту: к каким делам (доверитель)
             if "client" not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN client TEXT")

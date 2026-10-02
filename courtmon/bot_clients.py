@@ -56,6 +56,15 @@ def case_text(db, c):
     r = result_text(c)
     if r:
         lines.append(r)
+    try:                                     # только сведения сайта суда о выданном (направленном) листе
+        from . import writs as WR
+        site = [w for w in WR.site_writs(c) if w["kind"] == "main"]
+        if site:
+            w = site[-1]
+            lines.append("Исполнительный лист: " + e(", ".join(x for x in (f"выдан {w['issued']}" if w["issued"] else "выдан",
+                                                                          w["status"]) if x)))
+    except Exception:  # noqa
+        pass
     today = msk_now().strftime("%Y-%m-%d")
     evs = [x for x in db.events(c["id"]) if "-".join(reversed((x["event_date"] or "").split("."))) <= today]
     if evs:

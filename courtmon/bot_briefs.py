@@ -155,3 +155,23 @@ def handle(bot, chat, cid, arg):
         return bot.api.send(cid, f"Сводок по запросу «{e(arg)}» нет" + (f" (дел найдено: {len(found)})." if found else "."))
     rows = [[{"text": f"{_num(c)[:24]} — {(c['client'] or '')[:24]}", "callback_data": f"br:{c['id']}"}] for c in with_b[:20]]
     bot.api.send(cid, f"Найдено сводок: {len(with_b)}. Выберите дело:", buttons=rows)
+
+
+def writs_text(db):
+    """/writs — исполнительные листы, требующие внимания."""
+    from . import writs as WR
+    items = WR.overview(db)
+    if not items:
+        return "Исполнительных листов, требующих внимания, нет.", None
+    titles = {"delayed": "Задержка выдачи (можно писать обращение)", "need_request": "Акт вступил в силу — лист не запрошен",
+              "requested": "Запрошены, ждём выдачи"}
+    lines, rows = ["<b>Исполнительные листы</b>"], []
+    for st_key in ("delayed", "need_request", "requested"):
+        part = [(c, st) for c, st in items if st["state"] == st_key]
+        if not part:
+            continue
+        lines.append(f"\n<b>{titles[st_key]}</b> ({len(part)})")
+        for c, st in part[:15]:
+            lines.append(f"• № {e(_num(c))} — {e(c['client'] or '')}: {e(st['detail'])}")
+            rows.append([{"text": f"{_num(c)[:24]} — {(c['client'] or '')[:24]}", "callback_data": f"cs:{c['id']}"}])
+    return "\n".join(lines), rows[:20]

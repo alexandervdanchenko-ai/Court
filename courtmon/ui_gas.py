@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 from . import gas
 from .ui_windows import show_window
 
-COLS = ["Дата", "Номер обращения", "Суд", "Дело", "Вид", "Статус", "Изменено", "Дело в реестре"]
+COLS = ["Дата", "Номер обращения", "Суд", "Дело (в обращении)", "Вид", "Статус", "Изменено",
+        "Дело в реестре (актуальный номер)"]
 STATUS_COLORS = {"Отклонено": "#F4B8B8", "Возвращено": "#F4B8B8", "Отказано": "#F4B8B8",
                  "Зарегистрировано": "#DCEFD8", "Передано на рассмотрение судье": "#D5E8F7",
                  "Отправлено в суд": "#FFF3C4", "Проверка ЭП пройдена": "#FFF3C4"}
@@ -52,6 +53,7 @@ class GasTab(QWidget):
         top = QHBoxLayout()
         for text, slot in (("Открыть ГАС «Правосудие» и войти", self.open_site), ("Обновить обращения", self.refresh_site),
                            ("Загрузить архив…", self.load_archive),
+                           ("Связать с делами", self.relink_all),
                            ("Новое обращение (59-ФЗ)…", self.new_letter), ("Первоначальная настройка", self.setup_help)):
             b = QPushButton(text); b.clicked.connect(slot); top.addWidget(b)
             if slot == self.open_site:
@@ -77,6 +79,8 @@ class GasTab(QWidget):
         self.table.horizontalHeader().setSortIndicator(0, Qt.DescendingOrder)  # новые обращения — сверху
         self.table.itemSelectionChanged.connect(self.show_history)
         self.table.doubleClicked.connect(self.open_linked)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.table_menu)
         self.history = QTextBrowser(); self.history.setOpenLinks(False)
         self.history.anchorClicked.connect(self._link)
         self.log = QTextBrowser()
@@ -155,8 +159,13 @@ class GasTab(QWidget):
             "Обновление: сайт показывает обращения только после нажатия «Найти» и ищет за период не длиннее шести "
             "месяцев. Программа сама нажимает «Найти» (последние шесть месяцев), а при первом обновлении и по кнопке "
             "«Загрузить архив…» перебирает шестимесячные периоды назад (по умолчанию за 3 года).\n\n"
-            "Пока окно открыто и вход выполнен, программа читает раздел «Обращения» (по умолчанию каждые 30 минут) "
-            "и сообщает об изменениях статусов. Обращения программа только заполняет — отправляете их вы сами."))
+            "Обновление (по умолчанию): один раз в день — через минуту после запуска программы она открывает окно, "
+            "входит в ГАС «Правосудие», читает обращения, затем личный кабинет mos-gorsud.ru; в этот день вход больше "
+            "не повторяется. Если программа работает с вечера — обновление в 09:00 (Настройки → ГАС «Правосудие»). "
+            "Кнопка «Обновить обращения» — обновить сейчас. Обращения программа только заполняет — отправляете их вы "
+            "сами.\n\nСвязь с делами: программа ищет дело по номеру из обращения, номеру материала (М-…), УИД и по "
+            "номеру, который суд указал в истории рассмотрения; столбец «Дело в реестре» показывает актуальный номер. "
+            "Неопознанные обращения свяжите вручную: правой кнопкой → «Связать с делом…»."))
 
     def new_letter(self):
         show_window(LetterDialog(self.db, self))
@@ -166,7 +175,8 @@ class GasTab(QWidget):
         q = self.find.text().strip().lower()
         st = self.status_f.currentData()
         rows = self.db.conn.execute(
-            """SELECT gas_appeals.*, cases.number AS reg_case FROM gas_appeals LEFT JOIN cases ON cases.id = gas_appeals.case_id
+            """SELECT gas_appeals.*, cases.number AS reg_case, courts.name AS reg_court FROM gas_appeals
+               LEFT JOIN cases ON cases.id = gas_appeals.case_id LEFT JOIN courts ON courts.id = cases.court_id
                ORDER BY gas_appeals.id""").fetchall()
         from . import deadlines as DL
         rows = sorted(rows, key=lambda r: DL.parse_date(r["reg_date"]) or DL.parse_date("01.01.2000"), reverse=True)
@@ -179,9 +189,14 @@ class GasTab(QWidget):
             vals = [(r["reg_date"], d.isoformat() + (r["reg_date"] or "")[10:] if d else ""), (r["number"], r["number"]),
                     (r["court"], r["court"]), (r["case_number"], r["case_number"]), (r["kind"], r["kind"]),
                     (r["status"], r["status"]), (r["updated_at"], r["updated_at"]),
-                    ((r["reg_case"] or "").split("~")[0].strip(), r["reg_case"] or "")]
+                    (self._reg_text(r), r["reg_case"] or "~")]
             for col, (text, key) in enumerate(vals):
                 it = _Item(text, key or "", r["id"])
+                if col == 7:
+                    if not r["case_id"]:
+                        it.setToolTip("Обращение не связано с делом реестра — правой кнопкой: «Связать с делом…»")
+                    elif r["case_manual"]:
+                        it.setToolTip("Связано вручную")
                 if col == 5 and r["status"] in STATUS_COLORS:
                     from . import theme as _t
                     it.setBackground(QBrush(QColor(_t.tint(STATUS_COLORS[r["status"]]))))
@@ -190,6 +205,66 @@ class GasTab(QWidget):
         logs = self.db.conn.execute("SELECT * FROM gas_log ORDER BY id DESC LIMIT 100").fetchall()
         self.log.setHtml("<b>Журнал изменений обращений</b><br>" + "<br>".join(
             f"{_h(x['detected_at'])} — {_h(x['text'])}" for x in logs) if logs else "<i>Изменений пока нет.</i>")
+
+    @staticmethod
+    def _reg_text(r):
+        if not r["case_id"]:
+            return "— не связано"
+        from .display import court_short
+        num = (r["reg_case"] or "").split("~")[0].strip()
+        changed = num and r["case_number"] and num.lower().replace(" ", "") not in (r["case_number"] or "").lower().replace(" ", "")
+        return (f"№ {num}" + (" ⟵ новый номер" if changed else "") + (f" · {court_short(r['reg_court'])}" if r["reg_court"] else "")
+                + (" ✎" if r["case_manual"] else ""))
+
+    def table_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        a = self.current()
+        if a is None:
+            return
+        m = QMenu(self)
+        m.addAction("Связать с делом…", self.link_case)
+        if a["case_id"]:
+            m.addAction("Открыть дело", self.open_linked)
+        if a["case_manual"] or a["case_id"]:
+            m.addAction("Отвязать (определить дело автоматически)", lambda: self._unlink(a["id"]))
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def link_case(self):
+        a = self.current()
+        if a is None:
+            return
+        from .ui_pick import pick_case
+        cid = pick_case(self.db, self, "Связать обращение с делом",
+                        f"Обращение № {a['number']} от {a['reg_date']} ({a['court']}); номер дела в обращении: "
+                        f"{a['case_number'] or 'не указан'}. Выберите дело реестра:",
+                        (a["case_number"] or "").split("~")[0].strip())
+        if cid:
+            gas.link_manual(self.db, a["id"], cid)
+            self._after_link()
+
+    def _unlink(self, appeal_id):
+        gas.link_manual(self.db, appeal_id, None)
+        self._after_link()
+
+    def relink_all(self):
+        n = gas.relink(self.db, full=True)
+        try:
+            from . import writs
+            writs.refresh_all(self.db)
+        except Exception:  # noqa
+            pass
+        left = self.db.conn.execute("SELECT COUNT(*) FROM gas_appeals WHERE case_id IS NULL").fetchone()[0]
+        self._status(f"Привязка обращений к делам обновлена: изменено {n}; без дела — {left} "
+                     "(их можно связать вручную: правой кнопкой → «Связать с делом…»).")
+        self.refresh()
+
+    def _after_link(self):
+        try:
+            from . import writs
+            writs.refresh_all(self.db)
+        except Exception:  # noqa
+            pass
+        self.refresh()
 
     def current(self):
         r = self.table.currentRow()

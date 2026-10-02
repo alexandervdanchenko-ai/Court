@@ -171,6 +171,12 @@ class CaseDialog(QDialog):
             self.all_view = self._all_instances_tab(case["id"])
             self.tabs.addTab(self.all_view, self._all_title)
             self.tabs.addTab(scroll, "Карточка (редактирование)")
+            try:
+                from .ui_writs import WritsPanel
+                self.writs_panel = WritsPanel(db, case["id"], self)
+                self.tabs.addTab(self.writs_panel, "Исполнительные листы")
+            except Exception:  # noqa — вкладка не должна мешать открытию карточки
+                pass
             lay.addWidget(self.tabs)
         else:
             lay.addWidget(scroll)

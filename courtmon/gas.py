@@ -666,37 +666,81 @@ def download(db, url, target: Path):
 
 
 # ---------- сохранение и изменения ----------
+NUM_RE = re.compile(r"\b\d{1,2}[а-яa-z]{0,3}-\d{1,6}/\d{4}\b|\b[мm]-\d{1,6}/\d{4}\b", re.I)
+UID_RE = re.compile(r"\b\d{2}[A-ZА-Я]{2}\d{4}-\d{2}-\d{4}-\d{6}-\d{2}\b", re.I)
+
+
+def _texts(a):
+    """Номер дела из обращения и номера / УИД из истории рассмотрения (суд часто указывает присвоенный номер)."""
+    out = [a.get("case_number") or ""]
+    hist = a.get("history") or []
+    if isinstance(hist, str):
+        try:
+            hist = json.loads(hist)
+        except ValueError:
+            hist = []
+    for h in hist if isinstance(hist, list) else []:
+        if isinstance(h, dict):
+            out.append(h.get("comment") or "")
+            out += [f.get("name") or "" for f in h.get("files", []) if isinstance(f, dict)]
+    return out
+
+
 def _link_case(db, a):
-    """Дело реестра, к которому относится обращение (по номеру дела и суду)."""
+    """Дело реестра, к которому относится обращение: по номеру дела (в том числе номеру материала «М-…» и номеру
+    дела первой инстанции), по номерам и УИД из истории рассмотрения; при нескольких совпадениях — дело того же суда."""
     from .chains import court_stem, numbers
-    nums = numbers(a["case_number"]) if a["case_number"] else set()
-    raw = (a["case_number"] or "").strip().lower()
-    if not nums and not raw:
+    a = dict(a)
+    texts = _texts(a)
+    nums = set()
+    for t in texts:
+        nums |= numbers(t) if t else set()
+        nums |= {x.lower() for x in NUM_RE.findall(t or "")}
+    uids = {u.upper() for t in texts for u in UID_RE.findall(t or "")}
+    raw = (a.get("case_number") or "").strip().lower()
+    if not nums and not raw and not uids:
         return None
     best = None
     for c in db.cases():
-        cn = numbers(c["number"] or "")
+        cn = numbers(c["number"] or "") | {x.lower() for x in NUM_RE.findall(c["number"] or "")}
         hit = (nums and (cn & nums or numbers(c["fi_number"] or "") & nums)) or \
-              (raw and raw == (c["number"] or "").split("~")[0].strip().lower())
+              (raw and raw == (c["number"] or "").split("~")[0].strip().lower()) or \
+              (uids and (c["uid"] or "").upper() in uids)
         if not hit:
             continue
-        same_court = court_stem(c["court_name"] or "") == court_stem(a["court"])
+        same_court = court_stem(c["court_name"] or "") == court_stem(a.get("court") or "")
         if same_court:
             return c
         best = best or c
     return best
 
 
-def relink(db):
-    """Обращения без дела — повторная привязка к делам реестра (например, после добавления дела)."""
+def relink(db, full=False):
+    """Привязка обращений к делам реестра: обращения без дела (full — все, кроме связанных вручную; например,
+    после добавления дел или изменения номеров). Возвращает число изменённых привязок."""
     n = 0
-    for r in db.conn.execute("SELECT * FROM gas_appeals WHERE case_id IS NULL AND COALESCE(case_number, '') != ''").fetchall():
-        c = _link_case(db, {"case_number": r["case_number"], "court": r["court"] or ""})
-        if c:
+    q = "SELECT * FROM gas_appeals WHERE COALESCE(case_manual, 0) = 0" + ("" if full else " AND case_id IS NULL")
+    for r in db.conn.execute(q).fetchall():
+        c = _link_case(db, r)
+        if c and c["id"] != r["case_id"]:
             db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (c["id"], r["id"]))
             n += 1
     db.conn.commit()
     return n
+
+
+def link_manual(db, appeal_id, case_id):
+    """Связать обращение с делом вручную (case_id=None — отвязать и вернуть автоматическую привязку)."""
+    if case_id is None:
+        db.conn.execute("UPDATE gas_appeals SET case_id = NULL, case_manual = 0 WHERE id = ?", (appeal_id,))
+        db.conn.commit()
+        r = db.conn.execute("SELECT * FROM gas_appeals WHERE id = ?", (appeal_id,)).fetchone()
+        c = _link_case(db, r) if r else None
+        if c:
+            db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (c["id"], appeal_id))
+    else:
+        db.conn.execute("UPDATE gas_appeals SET case_id = ?, case_manual = 1 WHERE id = ?", (case_id, appeal_id))
+    db.conn.commit()
 
 
 def _mark_deadlines(db, c, a, log):
@@ -726,8 +770,11 @@ def sync(db, appeals, download_files=True, quiet=False):
     changes = []
     for a in appeals:
         row = db.conn.execute("SELECT * FROM gas_appeals WHERE number = ?", (a["number"],)).fetchone()
-        c = _link_case(db, a)
-        cid = c["id"] if c else (row["case_id"] if row else None)
+        if row is not None and row["case_manual"]:
+            cid = row["case_id"]                     # связано вручную
+        else:
+            c = _link_case(db, dict(a, history=a["history"] if a["history"] is not None else (row["history"] if row else None)))
+            cid = c["id"] if c else (row["case_id"] if row else None)
         hist = a["history"]
         if hist is None and row is not None:
             hist = json.loads(row["history"] or "[]")

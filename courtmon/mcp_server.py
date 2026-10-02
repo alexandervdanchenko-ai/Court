@@ -168,6 +168,7 @@ def t_get_case(db, a):
     pl = PL.items(db, c["id"])
     if pl:
         d["hearing_plan"] = [PL.as_dict(r) for r in pl]
+    d["writs"] = _writs_of(db, c)
     chain, basis = CH.members(db, c["id"])
     if len(chain) > 1:
         d["chain"] = [_clean({"case_id": x["id"], "number": x["number"], "court": x["court_name"],
@@ -260,10 +261,26 @@ def t_list_gas_appeals(db, a):
             continue
         if a.get("status") and (a["status"].lower() not in (r["status"] or "").lower()):
             continue
+        reg = db.case(r["case_id"]) if r["case_id"] else None
         out.append(_clean({"number": r["number"], "date": r["reg_date"], "court": r["court"], "case_number": r["case_number"],
-                           "kind": r["kind"], "status": r["status"], "case_id": r["case_id"]}))
+                           "kind": r["kind"], "status": r["status"], "case_id": r["case_id"],
+                           "registry_case_number": (reg["number"] or "").split("~")[0].strip() if reg else None,
+                           "linked_manually": bool(r["case_manual"]) or None}))
     lim = int(a.get("limit") or 100)
     return {"total": len(out), "appeals": out[:lim]}
+
+
+def t_link_appeal(db, a):
+    from . import gas
+    r = db.conn.execute("SELECT * FROM gas_appeals WHERE number = ?", (a["appeal_number"],)).fetchone()
+    if r is None:
+        raise ValueError("обращение с таким номером не найдено (list_gas_appeals)")
+    if a.get("unlink"):
+        gas.link_manual(db, r["id"], None)
+    else:
+        gas.link_manual(db, r["id"], _find_case(db, a)["id"])
+    r = db.conn.execute("SELECT * FROM gas_appeals WHERE id = ?", (r["id"],)).fetchone()
+    return {"appeal": r["number"], "case_id": r["case_id"], "manual": bool(r["case_manual"])}
 
 
 def t_list_mos_lk(db, a):
@@ -349,6 +366,51 @@ def t_save_brief(db, a):
     db.add_change(c["id"], f"Сводка по делу обновлена: {Path(r['saved']).name} (в реестре файлов: {r['registry_files']})",
                   "Документ")
     return r
+
+
+def _writs_of(db, c):
+    from . import writs as WR
+    st = WR.state(db, c)
+    return _clean({"state": st["title"] or None, "detail": st["detail"] or None, "entered_into_force": st["force"] or None,
+                   "immediate_execution": st["immediate"] or None, "template": st["template"],
+                   "records": [_clean({"writ_id": r["id"], "kind": WR.KINDS.get(r["kind"], r["kind"]), "source": r["source"],
+                                       "requested": r["requested"], "way": r["request_way"], "ref": r["request_ref"],
+                                       "issued": r["issued"], "number": r["number"], "recipient": r["recipient"],
+                                       "sent": r["sent"], "received": r["received"], "note": r["note"]})
+                               for r in WR.requests(db, c["id"])]})
+
+
+def t_writs(db, a):
+    from . import writs as WR
+    if a.get("case_id") or a.get("number"):
+        c = _find_case(db, a)
+        WR.refresh_case(db, c)
+        return dict(_writs_of(db, c), case_id=c["id"], number=c["number"])
+    WR.refresh_all(db)
+    return {"items": [_clean({"case_id": c["id"], "number": c["number"], "client": c["client"], "court": c["court_name"],
+                              "state": st["title"], "detail": st["detail"], "days": st["days"], "template": st["template"]})
+                      for c, st in WR.overview(db)],
+            "note": "delayed — заявление подано, лист не выдан дольше 10 дней (ориентир): обращение по шаблону «Не выдан "
+                    "исполнительный лист»; не запрошен — акт вступил в силу, учтённого заявления нет: шаблон «Заявление о "
+                    "выдаче исполнительного листа». Листы на госпошлину в бюджет не считаются выдачей взыскателю."}
+
+
+def t_set_writ(db, a):
+    from . import writs as WR
+    if a.get("writ_id"):
+        wid = int(a["writ_id"])
+        if db.conn.execute("SELECT 1 FROM writs WHERE id = ?", (wid,)).fetchone() is None:
+            raise ValueError("запись не найдена")
+        if a.get("delete"):
+            WR.delete(db, wid); return {"deleted": wid}
+        WR.update(db, wid, **{k: a[k] for k in WR.FIELDS if k in a})
+        c = db.case(db.conn.execute("SELECT case_id FROM writs WHERE id = ?", (wid,)).fetchone()[0])
+    else:
+        c = _find_case(db, a)
+        WR.add(db, c["id"], a.get("kind") or "main", requested=a.get("requested", ""), way=a.get("request_way", ""),
+               ref=a.get("request_ref", ""), issued=a.get("issued", ""), number=a.get("number_writ", "") or "",
+               recipient=a.get("recipient", ""), sent=a.get("sent", ""), received=a.get("received", ""), note=a.get("note", ""))
+    return _writs_of(db, c)
 
 
 def t_hearing_plan(db, a):
@@ -657,6 +719,18 @@ TOOLS = [
                    "не относящиеся к делу. Сводка содержит всю информацию по делу: стороны, суть, хронологию, "
                    "доказательства, позиции, судебные акты, сроки, ближайшее заседание и план подготовки.",
      _s(dict(CASE, markdown=S, analyzed=FILES, unreadable=FILES, skipped=FILES), ["markdown"]), t_save_brief, False),
+    ("link_appeal", "Связать обращение ГАС «Правосудие» (appeal_number) с делом реестра (case_id/number) вручную; "
+                    "unlink=true — отвязать и определить дело автоматически.",
+     _s(dict(CASE, appeal_number=S, unlink={"type": "boolean"}), ["appeal_number"]), t_link_appeal, False),
+    ("writs", "Исполнительные листы: по делу (case_id/number) — состояние (вступление в силу, запрос, выдача, "
+              "направление, задержка) и записи; без дела — дела, где лист задерживается, не запрошен или ожидается.",
+     _s(CASE), t_writs, True),
+    ("set_writ", "Записать сведения об исполнительном листе: новая запись (case_id/number; kind: main — взыскателю, "
+                 "duty — госпошлина в бюджет; requested — дата заявления, request_way, request_ref — номер заявления, "
+                 "issued, number_writ — серия и номер листа, recipient, sent, received, note) или изменение (writ_id + "
+                 "поля; delete=true — удалить).",
+     _s(dict(CASE, writ_id=I, delete={"type": "boolean"}, kind=S, requested=S, request_way=S, request_ref=S, issued=S,
+             number_writ=S, recipient=S, sent=S, received=S, note=S)), t_set_writ, False),
     ("hearing_plan", "План подготовки к заседанию: пункты по делу (case_id/number) или по всем делам с заседаниями "
                      "в ближайшие days дней (по умолчанию 7). open_only — только невыполненные.",
      _s(dict(CASE, days=I, open_only={"type": "boolean"})), t_hearing_plan, True),

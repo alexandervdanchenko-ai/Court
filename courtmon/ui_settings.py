@@ -126,11 +126,18 @@ class SettingsTab(QWidget):
 
         # --- ГАС «Правосудие» ---
         g9 = QGroupBox("ГАС «Правосудие»"); f9 = QFormLayout(g9)
-        self.gas_on = QCheckBox("Читать раздел «Обращения», пока открыто окно ГАС «Правосудие» и выполнен вход")
+        self.gas_on = QCheckBox("Читать обращения ГАС «Правосудие» и личный кабинет mos-gorsud.ru")
         self.gas_on.setChecked(db.get_setting("gas_enabled", "1") == "1")
         f9.addRow("", self.gas_on)
+        self.portals_mode = QComboBox()
+        self.portals_mode.addItem("Один раз в день: вход при запуске программы (рекомендуется)", "daily")
+        self.portals_mode.addItem("Каждые N минут, пока открыто окно браузера и выполнен вход", "interval")
+        self.portals_mode.setCurrentIndex(max(0, self.portals_mode.findData(db.get_setting("portals_mode", "daily") or "daily")))
+        f9.addRow("Обновление:", self.portals_mode)
+        self.portals_time = QLineEdit(db.get_setting("portals_time", "09:00") or "09:00"); self.portals_time.setMaximumWidth(70)
+        f9.addRow("Если программа работает с вечера — обновлять в:", self.portals_time)
         self.gas_interval = QLineEdit(db.get_setting("gas_interval", "30")); self.gas_interval.setMaximumWidth(60)
-        f9.addRow("Интервал, минут:", self.gas_interval)
+        f9.addRow("Интервал, минут (второй режим):", self.gas_interval)
         from . import gas as _gas
         self.gas_method = QComboBox()
         for k, v in _gas.LOGIN_METHODS.items():
@@ -746,6 +753,9 @@ class SettingsTab(QWidget):
         self._cal_save()
         self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
         self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
+        self.db.set_setting("portals_mode", self.portals_mode.currentData() or "daily")
+        from .service import parse_times as _pt
+        self.db.set_setting("portals_time", (_pt(self.portals_time.text()) or ["09:00"])[0])
         self.db.set_setting("rep_diploma", self.diploma.text().strip())
         self.db.set_setting("phonebook_enabled", "1" if self.pb_on.isChecked() else "0")
         self.db.set_setting("phonebook_days", self.pb_days.text().strip() or "7")

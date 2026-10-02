@@ -270,6 +270,13 @@ def case_card(db, c):
     for d in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND done = 0 ORDER BY due_date", (c["id"],)):
         lines.append(f"Срок: {e(d['title'])} — до {e(DL.fmt(DL.parse_date(d['due_date'])))} "
                      f"({e(DL.left_text(DL.days_left(d['due_date'])))})")
+    try:
+        from . import writs as WR
+        ws = WR.state(db, c)
+        if ws["title"] or ws["detail"]:
+            lines.append(f"Исполнительный лист: {e(ws['title'] or '')}" + (f" — {e(ws['detail'])}" if ws["detail"] else ""))
+    except Exception:  # noqa
+        pass
     mark = check_mark(c)
     if mark:
         lines.append(mark + (f" (последняя полная проверка {e(fmt_dt(c['last_ok']))})" if c["last_ok"] else ""))
@@ -496,6 +503,17 @@ def summary_text(db, with_plan=True):
         if pl:
             lines.append("\n<b>Подготовка к заседаниям сегодня и завтра:</b>")
             lines += pl
+    except Exception:  # noqa
+        pass
+    try:
+        from . import writs as WR
+        wl = [(c, st) for c, st in WR.overview(db) if st["state"] in ("delayed", "need_request")]
+        if wl:
+            lines.append("\n<b>Исполнительные листы:</b>")
+            for c, st in wl[:10]:
+                lines.append(f"– {head(c)} · {e(st['title'])}: {e(st['detail'])}")
+            if len(wl) > 10:
+                lines.append(f"… и ещё {len(wl) - 10} — /writs")
     except Exception:  # noqa
         pass
     dl = deadline_lines(db, 7)

@@ -49,6 +49,7 @@ COLUMNS = [
     ("groups", "Группы", False, 150),
     # добавлено в 0.32.0
     ("plan", "План", True, 55),
+    ("writ", "Исп. лист", True, 120),
 ]
 
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
@@ -302,6 +303,13 @@ class CasesTab(QWidget):
         groups_of = self.db.groups_by_case()
         from . import plan as PL
         plan_open = PL.open_counts(self.db)
+        from . import writs as WR
+        writ_of = {}
+        for c in allc:
+            try:
+                writ_of[c["id"]] = WR.state(self.db, c)
+            except Exception:  # noqa
+                pass
         for c in allc:
             if cat and c["category"] != cat:
                 continue
@@ -390,6 +398,9 @@ class CasesTab(QWidget):
                               if c["id"] in near else ""),
                              near[c["id"]]["due_date"] if c["id"] in near else "9999"),
                 "plan": (str(plan_open[c["id"]]) if plan_open.get(c["id"]) else "", plan_open.get(c["id"], 0)),
+                "writ": (WR.short(writ_of[c["id"]]) if c["id"] in writ_of else "",
+                         {"delayed": 0, "need_request": 1, "requested": 2, "issued": 3, "sent": 4}.get(
+                             writ_of.get(c["id"], {}).get("state"), 9)),
             }
             bg = colors.get(k)
             for col, (key, *_ignored) in enumerate(COLUMNS):

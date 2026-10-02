@@ -87,6 +87,12 @@ class Service(QObject):
         self._bot_since = None
         self._next_sync = datetime.now() + timedelta(seconds=5)
         self._sync_result.connect(self._on_sync)
+        self._portals_chain = False
+        self._portals_interactive = False
+        self._portals_first_done = False
+        self._started_at = datetime.now()
+        self.gas_done.connect(self._portals_gas_done)
+        self.mos_done.connect(self._portals_mos_done)
         try:
             from PySide6.QtCore import QCoreApplication
             app = QCoreApplication.instance()
@@ -245,6 +251,11 @@ class Service(QObject):
                 botmod.broadcast_changes(self.tg_api(db), db, res)
             except Exception as ex:  # noqa
                 botmod.log(f"Ошибка рассылки: {ex}")
+        try:
+            from . import writs as WR
+            WR.refresh_all(db)
+        except Exception as ex:  # noqa
+            botmod.log(f"Исполнительные листы: {ex}")
         self.sync_calendar(db)
         if res.get("changes") and setting(db, "notify_windows") == "1":
             n = len(res["changes"])
@@ -272,9 +283,14 @@ class Service(QObject):
                         db.add_change(c["id"], f"Вид дела уточнён по номеру и адресу карточки: «{cat}»", "Сведения о деле")
                 try:                                       # обращения ГАС и документы кабинета — к делам реестра
                     from . import gas as GAS, moslk as MLK
-                    GAS.relink(db); MLK.relink(db)
+                    GAS.relink(db, full=True); MLK.relink(db)
                 except Exception as ex:  # noqa
                     botmod.log(f"Привязка обращений: {ex}")
+                try:                                       # исполнительные листы: с сайтов судов и из обращений
+                    from . import writs as WR
+                    WR.refresh_all(db)
+                except Exception as ex:  # noqa
+                    botmod.log(f"Исполнительные листы: {ex}")
                 from . import parties as PT
                 n = PT.share(db)
                 if n:
@@ -329,7 +345,7 @@ class Service(QObject):
                 self.toast.emit("Календарь не обновлён", str(ex)[:200])
             return None
 
-    def gas_refresh(self, manual=False, archive_years=None):
+    def gas_refresh(self, manual=False, archive_years=None, launch=False):
         """ГАС «Правосудие»: поиск в разделе «Обращения» в окне браузера (в фоне) — за последние шесть месяцев,
         а при первом обновлении и по кнопке «Загрузить архив» — за несколько лет по шестимесячным периодам.
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
@@ -346,6 +362,13 @@ class Service(QObject):
                     cfg = None                    # повторный вход при фоновой проверке отключён
                 elif cfg:
                     cfg["interactive"] = manual
+                if launch and not gas.chrome(db).running():
+                    # ежедневное обновление: окно браузера открывается и выполняется вход (один раз в день)
+                    self.gas_status.emit("Открываю ГАС «Правосудие» и выполняю вход…")
+                    login = gas.login_config(db)
+                    login["interactive"] = manual
+                    use = login if login["method"] == "password" and login["password"] else None
+                    self.gas_status.emit(gas.open_site(db, use, self.gas_status.emit) or "")
                 years = archive_years
                 if years is None and not db.get_setting("gas_archive_done", ""):
                     try:
@@ -363,6 +386,11 @@ class Service(QObject):
                             if "одноразовый код" in problem else
                             "войдите заново (в программе: вкладка «ГАС «Правосудие»» → «Открыть ГАС «Правосудие» и войти»)."))
                     return
+                try:
+                    from . import writs as WR
+                    WR.refresh_all(db)
+                except Exception as ex:  # noqa
+                    botmod.log(f"Исполнительные листы: {ex}")
                 total = db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0]
                 self.gas_status.emit(f"Обращения обновлены: {datetime.now():%H:%M}; в таблице {total}"
                                      + (f", изменений: {len(changes)}" if changes else "")
@@ -388,6 +416,33 @@ class Service(QObject):
                 self.gas_done.emit()
         threading.Thread(target=work, daemon=True).start()
         return True
+
+    def portals_daily(self, interactive=False):
+        """Ежедневное обновление: вход в ГАС «Правосудие» (окно браузера открывается, если закрыто), чтение обращений,
+        затем личный кабинет mos-gorsud.ru в том же окне. Повторно в этот день не выполняется."""
+        if self._gas_running or self._mos_running or self._portals_chain:
+            return False
+        self._portals_chain = True
+        self.db.set_setting("portals_day", datetime.now().strftime("%Y-%m-%d"))
+        self._portals_interactive = interactive
+        if not self.gas_refresh(manual=interactive, launch=True):
+            self._portals_chain = False
+            return False
+        return True
+
+    def _portals_gas_done(self):
+        if not self._portals_chain:
+            return
+        if self.db.get_setting("mos_lk_enabled", "1") == "1":
+            self._portals_chain = "mos"
+            if not self.mos_refresh(manual=self._portals_interactive):
+                self._portals_chain = False
+        else:
+            self._portals_chain = False
+
+    def _portals_mos_done(self):
+        if self._portals_chain == "mos":
+            self._portals_chain = False
 
     def phonebook_refresh(self, courts=None, manual=False):
         """Телефонный справочник судов: чтение сайтов судов в окне браузера программы (в фоне).
@@ -578,7 +633,19 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
-        if self.db.get_setting("gas_enabled", "1") == "1" and datetime.now() >= self._next_gas:
+        daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
+        if daily:
+            # один раз в день: при запуске программы (через минуту после запуска) — с возможностью ввести
+            # одноразовый код; если программа работает с вечера — в заданное время
+            today_ = datetime.now().strftime("%Y-%m-%d")
+            started = datetime.now() - self._started_at >= timedelta(seconds=60)
+            if self.db.get_setting("gas_enabled", "1") == "1" and started and \
+                    self.db.get_setting("portals_day", "") != today_ and \
+                    (not self._portals_first_done or datetime.now().strftime("%H:%M") >= (self.db.get_setting("portals_time", "09:00") or "09:00")):
+                self.portals_daily(interactive=not self._portals_first_done)
+            if started:
+                self._portals_first_done = True
+        if not daily and self.db.get_setting("gas_enabled", "1") == "1" and datetime.now() >= self._next_gas:
             try:
                 minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
             except ValueError:
@@ -587,7 +654,7 @@ class Service(QObject):
             from . import gas
             if gas.chrome(self.db).running():
                 self.gas_refresh()
-        if self.db.get_setting("mos_lk_enabled", "1") == "1" and datetime.now() >= self._next_mos:
+        if not daily and self.db.get_setting("mos_lk_enabled", "1") == "1" and datetime.now() >= self._next_mos:
             try:
                 minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
             except ValueError:

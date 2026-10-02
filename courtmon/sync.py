@@ -54,6 +54,7 @@ TABLES = {
     "case_group_members": {"nat": ("group_id", "case_id"), "fk": {"group_id": "case_groups", "case_id": "cases"}},
     "hearing_plan": {"nat": None, "fk": {"case_id": "cases"}},
     "acts": {"nat": ("case_id", "url"), "fk": {"case_id": "cases"}, "paths": ("saved_path",)},
+    "writs": {"nat": ("case_id", "site_key"), "fk": {"case_id": "cases"}},
     "deadlines": {"nat": ("case_id", "kind", "title", "base_date"), "fk": {"case_id": "cases"}},
     "saved_searches": {"nat": None},
     "gas_appeals": {"nat": ("number",), "fk": {"case_id": "cases"}},
