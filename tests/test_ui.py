@@ -52,6 +52,10 @@ def test_all_themes_start_and_switch(app, tmp_path, monkeypatch):
         w.settings_tab.theme.setCurrentIndex(w.settings_tab.theme.findData(key))
         w.settings_tab.save(); app.processEvents()
         w.svc.timer.stop(); w.tray.hide(); w.close(); w.deleteLater(); app.processEvents()
+        # processEvents не выполняет отложенное удаление — без этого закрытые окна копятся и каждое следующее
+        # применение оформления перерисовывает их все
+        from PySide6.QtCore import QEvent
+        app.sendPostedEvents(None, QEvent.DeferredDelete); app.processEvents()
     assert not problems, "\n".join(f"{k}: {v}" for k, v in problems)
 
 
