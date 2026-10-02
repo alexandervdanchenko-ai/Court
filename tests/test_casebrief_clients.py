@@ -119,3 +119,37 @@ def test_client_notify(tmp_path, monkeypatch):
     db.set_setting("tg_client_notify", "0")
     api2 = _Api(); BC.notify(api2, db, items)
     assert api2.sent == []
+
+
+class _DocApi(_Api):
+    def __init__(self):
+        super().__init__(); self.docs = []
+
+    def document(self, cid, content, filename, caption=""):
+        self.docs.append((cid, content, filename))
+
+
+def test_brief_in_bot_for_owner_not_client(tmp_path, monkeypatch):
+    from courtmon import bot_briefs as BB
+    from courtmon.bot_views import case_buttons
+    db, a, b = _db(tmp_path, monkeypatch)
+    assert CB.existing_brief(db.case(b)) is None
+    CB.save(db, db.case(a), "# Анализ дела\n\n## Суть спора\n\n- **Требование:** восстановление на работе\n\n"
+                            "| Дата | Событие |\n|---|---|\n| 01.10 | Иск |")
+    assert CB.existing_brief(db.case(a)) is not None
+    assert any(btn.get("callback_data") == f"br:{a}" for row in case_buttons(db.case(a)) for btn in row)
+    assert not any(btn.get("callback_data") == f"br:{b}" for row in case_buttons(db.case(b)) for btn in row)
+    bot = _Bot(db); bot.api = _DocApi()
+    BB.handle(bot, {"id": 1, "type": "private"}, 1, "")
+    assert "2-100/2026" in bot.api.sent[-1][1] and bot.api.sent[-1][2][0][0]["callback_data"] == f"br:{a}"
+    BB.handle(bot, {"id": 1, "type": "private"}, 1, "2-100")
+    text = bot.api.sent[-1][1]
+    assert "<b>Суть спора</b>" in text and "• <b>Требование:</b>" in text and "courtmon-registry" not in text
+    assert "|---|" not in text and bot.api.docs[-1][2] == "Анализ дела 2-100_2026.md"
+    BB.handle(bot, {"id": -5, "type": "group"}, -5, "2-100")
+    assert "личном чате" in bot.api.sent[-1][1]
+    # доверителю сводка недоступна
+    db.tg_add_user(777, "Клиент", "client", "Сидоров")
+    cb = _Bot(db)
+    BC.handle(cb, {"id": 777, "type": "private"}, db.tg_user(777), "brief", "", "")
+    assert "Анализ" not in cb.api.sent[-1][1] and "Суть спора" not in cb.api.sent[-1][1]

@@ -25,6 +25,17 @@ def brief_path(c) -> Path:
     return case_folder(c) / BRIEF_NAME
 
 
+def existing_brief(c):
+    """Путь к сводке, если она уже есть (папка дела не создаётся)."""
+    from .monitor import safe_name
+    from .paths import cases_root
+    own = (c["folder"] if "folder" in c.keys() else "") or ""
+    folder = Path(own) if own and Path(own).exists() else \
+        cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
+    p = folder / BRIEF_NAME
+    return p if p.exists() else None
+
+
 def _stamp(p: Path):
     st = p.stat()
     return st.st_size, datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")

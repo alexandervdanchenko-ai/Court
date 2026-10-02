@@ -32,6 +32,7 @@ COMMANDS = [
     ("failed", "Дела со сбоями проверки"),
     ("deadlines", "Процессуальные сроки на 30 дней"),
     ("gas", "Обращения в ГАС «Правосудие»"),
+    ("brief", "Сводка «Анализ дела»: /brief номер или фамилия"),
     ("ics", "Заседания и сроки файлом для Календаря"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
@@ -56,6 +57,7 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /gas — обращения, поданные через ГАС «Правосудие», и их статусы
 /ics — заседания и сроки файлом для «Календаря» iPhone
 /deadlines — процессуальные сроки на 30 дней вперёд (и просроченные)
+/brief — сводки «Анализ дела» (только в личном чате); /brief <i>номер или фамилия</i> — сводка по делу текстом и файлом .md
 /failed — дела, по которым сайт суда не ответил или отдал сведения не полностью (⚠️)
 
 <b>Сайты судов</b>
@@ -248,6 +250,7 @@ class Bot:
                                              caption="Заседания и сроки: откройте файл на iPhone — события добавятся в Календарь. "
                                                      "Для постоянного обновления включите синхронизацию с iCloud в настройках программы."),
             "changes": lambda: self.cmd_changes(cid, arg),
+            "brief": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle(self, chat, cid, arg),
             "summary": lambda: self.api.send(cid, summary_text(self.db)),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
@@ -470,6 +473,12 @@ class Bot:
             return self.add_appeal(cid, val)
         if kind == "rp":
             return self.send_report(cid, int(val))
+        if kind == "br":
+            from . import bot_briefs
+            c = self.db.case(int(val))
+            if chat.get("type") != "private":
+                return self.api.send(cid, "Сводки по делам показываются только в личном чате с ботом.")
+            return bot_briefs.send(self.api, self.db, cid, c) if c else self.api.send(cid, "Дело не найдено.")
         if kind in ("cs", "ev", "ac", "ck", "mt"):
             c = self.db.case(int(val))
             if not c:

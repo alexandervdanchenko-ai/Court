@@ -383,6 +383,12 @@ def case_buttons(c):
               "callback_data": f"mt:{cid}"}]]
     rows.append([{"text": "Вся цепочка (все инстанции)", "callback_data": f"ch:{cid}"},
                  {"text": "Сводный отчёт (Word)", "callback_data": f"rp:{cid}"}])
+    try:
+        from .casebrief import existing_brief
+        if existing_brief(c) is not None:
+            rows.append([{"text": "Анализ дела (сводка)", "callback_data": f"br:{cid}"}])
+    except Exception:  # noqa
+        pass
     if c["url"]:
         rows.append([{"text": "Открыть на сайте суда", "url": c["url"]}])
     return rows
