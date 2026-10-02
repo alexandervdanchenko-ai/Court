@@ -80,6 +80,67 @@ def send(api, db, chat_id, c):
     api.document(chat_id, p.read_bytes(), fname, caption=f"Сводка по делу № {_num(c)} (Markdown)")
 
 
+def plan_text(db, c):
+    from . import plan as PL
+    rows = PL.items(db, c["id"])
+    head = (f"<b>План к заседанию — № {e(_num(c))}</b>\n{e(c['client'] or '')} · {e(c['court_name'] or '')}\n"
+            f"Ближайшее заседание: <b>{e(PL.fmt(c['next_hearing'])) if c['next_hearing'] else 'не назначено'}</b>")
+    if not rows:
+        return head + "\n\nПлан пуст. Он заполняется при анализе материалов дела (ИИ-помощник, Claude Desktop) " \
+                      "или вручную в программе: меню дела → «План к заседанию»."
+    return head + "\n\n" + "\n".join(PL.text_lines(rows, e))
+
+
+def plan_buttons(db, c):
+    from . import plan as PL
+    rows = [[{"text": ("↩ " if r["done"] else "✅ ") + r["text"][:40], "callback_data": f"pd:{r['id']}"}]
+            for r in PL.items(db, c["id"])[:20]]
+    if CB.existing_brief(c) is not None:
+        rows.append([{"text": "Анализ дела (сводка)", "callback_data": f"br:{c['id']}"}])
+    return rows or None
+
+
+def plan_all_text(db, days=7):
+    from . import plan as PL
+    up = PL.upcoming(db, days)
+    if not up:
+        return f"Невыполненных пунктов плана по заседаниям ближайших {days} дней нет.", None
+    lines = [f"<b>Подготовка к заседаниям ({days} дн.)</b>"]
+    rows = []
+    for c, items in up:
+        lines.append(f"\n<b>{e(fmt_dt(c['next_hearing']))} — № {e(_num(c))}</b> ({e(c['client'] or '')})")
+        lines += PL.text_lines(items, e)
+        rows.append([{"text": f"{_num(c)[:24]} — {(c['client'] or '')[:24]}", "callback_data": f"pl:{c['id']}"}])
+    return "\n".join(lines), rows
+
+
+def summary_lines(db, days=2):
+    """Для утренней сводки: невыполненные пункты плана по заседаниям сегодня и завтра."""
+    from . import plan as PL
+    out = []
+    for c, items in PL.upcoming(db, days - 1):
+        out.append(f"<b>{e(fmt_dt(c['next_hearing']))} — № {e(_num(c))}</b>")
+        out += PL.text_lines(items[:8], e)
+        if len(items) > 8:
+            out.append(f"… ещё {len(items) - 8} — /plan")
+    return out
+
+
+def handle_plan(bot, chat, cid, arg):
+    if chat.get("type") != "private":
+        return bot.api.send(cid, "План к заседанию показывается только в личном чате с ботом.")
+    if not arg:
+        text, rows = plan_all_text(bot.db)
+        return bot.api.send(cid, text, buttons=rows)
+    found = search_cases(bot.db, arg)
+    if len(found) == 1:
+        return bot.api.send(cid, plan_text(bot.db, found[0]), buttons=plan_buttons(bot.db, found[0]))
+    if not found:
+        return bot.api.send(cid, f"Дел по запросу «{e(arg)}» не найдено.")
+    rows = [[{"text": f"{_num(c)[:24]} — {(c['client'] or '')[:24]}", "callback_data": f"pl:{c['id']}"}] for c in found[:20]]
+    bot.api.send(cid, "Выберите дело:", buttons=rows)
+
+
 def handle(bot, chat, cid, arg):
     if chat.get("type") != "private":
         return bot.api.send(cid, "Сводки по делам показываются только в личном чате с ботом.")

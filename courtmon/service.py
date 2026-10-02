@@ -284,7 +284,17 @@ class Service(QObject):
         """Синхронизация заседаний и сроков с календарём iPhone (iCloud), если она включена в настройках."""
         from . import calendar_sync as CAL
         db = db or Database(db_path())
-        if not CAL.enabled(db) and not raise_errors:
+        if CAL.feed_enabled(db):
+            try:
+                CAL.publish_feed(db)
+            except Exception as ex:  # noqa
+                botmod.log(f"Календарь по ссылке: {ex}")
+                if raise_errors:
+                    raise
+                if db.get_setting("cal_feed_error_day") != datetime.now().strftime("%Y-%m-%d"):
+                    db.set_setting("cal_feed_error_day", datetime.now().strftime("%Y-%m-%d"))
+                    self.toast.emit("Календарь по ссылке не обновлён", str(ex)[:200])
+        if not CAL.enabled(db) and (not raise_errors or CAL.feed_enabled(db)):
             return None
         try:
             put, removed = CAL.sync(db)

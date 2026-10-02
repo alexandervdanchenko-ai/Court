@@ -182,6 +182,34 @@ class SettingsTab(QWidget):
         f10.addRow("Обновлять раз в (дней):", self.pb_days)
         lay.addWidget(g10)
 
+        # --- календарь по ссылке (без Apple ID) ---
+        from . import calendar_sync as CAL
+        g9 = QGroupBox("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
+        self.feed_on = QCheckBox("Публиковать заседания и сроки по ссылке-подписке (обновляется после каждой проверки)")
+        self.feed_on.setChecked(CAL.feed_enabled(db))
+        f9.addRow("", self.feed_on)
+        self.feed_token = QLineEdit(db.get_setting("cal_feed_token", "")); self.feed_token.setEchoMode(QLineEdit.Password)
+        self.feed_token.setPlaceholderText("токен GitHub с разрешением «Gists: Read and write» (если пусто — токен обновлений)")
+        f9.addRow("Токен GitHub:", self.feed_token)
+        self.feed_full = QCheckBox("Показывать в календаре стороны и доверителя (по умолчанию — только номер дела, суд, зал, судья)")
+        self.feed_full.setChecked(db.get_setting("cal_feed_full", "0") == "1")
+        f9.addRow("", self.feed_full)
+        self.feed_link = QLineEdit(CAL.feed_url(db)); self.feed_link.setReadOnly(True)
+        self.feed_link.setPlaceholderText("ссылка появится после первой публикации")
+        f9.addRow("Ссылка:", self.feed_link)
+        fb = QHBoxLayout()
+        b_fp = QPushButton("Опубликовать сейчас"); b_fp.clicked.connect(self.feed_publish)
+        b_fc = QPushButton("Скопировать ссылку"); b_fc.clicked.connect(self.feed_copy)
+        b_fr = QPushButton("Новая ссылка (отозвать прежнюю)"); b_fr.clicked.connect(self.feed_rotate)
+        fb.addWidget(b_fp); fb.addWidget(b_fc); fb.addWidget(b_fr); fb.addStretch()
+        f9.addRow("", fb)
+        hint = QLabel("Файл календаря хранится в секретном gist на GitHub: он не виден в поиске, открыть его можно только "
+                      "по ссылке. Одну ссылку могут добавить вы и коллеги; ссылку также присылает Telegram-бот по команде "
+                      "/ics. Если ссылка попала к посторонним — нажмите «Новая ссылка».\n" + CAL.IPHONE_HOWTO)
+        hint.setWordWrap(True)
+        f9.addRow("", hint)
+        lay.addWidget(g9)
+
         # --- календарь iPhone ---
         g8 = QGroupBox("Календарь iPhone (iCloud)"); f8 = QFormLayout(g8)
         self.cal_on = QCheckBox("Заносить заседания и процессуальные сроки в календарь iPhone (после каждой проверки)")
@@ -325,7 +353,41 @@ class SettingsTab(QWidget):
         if f:
             self.diploma.setText(f)
 
+    def _feed_save(self):
+        self.db.set_setting("cal_feed_enabled", "1" if self.feed_on.isChecked() else "0")
+        self.db.set_setting("cal_feed_token", self.feed_token.text().strip())
+        full = "1" if self.feed_full.isChecked() else "0"
+        if self.db.get_setting("cal_feed_full", "0") != full:
+            self.db.set_setting("cal_feed_full", full); self.db.set_setting("cal_feed_digest", "")
+
+    def feed_publish(self):
+        from . import calendar_sync as CAL
+        self._feed_save()
+        try:
+            url, _changed = CAL.publish_feed(self.db, force=True)
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Календарь по ссылке", str(ex)); return
+        self.feed_link.setText(url)
+        QMessageBox.information(self, "Календарь по ссылке", "Календарь опубликован. Ссылка:\n\n" + url + "\n\n" + CAL.IPHONE_HOWTO)
+
+    def feed_copy(self):
+        from PySide6.QtGui import QGuiApplication
+        if self.feed_link.text():
+            QGuiApplication.clipboard().setText(self.feed_link.text())
+
+    def feed_rotate(self):
+        from . import calendar_sync as CAL
+        if QMessageBox.question(self, "Новая ссылка", "Прежняя ссылка перестанет работать у всех, кто её добавил. "
+                                "Создать новую?") != QMessageBox.Yes:
+            return
+        self._feed_save()
+        try:
+            self.feed_link.setText(CAL.rotate_feed(self.db))
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Календарь по ссылке", str(ex))
+
     def _cal_save(self):
+        self._feed_save()
         self.db.set_setting("caldav_enabled", "1" if self.cal_on.isChecked() else "0")
         self.db.set_setting("caldav_user", self.cal_user.text().strip())
         self.db.set_setting("caldav_password", self.cal_pass.text().strip())

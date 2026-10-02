@@ -33,7 +33,8 @@ COMMANDS = [
     ("deadlines", "Процессуальные сроки на 30 дней"),
     ("gas", "Обращения в ГАС «Правосудие»"),
     ("brief", "Сводка «Анализ дела»: /brief номер или фамилия"),
-    ("ics", "Заседания и сроки файлом для Календаря"),
+    ("plan", "План к заседаниям (7 дней) или /plan номер"),
+    ("ics", "Календарь: ссылка-подписка и файл .ics"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
     ("add", "Добавить дело: /add ссылка | УИД | номер"),
@@ -55,9 +56,10 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /changes <i>N</i> — изменения за N дней (по умолчанию 1)
 /summary — сводка: заседания, изменения, сбои проверки
 /gas — обращения, поданные через ГАС «Правосудие», и их статусы
-/ics — заседания и сроки файлом для «Календаря» iPhone
+/ics — календарь заседаний и сроков: ссылка-подписка (обновляется сама) и разовый файл .ics
 /deadlines — процессуальные сроки на 30 дней вперёд (и просроченные)
 /brief — сводки «Анализ дела» (только в личном чате); /brief <i>номер или фамилия</i> — сводка по делу текстом и файлом .md
+/plan — что подготовить к заседаниям ближайших 7 дней; /plan <i>номер</i> — план по делу (пункты можно отмечать выполненными)
 /failed — дела, по которым сайт суда не ответил или отдал сведения не полностью (⚠️)
 
 <b>Сайты судов</b>
@@ -245,13 +247,11 @@ class Bot:
             "failed": lambda: self.send_case_list(cid, cases_by_state(self.db, "failed"), "Сбои проверки"),
             "deadlines": lambda: self.cmd_deadlines(cid),
             "gas": lambda: self.api.send(cid, __import__("courtmon.bot_views", fromlist=["x"]).gas_text(self.db)),
-            "ics": lambda: self.api.document(cid, __import__("courtmon.calendar_sync", fromlist=["x"]).ics_bytes(self.db),
-                                             "Судебные дела.ics",
-                                             caption="Заседания и сроки: откройте файл на iPhone — события добавятся в Календарь. "
-                                                     "Для постоянного обновления включите синхронизацию с iCloud в настройках программы."),
+            "ics": lambda: self.cmd_ics(cid),
             "changes": lambda: self.cmd_changes(cid, arg),
             "brief": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle(self, chat, cid, arg),
-            "summary": lambda: self.api.send(cid, summary_text(self.db)),
+            "plan": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle_plan(self, chat, cid, arg),
+            "summary": lambda: self.api.send(cid, summary_text(self.db, with_plan=chat["type"] == "private")),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
             "mute": lambda: self.cmd_mute(cid, 1), "unmute": lambda: self.cmd_mute(cid, 0),
@@ -400,6 +400,18 @@ class Bot:
                                  force_reply=True)
         self.send_case_list(cid, search_cases(self.db, arg), f"Поиск «{arg}»")
 
+    def cmd_ics(self, cid):
+        from . import calendar_sync as CAL
+        url = CAL.feed_url(self.db) if CAL.feed_enabled(self.db) else ""
+        if url:
+            self.api.send(cid, "<b>Календарь по подписке</b> — заседания и сроки обновляются сами:\n"
+                               f"<code>{e(url)}</code>\n\nСкопируйте ссылку (нажмите на неё). {e(CAL.IPHONE_HOWTO)}")
+        self.api.document(cid, CAL.ics_bytes(self.db), "Судебные дела.ics",
+                          caption=("Разовый файл (без обновлений): в Telegram на iPhone нажмите «Поделиться» → «Почта» и "
+                                   "отправьте письмо себе; в письме нажмите на вложение — Календарь предложит «Добавить все». "
+                                   + ("" if url else "Чтобы календарь обновлялся сам, включите «Календарь по ссылке» "
+                                                    "в настройках программы.")))
+
     def cmd_hearings(self, cid, arg):
         p = parse_period(arg)
         if not p:
@@ -473,6 +485,21 @@ class Bot:
             return self.add_appeal(cid, val)
         if kind == "rp":
             return self.send_report(cid, int(val))
+        if kind in ("pl", "pd"):
+            from . import bot_briefs
+            from . import plan as PL
+            if chat.get("type") != "private":
+                return self.api.send(cid, "План к заседанию показывается только в личном чате с ботом.")
+            if kind == "pd":
+                row = self.db.conn.execute("SELECT * FROM hearing_plan WHERE id = ?", (int(val),)).fetchone()
+                if row is None:
+                    return self.api.send(cid, "Пункт плана не найден.")
+                PL.set_done(self.db, row["id"], not row["done"])
+                val = row["case_id"]
+            c = self.db.case(int(val))
+            if not c:
+                return self.api.send(cid, "Дело не найдено.")
+            return self.api.send(cid, bot_briefs.plan_text(self.db, c), buttons=bot_briefs.plan_buttons(self.db, c))
         if kind == "br":
             from . import bot_briefs
             c = self.db.case(int(val))
@@ -1121,9 +1148,9 @@ def broadcast_changes(api, db, res):
 
 
 def broadcast_summary(api, db):
-    text = summary_text(db)
+    text, group_text = summary_text(db), summary_text(db, with_plan=False)   # план к заседаниям — только в личные чаты
     for chat_id in db.tg_recipients():
         try:
-            api.send(chat_id, text)
+            api.send(chat_id, text if int(chat_id) > 0 else group_text)
         except TgError as ex:
             log(f"Не удалось отправить сводку в {chat_id}: {ex}")

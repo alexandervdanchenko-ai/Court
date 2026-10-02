@@ -61,6 +61,18 @@ CREATE TABLE IF NOT EXISTS case_group_members (
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
     PRIMARY KEY (group_id, case_id)
 );
+CREATE TABLE IF NOT EXISTS hearing_plan (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL,
+    hearing TEXT,
+    kind TEXT,
+    text TEXT NOT NULL,
+    due TEXT,
+    done INTEGER NOT NULL DEFAULT 0,
+    source TEXT,
+    created_at TEXT,
+    done_at TEXT
+);
 CREATE TABLE IF NOT EXISTS acts (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,

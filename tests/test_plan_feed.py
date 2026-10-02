@@ -1,0 +1,113 @@
+"""План к заседанию, правила сводки и календарь по ссылке-подписке."""
+import json
+
+from courtmon import calendar_sync as CAL
+from courtmon import casebrief as CB
+from courtmon import mcp_server as M
+from courtmon import plan as PL
+from courtmon.db import Database
+from courtmon.monitor import case_folder
+
+
+def _db(tmp_path, monkeypatch):
+    monkeypatch.setenv("COURTMON_HOME", str(tmp_path))
+    db = Database(tmp_path / "court_monitor.db")
+    court = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Люберецкий%' LIMIT 1").fetchone()["id"]
+    a = db.save_case({"category": "Гражданское дело (ГПК РФ)", "number": "2-100/2026", "client": "Сидоров О.П.",
+                      "court_id": court, "next_hearing": "2099-01-10 11:00", "monitored": 0,
+                      "parties": "Истец: Сидоров Олег Павлович; Ответчик: ООО «Ромашка»", "url": "https://example/case"})
+    db.conn.commit()
+    return db, a
+
+
+def _tool(name):
+    return next(t for t in M.TOOLS if t[0] == name)[3]
+
+
+def test_plan_replace_keeps_done_and_manual(tmp_path, monkeypatch):
+    db, a = _db(tmp_path, monkeypatch)
+    PL.add(db, a, "Уточнить у доверителя график работы", "Иное", "10.01.2099 11:00")
+    ids = PL.set_plan(db, a, "10.01.2099 11:00", [{"kind": "Ходатайство", "text": "Ходатайство об истребовании табелей"},
+                                                  {"kind": "допрос", "text": "Вопросы свидетелю Петрову"}])
+    PL.set_done(db, ids[0])
+    PL.set_plan(db, a, "10.01.2099 11:00", [{"kind": "Возражения", "text": "Возражения на отзыв", "due": "05.01.2099"}])
+    rows = PL.items(db, a)
+    texts = {r["text"]: r for r in rows}
+    assert set(texts) == {"Уточнить у доверителя график работы", "Ходатайство об истребовании табелей", "Возражения на отзыв"}
+    assert texts["Возражения на отзыв"]["kind"] == "Возражения / пояснения" and texts["Возражения на отзыв"]["due"] == "2099-01-05"
+    assert PL.open_counts(db)[a] == 2
+    up = PL.upcoming(db, days=365 * 80)
+    assert up and up[0][0]["id"] == a and len(up[0][1]) == 2
+
+
+def test_plan_mcp_tools(tmp_path, monkeypatch):
+    db, a = _db(tmp_path, monkeypatch)
+    r = _tool("set_hearing_plan")(db, {"case_id": a, "items": [{"kind": "Доказательства", "text": "Раскрыть переписку после отзыва"}]})
+    assert r["added"] == 1 and r["hearing"] == "10.01.2099 11:00"
+    iid = r["items"][0]["item_id"]
+    assert _tool("plan_item")(db, {"item_id": iid, "done": True})["done"] is True
+    assert _tool("hearing_plan")(db, {"case_id": a})["items"][0]["done"] is True
+    assert _tool("get_case")(db, {"case_id": a})["hearing_plan"][0]["text"] == "Раскрыть переписку после отзыва"
+    assert _tool("plan_item")(db, {"item_id": iid, "delete": True}) == {"deleted": iid}
+
+
+def test_brief_status_guide_and_transcripts(tmp_path, monkeypatch):
+    db, a = _db(tmp_path, monkeypatch)
+    f = case_folder(db.case(a))
+    (f / "иск.txt").write_text("Иск", encoding="utf-8")
+    (f / "Расшифровка аудиозаписи 01.10.txt").write_text("Судья: ...", encoding="utf-8")
+    st = _tool("brief_status")(db, {"case_id": a})
+    assert st["to_analyze"][0]["file"].startswith("Расшифровка") and st["to_analyze"][0]["transcript"] is True
+    assert "327.1" in st["guide"] and "поэтапно" in st["guide"] and "set_hearing_plan" in st["note"]
+    assert st["next_hearing"] == "10.01.2099 11:00"
+
+
+def test_bot_plan(tmp_path, monkeypatch):
+    from courtmon import bot_briefs as BB
+    from courtmon.bot_views import case_buttons, summary_text
+    db, a = _db(tmp_path, monkeypatch)
+    PL.set_plan(db, a, "10.01.2099 11:00", [{"kind": "Ходатайство", "text": "Ходатайство о допросе свидетеля"}])
+    t = BB.plan_text(db, db.case(a))
+    assert "Ходатайство о допросе свидетеля" in t and "10.01.2099 11:00" in t
+    assert BB.plan_buttons(db, db.case(a))[0][0]["callback_data"].startswith("pd:")
+    assert any(b.get("callback_data") == f"pl:{a}" for row in case_buttons(db.case(a)) for b in row)
+    assert "Подготовка к заседаниям" not in summary_text(db, with_plan=False)
+
+
+class _Resp:
+    def __init__(self, code, data):
+        self.status_code, self._d, self.text = code, data, json.dumps(data)
+
+    def json(self):
+        return self._d
+
+
+class _Sess:
+    def __init__(self):
+        self.calls, self.content = [], None
+
+    def request(self, method, url, **kw):
+        self.calls.append((method, url))
+        if method in ("POST", "PATCH"):
+            self.content = kw["json"]["files"][CAL.FEED_FILE]["content"]
+            if method == "POST":
+                assert kw["json"]["public"] is False
+            return _Resp(201 if method == "POST" else 200, {"id": "abc123", "owner": {"login": "user"}})
+        return _Resp(204, {})
+
+
+def test_calendar_feed(tmp_path, monkeypatch):
+    db, a = _db(tmp_path, monkeypatch)
+    db.set_setting("cal_feed_token", "t")
+    s = _Sess()
+    url, changed = CAL.publish_feed(db, s)
+    assert changed and url == "https://gist.githubusercontent.com/user/abc123/raw/court-calendar.ics"
+    assert CAL.webcal_url(db).startswith("webcal://gist.githubusercontent.com/")
+    assert "REFRESH-INTERVAL" in s.content and "2-100/2026" in s.content
+    assert "Сидоров" not in s.content and "Ромашка" not in s.content      # по умолчанию без ФИО
+    assert CAL.publish_feed(db, s) == (url, False) and len(s.calls) == 1   # без изменений — не отправляется
+    db.set_setting("cal_feed_full", "1"); db.set_setting("cal_feed_digest", "")
+    CAL.publish_feed(db, s)
+    assert s.calls[-1][0] == "PATCH" and "Сидоров" in s.content.replace("\r\n ", "")
+    CAL.rotate_feed(db, s)
+    assert [c[0] for c in s.calls[-2:]] == ["DELETE", "POST"]

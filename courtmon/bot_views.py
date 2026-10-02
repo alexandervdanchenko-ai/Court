@@ -385,8 +385,10 @@ def case_buttons(c):
                  {"text": "Сводный отчёт (Word)", "callback_data": f"rp:{cid}"}])
     try:
         from .casebrief import existing_brief
+        btn = [{"text": "План к заседанию", "callback_data": f"pl:{cid}"}]
         if existing_brief(c) is not None:
-            rows.append([{"text": "Анализ дела (сводка)", "callback_data": f"br:{cid}"}])
+            btn.append({"text": "Анализ дела (сводка)", "callback_data": f"br:{cid}"})
+        rows.append(btn)
     except Exception:  # noqa
         pass
     if c["url"]:
@@ -478,7 +480,7 @@ def gas_text(db, limit=15):
     return "\n".join(out)
 
 
-def summary_text(db):
+def summary_text(db, with_plan=True):
     now = msk_now()
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     lines = [f"<b>Сводка на {now:%d.%m.%Y}</b>"]
@@ -488,6 +490,14 @@ def summary_text(db):
         hs = hearings(db, a, b)
         lines.append(f"\n<b>{label}:</b> " + ("заседаний нет" if not hs else ""))
         lines += hearing_lines(db, hs)
+    try:
+        from .bot_briefs import summary_lines
+        pl = summary_lines(db) if with_plan else []
+        if pl:
+            lines.append("\n<b>Подготовка к заседаниям сегодня и завтра:</b>")
+            lines += pl
+    except Exception:  # noqa
+        pass
     dl = deadline_lines(db, 7)
     if dl:
         lines.append("\n<b>Процессуальные сроки (7 дней и просроченные):</b>")

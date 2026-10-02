@@ -47,6 +47,8 @@ COLUMNS = [
     ("deadline", "Ближайший срок", True, 130),
     # добавлено в 0.27.0
     ("groups", "Группы", False, 150),
+    # добавлено в 0.32.0
+    ("plan", "План", True, 55),
 ]
 
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
@@ -298,6 +300,8 @@ class CasesTab(QWidget):
         rows = []
         sf = self.state_f.currentData()
         groups_of = self.db.groups_by_case()
+        from . import plan as PL
+        plan_open = PL.open_counts(self.db)
         for c in allc:
             if cat and c["category"] != cat:
                 continue
@@ -385,6 +389,7 @@ class CasesTab(QWidget):
                 "deadline": ((f"{DL.fmt(DL.parse_date(near[c['id']]['due_date']))} {near[c['id']]['title'].split()[0].lower()}"
                               if c["id"] in near else ""),
                              near[c["id"]]["due_date"] if c["id"] in near else "9999"),
+                "plan": (str(plan_open[c["id"]]) if plan_open.get(c["id"]) else "", plan_open.get(c["id"], 0)),
             }
             bg = colors.get(k)
             for col, (key, *_ignored) in enumerate(COLUMNS):
@@ -574,7 +579,7 @@ class CasesTab(QWidget):
             for text, slot in (("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
                                ("Цепочка дела", self.show_chain), ("Телефоны суда", self.phonebook),
                                ("Папка дела", self.open_folder), ("На сайте суда", self.open_url),
-                               ("Анализ дела (Markdown, ИИ)", self.case_brief)):
+                               ("Анализ дела (Markdown, ИИ)", self.case_brief), ("План к заседанию", self.hearing_plan)):
                 m.addAction(text, slot)
             from . import casebrief as CB
             c = self.db.case(cid)
@@ -939,6 +944,14 @@ class CasesTab(QWidget):
         from .ui_assistant import AssistantWindow
         show_window(AssistantWindow(self.db, self, self), key="assistant")
 
+    def hearing_plan(self):
+        """План подготовки к заседанию: действия по делу (из анализа ИИ и добавленные вручную)."""
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "План к заседанию", "Выберите дело в списке."); return
+        from .ui_plan import PlanDialog
+        show_window(PlanDialog(self.db, cid, self), on_close=lambda _d: self.refresh(), key=("plan", cid))
+
     def case_brief(self):
         """Сводка по делу в Markdown: ИИ-помощник читает только новые файлы и дополняет «Анализ дела.md»."""
         cid = self.current_id()
@@ -950,7 +963,8 @@ class CasesTab(QWidget):
         num = (c["number"] or c["uid"] or "").split("~")[0].strip()
         w.input.setPlainText(f"Подготовь или дополни сводку «Анализ дела.md» по делу № {num} (case_id {cid}): вызови "
                              "brief_status, прочитай только новые и изменённые файлы и судебные акты, дополни сводку и "
-                             "сохрани её через save_brief.")
+                             "сохрани её через save_brief; план действий к ближайшему заседанию запиши через "
+                             "set_hearing_plan.")
         w.ask()
 
     def ai_document(self):

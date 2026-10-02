@@ -140,9 +140,11 @@ def vevent(e, stamp=None):
     return lines
 
 
-def calendar_text(events, name="Судебные дела"):
+def calendar_text(events, name="Судебные дела", refresh=None):
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", f"PRODID:{PRODID}", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
              f"X-WR-CALNAME:{_esc(name)}", "X-WR-TIMEZONE:Europe/Moscow"]
+    if refresh:     # календарь по подписке: как часто клиенту запрашивать обновление
+        lines += [f"REFRESH-INTERVAL;VALUE=DURATION:{refresh}", f"X-PUBLISHED-TTL:{refresh}"]
     for e in events:
         lines += vevent(e)
     lines.append("END:VCALENDAR")
@@ -268,3 +270,112 @@ def sync(db, client=None):
 
 def enabled(db):
     return db.get_setting("caldav_enabled", "0") == "1" and bool(db.get_setting("caldav_user", ""))
+
+
+# ---------- календарь по ссылке-подписке (без Apple ID) ----------
+# Файл календаря публикуется в секретном gist на GitHub (не виден в поиске и в профиле; открыть его можно только по
+# ссылке). На iPhone ссылка добавляется как «Календарь по подписке» — Apple ID программе не нужен; одну ссылку могут
+# добавить все коллеги. По умолчанию в календаре по ссылке нет ФИО сторон и доверителя — только номер дела, суд,
+# зал, судья и ссылка на карточку дела на сайте суда (эти сведения и так опубликованы на сайте суда).
+FEED_FILE = "court-calendar.ics"
+FEED_REFRESH = "PT1H"
+GH_API = "https://api.github.com"
+
+
+class FeedError(Exception):
+    pass
+
+
+def feed_enabled(db):
+    return db.get_setting("cal_feed_enabled", "0") == "1"
+
+
+def feed_url(db):
+    gid, login = db.get_setting("cal_feed_gist", ""), db.get_setting("cal_feed_login", "")
+    return f"https://gist.githubusercontent.com/{login}/{gid}/raw/{FEED_FILE}" if gid and login else ""
+
+
+def webcal_url(db):
+    u = feed_url(db)
+    return "webcal://" + u.split("://", 1)[1] if u else ""
+
+
+def feed_events(db, minimal=None):
+    """События для календаря по ссылке; minimal — без ФИО сторон и доверителя."""
+    if minimal is None:
+        minimal = db.get_setting("cal_feed_full", "0") != "1"
+    events = collect(db)
+    if not minimal:
+        return events
+    out = []
+    for e in events:
+        e = dict(e)
+        lines = (e.get("description") or "").split("\n")
+        keep = [x for x in lines if x.startswith(("Дело №", "Судья:", "Результат:", "Основание:", "http"))]
+        e["description"] = "\n".join(keep)
+        if e["uid"].startswith("hearing-"):
+            e["summary"] = e["summary"].split(" — ", 1)[0]
+        out.append(e)
+    return out
+
+
+def _gh(session, token, method, path, **kw):
+    if not token:
+        raise FeedError("Не указан токен GitHub для публикации календаря (нужно разрешение «Gists: Read and write»).")
+    r = session.request(method, GH_API + path, timeout=40, headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "CourtMonitor"}, **kw)
+    if r.status_code in (401, 403):
+        raise FeedError("GitHub отклонил токен: для календаря по ссылке нужен токен с разрешением «Gists: Read and write» "
+                        "(github.com → Settings → Developer settings → Personal access tokens).")
+    return r
+
+
+def _feed_token(db):
+    return db.get_setting("cal_feed_token", "") or db.get_setting("gh_token", "")
+
+
+def publish_feed(db, session=None, force=False):
+    """Опубликовать календарь по ссылке. Возвращает (ссылка, обновлён ли файл)."""
+    session = session or requests.Session()
+    token = _feed_token(db)
+    name = db.get_setting("caldav_calendar", "") or "Судебные дела"
+    text = calendar_text(feed_events(db), name, refresh=FEED_REFRESH)
+    digest = __import__("hashlib").sha256(re.sub(r"DTSTAMP:[^\r\n]*", "", text).encode("utf-8")).hexdigest()
+    gid = db.get_setting("cal_feed_gist", "")
+    if gid and not force and db.get_setting("cal_feed_digest", "") == digest:
+        return feed_url(db), False
+    files = {"files": {FEED_FILE: {"content": text}}}
+    r = None
+    if gid:
+        r = _gh(session, token, "PATCH", f"/gists/{gid}", json=files)
+        if r.status_code == 404:
+            gid, r = "", None          # gist удалён — создаётся новый (ссылка изменится)
+    if not gid:
+        r = _gh(session, token, "POST", "/gists",
+                json=dict(files, description="Судебные дела — календарь (CourtMonitor)", public=False))
+    if r.status_code not in (200, 201):
+        raise FeedError(f"GitHub: {r.status_code} {r.text[:200]}")
+    data = r.json()
+    db.set_setting("cal_feed_gist", data["id"])
+    db.set_setting("cal_feed_login", (data.get("owner") or {}).get("login", "") or db.get_setting("cal_feed_login", ""))
+    db.set_setting("cal_feed_digest", digest)
+    db.set_setting("cal_feed_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    return feed_url(db), True
+
+
+def rotate_feed(db, session=None):
+    """Новая ссылка: прежний gist удаляется (старая ссылка перестаёт работать у всех), создаётся новый."""
+    session = session or requests.Session()
+    gid = db.get_setting("cal_feed_gist", "")
+    if gid:
+        _gh(session, _feed_token(db), "DELETE", f"/gists/{gid}")
+    for k in ("cal_feed_gist", "cal_feed_digest"):
+        db.set_setting(k, "")
+    return publish_feed(db, session, force=True)[0]
+
+
+IPHONE_HOWTO = ("На iPhone: «Настройки» → «Приложения» → «Календарь» → «Учетные записи календаря» → «Добавить учетную "
+                "запись» → «Другое» → «Добавить календарь по подписке» → вставьте ссылку → «Далее» → «Сохранить» "
+                "(в iOS 17 и ранее: «Настройки» → «Календарь» → «Учетные записи»). Календарь обновляется сам; частоту "
+                "можно выбрать там же: «Учетные записи» → «Получение данных».")

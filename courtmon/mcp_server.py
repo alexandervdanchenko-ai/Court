@@ -80,7 +80,7 @@ def _find_case(db, args):
 def _text_of(path: Path):
     """Текст сохранённого документа (txt, html, pdf, docx)."""
     ext = path.suffix.lower()
-    if ext in (".txt", ".md", ".log", ".csv", ".json", ".xml", ".ini"):
+    if ext in (".txt", ".md", ".log", ".csv", ".json", ".xml", ".ini", ".srt", ".vtt"):
         return path.read_text(encoding="utf-8", errors="replace")
     if ext in (".html", ".htm"):
         from bs4 import BeautifulSoup
@@ -164,6 +164,10 @@ def t_get_case(db, a):
     if lk:
         d["mos_lk"] = [_clean({"kind": "ходатайство об ознакомлении" if r["kind"] == "access" else "документ",
                                "number": r["number"], "filed": r["filed"], "status": r["status"]}) for r in lk[:30]]
+    from . import plan as PL
+    pl = PL.items(db, c["id"])
+    if pl:
+        d["hearing_plan"] = [PL.as_dict(r) for r in pl]
     chain, basis = CH.members(db, c["id"])
     if len(chain) > 1:
         d["chain"] = [_clean({"case_id": x["id"], "number": x["number"], "court": x["court_name"],
@@ -327,9 +331,14 @@ def t_brief_status(db, a):
     c = _find_case(db, a)
     st = CB.status(db, c)
     st["brief"] = _cut(st["brief"], 50000)
-    st["note"] = ("Сначала используй сводку (brief); читай только файлы из to_analyze (read_file / read_act), затем "
-                  "дополни сводку и сохрани её через save_brief, передав прочитанные файлы в analyzed, "
-                  "нечитаемые (сканы без текста) — в unreadable.")
+    st["note"] = ("Сначала используй сводку (brief); читай только файлы из to_analyze (read_file / read_act), начиная "
+                  "со стенограмм и расшифровок (transcript: true); затем дополни сводку по правилам guide и сохрани её "
+                  "через save_brief, передав прочитанные файлы в analyzed, нечитаемые (сканы без текста) — в unreadable; "
+                  "перечень действий к ближайшему заседанию запиши в программу через set_hearing_plan.")
+    st["guide"] = CB.GUIDE
+    from . import plan as PL
+    st["hearing_plan"] = [PL.as_dict(r) for r in PL.items(db, c["id"])]
+    st["next_hearing"] = PL.fmt(c["next_hearing"])
     return st
 
 
@@ -340,6 +349,42 @@ def t_save_brief(db, a):
     db.add_change(c["id"], f"Сводка по делу обновлена: {Path(r['saved']).name} (в реестре файлов: {r['registry_files']})",
                   "Документ")
     return r
+
+
+def t_hearing_plan(db, a):
+    from . import plan as PL
+    if a.get("case_id") or a.get("number"):
+        c = _find_case(db, a)
+        return {"case_id": c["id"], "number": c["number"], "next_hearing": PL.fmt(c["next_hearing"]),
+                "items": [PL.as_dict(r) for r in PL.items(db, c["id"], include_done=not a.get("open_only"))],
+                "kinds": PL.KINDS}
+    return {"cases": [{"case_id": c["id"], "number": c["number"], "client": c["client"], "court": c["court_name"],
+                       "hearing": PL.fmt(c["next_hearing"]), "items": [PL.as_dict(r) for r in rows]}
+                      for c, rows in PL.upcoming(db, int(a.get("days") or 7))], "kinds": PL.KINDS}
+
+
+def t_set_hearing_plan(db, a):
+    from . import plan as PL
+    c = _find_case(db, a)
+    hearing = a.get("hearing") or PL.fmt(c["next_hearing"])
+    ids = PL.set_plan(db, c["id"], hearing, a.get("items") or [], replace=a.get("replace", True) is not False)
+    db.add_change(c["id"], f"План к заседанию {hearing or ''}: пунктов — {len(ids)}".replace("  ", " "), "План")
+    return {"case_id": c["id"], "hearing": hearing, "added": len(ids),
+            "items": [PL.as_dict(r) for r in PL.items(db, c["id"])]}
+
+
+def t_plan_item(db, a):
+    from . import plan as PL
+    iid = int(a["item_id"])
+    row = db.conn.execute("SELECT * FROM hearing_plan WHERE id = ?", (iid,)).fetchone()
+    if row is None:
+        raise ValueError("пункт плана не найден")
+    if a.get("delete"):
+        PL.delete(db, iid); return {"deleted": iid}
+    if "done" in a:
+        PL.set_done(db, iid, bool(a["done"]))
+    PL.update(db, iid, a.get("text"), a.get("kind"), a.get("due"), a.get("hearing"))
+    return PL.as_dict(db.conn.execute("SELECT * FROM hearing_plan WHERE id = ?", (iid,)).fetchone())
 
 
 def t_stale_requests(db, a):
@@ -558,7 +603,8 @@ def t_export_calendar(db, a):
     path = Path(a.get("path") or (app_dir() / "Судебные дела.ics"))
     path.write_bytes(CAL.ics_bytes(db, a.get("name") or "Судебные дела"))
     return {"saved": str(path), "note": "откройте файл двойным щелчком — заседания и сроки добавятся в календарь "
-                                       "(Outlook, Календарь Windows); на iPhone файл можно отправить себе в Telegram (/ics)"}
+                                       "(Outlook, Календарь Windows); для iPhone удобнее календарь по ссылке-подписке "
+                                       "(Настройки программы → «Календарь по ссылке»; ссылку присылает бот по /ics)"}
 
 
 def t_undo_changes(db, a):
@@ -611,6 +657,22 @@ TOOLS = [
                    "не относящиеся к делу. Сводка содержит всю информацию по делу: стороны, суть, хронологию, "
                    "доказательства, позиции, судебные акты, сроки, ближайшее заседание и план подготовки.",
      _s(dict(CASE, markdown=S, analyzed=FILES, unreadable=FILES, skipped=FILES), ["markdown"]), t_save_brief, False),
+    ("hearing_plan", "План подготовки к заседанию: пункты по делу (case_id/number) или по всем делам с заседаниями "
+                     "в ближайшие days дней (по умолчанию 7). open_only — только невыполненные.",
+     _s(dict(CASE, days=I, open_only={"type": "boolean"})), t_hearing_plan, True),
+    ("set_hearing_plan", "Записать в программу план действий к заседанию по делу: items — [{kind, text, due}], kind — "
+                         "вид действия (Возражения / пояснения, Доказательства, Ходатайство, Истребование доказательств, "
+                         "Допрос свидетеля / стороны, Тактика, Документ, Иное), text — конкретное действие, due — срок "
+                         "(ДД.ММ.ГГГГ), если есть. hearing — дата и время заседания (по умолчанию ближайшее заседание "
+                         "по делу). Прежние невыполненные пункты ИИ по этому заседанию заменяются (replace=false — "
+                         "добавить); выполненные и добавленные пользователем сохраняются.",
+     _s(dict(CASE, hearing=S, replace={"type": "boolean"},
+             items={"type": "array", "items": _s({"kind": S, "text": S, "due": S}, ["text"])}), ["items"]),
+     t_set_hearing_plan, False),
+    ("plan_item", "Пункт плана к заседанию: отметить выполненным (done), изменить (text, kind, due, hearing) или "
+                  "удалить (delete=true).",
+     _s({"item_id": I, "done": {"type": "boolean"}, "delete": {"type": "boolean"}, "text": S, "kind": S, "due": S,
+         "hearing": S}, ["item_id"]), t_plan_item, False),
     ("stale_requests", "Зависшие обращения и документы: поданные через ГАС «Правосудие» и личный кабинет mos-gorsud.ru "
                        "без движения дольше обычного срока, обращения без ответа дольше 30 дней (59-ФЗ), с подходящим "
                        "шаблоном жалобы.", _s({"days": I}), t_stale_requests, True),
