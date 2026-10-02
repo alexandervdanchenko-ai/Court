@@ -90,8 +90,28 @@ def _target(info):
     return d / f"CourtMonitor-{info.get('build', 'new')}-{int(time.time())}.exe"
 
 
+def check_writable():
+    """Папка программы должна быть доступна для записи: в «Program Files» без прав администратора файл программы
+    заменить нельзя. Проверяется до загрузки, чтобы не скачивать обновление впустую."""
+    if not is_frozen():
+        return
+    here = Path(sys.executable).parent
+    probe = here / f".courtmon-write-test-{os.getpid()}"
+    try:
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError:
+        pf = "program files" in str(here).lower()
+        raise UpdateError(
+            f"Нет прав на запись в папку программы ({here})."
+            + (" Папка «Program Files» защищена Windows: перенесите папку с CourtMonitor.exe, например, в C:\\CourtMonitor "
+               "и запускайте программу оттуда." if pf else " Перенесите программу в папку, доступную для записи, "
+                                                         "например C:\\CourtMonitor."))
+
+
 def download(info, token="", progress=lambda done, total: None) -> Path:
     """Загружает новую версию в локальную папку обновлений (не в папку программы)."""
+    check_writable()
     target = _target(info)
     url, headers = (info["asset_url"], _headers(token, binary=True)) if token else (info["download_url"], _headers("", True))
     try:

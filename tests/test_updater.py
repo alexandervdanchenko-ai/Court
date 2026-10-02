@@ -65,3 +65,19 @@ def test_install_explains_onedrive(tmp_path, monkeypatch):
     monkeypatch.setattr(U.Path, "rename", busy)
     with pytest.raises(U.UpdateError, match="OneDrive"):
         U.install_and_restart(tmp_path / "new.exe")
+
+
+def test_program_files_not_writable(tmp_path, monkeypatch):
+    folder = tmp_path / "Program Files" / "001. МОНИТОР"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(folder / "CourtMonitor.exe"))
+    monkeypatch.setattr(U, "is_frozen", lambda: True)
+    real = U.Path.write_bytes
+
+    def deny(self, data):
+        if self.parent == folder:
+            raise PermissionError(13, "Permission denied")
+        return real(self, data)
+    monkeypatch.setattr(U.Path, "write_bytes", deny)
+    with pytest.raises(U.UpdateError, match="Program Files"):
+        U.download({"build": 72, "download_url": "u"})
