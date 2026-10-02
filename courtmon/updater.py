@@ -66,9 +66,33 @@ def latest(token=""):
             "asset_url": asset["url"], "download_url": asset.get("browser_download_url"), "size": asset.get("size", 0)}
 
 
+def updates_dir() -> Path:
+    """Папка для загрузки обновлений: локальная папка Windows (не OneDrive). Файл рядом с программой в папке OneDrive
+    может быть занят службой синхронизации или антивирусом (ошибка «Permission denied»)."""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or os.environ.get("TMP")
+    if not base:
+        import tempfile
+        base = tempfile.gettempdir()
+    d = Path(base) / "CourtMonitor" / "updates"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _target(info):
+    """Свободное имя файла для загрузки (прежний файл может быть ещё занят)."""
+    import time
+    d = updates_dir()
+    for p in d.glob("CourtMonitor-*.exe"):          # остатки прошлых загрузок
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return d / f"CourtMonitor-{info.get('build', 'new')}-{int(time.time())}.exe"
+
+
 def download(info, token="", progress=lambda done, total: None) -> Path:
-    """Загружает новую версию рядом с работающим файлом (CourtMonitor.new.exe)."""
-    target = Path(sys.executable).with_name("CourtMonitor.new.exe") if is_frozen() else Path.cwd() / "CourtMonitor.new.exe"
+    """Загружает новую версию в локальную папку обновлений (не в папку программы)."""
+    target = _target(info)
     url, headers = (info["asset_url"], _headers(token, binary=True)) if token else (info["download_url"], _headers("", True))
     try:
         with requests.get(url, headers=headers, stream=True, timeout=(10, 120)) as r:
@@ -82,16 +106,32 @@ def download(info, token="", progress=lambda done, total: None) -> Path:
                     progress(done, total)
     except requests.RequestException as e:
         raise UpdateError(f"Загрузка прервалась: {e}")
+    except OSError as e:
+        raise UpdateError(f"Не удалось сохранить загружаемый файл в {target.parent}: {e}")
     if target.stat().st_size < 1_000_000 or target.read_bytes()[:2] != b"MZ":
         target.unlink(missing_ok=True)
         raise UpdateError("Загруженный файл повреждён; попробуйте ещё раз.")
     return target
 
 
+def _retry(fn, attempts=8, pause=1.5):
+    """Файл в папке OneDrive может быть ненадолго занят службой синхронизации — несколько попыток."""
+    import time
+    for i in range(attempts):
+        try:
+            return fn()
+        except OSError:
+            if i == attempts - 1:
+                raise
+            time.sleep(pause)
+
+
 def install_and_restart(new_file: Path, extra_args=()):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться)."""
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
+    import shutil
+    import time
     cur = Path(sys.executable)
     old = cur.with_name("CourtMonitor.old.exe")
     try:
@@ -99,13 +139,23 @@ def install_and_restart(new_file: Path, extra_args=()):
             old.unlink()
     except OSError:
         # прежний файл ещё занят (например, его запустил Claude Desktop как сервер инструментов) — другое имя
-        import time
         old = cur.with_name(f"CourtMonitor.old-{int(time.time())}.exe")
+    onedrive = "onedrive" in str(cur).lower()
     try:
-        cur.rename(old)
-        new_file.rename(cur)
+        _retry(lambda: cur.rename(old))
     except OSError as e:
-        raise UpdateError(f"Не удалось заменить файл программы (возможно, нет прав на запись в папку): {e}")
+        raise UpdateError(f"Не удалось переименовать файл программы: {e}." + (
+            " Программа находится в папке OneDrive — приостановите синхронизацию OneDrive на время обновления "
+            "или перенесите CourtMonitor.exe в папку вне OneDrive (например, C:\\CourtMonitor)." if onedrive else
+            " Проверьте права на запись в папку программы."))
+    try:
+        _retry(lambda: shutil.move(str(new_file), str(cur)))
+    except OSError as e:
+        try:
+            old.rename(cur)                                   # вернуть прежнюю версию на место
+        except OSError:
+            pass
+        raise UpdateError(f"Не удалось записать новую версию на место прежней: {e}")
     flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     subprocess.Popen([str(cur), "--after-update", *extra_args], close_fds=True, creationflags=flags)
 
@@ -114,7 +164,7 @@ def cleanup_old():
     """При запуске: удалить файл предыдущей версии, оставшийся после обновления."""
     if is_frozen():
         here = Path(sys.executable).parent
-        for p in [here / "CourtMonitor.new.exe"] + list(here.glob("CourtMonitor.old*.exe")):
+        for p in [here / "CourtMonitor.new.exe"] + list(here.glob("CourtMonitor.old*.exe")) + list(here.glob("CourtMonitor.new*.exe")):
             try:
                 if p.exists():
                     p.unlink()

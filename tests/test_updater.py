@@ -1,0 +1,67 @@
+"""Обновление: загрузка в локальную папку (не рядом с программой в OneDrive), подмена файла с повторными попытками."""
+import sys
+
+import pytest
+
+from courtmon import updater as U
+
+
+class _Resp:
+    status_code = 200
+    headers = {"Content-Length": "2000000"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_content(self, n):
+        yield b"MZ" + b"\0" * 1_999_998
+
+
+def test_download_goes_to_local_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr(U.requests, "get", lambda *a, **k: _Resp())
+    (tmp_path / "local" / "CourtMonitor" / "updates").mkdir(parents=True)
+    stale = tmp_path / "local" / "CourtMonitor" / "updates" / "CourtMonitor-70-1.exe"
+    stale.write_bytes(b"x")
+    p = U.download({"build": 71, "download_url": "u", "size": 2_000_000})
+    assert p.parent == tmp_path / "local" / "CourtMonitor" / "updates" and p.name.startswith("CourtMonitor-71-")
+    assert p.read_bytes()[:2] == b"MZ" and not stale.exists()
+
+
+def test_install_retries_busy_file(tmp_path, monkeypatch):
+    prog = tmp_path / "OneDrive" / "CourtMonitor.exe"
+    prog.parent.mkdir(); prog.write_bytes(b"old")
+    new = tmp_path / "new.exe"; new.write_bytes(b"new")
+    monkeypatch.setattr(sys, "executable", str(prog))
+    monkeypatch.setattr(U, "is_frozen", lambda: True)
+    started = []
+    monkeypatch.setattr(U.subprocess, "Popen", lambda args, **k: started.append(args))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    real_rename, calls = U.Path.rename, []
+
+    def flaky(self, target):
+        calls.append(self.name)
+        if len(calls) < 3:
+            raise PermissionError(13, "Permission denied")
+        return real_rename(self, target)
+    monkeypatch.setattr(U.Path, "rename", flaky)
+    U.install_and_restart(new)
+    assert prog.read_bytes() == b"new" and (tmp_path / "OneDrive" / "CourtMonitor.old.exe").read_bytes() == b"old"
+    assert started and started[0][1] == "--after-update"
+
+
+def test_install_explains_onedrive(tmp_path, monkeypatch):
+    prog = tmp_path / "OneDrive" / "CourtMonitor.exe"
+    prog.parent.mkdir(); prog.write_bytes(b"old")
+    monkeypatch.setattr(sys, "executable", str(prog))
+    monkeypatch.setattr(U, "is_frozen", lambda: True)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def busy(self, target):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(U.Path, "rename", busy)
+    with pytest.raises(U.UpdateError, match="OneDrive"):
+        U.install_and_restart(tmp_path / "new.exe")
