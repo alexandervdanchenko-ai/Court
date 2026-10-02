@@ -639,7 +639,8 @@ class Service(QObject):
             # одноразовый код; если программа работает с вечера — в заданное время
             today_ = datetime.now().strftime("%Y-%m-%d")
             started = datetime.now() - self._started_at >= timedelta(seconds=60)
-            if self.db.get_setting("gas_enabled", "1") == "1" and started and \
+            configured = bool(self.db.get_setting("esia_password", "") or self.db.get_setting("gas_last", ""))
+            if self.db.get_setting("gas_enabled", "1") == "1" and started and configured and \
                     self.db.get_setting("portals_day", "") != today_ and \
                     (not self._portals_first_done or datetime.now().strftime("%H:%M") >= (self.db.get_setting("portals_time", "09:00") or "09:00")):
                 self.portals_daily(interactive=not self._portals_first_done)

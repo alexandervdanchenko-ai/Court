@@ -99,7 +99,13 @@ def test_portals_daily_once(tmp_path, monkeypatch):
     from courtmon.service import Service
     svc = Service(Database(db_path()))
     svc.timer.stop()
+    svc._started_at -= timedelta(minutes=2)
     calls = []
+    svc.tick()
+    assert calls == []                                     # ГАС не настроена — браузер не открывается
+    svc._started_at += timedelta(minutes=2)
+    svc._portals_first_done = False
+    svc.db.set_setting("esia_password", "x")
     monkeypatch.setattr(svc, "portals_daily", lambda interactive=False: calls.append(interactive) or True)
     monkeypatch.setattr(svc, "backup_now", lambda *a, **k: None)
     monkeypatch.setattr(svc, "refresh_deadlines", lambda: None)
