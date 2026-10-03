@@ -36,8 +36,9 @@ jobs:
           xcodebuild -project CourtMobile.xcodeproj -scheme CourtMobile -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | tee ../xcodebuild.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/CourtMobile.app
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} build > ../xcodebuild.log 2>&1 || true
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" ../xcodebuild.log | head -60 || true
+          test -f build/Build/Products/Release-iphoneos/CourtMobile.app/CourtMobile
 
       - name: Пакет .ipa
         run: |
@@ -45,13 +46,14 @@ jobs:
           cp -R ios/build/Build/Products/Release-iphoneos/CourtMobile.app Payload/
           zip -qry CourtMobile.ipa Payload
           ls -l CourtMobile.ipa
+          test $(stat -f%z CourtMobile.ipa) -gt 200000
 
       - name: Отчёт о сбое (заявка в репозитории)
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          { grep -E "error:" xcodebuild.log | head -80; tail -c 20000 swift-test.log; tail -c 20000 xcodebuild.log; } > report.txt 2>/dev/null || echo "журнал отсутствует" > report.txt
+          { echo "## Ошибки компиляции"; grep -E "error:" xcodebuild.log | sort -u | head -80; echo; echo "## Проверки CourtCore"; tail -c 15000 swift-test.log; echo; echo "## Конец журнала xcodebuild"; tail -c 25000 xcodebuild.log; } > report.txt 2>/dev/null || echo "журнал отсутствует" > report.txt
           gh issue create --title "Сбой сборки приложения для iPhone: ${{ github.run_number }}" --body-file report.txt || true
 
       - name: Публикация (предварительный выпуск — не мешает обновлению программы на компьютере)
