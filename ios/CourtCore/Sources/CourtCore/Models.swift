@@ -110,6 +110,12 @@ public struct Snapshot: Codable {
         public var hearing: String?
         public var done: Bool?
         public var source: String?
+
+        public init(g: String? = nil, kind: String? = nil, text: String? = nil, due: String? = nil, hearing: String? = nil,
+                    done: Bool? = nil, source: String? = nil) {
+            self.g = g; self.kind = kind; self.text = text; self.due = due; self.hearing = hearing
+            self.done = done; self.source = source
+        }
     }
 
     public struct WritRecord: Codable, Hashable, Identifiable {
@@ -126,6 +132,14 @@ public struct Snapshot: Codable {
         public var sent: String?
         public var received: String?
         public var note: String?
+
+        public init(g: String? = nil, kind: String? = nil, source: String? = nil, requested: String? = nil, way: String? = nil,
+                    ref: String? = nil, issued: String? = nil, number: String? = nil, recipient: String? = nil,
+                    sent: String? = nil, received: String? = nil, note: String? = nil) {
+            self.g = g; self.kind = kind; self.source = source; self.requested = requested; self.way = way; self.ref = ref
+            self.issued = issued; self.number = number; self.recipient = recipient; self.sent = sent
+            self.received = received; self.note = note
+        }
     }
 
     public struct Change: Codable, Hashable, Identifiable {
@@ -166,6 +180,12 @@ public struct Snapshot: Codable {
         public var result: String?
         public var created: String?
         public var done: String?
+
+        public init(g: String? = nil, kind: String? = nil, args: String? = nil, status: String? = nil, result: String? = nil,
+                    created: String? = nil, done: String? = nil) {
+            self.g = g; self.kind = kind; self.args = args; self.status = status; self.result = result
+            self.created = created; self.done = done
+        }
     }
 }
 
