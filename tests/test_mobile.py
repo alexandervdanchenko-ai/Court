@@ -1,0 +1,90 @@
+"""Приложение для iPhone: снимок данных, журнал телефона, команды с телефона."""
+import json
+import time
+import uuid
+
+from courtmon import mobile, sync as SY
+from courtmon.db import Database
+
+
+def _setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("COURTMON_HOME", str(tmp_path / "home"))
+    cases = tmp_path / "Дела"; cases.mkdir()
+    monkeypatch.setattr(SY, "_cases_root", lambda: cases)
+    db = Database(tmp_path / "pc.db")
+    db.set_setting("sync_node", "pc1")
+    court = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Люберецкий%' LIMIT 1").fetchone()["id"]
+    cid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "number": "2-1/2026", "court_id": court, "client": "Сидоров",
+                        "url": "https://x.sudrf.ru/case/1", "monitored": 1, "next_hearing": "2099-01-10 10:00"})
+    from courtmon import plan as PL
+    PL.add(db, cid, "Подготовить возражения", "Возражения")
+    shared = tmp_path / "OneDrive"
+    SY.enable(db, shared, "общая фраза 123")
+    return db, cid, shared
+
+
+def test_snapshot_roundtrip(tmp_path, monkeypatch):
+    db, cid, shared = _setup(tmp_path, monkeypatch)
+    p = mobile.publish(db)
+    assert p is not None and p.name == "snapshot-pc1.bin"
+    assert mobile.publish(db) is None                       # без изменений — не перезаписывается
+    snap = mobile.unpack(SY.key_of(db), p.read_bytes())
+    c = snap["cases"][0]
+    assert c["number"] == "2-1/2026" and c["court"].startswith("Люберецкий") and c["g"]
+    assert c["plan"][0]["text"] == "Подготовить возражения" and c["plan"][0]["g"]
+    assert b"\xd0\xa1\xd0\xb8\xd0\xb4" not in p.read_bytes()          # «Сид» не виден в файле
+    code = mobile.pair_code(db)
+    assert code.startswith(mobile.PAIR_PREFIX) and len(code) > len(mobile.PAIR_PREFIX) + 40
+
+
+def _phone_write(shared, key, entries):
+    j = shared / SY.DIR_NAME / "journal" / "iphone01.jsonl"
+    with j.open("a", encoding="ascii") as f:
+        for e in entries:
+            f.write(SY.seal(key, e) + "\n")
+
+
+def test_phone_edits_and_commands(tmp_path, monkeypatch):
+    db, cid, shared = _setup(tmp_path, monkeypatch)
+    key = SY.key_of(db)
+    snap = mobile.unpack(key, mobile.publish(db).read_bytes())
+    case_g = snap["cases"][0]["g"]
+    plan_g = snap["cases"][0]["plan"][0]["g"]
+    now = int(time.time() * 1000) + 5000
+    new_plan = uuid.uuid4().hex
+    cmd_g = uuid.uuid4().hex
+    _phone_write(shared, key, [
+        {"t": "cases", "g": case_g, "ts": now, "n": "iphone01", "v": {"notes": "Позвонить доверителю", "client": "Сидоров О.П."}},
+        {"t": "hearing_plan", "g": plan_g, "ts": now + 1, "n": "iphone01", "v": {"done": 1}},
+        {"t": "hearing_plan", "g": new_plan, "ts": now + 2, "n": "iphone01",
+         "v": {"case_id": case_g, "text": "Вопросы свидетелю", "kind": "Допрос свидетеля / стороны", "done": 0, "source": "телефон"}},
+        {"t": "writs", "g": uuid.uuid4().hex, "ts": now + 3, "n": "iphone01",
+         "v": {"case_id": case_g, "kind": "main", "site_key": "manual:phone1", "requested": "01.10.2026", "request_way": "Лично в суде",
+               "source": "телефон"}},
+        {"t": "remote_commands", "g": cmd_g, "ts": now + 4, "n": "iphone01",
+         "v": {"kind": "check", "args": json.dumps({"case": case_g}), "status": "new", "origin": "iPhone"}},
+    ])
+    r = SY.run_once(db)
+    assert r["applied"] == 5, r
+    c = db.case(cid)
+    assert c["notes"] == "Позвонить доверителю" and c["client"] == "Сидоров О.П."
+    texts = {p["text"]: p["done"] for p in db.conn.execute("SELECT text, done FROM hearing_plan")}
+    assert texts == {"Подготовить возражения": 1, "Вопросы свидетелю": 0}
+    assert db.conn.execute("SELECT request_way FROM writs").fetchone()[0] == "Лично в суде"
+    cmds = mobile.pending(db)
+    assert len(cmds) == 1
+
+    class Svc:
+        ran = []
+
+        def run_check(self, ids, source=""):
+            self.ran.append(ids); return True
+    st, text = mobile.run_command(db, cmds[0], Svc())
+    assert st == "done" and Svc.ran == [[cid]]
+    mobile.set_status(db, cmds[0]["id"], st, text)
+    # удаление пункта плана с телефона
+    _phone_write(shared, key, [{"t": "hearing_plan", "g": new_plan, "ts": now + 10, "n": "iphone01", "d": 1}])
+    SY.run_once(db)
+    assert db.conn.execute("SELECT COUNT(*) FROM hearing_plan").fetchone()[0] == 1
+    snap = mobile.unpack(key, mobile.publish(db).read_bytes())
+    assert snap["commands"][0]["status"] == "done" and snap["cases"][0]["notes"] == "Позвонить доверителю"

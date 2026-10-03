@@ -1,0 +1,63 @@
+name: Сборка приложения для iPhone
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия Xcode
+        run: xcodebuild -version
+
+      - name: Проверки общей части (шифрование, снимок, журнал)
+        run: |
+          set -o pipefail
+          cd ios/CourtCore && swift test 2>&1 | tee ../../swift-test.log
+
+      - name: Проект Xcode
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Сборка приложения (без подписи — подписывает Sideloadly / AltStore при установке)
+        run: |
+          set -o pipefail
+          cd ios
+          xcodebuild -project CourtMobile.xcodeproj -scheme CourtMobile -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | tee ../xcodebuild.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Build/Products/Release-iphoneos/CourtMobile.app
+
+      - name: Пакет .ipa
+        run: |
+          mkdir -p Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/CourtMobile.app Payload/
+          zip -qry CourtMobile.ipa Payload
+          ls -l CourtMobile.ipa
+
+      - name: Отчёт о сбое (заявка в репозитории)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { grep -E "error:" xcodebuild.log | head -80; tail -c 20000 swift-test.log; tail -c 20000 xcodebuild.log; } > report.txt 2>/dev/null || echo "журнал отсутствует" > report.txt
+          gh issue create --title "Сбой сборки приложения для iPhone: ${{ github.run_number }}" --body-file report.txt || true
+
+      - name: Публикация (предварительный выпуск — не мешает обновлению программы на компьютере)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ios-build${{ github.run_number }}" CourtMobile.ipa --prerelease --latest=false \
+            --title "Приложение для iPhone (сборка ${{ github.run_number }})" \
+            --notes "$(git log -1 --format=%s). Установка: Sideloadly или AltStore (см. ios/README.md)."

@@ -582,6 +582,12 @@ class Service(QObject):
                 res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
                 res["me"] = sync.node_id(db)
                 sync.cleanup_slots(rootp)
+                try:                                     # снимок данных для приложения на iPhone
+                    from . import mobile
+                    if mobile.publish(db, rootp=rootp):
+                        res["mobile"] = True
+                except Exception as ex:  # noqa
+                    botmod.log(f"Снимок для телефона: {ex}")
             except Exception as ex:  # noqa
                 res = {"error": str(ex)}
                 botmod.log(f"Синхронизация: {ex}")
@@ -599,6 +605,7 @@ class Service(QObject):
                 self.toast.emit("Синхронизация не выполнена", res["error"][:200])
             self.synced.emit(res)
             return
+        self._run_remote_commands()
         host, may = res.get("host"), res.get("may_host")
         if self.token():
             running = self._bot_wanted
@@ -609,6 +616,36 @@ class Service(QObject):
                 self.stop_bot()
                 self.status.emit("Бот работает на другом компьютере (совместная работа)")
         self.synced.emit(res)
+
+    def _run_remote_commands(self):
+        """Команды с телефона (проверить дело, добавить дело): выполняет один из компьютеров."""
+        from . import mobile
+        try:
+            cmds = mobile.pending(self.db)
+        except Exception:  # noqa
+            return
+        for cmd in cmds:
+            gid = cmd["gid"] or str(cmd["id"])
+            if self._claim(f"cmd_{gid}") != "won":
+                continue
+            if cmd["kind"] == "add_case":           # загрузка карточки — в фоне
+                def work(cid=cmd["id"]):
+                    db = Database(db_path())
+                    row = db.conn.execute("SELECT * FROM remote_commands WHERE id = ?", (cid,)).fetchone()
+                    try:
+                        st, text = mobile.run_command(db, row)
+                    except Exception as ex:  # noqa
+                        st, text = "error", str(ex)
+                    mobile.set_status(db, cid, st, text)
+                mobile.set_status(self.db, cmd["id"], "running", "выполняется")
+                threading.Thread(target=work, daemon=True, name="Команда с телефона").start()
+                continue
+            try:
+                st, text = mobile.run_command(self.db, cmd, self)
+            except Exception as ex:  # noqa
+                st, text = "error", str(ex)
+            if st != "new":
+                mobile.set_status(self.db, cmd["id"], st, text)
 
     def _sync_leave(self):
         if self.sync_enabled():

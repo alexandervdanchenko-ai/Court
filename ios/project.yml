@@ -1,0 +1,47 @@
+name: CourtMobile
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  bundleIdPrefix: ru.danchenko
+packages:
+  CourtCore:
+    path: CourtCore
+targets:
+  CourtMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: CourtMobile/Sources
+      - path: CourtMobile/Assets.xcassets
+    dependencies:
+      - package: CourtCore
+    info:
+      path: CourtMobile/Info.plist
+      properties:
+        CFBundleDisplayName: "Мониторинг дел"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: ru
+        NSCameraUsageDescription: "Камера нужна, чтобы отсканировать QR-код подключения из программы на компьютере."
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.danchenko.courtmonitor
+        PRODUCT_NAME: CourtMobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+schemes:
+  CourtMobile:
+    build:
+      targets:
+        CourtMobile: all

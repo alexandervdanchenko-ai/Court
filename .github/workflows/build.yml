@@ -3,7 +3,7 @@ name: Сборка CourtMonitor.exe
 on:
   push:
     branches: [main]
-    paths-ignore: ["README.md"]
+    paths-ignore: ["README.md", "ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 permissions:

@@ -205,7 +205,8 @@ class SettingsTab(QWidget):
         self.b_sync_on = QPushButton("Подключить этот компьютер"); self.b_sync_on.clicked.connect(self.sync_enable)
         b_sync_now = QPushButton("Синхронизировать сейчас"); b_sync_now.clicked.connect(self.sync_run)
         b_sync_off = QPushButton("Отключить"); b_sync_off.clicked.connect(self.sync_disable)
-        sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addStretch()
+        b_phone = QPushButton("Подключить iPhone…"); b_phone.clicked.connect(self.sync_phone)
+        sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addWidget(b_phone); sb.addStretch()
         f11.addRow("", sb)
         self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
         f11.addRow("Состояние:", self.sync_info)
@@ -455,6 +456,42 @@ class SettingsTab(QWidget):
                                 f"получено с других компьютеров: {r['applied']}.")
         self._sync_state()
         self.svc.sync_now()
+
+    def sync_phone(self):
+        """Код подключения приложения для iPhone (QR-код и текст)."""
+        from . import mobile, sync as SY
+        if not SY.enabled(self.db):
+            QMessageBox.information(self, "Приложение для iPhone", "Сначала подключите этот компьютер к совместной работе "
+                                    "(общая папка в OneDrive и парольная фраза) — телефон работает через ту же папку.")
+            return
+        try:
+            code = mobile.pair_code(self.db)
+            mobile.publish(self.db, force=True)
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Приложение для iPhone", str(ex)); return
+        from PySide6.QtGui import QImage, QPixmap, QColor
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit
+        import qrcode
+        q = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M); q.add_data(code); q.make(fit=True)
+        m = q.get_matrix(); n = len(m); scale = max(4, 300 // n)
+        img = QImage(n * scale, n * scale, QImage.Format_RGB32); img.fill(QColor("white"))
+        for y, row in enumerate(m):
+            for x, v in enumerate(row):
+                if v:
+                    for dy in range(scale):
+                        for dx in range(scale):
+                            img.setPixelColor(x * scale + dx, y * scale + dy, QColor("black"))
+        d = QDialog(self); d.setWindowTitle("Подключить iPhone")
+        lay = QVBoxLayout(d)
+        info = QLabel("1. На iPhone в приложении «Мониторинг дел» выберите общую папку синхронизации в OneDrive "
+                      f"(папка «{SY.DIR_NAME}» внутри «{self.db.get_setting('sync_dir', '')}»).\n"
+                      "2. Отсканируйте этот QR-код камерой из приложения (или вставьте код ниже).\n\n"
+                      "Код — это ключ шифрования ваших данных: не пересылайте его посторонним.")
+        info.setWordWrap(True)
+        pic = QLabel(); pic.setPixmap(QPixmap.fromImage(img)); pic.setAlignment(Qt.AlignCenter)
+        txt = QLineEdit(code); txt.setReadOnly(True)
+        lay.addWidget(info); lay.addWidget(pic); lay.addWidget(txt)
+        d.exec()
 
     def sync_run(self):
         if not self.svc.sync_now():

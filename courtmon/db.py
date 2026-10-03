@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS writs (
     updated_at TEXT,
     UNIQUE(case_id, site_key)
 );
+CREATE TABLE IF NOT EXISTS remote_commands (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    args TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    result TEXT,
+    origin TEXT,
+    created_at TEXT,
+    done_at TEXT
+);
 CREATE TABLE IF NOT EXISTS acts (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
