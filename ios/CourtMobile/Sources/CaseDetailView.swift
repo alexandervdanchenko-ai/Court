@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CaseDetailView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var monitor: PhoneMonitor
     let caseId: String
     @State private var editing = false
     @State private var addingPlan = false
@@ -45,6 +46,17 @@ struct CaseDetailView: View {
                         }
                     }
                 }
+                Section {
+                    if let w = monitor.watch(c.id) {
+                        if let d = w.lastCheck { Info("Проверено с телефона", DateParse.ru(d)) }
+                        if let e = w.lastError { Text(e).font(.caption).foregroundStyle(.orange) }
+                        if let h = w.siteHearing { Info("Заседание по сайту суда", h) }
+                        ForEach(w.news.prefix(5), id: \.self) { n in Text(n).font(.caption) }
+                    }
+                    Button { Task { await monitor.run(store: store, only: [c]) } } label: {
+                        Label(monitor.running ? "Проверяю…" : "Проверить сайт суда с телефона", systemImage: "antenna.radiowaves.left.and.right")
+                    }.disabled(monitor.running)
+                } header: { Text("Мониторинг с телефона") }
                 Section {
                     ForEach(c.plan ?? []) { p in
                         Button { store.setPlanDone(c, p, !(p.done ?? false)) } label: {

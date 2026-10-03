@@ -41,7 +41,8 @@ PENDING_DAYS = 7
 # Общие настройки (остальные — личные для компьютера: пароли, токены входа, пути, окна и т. п.)
 SHARED_SETTINGS = ("check_times", "summary_time", "summary_enabled", "tg_client_notify", "auto_chain", "tg_token",
                    "tg_proxy", "tg_api_base", "tg_pair_code", "cal_feed_gist", "cal_feed_login", "cal_feed_full",
-                   "kartoteki_learned", "ai_custom_tasks", "rep_diploma")
+                   "kartoteki_learned", "ai_custom_tasks", "rep_diploma", "mobile_gist_enabled", "mobile_gist",
+                   "mobile_login")
 
 # Таблицы в порядке зависимостей. nat — естественный ключ (из него вычисляется gid); fk — ссылки на другие таблицы;
 # paths — пути к файлам; skip_upd — поля, изменение которых само по себе не передаётся.
@@ -103,6 +104,7 @@ def install(conn):
             cols.append("gid")
         conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {t}_gid ON {t}(gid)")
         sig.append(t + ":" + ",".join(cols))
+    sig.append("shared:" + ",".join(SHARED_SETTINGS))
     sig = hashlib.sha1("|".join(sig).encode()).hexdigest()
     row = conn.execute("SELECT v FROM sync_flags WHERE k = 'sig'").fetchone()
     if row and row[0] == sig:
@@ -737,6 +739,12 @@ def run_once(db):
     if not rootp.exists():
         raise SyncError(f"Общая папка недоступна: {rootp}")
     n = export(db, key, rootp)
+    try:                                       # правки телефона, пришедшие через интернет (gist)
+        from . import mobile_gist
+        if mobile_gist.enabled(db):
+            mobile_gist.pull_journals(db, rootp)
+    except Exception as ex:  # noqa
+        db.set_setting("mobile_gist_error", str(ex)[:300])
     r = import_peers(db, key, rootp)
     db.set_setting("sync_last", time.strftime("%Y-%m-%d %H:%M:%S"))
     return {"exported": n, **r}

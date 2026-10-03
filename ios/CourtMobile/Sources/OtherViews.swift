@@ -175,6 +175,7 @@ struct JournalView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var monitor: PhoneMonitor
     @State private var picking = false
     @State private var confirmReset = false
     @State private var checkAllSent = false
@@ -190,6 +191,15 @@ struct SettingsView: View {
                     LabeledContent("Правок ждут компьютера", value: "\(store.pendingCount)")
                     Button("Обновить сейчас") { Task { await store.reload() } }
                 }
+                Section("Мониторинг с телефона") {
+                    Toggle("Проверять дела в фоне", isOn: $monitor.enabled)
+                    LabeledContent("Последняя проверка", value: monitor.lastRun.map { DateParse.ru($0) } ?? "—")
+                    Button(monitor.running ? "Проверяю \(monitor.progress.done) из \(monitor.progress.total)…" : "Проверить все дела сейчас") {
+                        Task { await monitor.run(store: store) }
+                    }.disabled(monitor.running)
+                    Text("Телефон сам читает карточки дел на сайтах судов: о новом сообщает уведомлением и просит компьютер загрузить сведения в программу. Как часто проверять в фоне, решает iOS (обычно несколько раз в день, при подключении к сети и зарядке — чаще).")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Команды компьютеру") {
                     Button(checkAllSent ? "Запрос отправлен" : "Проверить все дела на сайтах судов") {
                         store.command("check_all", args: [:]); checkAllSent = true
@@ -203,6 +213,7 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Подключение") {
+                    LabeledContent("Канал связи", value: store.transport)
                     LabeledContent("Папка", value: store.folderURL?.lastPathComponent ?? "—")
                     LabeledContent("Узел телефона", value: store.node)
                     Button("Выбрать другую папку") { picking = true }

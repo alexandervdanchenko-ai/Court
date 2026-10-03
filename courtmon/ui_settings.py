@@ -208,6 +208,13 @@ class SettingsTab(QWidget):
         b_phone = QPushButton("Подключить iPhone…"); b_phone.clicked.connect(self.sync_phone)
         sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addWidget(b_phone); sb.addStretch()
         f11.addRow("", sb)
+        self.mobile_gist = QCheckBox("Приложение для iPhone: запасной канал через интернет (секретный gist GitHub, данные "
+                                     "зашифрованы) — когда OneDrive на телефоне недоступен")
+        self.mobile_gist.setChecked(db.get_setting("mobile_gist_enabled", "0") == "1")
+        f11.addRow("", self.mobile_gist)
+        self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
+        self.mobile_token.setPlaceholderText("токен GitHub с разрешением «Gists: Read and write» (если пусто — токен календаря)")
+        f11.addRow("Токен для iPhone:", self.mobile_token)
         self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
         f11.addRow("Состояние:", self.sync_info)
         hint = QLabel("Дела, события, сроки, группы, планы к заседаниям, обращения и общие настройки передаются через "
@@ -464,9 +471,14 @@ class SettingsTab(QWidget):
             QMessageBox.information(self, "Приложение для iPhone", "Сначала подключите этот компьютер к совместной работе "
                                     "(общая папка в OneDrive и парольная фраза) — телефон работает через ту же папку.")
             return
+        self.db.set_setting("mobile_gist_enabled", "1" if self.mobile_gist.isChecked() else "0")
+        self.db.set_setting("mobile_token", self.mobile_token.text().strip())
+        self.db.set_setting("mobile_gist_error", "")
         try:
-            code = mobile.pair_code(self.db)
             mobile.publish(self.db, force=True)
+            if self.mobile_gist.isChecked() and self.db.get_setting("mobile_gist_error", ""):
+                raise RuntimeError("Канал через интернет не включён: " + self.db.get_setting("mobile_gist_error", ""))
+            code = mobile.pair_code(self.db)
         except Exception as ex:  # noqa
             QMessageBox.warning(self, "Приложение для iPhone", str(ex)); return
         from PySide6.QtGui import QImage, QPixmap, QColor
@@ -485,7 +497,8 @@ class SettingsTab(QWidget):
         lay = QVBoxLayout(d)
         info = QLabel("1. На iPhone в приложении «Мониторинг дел» выберите общую папку синхронизации в OneDrive "
                       f"(папка «{SY.DIR_NAME}» внутри «{self.db.get_setting('sync_dir', '')}»).\n"
-                      "2. Отсканируйте этот QR-код камерой из приложения (или вставьте код ниже).\n\n"
+                      "2. Отсканируйте этот QR-код камерой из приложения (или вставьте код ниже).\n"
+                      "Если включён канал через интернет, папку на телефоне можно не выбирать.\n\n"
                       "Код — это ключ шифрования ваших данных: не пересылайте его посторонним.")
         info.setWordWrap(True)
         pic = QLabel(); pic.setPixmap(QPixmap.fromImage(img)); pic.setAlignment(Qt.AlignCenter)

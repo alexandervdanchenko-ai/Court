@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CasesView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var monitor: PhoneMonitor
     @State private var query = ""
     @State private var scope = 0          // 0 — в работе, 1 — все, 2 — архив
     @State private var byClient = true
@@ -55,7 +56,17 @@ struct CasesView: View {
                     Button { byClient.toggle() } label: { Image(systemName: byClient ? "person.2" : "list.bullet") }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { adding = true } label: { Image(systemName: "plus") }
+                    HStack {
+                        if monitor.running {
+                            ProgressView().controlSize(.small)
+                            Text("\(monitor.progress.done)/\(monitor.progress.total)").font(.caption)
+                        } else {
+                            Button { Task { await monitor.run(store: store) } } label: {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                            }
+                        }
+                        Button { adding = true } label: { Image(systemName: "plus") }
+                    }
                 }
             }
             .sheet(isPresented: $adding) { AddCaseSheet() }

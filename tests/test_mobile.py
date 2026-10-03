@@ -88,3 +88,51 @@ def test_phone_edits_and_commands(tmp_path, monkeypatch):
     assert db.conn.execute("SELECT COUNT(*) FROM hearing_plan").fetchone()[0] == 1
     snap = mobile.unpack(key, mobile.publish(db).read_bytes())
     assert snap["commands"][0]["status"] == "done" and snap["cases"][0]["notes"] == "Позвонить доверителю"
+
+
+class _GistSession:
+    """Имитация API gist: хранит файлы в памяти."""
+    def __init__(self):
+        self.files, self.calls = {}, []
+
+    def request(self, method, url, **kw):
+        self.calls.append((method, url))
+        if method in ("POST", "PATCH"):
+            for k, v in kw["json"]["files"].items():
+                self.files[k] = v["content"]
+            return _R(201 if method == "POST" else 200, {"id": "gist1", "owner": {"login": "user"}})
+        return _R(200, {"files": {k: {"content": v} for k, v in self.files.items()}})
+
+    def get(self, url, **kw):
+        raise AssertionError("raw_url не нужен для небольших файлов")
+
+
+class _R:
+    def __init__(self, code, data):
+        self.status_code, self._d, self.text, self.ok = code, data, json.dumps(data), code < 400
+
+    def json(self):
+        return self._d
+
+
+def test_gist_channel(tmp_path, monkeypatch):
+    from courtmon import mobile_gist
+    db, cid, shared = _setup(tmp_path, monkeypatch)
+    key = SY.key_of(db)
+    sess = _GistSession()
+    monkeypatch.setattr(mobile_gist.requests, "Session", lambda: sess)
+    db.set_setting("mobile_gist_enabled", "1"); db.set_setting("mobile_token", "tok")
+    mobile.publish(db, force=True)
+    assert "snapshot.txt" in sess.files and db.get_setting("mobile_gist") == "gist1"
+    import base64
+    snap = mobile.unpack(key, base64.b64decode(sess.files["snapshot.txt"]))
+    assert snap["cases"][0]["number"] == "2-1/2026"
+    code = mobile.pair_code(db)
+    assert "&g=gist1&t=tok" in code
+    # телефон пишет журнал в gist — компьютер переносит его в общую папку и применяет
+    line = SY.seal(key, {"t": "cases", "g": snap["cases"][0]["g"], "ts": int(time.time() * 1000) + 9000, "n": "iphone02",
+                         "v": {"notes": "через интернет"}})
+    sess.files["journal-iphone02.jsonl"] = line + "\n"
+    r = SY.run_once(db)
+    assert r["applied"] == 1 and db.case(cid)["notes"] == "через интернет"
+    assert (shared / SY.DIR_NAME / "journal" / "iphone02.jsonl").exists()

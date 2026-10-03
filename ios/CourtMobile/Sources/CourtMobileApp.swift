@@ -3,16 +3,23 @@ import SwiftUI
 
 @main
 struct CourtMobileApp: App {
-    @StateObject private var store = Store()
+    @StateObject private var store = Store.shared
+    @StateObject private var monitor = PhoneMonitor.shared
     @Environment(\.scenePhase) private var phase
+
+    init() {
+        PhoneMonitor.registerBackground()
+    }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                .task { await store.reload() }
+                .environmentObject(monitor)
+                .task { await store.reload(); await store.resendJournal() }
                 .onChange(of: phase) { p in
                     if p == .active { Task { await store.reload() } }
+                    if p == .background, monitor.enabled { PhoneMonitor.scheduleBackground() }
                 }
         }
     }

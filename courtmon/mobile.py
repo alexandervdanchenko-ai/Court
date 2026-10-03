@@ -154,18 +154,30 @@ def publish(db, key=None, rootp=None, force=False):
     d.mkdir(parents=True, exist_ok=True)
     target = d / f"snapshot-{sync.node_id(db)}.bin"
     tmp = d / f".snapshot-{sync.node_id(db)}.tmp"
-    tmp.write_bytes(pack(key, snap))
+    blob = pack(key, snap)
+    tmp.write_bytes(blob)
     os.replace(tmp, target)
+    try:                                       # запасной канал через интернет
+        from . import mobile_gist
+        if mobile_gist.enabled(db):
+            mobile_gist.publish(db, blob)
+    except Exception as ex:  # noqa — ошибка канала не мешает снимку в общей папке
+        db.set_setting("mobile_gist_error", str(ex)[:300])
     db.set_setting("mobile_digest", digest)
     db.set_setting("mobile_last", snap["generated"])
     return target
 
 
 def pair_code(db):
-    """Код для подключения телефона: ключ шифрования (производный от парольной фразы) в виде ссылки для QR-кода."""
-    from . import sync
+    """Код для подключения телефона: ключ шифрования (производный от парольной фразы) в виде ссылки для QR-кода;
+    при включённом канале через интернет — также gist и токен для записи правок телефона."""
+    from urllib.parse import quote
+    from . import mobile_gist, sync
     key = sync.key_of(db)
-    return PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
+    code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
+    if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
+        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
+    return code
 
 
 # ---------------------------------------------------------------- команды с телефона

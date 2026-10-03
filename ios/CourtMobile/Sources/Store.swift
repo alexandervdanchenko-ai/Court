@@ -27,12 +27,16 @@ final class Store: ObservableObject {
     @Published private(set) var pending: [PendingEdit] = []
     @Published private(set) var folderURL: URL?
     @Published private(set) var key: SyncKey?
+    @Published private(set) var gist: String?
+    private(set) var gistToken: String?
     private var base: Snapshot?
+    static let shared = Store()
 
     let node: String
     private let defaults = UserDefaults.standard
 
-    var configured: Bool { folderURL != nil && key != nil }
+    var configured: Bool { key != nil && (folderURL != nil || gist != nil) }
+    var transport: String { folderURL != nil ? "OneDrive" : gist != nil ? "интернет (gist)" : "—" }
 
     init() {
         if let n = defaults.string(forKey: "node") {
@@ -44,7 +48,9 @@ final class Store: ObservableObject {
         if let data = defaults.data(forKey: "pending"), let p = try? JSONDecoder().decode([PendingEdit].self, from: data) {
             pending = p
         }
-        if let code = Keychain.load("pair"), let k = try? SyncKey(pairCode: code) { key = k }
+        if let code = Keychain.load("pair"), let p = try? PairInfo(code) {
+            key = p.key; gist = p.gist; gistToken = p.token
+        }
         if let bm = defaults.data(forKey: "folder") {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: bm, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
@@ -68,34 +74,46 @@ final class Store: ObservableObject {
     }
 
     func setPairCode(_ code: String) throws {
-        let k = try SyncKey(pairCode: code)
+        let p = try PairInfo(code)
         Keychain.save("pair", code)
-        key = k
+        key = p.key; gist = p.gist; gistToken = p.token
         Task { await reload() }
     }
 
     func reset() {
         defaults.removeObject(forKey: "folder")
         Keychain.delete("pair")
-        folderURL = nil; key = nil; snapshot = nil; base = nil
+        folderURL = nil; key = nil; gist = nil; gistToken = nil; snapshot = nil; base = nil
     }
 
     // MARK: загрузка снимка
     func reload() async {
-        guard let folder = folderURL, let key = key else { return }
+        guard let key = key, configured else { return }
         loading = true
         defer { loading = false }
-        do {
-            let snap = try await Task.detached(priority: .userInitiated) { try Store.readLatest(folder: folder, key: key) }.value
-            base = snap
-            prunePending(snap)
-            snapshot = overlay(snap)
-            lastLoaded = Date()
-            error = nil
-            Reminders.schedule(snapshot)
-        } catch {
-            self.error = error.localizedDescription
+        let folder = folderURL, gist = gist, token = gistToken
+        var snaps: [Snapshot] = []
+        var errors: [String] = []
+        if let folder = folder {
+            do {
+                snaps.append(try await Task.detached(priority: .userInitiated) { try Store.readLatest(folder: folder, key: key) }.value)
+            } catch { errors.append("OneDrive: \(error.localizedDescription)") }
         }
+        if let gist = gist {
+            do {
+                snaps.append(try await GistChannel.readSnapshot(gist: gist, token: token, key: key))
+            } catch { errors.append("Интернет: \(error.localizedDescription)") }
+        }
+        guard let snap = snaps.max(by: { $0.generated < $1.generated }) else {
+            error = errors.joined(separator: "\n")
+            return
+        }
+        base = snap
+        prunePending(snap)
+        snapshot = overlay(snap)
+        lastLoaded = Date()
+        error = nil
+        Reminders.schedule(snapshot)
     }
 
     nonisolated static func readLatest(folder: URL, key: SyncKey) throws -> Snapshot {
@@ -139,8 +157,9 @@ final class Store: ObservableObject {
 
     /// Записать правку в журнал телефона и сразу показать её.
     func write(_ table: String, gid: String, values: [String: Any] = [:], delete: Bool = false, caseGid: String? = nil) {
-        guard let folder = folderURL, let key = key else { error = CoreError.noFolder.localizedDescription; return }
-        let w = JournalWriter(node: node, key: key, folder: folder)
+        guard let key = key, configured else { error = CoreError.noFolder.localizedDescription; return }
+        let local = GistChannel.localJournalFolder()
+        let w = JournalWriter(node: node, key: key, folder: folderURL ?? local)
         let entry = delete ? w.delete(table, gid: gid) : w.update(table, gid: gid, values: values)
         do {
             let size = try w.append([entry])
@@ -148,9 +167,24 @@ final class Store: ObservableObject {
             pending.append(PendingEdit(table: table, gid: gid, caseGid: caseGid, values: data, deleted: delete, offset: size))
             persistPending()
             if let b = base { snapshot = overlay(b) }
+            if folderURL == nil, let gist = gist {
+                let file = w.file, node = node, token = gistToken
+                Task {
+                    do { try await GistChannel.uploadJournal(gist: gist, token: token, node: node, file: file) }
+                    catch { self.error = "Правка сохранена на телефоне, но не отправлена: \(error.localizedDescription)" }
+                }
+            }
         } catch {
-            self.error = "Правка не записана в общую папку: \(error.localizedDescription)"
+            self.error = "Правка не записана: \(error.localizedDescription)"
         }
+    }
+
+    /// Повторная отправка журнала телефона через интернет (если прошлая не удалась).
+    func resendJournal() async {
+        guard folderURL == nil, let gist = gist, let key = key else { return }
+        let file = JournalWriter(node: node, key: key, folder: GistChannel.localJournalFolder()).file
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        try? await GistChannel.uploadJournal(gist: gist, token: gistToken, node: node, file: file)
     }
 
     func updateCase(_ c: Snapshot.Case, _ values: [String: Any]) {
