@@ -3,6 +3,8 @@
 Значки действий: Blueprint Icons (Palantir, Apache-2.0), одно семейство на всю программу. У Blueprint два набора,
 нарисованных под свою сетку: 16 px (панели, меню, таблицы) и 20 px (крупные размеры); здесь для каждого размера
 берётся свой набор. Контуры хранятся в bp_icons.py и перекрашиваются под оформление (у программы нет внешних файлов).
+Оформление «Современное» использует линейные значки Phosphor Icons (MIT, ph_icons.py) — по своему референсу (Attio);
+в каждом оформлении действует одно семейство значков.
 
 Эмблема: монограмма «М», у которой средняя часть образована галочкой. Буква означает мониторинг,
 галочка означает проверенное дело. Плитка залита единственным акцентным цветом программы."""
@@ -71,10 +73,19 @@ def icon(name, color=None, *_ignored):
     if not color:
         from . import theme
         color = theme.color("icon", ICON)
-    key = ("i", name, color)
+    from . import theme
+    icon_set = theme.icon_set()
+    key = ("i", name, color, icon_set)
     if key not in _cache:
         from PySide6.QtGui import QIcon
-        if name in ICONS:
+        if icon_set == "phosphor":
+            from .ph_icons import ICONS as PH
+            if name in PH:
+                svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="{color}">{PH[name][1]}</svg>'
+                _cache[key] = _icon_from(svg, sizes=(16, 20, 24, 32, 40))
+            else:
+                _cache[key] = QIcon()
+        elif name in ICONS:
             ic = QIcon()
             for sz in (16, 20, 24, 32, 40):
                 ic.addPixmap(_pixmap(icon_svg(name, color, 16 if sz < 20 else 20), sz))

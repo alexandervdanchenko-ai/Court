@@ -388,6 +388,68 @@ SEGOE = '"Segoe UI", "Segoe UI Variable Text", "Arial", sans-serif'
 THEMES = {
     "brand": dict(title="Фирменное", dark=False, pal=PALETTE, font=SEGOE, extra=""),
 
+    # «Современное». Фиксация референса (методика design-reference-lock):
+    # основное направление — Attio (карточка стиля Refero «Precision Digital Toolkit»): белый фон, монохром «чернил»,
+    # разделение тонкими рамками, цвет только для взаимодействия и статусов, шрифт Inter;
+    # сохранено: главное действие и выбранная вкладка — «чернила» #1C1D1F; рамки Slate/Stone; синий #407FF2 — только
+    # фокус и выделение строки; скругления по ролям: кнопки 10, поля 7, таблицы и группы 8, метки 4, вкладки 0;
+    # заимствовано: у Things — боковая панель-список без рамок с мягкой подложкой при наведении;
+    # отклонено: засечный шрифт заголовков Attio (в рабочем окне нет заголовков крупнее 28 px), градиенты, тени,
+    # тёмные полосы; статусы — тёмный текст на бледной подложке (зелёный, янтарный, красный Attio).
+    "modern": dict(title="Современное", dark=False, font='"Inter", "Segoe UI", sans-serif', fs="14px", fsSmall="13px",
+                   fsTitle="16px", r1="7px", r2="8px", icons="phosphor", chainSoft=0.45, fonts=("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf"),
+                   pal={"accent": "#1C1D1F", "accentHover": "#3A3C40", "accentPress": "#000000", "accentText": "#1C1D1F",
+                        "accentTint": "#F3F4F6", "onAccent": "#FFFFFF",
+                        "canvas": "#FFFFFF", "surface": "#FFFFFF", "raised": "#FFFFFF", "pane": "#F3F4F6",
+                        "paneHover": "#E4E7EC", "line": "#D3D8DF", "line2": "#E4E7EC",
+                        "text": "#1C1D1F", "text2": "#505967", "muted": "#6F7988", "subtle": "#8F99A8", "scroll": "#B5BDC9",
+                        "icon": "#6F7988", "sel": "#E3ECFD", "selText": "#1C1D1F", "focus": "#407FF2",
+                        "inputBorder": "#D3D8DF", "textSel": "#CFE0FF",
+                        "ok": "#075A39", "okText": "#075A39", "okTint": "#E6F1EC",
+                        "warning": "#705500", "warningText": "#705500", "warningTint": "#F6F0DC",
+                        "danger": "#772322", "dangerText": "#772322", "dangerTint": "#F7E9E8",
+                        "infoTint": "#EEF3FE", "neutralTag": "#F3F4F6", "neutralTagHover": "#E4E7EC",
+                        "warningTagHover": "#EFE5C4", "dangerTagHover": "#F0D9D7",
+                        "tooltipBg": "#1C1D1F", "tooltipText": "#FFFFFF"},
+                   extra="""
+QFrame#brandbar { background: #FFFFFF; border-bottom: 1px solid #E4E7EC; }
+QLabel#brandTitle { font-weight: 600; }
+QPushButton, QToolButton#primaryAction { border-radius: 10px; font-weight: 500; padding: 4px 12px; }
+QPushButton { background: #FFFFFF; border: 1px solid #D3D8DF; }
+QPushButton:hover { background: #F3F4F6; }
+QPushButton:pressed { background: #E4E7EC; }
+QPushButton:default, QToolButton#primaryAction { background: #1C1D1F; color: #FFFFFF; border: 1px solid #1C1D1F; }
+QPushButton:default:hover, QToolButton#primaryAction:hover { background: #3A3C40; }
+QPushButton.stat, QPushButton.statWarn, QPushButton.statDanger { border-radius: 4px; font-weight: 500; padding: 3px 8px; }
+QPushButton.stat { background: #F3F4F6; color: #505967; border: none; }
+QPushButton.statWarn { border: none; }
+QPushButton.statDanger { border: none; }
+QToolButton { border-radius: 10px; color: #505967; font-weight: 500; }
+QToolButton:hover { background: #F3F4F6; color: #1C1D1F; }
+QTabWidget::pane { border-top: 1px solid #E4E7EC; }
+QTabBar::tab { color: #6F7988; font-weight: 500; border-bottom: 2px solid transparent; border-radius: 0px; }
+QTabBar::tab:hover { color: #1C1D1F; }
+QTabBar::tab:selected { color: #1C1D1F; border-bottom: 2px solid #1C1D1F; }
+QHeaderView::section { color: #6F7988; font-weight: 500; background: #FFFFFF; }
+QHeaderView::section:hover { color: #1C1D1F; background: #F3F4F6; }
+QTableView, QTreeView, QListView { border: 1px solid #E4E7EC; gridline-color: #EEF0F3; }
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QDateTimeEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border: 1px solid #407FF2; }
+QComboBox { background: #FFFFFF; }
+QComboBox:hover { background: #FFFFFF; border-color: #B5BDC9; }
+QCheckBox::indicator, QTreeView::indicator, QListView::indicator { border-radius: 4px; }
+QFrame#taskpane { background: #F7F8FA; border-right: 1px solid #E4E7EC; }
+QLabel.tpHeader, QLabel.tpHeaderMain { color: #6F7988; font-size: 13px; font-weight: 500; }
+QPushButton.tpLink { border-radius: 6px; font-weight: 400; color: #1C1D1F; }
+QPushButton.tpLink:hover { background: #ECEEF1; }
+QLabel.tpText { border: 1px solid #E4E7EC; border-radius: 8px; }
+QStatusBar { background: #FFFFFF; border-top: 1px solid #E4E7EC; color: #6F7988; }
+QMenu { border-radius: 8px; border: 1px solid #E4E7EC; }
+QMenu::item { border-radius: 6px; }
+QMenu::item:selected { background: #F3F4F6; color: #1C1D1F; }
+QToolTip { border-radius: 6px; }
+"""),
+
     "space": dict(title="Космос", dark=True, font=SEGOE, stars=True, pal={
         "accent": "#7C6CFF", "canvas": "#0A0D1F", "bg": "transparent", "surface": "#11163A", "raised": "#171D48",
         "pane": "#0E1233", "text": "#E7E9FF", "muted": "#9CA3DC", "line": "#2A3170", "line2": "#1D2358",
@@ -610,7 +672,7 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["brand", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+ORDER = ["brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
 _current = "brand"
 _P = _palette(PALETTE)
 
@@ -632,6 +694,11 @@ def current():
 def is_branded(name=None):
     """Оформление на общей основе (полоса со сводкой, значки, боковая панель нового вида)."""
     return normalize(name or _current) in THEMES
+
+
+def icon_set():
+    """Семейство значков текущего оформления: 'blueprint' (по умолчанию) или 'phosphor'."""
+    return THEMES[_current].get("icons", "blueprint") if _current in THEMES else "blueprint"
 
 
 def is_dark():
@@ -699,6 +766,9 @@ def tint(color_):
                     "warnStrong": _mix(_P["warningTint"], _P["warning"], 0.25)}[group]
     if is_dark() and len(c) == 7:
         return _mix(_P["surface"], c, 0.28)
+    soft = THEMES[_current].get("chainSoft")
+    if soft and len(c) == 7:
+        return _mix(c, _P["surface"], soft)
     return color_
 
 
@@ -790,6 +860,23 @@ def _images():
     return out
 
 
+_fonts_loaded = set()
+
+
+def _load_fonts(files):
+    """Подключить шрифты, поставляемые с программой (assets/fonts; в собранном .exe — из его временной папки)."""
+    import sys
+    from pathlib import Path
+    from PySide6.QtGui import QFontDatabase
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets" / "fonts"
+    for f in files:
+        if f in _fonts_loaded:
+            continue
+        path = base / f
+        if path.exists() and QFontDatabase.addApplicationFont(str(path)) >= 0:
+            _fonts_loaded.add(f)
+
+
 def apply(app, name="brand"):
     """Применить оформление: ключ из ORDER (см. choices())."""
     global _current, _P
@@ -799,6 +886,11 @@ def apply(app, name="brand"):
     if name in THEMES:
         t = THEMES[name]
         _P = _palette(t["pal"], t.get("dark", False))
+        if t.get("fonts"):
+            try:
+                _load_fonts(t["fonts"])
+            except Exception:  # noqa: без своего шрифта остаётся Segoe UI
+                pass
         app.setStyle("Fusion")
         fam = t.get("font", SEGOE).split(",")[0].strip().strip('"')
         f = QFont(fam); size = t.get("fs", "14px")
