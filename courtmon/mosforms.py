@@ -323,6 +323,55 @@ def fill_document_step1(port, data, url=DOCS_ADD):
     return rep
 
 
+APPLICANT_FIELDS = [   # (ключ, варианты подписи поля на портале — по началу текста)
+    ("birth_date", ("Дата рождения",)),
+    ("birth_place", ("Место рождения",)),
+    ("reg_address", ("Адрес регистрации", "Адрес места жительства", "Адрес места нахождения", "Юридический адрес")),
+    ("stay_address", ("Фактический адрес", "Адрес фактического", "Адрес места пребывания")),
+    ("phone", ("Телефон", "Номер телефона", "Контактный телефон")),
+    ("email", ("Электронная почта", "Адрес электронной почты", "E-mail", "Email")),
+    ("inn", ("ИНН",)),
+    ("snils", ("СНИЛС",)),
+    ("ogrn", ("ОГРН",)),
+    ("passport", ("Серия и номер", "Номер документа", "Паспорт")),
+]
+
+
+def fill_applicant(port, data, url=DOCS_ADD):
+    """Сведения о заявителе на первом шаге «Подать документ» (раздел «Заявители») — из окна «Стороны спора».
+    Поля, которых на странице нет или подпись которых отличается, перечисляются для заполнения вручную."""
+    ch = _open(port, url)
+    rep = []
+    with ch.tab(url.split("/lk/")[0], url) as t:
+        if "/lk/docs/add" not in (t.eval("location.href") or ""):
+            t.navigate(url)
+            rep.append("!открыта форма «Подать документ» — выберите суд и производство, затем повторите заполнение заявителя")
+        if not t.wait("document.querySelector('.v-select') || !document.querySelector('a[href*=\"/lk/logout\"]')", 30) \
+                or not t.eval("!!document.querySelector('a[href*=\"/lk/logout\"]')"):
+            raise RuntimeError("Вход в личный кабинет mos-gorsud.ru не выполнен — нажмите «Открыть личный кабинет».")
+        time.sleep(0.5)
+        _step(rep, "тип заявителя", select(t, "Тип субъекта", data.get("applicant_type") or "Физическое лицо",
+                                           heading="Заявители"), data.get("applicant_type"))
+        time.sleep(0.5)
+        names = ((("Наименование", "org_name"),) if data.get("org_name") and not data.get("last") else
+                 (("Фамилия", "last"), ("Имя", "first"), ("Отчество", "middle")))
+        for label, key in names:
+            if data.get(key):
+                _step(rep, label.lower(), fill_text(t, label, data[key], heading="Заявители"), data[key])
+        for key, labels in APPLICANT_FIELDS:
+            v = (data.get(key) or "").strip()
+            if not v:
+                continue
+            ok = any(fill_text(t, lab, v, heading="Заявители") for lab in labels)
+            if ok:
+                rep.append(f"{labels[0].lower()}: {v}")
+            else:
+                rep.append(f"!{labels[0].lower()}: поле не найдено — внесите вручную ({v})")
+        t.call("Page.bringToFront")
+    rep.append("!проверьте сведения о заявителе на странице")
+    return rep
+
+
 def fill_document_step2(port, data, url=DOCS_ADD):
     """«Подать документ», шаг «Электронный документ». data: doc_type, main (файл), attachments [файлы], receipt (файл),
     free (bool)."""

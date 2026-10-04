@@ -101,6 +101,15 @@ CREATE TABLE IF NOT EXISTS remote_commands (
     created_at TEXT,
     done_at TEXT
 );
+CREATE TABLE IF NOT EXISTS case_parties (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    role TEXT, kind TEXT NOT NULL DEFAULT 'person', is_client INTEGER NOT NULL DEFAULT 0,
+    last_name TEXT, first_name TEXT, middle_name TEXT, org_name TEXT, birth_date TEXT, birth_place TEXT,
+    reg_address TEXT, legal_address TEXT, stay_address TEXT, post_address TEXT, work_place TEXT, inn TEXT, snils TEXT,
+    passport TEXT, passport_issued TEXT, ogrnip TEXT, ogrn TEXT, kpp TEXT, driver_license TEXT, vehicle_cert TEXT,
+    phone TEXT, email TEXT, power_of_attorney TEXT, note TEXT, source TEXT, created_at TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS acts (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,

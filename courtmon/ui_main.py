@@ -590,7 +590,8 @@ class CasesTab(QWidget):
             for text, slot in (("Изменить карточку", self.edit_case), ("Движение дела", self.show_events),
                                ("Цепочка дела", self.show_chain), ("Телефоны суда", self.phonebook),
                                ("Папка дела", self.open_folder), ("На сайте суда", self.open_url),
-                               ("Анализ дела (Markdown, ИИ)", self.case_brief), ("План к заседанию", self.hearing_plan)):
+                               ("Анализ дела (Markdown, ИИ)", self.case_brief), ("План к заседанию", self.hearing_plan),
+                               ("Стороны спора…", self.case_parties)):
                 m.addAction(text, slot)
             from . import casebrief as CB
             c = self.db.case(cid)
@@ -954,6 +955,14 @@ class CasesTab(QWidget):
         """ИИ-помощник: разговор о делах и о программе; может изменять карточки и готовить документы."""
         from .ui_assistant import AssistantWindow
         show_window(AssistantWindow(self.db, self, self), key="assistant")
+
+    def case_parties(self):
+        """Сведения об участниках дела (окно «Стороны спора»)."""
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "Стороны спора", "Выберите дело в списке."); return
+        from .ui_case_parties import PartiesWindow
+        show_window(PartiesWindow(self.db, cid, self), key=("parties", cid))
 
     def hearing_plan(self):
         """План подготовки к заседанию: действия по делу (из анализа ИИ и добавленные вручную)."""

@@ -59,6 +59,7 @@ TABLES = {
     "deadlines": {"nat": ("case_id", "kind", "title", "base_date"), "fk": {"case_id": "cases"}},
     "saved_searches": {"nat": None},
     "remote_commands": {"nat": None},
+    "case_parties": {"nat": None, "fk": {"case_id": "cases"}},
     "gas_appeals": {"nat": ("number",), "fk": {"case_id": "cases"}},
     "gas_log": {"nat": ("appeal_id", "detected_at", "text"), "fk": {"appeal_id": "gas_appeals"}},
     "mos_lk": {"nat": ("kind", "ext_id"), "fk": {"case_id": "cases"}},

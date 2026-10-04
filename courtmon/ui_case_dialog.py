@@ -203,13 +203,20 @@ class CaseDialog(QDialog):
         top = QHBoxLayout()
         rep = QPushButton("Сводный отчёт по УИД (Word)…"); rep.clicked.connect(self.make_report)
         rep.setToolTip("Все сведения по всем инстанциям, общая хронология и тексты сохранённых судебных актов — в одном документе")
-        top.addWidget(rep); top.addStretch()
+        parties = QPushButton("Стороны спора…"); parties.clicked.connect(self.open_parties)
+        parties.setToolTip("Сведения об участниках для искового заявления (ст. 131 ГПК РФ) и форм подачи документов")
+        top.addWidget(rep); top.addWidget(parties); top.addStretch()
         v.addLayout(top)
         self.browser = QTextBrowser(); self.browser.setOpenLinks(False)
         self.browser.anchorClicked.connect(self._open_link)
         self.browser.setHtml(dossier.to_html(d))
         v.addWidget(self.browser)
         return w
+
+    def open_parties(self):
+        from .ui_case_parties import PartiesWindow
+        from .ui_windows import show_window
+        show_window(PartiesWindow(self.db, self._case_id, self.window()), key=("parties", self._case_id))
 
     def _open_link(self, url):
         from PySide6.QtGui import QDesktopServices

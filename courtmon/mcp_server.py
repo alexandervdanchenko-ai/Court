@@ -413,6 +413,32 @@ def t_set_writ(db, a):
     return _writs_of(db, c)
 
 
+def t_case_parties(db, a):
+    from . import case_parties as P
+    c = _find_case(db, a)
+    if a.get("import_from_site"):
+        P.import_from_case(db, c)
+    cat = c["category"] or ""
+    return {"case_id": c["id"], "court": c["court_name"],
+            "parties": [dict(_clean({k: p[k] for k in p.keys() if k not in ("case_id", "gid", "created_at", "updated_at")}),
+                             party_id=p["id"], name=P.display_name(p), missing_required=P.missing(p, cat) or None,
+                             problems=P.problems(p) or None) for p in P.items(db, c["id"])],
+            "note": "Обязательные сведения — по ст. 131 ГПК РФ; неизвестное не выдумывать: в документе указывать «НЕТ СВЕДЕНИЙ» "
+                    "и спросить пользователя."}
+
+
+def t_set_party(db, a):
+    from . import case_parties as P
+    c = _find_case(db, a)
+    if a.get("party_id") and a.get("delete"):
+        P.delete(db, int(a["party_id"])); return {"deleted": a["party_id"]}
+    fields = a.get("fields") or {}
+    pid = P.save(db, c["id"], fields, pid=int(a["party_id"]) if a.get("party_id") else None, source="ИИ")
+    p = P.get(db, pid)
+    return {"party_id": pid, "name": P.display_name(p), "missing_required": P.missing(p, c["category"] or ""),
+            "problems": P.problems(p)}
+
+
 def t_hearing_plan(db, a):
     from . import plan as PL
     if a.get("case_id") or a.get("number"):
@@ -595,7 +621,13 @@ def t_prepare_mos_document(db, a):
                 "diploma": (_files(a, "diploma") or [db.get_setting("rep_diploma", "") or ""])[0],
                 "applicant_type": a.get("applicant_type") or "Физическое лицо",
                 "last": a.get("last_name") or "", "first": a.get("first_name") or "", "middle": a.get("middle_name") or ""}
-        return _report(F.fill_document_step1(port_of(db), data))
+        rep = F.fill_document_step1(port_of(db), data)
+        if not data["last"] and (a.get("case_id") or a.get("number")):   # заявитель — из окна «Стороны спора»
+            from . import case_parties as P
+            app = P.mos_applicant(db, _find_case(db, a))
+            if app:
+                rep += F.fill_applicant(port_of(db), app)
+        return _report(rep)
     data = {"doc_type": a.get("doc_type") or "", "main": (_files(a, "main") or [""])[0],
             "attachments": _files(a, "attachments"), "receipt": (_files(a, "receipt") or [""])[0],
             "free": bool(a.get("free"))}
@@ -722,6 +754,16 @@ TOOLS = [
     ("link_appeal", "Связать обращение ГАС «Правосудие» (appeal_number) с делом реестра (case_id/number) вручную; "
                     "unlink=true — отвязать и определить дело автоматически.",
      _s(dict(CASE, appeal_number=S, unlink={"type": "boolean"}), ["appeal_number"]), t_link_appeal, False),
+    ("case_parties", "Стороны спора: сведения об участниках дела (ФИО/наименование, дата и место рождения, адреса, ИНН, "
+                     "СНИЛС, паспорт, ОГРН, телефоны) с перечнем недостающих по ст. 131 ГПК РФ — для искового заявления и "
+                     "форм подачи; import_from_site=true — сначала добавить участников из сведений суда.",
+     _s(dict(CASE, import_from_site={"type": "boolean"})), t_case_parties, True),
+    ("set_party", "Добавить или изменить участника дела: fields — {role, kind (person|ip|org|gov), is_client, last_name, "
+                  "first_name, middle_name, org_name, birth_date, birth_place, reg_address, legal_address, stay_address, "
+                  "post_address, work_place, inn, snils, passport, passport_issued, ogrnip, ogrn, kpp, phone, email, "
+                  "power_of_attorney, note}; party_id — изменить существующего; delete=true — удалить. Вносить только "
+                  "сведения из материалов дела или со слов пользователя.",
+     _s(dict(CASE, party_id=I, delete={"type": "boolean"}, fields={"type": "object"})), t_set_party, False),
     ("writs", "Исполнительные листы: по делу (case_id/number) — состояние (вступление в силу, запрос, выдача, "
               "направление, задержка) и записи; без дела — дела, где лист задерживается, не запрошен или ожидается.",
      _s(CASE), t_writs, True),
