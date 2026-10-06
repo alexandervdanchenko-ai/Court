@@ -615,6 +615,9 @@ def load(db, court_id):
         return None
     d = dict(r)
     d["data"] = json.loads(r["data"] or "{}")
+    if d["data"].get("platform") == "mos-gorsud":
+        from .phonebook_mos import normalize
+        d["data"] = normalize(d["data"])          # ранее сохранённые сведения — в текущем виде
     d["changes"] = json.loads(r["changes"] or "[]")
     return d
 
@@ -653,7 +656,9 @@ def due(db, days=None):
         r = load(db, cid)
         last = (r or {}).get("checked_at") or ""
         try:
-            fresh = last and (datetime.now() - datetime.strptime(last, "%Y-%m-%d %H:%M")).days < days
+            age = datetime.now() - datetime.strptime(last, "%Y-%m-%d %H:%M") if last else None
+            # после ошибки (сайт недоступен, оборвалась связь с браузером) — повтор через 6 часов, а не через неделю
+            fresh = age is not None and (age.total_seconds() < 6 * 3600 if (r or {}).get("error") else age.days < days)
         except ValueError:
             fresh = False
         if not fresh:
@@ -687,33 +692,59 @@ def refresh(db, port, courts=None, say=None, launch=False):
             raise RuntimeError("окно браузера программы не открыто")
         ch.launch("about:blank")
     ok = errors = changed = 0
-    with ch.background_tab() as tab:
-        fetch = browser_fetcher(tab)
-        found = None
-        for i, (cid, name, url) in enumerate(courts):
-            say(f"{i + 1} из {len(courts)}: {name}…")
-            try:
-                if not url and is_moscow(db, cid):
-                    from . import phonebook_mos as M
-                    if found is None:
-                        say("поиск разделов судов на портале mos-gorsud.ru…")
-                        found = M.discover(fetch)
-                    url = M.resolve(fetch, name, found)
-                    if not url:
-                        raise RuntimeError("раздел суда на портале mos-gorsud.ru не найден")
-                    db.conn.execute("UPDATE courts SET url = ? WHERE id = ? AND COALESCE(url, '') = ''", (url, cid))
-                    db.conn.commit()
-                data = collect(fetch, url, say=lambda m, n=name: say(f"{i + 1} из {len(courts)}: {n} — {m}"),
-                               judges=judges_of(db, cid))
-                if not data["pages"] and not data["header"].get("phones"):
-                    raise RuntimeError("на сайте не найдено страниц с телефонами")
-                changed += len(save(db, cid, data))
-                ok += 1
-            except Exception as ex:  # noqa
-                save(db, cid, None, str(ex)[:300])
-                errors += 1
+    found = None
+    i, retried_at = 0, -1
+    while i < len(courts):
+        # связь с окном браузера может оборваться (WinError 10053, «socket is already closed»): тогда открывается
+        # новая фоновая вкладка и суд читается заново, а не помечаются ошибкой все оставшиеся суды
+        with ch.background_tab() as tab:
+            fetch = browser_fetcher(tab)
+            while i < len(courts):
+                cid, name, url = courts[i]
+                say(f"{i + 1} из {len(courts)}: {name}…")
+                try:
+                    if not url and is_moscow(db, cid):
+                        from . import phonebook_mos as M
+                        if found is None:
+                            say("поиск разделов судов на портале mos-gorsud.ru…")
+                            found = M.discover(fetch)
+                        url = M.resolve(fetch, name, found)
+                        if not url:
+                            raise RuntimeError("раздел суда на портале mos-gorsud.ru не найден")
+                        db.conn.execute("UPDATE courts SET url = ? WHERE id = ? AND COALESCE(url, '') = ''", (url, cid))
+                        db.conn.commit()
+                        courts[i] = (cid, name, url)
+                    data = collect(fetch, url, say=lambda m, n=name, k=i: say(f"{k + 1} из {len(courts)}: {n} — {m}"),
+                                   judges=judges_of(db, cid))
+                    if not data["pages"] and not data["header"].get("phones"):
+                        raise RuntimeError("на сайте не найдено страниц с телефонами")
+                    changed += len(save(db, cid, data))
+                    ok += 1
+                except Exception as ex:  # noqa
+                    if connection_lost(ex) and retried_at != i:
+                        say(f"связь с окном браузера прервалась — повторяю ({name})")
+                        retried_at = i
+                        break                       # новая вкладка, тот же суд (один раз)
+                    save(db, cid, None, str(ex)[:300])
+                    errors += 1
+                    if connection_lost(ex) and not ch.running():
+                        for cid2, _n2, _u2 in courts[i + 1:]:
+                            save(db, cid2, None, "окно браузера программы закрыто")
+                        errors += len(courts) - i - 1
+                        i = len(courts)
+                        break
+                i += 1
     db.set_setting("phonebook_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
     return ok, errors, changed
+
+
+LOST_RE = re.compile(r"10053|10054|socket is already closed|Связь с браузером прервана|Connection (?:reset|aborted)|"
+                     r"Broken pipe|WebSocketConnectionClosed|Нет связи с окном браузера|Браузер не ответил", re.I)
+
+
+def connection_lost(ex):
+    """Оборвалась связь с окном браузера (а не ошибка сайта суда)."""
+    return isinstance(ex, (ConnectionError, OSError)) or bool(LOST_RE.search(f"{type(ex).__name__}: {ex}"))
 
 
 def judge_staff(data, judge):

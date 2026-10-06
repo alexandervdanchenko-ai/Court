@@ -30,7 +30,7 @@ SECTIONS = ["info/contacts", "contacts", "info", "info/structure", "info/structu
 URL_WORDS = re.compile(r"contact|kontakt|structure|struktur|judges|sudi|apparat|assistant|pomoshnik|sekretar|"
                        r"kancelyar|kanceljar|otdel|rukovod|priemn|priyomn|telefon|spravochn", re.I)
 SKIP_URL = re.compile(r"/services/|/cases/|/news|/docs/|/press|/search|/lk/|/vakans|/vacanc|/korrup|/anticor|"
-                      r"/media|/photo|/video|/statist|/obzor|/practice|/print", re.I)
+                      r"/media|/photo|/video|/statist|/obzor|/practice|/print|/history|/istori|/predsedateli-", re.I)
 NOT_FOUND = re.compile(r"\b404\b|страница не найдена|page not found|не существует|ошибка 404", re.I)
 PRIORITY = [re.compile(r"контакт|телефон|справочн|contact|telefon", re.I),
             re.compile(r"аппарат|помощник|секретар|assistant|apparat|канцеляр|отдел", re.I),
@@ -173,6 +173,57 @@ def _priority(url, text):
     return len(PRIORITY)
 
 
+STAFF_POS = re.compile(r"^\(?\s*(?P<role>помощник|секретар\w*)(?:\s+(?:с/з|судебного заседания))?\s*\)?\s*"
+                       r"(?:судьи\s+)+(?P<judge>[А-ЯЁ][а-яё\-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.?)", re.I)
+BARE_STAFF = re.compile(r"^\(?\s*(помощник судьи|секретар\w*(?:\s+с/з|\s+судебного заседания)?)\s*\)?$", re.I)
+INITIALS = re.compile(r"^[А-ЯЁ][а-яё\-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.?$")
+
+
+def _role(word):
+    return "Помощник судьи" if word.lower().startswith("помощник") else "Секретарь судебного заседания"
+
+
+def normalize(data):
+    """Приведение сведений портала к единому виду (в том числе ранее сохранённых):
+    «помощник судьи Досаевой Г.С.» -> раздел «Аппарат судьи Досаевой Г.С.», должность «Помощник судьи»;
+    у судей вместо «Назначена Указом Президента РФ …» — должность «Судья» (указ — в примечании);
+    без исторических страниц, пометок «… раскрыть» и строки «Показать на карте»; адрес без «Как проехать»."""
+    if not data:
+        return data
+    h = data.get("header") or {}
+    if h.get("address"):
+        h["address"] = re.sub(r"\s*Как проехать.*$", "", h["address"]).strip(" ,;")
+    pages = []
+    for p in data.get("pages") or []:
+        if SKIP_URL.search(_path(p.get("url", ""))):
+            continue
+        out = []
+        for e in p.get("entries") or []:
+            e = dict(e)
+            for k in ("position", "note", "name"):
+                e[k] = re.sub(r"\s*\.\.\.\s*раскрыть\s*$|\s*…\s*раскрыть\s*$", "", e.get(k) or "").strip()
+            pos = e["position"]
+            if re.fullmatch(r"(?i)показать на карте", pos):
+                continue
+            m = STAFF_POS.match(pos)
+            if m:
+                judge = re.sub(r"\s+", " ", m.group("judge"))
+                e["section"] = f"Аппарат судьи {judge}"
+                e["position"] = _role(m.group("role"))
+            elif BARE_STAFF.match(pos) and INITIALS.match(e.get("name") or ""):
+                # в строке указан только судья (в родительном падеже), помощник не назван
+                e["section"] = f"Аппарат судьи {e['name']}"
+                e["name"], e["position"] = "", _role(BARE_STAFF.match(pos).group(1))
+            elif re.match(r"(?i)назначен", pos):
+                e["note"] = ", ".join(filter(None, [e.get("note"), pos]))
+                e["position"] = "Судья"
+            out.append(e)
+        if out or p.get("files"):
+            pages.append(dict(p, entries=out))
+    data["pages"] = pages
+    return data
+
+
 def _dedupe(pages):
     """Записи без телефона и кабинета для лиц, телефон которых есть на другой странице, не повторяются."""
     with_phone = {e["name"] for p in pages for e in p["entries"] if e.get("name") and (e.get("phone") or e.get("room"))}
@@ -267,7 +318,7 @@ def collect(fetch, court_url, say=None, judges=(), max_pages=MAX_PAGES, max_judg
             p["entries"].insert(0, PB._entry(f"Аппарат судьи {name}", name, "Судья"))
         if p["entries"]:
             pages.append(p)
-    return {"site": base, "platform": "mos-gorsud", "header": header, "pages": _dedupe(pages), "files": files}
+    return normalize({"site": base, "platform": "mos-gorsud", "header": header, "pages": _dedupe(pages), "files": files})
 
 
 # ---------------------------------------------------------------- разделы судов без дел

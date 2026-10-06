@@ -157,7 +157,8 @@ class CasesTab(QWidget):
                            ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
                            ("Группы дела…", self.group_menu_here),
                            (None, None), ("В архив / из архива", self.toggle_archive),
-                           (None, None), ("Поиск дел по фамилии", self.search_cases)]:
+                           (None, None), ("Поиск дел по фамилии", self.search_cases),
+                           ("Подобрать папки дел…", self.match_folders)]:
             if text is None:
                 tb2.addSeparator(); continue
             a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
@@ -274,6 +275,7 @@ class CasesTab(QWidget):
                                      ("Добавить в группу…", self.group_menu_here, "add_many"),
                                      ("В архив / из архива", self.toggle_archive, "archive")])
             pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
+                                            ("Подобрать папки дел…", self.match_folders, "folder"),
                                             ("Открыть на сайте суда", self.open_url, "web"),
                                             ("Выгрузить в Excel", self.export_excel, "excel"),
                                             ("Заседания и сроки в календарь (.ics)", self.export_ics, "events")])
@@ -820,10 +822,19 @@ class CasesTab(QWidget):
     def add_case(self):
         def save(d):
             cid = self.db.save_case(d.result_data)
+            try:                                 # уверенно найденная папка дела привязывается сразу
+                from . import folders
+                folders.auto_link(self.db, cid)
+            except Exception:  # noqa — подбор папки не должен мешать добавлению дела
+                pass
             self.refresh()
             if d.result_data["monitored"]:
                 self._check([cid])
         show_window(CaseDialog(self.db, parent=self), on_accept=save)
+
+    def match_folders(self):
+        from .ui_folders import open_window
+        open_window(self.db, self)
 
     def add_many(self):
         from .ui_batch import BatchDialog

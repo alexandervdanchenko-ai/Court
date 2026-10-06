@@ -119,9 +119,11 @@ class PartiesWindow(QDialog):
     def _select(self, item, prev):
         if self._loading:
             return
+        target = item.data(Qt.UserRole) if item else None     # до сохранения: оно перестраивает список
         if self._dirty and self.current is not None:
-            self.save(quiet=True)
-        self.current = item.data(Qt.UserRole) if item else None
+            self.save(quiet=True, select=target)
+            return
+        self.current = target
         self._fill(P.get(self.db, self.current) if self.current else None)
 
     def _fill(self, p):
@@ -193,13 +195,17 @@ class PartiesWindow(QDialog):
         self.current = pid
         self.reload(select=pid)
 
-    def save(self, quiet=False):
+    def save(self, quiet=False, select=None):
         if self.current is None:
             return
         v = self._values()
         P.save(self.db, self.case_id, v, pid=self.current)
         self._dirty = False
+        if select is not None:
+            self.current = select
         self.reload(select=self.current)
+        if select is not None:
+            self._fill(P.get(self.db, self.current))
         bad = P.problems(v)
         if bad and not quiet:
             QMessageBox.warning(self, "Стороны спора", "Сохранено, но проверьте:\n" + "\n".join(bad))

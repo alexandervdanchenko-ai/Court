@@ -424,18 +424,19 @@ class CaseDialog(QDialog):
             self.folder.setText(d)
 
     def find_folder(self):
-        from .monitor import suggest_folder
-        c = {"number": self.number.text(), "client": self.client.text(), "uid": self.uid.text(), "id": 0, "folder": ""}
-
-        class R(dict):
-            def keys(self):
-                return super().keys()
-        found = suggest_folder(R(c))
-        if found:
-            self.folder.setText(found)
-            self.hint.setText(f"Найдена папка: {found}")
+        """Папка дела: поиск там, где лежат папки других дел, — по доверителю, ответчику, номеру, году, инстанции."""
+        from . import folders as F
+        cid = getattr(self, "_case_id", None)
+        c = {"id": cid, "number": self.number.text(), "client": self.client.text(), "uid": self.uid.text(),
+             "opponent": self.opponent.text(), "parties": self.parties.toPlainText(),
+             "instance": self.instance.currentText(), "court_name": self.court.currentText(), "folder": ""}
+        s = F.suggest(self.db, c)
+        if s:
+            self.folder.setText(s["path"])
+            self.hint.setText(f"Найдена папка ({'уверенно' if s['strong'] else 'проверьте'}: {s['why']}): {s['path']}")
         else:
-            self.hint.setText("Подходящая папка в «Папке для дел» не найдена; укажите её кнопкой «Обзор…».")
+            self.hint.setText("Подходящая папка не найдена (поиск — там, где лежат папки других дел, по фамилии "
+                              "доверителя); укажите её кнопкой «Обзор…».")
 
     # ---------- загрузка и сохранение ----------
     def _prefill(self, p):
