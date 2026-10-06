@@ -72,6 +72,8 @@ class Service(QObject):
         self._mos_running = False
         self._next_mos = datetime.now() + timedelta(minutes=3)
         self._next_pb = datetime.now() + timedelta(minutes=5)
+        self._feed_lock = threading.Lock()
+        self._next_feed = datetime.now() + timedelta(minutes=1)
         self._deadlines_day = None
         self._next_gas = datetime.now() + timedelta(minutes=2)
         self._bot_wanted = False
@@ -315,11 +317,12 @@ class Service(QObject):
                 self.status.emit(f"Не удалось сохранить резервную копию базы: {ex}")
         threading.Thread(target=work, daemon=True).start()
 
-    def sync_calendar(self, db=None, raise_errors=False):
-        """Синхронизация заседаний и сроков с календарём iPhone (iCloud), если она включена в настройках."""
+    def _publish_feed(self, db, raise_errors=False):
+        """Календарь по ссылке (gist): файл выкладывается, только если его содержимое изменилось."""
         from . import calendar_sync as CAL
-        db = db or Database(db_path())
-        if CAL.feed_enabled(db):
+        if not CAL.feed_enabled(db) or not CAL._feed_token(db):
+            return
+        with self._feed_lock:
             try:
                 CAL.publish_feed(db)
             except Exception as ex:  # noqa
@@ -329,6 +332,25 @@ class Service(QObject):
                 if db.get_setting("cal_feed_error_day") != datetime.now().strftime("%Y-%m-%d"):
                     db.set_setting("cal_feed_error_day", datetime.now().strftime("%Y-%m-%d"))
                     self.toast.emit("Календарь по ссылке не обновлён", str(ex)[:200])
+
+    def feed_refresh(self):
+        """Каждые 5 минут: новые дела, заседания и сроки (в том числе внесённые вручную или полученные с других
+        компьютеров) попадают в календарь по ссылке без ожидания плановой проверки дел."""
+        if self._feed_lock.locked():
+            return
+
+        def work():
+            try:
+                self._publish_feed(Database(db_path()))
+            except Exception as ex:  # noqa
+                botmod.log(f"Календарь по ссылке: {ex}")
+        threading.Thread(target=work, daemon=True, name="Календарь по ссылке").start()
+
+    def sync_calendar(self, db=None, raise_errors=False):
+        """Синхронизация заседаний и сроков с календарём iPhone (iCloud), если она включена в настройках."""
+        from . import calendar_sync as CAL
+        db = db or Database(db_path())
+        self._publish_feed(db, raise_errors)
         if not CAL.enabled(db) and (not raise_errors or CAL.feed_enabled(db)):
             return None
         try:
@@ -701,6 +723,11 @@ class Service(QObject):
             from . import gas
             if gas.chrome(self.db).running():
                 self.mos_refresh()
+        if datetime.now() >= self._next_feed:
+            self._next_feed = datetime.now() + timedelta(minutes=5)
+            from . import calendar_sync as CAL
+            if CAL.feed_enabled(self.db):
+                self.feed_refresh()
         if self.db.get_setting("phonebook_enabled", "1") == "1" and datetime.now() >= self._next_pb:
             self._next_pb = datetime.now() + timedelta(hours=6)
             from . import gas
