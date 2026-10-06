@@ -104,7 +104,8 @@ def test_calendar_feed(tmp_path, monkeypatch):
     assert changed and url == "https://gist.githubusercontent.com/user/abc123/raw/court-calendar.ics"
     assert CAL.webcal_url(db).startswith("webcal://gist.githubusercontent.com/")
     assert "REFRESH-INTERVAL" in s.content and "2-100/2026" in s.content
-    assert "Сидоров" not in s.content and "Ромашка" not in s.content      # по умолчанию без ФИО
+    assert "Сидоров" not in s.content                                    # по умолчанию без ФИО доверителя
+    assert "Заседание: Ромашка — 2-100/2026" in s.content                 # ответчик (без «ООО») — в заголовке
     assert CAL.publish_feed(db, s) == (url, False) and len(s.calls) == 1   # без изменений — не отправляется
     db.set_setting("cal_feed_full", "1"); db.set_setting("cal_feed_digest", "")
     CAL.publish_feed(db, s)
@@ -119,12 +120,26 @@ def test_feed_titles_for_appeal_and_cassation(tmp_path):
     from courtmon.db import Database
     db = Database(tmp_path / "t.db")
     court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
-    for num, inst in (("33-100/2026", "Апелляция"), ("8Г-200/2026", "Кассация"), ("2-300/2026", "Первая инстанция")):
+    for num, inst in (("33-100/2026", "Апелляция"), ("8Г-200/2026", "Кассация"), ("2-300/2026", "Первая инстанция"),
+                      ("5-КГ26-1", "Верховный Суд РФ")):
         db.conn.execute("INSERT INTO cases(category, court_id, number, instance, opponent, next_hearing, monitored) "
                         "VALUES ('Гражданское', ?, ?, ?, 'ООО «Ромашка»', '2099-01-10 10:00', 1)", (court, num, inst))
     db.conn.commit()
     for minimal in (True, False):
         titles = sorted(e["summary"] for e in CAL.feed_events(db, minimal=minimal) if e["uid"].startswith("hearing-"))
-        assert "Апелляция: ООО «Ромашка» — 33-100/2026" in titles
-        assert "Кассация: ООО «Ромашка» — 8Г-200/2026" in titles
-        assert any(t.startswith("Заседание: 2-300/2026") for t in titles)
+        assert "Апелляция: Ромашка — 33-100/2026" in titles
+        assert "Кассация: Ромашка — 8Г-200/2026" in titles
+        assert "Заседание: Ромашка — 2-300/2026" in titles
+        assert "ВС РФ: Ромашка — 5-КГ26-1" in titles
+
+
+def test_short_org():
+    from courtmon.display import defendant, short_name, short_org
+    assert short_org("ООО «Ромашка»") == "Ромашка"
+    assert short_org("Общество с ограниченной ответственностью «ИНЖСИСТЕМС»") == "ИНЖСИСТЕМС"
+    assert short_org("ПАО Сбербанк, АО «Лютик»") == "Сбербанк, Лютик"
+    assert short_org("ГБУ «Жилищник»") == "ГБУ «Жилищник»"           # учреждения и органы — без изменений
+    assert short_org("ИП Петров П.П.") == "ИП Петров П.П." and short_org("ООО") == "ООО"
+    assert short_org("Иванова Ольга") == "Иванова Ольга"
+    assert defendant("ИСТЕЦ: Иванов Иван Иванович; ОТВЕТЧИК: ООО «Ромашка»") == "Ромашка"
+    assert short_name("ООО «Ромашка»") == "Ромашка"

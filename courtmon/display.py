@@ -32,8 +32,8 @@ def short_name(name):
     n = n.replace("«", "").replace("»", "").replace('"', "").strip()
     if not n:
         return ""
-    if ORG_RE.search(n):
-        return re.sub(r"\s+", " ", n)[:40]
+    if ORG_RE.search(n) or ORG_FORM_FULL.search(n):
+        return short_org(re.sub(r"\s+", " ", n))[:40]
     words = n.split()
     if words[0].upper() in ("ИП", "ИНДИВИДУАЛЬНЫЙ"):
         if words[0].upper() == "ИНДИВИДУАЛЬНЫЙ" and len(words) > 2:
@@ -120,8 +120,36 @@ def initials(name):
     return prefix + " ".join(w)
 
 
+ORG_FORM_FULL = re.compile(r"(?i)(?<![а-яё])(?:общество с ограниченной ответственностью|непубличное акционерное общество|"
+                           r"публичное акционерное общество|закрытое акционерное общество|открытое акционерное общество|"
+                           r"акционерное общество)(?![а-яё])")
+ORG_FORM_ABBR = re.compile(r"(?<![А-ЯЁA-Zа-яё])(?:ООО|ОАО|ЗАО|ПАО|НАО|АО)(?![А-ЯЁA-Zа-яё])")
+
+
+def short_org(name):
+    """Наименование без организационно-правовой формы коммерческих организаций (ООО, АО, ПАО, ЗАО, ОАО, НАО):
+    «ООО «Ромашка»» -> «Ромашка». Только для показа в программе, боте и календаре — в документах наименование
+    указывается полностью."""
+    src = (name or "").strip()
+    out = ORG_FORM_ABBR.sub(" ", ORG_FORM_FULL.sub(" ", src))
+    parts = []
+    for part in out.split(","):
+        part = re.sub(r"\s+", " ", part).strip()
+        m = re.fullmatch(r"[«\"“](.+)[»\"”]", part)
+        if m and not re.search(r"[«»\"“”]", m.group(1)):
+            part = m.group(1).strip()
+        if part:
+            parts.append(part)
+    return ", ".join(parts) or src
+
+
 def defendant(parties):
-    """Ответчик (административный ответчик, должник) в краткой форме; для уголовных дел и материалов — лицо."""
+    """Ответчик (административный ответчик, должник) в краткой форме без ООО, АО и т. п.; для уголовных дел и
+    материалов — лицо."""
+    return short_org(_defendant(parties))
+
+
+def _defendant(parties):
     roles = _split_roles(parties, keep_hidden=False)
     second = [initials(n) for r, n in roles if any(r.startswith(x) for x in SECOND_SIDE)]
     if second:

@@ -232,7 +232,7 @@ def test_uid_and_input_helpers():
     assert detect("50RS0021-01-2026-004051-02")["kind"] == "uid"
     assert detect("дело № 2-1370/2026")["number"] == "2-1370/2026"
     assert "AAF" not in scrub("bot1234567890:AAFZxzmSkWmIzQHs5qVbSdmuljIz2nU2vAs")
-    assert short_parties("Истец: Иванов Иван Иванович; Ответчик: ООО «Ромашка»; Представитель: Петров П.П.") == "Иванов — ООО Ромашка"
+    assert short_parties("Истец: Иванов Иван Иванович; Ответчик: ООО «Ромашка»; Представитель: Петров П.П.") == "Иванов — Ромашка"
     assert initials("ИВАНОВ ИВАН ИВАНОВИЧ") == "Иванов И.И."
 
 
@@ -248,7 +248,7 @@ def test_summary_includes_deadlines(db):
                     (cid, (date.today() + timedelta(days=2)).isoformat()))
     db.conn.commit()
     text = bot_views.summary_text(db)
-    assert "Процессуальные сроки" in text and "Частная жалоба" in text and "Ответчик: ООО Тест" in text
+    assert "Процессуальные сроки" in text and "Частная жалоба" in text and "Ответчик: Тест" in text
 
 
 # ---------- все инстанции и сводный отчёт ----------

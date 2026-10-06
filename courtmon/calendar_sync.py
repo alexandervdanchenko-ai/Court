@@ -48,12 +48,14 @@ def _utc(dt):
 
 
 def instance_label(c):
-    """«Апелляция» или «Кассация» для заседаний вышестоящих инстанций, иначе ''."""
+    """«Апелляция», «Кассация» или «ВС РФ» для заседаний вышестоящих инстанций, иначе ''."""
     inst = (c["instance"] if "instance" in c.keys() else "") or ""
     if inst == "Апелляция":
         return "Апелляция"
-    if inst in ("Кассация", "Верховный Суд РФ"):
+    if inst == "Кассация":
         return "Кассация"
+    if inst == "Верховный Суд РФ":
+        return "ВС РФ"
     if inst:
         return ""
     url = c["url"] or ""
@@ -65,6 +67,8 @@ def instance_label(c):
     except Exception:  # noqa
         pass
     court = (c["court_name"] if "court_name" in c.keys() else "") or ""
+    if "верховный суд российской" in court.lower():
+        return "ВС РФ"
     return "Кассация" if "кассационн" in court.lower() else ""
 
 
@@ -113,10 +117,9 @@ def collect(db, today=None):
                 desc.append(c["url"])
             side = html.unescape(who).split(": ", 1)[-1].strip()
             stage = instance_label(c)
-            if stage:                     # «Апелляция: ООО «Ромашка» — 33-1234/2026»
-                summary = f"{stage}: {side} — {num}" if side else f"{stage}: {num}"
-            else:
-                summary = f"{'Предв. заседание' if 'предвар' in name.lower() else 'Заседание'}: {num} — {side}"
+            # «Заседание: Ромашка — 2-1234/2026», «Апелляция: Ромашка — 33-1234/2026», «ВС РФ: …»
+            label = stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
+            summary = f"{label}: {side} — {num}" if side else f"{label}: {num}"
             out.append({
                 "uid": f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",
                 "summary": summary, "stage": stage,
@@ -339,8 +342,6 @@ def feed_events(db, minimal=None):
         lines = (e.get("description") or "").split("\n")
         keep = [x for x in lines if x.startswith(("Дело №", "Судья:", "Результат:", "Основание:", "http"))]
         e["description"] = "\n".join(keep)
-        if e["uid"].startswith("hearing-") and not e.get("stage"):
-            e["summary"] = e["summary"].split(" — ", 1)[0]
         out.append(e)
     return out
 

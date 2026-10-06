@@ -336,7 +336,7 @@ class CasesTab(QWidget):
         sizes = {}
         for c in rows:
             sizes[chain_of[c["id"]]] = sizes.get(chain_of[c["id"]], 0) + 1
-        from .display import defendant, natural_key, pastel, short_category, short_parties
+        from .display import defendant, natural_key, pastel, short_category, short_org, short_parties
         # цвет — общий для дел с одинаковым УИД и для всех дел одной цепочки (одно дело в разных инстанциях)
         colors, n = {}, 0
         for c in rows:
@@ -390,7 +390,7 @@ class CasesTab(QWidget):
                 "entry": (c["entry_date"], date_key(c["entry_date"], empty)),
                 "decided": (c["decision_date"], date_key(c["decision_date"], empty)),
                 "result": (c["result"], (c["result"] or "").lower()),
-                "opponent": (c["opponent"] or defendant(c["parties"]), (c["opponent"] or defendant(c["parties"]) or "").lower()),
+                "opponent": (short_org(c["opponent"] or defendant(c["parties"])), (short_org(c["opponent"] or defendant(c["parties"])) or "").lower()),
                 "check": (CHECK_MARKS.get(c["check_status"] or "", ("", None))[0], c["check_status"] or ""),
                 "groups": (", ".join(g for _i, g in groups_of.get(c["id"], [])),
                            ", ".join(g for _i, g in groups_of.get(c["id"], [])).lower() or "~"),

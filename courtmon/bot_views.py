@@ -139,10 +139,10 @@ def defn(c):
     """Сторона ответчика — указывается во всех ответах о делах и заседаниях.
     Порядок: указанная вручную противная сторона → ответчик (адм. ответчик, должник) по сведениям сайта →
     для уголовных дел, материалов и КоАП — лицо, в отношении которого ведётся производство → заявитель."""
-    from .display import PERSON_ROLES, SECOND_SIDE, _split_roles, defendant, initials
+    from .display import PERSON_ROLES, SECOND_SIDE, _split_roles, defendant, initials, short_org
     opp = (c["opponent"] if "opponent" in c.keys() else "") or ""
     if opp.strip():
-        return f"Ответчик: {e(opp.strip())}"
+        return f"Ответчик: {e(short_org(opp))}"
     roles = _split_roles(c["parties"])
     has_def = any(any(r.startswith(x) for x in SECOND_SIDE) for r, _n in roles) or (not roles and " к " in (c["parties"] or ""))
     if has_def:
@@ -427,14 +427,14 @@ def events_text(db, c):
 
 
 def xlsx_cases(cases, title="Дела"):
-    from .display import defendant
+    from .display import defendant, short_org
     wb = Workbook()
     ws = wb.active; ws.title = title[:31]
     ws.append(["Номер дела", "УИД", "Доверитель", "Ответчик", "Суд", "Категория", "Статус", "Состояние",
                "Поступило", "Рассмотрено", "Результат", "Ближайшее заседание", "Стороны", "Ссылка"])
     for c in cases:
         k = c.keys()
-        ws.append([c["number"], c["uid"], c["client"], (c["opponent"] if "opponent" in k else None) or defendant(c["parties"]),
+        ws.append([c["number"], c["uid"], c["client"], short_org((c["opponent"] if "opponent" in k else None) or defendant(c["parties"])),
                    c["court_name"], c["category"], c["status"], c["state"], c["entry_date"], c["decision_date"],
                    c["result"] if "result" in k else "", fmt_dt(c["next_hearing"]), c["parties"], c["url"]])
     for col, w in zip("ABCDEFGHIJKLMN", [20, 28, 24, 24, 36, 24, 18, 16, 12, 12, 40, 18, 50, 40]):

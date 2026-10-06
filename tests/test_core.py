@@ -113,7 +113,7 @@ def test_defendant_always_shown(db):
     cid = add(db)
     monitor.apply_card(db, db.case(cid), sudrf.parse_card(page(), URL), None, download_acts=False)
     c = db.case(cid)
-    assert "Ответчик: ООО Работодатель" in bot_views.defn(c)
+    assert "Ответчик: Работодатель" in bot_views.defn(c)
     db.update_case_fields(cid, opponent="ГУ МВД")
     assert bot_views.defn(db.case(cid)) == "Ответчик: ГУ МВД"
     db.update_case_fields(cid, opponent=None, parties="")

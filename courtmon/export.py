@@ -36,14 +36,14 @@ def export(db, path: Path):
     wb = Workbook()
     wb.remove(wb.active)
     cases = db.cases()
-    from .display import defendant
+    from .display import defendant, short_org
     status = {"ok": "в порядке", "partial": "не полностью", "error": "сбой"}
     _sheet(
         wb, "Реестр дел",
         ["№", "Доверитель", "Ответчик", "Суд", "Номер дела", "УИД", "Категория", "Инстанция",
          "Процессуальный статус", "Состояние", "Поступило", "Рассмотрено", "Результат", "Стороны",
          "Ближайшее заседание", "Примечания", "Ссылка", "Последняя проверка", "Итог проверки"],
-        [(i + 1, c["client"], c["opponent"] or defendant(c["parties"]), c["court_name"], c["number"], c["uid"],
+        [(i + 1, c["client"], short_org(c["opponent"] or defendant(c["parties"])), c["court_name"], c["number"], c["uid"],
           c["category"], c["instance"], c["status"], c["state"], c["entry_date"], c["decision_date"], c["result"],
           c["parties"], c["next_hearing"], c["notes"], c["url"], c["last_checked"],
           status.get(c["check_status"] or "", "") + (f": {c['check_error']}" if c["check_error"] else ""))
