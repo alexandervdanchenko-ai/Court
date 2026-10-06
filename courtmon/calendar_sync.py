@@ -321,13 +321,16 @@ def feed_events(db, minimal=None):
 
 def _gh(session, token, method, path, **kw):
     if not token:
-        raise FeedError("Не указан токен GitHub для публикации календаря (нужно разрешение «Gists: Read and write»).")
+        raise FeedError("Не указан токен GitHub для публикации календаря (классический токен с отметкой «gist» или детализированный "
+                        "с разрешением «Gists: Read and write» в разделе «Account permissions»).")
     r = session.request(method, GH_API + path, timeout=40, headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "CourtMonitor"}, **kw)
     if r.status_code in (401, 403):
-        raise FeedError("GitHub отклонил токен: для календаря по ссылке нужен токен с разрешением «Gists: Read and write» "
-                        "(github.com → Settings → Developer settings → Personal access tokens).")
+        raise FeedError("GitHub отклонил токен: для календаря по ссылке нужен токен с правом на gist — либо классический токен "
+                        "(Tokens (classic) → Generate new token (classic) → отметить «gist»), либо детализированный "
+                        "(Fine-grained tokens → раздел «Account permissions», не «Repository permissions» → "
+                        "«Gists: Read and write»). github.com → Settings → Developer settings → Personal access tokens.")
     return r
 
 
