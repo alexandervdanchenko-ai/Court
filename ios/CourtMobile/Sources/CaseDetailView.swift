@@ -46,6 +46,30 @@ struct CaseDetailView: View {
                         }
                     }
                 }
+                if let ct = c.contacts {
+                    Section {
+                        ForEach(Array((ct.staff ?? []).enumerated()), id: \.offset) { _, p in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text([p.position, p.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — "))
+                                Text([p.room.map { "каб. " + $0 }, p.note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                PhoneLinks(text: p.phone)
+                            }
+                        }
+                        if !(ct.phones ?? []).isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Суд").font(.caption).foregroundStyle(.secondary)
+                                PhoneLinks(text: (ct.phones ?? []).joined(separator: ", "))
+                            }
+                        }
+                        Info("Адрес", ct.address)
+                        if let e = ct.email, !e.isEmpty, let u = URL(string: "mailto:" + e) {
+                            Link(e, destination: u)
+                        }
+                    } header: { Text("Контакты суда и аппарата судьи") } footer: {
+                        Text(ct.updated.map { "Справочник от " + $0 } ?? "")
+                    }
+                }
                 Section {
                     if let w = monitor.watch(c.id) {
                         if let d = w.lastCheck { Info("Проверено с телефона", DateParse.ru(d)) }
@@ -284,6 +308,33 @@ struct AddWritSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+
+/// Телефоны из текста справочника — ссылками для звонка.
+struct PhoneLinks: View {
+    let text: String?
+
+    var phones: [(String, URL)] {
+        (text ?? "").components(separatedBy: CharacterSet(charactersIn: ",;")).compactMap { raw in
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            var digits = t.components(separatedBy: CharacterSet(charactersIn: "доб").union(.letters)).first ?? t
+            digits = digits.filter { $0.isNumber || $0 == "+" }
+            if digits.count == 7 { digits = "+7495" + digits }
+            else if digits.count == 10 { digits = "+7" + digits }
+            else if digits.count == 11, digits.hasPrefix("8") { digits = "+7" + digits.dropFirst() }
+            guard digits.count >= 11, let u = URL(string: "tel:" + digits) else { return nil }
+            return (t, u)
+        }
+    }
+
+    var body: some View {
+        if phones.isEmpty {
+            if let t = text, !t.isEmpty { Text(t).font(.callout) }
+        } else {
+            ForEach(phones, id: \.0) { p in Link(p.0, destination: p.1).font(.callout) }
         }
     }
 }

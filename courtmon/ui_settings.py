@@ -187,6 +187,9 @@ class SettingsTab(QWidget):
         f10.addRow("", self.pb_on)
         self.pb_days = QLineEdit(db.get_setting("phonebook_days", "7")); self.pb_days.setMaximumWidth(60)
         f10.addRow("Обновлять раз в (дней):", self.pb_days)
+        self.pb_moscow = QCheckBox("Все суды г. Москвы (mos-gorsud.ru), а не только суды, в которых есть дела")
+        self.pb_moscow.setChecked(db.get_setting("phonebook_moscow", "1") == "1")
+        f10.addRow("", self.pb_moscow)
         lay.addWidget(g10)
 
         # --- совместная работа ---
@@ -831,6 +834,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("rep_diploma", self.diploma.text().strip())
         self.db.set_setting("phonebook_enabled", "1" if self.pb_on.isChecked() else "0")
         self.db.set_setting("phonebook_days", self.pb_days.text().strip() or "7")
+        self.db.set_setting("phonebook_moscow", "1" if self.pb_moscow.isChecked() else "0")
         self.db.set_setting("gas_login_method", self.gas_method.currentData() or "password")
         self.db.set_setting("esia_login", self.esia_login.text().strip())
         self.db.set_setting("esia_password", self.esia_password.text())

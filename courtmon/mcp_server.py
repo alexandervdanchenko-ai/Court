@@ -302,6 +302,7 @@ def t_find_court(db, a):
 
 def t_court_contacts(db, a):
     from . import phonebook as PB
+    c = None
     if a.get("case_id") or a.get("number"):
         c = _find_case(db, a)
         court = db.court(c["court_id"])
@@ -322,6 +323,8 @@ def t_court_contacts(db, a):
     return _clean({"court": court["name"], "site": court["url"], "address": head.get("address"),
                    "phones": head.get("phones"), "email": head.get("email"),
                    "updated": pb["updated_at"] if pb else None,
+                   "judge": c["judge"] if c is not None else None,
+                   "judge_staff": [PB.describe(e) for e in PB.judge_staff(pb["data"], c["judge"])] if c is not None and pb else None,
                    "entries": [PB.describe(e) for e in entries[:150]],
                    "note": None if pb else "справочник по этому суду ещё не собран (вкладка «Суды» → «Телефонный справочник»)"})
 
@@ -735,7 +738,9 @@ TOOLS = [
     ("list_mos_lk", "Личный кабинет mos-gorsud.ru: поданные документы (kind=docs) или ходатайства об ознакомлении "
                     "(kind=access).", _s({"kind": S, "limit": I}), t_list_mos_lk, True),
     ("find_court", "Поиск суда в справочнике программы по части наименования.", _s({"query": S}, ["query"]), t_find_court, True),
-    ("court_contacts", "Адрес, телефоны и телефонный справочник суда (по наименованию суда или по делу); query — "
+    ("court_contacts", "Адрес, телефоны и телефонный справочник суда (по наименованию суда или по делу; для дела — также "
+                       "судья и его аппарат: помощник, секретарь судебного заседания, телефон, кабинет; суды Москвы — "
+                       "по порталу mos-gorsud.ru); query — "
                        "отбор: фамилия судьи, канцелярия, экспедиция…", _s(dict(CASE, court=S, query=S)),
      t_court_contacts, True),
     ("list_templates", "Шаблоны задач для документов: обращения о нарушениях при движении дела (невыдача исполнительного "

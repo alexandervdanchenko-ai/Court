@@ -105,6 +105,9 @@ class CaseDialog(QDialog):
         self.instance = QComboBox(); self.instance.addItems(INSTANCES)
         self.state = QComboBox(); self.state.addItems(CASE_STATES)
         self.judge = QLineEdit()
+        self.staff = QLabel(""); self.staff.setWordWrap(True); self.staff.setVisible(False)
+        self.staff.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.staff.setToolTip("Из телефонного справочника судов (вкладка «Суды» → «Телефонный справочник судов»)")
         self.parties = QPlainTextEdit(); self.parties.setFixedHeight(70)
         self.parties.setPlaceholderText("Заполняется с сайта; можно дописать предмет спора")
         self.opponent = QLineEdit()
@@ -145,6 +148,7 @@ class CaseDialog(QDialog):
         form.addRow("Вид дела:", self.category)
         form.addRow("Инстанция:", self.instance)
         form.addRow("Судья:", self.judge)
+        form.addRow("", self.staff)
         form.addRow("Стороны, предмет:", self.parties)
         form.addRow("Ответчик:", self.opponent)
         form.addRow("Состояние:", self.state)
@@ -371,6 +375,25 @@ class CaseDialog(QDialog):
             self.client.setFocus()
 
     # ---------- папка дела ----------
+    def _show_staff(self, c):
+        """Контакты суда и аппарата судьи по делу (телефонный справочник судов)."""
+        try:
+            from . import phonebook as PB
+            info = PB.case_contacts(self.db, c)
+        except Exception:  # noqa
+            info = None
+        if not info:
+            self.staff.setVisible(False)
+            return
+        lines = []
+        for e in info["staff"]:
+            lines.append(" — ".join(x for x in (e.get("position"), e.get("name"), e.get("phone"),
+                                                ("каб. " + e["room"]) if e.get("room") else "") if x))
+        if info["phones"]:
+            lines.append("Суд: " + ", ".join(info["phones"]) + (f" · {info['email']}" if info.get("email") else ""))
+        self.staff.setText("\n".join(lines) + (f"\n(справочник от {info['updated']})" if info.get("updated") else ""))
+        self.staff.setVisible(True)
+
     def browse_folder(self):
         from PySide6.QtWidgets import QFileDialog
         from .paths import cases_root
@@ -422,6 +445,7 @@ class CaseDialog(QDialog):
         self.instance.setCurrentText(c["instance"] or INSTANCES[0])
         self.state.setCurrentText(c["state"] or CASE_STATES[0])
         self.judge.setText(c["judge"] or "" if "judge" in c.keys() else "")
+        self._show_staff(c)
         self.parties.setPlainText(c["parties"] or "")
         from .display import defendant
         self.opponent.setText(c["opponent"] or "")

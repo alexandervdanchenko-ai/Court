@@ -65,6 +65,11 @@ def build(db):
         except Exception:  # noqa
             pass
         evs = db.events(cid)
+        try:
+            from . import phonebook as PB
+            contacts = PB.case_contacts(db, c)
+        except Exception:  # noqa
+            contacts = None
         cases.append({
             "g": _g(db, "cases", cid), "id": cid,
             **{k: (c[k] if k in c.keys() else None) for k in (
@@ -73,7 +78,7 @@ def build(db):
                 "check_error", "entry_date", "decision_date", "fi_number", "fi_court")},
             "court": c["court_name"],
             "groups": [groups[g]["name"] for g in members.get(cid, []) if g in groups],
-            "writ": writ, "brief": brief,
+            "writ": writ, "brief": brief, "contacts": contacts,
             "events": [{"date": e["event_date"], "time": e["event_time"], "name": e["name"], "result": e["result"],
                         "place": e["place"] if "place" in e.keys() else None} for e in evs[-EVENTS_LIMIT:]],
             "events_total": len(evs),

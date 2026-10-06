@@ -8,10 +8,15 @@
 выделяются подразделения, должности, ФИО, телефоны и кабинеты; вложенные файлы (если справочник опубликован
 документом или изображением) показываются ссылками.
 
+Суды общей юрисдикции г. Москвы (Московский городской суд и районные суды) размещены разделами портала
+mos-gorsud.ru — их сведения (контакты, судьи, аппараты судей: помощники и секретари судебных заседаний) собираются
+модулем phonebook_mos. По умолчанию в справочник включаются все суды г. Москвы, а не только суды с делами.
+
 Справочник обновляется по кнопке и автоматически (по умолчанию раз в 7 дней, если окно браузера открыто).
 В Telegram эти сведения и уведомления об их обновлении не отправляются.
 """
 import json
+import os
 import re
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
@@ -167,9 +172,67 @@ def _entry(section, name="", position="", phone="", room="", note=""):
     return {"section": section, "name": name, "position": position, "phone": phone, "room": room, "note": note}
 
 
+def pos_from_head(head):
+    """Должность по заголовку столбца: «ФИО помощника судьи» -> «Помощник судьи»."""
+    h = (head or "").lower()
+    if "секретар" in h:
+        return "Секретарь судебного заседания" if "заседан" in h or "судебн" in h else "Секретарь"
+    if "помощник" in h:
+        return "Помощник председателя суда" if "председател" in h else "Помощник судьи"
+    if re.search(r"председател", h):
+        return "Председатель суда" if "заместител" not in h else "Заместитель председателя суда"
+    if re.search(r"судь[яиюей]|судей", h):
+        return "Судья"
+    return re.sub(r"(?i)\bф\.?\s*и\.?\s*о\.?\b|фамилия,?\s*имя,?\s*отчество", "", head or "").strip(" ,.:")
+
+
+def _fio_cell(text):
+    """ФИО, если ячейка состоит в основном из ФИО (возможно, с телефоном или должностью)."""
+    m = FIO_RE.search(text or "")
+    if not m:
+        return ""
+    rest = _strip_phones(text[:m.start()] + text[m.end():])
+    return re.sub(r"\s+", " ", m.group(0)).strip() if len(rest) <= 40 else ""
+
+
+def _multi_person(texts, heads, hmap, section):
+    """Строка таблицы с несколькими сотрудниками («судья — помощник — секретарь — телефон — кабинет»):
+    отдельная запись на каждого с общими телефоном и кабинетом. None — в строке не больше одного ФИО."""
+    people = [(i, _fio_cell(t)) for i, t in enumerate(texts) if t and hmap.get(i) not in ("phone", "room")]
+    people = [(i, n) for i, n in people if n]
+    if len(people) < 2:
+        return None
+    phone, room, note = [], "", []
+    for i, t in enumerate(texts):
+        if not t or any(i == j for j, _ in people):
+            continue
+        if hmap.get(i) == "phone" or phones_in(t):
+            phone += phones_in(t) or [t]
+        elif hmap.get(i) == "room" or ROOM_RE.match(t):
+            room = re.sub(r"(?i)^каб(?:инет)?\.?\s*№?\s*", "", t)
+        else:
+            note.append(t)
+    defaults = ["Судья", "Помощник судьи", "Секретарь судебного заседания"]
+    out = []
+    head_name = ""
+    for k, (i, name) in enumerate(people):
+        cell = texts[i]
+        own = ", ".join(phones_in(cell))
+        extra = _strip_phones(cell.replace(name, " "))
+        pos = (pos_from_head(heads[i]) if i < len(heads) and heads[i] else "") or extra or \
+            (defaults[k] if len(people) <= 3 else "")
+        if k == 0 and re.search(r"(?i)судья|председател", pos):
+            head_name = name
+        out.append(_entry(section, name, pos, own or ", ".join(phone), room, ", ".join(note)))
+    if head_name:
+        for e in out:
+            e["section"] = f"Аппарат судьи {head_name}"
+    return out
+
+
 def _table_entries(table, section):
     out = []
-    hmap = {}
+    hmap, heads = {}, []
     for tr in _own_rows(table):
         cells = tr.find_all(["td", "th"], recursive=False)
         texts = [_t(c) for c in cells]
@@ -177,8 +240,13 @@ def _table_entries(table, section):
             continue
         if not hmap and (tr.find("th") or _header_map(texts)) and not phones_in(" ".join(texts)):
             hmap = _header_map(texts)
-            if hmap:
+            if hmap or (tr.find("th") and not any(_fio_cell(x) for x in texts)):
+                heads = texts
                 continue
+        many = _multi_person(texts, heads, hmap, section)
+        if many:
+            out += many
+            continue
         filled = [x for x in texts if x]
         if len(filled) == 1 and not phones_in(filled[0]) and not FIO_RE.search(filled[0]):
             if len(filled[0]) <= 200:
@@ -250,8 +318,133 @@ def _text_entries(el, section):
     return out
 
 
-def parse_page(html, url, title=""):
-    """Страница сайта суда: {'title', 'url', 'entries', 'files'}."""
+LABEL_RE = re.compile(r"^\s*([А-ЯЁA-Zа-яё][^:]{1,80}?)\s*:\s*(.*)$")
+PHONE_LABEL = re.compile(r"^(?:тел|телефон|факс|т\.|контактный тел|номер тел)", re.I)
+ROOM_LABEL = re.compile(r"^(?:каб|кабинет|комнат|№\s*каб|зал)", re.I)
+MAIL_LABEL = re.compile(r"^(?:e-?mail|эл|электронн|почта)", re.I)
+HEAD_ROLE = re.compile(r"судья|председател", re.I)
+MEMBER_ROLE = re.compile(r"помощник|секретар|консультант|специалист|администратор|делопроизвод", re.I)
+
+
+def _is_member(pos):
+    return bool(MEMBER_ROLE.search(pos or ""))
+
+
+def _is_head(pos):
+    return not _is_member(pos) and bool(HEAD_ROLE.search(pos or ""))
+
+
+def card_entries(el, section=""):
+    """Сотрудники, опубликованные «карточками»: ФИО судьи, затем строки «Помощник судьи: ФИО», «Секретарь судебного
+    заседания: ФИО», «Телефон: …», «Кабинет: …». Помощники и секретари относятся к аппарату своего судьи."""
+    lines = [re.sub(r"\s+", " ", x).strip() for x in el.get_text("\n").split("\n")]
+    lines = [x for x in lines if x]
+    out = []
+    st = {"group": None, "last": None, "pending": None, "prev": "", "section": section}
+
+    def close():
+        g = st["group"]
+        st["group"] = None
+        if not g:
+            return
+        es = ([g["head"]] if g["head"] else []) + g["members"]
+        shared = g["phone"] or ([g["head"]["phone"]] if g["head"] and g["head"]["phone"] else [])
+        for e in es:
+            if not e["phone"] and shared and g["members"]:
+                e["phone"] = ", ".join(shared)
+                e["note"] = ", ".join(filter(None, [e["note"], "телефон аппарата судьи"]))
+            if not e["room"] and g["room"]:
+                e["room"] = g["room"]
+            if g["head"] and g["members"] and _is_head(g["head"]["position"] or "судья"):
+                e["section"] = f"Аппарат судьи {g['head']['name']}"
+        out.extend(es)
+
+    def place(e):
+        if _is_member(e["position"]):
+            if st["group"] is not None:
+                st["group"]["members"].append(e)
+            else:
+                out.append(e)
+        else:
+            close()
+            st["group"] = {"head": e, "members": [], "phone": [], "room": ""}
+        st["last"] = e
+
+    def flush():
+        if st["pending"] is not None:
+            e, st["pending"] = st["pending"], None
+            place(e)
+
+    for line in lines:
+        m = LABEL_RE.match(line)
+        label, val = (m.group(1).strip(), m.group(2).strip()) if m else ("", line)
+        ph = phones_in(line)
+        p = st["pending"]
+        if p is not None and not label and not ph and not FIO_RE.search(line) and len(line) <= 120 \
+                and POSITION_WORDS.search(line):
+            p["position"] = line.rstrip(":")
+            flush()
+            continue
+        flush()
+        last, g = st["last"], st["group"]
+        if (label and PHONE_LABEL.match(label)) or (not label and ph and len(_strip_phones(line)) < 4):
+            if not ph:
+                continue
+            if last is not None and not last["phone"]:
+                last["phone"] = ", ".join(ph)
+            elif g is not None:
+                g["phone"] += ph
+            else:
+                out.append(_entry(st["section"], "", st["prev"], ", ".join(ph)))
+            continue
+        if label and ROOM_LABEL.match(label):
+            room = re.sub(r"(?i)^№\s*", "", val)
+            if last is not None and not last["room"]:
+                last["room"] = room
+            elif g is not None:
+                g["room"] = room
+            continue
+        if label and MAIL_LABEL.match(label):
+            if last is not None and EMAIL_RE.search(val):
+                last["note"] = ", ".join(filter(None, [last["note"], EMAIL_RE.search(val).group(0)]))
+            continue
+        name = _fio_cell(val) if label else ""
+        if label and name and (_is_member(label) or _is_head(label)):
+            place(_entry(st["section"], name, pos_from_head(label) or label, ", ".join(phones_in(val))))
+            continue
+        name = _fio_cell(line)
+        if name and re.match(r"(?i)аппарат|состав", _strip_phones(line.replace(name, " ")).strip(" ,;:–—-")):
+            close()                              # «Аппарат судьи Иванова И.И.» — заголовок группы
+            st["section"], st["last"] = line.rstrip(":").strip(), None
+            continue
+        if name:
+            rest = _strip_phones(line.replace(name, " ")).strip(" ,;:–—-")
+            e = _entry(st["section"], name, rest, ", ".join(ph))
+            if rest:
+                place(e)
+            else:
+                st["pending"] = e
+            continue
+        if ph:                                   # «Канцелярия по гражданским делам — 8 (495) …»
+            close()
+            text = _strip_phones(line)
+            out.append(_entry(st["section"], "", text or st["prev"], ", ".join(ph)))
+            st["last"] = None
+            continue
+        if len(line) <= 150 and (line.endswith(":") or (line.isupper() and len(line) > 3)
+                                 or re.search(r"(?i)состав|коллеги|отдел|канцеляр|аппарат|руководств", line)):
+            close()
+            st["section"] = line.rstrip(":").strip()
+            st["last"] = None
+        st["prev"] = line.rstrip(":").strip() if len(line) <= 150 else ""
+    flush()
+    close()
+    return out
+
+
+def parse_page(html, url, title="", cards=False):
+    """Страница сайта суда: {'title', 'url', 'entries', 'files'}. cards — сотрудники опубликованы карточками
+    (портал mos-gorsud.ru): помощники и секретари относятся к аппарату своего судьи."""
     soup = BeautifulSoup(html or "", "lxml")
     for x in soup(["script", "style", "noscript"]):
         x.decompose()
@@ -281,7 +474,7 @@ def parse_page(html, url, title=""):
         entries += es
     for table in root.find_all("table"):
         table.decompose()
-    entries += _text_entries(root, "")
+    entries += card_entries(root, "") if cards else _text_entries(root, "")
     # повторы (одна и та же строка в двух местах страницы)
     seen, uniq = set(), []
     for e in entries:
@@ -292,9 +485,14 @@ def parse_page(html, url, title=""):
 
 
 # ---------- обход сайта ----------
-def collect(fetch, court_url, max_pages=MAX_PAGES, say=None):
-    """Сведения о суде. fetch(url) -> (html, итоговый адрес). Возвращает словарь для сохранения."""
+def collect(fetch, court_url, max_pages=MAX_PAGES, say=None, judges=()):
+    """Сведения о суде. fetch(url) -> (html, итоговый адрес). Возвращает словарь для сохранения.
+    Суды г. Москвы (портал mos-gorsud.ru) — см. phonebook_mos."""
     say = say or (lambda _m: None)
+    from .mosgorsud import is_mos
+    if is_mos(court_url):
+        from . import phonebook_mos
+        return phonebook_mos.collect(fetch, court_url, say=say, judges=judges)
     root = site_root(court_url)
     if not root:
         raise ValueError("не указан адрес сайта суда")
@@ -381,11 +579,34 @@ def describe(e):
 
 # ---------- хранение ----------
 def courts_with_cases(db):
-    """Суды (sudrf.ru), в которых есть дела: [(id, наименование, адрес сайта, число дел)]."""
+    """Суды справочника: [(id, наименование, адрес сайта, число дел)] — суды на сайтах sudrf.ru, в которых есть дела,
+    суды г. Москвы на портале mos-gorsud.ru, в которых есть дела, и (настройка «phonebook_moscow», по умолчанию
+    включена) все суды общей юрисдикции г. Москвы — адрес раздела суда без дел может быть ещё не известен (''),
+    он находится при обновлении справочника. Сначала суды с делами."""
     rows = db.conn.execute(
-        "SELECT co.id, co.name, co.url, co.platform, COUNT(ca.id) AS n FROM courts co JOIN cases ca ON ca.court_id = co.id "
-        "GROUP BY co.id ORDER BY co.name").fetchall()
-    return [(r["id"], r["name"], r["url"], r["n"]) for r in rows if (r["platform"] or "sudrf") == "sudrf" and r["url"]]
+        "SELECT co.id, co.name, co.url, co.platform, co.region, COUNT(ca.id) AS n FROM courts co "
+        "LEFT JOIN cases ca ON ca.court_id = co.id GROUP BY co.id ORDER BY co.name").fetchall()
+    all_moscow = db.get_setting("phonebook_moscow", "1") == "1"
+    out = []
+    for r in rows:
+        platform = r["platform"] or "sudrf"
+        if platform == "sudrf" and r["url"] and r["n"]:
+            out.append((r["id"], r["name"], r["url"], r["n"]))
+        elif platform == "mos-gorsud" and ((r["url"] and r["n"]) or (all_moscow and r["region"] == "г. Москва")):
+            out.append((r["id"], r["name"], r["url"] or "", r["n"]))
+    out.sort(key=lambda x: (0 if x[3] else 1, x[1]))
+    return out
+
+
+def judges_of(db, court_id):
+    """Ключи судей (judge_key), у которых есть наши дела в этом суде."""
+    return {judge_key(r[0]) for r in db.conn.execute(
+        "SELECT judge FROM cases WHERE court_id = ? AND COALESCE(judge, '') != ''", (court_id,))} - {""}
+
+
+def is_moscow(db, court_id):
+    r = db.conn.execute("SELECT platform FROM courts WHERE id = ?", (court_id,)).fetchone()
+    return r is not None and r[0] == "mos-gorsud"
 
 
 def load(db, court_id):
@@ -468,10 +689,22 @@ def refresh(db, port, courts=None, say=None, launch=False):
     ok = errors = changed = 0
     with ch.background_tab() as tab:
         fetch = browser_fetcher(tab)
+        found = None
         for i, (cid, name, url) in enumerate(courts):
             say(f"{i + 1} из {len(courts)}: {name}…")
             try:
-                data = collect(fetch, url, say=lambda m, n=name: say(f"{i + 1} из {len(courts)}: {n} — {m}"))
+                if not url and is_moscow(db, cid):
+                    from . import phonebook_mos as M
+                    if found is None:
+                        say("поиск разделов судов на портале mos-gorsud.ru…")
+                        found = M.discover(fetch)
+                    url = M.resolve(fetch, name, found)
+                    if not url:
+                        raise RuntimeError("раздел суда на портале mos-gorsud.ru не найден")
+                    db.conn.execute("UPDATE courts SET url = ? WHERE id = ? AND COALESCE(url, '') = ''", (url, cid))
+                    db.conn.commit()
+                data = collect(fetch, url, say=lambda m, n=name: say(f"{i + 1} из {len(courts)}: {n} — {m}"),
+                               judges=judges_of(db, cid))
                 if not data["pages"] and not data["header"].get("phones"):
                     raise RuntimeError("на сайте не найдено страниц с телефонами")
                 changed += len(save(db, cid, data))
@@ -481,6 +714,60 @@ def refresh(db, port, courts=None, say=None, launch=False):
                 errors += 1
     db.set_setting("phonebook_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
     return ok, errors, changed
+
+
+def judge_staff(data, judge):
+    """Записи справочника о судье и его аппарате (помощник, секретарь судебного заседания)."""
+    k = judge_key(judge)
+    if not k:
+        return []
+    out = []
+    for e in all_entries(data):
+        sec = e.get("section") or ""
+        own = same_judge(e.get("name", ""), judge)
+        app = sec.startswith("Аппарат судьи") and same_judge(re.sub(r"^Аппарат судьи\s+", "", sec), judge)
+        if own or app:
+            out.append(e)
+    seen, uniq = set(), []
+    for e in out:
+        key = (e.get("name"), e.get("position"), e.get("phone"))
+        if key not in seen:
+            seen.add(key); uniq.append(e)
+    uniq.sort(key=lambda e: 0 if judge_key(e.get("name", "")) == k else 1)
+    return uniq
+
+
+def same_judge(a, b):
+    """Одно лицо с учётом падежа фамилии в заголовках («Аппарат судьи Ивановой И.И.» и «Иванова И.И.»)."""
+    ka, kb = judge_key(a), judge_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    (sa, ia), (sb, ib) = ka.split(" "), kb.split(" ")
+    if ia != ib:
+        return False
+    n = len(os.path.commonprefix([sa, sb]))
+    return n >= 4 and n >= min(len(sa), len(sb)) - 2
+
+
+def case_contacts(db, c):
+    """Контакты суда по делу: {'court', 'site', 'address', 'phones', 'email', 'staff', 'updated'} или None."""
+    if c is None or not c["court_id"]:
+        return None
+    pb = load(db, c["court_id"])
+    if not pb or not pb.get("data"):
+        return None
+    data = pb["data"]
+    h = data.get("header") or {}
+    judge = c["judge"] if "judge" in c.keys() else ""
+    staff = [{k: e.get(k, "") for k in ("name", "position", "phone", "room", "note")} for e in judge_staff(data, judge)]
+    if not (h.get("phones") or staff):
+        return None
+    court = db.court(c["court_id"])
+    return {"court": court["name"] if court else "", "site": data.get("site", ""), "address": h.get("address", ""),
+            "phones": h.get("phones") or [], "email": h.get("email", ""), "staff": staff[:12],
+            "updated": pb.get("updated_at", "")}
 
 
 def judge_key(name):

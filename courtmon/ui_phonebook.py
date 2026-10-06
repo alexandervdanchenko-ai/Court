@@ -58,8 +58,9 @@ class PhonebookWindow(QWidget):
         rl.addWidget(self.header); rl.addWidget(self.find); rl.addWidget(self.table)
         split = QSplitter(Qt.Horizontal); split.addWidget(self.courts); split.addWidget(right); split.setSizes([330, 970])
         lay = QVBoxLayout(self)
-        note = QLabel("Сведения берутся с официальных сайтов судов в окне браузера программы (том же, что и для ГАС "
-                      "«Правосудие») и обновляются автоматически раз в неделю, пока это окно браузера открыто. "
+        note = QLabel("Сведения берутся с официальных сайтов судов (sudrf.ru; суды г. Москвы — портал mos-gorsud.ru: "
+                      "контакты, судьи, аппараты судей — помощники и секретари) в окне браузера программы (том же, что "
+                      "и для ГАС «Правосудие») и обновляются автоматически раз в неделю, пока это окно браузера открыто. "
                       "Двойной щелчок по строке — скопировать её. Судьи, у которых есть наши дела, выделены.")
         note.setWordWrap(True)
         lay.addWidget(note); lay.addLayout(btns); lay.addWidget(self.state); lay.addWidget(split)
@@ -88,8 +89,9 @@ class PhonebookWindow(QWidget):
             r = PB.load(self.db, cid)
             self.rows[cid] = (name, url, n, r)
             count = len(PB.all_entries(r["data"])) if r and r.get("data") else 0
-            it = QListWidgetItem(f"{name}\n   дел: {n}; " + (f"записей: {count}, обновлено {r['updated_at']}" if r and r.get("updated_at")
-                                                               else "сведения ещё не загружены"))
+            it = QListWidgetItem(f"{name}\n   " + (f"дел: {n}; " if n else "дел нет; ")
+                                 + (f"записей: {count}, обновлено {r['updated_at']}" if r and r.get("updated_at")
+                                    else "сведения ещё не загружены"))
             it.setData(Qt.UserRole, cid)
             if not r or not r.get("updated_at"):
                 it.setForeground(QBrush(QColor("#888888")))
@@ -163,7 +165,7 @@ class PhonebookWindow(QWidget):
         name, url, n, r = self.rows.get(cid, ("", "", 0, None))
         data = (r or {}).get("data") or {}
         h = data.get("header") or {}
-        site = data.get("site") or PB.site_root(url)
+        site = data.get("site") or (url if PB.is_moscow(self.db, cid) else PB.site_root(url))
         parts = [f"<b style='font-size:14px'>{_h(name)}</b> — дел в реестре: {n}",
                  f"Сайт: <a href='{_h(site)}'>{_h(site)}</a>"]
         if h.get("address"):
@@ -213,7 +215,7 @@ class PhonebookWindow(QWidget):
         if cid in (None, ALL):
             return
         name, url, _n, r = self.rows[cid]
-        site = ((r or {}).get("data") or {}).get("site") or PB.site_root(url)
+        site = ((r or {}).get("data") or {}).get("site") or (url if PB.is_moscow(self.db, cid) else PB.site_root(url))
         if site:
             QDesktopServices.openUrl(QUrl(site))
 
@@ -278,6 +280,7 @@ def open_window(db, service, parent=None, court_id=None):
         if host is not None:
             host._phonebook_window = w
     if court_id is not None and not w.select_court(court_id):
-        w.state.setText("По этому суду справочник не ведётся (сведения собираются для судов на сайтах sudrf.ru).")
+        w.state.setText("По этому суду справочник не ведётся (сведения собираются по судам с делами на сайтах sudrf.ru "
+                                 "и по судам г. Москвы на портале mos-gorsud.ru).")
     w.show(); w.raise_(); w.activateWindow()
     return w

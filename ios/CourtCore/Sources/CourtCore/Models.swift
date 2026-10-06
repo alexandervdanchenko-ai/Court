@@ -54,12 +54,13 @@ public struct Snapshot: Codable {
         public var deadlines: [Deadline]?
         public var plan: [PlanItem]?
         public var writs: [WritRecord]?
+        public var contacts: Contacts?
 
         enum CodingKeys: String, CodingKey {
             case g, rid = "id", number, uid, url, client, status, state, instance, category, judge, parties, opponent,
                  next_hearing, result, notes, monitored, last_checked, check_status, check_error, entry_date,
                  decision_date, fi_number, fi_court, court, groups, writ, brief, events, events_total, acts,
-                 deadlines, plan, writs
+                 deadlines, plan, writs, contacts
         }
 
         public var shortNumber: String {
@@ -68,6 +69,25 @@ public struct Snapshot: Codable {
         }
         public var isArchive: Bool { (state ?? "") == "Архив" }
         public var hearingDate: Date? { DateParse.any(next_hearing) }
+    }
+
+    /// Контакты суда и аппарата судьи по делу (телефонный справочник судов программы на компьютере).
+    public struct Contacts: Codable, Hashable {
+        public var court: String?
+        public var site: String?
+        public var address: String?
+        public var phones: [String]?
+        public var email: String?
+        public var staff: [Person]?
+        public var updated: String?
+    }
+
+    public struct Person: Codable, Hashable {
+        public var name: String?
+        public var position: String?
+        public var phone: String?
+        public var room: String?
+        public var note: String?
     }
 
     public struct Writ: Codable, Hashable {
