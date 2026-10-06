@@ -47,6 +47,27 @@ def _utc(dt):
     return dt.replace(tzinfo=MSK).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def instance_label(c):
+    """«Апелляция» или «Кассация» для заседаний вышестоящих инстанций, иначе ''."""
+    inst = (c["instance"] if "instance" in c.keys() else "") or ""
+    if inst == "Апелляция":
+        return "Апелляция"
+    if inst in ("Кассация", "Верховный Суд РФ"):
+        return "Кассация"
+    if inst:
+        return ""
+    url = c["url"] or ""
+    try:
+        from . import mosgorsud as MG
+        if MG.is_mos(url):
+            s = MG.section_of(url)
+            return "Апелляция" if s.startswith("appeal") else "Кассация" if s.startswith("cassation") else ""
+    except Exception:  # noqa
+        pass
+    court = (c["court_name"] if "court_name" in c.keys() else "") or ""
+    return "Кассация" if "кассационн" in court.lower() else ""
+
+
 def collect(db, today=None):
     """Список событий календаря: [{uid, kind, summary, start, end|all_day, location, description, alarms}]."""
     from .bot_views import defn, hall
@@ -90,10 +111,15 @@ def collect(db, today=None):
                 desc.append(f"Результат: {result}")
             if c["url"]:
                 desc.append(c["url"])
+            side = html.unescape(who).split(": ", 1)[-1].strip()
+            stage = instance_label(c)
+            if stage:                     # «Апелляция: ООО «Ромашка» — 33-1234/2026»
+                summary = f"{stage}: {side} — {num}" if side else f"{stage}: {num}"
+            else:
+                summary = f"{'Предв. заседание' if 'предвар' in name.lower() else 'Заседание'}: {num} — {side}"
             out.append({
                 "uid": f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",
-                "summary": f"{'Предв. заседание' if 'предвар' in name.lower() else 'Заседание'}: {num} — "
-                           f"{html.unescape(who).split(': ', 1)[-1]}",
+                "summary": summary, "stage": stage,
                 "start": dt, "end": dt + timedelta(hours=1),
                 "location": court_short(c["court_name"] or "") + (f", {h}" if h else ""),
                 "description": "\n".join(x for x in desc if x),
@@ -313,7 +339,7 @@ def feed_events(db, minimal=None):
         lines = (e.get("description") or "").split("\n")
         keep = [x for x in lines if x.startswith(("Дело №", "Судья:", "Результат:", "Основание:", "http"))]
         e["description"] = "\n".join(keep)
-        if e["uid"].startswith("hearing-"):
+        if e["uid"].startswith("hearing-") and not e.get("stage"):
             e["summary"] = e["summary"].split(" — ", 1)[0]
         out.append(e)
     return out

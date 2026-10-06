@@ -111,3 +111,20 @@ def test_calendar_feed(tmp_path, monkeypatch):
     assert s.calls[-1][0] == "PATCH" and "Сидоров" in s.content.replace("\r\n ", "")
     CAL.rotate_feed(db, s)
     assert [c[0] for c in s.calls[-2:]] == ["DELETE", "POST"]
+
+
+def test_feed_titles_for_appeal_and_cassation(tmp_path):
+    """Заседания апелляции и кассации: «Апелляция: <ответчик> — <номер>» (в том числе в сокращённом календаре)."""
+    from courtmon import calendar_sync as CAL
+    from courtmon.db import Database
+    db = Database(tmp_path / "t.db")
+    court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
+    for num, inst in (("33-100/2026", "Апелляция"), ("8Г-200/2026", "Кассация"), ("2-300/2026", "Первая инстанция")):
+        db.conn.execute("INSERT INTO cases(category, court_id, number, instance, opponent, next_hearing, monitored) "
+                        "VALUES ('Гражданское', ?, ?, ?, 'ООО «Ромашка»', '2099-01-10 10:00', 1)", (court, num, inst))
+    db.conn.commit()
+    for minimal in (True, False):
+        titles = sorted(e["summary"] for e in CAL.feed_events(db, minimal=minimal) if e["uid"].startswith("hearing-"))
+        assert "Апелляция: ООО «Ромашка» — 33-100/2026" in titles
+        assert "Кассация: ООО «Ромашка» — 8Г-200/2026" in titles
+        assert any(t.startswith("Заседание: 2-300/2026") for t in titles)
