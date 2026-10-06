@@ -1038,7 +1038,8 @@ class CasesTab(QWidget):
         w.input.setPlainText(f"Подготовь или дополни сводку «Анализ дела.md» по делу № {num} (case_id {cid}): вызови "
                              "brief_status, прочитай только новые и изменённые файлы и судебные акты, дополни сводку и "
                              "сохрани её через save_brief; план действий к ближайшему заседанию запиши через "
-                             "set_hearing_plan.")
+                             "set_hearing_plan; сведения о сторонах из материалов внеси в карточку «Стороны спора» "
+                             "через set_party (дополняя имеющиеся записи, без выдумывания недостающего).")
         w.ask()
 
     def ai_document(self):
@@ -1595,6 +1596,11 @@ class MainWindow(QMainWindow):
         m.addAction(icons.icon("refresh"), "Проверить все дела", self.cases_tab.check_all)
         m.addAction(icons.icon("update"), "Проверить обновления", self.check_updates)
         m.addSeparator()
+        self.tray_notify_action = m.addAction("Всплывающие уведомления")
+        self.tray_notify_action.setCheckable(True)
+        self.tray_notify_action.setChecked(self.tray_notify_on())
+        self.tray_notify_action.toggled.connect(self._toggle_tray_notify)
+        m.addSeparator()
         m.addAction(icons.icon("exit"), "Выход", self.quit_app)
         self.tray.setContextMenu(m)
         self.tray.activated.connect(lambda r: self.show_normal() if r == QSystemTrayIcon.Trigger else None)
@@ -1604,9 +1610,21 @@ class MainWindow(QMainWindow):
         self.svc.update_available.connect(self._update_found)
         self.setWindowIcon(self.tray.icon())
 
-    def _toast(self, title, text):
+    def tray_notify_on(self):
+        return self.db.get_setting("tray_notify", "0") == "1"
+
+    def _toast(self, title, text, timeout=10000):
+        """Всплывающее уведомление в трее — только если оно включено (Настройки → Windows или меню значка в трее)."""
+        if not self.tray_notify_on():
+            return
         from PySide6.QtWidgets import QSystemTrayIcon
-        self.tray.showMessage(title, text, QSystemTrayIcon.Information, 10000)
+        self.tray.showMessage(title, text, QSystemTrayIcon.Information, timeout)
+
+    def _toggle_tray_notify(self, on):
+        self.db.set_setting("tray_notify", "1" if on else "0")
+        self.statusBar().showMessage("Уведомления в трее " + ("включены" if on else "выключены"), 5000)
+        if getattr(self, "settings_tab", None) is not None and hasattr(self.settings_tab, "win_notify"):
+            self.settings_tab.win_notify.setChecked(on)
 
     def check_updates(self):
         from .ui_update import check_now
@@ -1677,9 +1695,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QSystemTrayIcon
         self._pending_update = info
         self.db.set_setting("update_notified", str(info["build"]))
-        self.tray.showMessage("Доступна новая версия программы",
-                              f"Версия {info['version']} (сборка {info['build']}). Нажмите здесь, чтобы обновить.",
-                              QSystemTrayIcon.Information, 15000)
+        self._toast("Доступна новая версия программы",
+                    f"Версия {info['version']} (сборка {info['build']}). Нажмите здесь, чтобы обновить.", 15000)
         self.statusBar().showMessage(f"Доступна новая версия {info['version']} — меню значка в трее → «Проверить обновления»")
 
     def _tray_clicked(self):

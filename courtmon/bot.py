@@ -614,14 +614,14 @@ class Bot:
                 res = run_checks(ids)
                 ldb = Database(db_path())      # своё соединение с базой для этого потока
                 broadcast_changes(self.api, ldb, res)
-                msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(res['changes'])}."
+                from .bot_views import SERVICE_KINDS
+                real = [x for x in res["changes"] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
+                msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(real)}."
                 if res["need_card"]:
                     names = [monitor.case_label(x) for x in (ldb.case(i) for i in res["need_card"]) if x]
                     msg += ("\nНе удалось открыть карточку на сайте суда (нужна ссылка на страницу дела — "
                             "укажите её в карточке дела в программе):\n" + "\n".join(f"– {e(n)}" for n in names[:10]))
-                if res["errors"]:
-                    msg += "\nОшибки:\n" + "\n".join("• " + e(x) for x in res["errors"][:10])
-                self.api.send(cid, msg)
+                self.api.send(cid, msg)          # сбои проверки — в журнале программы, не в Telegram
             except Exception:
                 log(traceback.format_exc())
             finally:
@@ -1129,15 +1129,21 @@ def broadcast_changes(api, db, res):
     """Немедленные уведомления: по каждому делу — ДЕЛО (ссылка), ответчик и перечень изменений."""
     if not res.get("changes"):
         return
+    from .bot_views import SERVICE_KINDS
     items = []
     for x in res["changes"]:
         cid = x[4] if len(x) > 4 else None
         kind, _, text = (x[2] or "").partition(": ")
+        if text and kind in SERVICE_KINDS:
+            continue                     # сбой/восстановление проверки — только в журнале программы
         items.append((cid, kind if text else None, text or x[2]))
-    lines = ["<b>Изменения</b>"] + grouped_changes(db, items)
+    body = grouped_changes(db, items)
     # изменения по делам, которые не удалось сопоставить с реестром
-    lines += [f"– {e(x[0])}: {e(x[2])}" for x in res["changes"] if len(x) <= 4 or not x[4]]
-    text = "\n".join(lines)
+    body += [f"– {e(x[0])}: {e(x[2])}" for x in res["changes"] if (len(x) <= 4 or not x[4])
+             and (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
+    if not body:
+        return
+    text = "\n".join(["<b>Изменения</b>"] + body)
     for chat_id in db.tg_recipients():
         try:
             api.send(chat_id, text)

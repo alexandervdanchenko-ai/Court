@@ -163,3 +163,74 @@ def test_parties_switch_after_edit(tmp_path, monkeypatch):
     w.list.setCurrentRow(row_b); app.processEvents()            # раньше — RuntimeError: QListWidgetItem already deleted
     assert w.current == b and P.get(db, a)["phone"] == "+7 900 000-00-00"
     w.close()
+
+
+def test_bot_messages_without_check_failures(tmp_path, monkeypatch):
+    from courtmon import bot, bot_views, monitor
+    db, court = _db(tmp_path)
+    cid = _case(db, court, "2-11/2026", "Иванов", "ООО «Ромашка»")
+    sent = []
+
+    class Api:
+        def send(self, chat, text, **k):
+            sent.append(text)
+    monkeypatch.setattr(db, "tg_recipients", lambda: [1])
+    fail = monitor.record_check(db, cid, monitor.CHECK_ERROR, "сайт не отвечает")
+    bot.broadcast_changes(Api(), db, {"changes": [("2-11/2026", "Иванов", fail[0], "", cid)]})
+    assert sent == []                                       # только сбой — сообщение не отправляется
+    bot.broadcast_changes(Api(), db, {"changes": [("2-11/2026", "Иванов", fail[0], "", cid),
+                                                  ("2-11/2026", "Иванов", "Назначено заседание: 10.11.2026", "", cid)]})
+    assert len(sent) == 1 and "Сбой" not in sent[0] and "10.11.2026" in sent[0]
+    text = bot_views.summary_text(db)
+    assert "Сбои проверки" not in text
+    assert "не отвечал" not in bot_views.case_card(db, db.case(cid))
+
+
+def test_judge_from_acts(tmp_path):
+    from courtmon import judges as J
+    db, court = _db(tmp_path)
+    cid = _case(db, court, "33-1/2026", "Иванов", "", instance="Апелляция")
+    p1 = tmp_path / "решение.txt"; p1.write_text("Решение. Судья Петрова А.А.", encoding="utf-8")
+    p2 = tmp_path / "опр.txt"
+    p2.write_text("в составе председательствующего судьи Птицыной Н.С., судей Олюниной М.В., Ефимовой И.Е., "
+                  "заслушав по докладу судьи Олюниной М.В.", encoding="utf-8")
+    db.conn.execute("INSERT INTO acts(case_id, name, url, saved_path) VALUES (?, 'Решение от 01.02.2026', 'u1', ?)", (cid, str(p1)))
+    db.conn.execute("INSERT INTO acts(case_id, name, url, saved_path) VALUES (?, 'Определение суда апелляционной инстанции', 'u2', ?)",
+                    (cid, str(p2)))
+    db.conn.commit()
+    assert J.fill_missing(db) == [(cid, "Олюнина М.В.", "докладчик")]
+    assert db.case(cid)["judge"] == "Олюнина М.В."
+    assert J.from_info({"Судья-докладчик": "Медведева Е.А."}) == "Медведева Е.А."
+    assert J.nominative("Островского А.В.") == "Островский А.В."
+
+
+def test_doc_text_utf16():
+    from courtmon.mcp_server import doc_text
+    import tempfile
+    from pathlib import Path
+    body = "по докладу судьи Олюниной М.В. дело № 02-6633/2025 «Ромашка»".encode("utf-16le")
+    p = Path(tempfile.mkdtemp()) / "a.doc"
+    p.write_bytes(b"\xd0\xcf\x11\xe0" + b"\x00" * 50 + body + b"\x00" * 20)
+    assert "по докладу судьи Олюниной М.В. дело № 02-6633/2025 «Ромашка»" in doc_text(p)
+
+
+def test_letter_limits(tmp_path):
+    from courtmon import gas
+    assert gas.letter_length("а\nб") == 4
+    short = gas.letter_short_text("Шапка\nЖАЛОБА\nтекст\nПредставитель по доверенности А.В. Данченко", "Жалоба на бездействие",
+                                  "Текст обращения.docx")
+    assert gas.letter_length(short) < gas.LETTER_MAX and "Текст обращения.docx" in short and "Данченко" in short
+    p = gas.letter_docx("Строка 1\nСтрока 2", tmp_path / "x.docx")
+    import docx
+    assert [x.text for x in docx.Document(str(p)).paragraphs] == ["Строка 1", "Строка 2"]
+
+
+def test_brief_status_includes_parties(tmp_path):
+    from courtmon import mcp_server as M
+    db, court = _db(tmp_path)
+    cid = _case(db, court, "2-12/2026", "Иванов", "")
+    db.conn.execute("UPDATE cases SET parties = 'Истец: Иванов Иван Иванович; Ответчик: ООО «Ромашка»' WHERE id = ?", (cid,))
+    db.conn.commit()
+    st = M.t_brief_status(db, {"case_id": cid})
+    assert "set_party" in st["note"] and "11. Сведения о сторонах" in st["guide"]
+    assert {p["name"] for p in st["parties"]} >= {"Иванов Иван Иванович"}

@@ -80,7 +80,10 @@ class SettingsTab(QWidget):
 
         # --- Windows ---
         g3 = QGroupBox("Windows"); v3 = QVBoxLayout(g3)
-        self.win_notify = QCheckBox("Всплывающие уведомления Windows об изменениях"); self.win_notify.setChecked(setting(db, "notify_windows") == "1")
+        self.win_notify = QCheckBox("Всплывающие уведомления в трее (изменения по делам, обновления, ошибки синхронизации)")
+        self.win_notify.setChecked(db.get_setting("tray_notify", "0") == "1")
+        self.win_notify.setToolTip("По умолчанию выключены. Быстро включить или выключить — правой кнопкой по значку "
+                                   "программы в трее → «Всплывающие уведомления». Telegram-уведомления от этого не зависят.")
         self.to_tray = QCheckBox("При закрытии окна сворачивать в трей (программа продолжает работать)"); self.to_tray.setChecked(setting(db, "close_to_tray") == "1")
         self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)"); self.autostart.setChecked(autostart_enabled())
         for w in (self.win_notify, self.to_tray, self.autostart):
@@ -817,7 +820,11 @@ class SettingsTab(QWidget):
         self.db.set_setting("summary_time", (parse_times(self.summary_time.text()) or ["08:00"])[0])
         self.db.set_setting("summary_enabled", "1" if self.summary_on.isChecked() else "0")
         self.db.set_setting("tg_client_notify", "1" if self.client_notify.isChecked() else "0")
-        self.db.set_setting("notify_windows", "1" if self.win_notify.isChecked() else "0")
+        self.db.set_setting("tray_notify", "1" if self.win_notify.isChecked() else "0")
+        w = self.window()
+        if hasattr(w, "tray_notify_action"):
+            w.tray_notify_action.blockSignals(True); w.tray_notify_action.setChecked(self.win_notify.isChecked())
+            w.tray_notify_action.blockSignals(False)
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")

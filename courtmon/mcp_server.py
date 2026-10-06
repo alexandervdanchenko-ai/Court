@@ -91,10 +91,26 @@ def _text_of(path: Path):
     if ext == ".docx":
         import docx
         return "\n".join(p.text for p in docx.Document(str(path)).paragraphs)
+    if ext == ".doc":
+        return doc_text(path)
     if ext == ".rtf":
         raw = path.read_text(encoding="cp1251", errors="replace")
         return re.sub(r"\\[a-z]+-?\d* ?|[{}]", "", raw)
     raise ValueError(f"текст из файлов {ext or 'без расширения'} не извлекается")
+
+
+def doc_text(path: Path):
+    """Текст документа Word 97–2003 (.doc) без Word: текст в таких файлах хранится в кодировке UTF-16LE —
+    выбираются достаточно длинные участки букв, цифр и знаков препинания."""
+    data = Path(path).read_bytes()
+    runs = re.findall(rb"(?:[\x09\x0a\x0d\x20-\x7e\xa0-\xff]\x00|[\x01-\x5f\x91-\xff]\x04|[\x13-\x26\x30-\x3a]\x20|\x16\x21)"
+                      rb"{12,}", data)
+    parts = []
+    for r in runs:
+        t = r.decode("utf-16le", errors="ignore")
+        if len(re.findall(r"[А-Яа-яЁё]", t)) >= 3 or len(t) >= 40:
+            parts.append(t.replace("\r", "\n"))
+    return "\n".join(parts)
 
 
 def _cut(text, limit=MAX_TEXT):
@@ -354,8 +370,17 @@ def t_brief_status(db, a):
     st["note"] = ("Сначала используй сводку (brief); читай только файлы из to_analyze (read_file / read_act), начиная "
                   "со стенограмм и расшифровок (transcript: true); затем дополни сводку по правилам guide и сохрани её "
                   "через save_brief, передав прочитанные файлы в analyzed, нечитаемые (сканы без текста) — в unreadable; "
-                  "перечень действий к ближайшему заседанию запиши в программу через set_hearing_plan.")
+                  "перечень действий к ближайшему заседанию запиши в программу через set_hearing_plan; сведения о "
+                  "сторонах из прочитанных материалов внеси в карточку «Стороны спора» через set_party (раздел 11 "
+                  "guide): parties — что уже есть, missing_required — чего не хватает.")
     st["guide"] = CB.GUIDE
+    from . import case_parties as P
+    if not P.items(db, c["id"]):
+        try:
+            P.import_from_case(db, c)             # участники из сведений суда — основа для дополнения
+        except Exception:  # noqa
+            pass
+    st["parties"] = t_case_parties(db, {"case_id": c["id"]})["parties"]
     from . import plan as PL
     st["hearing_plan"] = [PL.as_dict(r) for r in PL.items(db, c["id"])]
     st["next_hearing"] = PL.fmt(c["next_hearing"])
@@ -368,6 +393,17 @@ def t_save_brief(db, a):
     r = CB.save(db, c, a["markdown"], a.get("analyzed") or [], a.get("unreadable") or [], a.get("skipped") or [])
     db.add_change(c["id"], f"Сводка по делу обновлена: {Path(r['saved']).name} (в реестре файлов: {r['registry_files']})",
                   "Документ")
+    from . import case_parties as P
+    parts = P.items(db, c["id"])
+    gaps = {P.display_name(p) or p["role"]: P.missing(p, c["category"] or "") for p in parts}
+    gaps = {k: v for k, v in gaps.items() if v}
+    if not parts:
+        r["parties_reminder"] = ("Карточка «Стороны спора» пуста: внеси участников из материалов дела через set_party "
+                                 "(раздел 11 guide).")
+    elif gaps:
+        r["parties_missing"] = gaps
+        r["parties_reminder"] = ("Проверь, нет ли недостающих сведений о сторонах в прочитанных материалах, и внеси их через "
+                                 "set_party; чего в материалах нет — перечисли в вопросах к доверителю.")
     return r
 
 
@@ -749,8 +785,8 @@ TOOLS = [
     ("get_template", "Задание шаблона по названию и общие правила составления документов (адресат, нормы, оформление). "
                      "Используй перед подготовкой обращения или заявления.", _s({"name": S}, ["name"]), t_get_template, True),
     ("brief_status", "Сводка по делу «Анализ дела.md» из папки дела и реестр проанализированных файлов: возвращает "
-                     "текст сводки и только новые или изменённые файлы, которые ещё не анализировались. Используй перед "
-                     "анализом материалов дела.", _s(CASE), t_brief_status, True),
+                     "текст сводки, только новые или изменённые файлы, которые ещё не анализировались, и карточку «Стороны спора» "
+                     "(parties) — её дополняй через set_party. Используй перед анализом материалов дела.", _s(CASE), t_brief_status, True),
     ("save_brief", "Сохранить сводку по делу в Markdown («Анализ дела.md» в папке дела) и пополнить реестр "
                    "проанализированных файлов: analyzed — прочитанные файлы, unreadable — сканы без текста, skipped — "
                    "не относящиеся к делу. Сводка содержит всю информацию по делу: стороны, суть, хронологию, "

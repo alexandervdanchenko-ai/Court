@@ -237,8 +237,13 @@ def case_line(c):
     return " · ".join(parts) + (f" · {' · '.join(tail)}" if tail else "")
 
 
+# сбои и восстановление проверки — служебные сведения программы: в Telegram не отправляются
+SERVICE_KINDS = ("Сбой проверки", "Проверка восстановлена")
+
+
 def last_changes(db, c, n=3):
-    rows = db.conn.execute("SELECT * FROM changes WHERE case_id = ? ORDER BY id DESC LIMIT ?", (c["id"], n)).fetchall()
+    rows = db.conn.execute("SELECT * FROM changes WHERE case_id = ? AND COALESCE(kind, '') NOT IN (?, ?) "
+                           "ORDER BY id DESC LIMIT ?", (c["id"], *SERVICE_KINDS, n)).fetchall()
     return [f"– {e(r['detected_at'][:10][8:10] + '.' + r['detected_at'][5:7])} {e(change_text(r['kind'], r['description']))}"
             for r in rows]
 
@@ -277,9 +282,6 @@ def case_card(db, c):
             lines.append(f"Исполнительный лист: {e(ws['title'] or '')}" + (f" — {e(ws['detail'])}" if ws["detail"] else ""))
     except Exception:  # noqa
         pass
-    mark = check_mark(c)
-    if mark:
-        lines.append(mark + (f" (последняя полная проверка {e(fmt_dt(c['last_ok']))})" if c["last_ok"] else ""))
     ch = last_changes(db, c)
     if ch:
         lines.append("Изменения:"); lines += ch
@@ -293,9 +295,6 @@ def hearing_lines(db, hs):
         out.append(f"<b>{dt:%d.%m %H:%M}</b> {head(c)} · {defn(c)}"
                    + ("" if re.match(r"^Судебное заседание$", name or "") else f" · {e(name)}"))
         out.append(f"    {venue(db, c, dt)}")
-        mark = check_mark(c)
-        if mark:
-            out.append(f"    {mark}")
     return out
 
 
@@ -303,6 +302,8 @@ def grouped_changes(db, items):
     """items: [(case_id, kind, text)] -> сжатые блоки по делам: ДЕЛО · Ответчик, затем изменения."""
     by = {}
     for cid, kind, text in items:
+        if kind in SERVICE_KINDS:
+            continue
         by.setdefault(cid, []).append(change_text(kind, text))
     out = []
     for cid, lst in by.items():
@@ -530,14 +531,6 @@ def summary_text(db, with_plan=True):
     if gl:
         lines.append("\n<b>ГАС «Правосудие» за сутки:</b>")
         lines += [f"– {e(x['text'])}" for x in gl[:15]]
-    failed = [c for c in db.cases() if c["monitored"] and c["check_status"] in ("error", "partial")]
-    if failed:
-        lines.append(f"\n<b>Сбои проверки ({len(failed)}):</b> сведения по этим делам могут быть неактуальны")
-        for c in failed[:15]:
-            lines.append(f"– {head(c)} · {e(c['check_error'] or 'сайт суда не отвечал')}"
-                         + (f" (последняя полная проверка {e(fmt_dt(c['last_ok']))})" if c["last_ok"] else ""))
-        if len(failed) > 15:
-            lines.append(f"… и ещё {len(failed) - 15} — /failed")
     stale = cases_by_state(db, "stale")
     if stale:
         lines.append(f"\nНе проверялись более 3 дней: {len(stale)} — /cases")

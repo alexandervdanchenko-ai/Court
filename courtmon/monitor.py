@@ -640,6 +640,11 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         fields["decision_date"] = dd
     if res and res != (c["result"] or ""):
         fields["result"] = res
+    if not card.info.get("Судья"):
+        from .judges import from_info
+        alt = from_info(card.info)               # «Судья-докладчик», «Председательствующий» и т. п.
+        if alt:
+            card.info["Судья"] = alt
     if card.info.get("Судья"):
         fields["judge"] = card.info["Судья"]
         if c["judge"] and c["judge"] != card.info["Судья"] and not old_raw and not first_load:

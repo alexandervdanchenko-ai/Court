@@ -364,10 +364,18 @@ class LetterDialog(QDialog):
         self.r_email = QRadioButton("по электронной почте"); self.r_post = QRadioButton("в письменной форме по почте")
         self.r_email.setChecked(True)
         rb = QHBoxLayout(); rb.addWidget(self.r_email); rb.addWidget(self.r_post); rb.addStretch()
+        self.count = QLabel(""); self.text.textChanged.connect(self._count)
+        from PySide6.QtWidgets import QCheckBox
+        self.addr_actual = QCheckBox("Почтовый адрес в форме — фактический (из профиля Госуслуг), а не адрес регистрации")
+        self.addr_actual.setChecked(self.db.get_setting("letter_address", "addressActual") == "addressActual")
+        self.auto_send = QCheckBox("Отправить обращение после заполнения (программа спросит подтверждение)")
+        self.auto_send.setChecked(self.db.get_setting("letter_auto_send", "1") == "1")
         f = QFormLayout()
         f.addRow("Суд (получатель):", self.court); f.addRow("Регион на сайте:", self.region)
         f.addRow("Тема:", self.subject); f.addRow("Содержание:", self.text); f.addRow("", lt)
+        f.addRow("", self.count)
         f.addRow("Файлы:", self.files); f.addRow("", fb); f.addRow("Ответ направить:", rb)
+        f.addRow("", self.addr_actual); f.addRow("", self.auto_send)
         note = QLabel("Фамилия, имя, отчество, адрес, телефон и электронная почта подставляются сайтом из вашей учётной записи "
                       "(ЕСИА). Программа заполнит форму в окне ГАС «Правосудие»; проверьте её и нажмите «Отправить» сами.")
         note.setWordWrap(True); from . import theme as _t; note.setStyleSheet(f"color:{_t.tint('#555')}")
@@ -378,6 +386,34 @@ class LetterDialog(QDialog):
         bb.accepted.connect(self.fill); bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self); lay.addLayout(f); lay.addWidget(note); lay.addWidget(self.result); lay.addWidget(bb)
         self.resize(760, 720)
+
+    def _confirm_send(self, data, todo):
+        """Отправка из программы — после подтверждения; при незаполненных пунктах — только вручную."""
+        if todo:
+            self.result.setText(self.result.text() + "<br>Автоматическая отправка не выполнена: не всё заполнено.")
+            return
+        files = [Path(f).name for f in data.get("files") or []]
+        msg = (f"Получатель: {data['court']}\nТема: {data['subject']}\nТекст: {gas.letter_length(data['text'])} знаков\n"
+               f"Файлы ({len(files)}): " + (", ".join(files) if files else "нет") + "\n"
+               f"Ответ: {'по электронной почте' if data['response'] == 'email' else 'по почте'}\n\n"
+               "Форма заполнена в окне ГАС «Правосудие» — её можно просмотреть перед отправкой. Отправить обращение сейчас?")
+        if QMessageBox.question(self, "Отправить обращение?", msg) != QMessageBox.Yes:
+            self.result.setText(self.result.text() + "<br>Не отправлено — при необходимости нажмите «Отправить» на сайте.")
+            return
+        self.result.setText("Отправляю обращение…")
+        port = gas.port_of(self.db)
+
+        def sent(res, err):
+            try:
+                if err:
+                    self.result.setText(f"<span style='color:#B00000'>Отправка не подтверждена: {_h(err)}</span>"
+                                        "<br>Проверьте окно ГАС «Правосудие» и раздел «Обращения».")
+                else:
+                    self.result.setText("<b>Обращение отправлено.</b> " + _h((res or {}).get("message") or "")
+                                        + "<br>Номер и движение появятся на вкладке после обновления раздела «Обращения».")
+            except RuntimeError:
+                pass                         # окно закрыто
+        self._sigs.append(_run(lambda: gas.send_letter(port), sent))
 
     def _court_changed(self, *_):
         cid = self.court.currentData()
@@ -424,14 +460,39 @@ class LetterDialog(QDialog):
         if bad:
             QMessageBox.warning(self, "Файлы", "Не добавлены (сайт их не примет):\n" + "\n".join(bad))
 
+    def _count(self):
+        n = gas.letter_length(self.text.toPlainText().strip())
+        over = n > gas.LETTER_MAX
+        self.count.setText(f"Знаков: {n} из {gas.LETTER_MAX}" + (" — больше допустимого на сайте: полный текст можно "
+                                                                    "приложить файлом (программа предложит при заполнении)" if over else ""))
+        self.count.setStyleSheet("color:#B42318; font-weight:bold" if over else "color:#667085")
+
     def fill(self):
         self._auto_subject()
         court = self.court.currentText().strip()
         if not court or not self.subject.text().strip() or not self.text.toPlainText().strip():
             QMessageBox.information(self, "Проверьте данные", "Укажите суд, тему и содержание обращения."); return
+        self.db.set_setting("letter_address", "addressActual" if self.addr_actual.isChecked() else "addressRegistration")
+        self.db.set_setting("letter_auto_send", "1" if self.auto_send.isChecked() else "0")
+        text = self.text.toPlainText().strip()
+        files = [self.files.item(i).text() for i in range(self.files.count())]
+        n = gas.letter_length(text)
+        if n > gas.LETTER_MAX:
+            from datetime import datetime
+            name = f"Текст обращения {datetime.now():%d.%m.%Y}.docx"
+            if QMessageBox.question(
+                    self, "Текст длиннее 5000 знаков",
+                    f"В тексте {n} знаков, а сайт ГАС «Правосудие» принимает в поле «Содержание обращения» не более "
+                    f"{gas.LETTER_MAX}.\n\nПриложить полный текст файлом «{name}» (первым вложением), а в форму "
+                    "поставить краткий текст со ссылкой на приложенный файл?\n\n«Нет» — вернуться и сократить текст.")\
+                    != QMessageBox.Yes:
+                return
+            path = gas.letter_docx(text, gas.files_dir() / "Обращения" / name)
+            files = [str(path)] + [f for f in files if f != str(path)]
+            text = gas.letter_short_text(text, self.subject.text().strip(), name)
         data = {"region": self.region.currentText(), "court": court, "subject": self.subject.text().strip(),
-                "text": self.text.toPlainText().strip(), "response": "email" if self.r_email.isChecked() else "post",
-                "files": [self.files.item(i).text() for i in range(self.files.count())]}
+                "text": text, "response": "email" if self.r_email.isChecked() else "post", "files": files,
+                "address": "addressActual" if self.addr_actual.isChecked() else "addressRegistration"}
         self.go.setEnabled(False)
         self.result.setText("Заполняю форму в окне ГАС «Правосудие»…")
 
@@ -449,6 +510,8 @@ class LetterDialog(QDialog):
                                 + ("<br><b>Сделайте вручную:</b> " + "; ".join(_h(x) for x in todo) if todo else "")
                                 + "<br><b>Проверьте форму в окне браузера и нажмите «Отправить».</b> После отправки обращение "
                                   "появится на вкладке при следующем обновлении.")
+            if self.auto_send.isChecked():
+                self._confirm_send(data, todo)
         port = gas.port_of(self.db)
         cfg = gas.login_config(self.db)
         cfg["interactive"] = True

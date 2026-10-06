@@ -909,6 +909,12 @@ FILL_JS = r"""(async (d) => {
     } else report.push('!окно выбора получателя не открылось');
   }
   const set = (id, v, label) => { const el = document.getElementById(id); if (el && v != null && v !== '') { setVal(el, v); report.push(label); } };
+  if (d.address) {             // почтовый адрес из профиля: фактический или адрес регистрации
+    const a = document.getElementById('addressType');
+    if (a && Array.from(a.options).some(o => o.value === d.address)) {
+      setVal(a, d.address); report.push(d.address === 'addressActual' ? 'адрес: фактический' : 'адрес: регистрации');
+    }
+  }
   set('subject', d.subject, 'тема');
   set('text', d.text, 'текст обращения');
   if (d.response) {
@@ -946,7 +952,10 @@ def fill_letter(db, data, cfg=None, status=None):
         t.navigate(LETTERS_URL)
         if not t.wait("document.getElementById('subject') && document.getElementById('text')", 30):
             raise RuntimeError("Форма «Обращения граждан» не загрузилась.")
-        payload = {k: data.get(k, "") for k in ("region", "court", "subject", "text", "response")}
+        payload = {k: data.get(k, "") for k in ("region", "court", "subject", "text", "response", "address")}
+        if letter_length(payload["text"]) > LETTER_MAX:
+            raise RuntimeError(f"Текст обращения длиннее {LETTER_MAX} знаков ({letter_length(payload['text'])}): "
+                               "сократите его или перенесите полный текст во вложение.")
         payload["subject"] = clean_subject(payload["subject"]) or subject_from_text(payload["text"])
         report = t.eval(f"{FILL_JS}({json.dumps(payload, ensure_ascii=False)})", timeout=60) or []
         files = [str(Path(f)) for f in data.get("files") or [] if str(f).strip()]
@@ -954,6 +963,73 @@ def fill_letter(db, data, cfg=None, status=None):
             report += _attach(t, files)
         t.call("Page.bringToFront")
         return report
+
+
+LETTER_MAX = 5000            # ограничение поля «Содержание обращения» на сайте
+
+
+def letter_length(text):
+    """Длина текста так, как её считает сайт (перевод строки — два знака: CR LF)."""
+    return len((text or "").replace("\r\n", "\n").replace("\n", "\r\n"))
+
+
+def letter_short_text(text, subject, attachment_name):
+    """Краткий текст для формы, когда полный текст обращения прикладывается файлом."""
+    lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+    tail = [x for x in lines[-3:] if re.search(r"(?i)представитель|заявитель|подпись|\d{4}\s*г|«\d+»|^[А-ЯЁ]\.\s*[А-ЯЁ]\.", x)]
+    body = (f"{subject}.\n\nПолный текст обращения изложен в приложенном файле «{attachment_name}» "
+            f"(в поле формы не помещается: ограничение сайта — {LETTER_MAX} знаков). Прошу рассмотреть обращение "
+            "в полном объёме по тексту приложенного файла.")
+    return body + ("\n\n" + "\n".join(tail) if tail else "")
+
+
+def letter_docx(text, path):
+    """Полный текст обращения — в документ Word (Times New Roman 12)."""
+    from docx import Document
+    from docx.shared import Pt
+    doc = Document()
+    st = doc.styles["Normal"]; st.font.name = "Times New Roman"; st.font.size = Pt(12)
+    for line in (text or "").splitlines():
+        doc.add_paragraph(line)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(path))
+    return Path(path)
+
+
+SEND_JS = r"""(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const btn = Array.from(document.querySelectorAll('button')).find(b => !b.closest('.modal') && /^\s*Отправить\s*$/.test(b.textContent));
+  if (!btn) return {ok: false, error: 'на странице нет кнопки «Отправить»'};
+  const before = location.href;
+  btn.click();
+  for (let i = 0; i < 120; i++) {
+    await sleep(500);
+    const errs = Array.from(document.querySelectorAll('.has-error .help-block, .alert-danger, .text-danger'))
+      .map(e => e.innerText.trim()).filter(Boolean);
+    if (errs.length) return {ok: false, error: errs.join('; ').slice(0, 400)};
+    const note = (document.getElementById('notification-container') || {}).innerText || '';
+    const ok = Array.from(document.querySelectorAll('.alert-success, .modal-body')).map(e => e.innerText.trim()).join(' ');
+    if (location.href !== before || /успешно|отправлено|зарегистрирован|принято/i.test(note + ' ' + ok))
+      return {ok: true, message: (note || ok).trim().slice(0, 400), url: location.href};
+    if (!document.getElementById('subject')) return {ok: true, message: '', url: location.href};
+  }
+  return {ok: false, error: 'сайт не подтвердил отправку за минуту — проверьте раздел «Обращения»'};
+})()"""
+
+
+def send_letter(db):
+    """Нажать «Отправить» в заполненной форме «Обращения граждан» (вкладка, заполненная fill_letter)."""
+    ch = chrome(db)
+    if not ch.running():
+        raise RuntimeError("Окно ГАС «Правосудие» закрыто — заполните форму заново.")
+    with ch.tab(LETTERS_URL) as t:
+        if not t.eval("!!document.getElementById('subject') && !!document.getElementById('text').value"):
+            raise RuntimeError("Заполненная форма обращения не найдена — заполните её заново.")
+        res = t.eval(SEND_JS, timeout=90) or {}
+        if not res.get("ok"):
+            snapshot(t, "обращение 59-ФЗ — отправка не подтверждена")
+            raise RuntimeError(res.get("error") or "отправка не подтверждена сайтом")
+        return res
 
 
 LETTER_EXT = {".pdf", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".odt", ".jpg", ".jpeg", ".png"}

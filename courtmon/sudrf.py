@@ -238,6 +238,9 @@ def _parse_tabs(card, divs, url):
                 card.events.append(Event(f"Поступила жалоба ({status.lower()}{': ' + who if who else ''})".replace("(: ", "("),
                                          date, "", "", res, "", "", ""))
                 decided = _pick(heads, c, "дата вынесения определения")
+                judge = _pick(heads, c, "судья", "докладчик")
+                if judge and not card.info.get("Судья"):
+                    card.info["Судья"] = judge
                 card.info["Дата поступления жалобы"] = date
                 if res:
                     card.info["Результат изучения жалобы"] = res

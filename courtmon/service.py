@@ -258,6 +258,11 @@ class Service(QObject):
             WR.refresh_all(db)
         except Exception as ex:  # noqa
             botmod.log(f"Исполнительные листы: {ex}")
+        try:                                     # судья, не указанный на сайте, — по тексту сохранённых актов
+            from . import judges
+            judges.fill_missing(db)
+        except Exception as ex:  # noqa
+            botmod.log(f"Судья по актам: {ex}")
         self.sync_calendar(db)
         if res.get("changes") and setting(db, "notify_windows") == "1":
             n = len(res["changes"])
