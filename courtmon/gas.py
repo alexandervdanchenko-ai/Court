@@ -947,36 +947,128 @@ def fill_letter(db, data, cfg=None, status=None):
         if not t.wait("document.getElementById('subject') && document.getElementById('text')", 30):
             raise RuntimeError("Форма «Обращения граждан» не загрузилась.")
         payload = {k: data.get(k, "") for k in ("region", "court", "subject", "text", "response")}
+        payload["subject"] = clean_subject(payload["subject"]) or subject_from_text(payload["text"])
         report = t.eval(f"{FILL_JS}({json.dumps(payload, ensure_ascii=False)})", timeout=60) or []
-        files = [str(Path(f)) for f in data.get("files") or [] if Path(f).exists()]
+        files = [str(Path(f)) for f in data.get("files") or [] if str(f).strip()]
         if files:
             report += _attach(t, files)
         t.call("Page.bringToFront")
         return report
 
 
+LETTER_EXT = {".pdf", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".odt", ".jpg", ".jpeg", ".png"}
+LETTER_MAX_MB = 30
+SUBJECT_MAX = 250
+DOC_WORDS = r"ЖАЛОБА|ЗАЯВЛЕНИЕ|ОБРАЩЕНИЕ|ПРЕДЛОЖЕНИЕ|ХОДАТАЙСТВО|ЗАПРОС"
+
+
+def clean_subject(s):
+    """«ЖАЛОБАна нарушение…» (склеено при вставке из Word) -> «Жалоба на нарушение…»; без переводов строк."""
+    s = re.sub(r"\s+", " ", s or "").strip()
+    s = re.sub(rf"^({DOC_WORDS})(?=[а-яёa-z0-9«(])", r"\1 ", s)
+    s = re.sub(rf"^({DOC_WORDS})\b", lambda m: m.group(1).capitalize(), s)
+    return s[:SUBJECT_MAX].rstrip()
+
+
+def subject_from_text(text):
+    """Тема из текста обращения: наименование документа («ЖАЛОБА») и следующая за ним строка («на нарушение …»)."""
+    lines = [x.strip() for x in (text or "").splitlines()]
+    for i, line in enumerate(lines):
+        m = re.fullmatch(rf"({DOC_WORDS})\.?", line)
+        if m:
+            nxt = next((x for x in lines[i + 1:] if x), "")
+            if nxt and not re.match(r"(?i)^(прошу|на основании)", nxt):
+                return clean_subject(f"{m.group(1)} {nxt}")
+            return clean_subject(m.group(1))
+    return ""
+
+
+def letter_file_problem(path):
+    """Причина, по которой сайт не примет файл, или ''."""
+    p = Path(path)
+    if not p.exists():
+        return "файл не найден"
+    if p.suffix.lower() not in LETTER_EXT:
+        return "формат не принимается сайтом (допустимы: " + ", ".join(sorted(x[1:] for x in LETTER_EXT)) + ")"
+    if p.stat().st_size > LETTER_MAX_MB * 1024 * 1024:
+        return f"размер больше {LETTER_MAX_MB} МБ"
+    return ""
+
+
+ATTACH_OPEN_JS = r"""(() => {
+  const inModal = el => !!el.closest('.modal');
+  const b = Array.from(document.querySelectorAll('button')).find(x => !inModal(x) && /^\s*Добавить файл\s*$/.test(x.textContent));
+  if (!b) return false; b.click(); return true;
+})()"""
+MODAL_JS = "document.querySelector('.modal input[name=\"comment\"]')"
+FILE_INPUT_JS = ("Array.from(document.querySelectorAll('.modal input[type=file]'))"
+                 ".find(i => !/\\.sig/.test(i.getAttribute('accept') || '')) || null")
+ATTACH_FINISH_JS = r"""(async (d) => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const setVal = (el, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const modal = () => document.querySelector('.modal input[name="comment"]') ? document.querySelector('.modal-content') : null;
+  for (let i = 0; i < 40 && modal() && !modal().innerText.includes(d.name); i++) await sleep(250);
+  if (!modal()) return {ok: false, error: 'окно «Добавить файл» закрылось'};
+  if (!modal().innerText.includes(d.name)) return {ok: false, error: 'сайт не показал выбранный файл'};
+  const c = modal().querySelector('input[name="comment"]');
+  setVal(c, d.comment); await sleep(200);
+  const add = Array.from(modal().querySelectorAll('.modal-footer button')).find(b => /^\s*Добавить\s*$/.test(b.textContent));
+  if (!add) return {ok: false, error: 'нет кнопки «Добавить»'};
+  add.click();
+  for (let i = 0; i < 240 && modal(); i++) await sleep(250);          // загрузка файла на сайт — до минуты
+  if (modal()) {
+    const err = Array.from(modal().querySelectorAll('.help-block')).map(e => e.innerText.trim()).filter(Boolean).join('; ');
+    return {ok: false, error: err || 'файл не загрузился за минуту'};
+  }
+  return {ok: true};
+})"""
+CLOSE_MODAL_JS = r"""(() => { const m = document.querySelector('.modal-content'); if (!m) return;
+  const b = Array.from(m.querySelectorAll('.modal-footer button')).find(x => /Отменить/.test(x.textContent))
+            || m.querySelector('button.close'); if (b) b.click(); })()"""
+
+
+def file_comment(path):
+    """Описание файла для сайта: имя файла без расширения («3. Копия жалобы … от 14.07.2026»)."""
+    return re.sub(r"\s+", " ", Path(path).stem.replace("_", " ")).strip()[:200] or "Приложение"
+
+
 def _attach(t, files):
-    """Прикрепление файлов: перехват окна выбора файла, которое открывает кнопка «Добавить файл»."""
+    """Прикрепление файлов к обращению. На сайте кнопка «Добавить файл» открывает окно: в нём выбирается файл,
+    заполняется обязательное поле «Описание» и нажимается «Добавить» — так для каждого файла."""
+    import time
     done = []
-    try:
-        t.call("Page.enable")
-        t.call("Page.setInterceptFileChooserDialog", enabled=True)
-        for f in files:
-            t.eval("(() => { const b = Array.from(document.querySelectorAll('button')).find(x => /Добавить файл/.test(x.textContent));"
-                   " if (b) b.click(); return !!b; })()")
-            ev = t.wait_event("Page.fileChooserOpened", 10)
-            if not ev:
-                done.append(f"!файл «{Path(f).name}» не прикреплён — добавьте его вручную")
-                continue
-            t.call("DOM.setFileInputFiles", files=[f], backendNodeId=ev["params"]["backendNodeId"])
-            done.append(f"файл: {Path(f).name}")
-            import time
-            time.sleep(0.8)
-    except Exception as ex:  # noqa
-        done.append(f"!файлы не прикреплены автоматически ({ex}) — добавьте их вручную")
-    finally:
+    for f in files:
+        name = Path(f).name
+        bad = letter_file_problem(f)
+        if bad:
+            done.append(f"!файл «{name}» не прикреплён: {bad}")
+            continue
         try:
-            t.call("Page.setInterceptFileChooserDialog", enabled=False)
-        except Exception:  # noqa
-            pass
+            if not t.eval(ATTACH_OPEN_JS) or not t.wait(MODAL_JS, 10):
+                done.append(f"!файл «{name}» не прикреплён — не открылось окно «Добавить файл»")
+                continue
+            r = t.call("Runtime.evaluate", expression=FILE_INPUT_JS, returnByValue=False)
+            oid = (r.get("result") or {}).get("objectId")
+            if not oid:
+                t.eval(CLOSE_MODAL_JS)
+                done.append(f"!файл «{name}» не прикреплён — в окне нет поля выбора файла")
+                continue
+            t.call("DOM.setFileInputFiles", files=[str(f)], objectId=oid)
+            res = t.eval(f"{ATTACH_FINISH_JS}({json.dumps({'name': name, 'comment': file_comment(f)}, ensure_ascii=False)})",
+                         timeout=90) or {}
+            if res.get("ok"):
+                done.append(f"файл: {name}")
+            else:
+                t.eval(CLOSE_MODAL_JS)
+                done.append(f"!файл «{name}» не прикреплён: {res.get('error') or 'ошибка сайта'}")
+            time.sleep(0.4)
+        except Exception as ex:  # noqa
+            try:
+                t.eval(CLOSE_MODAL_JS)
+            except Exception:  # noqa
+                pass
+            done.append(f"!файл «{name}» не прикреплён ({ex})")
     return done

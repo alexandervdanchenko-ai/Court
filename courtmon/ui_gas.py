@@ -351,7 +351,8 @@ class LetterDialog(QDialog):
         self.court.completer().setFilterMode(Qt.MatchContains)
         self.court.currentIndexChanged.connect(self._court_changed)
         self.region = QComboBox(); self.region.addItem(""); self.region.addItems(gas.REGIONS)
-        self.subject = QLineEdit(); self.subject.setPlaceholderText("например: Жалоба на действия сотрудников аппарата суда")
+        self.subject = QLineEdit(); self.subject.setPlaceholderText("заполняется из текста («ЖАЛОБА на …»); например: Жалоба на действия сотрудников аппарата суда")
+        self.subject.editingFinished.connect(self._auto_subject)
         self.text = QPlainTextEdit(); self.text.setMinimumHeight(220)
         self.text.setPlaceholderText("Текст обращения. Можно загрузить из файла .docx или .txt кнопкой ниже.")
         lt = QPushButton("Загрузить текст из файла…"); lt.clicked.connect(self.load_text)
@@ -399,13 +400,32 @@ class LetterDialog(QDialog):
         except Exception as ex:  # noqa
             QMessageBox.warning(self, "Файл", f"Не удалось прочитать файл: {ex}"); return
         self.text.setPlainText(text.strip())
+        self._auto_subject()
+
+    def _auto_subject(self, *_):
+        """Тема — из текста («ЖАЛОБА» + следующая строка), если не указана; склеенные слова разделяются."""
+        cur = self.subject.text()
+        fixed = gas.clean_subject(cur) if cur.strip() else gas.subject_from_text(self.text.toPlainText())
+        if fixed and fixed != cur:
+            self.subject.setText(fixed)
 
     def add_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Файлы к обращению", "", "Документы (*.pdf *.doc *.docx *.rtf *.jpg *.png *.tif *.zip);;Все файлы (*)")
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Файлы к обращению", "",
+            "Принимаются сайтом (*.pdf *.rtf *.doc *.docx *.xls *.xlsx *.odt *.jpg *.jpeg *.png);;Все файлы (*)")
+        bad = []
         for p in paths:
-            self.files.addItem(p)
+            why = gas.letter_file_problem(p)
+            if why:
+                bad.append(f"{Path(p).name}: {why}")
+                continue
+            if not self.files.findItems(p, Qt.MatchExactly):
+                self.files.addItem(p)
+        if bad:
+            QMessageBox.warning(self, "Файлы", "Не добавлены (сайт их не примет):\n" + "\n".join(bad))
 
     def fill(self):
+        self._auto_subject()
         court = self.court.currentText().strip()
         if not court or not self.subject.text().strip() or not self.text.toPlainText().strip():
             QMessageBox.information(self, "Проверьте данные", "Укажите суд, тему и содержание обращения."); return
@@ -416,7 +436,10 @@ class LetterDialog(QDialog):
         self.result.setText("Заполняю форму в окне ГАС «Правосудие»…")
 
         def done(report, err):
-            self.go.setEnabled(True)
+            try:
+                self.go.setEnabled(True)
+            except RuntimeError:
+                return                       # окно обращения закрыто до окончания заполнения
             if err:
                 from . import theme as _t
                 self.result.setText(f"<span style='color:{_t.tint('#B00000')}'>{_h(err)}</span>"); return
