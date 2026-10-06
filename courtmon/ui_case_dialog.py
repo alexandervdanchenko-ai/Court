@@ -186,6 +186,7 @@ class CaseDialog(QDialog):
             lay.addWidget(scroll)
         lay.addWidget(buttons)
 
+        self._hotkeys(buttons)
         self.fetcher = _Fetcher()
         self.fetcher.done.connect(self._fetched)
         if case:
@@ -194,6 +195,27 @@ class CaseDialog(QDialog):
             self._prefill(prefill)
         from .ui_common import fit_to_screen
         fit_to_screen(self, 1200 if case is not None else 760, 860 if case is not None else 820)
+
+    # ---------- горячие клавиши (F1–F12 не используются) ----------
+    def _hotkeys(self, buttons):
+        from . import hotkeys as HK
+        save = buttons.button(QDialogButtonBox.Save)
+        HK.bind(self, "Ctrl+S", self._accept); HK.hint(save, "Ctrl+S")
+        HK.hint(buttons.button(QDialogButtonBox.Cancel), "Esc")
+        HK.bind(self, "Ctrl+Shift+R", self.fetch); HK.hint(self.fetch_btn, "Ctrl+Shift+R")
+        if hasattr(self, "tabs"):
+            for i in range(min(self.tabs.count(), 9)):
+                HK.bind(self, f"Ctrl+{i + 1}", lambda i=i: self.go_edit() if i == 1 else self.tabs.setCurrentIndex(i))
+                self.tabs.setTabToolTip(i, HK.native(f"Ctrl+{i + 1}"))
+            HK.bind(self, "Ctrl+Shift+P", self.open_parties)
+            HK.bind(self, "Ctrl+Shift+X", self.make_report)
+            HK.hint_tree(self, {"Стороны спора…": "Ctrl+Shift+P", "Сводный отчёт по УИД (Word)…": "Ctrl+Shift+X"})
+
+    def go_edit(self):
+        """Вкладка «Карточка (редактирование)», курсор — в поле номера дела."""
+        if hasattr(self, "tabs"):
+            self.tabs.setCurrentIndex(1)
+        self.number.setFocus(); self.number.selectAll()
 
     # ---------- все инстанции ----------
     def _all_instances_tab(self, case_id):

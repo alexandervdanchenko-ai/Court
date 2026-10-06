@@ -231,12 +231,19 @@ class CasesTab(QWidget):
         self._header_timer.timeout.connect(self._save_header_now)
         hdr.sectionMoved.connect(self._save_header)
         hdr.sectionResized.connect(self._save_header)
-        # привычные клавиши: F5 — проверить выбранное дело, Ctrl+F — поиск, Delete — удалить, Enter — карточка
-        QShortcut(QKeySequence("F5"), self, self.check_selected)
-        QShortcut(QKeySequence("Ctrl+F"), self, lambda: (self.filter.setFocus(), self.filter.selectAll()))
-        QShortcut(QKeySequence("Ctrl+N"), self, self.add_case)
-        QShortcut(QKeySequence.Delete, self.table, self.delete_case, context=Qt.WidgetShortcut)
+        # горячие клавиши (справочник — hotkeys.py; клавиши F1–F12 не используются); Delete — только в таблице
+        from . import hotkeys as HK
+        for key, slot, _labels, _d in HK.CASES:
+            if key == "Delete":
+                HK.bind(self.table, key, self.delete_case, context=Qt.WidgetShortcut)
+            else:
+                HK.bind(self, key, getattr(self, slot))
         QShortcut(QKeySequence(Qt.Key_Return), self.table, self.edit_case, context=Qt.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key_Enter), self.table, self.edit_case, context=Qt.WidgetShortcut)
+        self.filter.returnPressed.connect(self._filter_enter)
+        QShortcut(QKeySequence(Qt.Key_Down), self.filter, self._filter_down, context=Qt.WidgetShortcut)
+        self.filter.setToolTip(HK.with_key("Поиск по реестру: доверитель, номер, УИД, суд, стороны. "
+                                           "Enter — открыть карточку, если найдено одно дело; ↓ — к списку дел", "Ctrl+F"))
         hdr.setSortIndicator(-1, Qt.AscendingOrder)   # исходно — порядок цепочками
 
         from .service import setting
@@ -285,6 +292,7 @@ class CasesTab(QWidget):
                 tb.insertAction(first, tg); tb.insertSeparator(first)
             self.table.itemSelectionChanged.connect(self.show_details)
         outer.addWidget(right)
+        HK.hint_tree(self, HK.label_map())
         self.refresh()
 
     def refresh(self):
@@ -598,6 +606,8 @@ class CasesTab(QWidget):
             if c is not None and CB.brief_path(c).exists():
                 m.addAction("Открыть «Анализ дела.md»", lambda: QDesktopServices.openUrl(
                     QUrl.fromLocalFile(str(CB.brief_path(self.db.case(cid))))))
+        from . import hotkeys as HK
+        HK.menu_keys(m)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def _fill_group_menu(self, m, cid):
@@ -823,14 +833,47 @@ class CasesTab(QWidget):
                 self.window().statusBar().showMessage(f"Добавлено дел: {len(d.added_ids)}")
         show_window(BatchDialog(self), on_close=closed, key="batch")
 
-    def edit_case(self, *_):
+    def edit_case(self, *_, form=False):
         cid = self.current_id()
         if cid is None:
             return
         def save(d):
             self.db.save_case(d.result_data, cid)
             self.refresh()
-        show_window(CaseDialog(self.db, self.db.case(cid), parent=self), on_accept=save, key=("case", cid))
+        dlg = CaseDialog(self.db, self.db.case(cid), parent=self)
+        w = show_window(dlg, on_accept=save, key=("case", cid))
+        if form:
+            target = w if isinstance(w, CaseDialog) else dlg
+            if hasattr(target, "go_edit"):
+                target.go_edit()
+
+    def edit_case_form(self):
+        """Ctrl+E: карточка выбранного дела сразу на вкладке редактирования."""
+        self.edit_case(form=True)
+
+    def focus_filter(self):
+        self.filter.setFocus(); self.filter.selectAll()
+
+    def _visible_case_rows(self):
+        return [r for r in range(self.table.rowCount())
+                if not self.table.isRowHidden(r) and self._group_key_at(r) is None and self._row_case_id(r) is not None]
+
+    def _row_case_id(self, r):
+        it = self.table.item(r, 0)
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def _filter_enter(self):
+        rows = self._visible_case_rows()
+        if not rows:
+            return
+        self.table.selectRow(rows[0]); self.table.setFocus()
+        if len(rows) == 1 and self.filter.text().strip():
+            self.edit_case()
+
+    def _filter_down(self):
+        rows = self._visible_case_rows()
+        if rows:
+            self.table.selectRow(rows[0]); self.table.setFocus()
 
     def delete_case(self):
         cid = self.current_id()
@@ -1401,6 +1444,11 @@ class MainWindow(QMainWindow):
         self.settings_tab = SettingsTab(db, self.svc)
         self.tabs.addTab(self.settings_tab, "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
+        from . import hotkeys as HK
+        for i in range(min(self.tabs.count(), 9)):       # Alt+1 … Alt+9 — вкладки главного окна
+            HK.bind(self, f"Alt+{i + 1}", lambda i=i: self.tabs.setCurrentIndex(i))
+            self.tabs.setTabToolTip(i, HK.native(f"Alt+{i + 1}"))
+        HK.bind(self, "Ctrl+/", lambda: HK.show_help(self))
         self.changes_tab.open_case = self.open_case_from_journal
         from . import icons, theme
         from PySide6.QtCore import QSize
