@@ -65,3 +65,29 @@ def test_calc_box_half_mode(tmp_path):
     assert box.table.rowCount() == 5                                   # 4 выплаты + «Итого»
     assert "Итого" in box.table.item(4, 0).text()
     assert box.res.text()
+
+
+def test_calculators_window_separate_and_prefill(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from courtmon.db import Database
+    from courtmon.ui_money import CalculatorsWindow, MoneyPanel
+    db = Database(str(tmp_path / "t.db"))
+    court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
+    cid = db.conn.execute("INSERT INTO cases(category, court_id, number, monitored) VALUES ('Гражданское', ?, '2-1/2026', 1)",
+                          (court,)).lastrowid
+    db.conn.commit()
+    rid = C.save(db, cid, {"kind": "salary", "title": "Задолженность по зарплате", "mode": "monthly", "rate": 60000,
+                           "date_from": "2025-11-01", "date_to": "2025-12-31", "due_day": 15, "advance_day": 30,
+                           "status": "planned"})
+    p = MoneyPanel(db, cid)
+    assert not hasattr(p, "calc236")                                   # калькуляторы — не во вкладке
+    w = CalculatorsWindow(db)
+    row = next(r for r in C.items(db, cid))
+    w.prefill(row)
+    b = w.calc236
+    assert b.mode.currentData() == "half" and b.sum.text() == "60000"
+    assert b.d1.text() == "01.11.2025" and b.d2.text() == "31.12.2025"
+    assert w.tabs.count() == 2
+    b.to.setText("01.02.2026"); b.calc()
+    assert b.table.rowCount() == 5

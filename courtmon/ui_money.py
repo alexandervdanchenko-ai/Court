@@ -1,5 +1,5 @@
-"""Вкладка карточки дела «Суммы»: взысканные и планируемые к взысканию суммы, расчёт по ст. 236 ТК РФ,
-калькулятор рабочих дней по производственному календарю."""
+"""Вкладка карточки дела «Суммы»: взысканные и планируемые к взысканию суммы, расчёт по ст. 236 ТК РФ;
+калькуляторы (ст. 236 ТК РФ, рабочие дни) — в отдельном окне CalculatorsWindow."""
 from datetime import date
 
 from PySide6.QtCore import Qt
@@ -286,6 +286,84 @@ class Calc236Box(QGroupBox):
         QGuiApplication.clipboard().setText("\n".join(lines))
 
 
+class CalculatorsWindow(QDialog):
+    """Отдельное окно калькуляторов: компенсация по ст. 236 ТК РФ (разовая сумма, ежемесячно, дважды в месяц) и
+    рабочие дни по производственному календарю. Открывается из вкладки «Суммы» карточки дела и из главного окна."""
+
+    def __init__(self, db, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QTabWidget
+        self.db = db
+        self.setWindowTitle("Калькуляторы: ст. 236 ТК РФ, рабочие дни")
+        self.calc236 = Calc236Box(db)
+        self.calc236.setTitle("")
+        self.workdays = WorkdaysBox(db)
+        self.workdays.setTitle("")
+        wd = QWidget(); wl = QVBoxLayout(wd); wl.addWidget(self.workdays); wl.addStretch()
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.calc236, "Компенсация по ст. 236 ТК РФ")
+        self.tabs.addTab(wd, "Рабочие дни (производственный календарь)")
+        note = QLabel("Ставки Банка России и производственный календарь встроены в программу и обновляются "
+                      "автоматически. Ctrl+1 / Ctrl+2 — переключение калькуляторов.")
+        note.setWordWrap(True); note.setStyleSheet("color:#667085")
+        bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
+        bb.button(QDialogButtonBox.Close).setText("Закрыть")
+        lay = QVBoxLayout(self); lay.addWidget(self.tabs, 1); lay.addWidget(note); lay.addWidget(bb)
+        from . import hotkeys as HK
+        HK.bind(self, "Ctrl+1", lambda: self.tabs.setCurrentIndex(0))
+        HK.bind(self, "Ctrl+2", lambda: self.tabs.setCurrentIndex(1))
+        try:
+            w, h = [int(x) for x in (db.get_setting("calc_window_size", "") or "").split(",")]
+            self.resize(max(w, 600), max(h, 400))
+        except ValueError:
+            self.resize(1100, 640)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        try:
+            self.db.set_setting("calc_window_size", f"{self.width()},{self.height()}")
+        except Exception:  # noqa
+            pass
+
+    def prefill(self, row):
+        """Подставить в калькулятор ст. 236 данные строки вкладки «Суммы» (сумма, период, дни выплаты)."""
+        if not row:
+            return
+        k = row.keys()
+        g = lambda key: row[key] if key in k else None  # noqa: E731
+        b = self.calc236
+        mode = g("mode")
+        if mode == "monthly" and g("rate"):
+            b.sum.setText(C.num(g("rate")))
+            b.d1.setText(_fmt_date(g("date_from")) or ""); b.d2.setText(_fmt_date(g("date_to")) or "")
+            if g("due_day"):
+                b.pay.setText(str(g("due_day")))
+            if g("advance_day"):
+                b.adv.setText(str(g("advance_day")))
+            b.mode.setCurrentIndex(2 if g("advance_day") else 1)
+        else:
+            amt = g("amount") or 0
+            if g("amount_kop") is not None:
+                amt = g("amount_kop") / 100
+            if amt:
+                b.sum.setText(C.num(amt))
+            b.mode.setCurrentIndex(0)
+        self.tabs.setCurrentIndex(0)
+        b.calc()
+
+
+def open_calculators(db, parent=None, row=None):
+    """Открыть (или вывести на передний план) окно калькуляторов; row — строка «Сумм» для подстановки."""
+    from .ui_windows import _alive, _by_key, raise_window, show_window
+    old = _by_key.get(("calculators",))
+    if old is not None and _alive(old) and old.isVisible():
+        old.prefill(row)
+        return raise_window(old)
+    w = CalculatorsWindow(db, parent)
+    w.prefill(row)
+    return show_window(w, key=("calculators",))
+
+
 class MoneyPanel(QWidget):
     def __init__(self, db, case_id, parent=None):
         super().__init__(parent)
@@ -311,8 +389,11 @@ class MoneyPanel(QWidget):
         b_award = QPushButton("Отметить как взысканное"); b_award.clicked.connect(self.award)
         b_award.setToolTip("Требование удовлетворено решением суда: запись переходит в «Взыскано»; "
                            "сумму из решения можно указать вручную")
+        b_calc = QPushButton("Калькуляторы…"); b_calc.clicked.connect(self.calculators)
+        b_calc.setToolTip("Отдельное окно: компенсация по ст. 236 ТК РФ (разовая сумма, ежемесячно, дважды в месяц) и "
+                          "рабочие дни по производственному календарю; данные выбранной строки подставляются (Ctrl+L)")
         bl = QHBoxLayout()
-        for b in (b_add, b_edit, b_del, b_award, b_ref):
+        for b in (b_add, b_edit, b_del, b_award, b_ref, b_calc):
             bl.addWidget(b)
         bl.addStretch()
         note = QLabel("Средний заработок за вынужденный прогул и задолженность, растущая каждый день, считаются по "
@@ -324,21 +405,24 @@ class MoneyPanel(QWidget):
         top = QWidget(); tl = QVBoxLayout(top); tl.setContentsMargins(0, 0, 0, 0)
         tl.addWidget(self.table, 1); tl.addLayout(bl)
         self.detail.setMaximumHeight(16777215)
-        calcs = QWidget(); cl = QVBoxLayout(calcs); cl.setContentsMargins(0, 0, 0, 0)
-        self.calc236 = Calc236Box(db)
-        cl.addWidget(WorkdaysBox(db)); cl.addWidget(self.calc236, 1); cl.addWidget(note)
+        bottom = QWidget(); btl = QVBoxLayout(bottom); btl.setContentsMargins(0, 0, 0, 0)
+        btl.addWidget(self.detail, 1); btl.addWidget(note)
         self.split = QSplitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
-        for w in (top, self.detail, calcs):
+        for w in (top, bottom):
             self.split.addWidget(w)
-        self.split.setStretchFactor(0, 3); self.split.setStretchFactor(1, 1); self.split.setStretchFactor(2, 2)
+        self.split.setStretchFactor(0, 3); self.split.setStretchFactor(1, 1)
+        self.split.setSizes([450, 150])
         try:
-            sizes = [int(x) for x in (db.get_setting("money_split", "") or "").split(",") if x]
-            if len(sizes) == 3:
+            sizes = [int(x) for x in (db.get_setting("money_split2", "") or "").split(",") if x]
+            if len(sizes) == 2:
                 self.split.setSizes(sizes)
         except ValueError:
             pass
-        self.split.splitterMoved.connect(lambda *_: db.set_setting("money_split", ",".join(map(str, self.split.sizes()))))
+        self.split.splitterMoved.connect(lambda *_: db.set_setting("money_split2", ",".join(map(str, self.split.sizes()))))
+        from . import hotkeys as HK
+        HK.bind(self, "Ctrl+L", self.calculators, context=Qt.WidgetWithChildrenShortcut)
+        HK.hint(b_calc, "Ctrl+L")
         self.meta.setMaximumHeight(16777215)
         head = QWidget(); hl = QVBoxLayout(head); hl.setContentsMargins(0, 0, 0, 0)
         hl.addWidget(self.total); hl.addWidget(self.meta)
@@ -356,6 +440,11 @@ class MoneyPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(outer)
         self.reload()
+
+    def calculators(self):
+        mid = self.current()
+        row = next((r for r in self._rows() if r["id"] == mid), None) if mid else None
+        open_calculators(self.db, self.window(), row)
 
     def showEvent(self, ev):
         super().showEvent(ev)
