@@ -327,6 +327,67 @@ def _months(d1, d2):
     return out
 
 
+def shift_back(d, db=None):
+    """День выплаты, совпавший с выходным или нерабочим праздничным днём, переносится накануне
+    (ч. 8 ст. 136 ТК РФ): ближайший предшествующий рабочий день."""
+    for _ in range(15):
+        if day_type(d, db) in ("work", "short"):
+            return d
+        d -= timedelta(days=1)
+    return d
+
+
+def _day_in(y, m, day):
+    last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)).day
+    return date(y, m, min(max(int(day), 1), last))
+
+
+def schedule(monthly, d1, d2, due_day=15, advance_day=None, db=None, shift=True):
+    """Начисления по нарастающей: [(с, по, сумма, срок выплаты)].
+    Ежемесячно — за месяц, срок — due_day числа следующего месяца. Дважды в месяц (advance_day указан) — за первую
+    половину месяца (1–15 число) со сроком advance_day числа текущего месяца и за вторую половину со сроком due_day
+    числа следующего месяца (ч. 6 ст. 136 ТК РФ — не реже чем каждые полмесяца). Сумма за неполный месяц или половину
+    месяца — пропорционально рабочим дням по производственному календарю. Если день выплаты — выходной или
+    праздничный, срок — накануне (ч. 8 ст. 136 ТК РФ)."""
+    d1, d2 = _d(d1), _d(d2)
+    out = []
+    if not d1 or not d2 or d2 < d1 or not monthly:
+        return out
+    y, m = d1.year, d1.month
+    while date(y, m, 1) <= d2:
+        first = date(y, m, 1)
+        last = date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)
+        ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+        wd_month = workdays(first, last, db) or 1
+        if advance_day:
+            parts = [(first, date(y, m, 15), _day_in(y, m, advance_day)), (date(y, m, 16), last, _day_in(ny, nm, due_day or 15))]
+        else:
+            parts = [(first, last, _day_in(ny, nm, due_day or 15))]
+        for a, b, due in parts:
+            a2, b2 = max(a, d1), min(b, d2)
+            if a2 > b2:
+                continue
+            share = workdays(a2, b2, db) / wd_month
+            if share <= 0:
+                continue
+            out.append((a2, b2, round(monthly * share, 2), shift_back(due, db) if shift else due))
+        y, m = ny, nm
+    return out
+
+
+def accrual_interest(rows, until, db=None, paid=None):
+    """Проценты по ст. 236 ТК РФ по каждому начислению графика: [(с, по, сумма, срок, дней, проценты)], итого."""
+    until = _d(until)
+    table = rates(db)
+    out, total = [], 0.0
+    for a, b, s, due in rows:
+        v, rr = interest236(s, due, until, table)
+        days = sum(x[2] for x in rr)
+        out.append((a, b, s, due, days, v))
+        total += v
+    return out, round(total, 2)
+
+
 def _due_for_month(last, due_day):
     """Срок выплаты зарплаты за месяц: due_day числа следующего месяца (не позднее 15 числа — ч. 6 ст. 136 ТК РФ)."""
     nxt = last + timedelta(days=1)
@@ -359,16 +420,15 @@ def compute(item, today=None, db=None):
         principal, unit = rate * units, "дн."
         lines.append(f"{rub(rate)} × {num(units)} дн. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}")
     elif mode == "monthly" and d1:
-        principal, units, unit = 0.0, 0, "мес."
-        for a, b, share, _first, last in _months(d1, d2):
-            s = round(rate * share, 2)
-            due = _due_for_month(last, it.get("due_day"))
-            principal += s
-            units += share
-            inst.append((a, b, s, due))
+        adv = int(it.get("advance_day")) if str(it.get("advance_day") or "").isdigit() else None
+        inst = schedule(rate, d1, d2, it.get("due_day") or 15, adv, db)
+        principal = round(sum(x[2] for x in inst), 2)
+        units, unit = round(principal / rate, 4) if rate else 0, "мес."
         if units_manual is not None:
-            principal, units = rate * units_manual, units_manual
-        lines.append(f"{rub(rate)} в месяц × {num(units)} мес. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}")
+            principal, units, inst = rate * units_manual, units_manual, []
+        lines.append(f"{rub(rate)} в месяц × {num(units)} мес. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}"
+                     + (f"; выплата дважды в месяц: аванс {adv} числа, зарплата {int(it.get('due_day') or 15)} числа "
+                        f"следующего месяца" if adv else ""))
     inc = it.get("increment_kop")
     inc = inc / 100 if inc is not None else None
     if inc and mode == "fixed":
@@ -397,11 +457,10 @@ def compute(item, today=None, db=None):
         until = min(paid, today) if paid else today
         table = rates(db)
         if inst and manual is None and units_manual is None:
-            for a, b, s, due in inst:
-                v, _rows = interest236(s, due, until, table)
-                interest += v
-            lines.append(f"Ст. 236 ТК РФ по каждому месяцу (срок — {int(it.get('due_day') or 15)} число следующего месяца) "
-                         f"по {until:%d.%m.%Y}: {rub(interest)}")
+            rows_i, interest = accrual_interest(inst, until, db)
+            lines.append(f"Ст. 236 ТК РФ по каждой выплате по {until:%d.%m.%Y}: {rub(interest)}")
+            lines += [f"   {a:%d.%m.%Y}–{b:%d.%m.%Y}: {rub(s2)}, срок {due:%d.%m.%Y}, {n} дн. просрочки — {rub(v)}"
+                      for a, b, s2, due, n, v in rows_i]
         else:
             due = _d(it.get("interest_from")) or d2 or d1
             if due:
@@ -424,7 +483,8 @@ def items(db, case_id=None):
 
 FIELDS = ("status", "kind", "title", "mode", "amount", "rate", "units", "date_from", "date_to", "due_day",
           "interest236", "interest_from", "paid_on", "manual_amount", "manual_interest", "decision_date", "note",
-          "amount_kop", "increment_kop", "increment_unit", "base_date", "basis", "formula", "included", "source")
+          "amount_kop", "increment_kop", "increment_unit", "base_date", "basis", "formula", "included", "source",
+          "advance_day")
 
 
 def save(db, case_id, data, mid=None):

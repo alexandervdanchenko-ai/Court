@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS case_money (
     due_day INTEGER, interest236 INTEGER NOT NULL DEFAULT 0, interest_from TEXT, paid_on TEXT,
     manual_amount REAL, manual_interest REAL, decision_date TEXT, note TEXT, created_at TEXT, updated_at TEXT,
     amount_kop INTEGER, increment_kop INTEGER, increment_unit TEXT, base_date TEXT, basis TEXT, formula TEXT,
-    included INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'пользователь'
+    included INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'пользователь', advance_day INTEGER
 );
 CREATE TABLE IF NOT EXISTS case_money_calc (
     case_id INTEGER PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
@@ -295,7 +295,7 @@ class Database:
 
     MONEY_V2 = (("amount_kop", "INTEGER"), ("increment_kop", "INTEGER"), ("increment_unit", "TEXT"), ("base_date", "TEXT"),
                 ("basis", "TEXT"), ("formula", "TEXT"), ("included", "INTEGER NOT NULL DEFAULT 1"),
-                ("source", "TEXT NOT NULL DEFAULT 'пользователь'"))
+                ("source", "TEXT NOT NULL DEFAULT 'пользователь'"), ("advance_day", "INTEGER"))
 
     def _migrate_money(self):
         """Вкладка «Суммы» (0.45.0): основание, формула, прирост, участие в итоге, кто внёс строку, сумма в копейках.
@@ -306,7 +306,7 @@ class Database:
             return
         if self.conn.execute("SELECT COUNT(*) FROM case_money").fetchone()[0]:
             try:
-                path = str(self.path) + datetime.now().strftime(".до-сумм-v2-%Y%m%d-%H%M%S.bak")
+                path = str(self.path) + datetime.now().strftime(".до-обновления-сумм-%Y%m%d-%H%M%S.bak")
                 dst = sqlite3.connect(path)
                 self.conn.commit()
                 self.conn.backup(dst)

@@ -127,7 +127,7 @@ def test_migration_keeps_data_and_makes_backup(tmp_path):
     db2 = Database(tmp_path / "old.db")
     r = db2.conn.execute("SELECT * FROM case_money").fetchone()
     assert r["amount_kop"] == 1234567 and r["source"] == "пользователь" and r["included"] == 1
-    baks = list(tmp_path.glob("old.db.до-сумм-v2-*.bak"))
+    baks = list(tmp_path.glob("old.db.до-обновления-сумм-*.bak"))
     assert len(baks) == 1
     old = sqlite3.connect(baks[0])
     assert old.execute("SELECT amount FROM case_money").fetchone()[0] == 12345.67

@@ -65,6 +65,7 @@ class MoneyItemDialog(QDialog):
                                     _fmt_date(r.get("date_to"))))
         f.addRow("Количество (вручную):", line("units", "дней или месяцев — вместо подсчёта по датам"))
         f.addRow("Срок выплаты зарплаты:", line("due_day", "число следующего месяца (по умолчанию 15)"))
+        f.addRow("Аванс (дважды в месяц):", line("advance_day", "число текущего месяца — за 1–15 число; пусто — раз в месяц"))
         self.i236 = QCheckBox("Начислять компенсацию по ст. 236 ТК РФ")
         self.i236.setChecked(bool(r.get("interest236")))
         self.i236.toggled.connect(self.preview)
@@ -107,6 +108,7 @@ class MoneyItemDialog(QDialog):
         v.update(status=self.status.currentData(), kind=self.kind.currentData(), mode=self.mode.currentData(),
                  title=self.title.text().strip(), interest236=self.i236.isChecked())
         v["due_day"] = int(v["due_day"]) if v.get("due_day", "").isdigit() else None
+        v["advance_day"] = int(v["advance_day"]) if v.get("advance_day", "").isdigit() else None
         try:
             v["amount_kop"] = C.kop(v["amount"]) if v.get("amount") else None
             v["increment_kop"] = C.kop(v.pop("increment")) if v.get("increment") else None
@@ -173,30 +175,115 @@ class WorkdaysBox(QGroupBox):
 
 
 class Calc236Box(QGroupBox):
-    """Разовый расчёт компенсации по ст. 236 ТК РФ (без записи в дело)."""
+    """Калькулятор ст. 236 ТК РФ: разовая сумма или начисление по нарастающей — ежемесячно или дважды в месяц
+    (аванс и окончательный расчёт), с процентами по каждой выплате."""
 
     def __init__(self, db, parent=None):
         super().__init__("Калькулятор ст. 236 ТК РФ", parent)
         self.db = db
-        h = QHBoxLayout(self)
-        self.sum = QLineEdit(); self.sum.setPlaceholderText("сумма, ₽")
+        self.mode = QComboBox()
+        self.mode.addItem("Разовая сумма", "once")
+        self.mode.addItem("Ежемесячно (зарплата за месяц)", "monthly")
+        self.mode.addItem("Дважды в месяц (аванс и зарплата)", "half")
+        self.sum = QLineEdit(); self.sum.setPlaceholderText("сумма / в месяц, ₽")
+        self.d1 = QLineEdit(); self.d1.setPlaceholderText("период с ДД.ММ.ГГГГ")
+        self.d2 = QLineEdit(); self.d2.setPlaceholderText("по ДД.ММ.ГГГГ")
         self.due = QLineEdit(); self.due.setPlaceholderText("срок выплаты ДД.ММ.ГГГГ")
-        self.to = QLineEdit(date.today().strftime("%d.%m.%Y")); self.to.setPlaceholderText("по ДД.ММ.ГГГГ")
+        self.pay = QLineEdit("15"); self.pay.setPlaceholderText("зарплата: число след. мес.")
+        self.adv = QLineEdit("30"); self.adv.setPlaceholderText("аванс: число тек. мес.")
+        self.to = QLineEdit(date.today().strftime("%d.%m.%Y")); self.to.setPlaceholderText("проценты по ДД.ММ.ГГГГ")
+        self.shift = QCheckBox("выплата накануне выходного (ч. 8 ст. 136)"); self.shift.setChecked(True)
+        row1 = QHBoxLayout()
+        for w, lab in ((self.mode, ""), (self.sum, ""), (self.d1, ""), (self.d2, ""), (self.due, "")):
+            row1.addWidget(w)
+        row2 = QHBoxLayout()
+        for lab, w in (("Зарплата — число след. месяца:", self.pay), ("Аванс — число текущего:", self.adv),
+                       ("Проценты по:", self.to)):
+            row2.addWidget(QLabel(lab)); row2.addWidget(w)
+        row2.addWidget(self.shift); row2.addStretch()
+        for w in (self.sum, self.d1, self.d2, self.due, self.to):
+            w.setMaximumWidth(150)
+        for w in (self.pay, self.adv):
+            w.setMaximumWidth(45)
         self.res = QLabel(""); self.res.setTextInteractionFlags(Qt.TextSelectableByMouse); self.res.setWordWrap(True)
-        for w in (self.sum, self.due, self.to):
-            w.setMaximumWidth(150); w.textChanged.connect(self.calc)
-        h.addWidget(self.sum); h.addWidget(self.due); h.addWidget(self.to); h.addWidget(self.res, 1)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Период", "Начислено", "Срок выплаты", "Дней просрочки", "Проценты",
+                                              "Ставки"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for i, w in enumerate([180, 110, 100, 110, 110]):
+            self.table.setColumnWidth(i, w)
+        b_copy = QPushButton("Копировать расчёт"); b_copy.clicked.connect(self.copy)
+        b_copy.setToolTip("Таблица расчёта — в буфер обмена (вставляется в Word и Excel)")
+        top = QHBoxLayout(); top.addWidget(self.res, 1); top.addWidget(b_copy)
+        lay = QVBoxLayout(self)
+        lay.addLayout(row1); lay.addLayout(row2); lay.addLayout(top); lay.addWidget(self.table, 1)
+        for w in (self.sum, self.d1, self.d2, self.due, self.pay, self.adv, self.to):
+            w.textChanged.connect(self.calc)
+        self.mode.currentIndexChanged.connect(self.calc)
+        self.shift.toggled.connect(self.calc)
+        self.rows = []
+        self.calc()
 
     def calc(self, *_):
-        s, a, b = C._num(self.sum.text()), C._d(self.due.text()), C._d(self.to.text())
-        if not s or not a or not b:
-            self.res.setText(""); return
-        v, rows = C.interest236(s, a, b, C.rates(self.db))
-        self.res.setText(f"<b>{C.rub(v)}</b>; "
-                         + "; ".join(f"{x:%d.%m.%y}–{y:%d.%m.%y}: {n} дн. × {r:g}%/{dv}" for x, y, n, r, dv, _s in rows[:6])
-                         + (" …" if len(rows) > 6 else ""))
-        self.res.setToolTip("\n".join(f"{x:%d.%m.%Y}–{y:%d.%m.%Y}: {n} дн. × {C.num(r)}% × 1/{dv} = {C.rub(s2)}"
-                                      for x, y, n, r, dv, s2 in rows))
+        m = self.mode.currentData()
+        once = m == "once"
+        self.due.setVisible(once)
+        for w in (self.d1, self.d2, self.pay, self.shift):
+            w.setVisible(not once)
+        self.adv.setVisible(m == "half")
+        s, b = C._num(self.sum.text()), C._d(self.to.text())
+        self.rows = []
+        if not s or not b:
+            self.res.setText("Укажите сумму и дату, по которую считать проценты."); self.table.setRowCount(0); return
+        table = C.rates(self.db)
+        if once:
+            a = C._d(self.due.text())
+            if not a:
+                self.res.setText("Укажите последний день срока выплаты."); self.table.setRowCount(0); return
+            v, rr = C.interest236(s, a, b, table)
+            self.rows = [(None, None, s, a, sum(x[2] for x in rr), v, rr)]
+        else:
+            d1, d2 = C._d(self.d1.text()), C._d(self.d2.text())
+            if not d1 or not d2:
+                self.res.setText("Укажите период работы, за который начислялась зарплата."); self.table.setRowCount(0); return
+            pay = int(self.pay.text()) if self.pay.text().isdigit() else 15
+            adv = (int(self.adv.text()) if self.adv.text().isdigit() else 30) if m == "half" else None
+            for a1, b1, amt, due in C.schedule(s, d1, d2, pay, adv, self.db, self.shift.isChecked()):
+                v, rr = C.interest236(amt, due, b, table)
+                self.rows.append((a1, b1, amt, due, sum(x[2] for x in rr), v, rr))
+        self.table.setRowCount(len(self.rows) + 1)
+        tot_s = tot_v = 0.0
+        for i, (a1, b1, amt, due, n, v, rr) in enumerate(self.rows):
+            per = f"{a1:%d.%m.%Y}–{b1:%d.%m.%Y}" if a1 else "—"
+            rates_txt = "; ".join(f"{x:%d.%m}–{y:%d.%m}: {nn} дн. × {C.num(r)}%/{dv}" for x, y, nn, r, dv, _ in rr)
+            vals = [per, C.rub(amt), due.strftime("%d.%m.%Y"), str(n), C.rub(v), rates_txt]
+            for j, t in enumerate(vals):
+                it = QTableWidgetItem(t)
+                if j in (1, 3, 4):
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if j == 5:
+                    it.setToolTip("\n".join(f"{x:%d.%m.%Y}–{y:%d.%m.%Y}: {nn} дн. × {C.num(r)}% × 1/{dv} = {C.rub(sv)}"
+                                            for x, y, nn, r, dv, sv in rr))
+                self.table.setItem(i, j, it)
+            tot_s += amt; tot_v += v
+        for j, t in enumerate(["Итого", C.rub(tot_s), "", "", C.rub(tot_v), ""]):
+            it = QTableWidgetItem(t)
+            f = it.font(); f.setBold(True); it.setFont(f)
+            if j in (1, 4):
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.table.setItem(len(self.rows), j, it)
+        self.res.setText(f"Компенсация по ст. 236 ТК РФ по {b:%d.%m.%Y}: <b>{C.rub(tot_v)}</b> на сумму {C.rub(tot_s)}"
+                         + (f" ({len(self.rows)} {'выплата' if len(self.rows) == 1 else 'выплат'})" if not once else ""))
+
+    def copy(self):
+        from PySide6.QtGui import QGuiApplication
+        lines = ["\t".join(self.table.horizontalHeaderItem(j).text() for j in range(self.table.columnCount()))]
+        for i in range(self.table.rowCount()):
+            lines.append("\t".join((self.table.item(i, j).text() if self.table.item(i, j) else "")
+                                   for j in range(self.table.columnCount())))
+        QGuiApplication.clipboard().setText("\n".join(lines))
 
 
 class MoneyPanel(QWidget):
@@ -232,9 +319,42 @@ class MoneyPanel(QWidget):
                       "сегодняшний день, если не указан конец периода. Ставки Банка России и производственный календарь "
                       "встроены в программу и обновляются автоматически.")
         note.setWordWrap(True); note.setStyleSheet("color:#667085")
+        # таблица сумм, расшифровка и калькуляторы — с перетаскиваемыми границами; размеры запоминаются
+        from PySide6.QtWidgets import QScrollArea, QSplitter
+        top = QWidget(); tl = QVBoxLayout(top); tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(self.table, 1); tl.addLayout(bl)
+        self.detail.setMaximumHeight(16777215)
+        calcs = QWidget(); cl = QVBoxLayout(calcs); cl.setContentsMargins(0, 0, 0, 0)
+        self.calc236 = Calc236Box(db)
+        cl.addWidget(WorkdaysBox(db)); cl.addWidget(self.calc236, 1); cl.addWidget(note)
+        self.split = QSplitter(Qt.Vertical)
+        self.split.setChildrenCollapsible(False)
+        for w in (top, self.detail, calcs):
+            self.split.addWidget(w)
+        self.split.setStretchFactor(0, 3); self.split.setStretchFactor(1, 1); self.split.setStretchFactor(2, 2)
+        try:
+            sizes = [int(x) for x in (db.get_setting("money_split", "") or "").split(",") if x]
+            if len(sizes) == 3:
+                self.split.setSizes(sizes)
+        except ValueError:
+            pass
+        self.split.splitterMoved.connect(lambda *_: db.set_setting("money_split", ",".join(map(str, self.split.sizes()))))
+        self.meta.setMaximumHeight(16777215)
+        head = QWidget(); hl = QVBoxLayout(head); hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(self.total); hl.addWidget(self.meta)
+        outer = QSplitter(Qt.Vertical); outer.setChildrenCollapsible(False)
+        meta_scroll = QScrollArea(); meta_scroll.setWidgetResizable(True); meta_scroll.setWidget(head)
+        meta_scroll.setFrameShape(QScrollArea.NoFrame)
+        outer.addWidget(meta_scroll); outer.addWidget(self.split)
+        outer.setStretchFactor(0, 0); outer.setStretchFactor(1, 1)
+        try:
+            osz = [int(x) for x in (db.get_setting("money_split_head", "") or "").split(",") if x]
+            outer.setSizes(osz if len(osz) == 2 else [90, 600])
+        except ValueError:
+            outer.setSizes([90, 600])
+        outer.splitterMoved.connect(lambda *_: db.set_setting("money_split_head", ",".join(map(str, outer.sizes()))))
         lay = QVBoxLayout(self)
-        lay.addWidget(self.total); lay.addWidget(self.meta); lay.addWidget(self.table, 1); lay.addLayout(bl); lay.addWidget(self.detail)
-        lay.addWidget(WorkdaysBox(db)); lay.addWidget(Calc236Box(db)); lay.addWidget(note)
+        lay.addWidget(outer)
         self.reload()
 
     def showEvent(self, ev):
