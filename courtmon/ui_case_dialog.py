@@ -176,6 +176,12 @@ class CaseDialog(QDialog):
             self.tabs.addTab(self.all_view, self._all_title)
             self.tabs.addTab(scroll, "Карточка (редактирование)")
             try:
+                from .ui_money import MoneyPanel
+                self.money_panel = MoneyPanel(db, case["id"], self)
+                self.tabs.addTab(self.money_panel, "Суммы")
+            except Exception:  # noqa — вкладка не должна мешать открытию карточки
+                pass
+            try:
                 from .ui_writs import WritsPanel
                 self.writs_panel = WritsPanel(db, case["id"], self)
                 self.tabs.addTab(self.writs_panel, "Исполнительные листы")

@@ -338,6 +338,19 @@ class Service(QObject):
                     db.set_setting("cal_feed_error_day", datetime.now().strftime("%Y-%m-%d"))
                     self.toast.emit("Календарь по ссылке не обновлён", str(ex)[:200])
 
+    def _update_rates(self):
+        """Раз в день: ключевая ставка с сайта Банка России, производственный календарь на текущий и следующий год."""
+        from . import calc236 as C
+        try:
+            db = Database(db_path())
+            n = C.update_rates(db)
+            if n:
+                botmod.log(f"Ключевая ставка: новых изменений {n}")
+            y = datetime.now().year
+            C.update_calendar(db, [y, y + 1])
+        except Exception as ex:  # noqa
+            botmod.log(f"Обновление ставок и календаря: {ex}")
+
     def feed_refresh(self):
         """Каждые 5 минут: новые дела, заседания и сроки (в том числе внесённые вручную или полученные с других
         компьютеров) попадают в календарь по ссылке без ожидания плановой проверки дел."""
@@ -739,6 +752,9 @@ class Service(QObject):
             if gas.chrome(self.db).running() and not self._gas_running:
                 self.phonebook_refresh()          # только суды, сведения о которых старше заданного срока
         day = datetime.now().strftime("%Y-%m-%d")
+        if self.db.get_setting("rates_day") != day:
+            self.db.set_setting("rates_day", day)
+            threading.Thread(target=self._update_rates, daemon=True, name="Ставки и календарь").start()
         if self.db.get_setting("last_backup_day") != day:
             self.db.set_setting("last_backup_day", day)
             self.backup_now()

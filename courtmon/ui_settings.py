@@ -67,7 +67,12 @@ class SettingsTab(QWidget):
         f2.addRow("Плановые проверки всех дел:", self.check_times)
         self.summary_time = QLineEdit(setting(db, "summary_time"))
         self.summary_on = QCheckBox("отправлять утреннюю сводку в Telegram"); self.summary_on.setChecked(setting(db, "summary_enabled") == "1")
-        sh = QHBoxLayout(); sh.addWidget(self.summary_time); sh.addWidget(self.summary_on); sh.addStretch()
+        self.greet_on = QCheckBox("с приветствием команде: взыскано и к взысканию")
+        self.greet_on.setChecked(db.get_setting("tg_greeting", "1") == "1")
+        self.greet_on.setToolTip("Перед сводкой — приветственное сообщение с суммами из вкладки «Суммы» карточек дел, "
+                                 "ростом за сутки и за 30 дней, числом заседаний дня (доверителям не отправляется)")
+        sh = QHBoxLayout(); sh.addWidget(self.summary_time); sh.addWidget(self.summary_on); sh.addWidget(self.greet_on)
+        sh.addStretch()
         f2.addRow("Сводка:", sh)
         self.auto_chain = QCheckBox("После плановой проверки искать рассмотренные дела в вышестоящих инстанциях (по УИД) "
                                     "и добавлять найденное в цепочку")
@@ -819,6 +824,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("check_times", ", ".join(parse_times(self.check_times.text())))
         self.db.set_setting("summary_time", (parse_times(self.summary_time.text()) or ["08:00"])[0])
         self.db.set_setting("summary_enabled", "1" if self.summary_on.isChecked() else "0")
+        self.db.set_setting("tg_greeting", "1" if self.greet_on.isChecked() else "0")
         self.db.set_setting("tg_client_notify", "1" if self.client_notify.isChecked() else "0")
         self.db.set_setting("tray_notify", "1" if self.win_notify.isChecked() else "0")
         w = self.window()

@@ -478,6 +478,53 @@ def t_set_party(db, a):
             "problems": P.problems(p)}
 
 
+def t_case_money(db, a):
+    from . import calc236 as C
+    c = _find_case(db, a)
+    out = []
+    for it in C.items(db, c["id"]):
+        r = C.compute(it, db=db)
+        out.append(_clean(dict({k: it[k] for k in it.keys() if k not in ("case_id", "gid", "created_at", "updated_at")},
+                               money_id=it["id"], computed_amount=r["principal"], computed_236=r["interest"],
+                               calculation=r["lines"])))
+    t = C.case_totals(db, c["id"])
+    return {"case_id": c["id"], "items": out, "totals": t,
+            "kinds": C.KINDS, "statuses": C.STATUSES, "modes": C.MODES,
+            "note": "status: planned — к взысканию по расчёту исковых требований, awarded — взыскано решением суда. "
+                    "Растущие требования (средний заработок за вынужденный прогул — mode workdays/days с rate = средний "
+                    "дневной заработок; зарплата — monthly с rate = месячная сумма) без date_to считаются по сегодня. "
+                    "interest236 + interest_from (последний день срока выплаты) — компенсация по ст. 236 ТК РФ. "
+                    "manual_amount / manual_interest — сумма из решения суда или расчёта, заменяет автоматический расчёт."}
+
+
+def t_set_money(db, a):
+    from . import calc236 as C
+    c = _find_case(db, a)
+    if a.get("money_id") and a.get("delete"):
+        C.delete(db, int(a["money_id"])); return {"deleted": a["money_id"]}
+    fields = dict(a.get("fields") or {})
+    for k in ("date_from", "date_to", "interest_from", "paid_on", "decision_date"):
+        if k in fields:
+            d = C._d(fields[k]); fields[k] = d.isoformat() if d else ""
+    if fields.get("kind") and fields["kind"] not in C.KINDS:
+        raise ValueError("kind: " + ", ".join(C.KINDS))
+    if fields.get("status") and fields["status"] not in C.STATUSES:
+        raise ValueError("status: planned | awarded")
+    mid = C.save(db, c["id"], fields, int(a["money_id"]) if a.get("money_id") else None)
+    row = next(x for x in C.items(db, c["id"]) if x["id"] == mid)
+    r = C.compute(row, db=db)
+    return {"money_id": mid, "amount": r["principal"], "interest236": r["interest"], "calculation": r["lines"]}
+
+
+def t_calc236(db, a):
+    from . import calc236 as C
+    if a.get("date_from") and a.get("date_to") and not a.get("amount"):
+        return C.period_stats(a["date_from"], a["date_to"], db)
+    v, rows = C.interest236(float(a["amount"]), a["due"], a.get("until") or datetime.now().date(), C.rates(db))
+    return {"interest": v, "periods": [{"from": x.isoformat(), "to": y.isoformat(), "days": n, "rate": r, "divisor": d,
+                                        "sum": s} for x, y, n, r, d, s in rows]}
+
+
 def t_hearing_plan(db, a):
     from . import plan as PL
     if a.get("case_id") or a.get("number"):
@@ -799,6 +846,19 @@ TOOLS = [
                      "СНИЛС, паспорт, ОГРН, телефоны) с перечнем недостающих по ст. 131 ГПК РФ — для искового заявления и "
                      "форм подачи; import_from_site=true — сначала добавить участников из сведений суда.",
      _s(dict(CASE, import_from_site={"type": "boolean"})), t_case_parties, True),
+    ("case_money", "Суммы по делу (вкладка «Суммы»): взыскано и к взысканию по видам — зарплата, средний заработок, "
+                   "моральный вред, другие выплаты, компенсация по ст. 236 ТК РФ — с расчётом на сегодня.",
+     _s(CASE), t_case_money, True),
+    ("set_money", "Добавить или изменить сумму по делу: fields — {status (planned|awarded), kind (salary|average|moral|"
+                  "other|comp236), title, mode (fixed|workdays|days|monthly), amount, rate, units, date_from, date_to, "
+                  "due_day, interest236, interest_from, paid_on, manual_amount, manual_interest, decision_date, note}; "
+                  "money_id — изменить; delete=true — удалить. Суммы — только из расчёта иска, решения суда или со слов "
+                  "пользователя.", _s(dict(CASE, money_id=S, fields={"type": "object"}, delete={"type": "boolean"})),
+     t_set_money, False),
+    ("calc236", "Калькулятор: компенсация по ст. 236 ТК РФ (amount, due — последний день срока выплаты, until — по какую "
+                "дату) с разбивкой по ставкам Банка России; либо (date_from, date_to без amount) — рабочие и календарные "
+                "дни периода по производственному календарю.",
+     _s({"amount": S, "due": S, "until": S, "date_from": S, "date_to": S}), t_calc236, True),
     ("set_party", "Добавить или изменить участника дела: fields — {role, kind (person|ip|org|gov), is_client, last_name, "
                   "first_name, middle_name, org_name, birth_date, birth_place, reg_address, legal_address, stay_address, "
                   "post_address, work_place, inn, snils, passport, passport_issued, ogrnip, ogrn, kpp, phone, email, "

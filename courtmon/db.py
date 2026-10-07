@@ -101,6 +101,14 @@ CREATE TABLE IF NOT EXISTS remote_commands (
     created_at TEXT,
     done_at TEXT
 );
+CREATE TABLE IF NOT EXISTS case_money (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'planned', kind TEXT NOT NULL DEFAULT 'salary', title TEXT,
+    mode TEXT NOT NULL DEFAULT 'fixed', amount REAL, rate REAL, units REAL, date_from TEXT, date_to TEXT,
+    due_day INTEGER, interest236 INTEGER NOT NULL DEFAULT 0, interest_from TEXT, paid_on TEXT,
+    manual_amount REAL, manual_interest REAL, decision_date TEXT, note TEXT, created_at TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS case_parties (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -541,6 +549,7 @@ class Database:
 
     def delete_case(self, case_id):
         self.conn.execute("DELETE FROM case_group_members WHERE case_id = ?", (case_id,))
+        self.conn.execute("DELETE FROM case_money WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM cases WHERE id = ?", (case_id,))
         self.conn.commit()
 

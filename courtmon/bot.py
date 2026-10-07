@@ -35,6 +35,7 @@ COMMANDS = [
     ("brief", "Сводка «Анализ дела»: /brief номер или фамилия"),
     ("plan", "План к заседаниям (7 дней) или /plan номер"),
     ("writs", "Исполнительные листы: задержка, не запрошены"),
+    ("money", "Суммы: взыскано и к взысканию"),
     ("ics", "Календарь: ссылка-подписка и файл .ics"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
@@ -62,6 +63,7 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /brief — сводки «Анализ дела» (только в личном чате); /brief <i>номер или фамилия</i> — сводка по делу текстом и файлом .md
 /writs — исполнительные листы: задержка выдачи, акт вступил в силу, а лист не запрошен, запрошенные
 /plan — что подготовить к заседаниям ближайших 7 дней; /plan <i>номер</i> — план по делу (пункты можно отмечать выполненными)
+/money — взысканные и планируемые к взысканию суммы (зарплата, средний заработок, моральный вред, ст. 236)
 /failed — дела, по которым сайт суда не ответил или отдал сведения не полностью (⚠️)
 
 <b>Сайты судов</b>
@@ -254,6 +256,7 @@ class Bot:
             "brief": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle(self, chat, cid, arg),
             "plan": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle_plan(self, chat, cid, arg),
             "writs": lambda: self.api.send(cid, *__import__("courtmon.bot_briefs", fromlist=["x"]).writs_text(self.db)),
+            "money": lambda: self.api.send(cid, __import__("courtmon.bot_greeting", fromlist=["x"]).greeting_text(self.db)),
             "summary": lambda: self.api.send(cid, summary_text(self.db, with_plan=chat["type"] == "private")),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
@@ -1157,6 +1160,11 @@ def broadcast_changes(api, db, res):
 
 
 def broadcast_summary(api, db):
+    try:                                 # утреннее приветствие с суммами — перед сводкой
+        from . import bot_greeting
+        bot_greeting.broadcast(api, db, log)
+    except Exception as ex:  # noqa
+        log(f"Приветствие: {ex}")
     text, group_text = summary_text(db), summary_text(db, with_plan=False)   # план к заседаниям — только в личные чаты
     for chat_id in db.tg_recipients():
         try:

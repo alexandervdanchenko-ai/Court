@@ -50,6 +50,9 @@ COLUMNS = [
     # добавлено в 0.32.0
     ("plan", "План", True, 55),
     ("writ", "Исп. лист", True, 120),
+    # добавлено в 0.44.0
+    ("awarded", "Взыскано, ₽", True, 105),
+    ("planned", "К взысканию, ₽", True, 115),
 ]
 
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
@@ -250,7 +253,12 @@ class CasesTab(QWidget):
         from .service import setting
         from .ui_common import TaskPane
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(0)
-        rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.table)
+        self.money_bar = QLabel(""); self.money_bar.setWordWrap(True)
+        self.money_bar.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.money_bar.setContentsMargins(8, 2, 8, 4)
+        self.money_bar.setToolTip("Итоги по суммам в карточках дел (вкладка «Суммы»): взыскано по решениям суда и "
+                                  "планируется к взысканию; средний заработок и проценты по ст. 236 ТК РФ — по сегодняшний день")
+        rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.money_bar); rl.addWidget(self.table)
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
         if theme.has_taskpane(setting(db, "theme")):
@@ -296,6 +304,19 @@ class CasesTab(QWidget):
         outer.addWidget(right)
         HK.hint_tree(self, HK.label_map())
         self.refresh()
+
+    def _show_money(self, t):
+        from . import calc236 as C236
+        aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
+        if not (aw or pl):
+            self.money_bar.setText("<span style='color:#667085'>Суммы по делам не внесены: карточка дела → вкладка «Суммы» "
+                                   "(взыскано, к взысканию, расчёт по ст. 236 ТК РФ).</span>")
+            return
+        self.money_bar.setText(
+            f"<b style='color:#067647'>Взыскано: {C236.money(aw)}</b>"
+            + (f" <span style='color:#667085'>({C236.breakdown(t['awarded'])})</span>" if aw else "")
+            + f" &nbsp;·&nbsp; <b style='color:#175CD3'>К взысканию: {C236.money(pl)}</b>"
+            + (f" <span style='color:#667085'>({C236.breakdown(t['planned'])})</span>" if pl else ""))
 
     def refresh(self):
         from . import chains as CH
@@ -347,6 +368,13 @@ class CasesTab(QWidget):
         for c in rows:
             sizes[chain_of[c["id"]]] = sizes.get(chain_of[c["id"]], 0) + 1
         from .display import defendant, natural_key, pastel, short_category, short_org, short_parties
+        from . import calc236 as C236
+        try:
+            money_all = C236.totals(self.db)
+        except Exception:  # noqa — ошибка в записи о суммах не должна мешать показу реестра
+            money_all = {"cases": {}, "awarded": {}, "planned": {}}
+        money_of = money_all["cases"]
+        self._show_money(money_all)
         # цвет — общий для дел с одинаковым УИД и для всех дел одной цепочки (одно дело в разных инстанциях)
         colors, n = {}, 0
         for c in rows:
@@ -408,6 +436,10 @@ class CasesTab(QWidget):
                               if c["id"] in near else ""),
                              near[c["id"]]["due_date"] if c["id"] in near else "9999"),
                 "plan": (str(plan_open[c["id"]]) if plan_open.get(c["id"]) else "", plan_open.get(c["id"], 0)),
+                "awarded": (C236.money(money_of[c["id"]]["awarded"]) if money_of.get(c["id"], {}).get("awarded") else "",
+                            money_of.get(c["id"], {}).get("awarded", 0)),
+                "planned": (C236.money(money_of[c["id"]]["planned"]) if money_of.get(c["id"], {}).get("planned") else "",
+                            money_of.get(c["id"], {}).get("planned", 0)),
                 "writ": (WR.short(writ_of[c["id"]]) if c["id"] in writ_of else "",
                          {"delayed": 0, "need_request": 1, "requested": 2, "issued": 3, "sent": 4}.get(
                              writ_of.get(c["id"], {}).get("state"), 9)),

@@ -42,7 +42,7 @@ PENDING_DAYS = 7
 SHARED_SETTINGS = ("check_times", "summary_time", "summary_enabled", "tg_client_notify", "auto_chain", "tg_token",
                    "tg_proxy", "tg_api_base", "tg_pair_code", "cal_feed_gist", "cal_feed_login", "cal_feed_full",
                    "kartoteki_learned", "ai_custom_tasks", "rep_diploma", "mobile_gist_enabled", "mobile_gist",
-                   "mobile_login")
+                   "mobile_login", "tg_greeting")
 
 # Таблицы в порядке зависимостей. nat — естественный ключ (из него вычисляется gid); fk — ссылки на другие таблицы;
 # paths — пути к файлам; skip_upd — поля, изменение которых само по себе не передаётся.
@@ -60,6 +60,7 @@ TABLES = {
     "saved_searches": {"nat": None},
     "remote_commands": {"nat": None},
     "case_parties": {"nat": None, "fk": {"case_id": "cases"}},
+    "case_money": {"nat": None, "fk": {"case_id": "cases"}},
     "gas_appeals": {"nat": ("number",), "fk": {"case_id": "cases"}},
     "gas_log": {"nat": ("appeal_id", "detected_at", "text"), "fk": {"appeal_id": "gas_appeals"}},
     "mos_lk": {"nat": ("kind", "ext_id"), "fk": {"case_id": "cases"}},
