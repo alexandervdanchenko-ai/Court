@@ -22,6 +22,12 @@ HELP = """Программа «Мониторинг судебных дел» (C
 • Автоматическая проверка дел на сайтах судов (sudrf.ru, mos-gorsud.ru, кассационные суды, ВС РФ, КС РФ) по расписанию:
   новые события, заседания, судебные акты (скачиваются в папку дела), смена судьи, результат; уведомления в Telegram.
 • Стороны, скрытые на сайте суда, восполняются по другому производству с тем же УИД.
+• Карточка дела → вкладка «Суммы»: взысканные и планируемые к взысканию суммы по видам (вынужденный прогул,
+  задолженность по зарплате, компенсация за отпуск, проценты по ст. 236 ТК РФ, моральный вред, судебные расходы,
+  госпошлина, иное), основание, формула, прирост по рабочим или календарным дням, итоги; калькуляторы ст. 236 ТК РФ
+  (ключевая ставка Банка России) и рабочих дней (производственный календарь). Расчёт сумм по делу ИИ вносит
+  инструментом set_sums (не в примечания), читает — get_sums. Итоги — на главном экране и в утреннем приветствии
+  Telegram-бота.
 • Вкладка «Журнал изменений»: все изменения по делам.
 • Вкладка «Сроки»: процессуальные сроки (рассчитываются автоматически по решениям и апелляционным определениям, без
   учёта нерабочих дней), ручные сроки, отметка выполнения.
@@ -221,6 +227,12 @@ class Session:
                 db.conn.execute("UPDATE deadlines SET done = ?, note = ? WHERE id = ?", (done, note, did)); db.conn.commit()
             elif kind == "restore_case":
                 _restore_case(db, rest[0])
+            elif kind == "money":
+                cid, rows, meta = rest
+                if db.case(cid) is not None:
+                    from . import sums
+                    sums.restore(db, cid, rows, meta)
+                    db.add_change(cid, "ИИ-помощник: изменения вкладки «Суммы» отменены", "Суммы")
             n += 1
         return n
 
@@ -266,6 +278,8 @@ def program_overview(db, _a=None):
         "overdue_open_deadlines": overdue,
         "groups": [{"name": x["name"], "cases": x["n"]} for x in db.case_groups()],
         "last_change_detected": last_change,
+        "sums": {"cases_with_sums": db.conn.execute("SELECT COUNT(DISTINCT case_id) FROM case_money").fetchone()[0],
+                 "how": "суммы по делу — инструменты get_sums / set_sums (вкладка «Суммы» карточки дела), не примечания"},
         "settings": {
             "telegram_bot": bool(g("tg_token")), "check_schedule": g("check_times") or "по умолчанию",
             "gas_login": g("gas_login_method", "password") + (" (пароль сохранён)" if g("esia_password") else " (пароль не сохранён)"),

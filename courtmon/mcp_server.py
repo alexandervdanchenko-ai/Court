@@ -185,6 +185,13 @@ def t_get_case(db, a):
     if pl:
         d["hearing_plan"] = [PL.as_dict(r) for r in pl]
     d["writs"] = _writs_of(db, c)
+    try:
+        from . import sums
+        ss = sums.summary(db, c)
+        if ss:
+            d["sums_summary"] = ss             # подробно — get_sums
+    except Exception:  # noqa — сводка сумм не должна мешать карточке дела
+        pass
     chain, basis = CH.members(db, c["id"])
     if len(chain) > 1:
         d["chain"] = [_clean({"case_id": x["id"], "number": x["number"], "court": x["court_name"],
@@ -478,42 +485,18 @@ def t_set_party(db, a):
             "problems": P.problems(p)}
 
 
-def t_case_money(db, a):
-    from . import calc236 as C
-    c = _find_case(db, a)
-    out = []
-    for it in C.items(db, c["id"]):
-        r = C.compute(it, db=db)
-        out.append(_clean(dict({k: it[k] for k in it.keys() if k not in ("case_id", "gid", "created_at", "updated_at")},
-                               money_id=it["id"], computed_amount=r["principal"], computed_236=r["interest"],
-                               calculation=r["lines"])))
-    t = C.case_totals(db, c["id"])
-    return {"case_id": c["id"], "items": out, "totals": t,
-            "kinds": C.KINDS, "statuses": C.STATUSES, "modes": C.MODES,
-            "note": "status: planned — к взысканию по расчёту исковых требований, awarded — взыскано решением суда. "
-                    "Растущие требования (средний заработок за вынужденный прогул — mode workdays/days с rate = средний "
-                    "дневной заработок; зарплата — monthly с rate = месячная сумма) без date_to считаются по сегодня. "
-                    "interest236 + interest_from (последний день срока выплаты) — компенсация по ст. 236 ТК РФ. "
-                    "manual_amount / manual_interest — сумма из решения суда или расчёта, заменяет автоматический расчёт."}
+def t_get_sums(db, a):
+    from . import sums
+    return sums.get_sums(db, _find_case(db, a))
 
 
-def t_set_money(db, a):
-    from . import calc236 as C
+def t_set_sums(db, a):
+    from . import sums
     c = _find_case(db, a)
-    if a.get("money_id") and a.get("delete"):
-        C.delete(db, int(a["money_id"])); return {"deleted": a["money_id"]}
-    fields = dict(a.get("fields") or {})
-    for k in ("date_from", "date_to", "interest_from", "paid_on", "decision_date"):
-        if k in fields:
-            d = C._d(fields[k]); fields[k] = d.isoformat() if d else ""
-    if fields.get("kind") and fields["kind"] not in C.KINDS:
-        raise ValueError("kind: " + ", ".join(C.KINDS))
-    if fields.get("status") and fields["status"] not in C.STATUSES:
-        raise ValueError("status: planned | awarded")
-    mid = C.save(db, c["id"], fields, int(a["money_id"]) if a.get("money_id") else None)
-    row = next(x for x in C.items(db, c["id"]) if x["id"] == mid)
-    r = C.compute(row, db=db)
-    return {"money_id": mid, "amount": r["principal"], "interest236": r["interest"], "calculation": r["lines"]}
+    state, text = sums.set_sums(db, c, a.get("rows") or [], replace=bool(a.get("replace")), calc_date=a.get("calc_date"),
+                                source=a.get("source"), note=a.get("note"), undo=_session().undo)
+    _log(text)
+    return dict(state, journal=text, undo="отмена — undo_changes")
 
 
 def t_calc236(db, a):
@@ -809,7 +792,8 @@ TOOLS = [
                                                                     "В производстве, Рассмотрено, Архив…"),
                                        "limit": I}), t_list_cases, True),
     ("get_case", "Карточка дела: суд, стороны, судья, состояние, результат, движение (события), процессуальные сроки, "
-                 "судебные акты (act_id), цепочка инстанций, папка дела.", _s(dict(CASE, events=I)), t_get_case, True),
+                 "судебные акты (act_id), цепочка инстанций, папка дела; sums_summary — итоги вкладки «Суммы» "
+                 "(подробно — get_sums, изменение — set_sums).", _s(dict(CASE, events=I)), t_get_case, True),
     ("upcoming", "Ближайшие судебные заседания и истекающие процессуальные сроки.", _s({"days": I}), t_upcoming, True),
     ("list_changes", "Журнал изменений по делам за последние дни (новые события, акты, заседания).",
      _s({"days": I, "case_id": I, "limit": I}), t_list_changes, True),
@@ -846,15 +830,22 @@ TOOLS = [
                      "СНИЛС, паспорт, ОГРН, телефоны) с перечнем недостающих по ст. 131 ГПК РФ — для искового заявления и "
                      "форм подачи; import_from_site=true — сначала добавить участников из сведений суда.",
      _s(dict(CASE, import_from_site={"type": "boolean"})), t_case_parties, True),
-    ("case_money", "Суммы по делу (вкладка «Суммы»): взыскано и к взысканию по видам — зарплата, средний заработок, "
-                   "моральный вред, другие выплаты, компенсация по ст. 236 ТК РФ — с расчётом на сегодня.",
-     _s(CASE), t_case_money, True),
-    ("set_money", "Добавить или изменить сумму по делу: fields — {status (planned|awarded), kind (salary|average|moral|"
-                  "other|comp236), title, mode (fixed|workdays|days|monthly), amount, rate, units, date_from, date_to, "
-                  "due_day, interest236, interest_from, paid_on, manual_amount, manual_interest, decision_date, note}; "
-                  "money_id — изменить; delete=true — удалить. Суммы — только из расчёта иска, решения суда или со слов "
-                  "пользователя.", _s(dict(CASE, money_id=S, fields={"type": "object"}, delete={"type": "boolean"})),
-     t_set_money, False),
+    ("get_sums", "Вкладка «Суммы» карточки дела: строки требований (вид, наименование, сумма на дату расчёта и на "
+                 "сегодня, период, основание, формула, прирост, участие в итоге, кто внёс — ИИ или пользователь), итоги, "
+                 "посчитанные программой («Итого имущественные требования» — без морального вреда, «Всего», по видам), "
+                 "дата расчёта, источник и комментарий.", _s(CASE), t_get_sums, True),
+    ("set_sums", "Заполнить вкладку «Суммы» карточки дела — расчёт сумм по делу вносится сюда, а не в примечания. "
+                 "rows — строки {row_id?, kind (Вынужденный прогул | Задолженность по зарплате | Компенсация за отпуск | "
+                 "Проценты ст. 236 ТК РФ | Моральный вред | Судебные расходы | Госпошлина | Иное), title, amount "
+                 "(«638 602,35»), period_from?, period_to?, basis?, formula?, daily_increment? и increment_unit? "
+                 "(рабочий день | календарный день | месяц — сумма растёт после даты расчёта), included_in_total? "
+                 "(по умолчанию да), status? (к взысканию | взыскано), paid_on?, note?, delete?}: с row_id — изменить "
+                 "(delete=true — удалить), без — добавить; replace=true — заменить все строки, внесённые ИИ, новым "
+                 "набором (строки пользователя сохраняются); calc_date — дата расчёта (ДД.ММ.ГГГГ), source — источник "
+                 "расчёта, note — комментарий. Итоги считает программа. Ответ — состояние вкладки (как get_sums); "
+                 "изменение записывается в журнал дела, отмена — undo_changes.",
+     _s(dict(CASE, rows={"type": "array", "items": {"type": "object"}}, replace={"type": "boolean"}, calc_date=S,
+             source=S, note=S)), t_set_sums, False),
     ("calc236", "Калькулятор: компенсация по ст. 236 ТК РФ (amount, due — последний день срока выплаты, until — по какую "
                 "дату) с разбивкой по ставкам Банка России; либо (date_from, date_to без amount) — рабочие и календарные "
                 "дни периода по производственному календарю.",

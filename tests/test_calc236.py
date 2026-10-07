@@ -136,13 +136,8 @@ def test_case_tab_main_screen_and_greeting(tmp_path, monkeypatch):
     svc.timer.stop(); tab.close()
 
 
-def test_mcp_money_tools(tmp_path):
+def test_mcp_calc_tool(tmp_path):
     from courtmon import mcp_server as M
     db, cid = _db(tmp_path)
-    r = M.t_set_money(db, {"case_id": cid, "fields": {"status": "planned", "kind": "salary", "amount": 100000,
-                                                       "interest236": True, "interest_from": "15.01.2024",
-                                                       "paid_on": "14.02.2024"}})
-    assert r["amount"] == 100000 and r["interest236"] == 3200.0
-    assert M.t_case_money(db, {"case_id": cid})["totals"]["planned"]["comp236"] == 3200.0
     assert M.t_calc236(db, {"amount": "100000", "due": "2024-01-15", "until": "2024-02-14"})["interest"] == 3200.0
     assert M.t_calc236(db, {"date_from": "2024-01-01", "date_to": "2024-12-31"})["work"] == 248

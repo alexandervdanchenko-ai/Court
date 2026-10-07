@@ -258,12 +258,53 @@ def interest236(amount, due, until, table=None):
 
 
 # ---------------------------------------------------------------- суммы по делу
-KINDS = {"salary": "Заработная плата", "average": "Средний заработок", "moral": "Моральный вред",
-         "other": "Другие выплаты", "comp236": "Компенсация по ст. 236 ТК РФ"}
+KINDS = {"average": "Вынужденный прогул (средний заработок)", "salary": "Задолженность по зарплате",
+         "vacation": "Компенсация за отпуск", "comp236": "Проценты ст. 236 ТК РФ", "moral": "Моральный вред",
+         "costs": "Судебные расходы", "duty": "Госпошлина", "other": "Иное"}
+# названия видов, которые принимаются при вводе (в том числе из инструментов ИИ)
+KIND_ALIASES = {"вынужденный прогул": "average", "средний заработок": "average", "задолженность по зарплате": "salary",
+                "заработная плата": "salary", "зарплата": "salary", "компенсация за отпуск": "vacation",
+                "проценты ст. 236 тк рф": "comp236", "проценты по ст. 236 тк рф": "comp236",
+                "компенсация по ст. 236 тк рф": "comp236", "ст. 236": "comp236", "моральный вред": "moral",
+                "судебные расходы": "costs", "госпошлина": "duty", "государственная пошлина": "duty", "иное": "other",
+                "другие выплаты": "other"}
 STATUSES = {"awarded": "Взыскано", "planned": "К взысканию"}
 MODES = {"fixed": "Фиксированная сумма", "workdays": "За рабочий день (производственный календарь)",
          "days": "За календарный день", "monthly": "Ежемесячно (зарплата по месяцам)"}
-SUMMARY_KINDS = ("salary", "average", "moral", "other", "comp236")
+SUMMARY_KINDS = ("salary", "average", "vacation", "moral", "costs", "duty", "other", "comp236")
+INCREMENT_UNITS = {"workday": "рабочий день", "day": "календарный день", "month": "месяц"}
+
+
+def kind_key(v):
+    """Вид требования по ключу или названию («Вынужденный прогул» -> average)."""
+    k = (v or "").strip()
+    if k in KINDS:
+        return k
+    low = k.lower().replace("ё", "е")
+    if low in KIND_ALIASES:
+        return KIND_ALIASES[low]
+    for name, key in KIND_ALIASES.items():
+        if low.startswith(name):
+            return key
+    for key, name in KINDS.items():
+        if low == name.lower():
+            return key
+    raise ValueError(f"неизвестный вид требования «{v}»; допустимые: " + ", ".join(KINDS.values()))
+
+
+def unit_key(v):
+    low = (v or "").strip().lower()
+    if not low:
+        return ""
+    if low in INCREMENT_UNITS:
+        return low
+    if "раб" in low:
+        return "workday"
+    if "мес" in low:
+        return "month"
+    if "дн" in low or "день" in low or "календ" in low:
+        return "day"
+    raise ValueError("единица прироста: рабочий день, календарный день или месяц")
 
 
 def _num(v):
@@ -307,7 +348,8 @@ def compute(item, today=None, db=None):
     d2 = _d(it.get("date_to")) or (min(paid, today) if paid else today)
     units_manual = _num(it.get("units"))
     lines, inst = [], []
-    principal, units, unit = _num(it.get("amount")) or 0.0, None, ""
+    base_amount = it.get("amount_kop") / 100 if it.get("amount_kop") is not None else (_num(it.get("amount")) or 0.0)
+    principal, units, unit = base_amount, None, ""
     if mode == "workdays" and d1:
         units = units_manual if units_manual is not None else workdays(d1, d2, db)
         principal, unit = rate * units, "раб. дн."
@@ -327,6 +369,25 @@ def compute(item, today=None, db=None):
         if units_manual is not None:
             principal, units = rate * units_manual, units_manual
         lines.append(f"{rub(rate)} в месяц × {num(units)} мес. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}")
+    inc = it.get("increment_kop")
+    inc = inc / 100 if inc is not None else None
+    if inc and mode == "fixed":
+        # сумма на дату расчёта и прирост после неё (средний заработок за каждый рабочий день, проценты за каждый день)
+        start = max(x for x in (_d(it.get("base_date")), _d(it.get("date_to"))) if x) \
+            if (_d(it.get("base_date")) or _d(it.get("date_to"))) else None
+        end = min(paid, today) if paid else today
+        if start and end > start:
+            u = it.get("increment_unit") or "day"
+            if u == "workday":
+                n = workdays(start + timedelta(days=1), end, db)
+            elif u == "month":
+                n = max(0, (end.year - start.year) * 12 + end.month - start.month - (1 if end.day < start.day else 0))
+            else:
+                n = (end - start).days
+            if n:
+                principal = base_amount + inc * n
+                lines.append(f"{rub(base_amount)} на {start:%d.%m.%Y} + {rub(inc)} × {n} "
+                             f"({INCREMENT_UNITS.get(u, u)}) по {end:%d.%m.%Y} = {rub(principal)}")
     manual = _num(it.get("manual_amount"))
     if manual is not None:
         lines.append(f"Сумма указана вручную: {rub(manual)} (расчёт: {rub(principal)})")
@@ -357,12 +418,13 @@ def compute(item, today=None, db=None):
 
 
 def items(db, case_id=None):
-    q = "SELECT * FROM case_money" + (" WHERE case_id = ?" if case_id is not None else "") + " ORDER BY status, kind, id"
+    q = "SELECT * FROM case_money" + (" WHERE case_id = ?" if case_id is not None else "") + " ORDER BY status DESC, id"
     return db.conn.execute(q, (case_id,) if case_id is not None else ()).fetchall()
 
 
 FIELDS = ("status", "kind", "title", "mode", "amount", "rate", "units", "date_from", "date_to", "due_day",
-          "interest236", "interest_from", "paid_on", "manual_amount", "manual_interest", "decision_date", "note")
+          "interest236", "interest_from", "paid_on", "manual_amount", "manual_interest", "decision_date", "note",
+          "amount_kop", "increment_kop", "increment_unit", "base_date", "basis", "formula", "included", "source")
 
 
 def save(db, case_id, data, mid=None):
@@ -372,6 +434,12 @@ def save(db, case_id, data, mid=None):
             vals[k] = _num(vals[k])
     if "interest236" in vals:
         vals["interest236"] = 1 if vals["interest236"] else 0
+    if "included" in vals:
+        vals["included"] = 0 if vals["included"] in (0, False, "0", "нет", "false") else 1
+    if "amount" in vals and "amount_kop" not in vals:
+        vals["amount_kop"] = kop(vals["amount"]) if vals["amount"] is not None else None
+    if vals.get("kind"):
+        vals["kind"] = kind_key(vals["kind"])
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if mid is None:
         vals.setdefault("status", "planned"); vals.setdefault("kind", "salary"); vals.setdefault("mode", "fixed")
@@ -399,6 +467,8 @@ def case_totals(db, case_id, today=None):
     """{'awarded': {вид: сумма}, 'planned': {...}} — проценты по ст. 236 входят в «comp236» той же группы."""
     out = {"awarded": _empty(), "planned": _empty()}
     for it in items(db, case_id):
+        if "included" in it.keys() and not it["included"]:
+            continue
         r = compute(it, today, db)
         g = out.get(it["status"] or "planned", out["planned"])
         g[it["kind"] if it["kind"] in g else "other"] += r["principal"]
@@ -440,7 +510,24 @@ def money(v):
     return f"{v:,.0f}".replace(",", " ") + " ₽"
 
 
+def kop(v):
+    """Сумма в копейках (целое) без ошибок округления: «638 602,35» -> 63860235."""
+    from decimal import Decimal, ROUND_HALF_UP
+    if v is None or v == "":
+        return None
+    s = str(v).replace("\u00a0", "").replace(" ", "").replace("₽", "").replace(",", ".")
+    return int((Decimal(s) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def rub_kop(k):
+    """63860235 -> «638 602,35»."""
+    neg = k < 0
+    k = abs(int(k))
+    return ("−" if neg else "") + f"{k // 100:,}".replace(",", " ") + f",{k % 100:02d}"
+
+
 def breakdown(group):
-    names = {"salary": "зарплата", "average": "средний заработок", "moral": "моральный вред", "other": "другие выплаты",
+    names = {"salary": "зарплата", "average": "средний заработок", "vacation": "компенсация за отпуск",
+             "moral": "моральный вред", "costs": "судебные расходы", "duty": "госпошлина", "other": "иное",
              "comp236": "ст. 236"}
     return ", ".join(f"{names[k]} {money(v)}" for k, v in group.items() if v)

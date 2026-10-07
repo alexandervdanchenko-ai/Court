@@ -107,7 +107,13 @@ CREATE TABLE IF NOT EXISTS case_money (
     status TEXT NOT NULL DEFAULT 'planned', kind TEXT NOT NULL DEFAULT 'salary', title TEXT,
     mode TEXT NOT NULL DEFAULT 'fixed', amount REAL, rate REAL, units REAL, date_from TEXT, date_to TEXT,
     due_day INTEGER, interest236 INTEGER NOT NULL DEFAULT 0, interest_from TEXT, paid_on TEXT,
-    manual_amount REAL, manual_interest REAL, decision_date TEXT, note TEXT, created_at TEXT, updated_at TEXT
+    manual_amount REAL, manual_interest REAL, decision_date TEXT, note TEXT, created_at TEXT, updated_at TEXT,
+    amount_kop INTEGER, increment_kop INTEGER, increment_unit TEXT, base_date TEXT, basis TEXT, formula TEXT,
+    included INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'пользователь'
+);
+CREATE TABLE IF NOT EXISTS case_money_calc (
+    case_id INTEGER PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+    calc_date TEXT, source TEXT, note TEXT, updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS case_parties (
     id INTEGER PRIMARY KEY,
@@ -248,6 +254,7 @@ def now() -> str:
 class Database:
     def __init__(self, path: Path):
         # программа, бот и фоновые проверки работают с базой одновременно — ждём освобождения до 30 с
+        self.path = Path(path)
         self.conn = sqlite3.connect(str(path), timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
@@ -286,7 +293,35 @@ class Database:
                               f"AND NOT ({self.MOS_PORTAL})")
             self.set_setting("mos_platform_v2", "1")
 
+    MONEY_V2 = (("amount_kop", "INTEGER"), ("increment_kop", "INTEGER"), ("increment_unit", "TEXT"), ("base_date", "TEXT"),
+                ("basis", "TEXT"), ("formula", "TEXT"), ("included", "INTEGER NOT NULL DEFAULT 1"),
+                ("source", "TEXT NOT NULL DEFAULT 'пользователь'"))
+
+    def _migrate_money(self):
+        """Вкладка «Суммы» (0.45.0): основание, формула, прирост, участие в итоге, кто внёс строку, сумма в копейках.
+        Перед изменением таблицы с данными — резервная копия базы рядом с ней."""
+        mcols = {r[1] for r in self.conn.execute("PRAGMA table_info(case_money)")}
+        missing = [(c, t) for c, t in self.MONEY_V2 if c not in mcols]
+        if not missing:
+            return
+        if self.conn.execute("SELECT COUNT(*) FROM case_money").fetchone()[0]:
+            try:
+                path = str(self.path) + datetime.now().strftime(".до-сумм-v2-%Y%m%d-%H%M%S.bak")
+                dst = sqlite3.connect(path)
+                self.conn.commit()
+                self.conn.backup(dst)
+                dst.close()
+            except Exception:  # noqa — без копии таблица не меняется
+                return
+        for c, t in missing:
+            self.conn.execute(f"ALTER TABLE case_money ADD COLUMN {c} {t}")
+        # суммы, внесённые до 0.45.0, — в копейках (как и новые)
+        self.conn.execute("UPDATE case_money SET amount_kop = CAST(ROUND(amount * 100) AS INTEGER) "
+                          "WHERE amount IS NOT NULL AND amount_kop IS NULL")
+        self.conn.commit()
+
     def _migrate(self):
+        self._migrate_money()
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
         for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder",
                     "site_snapshot", "result", "check_status", "check_error", "last_ok", "opponent"):
@@ -550,6 +585,7 @@ class Database:
     def delete_case(self, case_id):
         self.conn.execute("DELETE FROM case_group_members WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money WHERE case_id = ?", (case_id,))
+        self.conn.execute("DELETE FROM case_money_calc WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM cases WHERE id = ?", (case_id,))
         self.conn.commit()
 
