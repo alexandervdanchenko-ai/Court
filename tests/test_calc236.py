@@ -115,7 +115,11 @@ def test_case_tab_main_screen_and_greeting(tmp_path, monkeypatch):
     assert "Взыскано: 50 000 ₽" in tab.money_bar.text() and "К взысканию: 10 000 ₽" in tab.money_bar.text()
     from courtmon import bot_greeting as G
     txt = G.greeting_text(db, date(2026, 10, 7))
-    assert "Доброе утро" in txt and "50 000 ₽" in txt and "10 000 ₽" in txt and "среда" in txt
+    assert "Доброе утро" in txt and "среда" in txt
+    first = txt.split("\n")[0]
+    assert "Взыскано 50 000 ₽" in first and "к взысканию 10 000 ₽" in first      # суммы — в первой строке (уведомление)
+    assert len(G.MOTTOS) == 60 and len(set(G.MOTTOS)) == 60
+    assert len({G.motto(date(2026, 1, 1) + __import__("datetime").timedelta(days=i)) for i in range(60)}) == 60
     sent = []
 
     class Api:
@@ -125,7 +129,10 @@ def test_case_tab_main_screen_and_greeting(tmp_path, monkeypatch):
     G.broadcast(Api(), db)
     assert len(sent) == 2
     db.set_setting("tg_greeting", "0"); G.broadcast(Api(), db)
-    assert len(sent) == 2
+    assert len(sent) == 2                                    # утреннее приветствие выключено
+    assert G.broadcast(Api(), db, force=True) == 2 and len(sent) == 4     # по команде из программы — отправляется
+    from courtmon import hotkeys as HK
+    assert "Ctrl+Shift+M" in [k for k, *_ in HK.CASES] and hasattr(tab, "send_greeting")
     svc.timer.stop(); tab.close()
 
 
