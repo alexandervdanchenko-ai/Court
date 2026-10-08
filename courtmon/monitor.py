@@ -1,4 +1,5 @@
 """Проверка дел на сайтах судов и выявление изменений."""
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +37,54 @@ class NeedsCaptcha(Exception):
 def safe_name(s: str) -> str:
     s = re.sub(r'[<>:"/\\|?*\n\r\t]+', "-", s or "").strip(" .")
     return (s or "без названия")[:120]
+
+
+# Расширения файлов, загружаемых с сайтов судов и порталов. Иное расширение из заголовка ответа (например, «.exe»
+# или «.lnk») заменяется на «.bin», чтобы загруженный файл нельзя было случайно запустить двойным щелчком.
+DOC_EXT = {".pdf", ".doc", ".docx", ".rtf", ".odt", ".txt", ".html", ".htm", ".xml", ".xls", ".xlsx", ".ods", ".csv",
+           ".zip", ".rar", ".7z", ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff", ".bmp", ".sig", ".p7s", ".sgn",
+           ".mp3", ".wav", ".ogg", ".m4a", ".mp4"}
+
+
+def mark_downloaded(path: Path, url: str = ""):
+    """Отметка Windows «файл получен из интернета» (Zone.Identifier): Word и Excel откроют такой файл в режиме
+    защищённого просмотра, макросы не запустятся. Вне Windows и при ошибке — без отметки."""
+    if os.name != "nt":
+        return
+    try:
+        with open(f"{path}:Zone.Identifier", "w", encoding="utf-8") as f:
+            f.write("[ZoneTransfer]\r\nZoneId=3\r\n" + (f"HostUrl={url}\r\n" if url.startswith(("http:", "https:")) else ""))
+    except OSError:
+        pass
+
+
+def safe_ext(ext: str) -> str:
+    ext = (ext or "").lower()
+    return ext if ext in DOC_EXT else (".bin" if ext else "")
+
+
+def clean_html(body: str) -> str:
+    """Текст акта с сайта суда без активного содержимого (сценарии, встроенные объекты, обработчики событий):
+    сохранённый файл открывается в браузере с правами локального файла."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(body or "", "lxml")
+    for t in soup(["script", "iframe", "object", "embed", "frame", "frameset", "base", "meta", "link"]):
+        t.decompose()
+    for t in soup(["form"]):
+        t.unwrap()                        # текст внутри формы сохраняется
+    for t in soup.find_all(True):
+        for attr in list(t.attrs):
+            a = attr.lower()
+            v = t.attrs[attr]
+            v = re.sub(r"[\x00-\x20]+", "", " ".join(v) if isinstance(v, list) else str(v)).lower()
+            if a.startswith("on") or a in ("style", "formaction", "srcdoc"):
+                del t.attrs[attr]
+            elif a in ("href", "xlink:href") and not v.startswith(("http:", "https:", "mailto:", "#")):
+                del t.attrs[attr]                 # ссылки — только веб-адреса, почта и якоря внутри документа
+            elif a in ("src", "action", "background", "poster", "data") and not v.startswith(("http:", "https:", "data:image/")):
+                del t.attrs[attr]
+    root = soup.body or soup
+    return "".join(str(x) for x in root.contents)
 
 
 def case_folder(c) -> Path:
@@ -705,8 +754,10 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         def save_act(name, key, body, src):
             folder = case_folder(db.case(cid))
             path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + ".html")
-            path.write_text("<html><head><meta charset='utf-8'><title>" + name + "</title></head><body>"
-                            + f"<p><i>Источник: {src}</i></p>" + body + "</body></html>", encoding="utf-8")
+            import html as _h
+            path.write_text("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
+                            + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>",
+                            encoding="utf-8")
             db.add_act(cid, name, key, str(path))
             changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))
         for name, key, body in card.inline_acts:

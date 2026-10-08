@@ -6,6 +6,7 @@
 в окне помощника. Удалять дела помощник может только с явного согласия пользователя (дубли, ошибочные дела).
 """
 import json
+from pathlib import Path
 from datetime import datetime
 
 from . import mcp_server as M
@@ -128,6 +129,14 @@ class Session:
         bad = [k for k in fields if k not in EDITABLE]
         if bad:
             raise ValueError("эти поля менять нельзя: " + ", ".join(bad) + "; допустимые: " + ", ".join(EDITABLE))
+        if fields.get("folder"):
+            # папка дела задаёт, какие файлы доступны инструментам чтения; вне «Папки для дел» её можно указать
+            # только в окне программы (иначе текст из документа мог бы заставить модель открыть себе любую папку)
+            from .paths import cases_root
+            try:
+                Path(str(fields["folder"])).resolve().relative_to(cases_root().resolve())
+            except ValueError:
+                raise ValueError("папку дела вне «Папки для дел» можно указать только в окне программы (карточка дела)")
         if "category" in fields and fields["category"] not in CATEGORIES:
             raise ValueError("недопустимый вид дела; допустимые: " + "; ".join(CATEGORIES))
         if "instance" in fields and fields["instance"] not in INSTANCES:

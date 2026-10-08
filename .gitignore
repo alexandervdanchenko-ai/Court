@@ -6,3 +6,11 @@ dist/
 *.db
 *.xlsx
 courtmon/_build.py
+.env
+*.pem
+*.key
+*.pfx
+*.db-wal
+*.db-shm
+audit.log
+pytest.log

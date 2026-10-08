@@ -251,12 +251,8 @@ class CaseDialog(QDialog):
         show_window(PartiesWindow(self.db, self._case_id, self.window()), key=("parties", self._case_id))
 
     def _open_link(self, url):
-        from PySide6.QtGui import QDesktopServices
-        if url.isLocalFile():
-            QDesktopServices.openUrl(url)
-        else:
-            from .browser import open_url
-            open_url(url.toString(), self.db)
+        from .browser import open_link
+        open_link(url, self.db)        # веб-адрес — в браузере; локальный документ — но не программа и не сетевой путь
 
     def make_report(self):
         from PySide6.QtCore import QUrl

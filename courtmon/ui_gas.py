@@ -305,7 +305,8 @@ class GasTab(QWidget):
             port = gas.port_of(self.db)
             self._sigs.append(_run(lambda: _open_in_gas(port, u), done))
         else:
-            QDesktopServices.openUrl(url)
+            from .browser import open_link
+            open_link(url, self.db)
 
     def open_linked(self, *_):
         a = self.current()

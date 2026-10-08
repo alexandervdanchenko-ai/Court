@@ -67,7 +67,7 @@ class MosTab(QWidget):
         self.inner.addTab(self.docs, "Мои документы")
         self.inner.addTab(self.acc, "Мои ходатайства (доступ к материалам)")
         self.details = QTextBrowser(); self.details.setOpenLinks(False)
-        self.details.anchorClicked.connect(lambda u: QDesktopServices.openUrl(u))
+        self.details.anchorClicked.connect(lambda u: __import__("courtmon.browser", fromlist=["x"]).open_link(u, self.db))
         split = QSplitter(Qt.Vertical); split.addWidget(self.inner); split.addWidget(self.details); split.setSizes([520, 200])
         fl = QHBoxLayout(); fl.addWidget(QLabel("Найти:")); fl.addWidget(self.find)
         lay = QVBoxLayout(self); lay.addLayout(top); lay.addLayout(top2); lay.addWidget(self.state); lay.addLayout(fl); lay.addWidget(split)
@@ -165,7 +165,8 @@ class MosTab(QWidget):
         if r["case_id"] and self.open_case:
             self.open_case(r["case_id"])
         elif r["status_url"] or r["url"]:
-            QDesktopServices.openUrl(QUrl(r["status_url"] or r["url"]))
+            from .browser import open_link
+            open_link(r["status_url"] or r["url"], self.db, allow_local=False)
 
     def open_site(self):
         from .gas import login_config, port_of
@@ -507,7 +508,8 @@ class SearchDialog(QDialog):
         self.table.verticalHeader().setVisible(False); self.table.horizontalHeader().setStretchLastSection(True)
         for i, w in enumerate([28, 150, 300, 320, 180, 260]):
             self.table.setColumnWidth(i, w)
-        self.table.doubleClicked.connect(lambda i: QDesktopServices.openUrl(QUrl(self.rows[i.row()]["url"])))
+        self.table.doubleClicked.connect(lambda i: __import__("courtmon.browser", fromlist=["x"]).open_link(
+            self.rows[i.row()]["url"], getattr(self, "db", None), allow_local=False))
         self.state = QLabel(""); self.state.setWordWrap(True)
         self.add_btn = QPushButton("Добавить отмеченные в реестр"); self.add_btn.clicked.connect(self.add)
         close = QPushButton("Закрыть"); close.clicked.connect(self.reject)

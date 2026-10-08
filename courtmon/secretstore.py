@@ -1,0 +1,115 @@
+"""Защита паролей и токенов в базе программы (Windows DPAPI).
+
+Пароль Госуслуг, секрет аутентификатора, токены GitHub, ключи ИИ-сервисов, пароль календаря и ключ
+синхронизации хранятся в таблице settings зашифрованными средствами Windows (CryptProtectData) — ключ
+привязан к учётной записи Windows на этом компьютере. Поэтому:
+* файл базы и её резервные копии (в том числе в папке OneDrive) не содержат этих сведений в открытом виде;
+* другой пользователь компьютера или человек, получивший копию файла базы, расшифровать их не может;
+* при восстановлении копии на другом компьютере пароли и токены нужно ввести заново (прочие данные сохраняются).
+
+Вне Windows (проверки, запуск из исходного кода) значения хранятся как прежде — без преобразования.
+Значения, записанные прежними версиями открытым текстом, шифруются при первом запуске новой версии (migrate).
+"""
+import base64
+import sys
+
+PREFIX = "dpapi:v1:"
+ENTROPY = b"CourtMonitor-settings-v1"
+
+# Пароли и токены. Токен бота и прокси Telegram — общие настройки (sync.SHARED_SETTINGS): в журнал синхронизации
+# они передаются расшифрованными (журнал зашифрован общим ключом), а на каждом компьютере хранятся под его DPAPI.
+SECRET_KEYS = {"esia_password", "esia_totp", "caldav_password", "gh_token", "mobile_token", "cal_feed_token",
+               "sync_key", "tg_token", "tg_proxy", "ai_proxy"}
+SECRET_PREFIXES = ("ai_key_",)
+
+
+def is_secret(key: str) -> bool:
+    return key in SECRET_KEYS or any(key.startswith(p) for p in SECRET_PREFIXES)
+
+
+def available() -> bool:
+    return sys.platform == "win32"
+
+
+_API = None
+
+
+def _api():
+    """Функции Windows с явными типами параметров (на 64-битной Windows указатели не усекаются)."""
+    global _API
+    if _API is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        sig = [ctypes.POINTER(BLOB), ctypes.c_void_p, ctypes.POINTER(BLOB), ctypes.c_void_p, ctypes.c_void_p,
+               wintypes.DWORD, ctypes.POINTER(BLOB)]
+        for name in ("CryptProtectData", "CryptUnprotectData"):
+            f = getattr(crypt32, name)
+            f.argtypes, f.restype = sig, wintypes.BOOL
+        kernel32.LocalFree.argtypes, kernel32.LocalFree.restype = [ctypes.c_void_p], ctypes.c_void_p
+        _API = (ctypes, BLOB, crypt32, kernel32)
+    return _API
+
+
+def _call(fn_name, data: bytes) -> bytes:
+    ctypes, BLOB, crypt32, kernel32 = _api()
+
+    def blob(b):
+        buf = ctypes.create_string_buffer(b, len(b))
+        return BLOB(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
+
+    src, _k1 = blob(data)
+    ent, _k2 = blob(ENTROPY)
+    out = BLOB()
+    CRYPTPROTECT_UI_FORBIDDEN = 0x01
+    # CryptProtectData(pDataIn, szDataDescr, pOptionalEntropy, pvReserved, pPromptStruct, dwFlags, pDataOut);
+    # у CryptUnprotectData второй параметр — выходное описание (не нужно), порядок остальных тот же.
+    if not getattr(crypt32, fn_name)(ctypes.byref(src), None, ctypes.byref(ent), None, None,
+                                     CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+        raise OSError(f"{fn_name}: ошибка Windows {ctypes.get_last_error()}")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def protect(value):
+    """Зашифровать значение для записи в базу (вне Windows — без изменений)."""
+    if value in (None, "") or not isinstance(value, str) or value.startswith(PREFIX) or not available():
+        return value
+    try:
+        return PREFIX + base64.b64encode(_call("CryptProtectData", value.encode("utf-8"))).decode("ascii")
+    except OSError:
+        return value          # шифрование недоступно (например, профиль Windows не загружен) — повтор при запуске
+
+
+def unprotect(value):
+    """Расшифровать значение из базы. Если расшифровать нельзя (копия базы с другого компьютера или другой
+    учётной записи Windows) — пустая строка: пароль или токен нужно ввести заново."""
+    if not isinstance(value, str) or not value.startswith(PREFIX):
+        return value
+    if not available():
+        return ""
+    try:
+        return _call("CryptUnprotectData", base64.b64decode(value[len(PREFIX):])).decode("utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
+def migrate(conn):
+    """Зашифровать секреты, сохранённые прежними версиями открытым текстом. Возвращает число записей."""
+    if not available():
+        return 0
+    n = 0
+    for key, value in conn.execute("SELECT key, value FROM settings").fetchall():
+        if is_secret(key) and isinstance(value, str) and value and not value.startswith(PREFIX):
+            conn.execute("UPDATE settings SET value = ? WHERE key = ?", (protect(value), key))
+            n += 1
+    if n:
+        conn.commit()
+    return n

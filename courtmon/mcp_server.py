@@ -253,24 +253,47 @@ def t_case_files(db, a):
     return {"folder": str(root), "files": files}
 
 
+# Файлы, которые читать через инструменты нельзя даже внутри разрешённых папок: база программы и её копии
+# (в них настройки, журнал синхронизации), профили браузера, исполняемые файлы.
+_DENY_SUFFIXES = {".db", ".db-wal", ".db-shm", ".db-journal", ".sqlite", ".bak", ".log", ".exe", ".dll", ".key", ".pem",
+                  ".pfx", ".p12", ".ppk", ".kdbx", ".env"}
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _norm(p: Path) -> Path:
+    return Path(os.path.normcase(str(p.resolve())))
+
+
 def _inside_case_folders(db, path: Path):
-    from .monitor import case_folder, cases_root
-    roots = [cases_root()]
+    """Файл лежит в «Папке для дел» или в папке одного из дел (проверка по полному пути, а не по началу строки:
+    папка «Дела-2» не считается вложенной в «Дела»). Папка программы целиком не входит: там база с настройками
+    и профиль браузера со входом в Госуслуги; из неё доступна только папка файлов ГАС «Правосудие»."""
+    from .monitor import cases_root
+    from .paths import app_dir
+    roots = [cases_root(), app_dir() / "ГАС Правосудие"]     # ответы и файлы обращений ГАС «Правосудие»
     for c in db.cases():
         if c["folder"]:
             roots.append(Path(c["folder"]))
-    from .paths import app_dir
-    roots.append(app_dir())
-    rp = path.resolve()
-    return any(str(rp).lower().startswith(str(r.resolve()).lower()) for r in roots if str(r))
+    rp = _norm(path)
+    if rp.suffix.lower() in _DENY_SUFFIXES or any(part.lower() in ("гас-браузер", "резервные копии")
+                                                   for part in rp.parts):
+        return False
+    return any(_within(rp, _norm(r)) for r in roots if str(r).strip())
 
 
 def t_read_file(db, a):
     p = Path(a["path"])
+    if not _inside_case_folders(db, p):          # сначала граница, затем существование: не раскрывать чужие пути
+        raise ValueError("читать можно только файлы документов из папок дел")
     if not p.exists() or not p.is_file():
         raise ValueError("файл не найден")
-    if not _inside_case_folders(db, p):
-        raise ValueError("читать можно только файлы из папок дел и папки программы")
     return {"file": str(p), "text": _cut(_text_of(p))}
 
 
@@ -551,6 +574,9 @@ def t_stale_requests(db, a):
 
 
 # ---------------------------------------------------------------- инструменты: запись
+SAVE_FORMATS = {"docx", "txt", "md", "pdf", "rtf", "html", "htm", "xlsx", "csv", "json", "ics", "png", "jpg", "jpeg"}
+
+
 def t_save_document(db, a):
     """Сохранение подготовленного документа в папку дела."""
     from .monitor import case_folder, safe_name
@@ -558,6 +584,8 @@ def t_save_document(db, a):
     folder = case_folder(c)
     name = safe_name(a.get("filename") or "Документ")
     fmt = (a.get("format") or Path(name).suffix.lstrip(".") or "docx").lower()
+    if fmt not in SAVE_FORMATS:          # исполняемые и иные опасные файлы в папку дела не записываются
+        raise ValueError("сохранить можно только документ: " + ", ".join(sorted(SAVE_FORMATS)))
     if not name.lower().endswith("." + fmt):
         name = f"{name}.{fmt}"
     path = folder / name
@@ -765,6 +793,10 @@ def t_export_calendar(db, a):
     from . import calendar_sync as CAL
     from .paths import app_dir
     path = Path(a.get("path") or (app_dir() / "Судебные дела.ics"))
+    if path.suffix.lower() != ".ics":          # файл календаря — только с расширением .ics
+        path = path.with_suffix(".ics")
+    if a.get("path") and not _inside_case_folders(db, path):     # и только в папку дел (или по умолчанию)
+        path = app_dir() / path.name
     path.write_bytes(CAL.ics_bytes(db, a.get("name") or "Судебные дела"))
     return {"saved": str(path), "note": "откройте файл двойным щелчком — заседания и сроки добавятся в календарь "
                                        "(Outlook, Календарь Windows); для iPhone удобнее календарь по ссылке-подписке "

@@ -339,6 +339,17 @@ def _entry(conn, t, r, cols, ts, node, initial=False):
         if c in SURROGATE or c in ("gid", "_rid"):
             continue
         vals[c] = _out_value(conn, t, c, r[c])
+    if t == "settings" and "value" in vals:
+        from . import secretstore as SS
+        if SS.is_secret(r["key"]):
+            # токен бота и т. п. хранится зашифрованным ключом этого компьютера (DPAPI); в журнал синхронизации
+            # (он сам зашифрован общим ключом) передаётся исходное значение. Если расшифровать нельзя (база с
+            # другого компьютера) — значение не передаётся, чтобы не стереть его у остальных.
+            plain = SS.unprotect(r["value"])
+            if plain == "" and str(r["value"] or "").startswith(SS.PREFIX):
+                vals.pop("value")
+            else:
+                vals["value"] = plain
     e = {"t": t, "g": r["gid"] or ensure_gid(conn, t, r["_rid"]), "ts": ts, "n": node, "v": vals}
     if initial:
         e["i"] = 1
@@ -452,6 +463,8 @@ def apply_entry(conn, e):
     _observe(conn, ts)
     local = conn.execute(f"SELECT rowid AS _rid, * FROM {t} WHERE gid = ?", (gid,)).fetchone()
     tomb = conn.execute("SELECT ts, node FROM sync_meta WHERE tbl = ? AND gid = ? AND col = '-'", (t, gid)).fetchone()
+    if t == "settings" and local is not None and local["key"] not in SHARED_SETTINGS:
+        return False                               # личная настройка компьютера не изменяется и не удаляется извне
     if e.get("d"):
         if tomb and (tomb[0], tomb[1]) >= (ts, node):
             return False
@@ -461,8 +474,13 @@ def apply_entry(conn, e):
             conn.execute(f"DELETE FROM {t} WHERE rowid = ?", (local["_rid"],))
             return True
         return False
-    if t == "settings" and "key" in e["v"] and e["v"]["key"] not in SHARED_SETTINGS:
-        return False
+    if t == "settings":
+        # принимаются только общие настройки — и при добавлении, и при изменении (запись об изменении может не
+        # содержать ключа: тогда он берётся из своей строки с тем же gid). Иначе запись журнала могла бы изменить
+        # личную настройку компьютера (путь к браузеру, папку копий и т. п.)
+        key = e["v"].get("key", local["key"] if local is not None else None)
+        if key not in SHARED_SETTINGS or (local is not None and local["key"] != key):
+            return False
     if tomb and tomb[0] >= ts:
         return False                               # удалено позже этого изменения
     cols = set(_cols(conn, t))
@@ -471,6 +489,14 @@ def apply_entry(conn, e):
         if c not in cols or c in SURROGATE or c == "gid":
             continue
         vals[c] = _in_value(conn, t, c, v)          # может бросить Unresolved — запись откладывается
+    if t == "settings" and "value" in vals:
+        from . import secretstore as SS
+        skey = vals.get("key") or (local["key"] if local is not None else None)
+        if SS.is_secret(skey or ""):
+            if local is not None and SS.unprotect(local["value"]) == vals["value"]:
+                vals["value"] = local["value"]           # то же значение — без лишней перезаписи
+            else:
+                vals["value"] = SS.protect(vals["value"])
     if local is None:
         nat = TABLES[t]["nat"]
         if nat and all(c in vals for c in nat):     # строка с тем же естественным ключом уже есть — та же запись

@@ -122,8 +122,8 @@ class Service(QObject):
         if not token:
             self.status.emit("Бот не настроен: укажите токен")
             return False
-        if not any(u["role"] == "owner" for u in self.db.tg_users()) and not self.db.get_setting("tg_pair_code"):
-            self.new_pair_code()   # код привязки готов до запуска бота
+        if not any(u["role"] == "owner" for u in self.db.tg_users()) and len(self.db.get_setting("tg_pair_code") or "") < 12:
+            self.new_pair_code()   # код привязки готов до запуска бота (короткий код прежних версий заменяется)
         proxy, base = self.db.get_setting("tg_proxy", ""), self.db.get_setting("tg_api_base", "")
         self.status.emit("Подключение к Telegram…")
         import time as _t
@@ -176,12 +176,14 @@ class Service(QObject):
         return b is not None and b.thread is not None and b.thread.is_alive()
 
     def new_pair_code(self):
-        code = f"{secrets.randbelow(10**6):06d}"
+        from .bot import new_code
+        code = new_code()
         self.db.set_setting("tg_pair_code", code)
         return code
 
     def new_invite(self, role="member", client=None):
-        code = f"{secrets.randbelow(10**8):08d}"
+        from .bot import new_code
+        code = new_code()
         self.db.tg_new_invite(code, role, client)
         return code
 

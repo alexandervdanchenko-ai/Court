@@ -29,7 +29,7 @@ class PhonebookWindow(QWidget):
         self.courts = QListWidget()
         self.courts.currentItemChanged.connect(lambda *_: self.show_court())
         self.header = QTextBrowser(); self.header.setOpenLinks(False)
-        self.header.anchorClicked.connect(lambda u: QDesktopServices.openUrl(u))
+        self.header.anchorClicked.connect(lambda u: __import__("courtmon.browser", fromlist=["x"]).open_link(u, self.db, allow_local=False))
         self.header.setMaximumHeight(210)
         self.find = QLineEdit(); self.find.setPlaceholderText("ФИО, должность, отдел, телефон, кабинет… (поиск по всем судам — «Все суды»)")
         self.find.textChanged.connect(self.show_court)
@@ -217,7 +217,8 @@ class PhonebookWindow(QWidget):
         name, url, _n, r = self.rows[cid]
         site = ((r or {}).get("data") or {}).get("site") or (url if PB.is_moscow(self.db, cid) else PB.site_root(url))
         if site:
-            QDesktopServices.openUrl(QUrl(site))
+            from .browser import open_link
+            open_link(site, self.db, allow_local=False)
 
     def _row_text(self, row):
         vals = [self.table.item(row, j).text() for j in range(7) if self.table.item(row, j) and not self.table.isColumnHidden(j)]
@@ -238,7 +239,7 @@ class PhonebookWindow(QWidget):
         m.addAction("Копировать телефон", lambda: QApplication.clipboard().setText(self.table.item(row, 4).text()))
         url = self.table.item(row, 7).data(Qt.UserRole) if self.table.item(row, 7) else ""
         if url:
-            m.addAction("Открыть страницу на сайте суда", lambda: QDesktopServices.openUrl(QUrl(url)))
+            m.addAction("Открыть страницу на сайте суда", lambda: __import__("courtmon.browser", fromlist=["x"]).open_link(url, self.db, allow_local=False))
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def export_excel(self):

@@ -439,13 +439,16 @@ def download_doc(session, url, folder: Path, name, port=None):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + (ext or ".pdf"))
     path.write_bytes(data)
+    from .monitor import mark_downloaded
+    mark_downloaded(path, url)
     return path
 
 
 def _ext(cd, ctype):
     m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", cd or "", re.I)
     if m and "." in m.group(1):
-        return "." + m.group(1).rsplit(".", 1)[1].lower()[:5]
+        from .monitor import safe_ext
+        return safe_ext("." + m.group(1).rsplit(".", 1)[1].lower()[:5])
     for key, e in (("pdf", ".pdf"), ("msword", ".doc"), ("wordprocessing", ".docx"), ("rtf", ".rtf"), ("zip", ".zip")):
         if key in (ctype or ""):
             return e

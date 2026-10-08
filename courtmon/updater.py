@@ -12,6 +12,9 @@ from pathlib import Path
 import requests
 
 REPO = "alexandervdanchenko-ai/Court"
+# Файл программы в выпуске загружает только сборка GitHub Actions; файл, загруженный вручную (например, с
+# украденным токеном), не устанавливается.
+PUBLISHER = "github-actions[bot]"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 ASSET = "CourtMonitor.exe"
 
@@ -61,7 +64,16 @@ def latest(token=""):
     asset = next((a for a in d.get("assets", []) if a.get("name") == ASSET), None)
     if not asset:
         raise UpdateError("В последнем выпуске нет файла программы.")
+    uploader = (asset.get("uploader") or {}).get("login")
+    if uploader != PUBLISHER:
+        raise UpdateError(f"Файл программы в выпуске {tag} загружен не сборкой GitHub Actions ({uploader}) — "
+                          "обновление не устанавливается. Проверьте выпуски репозитория.")
+    digest = asset.get("digest") or ""
+    if not digest.lower().startswith("sha256:"):
+        raise UpdateError("GitHub не сообщил контрольную сумму файла программы — обновление не устанавливается; "
+                          "повторите позже.")
     return {"tag": tag, "build": int(m.group(1)) if m else 0,
+            "sha256": digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else "",
             "version": re.sub(r"^v|-build\d+$", "", tag), "notes": d.get("body") or "",
             "asset_url": asset["url"], "download_url": asset.get("browser_download_url"), "size": asset.get("size", 0)}
 
@@ -114,6 +126,8 @@ def download(info, token="", progress=lambda done, total: None) -> Path:
     check_writable()
     target = _target(info)
     url, headers = (info["asset_url"], _headers(token, binary=True)) if token else (info["download_url"], _headers("", True))
+    import hashlib
+    h = hashlib.sha256()
     try:
         with requests.get(url, headers=headers, stream=True, timeout=(10, 120)) as r:
             if r.status_code != 200:
@@ -122,6 +136,7 @@ def download(info, token="", progress=lambda done, total: None) -> Path:
             with open(target, "wb") as f:
                 for chunk in r.iter_content(256 * 1024):
                     f.write(chunk)
+                    h.update(chunk)
                     done += len(chunk)
                     progress(done, total)
     except requests.RequestException as e:
@@ -131,6 +146,10 @@ def download(info, token="", progress=lambda done, total: None) -> Path:
     if target.stat().st_size < 1_000_000 or target.read_bytes()[:2] != b"MZ":
         target.unlink(missing_ok=True)
         raise UpdateError("Загруженный файл повреждён; попробуйте ещё раз.")
+    want = (info.get("sha256") or "").lower()
+    if h.hexdigest() != want:          # контрольная сумма, которую GitHub вычислил при публикации выпуска
+        target.unlink(missing_ok=True)
+        raise UpdateError("Контрольная сумма загруженного файла не совпадает с опубликованной — файл не установлен.")
     return target
 
 

@@ -659,9 +659,13 @@ def download(db, url, target: Path):
         ext = Path(m.group(1)).suffix
     if not ext:
         ext = ".pdf" if "pdf" in r.get("type", "") else ".html" if "html" in r.get("type", "") else ""
+    from .monitor import safe_ext
+    ext = safe_ext(ext)
     target = target.with_suffix(ext) if ext else target
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(base64.b64decode(r["data"]))
+    from .monitor import mark_downloaded
+    mark_downloaded(target, url)
     return target
 
 

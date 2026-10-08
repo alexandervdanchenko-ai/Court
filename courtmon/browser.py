@@ -73,18 +73,64 @@ def resolve(db):
     return path, CHOICES.get(kind, kind)
 
 
+def is_web(url) -> bool:
+    u = (url or "").strip().lower()
+    return u.startswith(("http://", "https://"))
+
+
+def with_scheme(url) -> str:
+    """Адрес, введённый без протокола («mos-gorsud.ru/…»), дополняется https://."""
+    import re
+    u = (url or "").strip()
+    if u and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", u) and re.match(r"^[\w.-]+\.[a-zа-яё]{2,}(/|$)", u, re.I):
+        return "https://" + u
+    return u
+
+
 def open_url(url, db=None):
-    """Открывает ссылку в выбранном браузере (новой вкладкой); если браузер не найден — в браузере по умолчанию."""
-    if not url:
+    """Открывает веб-ссылку в выбранном браузере (новой вкладкой); если браузер не найден — в браузере по умолчанию.
+    Открываются только адреса http(s): иначе адрес из сведений сайта мог бы быть принят браузером за ключ запуска
+    («--…») или открыть локальную программу."""
+    url = with_scheme(url)
+    if not is_web(url):
         return False
     path, _ = resolve(db)
     if path:
         try:
             flags = 0x00000008 if os.name == "nt" else 0     # DETACHED_PROCESS
-            subprocess.Popen([path, url], close_fds=True, creationflags=flags)
+            subprocess.Popen([path, "--", url] if _accepts_dashdash(path) else [path, url],
+                             close_fds=True, creationflags=flags)
             return True
         except OSError:
             pass
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
     return QDesktopServices.openUrl(QUrl(url))
+
+
+def _accepts_dashdash(path):
+    """Браузеры на основе Chromium понимают «--» как конец ключей запуска (дополнительная защита)."""
+    name = Path(path).name.lower()
+    return name in ("chrome.exe", "msedge.exe", "browser.exe", "google-chrome", "chromium", "chrome")
+
+
+def open_link(url, db=None, allow_local=True):
+    """Безопасное открытие ссылки из окна программы (QUrl или строка): веб-адрес — в браузере; mailto:/tel: —
+    стандартным приложением; локальный файл — только документ на этом компьютере (не сетевой путь и не программа)."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    q = url if isinstance(url, QUrl) else QUrl(str(url or ""))
+    scheme = q.scheme().lower()
+    if scheme in ("http", "https"):
+        return open_url(q.toString(), db)
+    if scheme in ("mailto", "tel"):
+        return QDesktopServices.openUrl(q)
+    if allow_local and q.isLocalFile():
+        local = q.toLocalFile()
+        if q.host() or local.startswith(("//", "\\\\")):
+            return False                                      # сетевой путь (\\сервер\папка) не открывается
+        from .monitor import DOC_EXT
+        if Path(local).suffix.lower() not in DOC_EXT | {".md", ".ics", ".eml", ".msg"}:
+            return False                                      # только документы, не программы и ярлыки
+        return QDesktopServices.openUrl(q)
+    return False

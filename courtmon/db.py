@@ -282,6 +282,11 @@ class Database:
         self._migrate_mos()
         from . import sync
         sync.install(self.conn)        # служебные таблицы и триггеры синхронизации (работают, только если она включена)
+        from . import secretstore
+        try:
+            secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
+        except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
+            pass
         self.conn.commit()
 
     MOS_PORTAL = ("(name LIKE '%районный суд%' AND name NOT LIKE '%военн%') OR name = 'Московский городской суд'")
@@ -751,9 +756,15 @@ class Database:
     # --- настройки ---
     def get_setting(self, key, default=None):
         row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        return row[0] if row else default
+        if not row:
+            return default
+        from . import secretstore
+        return secretstore.unprotect(row[0]) if secretstore.is_secret(key) else row[0]
 
     def set_setting(self, key, value):
+        from . import secretstore
+        if secretstore.is_secret(key):
+            value = secretstore.protect(value)    # пароли и токены — только в зашифрованном виде (Windows DPAPI)
         self.conn.execute(
             "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),

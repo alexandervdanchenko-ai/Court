@@ -59,7 +59,8 @@ class AssistantWindow(QDialog):
                       "Пишите своими словами: помощник найдёт дело, изменит карточку, подготовит документ, заполнит форму "
                       "на сайте (отправляете вы), подскажет по делам и по программе. Сведения о делах передаются сервису модели.")
         head.setWordWrap(True); head.setTextFormat(Qt.RichText)
-        self.view = QTextBrowser(); self.view.setOpenExternalLinks(True)
+        self.view = QTextBrowser(); self.view.setOpenLinks(False)     # ссылки из ответа модели — только веб-адреса
+        self.view.anchorClicked.connect(lambda u: __import__("courtmon.browser", fromlist=["x"]).open_link(u, self.db, allow_local=False))
         self.input = QPlainTextEdit(); self.input.setMaximumHeight(110)
         self.input.setPlaceholderText("Например: «у дела 2-8198/2026 доверитель — Юхимук Ольга Петровна, добавь в группу "
                                       "„Семейные“» или «составь ходатайство об отложении по делу Сычёвой». Ctrl+Enter — отправить.")

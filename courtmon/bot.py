@@ -1,5 +1,6 @@
 """Telegram-бот: доступ для нескольких пользователей и групп, поиск по реестру и на сайтах судов,
 управление мониторингом, уведомления и утренняя сводка."""
+import hmac
 import json
 import re
 import secrets
@@ -116,6 +117,23 @@ def log(text):
         pass
 
 
+# Коды привязки и приглашений: 12 знаков из 31 (без похожих 0/O, 1/I/L) — около 10^18 вариантов вместо 10^8
+# у прежних восьмизначных кодов; перебор дополнительно ограничен (не более FAIL_LIMIT неверных кодов за час).
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LEN = 12
+FAIL_LIMIT = 5             # неверных кодов от одного пользователя за час
+
+
+def new_code(n=CODE_LEN):
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(n))
+
+
+def norm_code(code):
+    """Код без пробелов и дефисов, заглавными; знаки вне алфавита кодов (кириллица и т. п.) — пустая строка."""
+    c = re.sub(r"[\s-]", "", code or "").upper()
+    return c if re.fullmatch(r"[A-Z0-9]{1,64}", c) else ""
+
+
 class Bot:
     def __init__(self, token, on_status=None, proxy="", api_base=""):
         self.api = TgApi(token, proxy, api_base)
@@ -127,6 +145,7 @@ class Bot:
         self.state = {}          # chat_id -> состояние диалога
         self.username = ""
         self.lock = threading.Lock()
+        self._fails = {}         # user_id -> [время неверного кода, …] (ограничение перебора кодов)
 
     # ---------- запуск и остановка ----------
     def start(self):
@@ -297,11 +316,14 @@ class Bot:
         if self.db.tg_user(uid):
             return self.api.send(chat["id"], f"Здравствуйте, {e(name)}! Доступ уже предоставлен.\n\n" + HELP)
         owners = [u for u in self.db.tg_users() if u["role"] == "owner"]
-        pair = self.db.get_setting("tg_pair_code")
+        pair = norm_code(self.db.get_setting("tg_pair_code"))
+        code = norm_code(code)
         if not owners and not code:
             return self.api.send(chat["id"], "Бот ещё не привязан к владельцу. Откройте программу на компьютере: "
                                              "«Настройки» → «Telegram-бот» — там указан код привязки. Отправьте сюда: /start КОД")
-        if code and not owners and pair and code == pair:
+        if code and self._too_many_fails(uid):
+            return self.api.send(chat["id"], "Слишком много неверных кодов. Повторите попытку через час.")
+        if code and not owners and pair and hmac.compare_digest(code.encode(), pair.encode()):
             self.db.tg_add_user(uid, name, "owner")
             self.db.set_setting("tg_pair_code", "")
             self.on_status(self.status_text())
@@ -318,12 +340,24 @@ class Bot:
                 return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + bot_clients.HELP)
             self.notify_owner(f"К боту подключился пользователь {e(name)}.")
             return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + HELP)
+        if code:
+            self._fails.setdefault(uid, []).append(time.time())
         self.api.send(chat["id"], "Код не принят. Отправьте /start и код приглашения, выданный владельцем.")
+
+    def _too_many_fails(self, uid):
+        """Ограничение перебора кодов: не более FAIL_LIMIT неверных кодов от пользователя за последний час
+        (общего ограничения нет: иначе посторонний мог бы им заблокировать подключение коллег)."""
+        hour = time.time() - 3600
+        for k in list(self._fails):
+            self._fails[k] = [t for t in self._fails[k] if t > hour]
+            if not self._fails[k]:
+                del self._fails[k]
+        return len(self._fails.get(uid, [])) >= FAIL_LIMIT
 
     def cmd_invite(self, cid, frm):
         if not self.is_owner(frm.get("id")):
             return self.api.send(cid, "Выдавать приглашения может только владелец.")
-        code = f"{secrets.randbelow(10**8):08d}"
+        code = new_code()
         self.db.tg_new_invite(code)
         self.api.send(cid, f"Код приглашения (одноразовый, действует 48 часов):\n<code>{code}</code>\n\n"
                            f"Коллеге нужно открыть @{e(self.username)} и отправить:\n<code>/start {code}</code>")
@@ -336,7 +370,7 @@ class Bot:
             return self.api.send(cid, "Укажите доверителя так, как он записан в реестре: /invite_client Иванов И.И.")
         from . import bot_clients
         n = len(bot_clients.cases_of(self.db, client))
-        code = f"{secrets.randbelow(10**8):08d}"
+        code = new_code()
         self.db.tg_new_invite(code, "client", client)
         self.api.send(cid, f"Код для доверителя <b>{e(client)}</b> (дел в реестре: {n}; одноразовый, действует 48 часов):\n"
                            f"<code>{code}</code>\n\nДоверителю нужно открыть @{e(self.username)} и отправить:\n"

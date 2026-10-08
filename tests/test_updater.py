@@ -26,7 +26,9 @@ def test_download_goes_to_local_folder(tmp_path, monkeypatch):
     (tmp_path / "local" / "CourtMonitor" / "updates").mkdir(parents=True)
     stale = tmp_path / "local" / "CourtMonitor" / "updates" / "CourtMonitor-70-1.exe"
     stale.write_bytes(b"x")
-    p = U.download({"build": 71, "download_url": "u", "size": 2_000_000})
+    import hashlib
+    body = b"MZ" + b"\0" * 1_999_998
+    p = U.download({"build": 71, "download_url": "u", "size": 2_000_000, "sha256": hashlib.sha256(body).hexdigest()})
     assert p.parent == tmp_path / "local" / "CourtMonitor" / "updates" and p.name.startswith("CourtMonitor-71-")
     assert p.read_bytes()[:2] == b"MZ" and not stale.exists()
 
