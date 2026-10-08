@@ -47,6 +47,16 @@ def _utc(dt):
     return dt.replace(tzinfo=MSK).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+TALK_RE = re.compile(r"беседа|собеседовани|подготовка дела|подготовка к судебному разбирательству", re.I)
+
+
+def is_talk(name):
+    """Подготовка дела к судебному разбирательству (беседа, собеседование) — в календаре «Беседа», а не «Заседание».
+    «Вынесено определение о подготовке…» — не мероприятие и сюда не относится."""
+    n = name or ""
+    return bool(TALK_RE.search(n)) and not re.match(r"\s*вынесено|\s*определени", n, re.I)
+
+
 def instance_label(c):
     """«Апелляция», «Кассация» или «ВС РФ» для заседаний вышестоящих инстанций, иначе ''."""
     inst = (c["instance"] if "instance" in c.keys() else "") or ""
@@ -118,7 +128,7 @@ def collect(db, today=None):
             side = html.unescape(who).split(": ", 1)[-1].strip()
             stage = instance_label(c)
             # «Заседание: Ромашка — 2-1234/2026», «Апелляция: Ромашка — 33-1234/2026», «ВС РФ: …»
-            label = stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
+            label = "Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
             summary = f"{label}: {side} — {num}" if side else f"{label}: {num}"
             out.append({
                 "uid": f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",

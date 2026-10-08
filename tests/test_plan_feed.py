@@ -143,3 +143,25 @@ def test_short_org():
     assert short_org("Иванова Ольга") == "Иванова Ольга"
     assert defendant("ИСТЕЦ: Иванов Иван Иванович; ОТВЕТЧИК: ООО «Ромашка»") == "Ромашка"
     assert short_name("ООО «Ромашка»") == "Ромашка"
+
+
+def test_feed_title_talk(tmp_path):
+    """Подготовка дела (беседа, собеседование) — в календаре «Беседа: <ответчик> — <номер>»."""
+    from courtmon import calendar_sync as CAL
+    from courtmon.db import Database
+    db = Database(tmp_path / "t.db")
+    court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
+    ids = []
+    for num, ev in (("2-400/2026", "Подготовка дела (собеседование)"), ("02-500/2026", "Беседа"),
+                    ("2-600/2026", "Судебное заседание")):
+        cid = db.conn.execute("INSERT INTO cases(category, court_id, number, instance, opponent, next_hearing, monitored) "
+                              "VALUES ('Гражданское', ?, ?, 'Первая инстанция', 'ООО «Ромашка»', '2099-01-10 10:00', 1)",
+                              (court, num)).lastrowid
+        db.conn.execute("INSERT INTO events(case_id, event_date, event_time, name) VALUES (?, '10.01.2099', '10:00', ?)",
+                        (cid, ev))
+        ids.append(cid)
+    db.conn.commit()
+    titles = sorted(e["summary"] for e in CAL.feed_events(db) if e["uid"].startswith("hearing-"))
+    assert titles == ["Беседа: Ромашка — 02-500/2026", "Беседа: Ромашка — 2-400/2026", "Заседание: Ромашка — 2-600/2026"]
+    assert not CAL.is_talk("Вынесено определение о подготовке дела к судебному разбирательству")
+    assert CAL.is_talk("Подготовка к судебному разбирательству (беседа)")
