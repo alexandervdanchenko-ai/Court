@@ -113,8 +113,8 @@ def test_panel_receipts_section(tmp_path):
     p = MoneyPanel(db, cid)
     assert p.rec.rowCount() == 1
     txt = p.total.text()
-    assert "Заявлено к взысканию: 50 000,00 ₽" in txt and "Получено: 40 000,00 ₽" in txt
-    assert "осталось получить: <b>60 000,00 ₽</b>" in txt
+    assert "Заявлено к взысканию: 50 000,00 ₽" in txt and "Осталось получить: 60 000,00 ₽" in txt
+    assert "Получено" not in txt and "(" not in txt.split("<br>")[1]          # без разбивки по видам
     d = ReceiptDialog(None, None, "60 000,00")
     assert d.values()["amount_kop"] == 6000000 and d.values()["paid_date"] == date.today().isoformat()
 
@@ -136,3 +136,31 @@ def test_registry_remaining_column(tmp_path):
     from courtmon.ui_money import MoneyPanel
     p = MoneyPanel(db, cid)
     assert p.rec.item(0, 2).text() == "70 000,00 ₽" and p.rec.item(1, 2).text() == "50 000,00 ₽"
+
+
+def test_bot_conflict_backoff(tmp_path, monkeypatch):
+    """Бот уже работает на другом компьютере: эта копия не пишет ошибку каждые 15 с, а ждёт 5 минут."""
+    from courtmon import bot as B
+    from courtmon.tg_api import TgError
+    monkeypatch.setattr(B, "db_path", lambda: str(tmp_path / "t.db"))
+    logs, waits, status = [], [], []
+    monkeypatch.setattr(B, "log", logs.append)
+    b = B.Bot.__new__(B.Bot)
+    import threading
+    b.stop_flag = threading.Event()
+    b.on_status = status.append
+    b.status_text = lambda: "ok"
+
+    class Api:
+        n = 0
+
+        def updates(self, offset, timeout=25):
+            Api.n += 1
+            if Api.n > 4:
+                b.stop_flag.set()
+            raise TgError("Конфликт: этот бот уже получает сообщения в другом месте")
+    b.api = Api()
+    orig = b.stop_flag.wait
+    b.stop_flag.wait = lambda s: (waits.append(s), orig(0))[1]
+    b._loop()
+    assert waits[:3] == [15, 300, 300] and len(logs) == 1 and any("другом компьютере" in s for s in status)

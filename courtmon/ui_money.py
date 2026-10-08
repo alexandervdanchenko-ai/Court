@@ -612,13 +612,10 @@ class MoneyPanel(QWidget):
         aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
         got = self._reload_receipts()
         parts = []
+        if aw or got:
+            parts.append(f"<b style='color:#B54708'>Осталось получить: {_r(max(aw - got, 0))}</b>")
         if pl:
-            parts.append(f"<b style='color:#175CD3'>Заявлено к взысканию: {_r(pl)}</b> ({C.breakdown(t['planned'])})")
-        if aw:
-            parts.append(f"<b style='color:#067647'>Взыскано по решению: {_r(aw)}</b> ({C.breakdown(t['awarded'])})")
-        if got or aw:
-            parts.append(f"<b style='color:#5925DC'>Получено: {_r(got)}</b>"
-                         + (f" · осталось получить: <b>{_r(max(aw - got, 0))}</b>" if aw else ""))
+            parts.append(f"<b style='color:#175CD3'>Заявлено к взысканию: {_r(pl)}</b>")
         self.total.setText("<br>".join(parts or ["Сумм по делу нет — «Добавить…»"])
                            + (f"<br>Итого имущественные требования: <b>{g['totals']['Итого имущественные требования']} ₽</b>"
                               f" · всего: <b>{g['totals']['Всего']} ₽</b> (на {g['totals_date']})" if g else ""))
@@ -685,8 +682,7 @@ class MoneyPanel(QWidget):
                     it.setToolTip("Остаток взысканного по решениям после этого получения "
                                   "(с учётом процентов по ст. 236 ТК РФ на сегодня)")
                 self.rec.setItem(i, j, it)
-        self.rec_total.setText((f"  Всего получено: <b>{_r(total / 100)}</b>" if rows else "")
-                               + (f" · осталось получить: <b>{_r(max(aw_kop - total, 0) / 100)}</b>" if aw_kop else ""))
+        self.rec_total.setText(f"  Осталось получить: <b>{_r(max(aw_kop - total, 0) / 100)}</b>" if aw_kop else "")
         return total / 100
 
     def _rec_current(self):

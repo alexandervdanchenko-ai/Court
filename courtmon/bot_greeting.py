@@ -6,7 +6,6 @@
 """
 import json
 from datetime import date, datetime, timedelta
-from html import escape as e
 
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября",
           "декабря"]
@@ -60,14 +59,8 @@ def greeting_text(db, today=None):
     n_left = len([1 for v in t["cases"].values() if v.get("remaining")])
     lines.append(f"✅ Осталось получить по решениям: <b>{C.money(left)}</b>"
                  + (f" (дел: {n_left})" if n_left else ""))
-    if aw or got:
-        lines.append(f"    взыскано {C.money(aw)}, получено {C.money(got)}")
-    lines.append(f"🎯 Заявлено к взысканию: <b>{C.money(pl)}</b>")
-    if pl:
-        lines.append(f"    {e(C.breakdown(t['planned']))}")
-        n_cases = len([1 for v in t["cases"].values() if v.get("planned")])
-        if n_cases:
-            lines.append(f"    дел с заявленными требованиями: {n_cases}")
+    n_cases = len([1 for v in t["cases"].values() if v.get("planned")])
+    lines.append(f"🎯 Заявлено к взысканию: <b>{C.money(pl)}</b>" + (f" (дел: {n_cases})" if n_cases else ""))
     if grow:
         lines.append(f"    за сутки +{C.money(grow)} — средний заработок и проценты по ст. 236 ТК РФ начисляются "
                      "каждый день")

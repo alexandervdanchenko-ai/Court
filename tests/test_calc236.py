@@ -100,7 +100,8 @@ def test_case_tab_main_screen_and_greeting(tmp_path, monkeypatch):
                      "date_to": "2026-01-10"})
     from courtmon.ui_money import MoneyItemDialog, MoneyPanel
     p = MoneyPanel(db, cid)
-    assert p.table.rowCount() == 2 and "50 000 ₽" in p.total.text() and "10 000 ₽" in p.total.text()
+    assert p.table.rowCount() == 2 and "Осталось получить: 50 000,00 ₽" in p.total.text() \
+        and "Заявлено к взысканию: 10 000,00 ₽" in p.total.text()
     d = MoneyItemDialog(db)
     d.e["amount"].setText("1000"); d.e["interest_from"].setText("15.01.2024"); d.e["paid_on"].setText("14.02.2024")
     d.i236.setChecked(True)
@@ -120,6 +121,7 @@ def test_case_tab_main_screen_and_greeting(tmp_path, monkeypatch):
     first = txt.split("\n")[0]
     assert "Осталось получить 50 000 ₽" in first and "заявлено к взысканию 10 000 ₽" in first   # видно в уведомлении
     assert "Доброе утро" not in txt and not hasattr(G, "MOTTOS")
+    assert "взыскано" not in txt.lower().replace("к взысканию", "") and "средний заработок 10" not in txt
     sent = []
 
     class Api:

@@ -153,22 +153,39 @@ class Bot:
             self.on_status("Бот остановлен: не удалось открыть базу данных (подробности в bot.log)")
             return
         offset = None
+        conflicts = 0
         self.on_status(self.status_text())
         while not self.stop_flag.is_set():
             try:
                 ups = self.api.updates(offset, timeout=25)
             except TgError as ex:
-                log(f"getUpdates: {ex}")
-                self.on_status(f"Ошибка связи с Telegram, повтор через 15 с: {ex}")
                 if "не принял токен" in str(ex):
+                    log(f"getUpdates: {ex}")
                     self.on_status(f"Бот остановлен: {ex}")
                     return
+                if str(ex).startswith("Конфликт"):
+                    # бот уже работает в другой копии программы (обычно на другом компьютере с общей базой):
+                    # эта копия не мешает ей и проверяет раз в 5 минут, не освободился ли бот
+                    conflicts += 1
+                    if conflicts == 2:
+                        log("Бот работает в другой копии программы (на другом компьютере) — здесь он ожидает и "
+                            "подключится сам, когда та копия будет закрыта")
+                    self.on_status("Бот работает на другом компьютере — здесь он подключится, когда там программа "
+                                   "будет закрыта")
+                    self.stop_flag.wait(15 if conflicts < 2 else 300)
+                    continue
+                conflicts = 0
+                log(f"getUpdates: {ex}")
+                self.on_status(f"Ошибка связи с Telegram, повтор через 15 с: {ex}")
                 time.sleep(15)
                 continue
             except Exception:
                 log("getUpdates: " + traceback.format_exc())
                 time.sleep(15)
                 continue
+            if conflicts:
+                conflicts = 0
+                self.on_status(self.status_text())
             for u in ups:
                 offset = u["update_id"] + 1
                 try:
