@@ -165,7 +165,6 @@ class CasesTab(QWidget):
                            ("Группы дела…", self.group_menu_here),
                            (None, None), ("В архив / из архива", self.toggle_archive),
                            (None, None), ("Калькуляторы…", self.calculators),
-                           ("Приветствие с суммами в Telegram", self.send_greeting),
                            (None, None), ("Поиск дел по фамилии", self.search_cases),
                            ("Подобрать папки дел…", self.match_folders)]:
             if text is None:
@@ -261,13 +260,9 @@ class CasesTab(QWidget):
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(0)
         self.money_bar = QLabel(""); self.money_bar.setWordWrap(True)
         self.money_bar.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
-        self.money_bar.linkActivated.connect(lambda l: self.calculators() if l == "calc" else self.send_greeting())
-        self.svc.greeting_status.connect(lambda m: self.window().statusBar().showMessage(m, 15000))
+        self.money_bar.linkActivated.connect(lambda l: self.calculators())
+        self.svc.greeting_status.connect(lambda m: self._status(m, 15000))
         self.money_bar.setContentsMargins(8, 2, 8, 4)
-        self.money_bar.setToolTip("Итоги по суммам в карточках дел (вкладка «Суммы»): взыскано по решениям суда и "
-                                  "заявлено к взысканию по исковым требованиям; получено — поступившие деньги (без разбивки по видам); средний заработок и проценты по ст. 236 ТК РФ — по сегодняшний "
-                                  "день. 📨 — отправить команде приветствие с этими суммами в Telegram (Ctrl+Shift+M); "
-                                  "🧮 — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
         rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.money_bar); rl.addWidget(self.table)
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
@@ -292,8 +287,7 @@ class CasesTab(QWidget):
                                      ("Отвязать от цепочки", self.unlink_case, "unlink"),
                                      ("Добавить в группу…", self.group_menu_here, "add_many"),
                                      ("В архив / из архива", self.toggle_archive, "archive")])
-            pane.add_group("Суммы", [("Калькуляторы (ст. 236, рабочие дни)", self.calculators, "excel"),
-                                     ("Приветствие с суммами в Telegram", self.send_greeting, "ai")])
+            pane.add_group("Суммы", [("Калькуляторы (ст. 236, рабочие дни)", self.calculators, "excel")])
             pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
                                             ("Подобрать папки дел…", self.match_folders, "folder"),
                                             ("Открыть на сайте суда", self.open_url, "web"),
@@ -318,24 +312,26 @@ class CasesTab(QWidget):
         self.refresh()
 
     def _show_money(self, t):
+        """Строка сумм на главном экране: «Осталось получить» и «Заявлено к взысканию» (подробности — в подсказке)."""
         from . import calc236 as C236
         aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
         got = t.get("received") or 0
+        left = t.get("remaining", max(aw - got, 0)) or 0
+        calc = "<a href='calc' style='text-decoration:none'>🧮</a> "
         if not (aw or pl or got):
-            self.money_bar.setText("<a href='calc' style='text-decoration:none'>🧮</a> "
-                                   "<span style='color:#667085'>Суммы по делам не внесены: карточка дела → вкладка «Суммы» "
-                                   "(заявлено к взысканию, взыскано, получено, расчёт по ст. 236 ТК РФ).</span>")
+            self.money_bar.setText(calc + "<span style='color:#667085'>Суммы по делам не внесены: карточка дела → "
+                                   "вкладка «Суммы» (заявлено к взысканию, взыскано, получено).</span>")
             return
         self.money_bar.setText(
-            "<a href='greet' style='text-decoration:none'>📨</a> "
-            "<a href='calc' style='text-decoration:none'>🧮</a> "
-            f"<b style='color:#067647'>Взыскано: {C236.money(aw)}</b>"
-            + (f" <span style='color:#667085'>({C236.breakdown(t['awarded'])})</span>" if aw else "")
-            + (f" &nbsp;·&nbsp; <b style='color:#5925DC'>Получено: {C236.money(got)}</b>"
-               f" &nbsp;·&nbsp; <b style='color:#B54708'>Осталось получить: {C236.money(t.get('remaining', max(aw - got, 0)))}</b>"
-               if got or aw else "")
-            + f" &nbsp;·&nbsp; <b style='color:#175CD3'>Заявлено к взысканию: {C236.money(pl)}</b>"
-            + (f" <span style='color:#667085'>({C236.breakdown(t['planned'])})</span>" if pl else ""))
+            calc + f"<b style='color:#B54708'>Осталось получить: {C236.money(left)}</b>"
+            + f" &nbsp;·&nbsp; <b style='color:#175CD3'>Заявлено к взысканию: {C236.money(pl)}</b>")
+        self.money_bar.setToolTip(
+            "Осталось получить — взыскано по решениям суда минус поступившие деньги (по каждому делу).\n"
+            f"Взыскано: {C236.money(aw)}" + (f" ({C236.breakdown(t['awarded'])})" if aw else "")
+            + f"\nПолучено: {C236.money(got)}\nЗаявлено к взысканию: {C236.money(pl)}"
+            + (f" ({C236.breakdown(t['planned'])})" if pl else "")
+            + "\n\nСредний заработок и проценты по ст. 236 ТК РФ — по сегодняшний день.\n"
+              "🧮 — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
 
     def refresh(self):
         from . import chains as CH
@@ -893,8 +889,8 @@ class CasesTab(QWidget):
         open_calculators(self.db, self)
 
     def send_greeting(self):
-        """Отправить команде в Telegram приветствие с суммами (взыскано / получено / заявлено к взысканию) прямо сейчас."""
-        self.window().statusBar().showMessage("Отправляю приветствие с суммами в Telegram…", 10000)
+        """Отправить команде в Telegram сообщение с суммами (осталось получить, заявлено к взысканию) прямо сейчас."""
+        self._status("Отправляю суммы в Telegram…", 10000)
         self.svc.send_greeting()
 
     def match_folders(self):
@@ -1667,7 +1663,7 @@ class MainWindow(QMainWindow):
         m.addAction(icons.icon("update"), "Проверить обновления", self.check_updates)
         m.addSeparator()
         m.addAction("Калькуляторы (ст. 236, рабочие дни)", self.cases_tab.calculators)
-        m.addAction("Приветствие с суммами в Telegram", self.cases_tab.send_greeting)
+        m.addAction("Суммы в Telegram", self.cases_tab.send_greeting)
         self.tray_notify_action = m.addAction("Всплывающие уведомления")
         self.tray_notify_action.setCheckable(True)
         self.tray_notify_action.setChecked(self.tray_notify_on())

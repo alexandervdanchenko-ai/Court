@@ -45,7 +45,7 @@ def parse_times(s):
 class Service(QObject):
     update_available = Signal(dict)   # найдена новая версия программы
     status = Signal(str)          # состояние бота
-    greeting_status = Signal(str)  # отправка приветствия с суммами по команде из программы
+    greeting_status = Signal(str)  # отправка сообщения с суммами по команде из программы
     checked = Signal(dict)        # результат плановой проверки / проверки из программы
     toast = Signal(str, str)      # заголовок, текст — для уведомления Windows
     gas_status = Signal(str)      # ГАС «Правосудие»: состояние чтения обращений
@@ -340,7 +340,7 @@ class Service(QObject):
                     self.toast.emit("Календарь по ссылке не обновлён", str(ex)[:200])
 
     def send_greeting(self, done=None):
-        """Приветствие с суммами в Telegram по команде из программы (в фоне); done(текст результата)."""
+        """Сообщение с суммами в Telegram по команде из программы (в фоне); done(текст результата)."""
         def work():
             db = Database(db_path())
             if not db.get_setting("tg_token", ""):
@@ -351,14 +351,14 @@ class Service(QObject):
                 try:
                     from . import bot_greeting
                     n = bot_greeting.broadcast(self.tg_api(db), db, botmod.log, force=True)
-                    msg = f"Приветствие с суммами отправлено в Telegram (чатов: {n})." if n else \
-                        "Приветствие не отправлено — подробности в журнале бота."
+                    msg = f"Суммы отправлены в Telegram (чатов: {n})." if n else \
+                        "Суммы не отправлены — подробности в журнале бота."
                 except Exception as ex:  # noqa
-                    msg = f"Приветствие не отправлено: {ex}"
+                    msg = f"Суммы не отправлены: {ex}"
             self.greeting_status.emit(msg)
             if done:
                 done(msg)
-        threading.Thread(target=work, daemon=True, name="Приветствие в Telegram").start()
+        threading.Thread(target=work, daemon=True, name="Суммы в Telegram").start()
 
     def _update_rates(self):
         """Раз в день: ключевая ставка с сайта Банка России, производственный календарь на текущий и следующий год."""

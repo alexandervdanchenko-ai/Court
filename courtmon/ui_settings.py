@@ -67,10 +67,10 @@ class SettingsTab(QWidget):
         f2.addRow("Плановые проверки всех дел:", self.check_times)
         self.summary_time = QLineEdit(setting(db, "summary_time"))
         self.summary_on = QCheckBox("отправлять утреннюю сводку в Telegram"); self.summary_on.setChecked(setting(db, "summary_enabled") == "1")
-        self.greet_on = QCheckBox("с приветствием команде: взыскано, получено, заявлено к взысканию")
+        self.greet_on = QCheckBox("с суммами: осталось получить, заявлено к взысканию")
         self.greet_on.setChecked(db.get_setting("tg_greeting", "1") == "1")
-        self.greet_on.setToolTip("Перед сводкой — приветственное сообщение с суммами из вкладки «Суммы» карточек дел, "
-                                 "ростом за сутки и за 30 дней, числом заседаний дня (доверителям не отправляется)")
+        self.greet_on.setToolTip("Перед сводкой — сообщение с суммами из вкладки «Суммы» карточек дел: осталось получить "
+                                 "по решениям и заявлено к взысканию, рост за сутки (доверителям не отправляется)")
         sh = QHBoxLayout(); sh.addWidget(self.summary_time); sh.addWidget(self.summary_on); sh.addWidget(self.greet_on)
         sh.addStretch()
         f2.addRow("Сводка:", sh)
