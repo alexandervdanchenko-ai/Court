@@ -113,23 +113,33 @@ class WritsPanel(QWidget):
         return self.table.item(r, 0).data(Qt.UserRole) if r >= 0 and self.table.item(r, 0) else None
 
     def add(self):
-        d = WritDialog(parent=self)
-        if d.exec() == QDialog.Accepted:
+        from .ui_windows import show_window
+
+        def done(d):
             v = d.values()
             WR.add(self.db, self.case_id, v.pop("kind"), requested=v["requested"], way=v["request_way"], ref=v["request_ref"],
                    issued=v["issued"], number=v["number"], recipient=v["recipient"], sent=v["sent"],
                    received=v["received"], note=v["note"])
+            self._load_safe()
+        show_window(WritDialog(parent=self), on_accept=done)
+
+    def _load_safe(self):
+        try:
             self.load()
+        except RuntimeError:
+            pass
 
     def edit(self, *_):
         wid = self._current()
         if wid is None:
             return
         row = self.db.conn.execute("SELECT * FROM writs WHERE id = ?", (wid,)).fetchone()
-        d = WritDialog(row, self)
-        if d.exec() == QDialog.Accepted:
+        from .ui_windows import show_window
+
+        def done(d):
             WR.update(self.db, wid, **d.values())
-            self.load()
+            self._load_safe()
+        show_window(WritDialog(row, self), on_accept=done, key=("writ", wid))
 
     def delete(self):
         wid = self._current()

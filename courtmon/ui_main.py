@@ -52,7 +52,9 @@ COLUMNS = [
     ("writ", "Исп. лист", True, 120),
     # добавлено в 0.44.0
     ("awarded", "Взыскано, ₽", True, 105),
-    ("planned", "К взысканию, ₽", True, 115),
+    ("planned", "Заявлено к взысканию, ₽", True, 125),
+    # добавлено в 0.46.0
+    ("received", "Получено, ₽", True, 105),
 ]
 
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
@@ -261,7 +263,7 @@ class CasesTab(QWidget):
         self.svc.greeting_status.connect(lambda m: self.window().statusBar().showMessage(m, 15000))
         self.money_bar.setContentsMargins(8, 2, 8, 4)
         self.money_bar.setToolTip("Итоги по суммам в карточках дел (вкладка «Суммы»): взыскано по решениям суда и "
-                                  "планируется к взысканию; средний заработок и проценты по ст. 236 ТК РФ — по сегодняшний "
+                                  "заявлено к взысканию по исковым требованиям; получено — поступившие деньги (без разбивки по видам); средний заработок и проценты по ст. 236 ТК РФ — по сегодняшний "
                                   "день. 📨 — отправить команде приветствие с этими суммами в Telegram (Ctrl+Shift+M); "
                                   "🧮 — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
         rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.money_bar); rl.addWidget(self.table)
@@ -316,17 +318,20 @@ class CasesTab(QWidget):
     def _show_money(self, t):
         from . import calc236 as C236
         aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
-        if not (aw or pl):
+        got = t.get("received") or 0
+        if not (aw or pl or got):
             self.money_bar.setText("<a href='calc' style='text-decoration:none'>🧮</a> "
                                    "<span style='color:#667085'>Суммы по делам не внесены: карточка дела → вкладка «Суммы» "
-                                   "(взыскано, к взысканию, расчёт по ст. 236 ТК РФ).</span>")
+                                   "(заявлено к взысканию, взыскано, получено, расчёт по ст. 236 ТК РФ).</span>")
             return
         self.money_bar.setText(
             "<a href='greet' style='text-decoration:none'>📨</a> "
             "<a href='calc' style='text-decoration:none'>🧮</a> "
             f"<b style='color:#067647'>Взыскано: {C236.money(aw)}</b>"
             + (f" <span style='color:#667085'>({C236.breakdown(t['awarded'])})</span>" if aw else "")
-            + f" &nbsp;·&nbsp; <b style='color:#175CD3'>К взысканию: {C236.money(pl)}</b>"
+            + (f" &nbsp;·&nbsp; <b style='color:#5925DC'>Получено: {C236.money(got)}</b>"
+               f" <span style='color:#667085'>(остаток к получению {C236.money(max(aw - got, 0))})</span>" if got or aw else "")
+            + f" &nbsp;·&nbsp; <b style='color:#175CD3'>Заявлено к взысканию: {C236.money(pl)}</b>"
             + (f" <span style='color:#667085'>({C236.breakdown(t['planned'])})</span>" if pl else ""))
 
     def refresh(self):
@@ -383,7 +388,7 @@ class CasesTab(QWidget):
         try:
             money_all = C236.totals(self.db)
         except Exception:  # noqa — ошибка в записи о суммах не должна мешать показу реестра
-            money_all = {"cases": {}, "awarded": {}, "planned": {}}
+            money_all = {"cases": {}, "awarded": {}, "planned": {}, "received": 0}
         money_of = money_all["cases"]
         self._show_money(money_all)
         # цвет — общий для дел с одинаковым УИД и для всех дел одной цепочки (одно дело в разных инстанциях)
@@ -451,6 +456,8 @@ class CasesTab(QWidget):
                             money_of.get(c["id"], {}).get("awarded", 0)),
                 "planned": (C236.money(money_of[c["id"]]["planned"]) if money_of.get(c["id"], {}).get("planned") else "",
                             money_of.get(c["id"], {}).get("planned", 0)),
+                "received": (C236.money(money_of[c["id"]]["received"]) if money_of.get(c["id"], {}).get("received") else "",
+                             money_of.get(c["id"], {}).get("received", 0)),
                 "writ": (WR.short(writ_of[c["id"]]) if c["id"] in writ_of else "",
                          {"delayed": 0, "need_request": 1, "requested": 2, "issued": 3, "sent": 4}.get(
                              writ_of.get(c["id"], {}).get("state"), 9)),
@@ -881,7 +888,7 @@ class CasesTab(QWidget):
         open_calculators(self.db, self)
 
     def send_greeting(self):
-        """Отправить команде в Telegram приветствие с суммами (взыскано / к взысканию) прямо сейчас."""
+        """Отправить команде в Telegram приветствие с суммами (взыскано / получено / заявлено к взысканию) прямо сейчас."""
         self.window().statusBar().showMessage("Отправляю приветствие с суммами в Telegram…", 10000)
         self.svc.send_greeting()
 
@@ -1758,7 +1765,8 @@ class MainWindow(QMainWindow):
         if self._pending_update:
             from .ui_update import UpdateDialog
             self.show_normal()
-            UpdateDialog(self._pending_update, self.db.get_setting("gh_token", ""), self).exec()
+            from .ui_windows import show_window
+            show_window(UpdateDialog(self._pending_update, self.db.get_setting("gh_token", ""), self), key=("update",))
 
     def show_normal(self):
         """Показать окно (из трея, при повторном запуске): развёрнутое окно остаётся развёрнутым."""

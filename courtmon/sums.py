@@ -102,8 +102,21 @@ def get_sums(db, case, today=None):
         res["totals_on_calc_date"] = _fmt_totals(totals_kop(vals_calc))
     if len(by_status) > 1 or "awarded" in by_status:
         res["totals_by_status"] = {C.STATUSES.get(s, s): _fmt_totals(totals_kop(v)) for s, v in by_status.items()}
+    rec = [_receipt_out(r) for r in C.receipts(db, cid)]
+    if rec:
+        got = sum(C.kop(x["amount"]) for x in rec)
+        aw = totals_kop(by_status.get("awarded", []))["total"]
+        res["received"] = rec
+        res["received_totals"] = {"Получено": C.rub_kop(got), "Взыскано по решениям": C.rub_kop(aw),
+                                  "Остаток к получению": C.rub_kop(max(aw - got, 0))}
     res["kinds"] = list(C.KINDS.values())
     return {k: v for k, v in res.items() if v is not None}
+
+
+def _receipt_out(r):
+    return {k: v for k, v in {"receipt_id": r["id"], "date": _ru(r["paid_date"]), "amount": C.rub_kop(r["amount_kop"]),
+                              "way": r["way"], "document": r["document"], "note": r["note"],
+                              "source": r["source"]}.items() if v not in (None, "")}
 
 
 def summary(db, case, today=None):
@@ -111,7 +124,8 @@ def summary(db, case, today=None):
     if not db.conn.execute("SELECT 1 FROM case_money WHERE case_id = ? LIMIT 1", (case["id"],)).fetchone():
         return None
     g = get_sums(db, case, today)
-    return {k: g[k] for k in ("totals", "totals_date", "calc_date", "source") if k in g} | {"rows": len(g["rows"])}
+    return {k: g[k] for k in ("totals", "totals_date", "calc_date", "source", "received_totals") if k in g} | \
+        {"rows": len(g["rows"])}
 
 
 def snapshot(db, case_id):
@@ -119,7 +133,11 @@ def snapshot(db, case_id):
     return rows, meta(db, case_id)
 
 
-def restore(db, case_id, rows, m):
+def snapshot_receipts(db, case_id):
+    return [dict(r) for r in db.conn.execute("SELECT * FROM case_money_received WHERE case_id = ?", (case_id,))]
+
+
+def restore(db, case_id, rows, m, receipts=None):
     """Вернуть вкладку «Суммы» дела к сохранённому состоянию (для undo_changes)."""
     db.conn.execute("DELETE FROM case_money WHERE case_id = ?", (case_id,))
     for r in rows:
@@ -131,6 +149,12 @@ def restore(db, case_id, rows, m):
         cols = list(m)
         db.conn.execute(f"INSERT INTO case_money_calc({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                         [m[c] for c in cols])
+    if receipts is not None:
+        db.conn.execute("DELETE FROM case_money_received WHERE case_id = ?", (case_id,))
+        for r in receipts:
+            cols = list(r)
+            db.conn.execute(f"INSERT INTO case_money_received({', '.join(cols)}) VALUES "
+                            f"({', '.join('?' * len(cols))})", [r[c] for c in cols])
     db.conn.commit()
 
 
@@ -164,15 +188,53 @@ def _fields(row, calc_iso, new):
         f["included"] = 0 if row["included_in_total"] in (False, 0, "0", "нет", "false") else 1
     if "status" in row and row["status"]:
         st = str(row["status"]).strip().lower()
-        f["status"] = "awarded" if st in ("awarded", "взыскано") else "planned" if st in ("planned", "к взысканию") else None
+        f["status"] = "awarded" if st in ("awarded", "взыскано") else \
+            "planned" if st in ("planned", "к взысканию", "заявлено к взысканию", "заявлено") else None
         if f["status"] is None:
-            raise ValueError("status: «к взысканию» (planned) или «взыскано» (awarded)")
+            raise ValueError("status: «заявлено к взысканию» (planned) или «взыскано» (awarded)")
     if "paid_on" in row:
         f["paid_on"] = _iso(row.get("paid_on"), "paid_on")
     return f
 
 
-def set_sums(db, case, rows=None, replace=False, calc_date=None, source=None, note=None, undo=None, today=None):
+RECEIPT_KEYS = ("receipt_id", "date", "amount", "way", "document", "note", "delete")
+
+
+def _receipt_plan(db, cid, receipts):
+    own = {r["id"] for r in C.receipts(db, cid)}
+    plan = []
+    for r in receipts:
+        bad = [k for k in r if k not in RECEIPT_KEYS]
+        if bad:
+            raise ValueError("неизвестные поля получения: " + ", ".join(bad) + "; допустимые: " + ", ".join(RECEIPT_KEYS))
+        rid = r.get("receipt_id")
+        f = {}
+        if "date" in r:
+            f["paid_date"] = _iso(r.get("date"), "date") or None
+        if "amount" in r:
+            if r.get("amount") in (None, ""):
+                raise ValueError("amount: укажите полученную сумму")
+            f["amount_kop"] = C.kop(r["amount"])
+        for k in ("way", "document", "note"):
+            if k in r:
+                f[k] = (r.get(k) or "").strip()
+        if rid not in (None, ""):
+            rid = int(rid)
+            if rid not in own:
+                raise ValueError(f"получение {rid} не относится к этому делу (receipt_id — из get_sums)")
+            plan.append(("delete", rid, None) if r.get("delete") else ("update", rid, f))
+        elif r.get("delete"):
+            raise ValueError("для удаления получения укажите receipt_id")
+        else:
+            if not f.get("amount_kop"):
+                raise ValueError("amount: укажите полученную сумму")
+            f["source"] = "ИИ"
+            plan.append(("add", None, f))
+    return plan
+
+
+def set_sums(db, case, rows=None, replace=False, calc_date=None, source=None, note=None, undo=None, today=None,
+             receipts=None):
     """Изменение вкладки «Суммы». Возвращает (итоговое состояние как get_sums, текст для журнала)."""
     cid = case["id"]
     rows = list(rows or [])
@@ -197,7 +259,9 @@ def set_sums(db, case, rows=None, replace=False, calc_date=None, source=None, no
             f = _fields(r, calc_iso, True)
             f.setdefault("status", "planned")
             plan.append(("add", None, f))
+    rplan = _receipt_plan(db, cid, list(receipts or []))
     before = snapshot(db, cid)
+    before_rec = snapshot_receipts(db, cid)
     added = changed = deleted = removed_ai = 0
     if replace:
         removed_ai = db.conn.execute("DELETE FROM case_money WHERE case_id = ? AND source = 'ИИ'", (cid,)).rowcount
@@ -211,6 +275,14 @@ def set_sums(db, case, rows=None, replace=False, calc_date=None, source=None, no
         else:
             f["source"] = "ИИ"
             C.save(db, cid, f); added += 1
+    r_added = r_changed = r_deleted = 0
+    for op, rid, f in rplan:
+        if op == "delete":
+            C.delete_receipt(db, rid); r_deleted += 1
+        elif op == "update":
+            C.save_receipt(db, cid, f, rid); r_changed += 1
+        else:
+            C.save_receipt(db, cid, f); r_added += 1
     if calc_date is not None or source is not None or note is not None:
         m = meta(db, cid)
         db.conn.execute(
@@ -222,17 +294,19 @@ def set_sums(db, case, rows=None, replace=False, calc_date=None, source=None, no
              datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
     db.conn.commit()
     if undo is not None:
-        undo.append(("money", cid, before[0], before[1]))
+        undo.append(("money", cid, before[0], before[1], before_rec))
     state = get_sums(db, case, today)
     parts = []
     if removed_ai:
         parts.append(f"заменено строк ИИ: {removed_ai}")
-    for n, w in ((added, "добавлено"), (changed, "изменено"), (deleted, "удалено")):
+    for n, w in ((added, "добавлено"), (changed, "изменено"), (deleted, "удалено"),
+                 (r_added, "получений добавлено"), (r_changed, "получений изменено"), (r_deleted, "получений удалено")):
         if n:
             parts.append(f"{w}: {n}")
     text = ("Суммы по делу (вкладка «Суммы») изменены через Claude: " + (", ".join(parts) or "сведения о расчёте")
             + f"; итого имущественные требования {state['totals']['Итого имущественные требования']} ₽, "
               f"всего {state['totals']['Всего']} ₽"
+            + (f"; получено {state['received_totals']['Получено']} ₽" if state.get("received_totals") else "")
             + (f" (расчёт на {state['calc_date']})" if state.get("calc_date") else ""))
     db.add_change(cid, text, "Суммы")
     return state, text

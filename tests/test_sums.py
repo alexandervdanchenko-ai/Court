@@ -145,4 +145,6 @@ def test_tab_shows_ai_rows(tmp_path, monkeypatch):
     sums.set_sums(db, db.case(cid), EXAMPLE["rows"], calc_date="07.10.2026", source=EXAMPLE["source"])
     p.show()                                         # при открытии вкладки — перечитывается
     assert p.table.rowCount() == 6 and p.table.item(0, 7).text() == "ИИ"
-    assert "Расчёт на 07.10.2026" in p.meta.text() and "всего: <b>787 014,65 ₽</b>" in p.total.text()
+    total_today = sums.get_sums(db, db.case(cid))["totals"]["Всего"]      # на сегодня (растёт с даты расчёта)
+    assert "Расчёт на 07.10.2026" in p.meta.text() and f"всего: <b>{total_today} ₽</b>" in p.total.text()
+    assert sums.get_sums(db, db.case(cid), "07.10.2026")["totals"]["Всего"] == "787 014,65"

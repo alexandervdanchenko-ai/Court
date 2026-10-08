@@ -268,9 +268,26 @@ KIND_ALIASES = {"вынужденный прогул": "average", "средни�
                 "компенсация по ст. 236 тк рф": "comp236", "ст. 236": "comp236", "моральный вред": "moral",
                 "судебные расходы": "costs", "госпошлина": "duty", "государственная пошлина": "duty", "иное": "other",
                 "другие выплаты": "other"}
-STATUSES = {"awarded": "Взыскано", "planned": "К взысканию"}
-MODES = {"fixed": "Фиксированная сумма", "workdays": "За рабочий день (производственный календарь)",
-         "days": "За календарный день", "monthly": "Ежемесячно (зарплата по месяцам)"}
+STATUSES = {"awarded": "Взыскано", "planned": "Заявлено к взысканию"}   # заявленное — по исковым требованиям
+MODES = {"fixed": "Фиксированная сумма",
+         "workdays": "Средний дневной заработок × рабочие дни периода",
+         "monthly": "Средний месячный заработок (оклад) × месяцы периода",
+         "days": "Сумма за календарный день × календарные дни"}
+# подпись поля rate и пояснение к расчёту по способу расчёта
+RATE_LABELS = {"workdays": "Средний дневной заработок, ₽:", "monthly": "Средний месячный заработок, ₽:",
+               "days": "Сумма за календарный день, ₽:", "fixed": "—"}
+MODE_HELP = {
+    "fixed": "Сумма указывается готовой (например, из искового заявления или решения суда).",
+    "workdays": "Сумма = средний дневной заработок × число рабочих дней в периоде по производственному календарю "
+                "(пятидневная рабочая неделя). Конец периода не указан — по сегодняшний день, сумма растёт каждый "
+                "рабочий день.",
+    "monthly": "Сумма = средний месячный заработок × число полных месяцев; за неполный месяц — пропорционально "
+               "рабочим дням: месячный заработок ÷ рабочие дни месяца × отработанные (пропущенные) рабочие дни. "
+               "Так же считаются сроки выплаты для процентов по ст. 236 ТК РФ.",
+    "days": "Сумма = сумма за день × число календарных дней в периоде (включая выходные и праздники).",
+}
+RECEIPT_WAYS = ("исполнительное производство (ФССП)", "банк по исполнительному листу", "добровольно работодателем",
+                "иное")
 SUMMARY_KINDS = ("salary", "average", "vacation", "moral", "costs", "duty", "other", "comp236")
 INCREMENT_UNITS = {"workday": "рабочий день", "day": "календарный день", "month": "месяц"}
 
@@ -414,11 +431,12 @@ def compute(item, today=None, db=None):
     if mode == "workdays" and d1:
         units = units_manual if units_manual is not None else workdays(d1, d2, db)
         principal, unit = rate * units, "раб. дн."
-        lines.append(f"{rub(rate)} × {num(units)} раб. дн. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}")
+        lines.append(f"Средний дневной заработок {rub(rate)} × {num(units)} раб. дн. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}"
+                     f"{', по сегодня' if not _d(it.get('date_to')) and not paid else ''}) = {rub(principal)}")
     elif mode == "days" and d1:
         units = units_manual if units_manual is not None else max(0, (d2 - d1).days + 1)
         principal, unit = rate * units, "дн."
-        lines.append(f"{rub(rate)} × {num(units)} дн. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}")
+        lines.append(f"{rub(rate)} за день × {num(units)} кал. дн. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}")
     elif mode == "monthly" and d1:
         adv = int(it.get("advance_day")) if str(it.get("advance_day") or "").isdigit() else None
         inst = schedule(rate, d1, d2, it.get("due_day") or 15, adv, db)
@@ -426,9 +444,16 @@ def compute(item, today=None, db=None):
         units, unit = round(principal / rate, 4) if rate else 0, "мес."
         if units_manual is not None:
             principal, units, inst = rate * units_manual, units_manual, []
-        lines.append(f"{rub(rate)} в месяц × {num(units)} мес. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = {rub(principal)}"
+        lines.append(f"Средний месячный заработок {rub(rate)} × {num(units)} мес. ({d1:%d.%m.%Y}–{d2:%d.%m.%Y}) = "
+                     f"{rub(principal)}"
                      + (f"; выплата дважды в месяц: аванс {adv} числа, зарплата {int(it.get('due_day') or 15)} числа "
                         f"следующего месяца" if adv else ""))
+        for a, b, s2, _due in inst:
+            m1 = a.replace(day=1)
+            m2 = (m1.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+            wd, wm = workdays(a, b, db), workdays(m1, m2, db)
+            share = "полный месяц" if (a == m1 and b == m2) else f"{wd} из {wm} раб. дн. месяца"
+            lines.append(f"   {a:%d.%m.%Y}–{b:%d.%m.%Y}: {rub(rate)} × {share} = {rub(s2)}")
     inc = it.get("increment_kop")
     inc = inc / 100 if inc is not None else None
     if inc and mode == "fixed":
@@ -552,7 +577,75 @@ def totals(db, today=None, active_only=False):
         out["cases"][cid] = {g: round(sum(t[g].values()), 2) for g in ("awarded", "planned")}
     for g in ("awarded", "planned"):
         out[g] = {k: round(v, 2) for k, v in out[g].items()}
+    # полученное (без разбивки по видам) и остаток к получению по решениям
+    rec = received_by_case(db)
+    total_rec = 0.0
+    for cid, v in rec.items():
+        if active_only:
+            c = db.case(cid)
+            if c is None or (c["state"] or "") == "Архив":
+                continue
+        out["cases"].setdefault(cid, {"awarded": 0.0, "planned": 0.0})["received"] = round(v, 2)
+        total_rec += v
+    out["received"] = round(total_rec, 2)
     return out
+
+
+def receipts(db, case_id=None):
+    """Полученные суммы (без разбивки по видам): исполнительное производство гасит долг в целом."""
+    q = "SELECT * FROM case_money_received" + (" WHERE case_id = ?" if case_id is not None else "") + \
+        " ORDER BY paid_date, id"
+    return db.conn.execute(q, (case_id,) if case_id is not None else ()).fetchall()
+
+
+def received_total(db, case_id=None, active_only=False):
+    """Сумма полученного (₽) — по делу или по всем делам."""
+    if case_id is not None:
+        v = db.conn.execute("SELECT COALESCE(SUM(amount_kop), 0) FROM case_money_received WHERE case_id = ?",
+                            (case_id,)).fetchone()[0]
+        return v / 100
+    q = "SELECT COALESCE(SUM(r.amount_kop), 0) FROM case_money_received r"
+    if active_only:
+        q += " JOIN cases c ON c.id = r.case_id WHERE COALESCE(c.state, '') != 'Архив'"
+    return db.conn.execute(q).fetchone()[0] / 100
+
+
+def received_by_case(db):
+    return {r[0]: r[1] / 100 for r in db.conn.execute(
+        "SELECT case_id, SUM(amount_kop) FROM case_money_received GROUP BY case_id")}
+
+
+RECEIPT_FIELDS = ("paid_date", "amount_kop", "way", "document", "note", "source")
+
+
+def save_receipt(db, case_id, data, rid=None):
+    vals = {k: data.get(k) for k in RECEIPT_FIELDS if k in data}
+    if "amount" in data and "amount_kop" not in vals:
+        vals["amount_kop"] = kop(data["amount"])
+    if "paid_date" in vals:
+        d = _d(vals["paid_date"])
+        vals["paid_date"] = d.isoformat() if d else None
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if rid is None:
+        if not vals.get("amount_kop"):
+            raise ValueError("укажите полученную сумму")
+        vals.setdefault("paid_date", date.today().isoformat())
+        vals.setdefault("source", "пользователь")
+        cols = ["case_id", "created_at", "updated_at"] + list(vals)
+        cur = db.conn.execute(f"INSERT INTO case_money_received({', '.join(cols)}) VALUES "
+                              f"({', '.join('?' * len(cols))})", (case_id, now, now, *vals.values()))
+        rid = cur.lastrowid
+    elif vals:
+        sets = ", ".join(f"{k} = ?" for k in vals)
+        db.conn.execute(f"UPDATE case_money_received SET {sets}, updated_at = ? WHERE id = ?",
+                        (*vals.values(), now, rid))
+    db.conn.commit()
+    return rid
+
+
+def delete_receipt(db, rid):
+    db.conn.execute("DELETE FROM case_money_received WHERE id = ?", (rid,))
+    db.conn.commit()
 
 
 def rub(v):

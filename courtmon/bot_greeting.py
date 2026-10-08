@@ -1,4 +1,5 @@
-"""Утреннее приветствие команде в Telegram: взысканные и планируемые к взысканию суммы, рост за сутки, заседания дня.
+"""Утреннее приветствие команде в Telegram: взысканные, полученные и заявленные к взысканию суммы, рост за сутки,
+заседания дня.
 
 Отправляется перед утренней сводкой всем получателям уведомлений (личные чаты и группа команды; доверителям — нет).
 Включается и выключается в настройках («Утреннее приветствие с суммами»).
@@ -97,11 +98,11 @@ def _history(db):
         return {}
 
 
-def record_day(db, aw, pl, today=None):
-    """Суммы на сегодня — для «рост за сутки / за месяц» (хранится 400 дней)."""
+def record_day(db, aw, pl, today=None, got=0.0):
+    """Суммы на сегодня — для «рост за сутки / за месяц» (хранится 400 дней): [взыскано, заявлено, получено]."""
     today = today or date.today()
     h = _history(db)
-    h[today.isoformat()] = [round(aw, 2), round(pl, 2)]
+    h[today.isoformat()] = [round(aw, 2), round(pl, 2), round(got, 2)]
     keep = (today - timedelta(days=400)).isoformat()
     h = {k: v for k, v in h.items() if k >= keep}
     db.set_setting("money_daily", json.dumps(h, sort_keys=True))
@@ -121,23 +122,30 @@ def greeting_text(db, today=None):
     today = today or date.today()
     t = C.totals(db, today)
     aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
-    h = record_day(db, aw, pl, today)
+    got = t.get("received") or 0.0
+    h = record_day(db, aw, pl, today, got)
     prev_d, prev_m = _before(h, today, 1), _before(h, today, 30)
     grow = pl - prev_d[1] if prev_d and pl > prev_d[1] else 0
-    if aw or pl:
-        first = f"💰 <b>Взыскано {C.money(aw)} · к взысканию {C.money(pl)}</b>" + (f" (+{C.money(grow)} за сутки)" if grow else "")
+    if aw or pl or got:
+        first = (f"💰 <b>Взыскано {C.money(aw)}" + (f" · получено {C.money(got)}" if got else "")
+                 + f" · заявлено {C.money(pl)}</b>" + (f" (+{C.money(grow)} за сутки)" if grow else ""))
     else:
         first = "☀️ <b>Доброе утро, команда!</b> Суммы по делам пока не внесены"
     lines = [first, f"☀️ {OPENINGS[today.weekday()]} Сегодня {WEEKDAYS[today.weekday()]}, {today.day} "
                     f"{MONTHS[today.month - 1]}."]
-    if aw or pl:
+    if aw or pl or got:
         lines.append("")
         lines.append(f"🏆 Уже взыскано по решениям: <b>{C.money(aw)}</b>")
         if aw:
             lines.append(f"    {e(C.breakdown(t['awarded']))}")
         if prev_m and aw > prev_m[0]:
             lines.append(f"    за последние 30 дней: +{C.money(aw - prev_m[0])} 💪")
-        lines.append(f"🎯 В работе к взысканию: <b>{C.money(pl)}</b>")
+        if got or aw:
+            lines.append(f"✅ Получено доверителями: <b>{C.money(got)}</b>"
+                         + (f", остаток к получению {C.money(max(aw - got, 0))}" if aw else ""))
+            if prev_m and len(prev_m) > 2 and got > prev_m[2]:
+                lines.append(f"    за последние 30 дней поступило: +{C.money(got - prev_m[2])} 🎉")
+        lines.append(f"🎯 Заявлено к взысканию (исковые требования): <b>{C.money(pl)}</b>")
         if pl:
             lines.append(f"    {e(C.breakdown(t['planned']))}")
         if grow:
@@ -145,10 +153,10 @@ def greeting_text(db, today=None):
                          "начисляются каждый день")
         n_cases = len([1 for v in t["cases"].values() if v["planned"]])
         if n_cases:
-            lines.append(f"    дел с требованиями к взысканию: {n_cases}")
+            lines.append(f"    дел с заявленными требованиями: {n_cases}")
     else:
         lines.append("")
-        lines.append("Заполните вкладку «Суммы» в карточках дел — здесь появятся взысканные и планируемые к взысканию суммы.")
+        lines.append("Заполните вкладку «Суммы» в карточках дел — здесь появятся заявленные, взысканные и полученные суммы.")
     try:
         hearings = _hearings(db, today)
         if hearings:

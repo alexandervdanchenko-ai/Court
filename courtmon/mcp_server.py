@@ -494,7 +494,8 @@ def t_set_sums(db, a):
     from . import sums
     c = _find_case(db, a)
     state, text = sums.set_sums(db, c, a.get("rows") or [], replace=bool(a.get("replace")), calc_date=a.get("calc_date"),
-                                source=a.get("source"), note=a.get("note"), undo=_session().undo)
+                                source=a.get("source"), note=a.get("note"), undo=_session().undo,
+                                receipts=a.get("receipts") or [])
     _log(text)
     return dict(state, journal=text, undo="отмена — undo_changes")
 
@@ -839,13 +840,16 @@ TOOLS = [
                  "Проценты ст. 236 ТК РФ | Моральный вред | Судебные расходы | Госпошлина | Иное), title, amount "
                  "(«638 602,35»), period_from?, period_to?, basis?, formula?, daily_increment? и increment_unit? "
                  "(рабочий день | календарный день | месяц — сумма растёт после даты расчёта), included_in_total? "
-                 "(по умолчанию да), status? (к взысканию | взыскано), paid_on?, note?, delete?}: с row_id — изменить "
+                 "(по умолчанию да), status? (заявлено к взысканию | взыскано), paid_on?, note?, delete?}: с row_id — изменить "
                  "(delete=true — удалить), без — добавить; replace=true — заменить все строки, внесённые ИИ, новым "
                  "набором (строки пользователя сохраняются); calc_date — дата расчёта (ДД.ММ.ГГГГ), source — источник "
-                 "расчёта, note — комментарий. Итоги считает программа. Ответ — состояние вкладки (как get_sums); "
+                 "расчёта, note — комментарий. receipts — полученные деньги (графа «Получено», без разбивки по видам: "
+                 "исполнительное производство гасит долг в целом) {receipt_id?, date, amount, way? (исполнительное "
+                 "производство (ФССП) | банк по исполнительному листу | добровольно работодателем | иное), document?, "
+                 "note?, delete?}. Итоги считает программа. Ответ — состояние вкладки (как get_sums); "
                  "изменение записывается в журнал дела, отмена — undo_changes.",
      _s(dict(CASE, rows={"type": "array", "items": {"type": "object"}}, replace={"type": "boolean"}, calc_date=S,
-             source=S, note=S)), t_set_sums, False),
+             source=S, note=S, receipts={"type": "array", "items": {"type": "object"}})), t_set_sums, False),
     ("calc236", "Калькулятор: компенсация по ст. 236 ТК РФ (amount, due — последний день срока выплаты, until — по какую "
                 "дату) с разбивкой по ставкам Банка России; либо (date_from, date_to без amount) — рабочие и календарные "
                 "дни периода по производственному календарю.",

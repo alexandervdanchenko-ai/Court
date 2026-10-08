@@ -112,12 +112,12 @@ def test_case_tab_main_screen_and_greeting(tmp_path, monkeypatch):
     tab = CasesTab(db, svc)
     col = [c[0] for c in COLUMNS].index("awarded")
     assert tab.table.item(0, col).text() == "50 000 ₽"
-    assert "Взыскано: 50 000 ₽" in tab.money_bar.text() and "К взысканию: 10 000 ₽" in tab.money_bar.text()
+    assert "Взыскано: 50 000 ₽" in tab.money_bar.text() and "Заявлено к взысканию: 10 000 ₽" in tab.money_bar.text()
     from courtmon import bot_greeting as G
     txt = G.greeting_text(db, date(2026, 10, 7))
     assert "Доброе утро" in txt and "среда" in txt
     first = txt.split("\n")[0]
-    assert "Взыскано 50 000 ₽" in first and "к взысканию 10 000 ₽" in first      # суммы — в первой строке (уведомление)
+    assert "Взыскано 50 000 ₽" in first and "заявлено 10 000 ₽" in first      # суммы — в первой строке (уведомление)
     assert len(G.MOTTOS) == 60 and len(set(G.MOTTOS)) == 60
     assert len({G.motto(date(2026, 1, 1) + __import__("datetime").timedelta(days=i)) for i in range(60)}) == 60
     sent = []

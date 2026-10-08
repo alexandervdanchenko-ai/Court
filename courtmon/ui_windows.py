@@ -26,6 +26,38 @@ def raise_window(w):
     return w
 
 
+def make_free(dlg):
+    """Немодальное окно, которое разворачивается во весь экран и растягивается во все стороны: кнопки «Свернуть» и
+    «Развернуть», уголок изменения размера, без фиксированного размера по содержимому."""
+    from PySide6.QtWidgets import QDialog, QLayout
+    dlg.setWindowModality(Qt.NonModal)
+    if isinstance(dlg, QDialog):
+        dlg.setModal(False)
+        dlg.setSizeGripEnabled(True)
+    dlg.setWindowFlags(dlg.windowFlags() | Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+    lay = dlg.layout()
+    if lay is not None and lay.sizeConstraint() in (QLayout.SetFixedSize, QLayout.SetMinAndMaxSize,
+                                                    QLayout.SetMaximumSize):
+        lay.setSizeConstraint(QLayout.SetDefaultConstraint)
+    dlg.setMaximumSize(16777215, 16777215)
+    return dlg
+
+
+def show_info(parent, title, text, selectable=True):
+    """Немодальное сообщение (не мешает работать с другими окнами)."""
+    from PySide6.QtWidgets import QMessageBox
+    msg = QMessageBox(parent); msg.setWindowTitle(title); msg.setText(text)
+    msg.setIcon(QMessageBox.Information)
+    if selectable:
+        msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    msg.setWindowModality(Qt.NonModal); msg.setModal(False)
+    msg.setAttribute(Qt.WA_DeleteOnClose)
+    msg.show()
+    _open.add(msg)
+    msg.finished.connect(lambda *_: _open.discard(msg))
+    return msg
+
+
 def show_window(dlg, on_accept=None, on_close=None, key=None):
     """Показывает диалог как самостоятельное немодальное окно.
     on_accept(dlg) — при подтверждении (accept); on_close(dlg) — при любом закрытии;
@@ -40,9 +72,7 @@ def show_window(dlg, on_accept=None, on_close=None, key=None):
         wrap_rows(dlg)
     except Exception:  # noqa
         pass
-    dlg.setWindowModality(Qt.NonModal)
-    dlg.setModal(False)
-    dlg.setWindowFlags(dlg.windowFlags() | Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+    make_free(dlg)
     _open.add(dlg)
     if key is not None:
         _by_key[key] = dlg

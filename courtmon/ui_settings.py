@@ -67,7 +67,7 @@ class SettingsTab(QWidget):
         f2.addRow("Плановые проверки всех дел:", self.check_times)
         self.summary_time = QLineEdit(setting(db, "summary_time"))
         self.summary_on = QCheckBox("отправлять утреннюю сводку в Telegram"); self.summary_on.setChecked(setting(db, "summary_enabled") == "1")
-        self.greet_on = QCheckBox("с приветствием команде: взыскано и к взысканию")
+        self.greet_on = QCheckBox("с приветствием команде: взыскано, получено, заявлено к взысканию")
         self.greet_on.setChecked(db.get_setting("tg_greeting", "1") == "1")
         self.greet_on.setToolTip("Перед сводкой — приветственное сообщение с суммами из вкладки «Суммы» карточек дел, "
                                  "ростом за сутки и за 30 дней, числом заседаний дня (доверителям не отправляется)")
@@ -515,7 +515,8 @@ class SettingsTab(QWidget):
         pic = QLabel(); pic.setPixmap(QPixmap.fromImage(img)); pic.setAlignment(Qt.AlignCenter)
         txt = QLineEdit(code); txt.setReadOnly(True)
         lay.addWidget(info); lay.addWidget(pic); lay.addWidget(txt)
-        d.exec()
+        from .ui_windows import show_window
+        show_window(d, key=("pair_iphone",))
 
     def sync_run(self):
         if not self.svc.sync_now():
@@ -762,10 +763,9 @@ class SettingsTab(QWidget):
 
     def invite_code(self):
         code = self.svc.new_invite()
-        msg = QMessageBox(self); msg.setWindowTitle("Код приглашения")
-        msg.setText(f"Передайте коллеге. Ему нужно открыть бота и отправить:\n\n/start {code}\n\n"
-                    "Код одноразовый, действует 48 часов.")
-        msg.setTextInteractionFlags(Qt.TextSelectableByMouse); msg.exec()
+        from .ui_windows import show_info
+        show_info(self, "Код приглашения", f"Передайте коллеге. Ему нужно открыть бота и отправить:\n\n/start {code}\n\n"
+                  "Код одноразовый, действует 48 часов.")
 
     def client_invite(self):
         from .groups import NO_CLIENT
@@ -775,10 +775,9 @@ class SettingsTab(QWidget):
         if not ok or not name:
             return
         code = self.svc.new_invite("client", name)
-        msg = QMessageBox(self); msg.setWindowTitle("Код доступа доверителя")
-        msg.setText(f"Передайте доверителю ({name}). Ему нужно открыть бота и отправить:\n\n/start {code}\n\n"
-                    "Код одноразовый, действует 48 часов. Доверитель увидит только свои дела.")
-        msg.setTextInteractionFlags(Qt.TextSelectableByMouse); msg.exec()
+        from .ui_windows import show_info
+        show_info(self, "Код доступа доверителя", f"Передайте доверителю ({name}). Ему нужно открыть бота и "
+                  f"отправить:\n\n/start {code}\n\nКод одноразовый, действует 48 часов. Доверитель увидит только свои дела.")
 
     # ---------- Claude Desktop ----------
     def _claude_state(self):

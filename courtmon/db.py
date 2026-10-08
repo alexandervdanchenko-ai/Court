@@ -111,6 +111,12 @@ CREATE TABLE IF NOT EXISTS case_money (
     amount_kop INTEGER, increment_kop INTEGER, increment_unit TEXT, base_date TEXT, basis TEXT, formula TEXT,
     included INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'пользователь', advance_day INTEGER
 );
+CREATE TABLE IF NOT EXISTS case_money_received (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    paid_date TEXT, amount_kop INTEGER NOT NULL, way TEXT, document TEXT, note TEXT,
+    source TEXT NOT NULL DEFAULT 'пользователь', created_at TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS case_money_calc (
     case_id INTEGER PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
     calc_date TEXT, source TEXT, note TEXT, updated_at TEXT
@@ -586,6 +592,7 @@ class Database:
         self.conn.execute("DELETE FROM case_group_members WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money_calc WHERE case_id = ?", (case_id,))
+        self.conn.execute("DELETE FROM case_money_received WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM cases WHERE id = ?", (case_id,))
         self.conn.commit()
 

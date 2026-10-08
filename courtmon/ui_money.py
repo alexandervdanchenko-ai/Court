@@ -1,4 +1,4 @@
-"""Вкладка карточки дела «Суммы»: взысканные и планируемые к взысканию суммы, расчёт по ст. 236 ТК РФ;
+"""Вкладка карточки дела «Суммы»: заявленные к взысканию, взысканные и полученные суммы, расчёт по ст. 236 ТК РФ;
 калькуляторы (ст. 236 ТК РФ, рабочие дни) — в отдельном окне CalculatorsWindow."""
 from datetime import date
 
@@ -31,7 +31,13 @@ class MoneyItemDialog(QDialog):
         self.db = db
         self.setWindowTitle("Сумма по делу")
         r = dict(row) if row else {}
-        f = QFormLayout(self)
+        from PySide6.QtWidgets import QScrollArea
+        body = QWidget()
+        f = QFormLayout(body)
+        self.form = f
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(body)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        outer = QVBoxLayout(self); outer.addWidget(scroll, 1)
         self.status = QComboBox()
         for k, v in C.STATUSES.items():
             self.status.addItem(v, k)
@@ -57,13 +63,15 @@ class MoneyItemDialog(QDialog):
         f.addRow("Вид:", self.kind)
         f.addRow("Описание:", self.title)
         f.addRow("Способ расчёта:", self.mode)
+        self.mode_help = QLabel(""); self.mode_help.setWordWrap(True); self.mode_help.setStyleSheet("color:#667085")
+        f.addRow("", self.mode_help)
         amt = C.rub_kop(r["amount_kop"]) if r.get("amount_kop") is not None else r.get("amount")
-        f.addRow("Сумма, ₽:", line("amount", "для фиксированной суммы, например 638 602,35", amt if amt is not None else ""))
-        f.addRow("Ставка, ₽:", line("rate", "средний дневной заработок / оклад в месяц / сумма за день"))
+        f.addRow("Сумма, ₽:", line("amount", "например 638 602,35", amt if amt is not None else ""))
+        f.addRow("Средний дневной заработок, ₽:", line("rate", "например 6 722,13"))
         f.addRow("Период с:", line("date_from", "ДД.ММ.ГГГГ", _fmt_date(r.get("date_from"))))
         f.addRow("Период по:", line("date_to", "ДД.ММ.ГГГГ; пусто — по сегодня (сумма растёт каждый день)",
                                     _fmt_date(r.get("date_to"))))
-        f.addRow("Количество (вручную):", line("units", "дней или месяцев — вместо подсчёта по датам"))
+        f.addRow("Количество (вручную):", line("units", "вместо подсчёта по датам"))
         f.addRow("Срок выплаты зарплаты:", line("due_day", "число следующего месяца (по умолчанию 15)"))
         f.addRow("Аванс (дважды в месяц):", line("advance_day", "число текущего месяца — за 1–15 число; пусто — раз в месяц"))
         self.i236 = QCheckBox("Начислять компенсацию по ст. 236 ТК РФ")
@@ -93,15 +101,42 @@ class MoneyItemDialog(QDialog):
         self.included.setChecked(bool(r.get("included", 1)))
         f.addRow("", self.included)
         f.addRow("Примечание:", line("note"))
+        self.result = QLabel(""); self.result.setWordWrap(True)
+        self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        f.addRow("Итог:", self.result)
         self.view = QPlainTextEdit(); self.view.setReadOnly(True); self.view.setMinimumHeight(150)
         f.addRow("Расчёт:", self.view)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Сохранить"); bb.button(QDialogButtonBox.Cancel).setText("Отмена")
         bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
-        f.addRow(bb)
+        outer.addWidget(bb)
         for cb in (self.status, self.kind, self.mode):
             cb.currentIndexChanged.connect(self.preview)
-        self.resize(640, 0)
+        self.mode.currentIndexChanged.connect(self._mode_rows)
+        self._mode_rows()
+        self.resize(720, 760)
         self.preview()
+
+    def _mode_rows(self, *_):
+        """Поля по способу расчёта: фиксированная сумма — «Сумма»; средний дневной / месячный заработок — свой
+        размер заработка, период и (для месячного) дни выплаты."""
+        m = self.mode.currentData()
+        f = self.form
+        vis = {"amount": m == "fixed", "rate": m != "fixed", "units": m != "fixed",
+               "due_day": m == "monthly", "advance_day": m == "monthly"}
+        for k, on in vis.items():
+            f.setRowVisible(self.e[k], on)
+        lab = f.labelForField(self.e["rate"])
+        if lab is not None:
+            lab.setText(C.RATE_LABELS.get(m, "Размер, ₽:"))
+        ul = f.labelForField(self.e["units"])
+        if ul is not None:
+            ul.setText({"workdays": "Рабочих дней (вручную):", "monthly": "Месяцев (вручную):",
+                        "days": "Календарных дней (вручную):"}.get(m, "Количество (вручную):"))
+        self.e["rate"].setPlaceholderText({"workdays": "средний дневной заработок, например 6 722,13",
+                                           "monthly": "средний месячный заработок, например 85 000",
+                                           "days": "сумма за один календарный день"}.get(m, ""))
+        self.mode_help.setText(C.MODE_HELP.get(m, ""))
 
     def values(self):
         v = {k: w.text().strip() for k, w in self.e.items()}
@@ -124,9 +159,12 @@ class MoneyItemDialog(QDialog):
     def preview(self, *_):
         try:
             r = C.compute(self.values(), db=self.db)
-            self.view.setPlainText("\n".join(r["lines"]) or "Заполните сумму или ставку и период.")
+            self.view.setPlainText("\n".join(r["lines"]) or "Заполните сумму или размер заработка и период.")
+            tot = r["principal"] + r["interest"]
+            self.result.setText(f"<b>{_r(r['principal'])}</b>"
+                                + (f" + ст. 236 ТК РФ {_r(r['interest'])} = <b>{_r(tot)}</b>" if r["interest"] else ""))
         except Exception as ex:  # noqa — неполные данные при вводе
-            self.view.setPlainText(f"Расчёт невозможен: {ex}")
+            self.view.setPlainText(f"Расчёт невозможен: {ex}"); self.result.setText("")
 
     def _ok(self):
         v = self.values()
@@ -141,6 +179,59 @@ class MoneyItemDialog(QDialog):
                     QMessageBox.warning(self, "Сумма по делу", f"Сумма «{t}» не распознана (например 638 602,35)."); return
         if bad:
             QMessageBox.warning(self, "Сумма по делу", "Даты указываются в виде ДД.ММ.ГГГГ."); return
+        self.accept()
+
+
+class ReceiptDialog(QDialog):
+    """Получение денег по делу — одной суммой, без разбивки по видам требований (исполнительное производство
+    гасит задолженность в целом)."""
+
+    def __init__(self, row=None, parent=None, amount=None, note=""):
+        super().__init__(parent)
+        self.setWindowTitle("Получено по делу")
+        r = dict(row) if row else {}
+        f = QFormLayout(self)
+        self.date = QLineEdit(_fmt_date(r.get("paid_date")) or date.today().strftime("%d.%m.%Y"))
+        self.date.setPlaceholderText("ДД.ММ.ГГГГ")
+        a = C.rub_kop(r["amount_kop"]) if r.get("amount_kop") is not None else (amount or "")
+        self.amount = QLineEdit(str(a)); self.amount.setPlaceholderText("например 150 000,00")
+        self.way = QComboBox(); self.way.setEditable(True)
+        self.way.addItems(C.RECEIPT_WAYS)
+        if r.get("way"):
+            self.way.setCurrentText(r["way"])
+        self.document = QLineEdit(r.get("document") or "")
+        self.document.setPlaceholderText("платёжное поручение, № исполнительного производства, инкассовое поручение…")
+        self.note = QLineEdit(r.get("note") or note)
+        f.addRow("Дата получения:", self.date)
+        f.addRow("Сумма, ₽:", self.amount)
+        f.addRow("Способ:", self.way)
+        f.addRow("Документ:", self.document)
+        f.addRow("Примечание:", self.note)
+        hint = QLabel("Сумма вносится целиком, без разбивки на зарплату, средний заработок, моральный вред и т. п.: "
+                      "в исполнительном производстве погашается задолженность в целом. Остаток к получению = "
+                      "взыскано по решениям − получено.")
+        hint.setWordWrap(True); hint.setStyleSheet("color:#667085")
+        f.addRow(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Сохранить"); bb.button(QDialogButtonBox.Cancel).setText("Отмена")
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+        self.resize(560, 0)
+
+    def values(self):
+        d = C._d(self.date.text())
+        return {"paid_date": d.isoformat() if d else None, "amount_kop": C.kop(self.amount.text()),
+                "way": self.way.currentText().strip(), "document": self.document.text().strip(),
+                "note": self.note.text().strip()}
+
+    def _ok(self):
+        if not C._d(self.date.text()):
+            QMessageBox.warning(self, "Получено", "Дата указывается в виде ДД.ММ.ГГГГ."); return
+        try:
+            if C.kop(self.amount.text()) <= 0:
+                raise ValueError
+        except Exception:  # noqa
+            QMessageBox.warning(self, "Получено", "Укажите полученную сумму (например 150 000,00)."); return
         self.accept()
 
 
@@ -389,11 +480,14 @@ class MoneyPanel(QWidget):
         b_award = QPushButton("Отметить как взысканное"); b_award.clicked.connect(self.award)
         b_award.setToolTip("Требование удовлетворено решением суда: запись переходит в «Взыскано»; "
                            "сумму из решения можно указать вручную")
+        b_got = QPushButton("Отметить как полученное…"); b_got.clicked.connect(self.receive_row)
+        b_got.setToolTip("Деньги по выбранной строке поступили: запись в графу «Получено» на сумму строки "
+                         "(сумму и дату можно исправить)")
         b_calc = QPushButton("Калькуляторы…"); b_calc.clicked.connect(self.calculators)
         b_calc.setToolTip("Отдельное окно: компенсация по ст. 236 ТК РФ (разовая сумма, ежемесячно, дважды в месяц) и "
                           "рабочие дни по производственному календарю; данные выбранной строки подставляются (Ctrl+L)")
         bl = QHBoxLayout()
-        for b in (b_add, b_edit, b_del, b_award, b_ref, b_calc):
+        for b in (b_add, b_edit, b_del, b_award, b_got, b_ref, b_calc):
             bl.addWidget(b)
         bl.addStretch()
         note = QLabel("Средний заработок за вынужденный прогул и задолженность, растущая каждый день, считаются по "
@@ -407,19 +501,39 @@ class MoneyPanel(QWidget):
         self.detail.setMaximumHeight(16777215)
         bottom = QWidget(); btl = QVBoxLayout(bottom); btl.setContentsMargins(0, 0, 0, 0)
         btl.addWidget(self.detail, 1); btl.addWidget(note)
+        # графа «Получено»: поступившие деньги одной суммой, без разбивки по видам требований
+        self.rec = QTableWidget(0, 5)
+        self.rec.setHorizontalHeaderLabels(["Дата", "Получено", "Способ", "Документ", "Примечание"])
+        self.rec.verticalHeader().setVisible(False)
+        self.rec.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.rec.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.rec.horizontalHeader().setStretchLastSection(True)
+        for i, w in enumerate([95, 130, 260, 280]):
+            self.rec.setColumnWidth(i, w)
+        self.rec.doubleClicked.connect(self.edit_receipt)
+        r_add = QPushButton("Добавить получение…"); r_add.clicked.connect(lambda: self.add_receipt())
+        r_edit = QPushButton("Изменить…"); r_edit.clicked.connect(self.edit_receipt)
+        r_del = QPushButton("Удалить"); r_del.clicked.connect(self.delete_receipt)
+        self.rec_total = QLabel("")
+        rbl = QHBoxLayout()
+        for b in (r_add, r_edit, r_del):
+            rbl.addWidget(b)
+        rbl.addWidget(self.rec_total, 1)
+        recw = QGroupBox("Получено (поступило доверителю — общей суммой, без разбивки по видам)")
+        rl = QVBoxLayout(recw); rl.addWidget(self.rec, 1); rl.addLayout(rbl)
         self.split = QSplitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
-        for w in (top, bottom):
+        for w in (top, recw, bottom):
             self.split.addWidget(w)
-        self.split.setStretchFactor(0, 3); self.split.setStretchFactor(1, 1)
-        self.split.setSizes([450, 150])
+        self.split.setStretchFactor(0, 3); self.split.setStretchFactor(1, 1); self.split.setStretchFactor(2, 1)
+        self.split.setSizes([420, 170, 130])
         try:
-            sizes = [int(x) for x in (db.get_setting("money_split2", "") or "").split(",") if x]
-            if len(sizes) == 2:
+            sizes = [int(x) for x in (db.get_setting("money_split3", "") or "").split(",") if x]
+            if len(sizes) == 3:
                 self.split.setSizes(sizes)
         except ValueError:
             pass
-        self.split.splitterMoved.connect(lambda *_: db.set_setting("money_split2", ",".join(map(str, self.split.sizes()))))
+        self.split.splitterMoved.connect(lambda *_: db.set_setting("money_split3", ",".join(map(str, self.split.sizes()))))
         from . import hotkeys as HK
         HK.bind(self, "Ctrl+L", self.calculators, context=Qt.WidgetWithChildrenShortcut)
         HK.hint(b_calc, "Ctrl+L")
@@ -459,7 +573,9 @@ class MoneyPanel(QWidget):
         for i, it in enumerate(rows):
             r = C.compute(it, db=self.db)
             mode = C.MODES.get(it["mode"], "")
-            calc = (f"{C.num(r['units'])} {r['unit']}" if r["units"] is not None else "") if it["mode"] != "fixed" else "сумма"
+            unit_rate = {"workdays": "в день", "monthly": "в месяц", "days": "за кал. день"}.get(it["mode"], "")
+            calc = (f"{_r(it['rate'] or 0)} {unit_rate} × {C.num(r['units'])} {r['unit']}" if r["units"] is not None
+                    else "") if it["mode"] != "fixed" else "сумма"
             if it["manual_amount"] is not None:
                 calc += " (вручную)"
             if it["formula"]:
@@ -493,11 +609,15 @@ class MoneyPanel(QWidget):
         g = sums.get_sums(self.db, case) if case is not None and rows else None
         t = C.case_totals(self.db, self.case_id)
         aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
+        got = self._reload_receipts()
         parts = []
-        if aw:
-            parts.append(f"<b>Взыскано: {_r(aw)}</b> ({C.breakdown(t['awarded'])})")
         if pl:
-            parts.append(f"<b>К взысканию: {_r(pl)}</b> ({C.breakdown(t['planned'])})")
+            parts.append(f"<b style='color:#175CD3'>Заявлено к взысканию: {_r(pl)}</b> ({C.breakdown(t['planned'])})")
+        if aw:
+            parts.append(f"<b style='color:#067647'>Взыскано по решению: {_r(aw)}</b> ({C.breakdown(t['awarded'])})")
+        if got or aw:
+            parts.append(f"<b style='color:#5925DC'>Получено: {_r(got)}</b>"
+                         + (f" · остаток к получению: <b>{_r(max(aw - got, 0))}</b>" if aw else ""))
         self.total.setText("<br>".join(parts or ["Сумм по делу нет — «Добавить…»"])
                            + (f"<br>Итого имущественные требования: <b>{g['totals']['Итого имущественные требования']} ₽</b>"
                               f" · всего: <b>{g['totals']['Всего']} ₽</b> (на {g['totals_date']})" if g else ""))
@@ -521,18 +641,84 @@ class MoneyPanel(QWidget):
         self.detail.setPlainText("\n".join(C.compute(row, db=self.db)["lines"] + extra))
 
     def add(self):
-        d = MoneyItemDialog(self.db, None, self)
-        if d.exec():
-            C.save(self.db, self.case_id, d.values()); self.reload()
+        from .ui_windows import show_window
+
+        def done(d):
+            C.save(self.db, self.case_id, d.values()); self._reload_safe()
+        show_window(MoneyItemDialog(self.db, None, self), on_accept=done)
 
     def edit(self, *_):
+        from .ui_windows import show_window
         mid = self.current()
         row = next((x for x in self._rows() if x["id"] == mid), None)
         if row is None:
             return
-        d = MoneyItemDialog(self.db, row, self)
-        if d.exec():
-            C.save(self.db, self.case_id, d.values(), mid); self.reload()
+
+        def done(d):
+            C.save(self.db, self.case_id, d.values(), mid); self._reload_safe()
+        show_window(MoneyItemDialog(self.db, row, self), on_accept=done, key=("money_item", mid))
+
+    def _reload_safe(self):
+        try:
+            self.reload()
+        except RuntimeError:          # вкладка уже закрыта — данные сохранены, обновлять нечего
+            pass
+
+    # ---- графа «Получено»
+    def _reload_receipts(self):
+        rows = list(C.receipts(self.db, self.case_id))
+        self.rec.setRowCount(len(rows))
+        total = 0
+        for i, r in enumerate(rows):
+            total += r["amount_kop"] or 0
+            vals = [_fmt_date(r["paid_date"]), _r((r["amount_kop"] or 0) / 100), r["way"] or "", r["document"] or "",
+                    (r["note"] or "") + (f" (внёс: {r['source']})" if r["source"] and r["source"] != "пользователь" else "")]
+            for j, v in enumerate(vals):
+                it = QTableWidgetItem(v); it.setData(Qt.UserRole, r["id"])
+                if j == 1:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.rec.setItem(i, j, it)
+        self.rec_total.setText(f"  Всего получено: <b>{_r(total / 100)}</b>" if rows else "")
+        return total / 100
+
+    def _rec_current(self):
+        r = self.rec.currentRow()
+        it = self.rec.item(r, 0) if r >= 0 else None
+        return it.data(Qt.UserRole) if it else None
+
+    def add_receipt(self, amount=None, note=""):
+        from .ui_windows import show_window
+
+        def done(d):
+            C.save_receipt(self.db, self.case_id, d.values())
+            self.db.add_change(self.case_id, f"Получено по делу: {_r(d.values()['amount_kop'] / 100)}", "Суммы")
+            self._reload_safe()
+        show_window(ReceiptDialog(None, self, amount, note), on_accept=done)
+
+    def edit_receipt(self, *_):
+        from .ui_windows import show_window
+        rid = self._rec_current()
+        row = next((r for r in C.receipts(self.db, self.case_id) if r["id"] == rid), None)
+        if row is None:
+            return
+
+        def done(d):
+            C.save_receipt(self.db, self.case_id, d.values(), rid); self._reload_safe()
+        show_window(ReceiptDialog(row, self), on_accept=done, key=("receipt", rid))
+
+    def delete_receipt(self):
+        rid = self._rec_current()
+        if rid and QMessageBox.question(self, "Получено", "Удалить запись о получении?") == QMessageBox.Yes:
+            C.delete_receipt(self.db, rid); self.reload()
+
+    def receive_row(self):
+        mid = self.current()
+        row = next((x for x in self._rows() if x["id"] == mid), None)
+        if row is None:
+            self.add_receipt(); return
+        r = C.compute(row, db=self.db)
+        self.add_receipt(C.rub_kop(C.kop(f"{r['principal'] + r['interest']:.2f}")),
+                         f"по строке: {row['title'] or C.KINDS.get(row['kind'], '')}")
 
     def delete(self):
         mid = self.current()

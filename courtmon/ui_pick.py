@@ -43,6 +43,12 @@ class CasePicker(QDialog):
         return it.data(Qt.UserRole) if it else None
 
 
-def pick_case(db, parent=None, title="Выбор дела", hint="", query=""):
+def pick_case(db, parent=None, title="Выбор дела", hint="", query="", on_pick=None):
+    """Выбор дела. С on_pick(case_id) — немодальное окно (не мешает работать с другими окнами); без него —
+    модальный выбор с возвратом номера дела."""
     d = CasePicker(db, title, hint, query, parent)
+    if on_pick is not None:
+        from .ui_windows import show_window
+        show_window(d, on_accept=lambda dd: dd.case_id() and on_pick(dd.case_id()))
+        return None
     return d.case_id() if d.exec() == QDialog.Accepted else None

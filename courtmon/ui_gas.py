@@ -234,13 +234,17 @@ class GasTab(QWidget):
         if a is None:
             return
         from .ui_pick import pick_case
-        cid = pick_case(self.db, self, "Связать обращение с делом",
-                        f"Обращение № {a['number']} от {a['reg_date']} ({a['court']}); номер дела в обращении: "
-                        f"{a['case_number'] or 'не указан'}. Выберите дело реестра:",
-                        (a["case_number"] or "").split("~")[0].strip())
-        if cid:
+
+        def picked(cid):
             gas.link_manual(self.db, a["id"], cid)
-            self._after_link()
+            try:
+                self._after_link()
+            except RuntimeError:
+                pass
+        pick_case(self.db, self, "Связать обращение с делом",
+                  f"Обращение № {a['number']} от {a['reg_date']} ({a['court']}); номер дела в обращении: "
+                  f"{a['case_number'] or 'не указан'}. Выберите дело реестра:",
+                  (a["case_number"] or "").split("~")[0].strip(), on_pick=picked)
 
     def _unlink(self, appeal_id):
         gas.link_manual(self.db, appeal_id, None)

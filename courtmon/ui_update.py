@@ -87,7 +87,8 @@ def check_now(parent, db, silent_if_latest=False):
         return False
     QApplication.restoreOverrideCursor()
     if info["build"] > updater.current_build():
-        UpdateDialog(info, token, parent).exec()
+        from .ui_windows import show_window
+        show_window(UpdateDialog(info, token, parent), key=("update",))
         return True
     if not silent_if_latest:
         QMessageBox.information(parent, "Проверка обновлений",
