@@ -588,6 +588,13 @@ def totals(db, today=None, active_only=False):
         out["cases"].setdefault(cid, {"awarded": 0.0, "planned": 0.0})["received"] = round(v, 2)
         total_rec += v
     out["received"] = round(total_rec, 2)
+    # осталось получить по решениям (взыскано − получено) — по делу и всего
+    rem_total = 0.0
+    for cid, v in out["cases"].items():
+        v.setdefault("received", 0.0)
+        v["remaining"] = round(max((v.get("awarded") or 0) - v["received"], 0), 2)
+        rem_total += v["remaining"]
+    out["remaining"] = round(rem_total, 2)
     return out
 
 

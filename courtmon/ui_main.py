@@ -55,6 +55,8 @@ COLUMNS = [
     ("planned", "Заявлено к взысканию, ₽", True, 125),
     # добавлено в 0.46.0
     ("received", "Получено, ₽", True, 105),
+    # добавлено в 0.46.1
+    ("remaining", "Осталось получить, ₽", True, 125),
 ]
 
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
@@ -330,7 +332,8 @@ class CasesTab(QWidget):
             f"<b style='color:#067647'>Взыскано: {C236.money(aw)}</b>"
             + (f" <span style='color:#667085'>({C236.breakdown(t['awarded'])})</span>" if aw else "")
             + (f" &nbsp;·&nbsp; <b style='color:#5925DC'>Получено: {C236.money(got)}</b>"
-               f" <span style='color:#667085'>(остаток к получению {C236.money(max(aw - got, 0))})</span>" if got or aw else "")
+               f" &nbsp;·&nbsp; <b style='color:#B54708'>Осталось получить: {C236.money(t.get('remaining', max(aw - got, 0)))}</b>"
+               if got or aw else "")
             + f" &nbsp;·&nbsp; <b style='color:#175CD3'>Заявлено к взысканию: {C236.money(pl)}</b>"
             + (f" <span style='color:#667085'>({C236.breakdown(t['planned'])})</span>" if pl else ""))
 
@@ -458,6 +461,8 @@ class CasesTab(QWidget):
                             money_of.get(c["id"], {}).get("planned", 0)),
                 "received": (C236.money(money_of[c["id"]]["received"]) if money_of.get(c["id"], {}).get("received") else "",
                              money_of.get(c["id"], {}).get("received", 0)),
+                "remaining": (C236.money(money_of[c["id"]]["remaining"]) if money_of.get(c["id"], {}).get("remaining") else "",
+                              money_of.get(c["id"], {}).get("remaining", 0)),
                 "writ": (WR.short(writ_of[c["id"]]) if c["id"] in writ_of else "",
                          {"delayed": 0, "need_request": 1, "requested": 2, "issued": 3, "sent": 4}.get(
                              writ_of.get(c["id"], {}).get("state"), 9)),
@@ -990,13 +995,18 @@ class CasesTab(QWidget):
             QMessageBox.information(self, "Проверка", "Проверка уже выполняется, дождитесь её окончания."); return
         self.window().statusBar().showMessage(f"Выполняется проверка дел: {len(ids)}…")
 
+    def _status(self, text, ms=0):
+        w = self.window()
+        if hasattr(w, "statusBar"):           # вкладка может быть показана и вне главного окна
+            w.statusBar().showMessage(text, ms)
+
     def check_done(self, res):
         self.refresh()
         if res.get("source") != "программа":
-            self.window().statusBar().showMessage(
-                f"Плановая проверка ({res.get('source')}): проверено {res['checked']}, изменений {len(res['changes'])}.")
+            self._status(f"Плановая проверка ({res.get('source')}): проверено {res['checked']}, "
+                         f"изменений {len(res['changes'])}.")
             return
-        self.window().statusBar().showMessage(f"Проверено дел: {res['checked']}. Изменений: {len(res['changes'])}.")
+        self._status(f"Проверено дел: {res['checked']}. Изменений: {len(res['changes'])}.")
         lines = []
         if res["changes"]:
             lines.append("ИЗМЕНЕНИЯ:")

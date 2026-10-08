@@ -208,7 +208,7 @@ class ReceiptDialog(QDialog):
         f.addRow("Документ:", self.document)
         f.addRow("Примечание:", self.note)
         hint = QLabel("Сумма вносится целиком, без разбивки на зарплату, средний заработок, моральный вред и т. п.: "
-                      "в исполнительном производстве погашается задолженность в целом. Остаток к получению = "
+                      "в исполнительном производстве погашается задолженность в целом. Осталось получить = "
                       "взыскано по решениям − получено.")
         hint.setWordWrap(True); hint.setStyleSheet("color:#667085")
         f.addRow(hint)
@@ -502,13 +502,14 @@ class MoneyPanel(QWidget):
         bottom = QWidget(); btl = QVBoxLayout(bottom); btl.setContentsMargins(0, 0, 0, 0)
         btl.addWidget(self.detail, 1); btl.addWidget(note)
         # графа «Получено»: поступившие деньги одной суммой, без разбивки по видам требований
-        self.rec = QTableWidget(0, 5)
-        self.rec.setHorizontalHeaderLabels(["Дата", "Получено", "Способ", "Документ", "Примечание"])
+        self.rec = QTableWidget(0, 6)
+        self.rec.setHorizontalHeaderLabels(["Дата", "Получено", "Осталось получить", "Способ", "Документ",
+                                            "Примечание"])
         self.rec.verticalHeader().setVisible(False)
         self.rec.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.rec.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.rec.horizontalHeader().setStretchLastSection(True)
-        for i, w in enumerate([95, 130, 260, 280]):
+        for i, w in enumerate([95, 130, 140, 250, 270]):
             self.rec.setColumnWidth(i, w)
         self.rec.doubleClicked.connect(self.edit_receipt)
         r_add = QPushButton("Добавить получение…"); r_add.clicked.connect(lambda: self.add_receipt())
@@ -617,7 +618,7 @@ class MoneyPanel(QWidget):
             parts.append(f"<b style='color:#067647'>Взыскано по решению: {_r(aw)}</b> ({C.breakdown(t['awarded'])})")
         if got or aw:
             parts.append(f"<b style='color:#5925DC'>Получено: {_r(got)}</b>"
-                         + (f" · остаток к получению: <b>{_r(max(aw - got, 0))}</b>" if aw else ""))
+                         + (f" · осталось получить: <b>{_r(max(aw - got, 0))}</b>" if aw else ""))
         self.total.setText("<br>".join(parts or ["Сумм по делу нет — «Добавить…»"])
                            + (f"<br>Итого имущественные требования: <b>{g['totals']['Итого имущественные требования']} ₽</b>"
                               f" · всего: <b>{g['totals']['Всего']} ₽</b> (на {g['totals_date']})" if g else ""))
@@ -669,16 +670,23 @@ class MoneyPanel(QWidget):
         rows = list(C.receipts(self.db, self.case_id))
         self.rec.setRowCount(len(rows))
         total = 0
+        t = C.case_totals(self.db, self.case_id)
+        aw_kop = C.kop(f"{sum(t['awarded'].values()):.2f}")
         for i, r in enumerate(rows):
             total += r["amount_kop"] or 0
-            vals = [_fmt_date(r["paid_date"]), _r((r["amount_kop"] or 0) / 100), r["way"] or "", r["document"] or "",
+            left = _r(max(aw_kop - total, 0) / 100) if aw_kop else "—"
+            vals = [_fmt_date(r["paid_date"]), _r((r["amount_kop"] or 0) / 100), left, r["way"] or "", r["document"] or "",
                     (r["note"] or "") + (f" (внёс: {r['source']})" if r["source"] and r["source"] != "пользователь" else "")]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v); it.setData(Qt.UserRole, r["id"])
-                if j == 1:
+                if j in (1, 2):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if j == 2:
+                    it.setToolTip("Остаток взысканного по решениям после этого получения "
+                                  "(с учётом процентов по ст. 236 ТК РФ на сегодня)")
                 self.rec.setItem(i, j, it)
-        self.rec_total.setText(f"  Всего получено: <b>{_r(total / 100)}</b>" if rows else "")
+        self.rec_total.setText((f"  Всего получено: <b>{_r(total / 100)}</b>" if rows else "")
+                               + (f" · осталось получить: <b>{_r(max(aw_kop - total, 0) / 100)}</b>" if aw_kop else ""))
         return total / 100
 
     def _rec_current(self):

@@ -142,7 +142,7 @@ def greeting_text(db, today=None):
             lines.append(f"    за последние 30 дней: +{C.money(aw - prev_m[0])} 💪")
         if got or aw:
             lines.append(f"✅ Получено доверителями: <b>{C.money(got)}</b>"
-                         + (f", остаток к получению {C.money(max(aw - got, 0))}" if aw else ""))
+                         + (f", осталось получить {C.money(t.get('remaining', max(aw - got, 0)))}" if aw else ""))
             if prev_m and len(prev_m) > 2 and got > prev_m[2]:
                 lines.append(f"    за последние 30 дней поступило: +{C.money(got - prev_m[2])} 🎉")
         lines.append(f"🎯 Заявлено к взысканию (исковые требования): <b>{C.money(pl)}</b>")

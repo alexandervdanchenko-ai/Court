@@ -38,7 +38,7 @@ def test_receipts_totals_without_kinds(tmp_path):
     assert t["received"] == 170000 and t["cases"][cid]["received"] == 170000
     g = sums.get_sums(db, db.case(cid))
     assert g["received_totals"] == {"Получено": "170 000,00", "Взыскано по решениям": "320 000,00",
-                                    "Остаток к получению": "150 000,00"}
+                                    "Осталось получить": "150 000,00"}
     assert len(g["received"]) == 2 and g["received"][0]["date"] == "01.10.2026"
 
 
@@ -114,6 +114,25 @@ def test_panel_receipts_section(tmp_path):
     assert p.rec.rowCount() == 1
     txt = p.total.text()
     assert "Заявлено к взысканию: 50 000,00 ₽" in txt and "Получено: 40 000,00 ₽" in txt
-    assert "остаток к получению: <b>60 000,00 ₽</b>" in txt
+    assert "осталось получить: <b>60 000,00 ₽</b>" in txt
     d = ReceiptDialog(None, None, "60 000,00")
     assert d.values()["amount_kop"] == 6000000 and d.values()["paid_date"] == date.today().isoformat()
+
+
+def test_registry_remaining_column(tmp_path):
+    _app()
+    db, cid = _db(tmp_path)
+    C.save(db, cid, {"status": "awarded", "kind": "salary", "amount": 100000})
+    C.save_receipt(db, cid, {"paid_date": "01.10.2026", "amount": "30 000"})
+    C.save_receipt(db, cid, {"paid_date": "05.10.2026", "amount": "20 000"})
+    t = C.totals(db)
+    assert t["cases"][cid]["remaining"] == 50000 and t["remaining"] == 50000
+    from courtmon.service import Service
+    from courtmon.ui_main import CasesTab, COLUMNS
+    tab = CasesTab(db, Service(db))
+    col = [c[0] for c in COLUMNS].index("remaining")
+    assert tab.table.item(0, col).text() == "50 000 ₽"
+    assert "Осталось получить: 50 000 ₽" in tab.money_bar.text()
+    from courtmon.ui_money import MoneyPanel
+    p = MoneyPanel(db, cid)
+    assert p.rec.item(0, 2).text() == "70 000,00 ₽" and p.rec.item(1, 2).text() == "50 000,00 ₽"

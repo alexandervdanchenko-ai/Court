@@ -108,7 +108,7 @@ def get_sums(db, case, today=None):
         aw = totals_kop(by_status.get("awarded", []))["total"]
         res["received"] = rec
         res["received_totals"] = {"Получено": C.rub_kop(got), "Взыскано по решениям": C.rub_kop(aw),
-                                  "Остаток к получению": C.rub_kop(max(aw - got, 0))}
+                                  "Осталось получить": C.rub_kop(max(aw - got, 0))}
     res["kinds"] = list(C.KINDS.values())
     return {k: v for k, v in res.items() if v is not None}
 
