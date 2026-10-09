@@ -1563,6 +1563,7 @@ class MainWindow(QMainWindow):
         if db.get_setting("tg_token") and not self.svc.sync_enabled():
             self.svc.start_bot()        # при совместной работе бота запускает тот компьютер, который его ведёт
         self._announce_update()
+        self._start_unpack_watch()
 
     def _brand_bar(self):
         """Полоса с эмблемой, названием и сводкой по делам (щелчок по сводке отбирает дела в реестре)."""
@@ -1603,6 +1604,26 @@ class MainWindow(QMainWindow):
         i = ct.state_f.findData(key)
         if i >= 0:
             ct.state_f.setCurrentIndex(i)
+
+    def _start_unpack_watch(self):
+        """Временная папка распаковки программы исчезла (очистка диска Windows и т. п.) — без неё не работают
+        соединения и часть библиотек: программа сама перезапускается (новая копия распакуется заново)."""
+        from PySide6.QtCore import QTimer
+        from . import selfproc
+        if selfproc.unpack_dir() is None:
+            return
+        self._unpack_timer = QTimer(self)
+        self._unpack_timer.setInterval(60_000)
+
+        def check():
+            if selfproc.unpack_ok():
+                return
+            self._unpack_timer.stop()
+            from . import actionlog
+            actionlog.record("Временные файлы программы удалены (очистка Windows) — автоматический перезапуск")
+            self.restart_app()
+        self._unpack_timer.timeout.connect(check)
+        self._unpack_timer.start()
 
     def _announce_update(self):
         """После установки новой версии (в том числе автоматической) — сообщение о том, что изменилось."""
@@ -1804,13 +1825,8 @@ class MainWindow(QMainWindow):
 
     def restart_app(self):
         """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
-        import os
-        import subprocess
-        import sys
-        from . import updater
-        args = [sys.executable] if updater.is_frozen() else [sys.executable, os.path.abspath(sys.argv[0])]
-        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
-        subprocess.Popen(args + ["--restart"], close_fds=True, creationflags=flags)
+        from . import selfproc
+        selfproc.spawn(selfproc.self_args(["--restart"]))
         self.quit_app()
 
     def quit_app(self):

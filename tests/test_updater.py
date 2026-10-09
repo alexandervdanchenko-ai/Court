@@ -40,7 +40,9 @@ def test_install_retries_busy_file(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "executable", str(prog))
     monkeypatch.setattr(U, "is_frozen", lambda: True)
     started = []
-    monkeypatch.setattr(U.subprocess, "Popen", lambda args, **k: started.append(args))
+    from courtmon import selfproc
+    monkeypatch.setattr(selfproc.subprocess, "Popen",
+                        lambda args, **k: started.append(args) or k["env"]["PYINSTALLER_RESET_ENVIRONMENT"])
     monkeypatch.setattr("time.sleep", lambda s: None)
     real_rename, calls = U.Path.rename, []
 

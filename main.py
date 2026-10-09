@@ -122,6 +122,8 @@ def main():
 
     from courtmon import updater
     updater.cleanup_old()
+    from courtmon import selfproc
+    selfproc.persist_certs()                     # сертификаты — не из временной папки (см. courtmon/selfproc.py)
     from courtmon.preload import preload
     preload()                                    # весь код — сразу (см. courtmon/preload.py)
     from courtmon import backup

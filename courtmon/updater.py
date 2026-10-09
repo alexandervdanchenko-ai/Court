@@ -5,7 +5,6 @@
 удаляется при следующем запуске. Данные (база, папки дел) при обновлении не затрагиваются."""
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -195,8 +194,8 @@ def install_and_restart(new_file: Path, extra_args=()):
         except OSError:
             pass
         raise UpdateError(f"Не удалось записать новую версию на место прежней: {e}")
-    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen([str(cur), "--after-update", *extra_args], close_fds=True, creationflags=flags)
+    from .selfproc import spawn              # новая версия распаковывается в свою папку (не в папку этой копии)
+    spawn([str(cur), "--after-update", *extra_args])
 
 
 def cleanup_old():
