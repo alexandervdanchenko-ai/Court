@@ -60,15 +60,17 @@ class UpdateDialog(QDialog):
             self.go.setEnabled(True); self.bar.setVisible(False)
             QMessageBox.warning(self, "Обновление", f"Не удалось загрузить обновление: {err}")
             return
+        w = self.parent().window() if self.parent() else None
         try:
-            updater.install_and_restart(path)
+            updater.install_and_restart(path, launch=not hasattr(w, "handover"))
         except updater.UpdateError as ex:
             QMessageBox.warning(self, "Обновление", str(ex))
             self.go.setEnabled(True)
             return
         self.accept()
-        w = self.parent().window() if self.parent() else None
-        if w is not None and hasattr(w, "quit_app"):
+        if w is not None and hasattr(w, "handover"):
+            w.handover(updater.launch_new, f"Обновление {self.info['version']} установлено — программа перезапускается…")
+        elif w is not None and hasattr(w, "quit_app"):
             w.quit_app()
         else:
             QApplication.quit()
@@ -87,6 +89,12 @@ def check_now(parent, db, silent_if_latest=False):
         return False
     QApplication.restoreOverrideCursor()
     if info["build"] > updater.current_build():
+        from .service import setting
+        w = parent.window() if parent is not None else None
+        if setting(db, "auto_install") == "1" and updater.is_frozen() and hasattr(w, "_auto_update") \
+                and not getattr(w, "_auto_updating", False):
+            w._auto_update(info)                 # загрузка, установка и перезапуск — сами, без вопросов
+            return True
         from .ui_windows import show_window
         show_window(UpdateDialog(info, token, parent), key=("update",))
         return True

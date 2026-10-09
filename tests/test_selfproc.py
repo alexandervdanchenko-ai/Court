@@ -40,3 +40,33 @@ def test_unpack_watch(tmp_path, monkeypatch):
     assert S.unpack_ok()
     d.rmdir()
     assert not S.unpack_ok()
+
+
+def test_handover_quits_when_successor_answers(tmp_path, monkeypatch):
+    """Обновление: новая копия запускается; прежняя завершается, только когда новая откликнулась."""
+    import os as _os
+    _os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from courtmon.ui_main import MainWindow
+    launched, quits = [], []
+    w = MainWindow.__new__(MainWindow)
+    from PySide6.QtWidgets import QMainWindow
+    QMainWindow.__init__(w)
+    monkeypatch.setattr(MainWindow, "quit_app", lambda self: quits.append(1))
+    monkeypatch.setattr(MainWindow, "_toast", lambda self, *a, **k: None)
+    w.handover(lambda: launched.append(1))
+    assert launched == [1] and not quits and w._handover
+    w.successor_ready()
+    assert quits == [1] and w._hard_exit and not w._handover
+    w.successor_ready()                                   # повторный отклик — без повторного выхода
+    assert quits == [1]
+
+
+def test_launch_new_args(monkeypatch):
+    from courtmon import updater as U
+    got = []
+    monkeypatch.setattr(S, "spawn", lambda args: got.append(args))
+    monkeypatch.setattr(sys, "executable", r"C:\CourtMonitor\CourtMonitor.exe")
+    U.launch_new(["--minimized"])
+    assert got == [[r"C:\CourtMonitor\CourtMonitor.exe", "--after-update", "--minimized"]]

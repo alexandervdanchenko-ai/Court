@@ -83,15 +83,15 @@ def _send(sock, data, wait=1500):
 
 def already_running() -> bool:
     """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии).
-    После обновления или перезапуска новая версия дожидается завершения прежней; если прежняя не завершилась
-    за полминуты, новая просит её закрыться и запускается сама — программа никогда не остаётся незапущенной."""
+    После обновления или перезапуска новая версия сообщает о себе прежней (та сразу завершается); если прежняя
+    не завершилась за 10 с, новая просит её закрыться и через минуту запускается в любом случае."""
     import time
     if "--after-update" in sys.argv or "--restart" in sys.argv:
         for i in range(120):                       # до ~60 с
             probe = _ping()
             if probe is None:
                 return False
-            _send(probe, b"quit" if i >= 60 else b"ping", 300)   # через полминуты просим прежнюю копию закрыться
+            _send(probe, b"quit" if i >= 20 else b"ping", 300)   # через 10 с просим прежнюю копию закрыться
             probe.disconnectFromServer()
             time.sleep(0.5)
         return False                               # прежняя копия «зависла» — всё равно запускаемся
@@ -143,8 +143,11 @@ def main():
         except RuntimeError:
             pass
         if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
+            w._hard_exit = True
             w.quit_app()
-        elif b"ping" not in data:    # повторный запуск программы — показать окно
+        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась — эта уступает ей место
+            w.successor_ready()
+        else:                        # повторный запуск программы — показать окно
             w.show_normal()
 
     def on_connect():
@@ -170,7 +173,16 @@ def main():
         QTimer.singleShot(2500, lambda: w._toast("Программа обновлена",
                                                  f"Установлена версия {__version__}. Данные и настройки сохранены."))
         w.statusBar().showMessage(f"Программа обновлена до версии {__version__}")
-    return app.exec()
+    code = app.exec()
+    if getattr(w, "_hard_exit", False):
+        # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
+        # ждёт завершения этой; база и журналы к этому моменту уже закрыты (aboutToQuit)
+        try:
+            db.conn.commit()
+        except Exception:  # noqa
+            pass
+        os._exit(code)
+    return code
 
 
 if __name__ == "__main__":

@@ -1763,19 +1763,26 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QApplication
         from . import updater
         info, path = self._ready_update
-        if QApplication.activeModalWidget() is not None or self.svc.busy():
+        from .ui_windows import open_windows
+        editing = [w for w in open_windows() if type(w).__name__ in ("CaseDialog", "MoneyItemDialog", "ReceiptDialog",
+                                                                     "WritDialog", "DeadlineDialog", "LetterDialog",
+                                                                     "PartiesWindow", "AIDialog", "AssistantWindow")]
+        waited = getattr(self, "_install_waits", 0)
+        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and waited < 30:
+            self._install_waits = waited + 1
             self.statusBar().showMessage(f"Обновление {info['version']} загружено и будет установлено, "
-                                         "как только закроются открытые окна и завершится проверка дел.")
+                                         "как только закроются окна редактирования и завершится проверка дел "
+                                         "(не позднее чем через полчаса).")
             QTimer.singleShot(60_000, self._try_install)
             return
         try:
-            updater.install_and_restart(path)          # новая версия открывается в окне
+            updater.install_and_restart(path, launch=False)
         except updater.UpdateError as ex:
             self._auto_updating = False
             self.statusBar().showMessage(f"Обновление не установлено: {ex}")
             self._notify_update(info)
             return
-        self.quit_app()
+        self.handover(updater.launch_new, f"Обновление {info['version']} установлено — программа перезапускается…")
 
     def _notify_update(self, info):
         from PySide6.QtWidgets import QSystemTrayIcon
@@ -1826,8 +1833,45 @@ class MainWindow(QMainWindow):
     def restart_app(self):
         """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
         from . import selfproc
-        selfproc.spawn(selfproc.self_args(["--restart"]))
-        self.quit_app()
+        self.handover(lambda: selfproc.spawn(selfproc.self_args(["--restart"])), "Перезапуск программы…")
+
+    def handover(self, launch, text="Запускается новая версия программы…"):
+        """Передача работы новой копии программы (после обновления или при перезапуске): новая копия запускается,
+        эта завершается, как только новая откликнется. Если новая копия не откликнулась — повторный запуск, а при
+        повторной неудаче эта копия продолжает работать: программа никогда не остаётся незапущенной."""
+        from PySide6.QtCore import QTimer
+        from . import actionlog
+        self._handover = True
+        self._handover_launch = launch
+        self.statusBar().showMessage(text)
+        actionlog.record(text)
+        launch()
+
+        def retry():
+            if getattr(self, "_handover", False):
+                actionlog.record("Новая копия программы не откликнулась — повторный запуск")
+                try:
+                    launch()
+                except Exception:  # noqa
+                    pass
+
+        def give_up():
+            if getattr(self, "_handover", False):
+                self._handover = False
+                msg = ("Новая копия программы не запустилась автоматически — эта продолжает работать. "
+                       "Закройте программу и запустите её снова.")
+                actionlog.record(msg)
+                self.statusBar().showMessage(msg)
+                self._toast("Перезапуск не выполнен", msg)
+        QTimer.singleShot(45_000, retry)
+        QTimer.singleShot(100_000, give_up)
+
+    def successor_ready(self):
+        """Новая копия программы откликнулась — эта завершается (без ожидания фоновых операций)."""
+        if getattr(self, "_handover", False):
+            self._handover = False
+            self._hard_exit = True
+            self.quit_app()
 
     def quit_app(self):
         self._quit = True

@@ -164,8 +164,15 @@ def _retry(fn, attempts=8, pause=1.5):
             time.sleep(pause)
 
 
-def install_and_restart(new_file: Path, extra_args=()):
-    """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться)."""
+def launch_new(extra_args=()):
+    """Запустить установленную (новую) версию программы; она распаковывается в свою папку."""
+    from .selfproc import spawn
+    spawn([sys.executable, "--after-update", *extra_args])   # путь прежний — на месте уже новая версия
+
+
+def install_and_restart(new_file: Path, extra_args=(), launch=True):
+    """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
+    launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
     import shutil
@@ -194,8 +201,9 @@ def install_and_restart(new_file: Path, extra_args=()):
         except OSError:
             pass
         raise UpdateError(f"Не удалось записать новую версию на место прежней: {e}")
-    from .selfproc import spawn              # новая версия распаковывается в свою папку (не в папку этой копии)
-    spawn([str(cur), "--after-update", *extra_args])
+    if launch:
+        from .selfproc import spawn          # новая версия распаковывается в свою папку (не в папку этой копии)
+        spawn([str(cur), "--after-update", *extra_args])
 
 
 def cleanup_old():
