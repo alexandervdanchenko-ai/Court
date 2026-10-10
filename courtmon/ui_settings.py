@@ -290,6 +290,21 @@ class SettingsTab(QWidget):
         f8.addRow("", self.cal_info)
         lay.addWidget(g8)
 
+        # --- рабочая папка программы ---
+        from .paths import app_dir
+        gh = QGroupBox("Рабочая папка программы"); fh = QFormLayout(gh)
+        self.home_label = QLabel(str(app_dir())); self.home_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        b_move = QPushButton("Перенести…"); b_move.clicked.connect(self.move_home)
+        b_home = QPushButton("Открыть")
+        b_home.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
+        hh = QHBoxLayout(); hh.addWidget(self.home_label, 1); hh.addWidget(b_move); hh.addWidget(b_home)
+        fh.addRow("Папка:", hh)
+        note = QLabel("База дел, журналы, резервные копии, сохранённые акты. Папка внутри OneDrive выгружается в облако "
+                      "при каждом изменении базы — её лучше держать вне OneDrive (например, на диске D). Совместная "
+                      "работа компьютеров идёт через отдельную общую папку и от этого не зависит.")
+        note.setWordWrap(True); note.setStyleSheet("color:#667085"); fh.addRow("", note)
+        lay.addWidget(gh)
+
         # --- резервные копии ---
         from . import backup
         g7 = QGroupBox("Резервные копии базы"); f7 = QFormLayout(g7)
@@ -599,6 +614,36 @@ class SettingsTab(QWidget):
         from . import backup
         items = backup.list_backups(backup.backup_dir(self.db))[:3]
         self.backup_label.setText("; ".join(f"{t:%d.%m.%Y %H:%M}" for _f, t in items) or "копий ещё нет")
+
+    def move_home(self):
+        """Перенос рабочей папки: выбор новой папки → проверка → перенос при перезапуске программы."""
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        from . import datamove
+        from .paths import app_dir
+        src = app_dir()
+        start = "D:\\" if Path("D:\\").exists() else str(src.parent)
+        d = QFileDialog.getExistingDirectory(self, "Куда перенести рабочую папку программы", start)
+        if not d:
+            return
+        dst = Path(d)
+        if dst.exists() and any(dst.iterdir()):
+            dst = dst / src.name                     # выбран непустой диск или папка — внутри неё «Мониторинг дел»
+        err = datamove.check_target(src, dst)
+        if err:
+            QMessageBox.warning(self, "Перенос рабочей папки", err); return
+        size = sum(f.stat().st_size for f in src.rglob("*") if f.is_file()) / 2**20
+        if QMessageBox.question(
+                self, "Перенос рабочей папки",
+                f"Перенести рабочую папку программы ({size:.0f} МБ)\n\nиз: {src}\nв: {dst}\n\n"
+                "Программа перезапустится и перенесёт файлы до открытия базы; после проверки копии прежняя папка "
+                "будет удалена (из OneDrive — в корзину OneDrive). Если открыт Claude Desktop — закройте его "
+                "полностью (значок в трее → Quit) до переноса.") != QMessageBox.Yes:
+            return
+        datamove.schedule(src, dst)
+        w = self.window()
+        if hasattr(w, "restart_app"):
+            w.restart_app()
 
     def browse_backup_dir(self):
         from PySide6.QtWidgets import QFileDialog

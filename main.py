@@ -112,6 +112,8 @@ def main():
     app.setWindowIcon(icons.app_icon())
     if already_running():
         return 0
+    from courtmon import datamove
+    moved = datamove.apply_pending() if not os.environ.get("COURTMON_HOME") else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
     actionlog.install_qt(app)
@@ -163,6 +165,9 @@ def main():
         w.show_normal()
     if restored:
         QMessageBox.information(w, "Восстановление базы", restored)
+    if moved:
+        actionlog.record(moved)
+        QMessageBox.information(w, "Рабочая папка программы", moved)
     if previous_crash:
         QMessageBox.information(w, "Программа была аварийно завершена",
                                 "При прошлом запуске программа аварийно завершилась. Отчёт о сбое и действиях, "
