@@ -171,6 +171,7 @@ class CasesTab(QWidget):
                 tb2.addSeparator(); continue
             a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
         self.svc.checked.connect(self.check_done)
+        self.svc.mos_done.connect(self.refresh)        # дела, добавленные из личного кабинета mos-gorsud.ru
 
         self.filter = QLineEdit(); self.filter.setPlaceholderText("доверитель, номер, УИД, суд, стороны…")
         self.filter.textChanged.connect(self.refresh)

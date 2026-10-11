@@ -556,6 +556,12 @@ class Service(QObject):
                 if not cfg["auto"] and not manual:
                     cfg = None
                 changes, problem = moslk.refresh(db, gas.port_of(db), self.mos_status.emit, cfg)
+                if not problem and db.get_setting("mos_lk_autoadd", "1") == "1":
+                    try:                         # «Заведён первичный документ № …» — материал сразу в мониторинг
+                        changes += moslk.auto_add_primary(db)   # реестр обновляется по mos_done
+                    except Exception:  # noqa
+                        import traceback
+                        botmod.log("Личный кабинет mos-gorsud.ru (добавление материалов): " + traceback.format_exc())
                 if problem:
                     self.mos_status.emit(problem)
                     day = datetime.now().strftime("%Y-%m-%d")

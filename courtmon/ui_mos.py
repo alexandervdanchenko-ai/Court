@@ -57,6 +57,13 @@ class MosTab(QWidget):
         for text, slot in (("Подать ходатайство об ознакомлении…", self.new_access), ("Подать документ…", self.new_document),
                            ("Как это работает", self.help)):
             b = QPushButton(text); b.clicked.connect(slot); top2.addWidget(b)
+        self.autoadd = QCheckBox("Ставить в мониторинг «Заведён первичный документ № …» автоматически")
+        self.autoadd.setToolTip("Если по поданному документу суд завёл первичный документ (материал), он сразу "
+                                "добавляется в реестр дел и проверяется вместе с остальными делами; доверителем "
+                                "указывается лицо, в интересах которого подан документ")
+        self.autoadd.setChecked(db.get_setting("mos_lk_autoadd", "1") == "1")
+        self.autoadd.toggled.connect(lambda on: self.db.set_setting("mos_lk_autoadd", "1" if on else "0"))
+        top2.addWidget(self.autoadd)
         top2.addStretch()
         self.state = QLabel("—"); self.state.setWordWrap(True)
         self.find = QLineEdit(); self.find.setPlaceholderText("номер, суд, дело, доверитель, статус…")

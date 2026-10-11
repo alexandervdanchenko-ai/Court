@@ -244,3 +244,63 @@ def missing_cases(db):
         out.append({"url": url, "client": r["party"] or "", "number": (m.group(1) if m else "") or r["case_number"] or "",
                     "court": r["court"] or ""})
     return out
+
+
+PRIMARY_RE = re.compile(r"^\s*завед[её]н\s+первичный\s+документ", re.I)
+
+
+def primary_to_add(db):
+    """Записи «Мои документы» со статусом «Заведён первичный документ № …» и ссылкой на карточку материала,
+    которого нет в реестре: [{url, client, number, court, lk_id}]. Однажды добавленные автоматически (в том числе
+    затем удалённые пользователем из реестра) повторно не предлагаются."""
+    from .batch import case_key
+    known = {case_key(c["url"]) for c in db.cases() if c["url"]}
+    try:
+        done = set(json.loads(db.get_setting("mos_lk_autoadded", "[]") or "[]"))
+    except ValueError:
+        done = set()
+    out, seen = [], set()
+    for r in db.conn.execute("SELECT * FROM mos_lk WHERE kind = 'doc' AND COALESCE(status_url, '') != '' "
+                             "ORDER BY filed DESC").fetchall():
+        if not PRIMARY_RE.search(r["status"] or ""):
+            continue
+        url = r["status_url"].split("?")[0]
+        key = case_key(url)
+        if key in known or key in seen or key in done or not MG.is_card_url(url):
+            continue
+        seen.add(key)
+        m = re.search(r"№\s*(\S+)", r["status"] or "")
+        out.append({"url": url, "client": r["party"] or "", "number": (m.group(1) if m else "") or r["case_number"] or "",
+                    "court": r["court"] or "", "lk_id": r["id"], "doc": r["number"] or ""})
+    return out
+
+
+def auto_add_primary(db, add=None):
+    """Поставить в мониторинг материалы, заведённые по поданным документам («Заведён первичный документ № …»).
+    Возвращает изменения [(номер, case_id, текст)] для журнала и уведомлений."""
+    items = primary_to_add(db)
+    if not items:
+        return []
+    from .batch import add_many, case_key
+    add = add or add_many
+    res = add(db, [{"url": x["url"], "client": x["client"], "status": ""} for x in items],
+              {"status": "", "client": "", "monitored": True})
+    try:
+        done = set(json.loads(db.get_setting("mos_lk_autoadded", "[]") or "[]"))
+    except ValueError:
+        done = set()
+    changes = []
+    for x, r in zip(items, res):
+        cid = r[4] if r else None
+        if not cid:
+            continue                                    # не удалось добавить (сайт недоступен) — повтор при следующем чтении
+        done.add(case_key(x["url"]))
+        db.conn.execute("UPDATE mos_lk SET case_id = ? WHERE id = ?", (cid, x["lk_id"]))
+        text = (f"{KIND}: по поданному документу № {x['doc']} заведён первичный документ № {x['number']} "
+                f"({x['court']}) — поставлен в мониторинг автоматически")
+        db.add_change(cid, text, KIND)
+        changes.append((x["doc"], cid, text))
+    db.set_setting("mos_lk_autoadded", json.dumps(sorted(done), ensure_ascii=False))
+    db.conn.commit()
+    relink(db)
+    return changes
