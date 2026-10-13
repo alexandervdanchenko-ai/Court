@@ -35,8 +35,23 @@ def db_path() -> Path:
     return app_dir() / "court_monitor.db"
 
 
+_root_cache = {}
+
+
 def cases_root() -> Path:
-    """Папка для дел: из настроек (например, папка внутри OneDrive) или «Документы\Мониторинг дел\Дела»."""
+    """Папка для дел: из настроек (например, папка внутри OneDrive) или «Документы\Мониторинг дел\Дела».
+    Значение запоминается на минуту (при сборке снимка для телефона и отчётов оно нужно для каждого дела)."""
+    import time
+    key = str(db_path())
+    hit = _root_cache.get(key)
+    if hit and time.time() - hit[1] < 60:
+        return hit[0]
+    p = _cases_root()
+    _root_cache[key] = (p, time.time())
+    return p
+
+
+def _cases_root() -> Path:
     import sqlite3
     custom = ""
     try:

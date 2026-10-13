@@ -290,6 +290,31 @@ class SettingsTab(QWidget):
         f8.addRow("", self.cal_info)
         lay.addWidget(g8)
 
+        # --- нагрузка на компьютер ---
+        from . import resources as R
+        gl = QGroupBox("Нагрузка на компьютер"); fl_ = QFormLayout(gl)
+        self.eco = QCheckBox("Экономный режим (рекомендуется)")
+        self.eco.setChecked(R.economy(db))
+        self.eco.setToolTip("Синхронизация с другими компьютерами — раз в 2 минуты; календарь по ссылке — раз в 15 минут; "
+                            "проверка дел — не более 3 сайтов одновременно; окно браузера, открытое программой для "
+                            "ежедневного чтения ГАС и личного кабинета mos-gorsud.ru, закрывается после чтения")
+        self.eco.toggled.connect(lambda on: self.db.set_setting("economy_mode", "1" if on else "0"))
+        fl_.addRow("", self.eco)
+        eco_note = QLabel("Синхронизация с другими компьютерами — раз в 2 минуты (вместо 30 секунд), календарь по ссылке — "
+                          "раз в 15 минут, проверка дел — не более 3 сайтов судов одновременно, окно браузера программы "
+                          "после ежедневного чтения ГАС и личного кабинета закрывается. Снимок для телефона и календарь "
+                          "пересобираются, только если данные изменились (всегда).")
+        eco_note.setWordWrap(True); eco_note.setStyleSheet("color:#667085"); fl_.addRow("", eco_note)
+        self.load_label = QLabel("Нажмите «Замерить», чтобы увидеть, сколько памяти и процессора занимает программа.")
+        self.load_label.setWordWrap(True); self.load_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        b_load = QPushButton("Замерить"); b_load.clicked.connect(self.measure_load)
+        b_log = QPushButton("Журнал нагрузки")
+        b_log.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(R.log_path()))))
+        lh = QHBoxLayout(); lh.addWidget(b_load); lh.addWidget(b_log); lh.addStretch()
+        fl_.addRow("", lh)
+        fl_.addRow("Сейчас:", self.load_label)
+        lay.addWidget(gl)
+
         # --- рабочая папка программы ---
         from .paths import app_dir
         gh = QGroupBox("Рабочая папка программы"); fh = QFormLayout(gh)
@@ -614,6 +639,37 @@ class SettingsTab(QWidget):
         from . import backup
         items = backup.list_backups(backup.backup_dir(self.db))[:3]
         self.backup_label.setText("; ".join(f"{t:%d.%m.%Y %H:%M}" for _f, t in items) or "копий ещё нет")
+
+    def measure_load(self):
+        """Замер в фоне (1 секунда): память и процессор программы, окна браузера, копии для Claude Desktop;
+        самые долгие фоновые операции за время работы программы."""
+        import threading
+        from PySide6.QtCore import QObject, Signal
+        from . import gas
+        from . import resources as R
+        self.load_label.setText("Замер…")
+
+        class _S(QObject):
+            done = Signal(str)
+        self._load_sig = _S()
+        self._load_sig.done.connect(self.load_label.setText)
+        prof = gas.profile_dir()
+
+        def work():
+            snap = R.log_snapshot(prof)
+            text = R.describe(snap)
+            if snap and snap.get("_total_mb"):
+                used = sum(v[1] for k, v in snap.items() if not k.startswith("_"))
+                text += f"\nВсего: {used:.0f} МБ из {snap['_total_mb'] / 1024:.0f} ГБ памяти компьютера"
+            ops = sorted(R.op_summary().items(), key=lambda kv: -kv[1][1])[:6]
+            if ops:
+                text += "\n\nФоновые операции с запуска программы (раз · всего · дольше всего):\n" + "\n".join(
+                    f"{name}: {n} · {tot:.1f} с · {mx:.1f} с" for name, (n, tot, mx) in ops)
+            try:
+                self._load_sig.done.emit(text)
+            except RuntimeError:
+                pass
+        threading.Thread(target=work, daemon=True, name="Замер нагрузки").start()
 
     def move_home(self):
         """Перенос рабочей папки: выбор новой папки → проверка → перенос при перезапуске программы."""

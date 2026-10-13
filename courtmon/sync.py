@@ -762,8 +762,8 @@ def key_of(db):
     return base64.b64decode(k)
 
 
-def run_once(db):
-    """Цикл синхронизации: выгрузить свои изменения, применить чужие."""
+def run_once(db, pull_gist=True):
+    """Цикл синхронизации: выгрузить свои изменения, применить чужие (pull_gist — правки телефона через интернет)."""
     key = key_of(db)
     rootp = root(db)
     if not rootp.exists():
@@ -771,13 +771,19 @@ def run_once(db):
     n = export(db, key, rootp)
     try:                                       # правки телефона, пришедшие через интернет (gist)
         from . import mobile_gist
-        if mobile_gist.enabled(db):
+        if pull_gist and mobile_gist.enabled(db):
             mobile_gist.pull_journals(db, rootp)
     except Exception as ex:  # noqa
         db.set_setting("mobile_gist_error", str(ex)[:300])
     r = import_peers(db, key, rootp)
-    db.set_setting("sync_last", time.strftime("%Y-%m-%d %H:%M:%S"))
+    now = time.time()
+    if n or r.get("applied") or now - _last_write[0] >= 300 or not db.get_setting("sync_last", ""):
+        db.set_setting("sync_last", time.strftime("%Y-%m-%d %H:%M:%S"))   # без обмена — не чаще раза в 5 минут
+        _last_write[0] = now
     return {"exported": n, **r}
+
+
+_last_write = [0.0]
 
 
 def status(db):

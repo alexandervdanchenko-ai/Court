@@ -763,6 +763,9 @@ class Database:
 
     def set_setting(self, key, value):
         from . import secretstore
+        if key == "cases_dir":
+            from .paths import _root_cache
+            _root_cache.clear()
         if secretstore.is_secret(key):
             value = secretstore.protect(value)    # пароли и токены — только в зашифрованном виде (Windows DPAPI)
         self.conn.execute(

@@ -61,6 +61,23 @@ class Chrome:
             time.sleep(0.5)
         raise CdpError("Chrome запущен, но не отвечает на порту управления. Закройте окно ГАС «Правосудие» и повторите.")
 
+    def shutdown(self):
+        """Закрыть окно браузера (все вкладки) через порт управления."""
+        if not self.running():
+            return False
+        try:
+            ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+        except (requests.RequestException, ValueError, KeyError) as ex:
+            raise CdpError(f"Нет связи с окном браузера: {ex}")
+        t = Tab(ws, timeout=10)
+        try:
+            t.call("Browser.close", timeout=10)
+        except Exception:  # noqa — соединение обрывается, когда браузер закрывается
+            pass
+        finally:
+            t.close()
+        return True
+
     def background_tab(self, url="about:blank"):
         """Вкладка в фоне (не выходит на передний план и не мешает работе в окне); закрывается по завершении."""
         import contextlib

@@ -227,7 +227,9 @@ class Service(QObject):
 
         def work():
             try:
-                res = botmod.run_checks(ids)
+                from . import resources as R
+                with R.timed("Проверка дел", slow=0):
+                    res = botmod.run_checks(ids, workers=3 if R.economy(Database(db_path())) else 6)
                 res["source"] = source
                 from . import actionlog
                 actionlog.record(f"Проверка дел завершена: проверено {res['checked']}, изменений {len(res['changes'])}, "
@@ -382,8 +384,10 @@ class Service(QObject):
             return
 
         def work():
+            from . import resources as R
             try:
-                self._publish_feed(Database(db_path()))
+                with R.timed("Календарь по ссылке"):
+                    self._publish_feed(Database(db_path()))
             except Exception as ex:  # noqa
                 botmod.log(f"Календарь по ссылке: {ex}")
         threading.Thread(target=work, daemon=True, name="Календарь по ссылке").start()
@@ -427,6 +431,7 @@ class Service(QObject):
                 elif cfg:
                     cfg["interactive"] = manual
                 if launch and not gas.chrome(db).running():
+                    self._browser_ours = True            # окно открыто программой — можно закрыть после чтения
                     # ежедневное обновление: окно браузера открывается и выполняется вход (один раз в день)
                     self.gas_status.emit("Открываю ГАС «Правосудие» и выполняю вход…")
                     login = gas.login_config(db)
@@ -440,6 +445,7 @@ class Service(QObject):
                     except ValueError:
                         years = 3
                 changes, problem = gas.refresh(db, cfg=cfg, status=self.gas_status.emit, archive_years=years)
+                self._portal_problem = bool(problem)
                 if problem:
                     self.gas_status.emit(problem)
                     day = datetime.now().strftime("%Y-%m-%d")
@@ -501,12 +507,35 @@ class Service(QObject):
             self._portals_chain = "mos"
             if not self.mos_refresh(manual=self._portals_interactive):
                 self._portals_chain = False
+                self._close_browser_if_ours()
         else:
             self._portals_chain = False
+            self._close_browser_if_ours()
 
     def _portals_mos_done(self):
         if self._portals_chain == "mos":
             self._portals_chain = False
+            self._close_browser_if_ours()
+
+    def _close_browser_if_ours(self):
+        """Экономный режим: окно браузера, которое программа сама открыла для ежедневного чтения ГАС и личного кабинета,
+        закрывается, если чтение прошло без проблем (вход не требуется). Окно, открытое пользователем, не трогается."""
+        from . import resources as R
+        ours, problem = getattr(self, "_browser_ours", False), getattr(self, "_portal_problem", False)
+        self._browser_ours = False
+        self._portal_problem = False
+        if not ours or problem or not R.economy(self.db) or self._pb_running or self._gas_running or self._mos_running:
+            return
+        from . import gas
+        port = gas.port_of(self.db)
+
+        def work():
+            try:
+                gas.chrome(port).shutdown()
+                botmod.log("Окно браузера программы закрыто после ежедневного чтения (экономный режим)")
+            except Exception as ex:  # noqa
+                botmod.log(f"Закрытие окна браузера: {ex}")
+        threading.Thread(target=work, daemon=True, name="Закрытие браузера").start()
 
     def phonebook_refresh(self, courts=None, manual=False):
         """Телефонный справочник судов: чтение сайтов судов в окне браузера программы (в фоне).
@@ -556,6 +585,8 @@ class Service(QObject):
                 if not cfg["auto"] and not manual:
                     cfg = None
                 changes, problem = moslk.refresh(db, gas.port_of(db), self.mos_status.emit, cfg)
+                if problem:
+                    self._portal_problem = True
                 if not problem and db.get_setting("mos_lk_autoadd", "1") == "1":
                     try:                         # «Заведён первичный документ № …» — материал сразу в мониторинг
                         changes += moslk.auto_add_primary(db)   # реестр обновляется по mos_done
@@ -640,22 +671,37 @@ class Service(QObject):
         self._sync_running = True
         able, since, started = bool(self.token()), self._bot_since, self._sync_started
 
+        import time as _time
+        beat_due = _time.time() - getattr(self, "_last_beat", 0) >= 120 or (able, since) != getattr(self, "_beat_state", None)
+        gist_due = _time.time() - getattr(self, "_last_gist_pull", 0) >= 120
+
         def work():
             from . import __version__
+            from . import resources as R
             from . import sync
             res = {}
             try:
-                db = Database(db_path())
-                res = sync.run_once(db)
-                rootp = sync.root(db)
-                sync.heartbeat(db, rootp, bot_able=able, bot_since=since, started=started, version=__version__)
-                res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
-                res["me"] = sync.node_id(db)
-                sync.cleanup_slots(rootp)
-                try:                                     # снимок данных для приложения на iPhone
+                with R.timed("Синхронизация"):
+                    db = Database(db_path())
+                    before = R.db_stamp()
+                    res = sync.run_once(db, pull_gist=gist_due)
+                    if gist_due:
+                        self._last_gist_pull = _time.time()
+                    rootp = sync.root(db)
+                    if beat_due:                         # отметка «компьютер включён» — раз в 2 минуты (не каждые 30 с)
+                        sync.heartbeat(db, rootp, bot_able=able, bot_since=since, started=started, version=__version__)
+                        self._last_beat, self._beat_state = _time.time(), (able, since)
+                    res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
+                    res["me"] = sync.node_id(db)
+                    sync.cleanup_slots(rootp)
+                    if not res.get("exported") and not res.get("applied"):
+                        R.remark_if_unchanged(("mobile", "feed"), before)   # служебная отметка — не изменение данных
+                try:                                     # снимок данных для приложения на iPhone — только если данные менялись
                     from . import mobile
-                    if mobile.publish(db, rootp=rootp):
-                        res["mobile"] = True
+                    if R.need("mobile", 600):
+                        with R.timed("Снимок для телефона"):
+                            if mobile.publish(db, rootp=rootp):
+                                res["mobile"] = True
                 except Exception as ex:  # noqa
                     botmod.log(f"Снимок для телефона: {ex}")
             except Exception as ex:  # noqa
@@ -771,11 +817,19 @@ class Service(QObject):
             from . import gas
             if gas.chrome(self.db).running():
                 self.mos_refresh()
+        from . import resources as R
+        eco = R.economy(self.db)
         if datetime.now() >= self._next_feed:
-            self._next_feed = datetime.now() + timedelta(minutes=5)
+            self._next_feed = datetime.now() + timedelta(minutes=15 if eco else 5)
             from . import calendar_sync as CAL
-            if CAL.feed_enabled(self.db):
+            # календарь пересобирается, только если данные изменились (или раз в полчаса — прошедшие события)
+            if CAL.feed_enabled(self.db) and R.need("feed", 1800):
                 self.feed_refresh()
+        if datetime.now() >= getattr(self, "_next_load_log", datetime.now()):
+            self._next_load_log = datetime.now() + timedelta(hours=1)
+            from . import gas
+            prof = gas.profile_dir()
+            threading.Thread(target=lambda: R.log_snapshot(prof), daemon=True, name="Замер нагрузки").start()
         if self.db.get_setting("phonebook_enabled", "1") == "1" and datetime.now() >= self._next_pb:
             self._next_pb = datetime.now() + timedelta(hours=6)
             from . import gas
@@ -798,7 +852,7 @@ class Service(QObject):
                 and datetime.now() - self._last_attempt > timedelta(minutes=5):
             self.start_bot()
         if datetime.now() >= self._next_sync and self.sync_enabled():
-            self._next_sync = datetime.now() + timedelta(seconds=30)
+            self._next_sync = datetime.now() + timedelta(seconds=120 if eco else 30)
             self.sync_now()
         now = msk_now()
         hm, today = now.strftime("%H:%M"), now.strftime("%Y-%m-%d")

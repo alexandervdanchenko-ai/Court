@@ -332,6 +332,11 @@ class CasesTab(QWidget):
             "по сегодняшний день.\n🧮 — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
 
     def refresh(self):
+        from . import resources as R
+        with R.timed("Обновление реестра дел", slow=1.0):
+            self._refresh()
+
+    def _refresh(self):
         from . import chains as CH
         from . import icons, theme
         text = self.filter.text().lower().strip()
