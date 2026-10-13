@@ -1395,6 +1395,15 @@ def change_kind(ch):
     return "Новое событие"
 
 
+JOURNAL_KINDS = ["Новое событие", "Назначено заседание", "Дата заседания", "Изменено событие", "Удалено событие",
+                 "Судебный акт", "Судебный акт снят с публикации", "Судья", "Состояние дела", "Участники",
+                 "Сведения о деле", "Результат рассмотрения", "Обжалование", "Исполнительный лист", "Номер / УИД", "Суд",
+                 "Процессуальный срок", "ГАС «Правосудие»", "Личный кабинет mos-gorsud.ru", "Суммы", "Изменено вручную",
+                 "Первая загрузка", "Ошибка", "Сбой проверки", "Проверка восстановлена"]
+JOURNAL_HIDDEN_DEFAULT = ("Сбой проверки", "Проверка восстановлена")
+JOURNAL_HEARING_KINDS = ("Назначено заседание", "Дата заседания")
+
+
 class ChangesTab(QWidget):
     COLS = ["Дата выявления", "Суд", "Номер дела", "Доверитель", "Вид изменения", "Что изменилось"]
 
@@ -1402,17 +1411,20 @@ class ChangesTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.open_case = None      # задаётся главным окном: переход к карточке дела
-        self.kind = QComboBox()
-        self.kind.addItem("Все виды изменений")
-        self.kind.addItems(["Новое событие", "Назначено заседание", "Дата заседания", "Изменено событие", "Удалено событие",
-                            "Судебный акт", "Судебный акт снят с публикации", "Судья", "Состояние дела", "Участники",
-                            "Сведения о деле", "Результат рассмотрения", "Обжалование", "Исполнительный лист",
-                            "Номер / УИД", "Суд", "Первая загрузка", "Сбой проверки", "Проверка восстановлена",
-                            "Процессуальный срок", "ГАС «Правосудие»", "Ошибка"])
-        self.kind.currentIndexChanged.connect(self.refresh)
+        # фильтр по видам изменений: несколько видов сразу, выбор запоминается (по умолчанию скрыты сбои проверки)
+        from PySide6.QtWidgets import QMenu, QToolButton
+        self.kind_btn = QToolButton(); self.kind_btn.setPopupMode(QToolButton.InstantPopup)
+        self.kind_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.kind_btn.setToolTip("Какие виды изменений показывать в журнале. Выбор запоминается; по умолчанию скрыты "
+                                 "сбои проверки и восстановление проверки")
+        self.kind_menu = QMenu(self.kind_btn)
+        self.kind_btn.setMenu(self.kind_menu)
+        self.kind_menu.aboutToShow.connect(self._fill_kind_menu)
+        self.hidden_note = QLabel(""); self.hidden_note.setStyleSheet("color:#667085")
         self.find = QLineEdit(); self.find.setPlaceholderText("номер дела, доверитель, суд, текст изменения…")
         self.find.textChanged.connect(self.refresh)
-        top = QHBoxLayout(); top.addWidget(QLabel("Показать:")); top.addWidget(self.kind, 1)
+        top = QHBoxLayout(); top.addWidget(QLabel("Виды изменений:")); top.addWidget(self.kind_btn)
+        top.addWidget(self.hidden_note, 1)
         top.addWidget(QLabel("Найти:")); top.addWidget(self.find, 2)
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
@@ -1463,18 +1475,74 @@ class ChangesTab(QWidget):
         m.addAction("Папка дела", lambda: self._go("folder"))
         m.exec(self.table.viewport().mapToGlobal(pos))
 
+    # ---- фильтр по видам изменений
+    def hidden_kinds(self):
+        import json
+        raw = self.db.get_setting("journal_hidden_kinds", None)
+        if raw is None:
+            return set(JOURNAL_HIDDEN_DEFAULT)
+        try:
+            return set(json.loads(raw or "[]"))
+        except ValueError:
+            return set(JOURNAL_HIDDEN_DEFAULT)
+
+    def set_hidden_kinds(self, kinds):
+        import json
+        self.db.set_setting("journal_hidden_kinds", json.dumps(sorted(kinds), ensure_ascii=False))
+        self.refresh()
+
+    def _all_kinds(self):
+        seen = list(JOURNAL_KINDS)
+        for k in getattr(self, "_kinds_present", []):
+            if k not in seen:
+                seen.append(k)
+        return seen
+
+    def _fill_kind_menu(self):
+        from PySide6.QtWidgets import QCheckBox, QWidgetAction
+        m = self.kind_menu
+        m.clear()
+        hidden = self.hidden_kinds()
+        counts = getattr(self, "_kind_counts", {})
+        m.addAction("Показать все виды", lambda: self.set_hidden_kinds(set()))
+        m.addAction("По умолчанию (без сбоев проверки)", lambda: self.set_hidden_kinds(set(JOURNAL_HIDDEN_DEFAULT)))
+        m.addAction("Только заседания (назначено, дата, беседа)",
+                    lambda: self.set_hidden_kinds(set(self._all_kinds()) - set(JOURNAL_HEARING_KINDS)))
+        m.addAction("Скрыть все", lambda: self.set_hidden_kinds(set(self._all_kinds())))
+        m.addSeparator()
+        for k in self._all_kinds():
+            cb = QCheckBox(f"{k}" + (f"  ({counts[k]})" if counts.get(k) else ""))
+            cb.setChecked(k not in hidden)
+            cb.setStyleSheet("QCheckBox { padding: 3px 12px; }")
+            cb.toggled.connect(lambda on, k=k: self._toggle_kind(k, on))
+            wa = QWidgetAction(m); wa.setDefaultWidget(cb)
+            m.addAction(wa)
+
+    def _toggle_kind(self, kind, on):
+        hidden = self.hidden_kinds()
+        (hidden.discard if on else hidden.add)(kind)
+        self.set_hidden_kinds(hidden)
+
     def refresh(self):
         from . import theme
-        want = self.kind.currentText() if self.kind.currentIndex() > 0 else None
+        hidden = self.hidden_kinds()
         q = self.find.text().strip().lower()
-        rows = []
+        rows, counts, skipped = [], {}, 0
         for ch in self.db.changes(2000):
             k = change_kind(ch)
-            if want and k != want:
+            counts[k] = counts.get(k, 0) + 1
+            if k in hidden:
+                skipped += 1
                 continue
             if q and q not in " ".join(str(x or "") for x in (ch["number"], ch["client"], ch["court_name"], ch["description"])).lower():
                 continue
             rows.append((ch, k))
+        self._kind_counts, self._kinds_present = counts, list(counts)
+        shown_kinds = [k for k in self._all_kinds() if k not in hidden]
+        total = len(self._all_kinds())
+        self.kind_btn.setText("все" if not hidden else f"выбрано {len(shown_kinds)} из {total}")
+        self.hidden_note.setText(f"скрыто записей: {skipped}" if skipped else "")
+        self.hidden_note.setToolTip("Скрытые виды: " + ", ".join(sorted(hidden)) if hidden else "")
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         for r, (ch, k) in enumerate(rows):
