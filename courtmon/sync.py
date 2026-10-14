@@ -63,6 +63,7 @@ TABLES = {
     "case_money": {"nat": None, "fk": {"case_id": "cases"}},
     "case_money_calc": {"nat": ("case_id",), "fk": {"case_id": "cases"}},
     "case_money_received": {"nat": None, "fk": {"case_id": "cases"}},
+    "deleted_cases": {"nat": ("case_key",)},
     "gas_appeals": {"nat": ("number",), "fk": {"case_id": "cases"}},
     "gas_log": {"nat": ("appeal_id", "detected_at", "text"), "fk": {"appeal_id": "gas_appeals"}},
     "mos_lk": {"nat": ("kind", "ext_id"), "fk": {"case_id": "cases"}},

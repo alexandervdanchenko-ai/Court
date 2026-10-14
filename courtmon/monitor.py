@@ -316,7 +316,7 @@ def remove_auto_duplicates(db):
             seen.setdefault(k, x["id"])
     for dup, keep in removed:
         c = db.case(dup)
-        db.delete_case(dup)
+        db.delete_case(dup, remember=False)
         db.add_change(keep, f"Удалён дубль этого дела, добавленный автоматически при поиске инстанций "
                             f"(№ {c['number'] or ''}, запись {dup})", "Сведения о деле")
     return len(removed)

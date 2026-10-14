@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS case_money (
     amount_kop INTEGER, increment_kop INTEGER, increment_unit TEXT, base_date TEXT, basis TEXT, formula TEXT,
     included INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'пользователь', advance_day INTEGER
 );
+CREATE TABLE IF NOT EXISTS deleted_cases (
+    id INTEGER PRIMARY KEY,
+    case_key TEXT NOT NULL UNIQUE, url TEXT, number TEXT, deleted_at TEXT
+);
 CREATE TABLE IF NOT EXISTS case_money_received (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -451,6 +455,8 @@ class Database:
         data = {k: data.get(k) for k in CASE_FIELDS}
         data.update(extra)
         if case_id is None:
+            if data.get("url"):                     # дело снова добавлено — из списка удалённых убирается
+                self.undelete(data["url"])
             cols = list(data) + ["created_at", "updated_at"]
             vals = list(data.values()) + [now(), now()]
             cur = self.conn.execute(
@@ -593,7 +599,29 @@ class Database:
     def commit(self):
         self.conn.commit()
 
-    def delete_case(self, case_id):
+    # --- удалённые пользователем дела: автоматически (личный кабинет, поиск инстанций) не добавляются снова ---
+    def mark_deleted(self, url, number=""):
+        from .batch import case_key
+        if not url:
+            return
+        self.conn.execute("INSERT INTO deleted_cases(case_key, url, number, deleted_at) VALUES (?,?,?,?) "
+                          "ON CONFLICT(case_key) DO UPDATE SET deleted_at = excluded.deleted_at",
+                          (case_key(url), url, number or "", now()))
+
+    def is_deleted(self, url):
+        from .batch import case_key
+        return bool(url) and self.conn.execute("SELECT 1 FROM deleted_cases WHERE case_key = ?",
+                                               (case_key(url),)).fetchone() is not None
+
+    def undelete(self, url):
+        from .batch import case_key
+        self.conn.execute("DELETE FROM deleted_cases WHERE case_key = ?", (case_key(url),))
+
+    def delete_case(self, case_id, remember=True):
+        """remember=False — удаление дубля: адрес дела не заносится в список удалённых."""
+        row = self.conn.execute("SELECT url, number FROM cases WHERE id = ?", (case_id,)).fetchone()
+        if remember and row and row["url"]:
+            self.mark_deleted(row["url"], row["number"])
         self.conn.execute("DELETE FROM case_group_members WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money_calc WHERE case_id = ?", (case_id,))

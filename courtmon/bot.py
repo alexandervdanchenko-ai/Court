@@ -1164,6 +1164,8 @@ def auto_chain(res, max_cases=40):
             found = []
         db.update_case_fields(c["id"], chain_checked=today)
         for court, url, card in found:
+            if db.is_deleted(url):
+                continue   # дело было удалено пользователем из реестра — повторно не добавляется
             new_id = monitor.add_linked_case(db, c, court, url, card)
             label = f"{card.number} ({court['name']})"
             db.add_change(new_id, f"Дело поступило в вышестоящую инстанцию: {card.title}; добавлено в цепочку дела "

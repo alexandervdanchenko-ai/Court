@@ -160,9 +160,12 @@ def open_and_login(port, cfg=None, status=None):
         return msg
 
 
-def fetch(port, pages=1, status=None, cfg=None, known=None):
+def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, totals_out=None):
     """Чтение списков личного кабинета в окне браузера программы.
-    Возвращает ({kind: [записи]}, None) или ({}, причина)."""
+    Возвращает ({kind: [записи]}, None) или ({}, причина).
+    Все страницы списка читаются, только если в программе записей меньше, чем на сайте, и число записей на сайте
+    изменилось со времени предыдущего полного чтения (read_totals: {kind: число}); иначе — первые pages страниц.
+    В totals_out записывается число записей на сайте по каждому списку."""
     from .cdp import Chrome
     from .gas import profile_dir
     say = status or (lambda _m: None)
@@ -196,8 +199,11 @@ def fetch(port, pages=1, status=None, cfg=None, known=None):
                     return {}, "требуется вход в личный кабинет mos-gorsud.ru"
                 last = MG.lk_pages(html)
                 total = MG.lk_total(html)
-                if page == 1 and total and (known or {}).get(kind, 0) < total:
-                    limit = 30               # в программе записей меньше, чем на сайте, — читаются все страницы
+                if page == 1 and totals_out is not None and total:
+                    totals_out[kind] = total
+                if page == 1 and total and (known or {}).get(kind, 0) < total \
+                        and (read_totals or {}).get(kind) != total:
+                    limit = 30               # на сайте появились записи, которых нет в программе, — читаются все страницы
                 elif page == 1:
                     limit = pages
                 rows = MG.parse_lk_docs(html, url) if kind == "doc" else MG.parse_lk_access(html, url)
@@ -216,9 +222,19 @@ def fetch(port, pages=1, status=None, cfg=None, known=None):
 def refresh(db, port, status=None, cfg=None):
     """Полный цикл: при первом обновлении читаются все страницы, затем — первые две (новые записи — сверху)."""
     known = {k: n for k, n in db.conn.execute("SELECT kind, COUNT(*) FROM mos_lk GROUP BY kind").fetchall()}
-    data, problem = fetch(port, pages=2, status=status, cfg=cfg, known=known)
+    try:
+        read_totals = json.loads(db.get_setting("mos_lk_totals", "{}") or "{}")
+    except ValueError:
+        read_totals = {}
+    totals = {}
+    data, problem = fetch(port, pages=2, status=status, cfg=cfg, known=known, read_totals=read_totals,
+                          totals_out=totals)
     if problem:
         return [], problem
+    if totals:
+        # после чтения число записей на сайте запоминается: при неизменном числе дальние страницы
+        # (часть записей на сайте не открывается или повторяется) повторно не перечитываются
+        db.set_setting("mos_lk_totals", json.dumps(dict(read_totals, **totals)))
     changes = []
     for kind, items in data.items():
         changes += sync(db, kind, items)
@@ -236,7 +252,7 @@ def missing_cases(db):
                              "ORDER BY filed DESC").fetchall():
         url = r["status_url"].split("?")[0]
         key = case_key(url)
-        if r["case_id"] or key in known or key in seen or not MG.is_card_url(url):
+        if r["case_id"] or key in known or key in seen or not MG.is_card_url(url) or db.is_deleted(url):
             continue
         seen.add(key)
         import re
@@ -249,10 +265,15 @@ def missing_cases(db):
 PRIMARY_RE = re.compile(r"^\s*завед[её]н\s+первичный\s+документ", re.I)
 
 
+PRIMARY_DAYS = 45
+
+
 def primary_to_add(db):
     """Записи «Мои документы» со статусом «Заведён первичный документ № …» и ссылкой на карточку материала,
     которого нет в реестре: [{url, client, number, court, lk_id}]. Однажды добавленные автоматически (в том числе
-    затем удалённые пользователем из реестра) повторно не предлагаются."""
+    затем удалённые пользователем из реестра) повторно не предлагаются. Не предлагаются также дела, удалённые
+    пользователем из реестра (на любом компьютере — список удалённых синхронизируется), и давние записи, дочитанные
+    с дальних страниц списка: материал ставится в мониторинг, только если документ подан не ранее PRIMARY_DAYS дней назад."""
     from .batch import case_key
     known = {case_key(c["url"]) for c in db.cases() if c["url"]}
     try:
@@ -267,6 +288,8 @@ def primary_to_add(db):
         url = r["status_url"].split("?")[0]
         key = case_key(url)
         if key in known or key in seen or key in done or not MG.is_card_url(url):
+            continue
+        if db.is_deleted(url) or not _recent(r["filed"], PRIMARY_DAYS):
             continue
         seen.add(key)
         m = re.search(r"№\s*(\S+)", r["status"] or "")
