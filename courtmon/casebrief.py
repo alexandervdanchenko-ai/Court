@@ -86,7 +86,7 @@ GUIDE = """ПРАВИЛА СВОДКИ «Анализ дела.md»
 
 Нормы и разъяснения приводи только те, в существовании и содержании которых уверен; при сомнении — отметь, что
 требуется проверка по СПС."""
-SKIP_DIRS = {"_Материалы_MD", ".git", "__pycache__"}
+SKIP_DIRS = {"_Материалы_MD", ".git", "__pycache__", "_ОПИСЬ"}
 STATUS_TITLES = {"ok": "прочитан", "scan": "скан — текст не извлечён", "error": "не прочитан", "skip": "не относится к делу"}
 
 
@@ -182,8 +182,19 @@ def status(db, c):
             unreadable.append(dict(item, status=STATUS_TITLES.get(r.get("status"), r.get("status"))))
         else:
             done.append(key)
+    # файл, перенесённый в другую подпапку (разбор «Входящих», вручную), не анализируется повторно: то же имя,
+    # размер и дата изменения, что у выбывшей из папки записи реестра
+    sig = {(Path(k).name.lower(), r.get("size"), r.get("modified")): k for k, r in reg.items() if k not in files}
+    still = []
+    for item in new:
+        k = sig.pop((Path(item["file"]).name.lower(), item["size"], item["modified"]), None)
+        if k is None:
+            still.append(item)
+        else:
+            done.append(item["file"])
+    new = still
     new.sort(key=lambda x: not x.get("transcript")); changed.sort(key=lambda x: not x.get("transcript"))
-    gone = [k for k in reg if k not in files]
+    gone = [k for k in reg if k not in files and k in sig.values()]
     return {"brief_path": str(p), "brief_exists": p.exists(), "brief": body,
             "brief_updated": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M") if p.exists() else None,
             "to_analyze": new + changed, "new": len(new), "changed": len(changed), "already_analyzed": len(done),
@@ -207,6 +218,12 @@ def save(db, c, markdown, analyzed=(), unreadable=(), skipped=()):
     или полный путь). Возвращает путь к сводке и сведения о реестре."""
     p, _old_body, reg = read(db, c)
     folder, files = materials(db, c)
+    for k in [k for k in reg if k not in files]:      # записи о перенесённых файлах — на новые места
+        r = reg[k]
+        for nk, path in files.items():
+            if nk not in reg and path.name.lower() == Path(k).name.lower() and _stamp(path) == (r.get("size"), r.get("modified")):
+                reg[nk] = reg.pop(k)
+                break
     by_path = {str(v.resolve()).lower(): k for k, v in files.items()}
     today = datetime.now().strftime("%Y-%m-%d %H:%M")
     unknown = []

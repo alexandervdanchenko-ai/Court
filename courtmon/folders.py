@@ -65,9 +65,34 @@ def _in(path, root):
         return False
 
 
-def roots(db):
-    """Корневые папки, в которых лежат папки дел (по уже привязанным папкам)."""
+def case_roots(db):
+    """«Корни папок дел» из настроек (например, OneDrive\\001 ДЕЛА) — существующие папки. Указываются пользователем
+    в окне настроек; внутри них Claude может привязывать папки к делам (update_case → folder)."""
+    raw = (db.get_setting("case_roots", "") or "") if db is not None else ""
     out = []
+    for line in re.split(r"[\r\n;]+", raw):
+        line = line.strip().strip('"')
+        if line and Path(line).is_dir() and line not in out:
+            out.append(line)
+    return out
+
+
+def allowed_root(db, path):
+    """Папка лежит в «Папке для дел» или в одном из «Корней папок дел»."""
+    from .paths import cases_root
+    p = Path(str(path))
+    return any(_in(p, r) for r in [str(cases_root())] + case_roots(db))
+
+
+def is_service(path):
+    """Папка — служебная папка программы («Папка для дел\\Доверитель\\Номер»), а не папка материалов дела."""
+    from .paths import cases_root
+    return bool(path) and _in(path, cases_root())
+
+
+def roots(db):
+    """Корневые папки, в которых лежат папки дел (по уже привязанным папкам и «Корням папок дел» из настроек)."""
+    out = list(case_roots(db))
     for r in db.conn.execute("SELECT folder, client FROM cases WHERE COALESCE(folder, '') != ''"):
         parts = Path(r["folder"]).parts
         sn = surname(r["client"])
@@ -78,6 +103,8 @@ def roots(db):
     if not out:
         from .paths import cases_root
         out.append(str(cases_root()))
+    if case_roots(db):            # заданы «Корни папок дел» — служебная папка программы не место для материалов
+        out = [r for r in out if not is_service(r)] or out
     # вложенные корни не нужны: достаточно внешнего
     out = [r for r in out if not any(o != r and _in(r, o) and len(Path(r).parts) - len(Path(o).parts) < MAX_DEPTH
                                       for o in out)]
@@ -164,15 +191,98 @@ def suggest(db, c, found=None):
     return {"path": best[2], "score": best[0], "strong": best[3] and not tie, "why": best[4] + ("; есть равный вариант" if tie else "")}
 
 
-def missing(db):
-    """Дела без папки (или с несуществующей папкой) — с предложением: [(дело, предложение|None)]."""
+ACTIVE_STATES = ("", "В производстве", "Приостановлено", "Обжалуется")
+
+
+def status(c, roots_=None):
+    """Состояние привязки папки: ok — папка в «Корнях папок дел» (или иная выбранная пользователем); service —
+    служебная папка программы при заданных «Корнях папок дел»; missing — папки нет или она не существует."""
+    own = (c["folder"] if "folder" in c.keys() else "") or ""
+    if not own or not Path(own).exists():
+        return "missing"
+    if roots_ and is_service(own) and not any(_in(own, r) for r in roots_):
+        return "service"
+    return "ok"
+
+
+def missing(db, include_service=True, active_only=False):
+    """Дела без папки (или с несуществующей папкой), а при заданных «Корнях папок дел» — и привязанные лишь к
+    служебной папке программы, — с предложением: [(дело, предложение|None)]."""
     found = scan(roots(db))
+    cr = case_roots(db)
     out = []
     for c in db.cases():
-        own = (c["folder"] if "folder" in c.keys() else "") or ""
-        if own and Path(own).exists():
+        if active_only and (c["state"] or "") not in ACTIVE_STATES:
             continue
-        out.append((c, suggest(db, c, found)))
+        st = status(c, cr if include_service else None)
+        if st == "ok":
+            continue
+        s = suggest(db, c, found)
+        if s:
+            s = dict(s, current=st)
+        out.append((c, s))
+    return out
+
+
+def check(db, active_only=True):
+    """Проверка привязки папок (для Claude и окна «Папки дел»): по каждому делу — состояние и предложение."""
+    found = scan(roots(db))
+    cr = case_roots(db)
+    rows = []
+    for c in db.cases():
+        if active_only and (c["state"] or "") not in ACTIVE_STATES:
+            continue
+        st = status(c, cr)
+        row = {"case_id": c["id"], "number": (c["number"] or c["uid"] or "").split("~")[0].strip(),
+               "client": c["client"], "state": c["state"], "folder": c["folder"] or "", "status": st}
+        if st != "ok":
+            s = suggest(db, c, found)
+            if s:
+                row["suggest"] = s["path"]; row["confidence"] = "уверенно" if s["strong"] else "проверить"
+                row["why"] = s["why"]
+        rows.append(row)
+    return {"case_roots": cr, "total": len(rows), "ok": sum(r["status"] == "ok" for r in rows),
+            "service": sum(r["status"] == "service" for r in rows),
+            "missing": sum(r["status"] == "missing" for r in rows),
+            "cases": [r for r in rows if r["status"] != "ok"]}
+
+
+def relocate(db):
+    """Папки, перенесённые пользователем (например, из одной папки OneDrive в другую): если привязанной папки
+    больше нет, она ищется по последним частям пути в «Корнях папок дел» и привязывается заново, только если
+    найдена ровно одна такая папка. Возвращает [(case_id, было, стало)]."""
+    cr = case_roots(db)
+    if not cr:
+        return []
+    out = []
+    lost = [c for c in db.cases() if c["folder"] and not Path(c["folder"]).exists()]
+    if not lost:
+        return out
+    found = scan(cr)
+    by_tail = {}
+    for root, rel in found:
+        for k in (1, 2, 3):
+            if len(rel) >= k:
+                by_tail.setdefault((k, tuple(norm(x) for x in rel[-k:])), set()).add(str(Path(root, *rel)))
+    for c in lost:
+        parts = Path(c["folder"]).parts
+        hit = None
+        sn = surname(c["client"])
+        for k in (3, 2, 1):              # чем длиннее совпадающий хвост пути, тем надёжнее
+            if len(parts) < k + 1:
+                continue
+            if k == 1 and not (sn and has_word(norm(parts[-1]), sn)):
+                break                    # по одному имени папки — только если в нём фамилия доверителя
+            cands = by_tail.get((k, tuple(norm(x) for x in parts[-k:])), set())
+            if len(cands) == 1:
+                hit = next(iter(cands)); break
+            if len(cands) > 1:
+                break
+        if hit:
+            db.update_case_fields(c["id"], folder=hit)
+            db.add_change(c["id"], f"Папка дела перенесена: «{c['folder']}» → «{hit}» (найдена автоматически)",
+                          "Изменено вручную")
+            out.append((c["id"], c["folder"], hit))
     return out
 
 

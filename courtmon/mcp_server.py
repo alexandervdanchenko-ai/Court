@@ -235,6 +235,10 @@ def t_read_act(db, a):
     r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
     if r is None:
         raise ValueError("судебный акт не найден")
+    if r["saved_path"] and not Path(r["saved_path"]).exists():
+        from . import inbox as IB             # файл перенесён внутри папки дела — найти по имени
+        if IB.relocate_acts(db):
+            r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
     if not r["saved_path"] or not Path(r["saved_path"]).exists():
         raise ValueError("файл акта не сохранён на компьютере: " + (r["url"] or ""))
     return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_of(Path(r["saved_path"])))}
@@ -251,6 +255,63 @@ def t_case_files(db, a):
             files.append({"path": str(p), "name": str(p.relative_to(root)), "size": st.st_size,
                           "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
     return {"folder": str(root), "files": files}
+
+
+def _own_folder(db, a):
+    from . import inbox as IB
+    c = _find_case(db, a)
+    own = IB.own_folder(c)
+    if own is None:
+        raise ValueError("к делу не привязана папка материалов (папка в OneDrive); проверьте check_folders")
+    return c, own
+
+
+def t_check_folders(db, a):
+    from . import folders as FD
+    return FD.check(db, active_only=not a.get("all"))
+
+
+def t_sort_inbox(db, a):
+    from . import inbox as IB
+    if a.get("case_id") in (None, "") and not a.get("number"):
+        return {"folders": IB.sort_all(db, dry_run=bool(a.get("dry_run")))}
+    c, own = _own_folder(db, a)
+    res = IB.sort_folder(own, db, threshold=a.get("threshold") or None, dry_run=bool(a.get("dry_run")))
+    if not a.get("dry_run") and (res.get("moved") or res.get("duplicates")):
+        db.add_change(c["id"], f"Claude: разобраны «Входящие» папки дела — перенесено {res.get('moved', 0)}, "
+                               f"дубликатов {res.get('duplicates', 0)}, осталось {res.get('left_in_inbox', 0)}", "Документ")
+    return res
+
+
+def t_case_inventory(db, a):
+    from . import inbox as IB
+    _c, own = _own_folder(db, a)
+    files = IB.inventory(own)
+    sec = a.get("section")
+    items = [dict(file=k, **{x: v.get(x) for x in ("section", "kind", "date", "size", "modified", "summary", "keywords")
+                             if v.get(x) not in (None, "")})
+             for k, v in sorted(files.items()) if not sec or (v.get("section") or "").lower().startswith(sec.lower())]
+    no_summary = sum(1 for v in files.values() if not v.get("summary"))
+    return {"folder": str(own), "opis": str(own / IB.service_name() / IB.OPIS_MD), "files": len(files),
+            "without_summary": no_summary, "items": items[:int(a.get("limit") or 400)]}
+
+
+def t_set_inventory(db, a):
+    from . import inbox as IB
+    _c, own = _own_folder(db, a)
+    return IB.set_inventory(own, a.get("items") or [])
+
+
+def t_search_files(db, a):
+    from . import fileindex
+    from . import inbox as IB
+    folders, ids = None, None
+    if a.get("case_id") not in (None, "") or a.get("number"):
+        c, own = _own_folder(db, a)
+        folders, ids = [own], [c["id"]]
+    upd = fileindex.refresh(db, case_ids=ids, time_budget=int(a.get("time_budget") or 60))
+    hits = fileindex.search(a["query"], folders, int(a.get("limit") or 20))
+    return {"query": a["query"], "results": hits, "index": upd}
 
 
 # Файлы, которые читать через инструменты нельзя даже внутри разрешённых папок: база программы и её копии
@@ -833,6 +894,26 @@ TOOLS = [
     ("read_act", "Текст сохранённого судебного акта (act_id — из get_case).", _s({"act_id": I}, ["act_id"]), t_read_act, True),
     ("case_files", "Файлы в папке дела.", _s(CASE), t_case_files, True),
     ("read_file", "Текст файла из папки дела (docx, pdf, txt, html, rtf).", _s({"path": S}, ["path"]), t_read_file, True),
+    ("check_folders", "Проверка привязки папок дел (действующие дела; all=true — все): status missing — папки нет, "
+                      "service — привязана лишь служебная папка программы, а материалы лежат в «Корнях папок дел» "
+                      "(OneDrive); suggest — предлагаемая папка с основанием. Привязать — update_case (fields.folder) "
+                      "после согласия пользователя.", _s({"all": {"type": "boolean"}}), t_check_folders, True),
+    ("sort_inbox", "Разобрать «_ВХОДЯЩИЕ» привязанной папки дела по разделам (00 Документы доверителя … 10 Расходы) "
+                   "по правилам программы: переносит уверенно распознанные файлы, дубликаты — в «_Дубликаты (можно "
+                   "удалить)», остальное оставляет с предложением; журнал и сценарий отката — в «_ОПИСЬ». dry_run=true — "
+                   "только план. Без дела — все привязанные папки. threshold: high | medium | low.",
+     _s(dict(CASE, dry_run={"type": "boolean"}, threshold=S)), t_sort_inbox, False),
+    ("case_inventory", "Опись привязанной папки дела (_ОПИСЬ\\опись.json): файлы по разделам, вид, дата, краткое "
+                       "содержание и ключевые слова; without_summary — сколько файлов ещё без описания. section — отбор "
+                       "по разделу («03»).", _s(dict(CASE, section=S, limit=I)), t_case_inventory, False),
+    ("set_inventory", "Дополнить опись дела: items — [{file (путь из case_inventory), summary (1–2 предложения: что за "
+                      "документ, от кого, что подтверждает), keywords, date (ГГГГ-ММ-ДД), author (суд / доверитель / "
+                      "оппонент / третье лицо), kind}]. Описание сохраняется и для перенесённых файлов (по хешу).",
+     _s(dict(CASE, items={"type": "array", "items": {"type": "object"}}), ["items"]), t_set_inventory, False),
+    ("search_files", "Поиск по материалам дел (полнотекстовый индекс программы: текст файлов, имена и описи) — по делу "
+                     "(case_id/number) или по всем привязанным папкам действующих дел. Перед поиском индекс "
+                     "обновляется (time_budget, с).", _s(dict(CASE, query=S, limit=I, time_budget=I), ["query"]),
+     t_search_files, True),
     ("list_gas_appeals", "Обращения, поданные через ГАС «Правосудие» (номер, суд, дело, вид, статус).",
      _s({"query": S, "status": S, "limit": I}), t_list_gas_appeals, True),
     ("list_mos_lk", "Личный кабинет mos-gorsud.ru: поданные документы (kind=docs) или ходатайства об ознакомлении "

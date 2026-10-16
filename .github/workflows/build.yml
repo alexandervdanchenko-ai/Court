@@ -64,7 +64,7 @@ jobs:
         run: echo "BUILD = ${{ github.run_number }}" > courtmon/_build.py
 
       - name: Сборка исполняемого файла
-        run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --icon assets/app.ico --add-data "assets/fonts;assets/fonts" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
+        run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --icon assets/app.ico --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
 
       - name: Публикация выпуска
         shell: bash

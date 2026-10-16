@@ -751,14 +751,18 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
     db.update_case_fields(cid, **fields)
 
     if download_acts:
+        from . import inbox as IB
+        new_acts = []
+
         def save_act(name, key, body, src):
-            folder = case_folder(db.case(cid))
+            folder = IB.acts_dir(db, db.case(cid))      # «_ВХОДЯЩИЕ» привязанной папки или папка дела
             path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + ".html")
             import html as _h
             path.write_text("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
                             + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>",
                             encoding="utf-8")
             db.add_act(cid, name, key, str(path))
+            new_acts.append(path)
             changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))
         for name, key, body in card.inline_acts:
             if not db.act_known(cid, key):
@@ -768,13 +772,22 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
                 continue
             try:
                 if MG.is_doc_url(url):          # mos-gorsud.ru: документ скачивается файлом (PDF, Word)
-                    path = MG.download_doc(session, url, case_folder(db.case(cid)), name, getattr(session, "browser_port", None))
+                    path = MG.download_doc(session, url, IB.acts_dir(db, db.case(cid)), name,
+                                           getattr(session, "browser_port", None))
                     db.add_act(cid, name, url, str(path))
+                    new_acts.append(path)
                     changes.append((KIND_ACT, f"Опубликован документ «{name}» — сохранён в папку дела"))
                 else:
                     save_act(name, url, sudrf.act_text(session.get(url)), url)
             except sudrf.SudrfError as e:
                 changes.append((KIND_ERROR, f"Не удалось скачать судебный акт «{name}»: {e}"))
+        if new_acts and (db.get_setting("inbox_autosort", "1") or "1") == "1":
+            own = IB.own_folder(db.case(cid))       # новые акты сразу раскладываются по разделам папки дела
+            if own is not None and any(IB.inbox_name() in Path(p).parts for p in new_acts):
+                try:
+                    IB.sort_folder(own, db)
+                except OSError as ex:
+                    changes.append((KIND_ERROR, f"Разбор «Входящих» папки дела: {ex}"))
 
     # процессуальные сроки обжалования (по решению, вступлению в силу)
     try:

@@ -1,9 +1,11 @@
 """Вкладка «Настройки»: Telegram-бот, расписание, уведомления, автозапуск."""
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea,
+    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea,
 )
 
 from . import __version__
@@ -130,6 +132,34 @@ class SettingsTab(QWidget):
         f5.addRow("", QLabel("Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
                              "сохраняться туда и синхронизироваться с облаком. Для отдельного дела можно указать "
                              "собственную папку в его карточке («Папка дела»)."))
+        from . import folders as _FD
+        cr = db.get_setting("case_roots", "")
+        if not cr:                    # предложение: корни, в которых уже лежат привязанные папки дел
+            cr = "\n".join(r for r in _FD.roots(db) if not _FD.is_service(r))
+        self.case_roots = QPlainTextEdit(cr)
+        self.case_roots.setMaximumHeight(70)
+        self.case_roots.setPlaceholderText("C:\\Users\\…\\OneDrive\\001 ДЕЛА — по одной папке в строке")
+        br = QPushButton("Добавить…"); br.clicked.connect(self.browse_case_root)
+        rh = QHBoxLayout(); rh.addWidget(self.case_roots, 1); rh.addWidget(br, 0, Qt.AlignTop)
+        f5.addRow("Корни папок дел:", rh)
+        f5.addRow("", QLabel("Папки, в которых лежат папки дел (материалы). В них программа ищет папки для дел без папки и "
+                             "перенесённые папки, а Claude может привязывать папки к делам (окно программы — без ограничений)."))
+        self.acts_inbox = QCheckBox("Сохранять скачанные судебные акты во «_ВХОДЯЩИЕ» привязанной папки дела")
+        self.acts_inbox.setChecked((db.get_setting("acts_to_inbox", "1") or "1") == "1")
+        f5.addRow("", self.acts_inbox)
+        self.inbox_auto = QCheckBox("Разбирать «_ВХОДЯЩИЕ» по разделам автоматически (после проверки дел)")
+        self.inbox_auto.setChecked((db.get_setting("inbox_autosort", "1") or "1") == "1")
+        f5.addRow("", self.inbox_auto)
+        self.inbox_threshold = QComboBox()
+        for t, k in (("уверенно и вероятно распознанные (рекомендуется)", "medium"), ("только уверенно распознанные", "high"),
+                     ("все с предложением раздела", "low")):
+            self.inbox_threshold.addItem(t, k)
+        self.inbox_threshold.setCurrentIndex(max(0, self.inbox_threshold.findData(db.get_setting("inbox_threshold", "medium")
+                                                                                     or "medium")))
+        f5.addRow("Переносить из «Входящих»:", self.inbox_threshold)
+        self.file_index = QCheckBox("Индекс поиска по материалам дел (в рабочей папке программы, не в OneDrive)")
+        self.file_index.setChecked((db.get_setting("file_index", "1") or "1") == "1")
+        f5.addRow("", self.file_index)
         lay.addWidget(g5)
 
         # --- ГАС «Правосудие» ---
@@ -778,6 +808,15 @@ class SettingsTab(QWidget):
         from .browser import open_url
         open_url("https://sudrf.ru", self.db)
 
+    def browse_case_root(self):
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Корень папок дел", "")
+        if d:
+            lines = [x for x in self.case_roots.toPlainText().splitlines() if x.strip()]
+            if d not in lines:
+                lines.append(str(Path(d)))
+            self.case_roots.setPlainText("\n".join(lines))
+
     def browse_cases_dir(self):
         from PySide6.QtWidgets import QFileDialog
         d = QFileDialog.getExistingDirectory(self, "Папка для дел", self.cases_dir.text())
@@ -956,6 +995,11 @@ class SettingsTab(QWidget):
         self.db.set_setting("gas_autologin", "1" if self.gas_auto.isChecked() else "0")
         self.db.set_setting("browser_path", self.browser_path.text().strip())
         self.db.set_setting("cases_dir", self.cases_dir.text().strip())
+        self.db.set_setting("case_roots", "\n".join(x.strip() for x in self.case_roots.toPlainText().splitlines() if x.strip()))
+        self.db.set_setting("acts_to_inbox", "1" if self.acts_inbox.isChecked() else "0")
+        self.db.set_setting("inbox_autosort", "1" if self.inbox_auto.isChecked() else "0")
+        self.db.set_setting("inbox_threshold", self.inbox_threshold.currentData() or "medium")
+        self.db.set_setting("file_index", "1" if self.file_index.isChecked() else "0")
         self._ai_save()
         for k, w in (("rep_name", self.rep_name), ("rep_address", self.rep_address),
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):

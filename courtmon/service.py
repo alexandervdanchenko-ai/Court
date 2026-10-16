@@ -268,6 +268,29 @@ class Service(QObject):
             judges.fill_missing(db)
         except Exception as ex:  # noqa
             botmod.log(f"Судья по актам: {ex}")
+        try:                                     # папки дел, перенесённые пользователем, — привязать заново
+            from . import folders as FD
+            for cid, _old, new in FD.relocate(db):
+                botmod.log(f"Папка дела {cid} найдена на новом месте: {new}")
+            from . import inbox as IB
+            IB.relocate_acts(db)
+        except Exception as ex:  # noqa
+            botmod.log(f"Поиск перенесённых папок дел: {ex}")
+        if (db.get_setting("inbox_autosort", "1") or "1") == "1":
+            try:                                 # материалы, положенные во «_ВХОДЯЩИЕ» вручную
+                from . import inbox as IB
+                for r in IB.sort_all(db):
+                    if r.get("moved") or r.get("duplicates"):
+                        botmod.log(f"Разбор «Входящих» {r['folder']}: перенесено {r.get('moved', 0)}, "
+                                   f"дубликатов {r.get('duplicates', 0)}, осталось {r.get('left_in_inbox', 0)}")
+            except Exception as ex:  # noqa
+                botmod.log(f"Разбор «Входящих»: {ex}")
+        if (db.get_setting("file_index", "1") or "1") == "1":
+            try:                                 # индекс поиска по материалам дел (рабочая папка программы)
+                from . import fileindex
+                fileindex.refresh(db, time_budget=120)
+            except Exception as ex:  # noqa
+                botmod.log(f"Индекс поиска по материалам дел: {ex}")
         self.sync_calendar(db)
         if res.get("changes") and setting(db, "notify_windows") == "1":
             n = len(res["changes"])

@@ -1,6 +1,7 @@
 """Главное окно программы."""
 import re
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QDateTime, Qt, QUrl
 from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices
@@ -658,7 +659,13 @@ class CasesTab(QWidget):
                                ("Стороны спора…", self.case_parties)):
                 m.addAction(text, slot)
             from . import casebrief as CB
+            from . import inbox as IB
             c = self.db.case(cid)
+            if c is not None and IB.own_folder(c) is not None:
+                m.addAction("Разобрать «Входящие» папки дела", self.sort_inbox)
+                if (IB.own_folder(c) / IB.service_name() / IB.OPIS_MD).exists():
+                    m.addAction("Открыть опись дела", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(
+                        str(IB.own_folder(self.db.case(cid)) / IB.service_name() / IB.OPIS_MD))))
             if c is not None and CB.brief_path(c).exists():
                 m.addAction("Открыть «Анализ дела.md»", lambda: QDesktopServices.openUrl(
                     QUrl.fromLocalFile(str(CB.brief_path(self.db.case(cid))))))
@@ -970,6 +977,32 @@ class CasesTab(QWidget):
             return
         from .browser import open_url
         open_url(url, self.db)
+
+    def sort_inbox(self):
+        """Разбор «_ВХОДЯЩИХ» привязанной папки выбранного дела по разделам."""
+        from . import inbox as IB
+        cid = self.current_id()
+        c = self.db.case(cid) if cid is not None else None
+        own = IB.own_folder(c) if c is not None else None
+        if own is None:
+            QMessageBox.information(self, "Разбор «Входящих»", "К делу не привязана папка материалов (окно «Папки дел»).")
+            return
+        r = IB.sort_folder(own, self.db)
+        if r.get("busy"):
+            QMessageBox.information(self, "Разбор «Входящих»", "Папку сейчас разбирает другой компьютер — повторите позже.")
+            return
+        msg = (f"Перенесено файлов: {r.get('moved', 0)}\nДубликатов: {r.get('duplicates', 0)}\n"
+               f"Осталось во «Входящих»: {r.get('left_in_inbox', 0)}")
+        if r.get("left_in_inbox"):
+            msg += "\n\nПредложения — в «_ОПИСЬ\\Предложения по входящим.txt»."
+        if r.get("rollback"):
+            msg += "\nОтменить разбор: «_ОПИСЬ\\" + Path(r["rollback"]).name + "» (правая кнопка → Выполнить с помощью PowerShell)."
+        if r.get("errors"):
+            msg += "\n\nОшибки:\n" + "\n".join(r["errors"][:10])
+        if r.get("moved") or r.get("duplicates"):
+            self.db.add_change(cid, f"Разобраны «Входящие» папки дела: перенесено {r.get('moved', 0)}, "
+                                    f"дубликатов {r.get('duplicates', 0)}", "Документ")
+        QMessageBox.information(self, "Разбор «Входящих»", msg)
 
     def open_folder(self):
         cid = self.current_id()
