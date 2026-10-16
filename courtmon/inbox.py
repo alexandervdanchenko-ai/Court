@@ -269,7 +269,7 @@ def _write_rollback(service: Path, stamp, done):
                      f"Move-Item -LiteralPath {_ps_quote(dst)} -Destination {_ps_quote(src)} }}")
     lines.append("Write-Host 'Готово: файлы возвращены во «_ВХОДЯЩИЕ».'")
     p = service / f"_Откатить разбор {stamp}.ps1"
-    p.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8-sig")     # с BOM — для Windows PowerShell 5.1
+    p.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8-sig", newline="")     # с BOM — для Windows PowerShell 5.1
     return p
 
 
@@ -293,7 +293,7 @@ def _write_proposals(service: Path, folder: Path, stay):
     service.mkdir(exist_ok=True)
     head = (f"Файлы, оставленные во «{inbox_name()}» ({datetime.now():%d.%m.%Y %H:%M}). Перенесите их вручную "
             "или уточните правила разбора.")
-    p.write_text(head + "\r\n\r\n" + body, encoding="utf-8-sig")
+    p.write_text(head + "\r\n\r\n" + body, encoding="utf-8-sig", newline="")
     return p
 
 
@@ -327,7 +327,7 @@ def apply_plan(pl, db=None):
                         f"   [{m.get('rule') or 'дубликат'}; {m.get('confidence', '')}]")
         if errors:
             rows += ["", "Ошибки:"] + errors
-        j.write_text("\r\n".join(rows) + "\r\n", encoding="utf-8-sig")
+        j.write_text("\r\n".join(rows) + "\r\n", encoding="utf-8-sig", newline="")
         res["journal"] = str(j)
         res["rollback"] = str(_write_rollback(service, stamp, done))
         if db is not None:
