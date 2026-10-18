@@ -291,9 +291,26 @@ class SettingsTab(QWidget):
         fw.addRow("", self.web_lan)
         self.web_port = QLineEdit(str(wc["port"])); self.web_port.setMaximumWidth(90)
         fw.addRow("Порт:", self.web_port)
-        self.web_url = QLineEdit(db.get_setting("web_url", "") if wc["enabled"] else ""); self.web_url.setReadOnly(True)
+        self.web_url = QLineEdit(db.get_setting("web_stable_url", "") or (db.get_setting("web_url", "") if wc["enabled"] else ""))
+        self.web_url.setReadOnly(True)
         self.web_url.setPlaceholderText("адрес появится после запуска")
-        fw.addRow("Адрес:", self.web_url)
+        fw.addRow("Адрес для телефона:", self.web_url)
+        # постоянный адрес (Cloudflare Workers): не меняется при перезапуске туннеля и перезагрузке компьютера
+        self.cf_token = QLineEdit(db.get_setting("cf_token", "")); self.cf_token.setEchoMode(QLineEdit.Password)
+        self.cf_token.setPlaceholderText("токен API Cloudflare (шаблон «Edit Cloudflare Workers»)")
+        cfl = QHBoxLayout(); cfl.addWidget(self.cf_token, 1)
+        b_cf = QPushButton("Создать постоянный адрес"); b_cf.clicked.connect(self.web_stable_setup)
+        cfl.addWidget(b_cf)
+        fw.addRow("Постоянный адрес:", cfl)
+        cfh = QLabel("Чтобы адрес для телефона никогда не менялся (значок на экране «Домой» работает всегда): "
+                     "1) зарегистрируйтесь бесплатно на dash.cloudflare.com; 2) откройте значок профиля → «My Profile» → "
+                     "«API Tokens» → «Create Token»; 3) выберите шаблон «Edit Cloudflare Workers» → «Use template»; "
+                     "4) в «Account Resources» выберите свою учётную запись, в «Zone Resources» — «All zones»; "
+                     "5) «Continue to summary» → «Create Token», скопируйте токен сюда и нажмите «Создать постоянный "
+                     "адрес». Программа сама создаст адрес вида https://cm-….workers.dev и будет направлять его на "
+                     "компьютер. Это бесплатно.")
+        cfh.setWordWrap(True)
+        fw.addRow("", cfh)
         self.web_state = QLabel("")
         fw.addRow("", self.web_state)
         wb = QHBoxLayout()
@@ -306,9 +323,9 @@ class SettingsTab(QWidget):
         whint = QLabel("В веб-версии доступно всё, кроме настроек: дела и карточки дел, журнал, сроки, суммы, "
                        "исполнительные листы, план к заседаниям, файлы дел, ГАС «Правосудие», Мосгорсуд, телефоны судов, "
                        "калькулятор, проверка и добавление дел. Работает, пока программа запущена на этом компьютере. "
-                       "Адрес присылает Telegram-бот (команда /web); он сохраняется при обновлении программы и меняется "
-                       "после перезагрузки компьютера. На iPhone: открыть адрес в Safari → «Поделиться» → "
-                       "«На экран „Домой“». Включайте веб-версию на одном компьютере.")
+                       "Адрес присылает Telegram-бот (команда /web). Без постоянного адреса адрес временный и может "
+                       "меняться. На iPhone: открыть адрес в Safari → «Поделиться» → «На экран „Домой“». "
+                       "Включайте веб-версию на одном компьютере.")
         whint.setWordWrap(True)
         fw.addRow("", whint)
         lay.addWidget(gw)
@@ -689,7 +706,7 @@ class SettingsTab(QWidget):
             return
         if not self.web_on.isChecked() and not st.get("running"):
             self.web_state.setText("выключена"); return
-        url = st.get("url") or ""
+        url = st.get("stable") or st.get("url") or ""
         if url and self.web_url.text() != url:
             self.web_url.setText(url)
         parts = []
@@ -700,6 +717,36 @@ class SettingsTab(QWidget):
         elif self.web_tunnel.isChecked() and not url and st.get("running"):
             parts.append("туннель запускается…")
         self.web_state.setText("; ".join(parts) or "не запущена")
+
+    def web_stable_setup(self):
+        from . import cfworker
+        tok = self.cf_token.text().strip()
+        if not tok:
+            QMessageBox.information(self, "Постоянный адрес", "Вставьте токен API Cloudflare (как его получить — "
+                                                               "написано под полем).")
+            return
+        from PySide6.QtCore import Qt as _Qt
+        from PySide6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(_Qt.WaitCursor)
+        try:
+            url = cfworker.setup(self.db, tok)
+        except Exception as ex:  # noqa
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Постоянный адрес", f"Не удалось создать постоянный адрес:\n{ex}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.svc.web.retarget()
+        self.web_url.setText(url)
+        try:
+            if self.db.get_setting("tg_token", ""):
+                self.svc.web.tell_owner(self.db, "🌐 <b>Веб-версия: постоянный адрес</b>\n" + url + "\n\nНа iPhone: "
+                                        "откройте ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес больше "
+                                        "не меняется.")
+        except Exception:  # noqa
+            pass
+        QMessageBox.information(self, "Постоянный адрес", "Постоянный адрес создан:\n\n" + url + "\n\nОн начнёт "
+                                "открываться через 1-2 минуты. Адрес отправлен вам в Telegram. Добавьте его на экран "
+                                "«Домой» iPhone: Safari → «Поделиться» → «На экран „Домой“».")
 
     def web_copy(self):
         from PySide6.QtGui import QGuiApplication

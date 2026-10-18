@@ -197,3 +197,79 @@ def test_bot_web_command_owner_only(site):
     b.cmd_web({"type": "private", "id": 1}, {"id": 1})
     b.cmd_web({"type": "private", "id": 2}, {"id": 2})
     assert "x-y.trycloudflare.com" in sent[0][1] and "x-y" not in sent[1][1]
+
+
+class FakeCf:
+    """Имитация API Cloudflare: запоминает запросы."""
+    def __init__(self, has_sub=True):
+        self.calls, self.has_sub = [], has_sub
+
+    def request(self, method, url, headers=None, timeout=None, **kw):
+        self.calls.append((method, url.replace("https://api.cloudflare.com/client/v4", ""), kw))
+        path = self.calls[-1][1]
+
+        class R:
+            status_code = 200
+            def __init__(s, result, ok=True):
+                s._d = {"success": ok, "result": result, "errors": [] if ok else [{"code": 10007, "message": "not found"}]}
+            def json(s):
+                return s._d
+        if path == "/accounts":
+            return R([{"id": "acc1"}])
+        if path.endswith("/workers/subdomain") and method == "GET":
+            return R({"subdomain": "alex"}) if self.has_sub else R(None, ok=False)
+        if path.endswith("/workers/subdomain") and method == "PUT":
+            return R({"subdomain": kw["json"]["subdomain"]})
+        return R({})
+
+
+def test_stable_address_via_cloudflare_worker(site):
+    from courtmon import cfworker
+    db = site["db"]
+    db.set_setting("web_url", "https://old-one.trycloudflare.com")
+    cf = FakeCf()
+    url = cfworker.setup(db, "tok-123", session=cf)
+    script = db.get_setting("cf_script")
+    assert url == f"https://{script}.alex.workers.dev" and db.get_setting("web_stable_url") == url
+    put = next(c for c in cf.calls if c[0] == "PUT" and "/workers/scripts/" in c[1])
+    meta = json.loads(put[2]["files"]["metadata"][1])
+    assert meta["bindings"][0] == {"type": "plain_text", "name": "TARGET", "text": "https://old-one.trycloudflare.com"}
+    assert any(c[0] == "POST" and c[1].endswith(f"/scripts/{script}/subdomain") for c in cf.calls)
+    # новый адрес туннеля — обработчик обновляется, адрес для телефона прежний, в Telegram не сообщается
+    sent = []
+    monkey = []
+    srv = site["srv"]
+    orig = cfworker.update_target
+    cfworker.update_target = lambda d, t, session=None: monkey.append(t) or True
+    srv.tell_owner = lambda d, text: sent.append(text)
+    try:
+        srv.announce("https://new-two.trycloudflare.com")
+    finally:
+        cfworker.update_target = orig
+    assert monkey == ["https://new-two.trycloudflare.com"] and sent == []
+    assert db.get_setting("cf_target") == "https://new-two.trycloudflare.com"
+    assert db.get_setting("web_stable_url") == url
+
+
+def test_cloudflare_subdomain_created_when_missing(site):
+    from courtmon import cfworker
+    cf = FakeCf(has_sub=False)
+    url = cfworker.setup(site["db"], "tok", session=cf)
+    assert url.endswith(".workers.dev") and any(c[0] == "PUT" and c[1].endswith("/workers/subdomain") for c in cf.calls)
+
+
+def test_bot_web_command_prefers_stable(site):
+    from courtmon import bot as B
+    db = site["db"]
+    db.set_setting("web_url", "https://tmp-x.trycloudflare.com")
+    db.set_setting("web_stable_url", "https://cm-abc.alex.workers.dev")
+    db.tg_add_user(1, "Владелец", "owner")
+    sent = []
+
+    class Api:
+        def send(self, chat, text, *a, **k):
+            sent.append(text)
+    b = B.Bot.__new__(B.Bot)
+    b.db, b.api = db, Api()
+    b.cmd_web({"type": "private", "id": 1}, {"id": 1})
+    assert "cm-abc.alex.workers.dev" in sent[0] and "trycloudflare" not in sent[0]

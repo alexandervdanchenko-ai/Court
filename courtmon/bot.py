@@ -465,15 +465,21 @@ class Bot:
         u = self.db.tg_user(frm.get("id"))
         if chat["type"] != "private" or not u or u["role"] != "owner":
             return self.api.send(chat["id"], "Адрес веб-версии выдаётся только владельцу в личном чате с ботом.")
-        url = self.db.get_setting("web_url", "")
+        stable = self.db.get_setting("web_stable_url", "")
+        url = stable or self.db.get_setting("web_url", "")
         if not url:
             return self.api.send(chat["id"], "Веб-версия не запущена: включите её в программе на компьютере — "
                                              "«Настройки» → «Веб-версия для телефона».")
+        if stable:
+            return self.api.send(chat["id"], "🌐 <b>Веб-версия программы</b> — постоянный адрес:\n" + e(url)
+                                 + "\n\nНа iPhone: откройте ссылку в Safari → «Поделиться» → «На экран „Домой“». "
+                                   "Адрес не меняется при обновлении программы и перезагрузке компьютера.")
         at = self.db.get_setting("web_url_at", "")
         self.api.send(chat["id"], "🌐 <b>Веб-версия программы</b>\n" + e(url)
                       + (f"\nадрес получен {e(at)}" if at else "")
-                      + "\n\nНа iPhone: откройте ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес меняется "
-                        "при перезапуске программы — тогда бот пришлёт новый.")
+                      + "\n\nЭтот адрес временный и меняется при перезапуске туннеля. Чтобы адрес был постоянным "
+                        "(для значка на экране «Домой»), задайте его в программе: «Настройки» → «Веб-версия для "
+                        "телефона» → «Постоянный адрес».")
 
     def cmd_ics(self, cid):
         from . import calendar_sync as CAL

@@ -284,9 +284,14 @@ class WebServer:
 
     # ---------------------------------------------------------------- управление
     def status(self):
+        stable = ""
+        try:
+            stable = _db().get_setting("web_stable_url", "")
+        except Exception:  # noqa
+            pass
         return {"running": self.httpd is not None, "port": self.port,
                 "local": f"http://localhost:{self.port}" if self.httpd is not None else "",
-                "url": self.tunnel.url, "error": self.error or self.tunnel.error}
+                "url": self.tunnel.url, "stable": stable, "error": self.error or self.tunnel.error}
 
     def apply(self, db=None):
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
@@ -349,27 +354,53 @@ class WebServer:
         self.error = ""
 
     def announce(self, url, quiet=False):
-        """Адрес туннеля: в общие настройки (его видит бот на любом из компьютеров); новый адрес — владельцу в Telegram."""
-        log(f"адрес для телефона: {url}")
+        """Адрес туннеля: в общие настройки (его видит бот на любом из компьютеров) и в обработчик постоянного адреса
+        (Cloudflare Workers). Владельцу в Telegram сообщается, только если постоянного адреса нет — иначе адрес для
+        телефона не меняется."""
+        log(f"адрес туннеля: {url}")
         try:
             db = _db()
+            if db.get_setting("cf_token", "") and db.get_setting("cf_target", "") != url:
+                from . import cfworker
+                try:
+                    if cfworker.update_target(db, url):
+                        db.set_setting("cf_target", url)
+                        log(f"постоянный адрес {cfworker.stable_url(db)} направлен на {url}")
+                        self.error = ""
+                except Exception as ex:  # noqa
+                    self.error = f"постоянный адрес не обновлён: {ex}"
+                    log(self.error)
             if db.get_setting("web_url", "") == url:
                 return
             db.set_setting("web_url", url)
             db.set_setting("web_url_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
-            if not quiet and db.get_setting("tg_token", ""):
-                from .tg_api import TgApi
-                api = TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
-                for u in db.tg_users():
-                    if u["role"] == "owner":
-                        try:
-                            api.send(u["user_id"], "🌐 <b>Мониторинг судебных дел — веб-версия</b>\n"
-                                                   f"Адрес для телефона: {url}\n"
-                                                   "Адрес меняется при перезапуске программы; актуальный — по команде /web.")
-                        except Exception:  # noqa
-                            pass
+            stable = db.get_setting("web_stable_url", "")
+            if not quiet and not stable and db.get_setting("tg_token", ""):
+                self.tell_owner(db, "🌐 <b>Мониторинг судебных дел — веб-версия</b>\n"
+                                    f"Адрес для телефона: {url}\n"
+                                    "Адрес меняется при перезапуске туннеля; чтобы он не менялся, задайте постоянный "
+                                    "адрес (Настройки → «Веб-версия для телефона»). Актуальный адрес — по команде /web.")
         except Exception as ex:  # noqa
             log(f"сообщение об адресе: {ex}")
+
+    @staticmethod
+    def tell_owner(db, text):
+        from .tg_api import TgApi
+        api = TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
+        for u in db.tg_users():
+            if u["role"] == "owner":
+                try:
+                    api.send(u["user_id"], text)
+                except Exception:  # noqa
+                    pass
+
+    def retarget(self):
+        """Повторно направить постоянный адрес на текущий туннель (после настройки или сбоя обновления)."""
+        if self.tunnel.url:
+            db = _db()
+            db.set_setting("cf_target", "")
+            db.set_setting("web_url", "")
+            self.announce(self.tunnel.url, quiet=True)
 
     # ---------------------------------------------------------------- вход
     def check_login(self, db, password, now=None):
