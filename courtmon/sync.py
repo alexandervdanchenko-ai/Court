@@ -42,7 +42,7 @@ PENDING_DAYS = 7
 SHARED_SETTINGS = ("check_times", "summary_time", "summary_enabled", "tg_client_notify", "auto_chain", "tg_token",
                    "tg_proxy", "tg_api_base", "tg_pair_code", "cal_feed_gist", "cal_feed_login", "cal_feed_full",
                    "kartoteki_learned", "ai_custom_tasks", "rep_diploma", "mobile_gist_enabled", "mobile_gist",
-                   "mobile_login", "tg_greeting")
+                   "mobile_login", "tg_greeting", "web_url", "web_url_at")
 
 # Таблицы в порядке зависимостей. nat — естественный ключ (из него вычисляется gid); fk — ссылки на другие таблицы;
 # paths — пути к файлам; skip_upd — поля, изменение которых само по себе не передаётся.

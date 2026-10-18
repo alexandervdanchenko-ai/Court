@@ -38,6 +38,7 @@ COMMANDS = [
     ("writs", "Исполнительные листы: задержка, не запрошены"),
     ("money", "Суммы: осталось получить, заявлено к взысканию"),
     ("ics", "Календарь: ссылка-подписка и файл .ics"),
+    ("web", "Веб-версия программы: адрес для телефона"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
     ("add", "Добавить дело: /add ссылка | УИД | номер"),
@@ -60,6 +61,7 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /summary — сводка: заседания, изменения, сбои проверки
 /gas — обращения, поданные через ГАС «Правосудие», и их статусы
 /ics — календарь заседаний и сроков: ссылка-подписка (обновляется сама) и разовый файл .ics
+/web — адрес веб-версии программы для телефона (только владельцу, в личном чате)
 /deadlines — процессуальные сроки на 30 дней вперёд (и просроченные)
 /brief — сводки «Анализ дела» (только в личном чате); /brief <i>номер или фамилия</i> — сводка по делу текстом и файлом .md
 /writs — исполнительные листы: задержка выдачи, акт вступил в силу, а лист не запрошен, запрошенные
@@ -288,6 +290,7 @@ class Bot:
             "deadlines": lambda: self.cmd_deadlines(cid),
             "gas": lambda: self.api.send(cid, __import__("courtmon.bot_views", fromlist=["x"]).gas_text(self.db)),
             "ics": lambda: self.cmd_ics(cid),
+            "web": lambda: self.cmd_web(chat, frm),
             "changes": lambda: self.cmd_changes(cid, arg),
             "brief": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle(self, chat, cid, arg),
             "plan": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle_plan(self, chat, cid, arg),
@@ -456,6 +459,21 @@ class Bot:
             return self.api.send(cid, "Что ищем? Ответьте на это сообщение: фамилия доверителя или стороны, номер, УИД, суд.",
                                  force_reply=True)
         self.send_case_list(cid, search_cases(self.db, arg), f"Поиск «{arg}»")
+
+    def cmd_web(self, chat, frm):
+        """Адрес веб-версии — только владельцу и только в личном чате (по адресу открывается страница входа)."""
+        u = self.db.tg_user(frm.get("id"))
+        if chat["type"] != "private" or not u or u["role"] != "owner":
+            return self.api.send(chat["id"], "Адрес веб-версии выдаётся только владельцу в личном чате с ботом.")
+        url = self.db.get_setting("web_url", "")
+        if not url:
+            return self.api.send(chat["id"], "Веб-версия не запущена: включите её в программе на компьютере — "
+                                             "«Настройки» → «Веб-версия для телефона».")
+        at = self.db.get_setting("web_url_at", "")
+        self.api.send(chat["id"], "🌐 <b>Веб-версия программы</b>\n" + e(url)
+                      + (f"\nадрес получен {e(at)}" if at else "")
+                      + "\n\nНа iPhone: откройте ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес меняется "
+                        "при перезапуске программы — тогда бот пришлёт новый.")
 
     def cmd_ics(self, cid):
         from . import calendar_sync as CAL

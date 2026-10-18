@@ -126,8 +126,9 @@ EDITABLE = {"client": "Доверитель", "opponent": "Ответчик", "s
 class Session:
     """Сведения одного разговора: журнал изменений для отмены."""
 
-    def __init__(self):
+    def __init__(self, actor="ИИ-помощник"):
         self.undo = []           # (вид, данные) в порядке внесения
+        self.actor = actor       # кто вносит изменения — указывается в журнале изменений
 
     def update_case(self, db, a):
         c = M._find_case(db, a)
@@ -176,7 +177,7 @@ class Session:
         db.update_case_fields(c["id"], **{k: (v if v != "" else None) for k, v in changed.items()})
         self.undo.append(("fields", c["id"], {k: old[k] for k in changed}))
         for k, v in changed.items():
-            db.add_change(c["id"], f"ИИ-помощник: «{EDITABLE[k]}»: «{_short(old[k])}» → «{_short(v)}»", "Изменено вручную")
+            db.add_change(c["id"], f"{self.actor}: «{EDITABLE[k]}»: «{_short(old[k])}» → «{_short(v)}»", "Изменено вручную")
         return {"case_id": c["id"], "number": c["number"],
                 "changed": {EDITABLE[k]: {"было": old[k], "стало": v} for k, v in changed.items()}}
 
@@ -203,7 +204,7 @@ class Session:
             self.undo.append(("group_remove", gid, had))
             done.append(f"убрано из «{name.strip()}»")
         for x in ids:
-            db.add_change(x, "ИИ-помощник: группы дела — " + "; ".join(done), "Изменено вручную")
+            db.add_change(x, f"{self.actor}: группы дела — " + "; ".join(done), "Изменено вручную")
         return {"case_ids": ids, "done": done}
 
     def link_cases(self, db, a):
@@ -228,7 +229,7 @@ class Session:
                 cid, old = rest
                 if db.case(cid) is not None:
                     db.update_case_fields(cid, **old)
-                    db.add_change(cid, "ИИ-помощник: изменения карточки отменены", "Изменено вручную")
+                    db.add_change(cid, f"{self.actor}: изменения карточки отменены", "Изменено вручную")
             elif kind == "fields_many":
                 for cid, old in rest[0].items():
                     if db.case(cid) is not None:
@@ -251,7 +252,7 @@ class Session:
                 if db.case(cid) is not None:
                     from . import sums
                     sums.restore(db, cid, rows, meta, rec[0] if rec else None)
-                    db.add_change(cid, "ИИ-помощник: изменения вкладки «Суммы» отменены", "Суммы")
+                    db.add_change(cid, f"{self.actor}: изменения вкладки «Суммы» отменены", "Суммы")
             n += 1
         return n
 

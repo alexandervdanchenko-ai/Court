@@ -1,0 +1,971 @@
+"""Веб-версия программы: интерфейс в браузере, рассчитанный на телефон (iPhone), с входом по паролю.
+
+Программа поднимает небольшой веб-сервер на компьютере (порт web_port, по умолчанию 8912). Доступ откуда угодно —
+через туннель Cloudflare (cloudflared, бесплатно, без настройки роутера и без белого IP-адреса): программа сама
+скачивает cloudflared.exe, запускает его и получает адрес вида https://….trycloudflare.com. Адрес меняется при каждом
+запуске туннеля (в том числе после обновления программы) — программа показывает его в «Настройках» → «Веб-версия»,
+присылает владельцу в Telegram и выдаёт по команде бота /web.
+
+В веб-версии доступно всё, кроме настроек программы: реестр дел и карточки дел (движение, сроки, акты, суммы,
+исполнительные листы, стороны, план к заседанию, файлы, сводка «Анализ дела», телефоны суда), журнал изменений
+с фильтром по видам, сроки, исполнительные листы, ГАС «Правосудие», личный кабинет mos-gorsud.ru, телефоны судов,
+калькулятор по ст. 236 ТК РФ, поиск по материалам дел, проверка дел, добавление дела по ссылке. Вход на портал
+ГАС «Правосудие» и в личный кабинет mos-gorsud.ru выполняет программа на компьютере (как и прежде).
+
+Сервер — стандартная библиотека Python (ThreadingHTTPServer): каждый запрос обслуживается в своём потоке со своим
+подключением к базе.
+"""
+import hashlib
+import hmac
+import json
+import mimetypes
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlparse
+
+COOKIE = "cmweb"
+DEFAULT_PORT = 8912
+ACTOR = "Веб-версия"
+CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+MAX_BODY = 2 * 1024 * 1024
+MAX_FILE = 60 * 1024 * 1024
+
+
+def _db():
+    from .db import Database
+    from .paths import db_path
+    return Database(db_path())
+
+
+def log(text):
+    try:
+        from .paths import app_dir
+        with (app_dir() / "web.log").open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+    except Exception:  # noqa
+        pass
+
+
+# ====================================================================== настройки
+def cfg(db):
+    g = db.get_setting
+    try:
+        port = int(g("web_port", str(DEFAULT_PORT)) or DEFAULT_PORT)
+    except ValueError:
+        port = DEFAULT_PORT
+    return {"enabled": g("web_enabled", "0") == "1", "password": g("web_password", "") or "",
+            "tunnel": g("web_tunnel", "1") == "1", "lan": g("web_lan", "0") == "1", "port": port}
+
+
+def secret(db):
+    s = db.get_setting("web_secret", "")
+    if not s:
+        s = secrets.token_hex(16)
+        db.set_setting("web_secret", s)
+    return s
+
+
+def token(db):
+    """Значение cookie входа: зависит от пароля — после смены пароля прежние входы недействительны."""
+    pw = cfg(db)["password"]
+    return hmac.new(secret(db).encode(), ("v1:" + pw).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+# ====================================================================== туннель
+class Tunnel:
+    """Туннель Cloudflare (quick tunnel): адрес https://….trycloudflare.com к веб-серверу программы.
+
+    При обновлении и перезапуске программы туннель не закрывается: новая копия программы подхватывает уже работающий
+    cloudflared (сведения о нём — в cloudflared.json рабочей папки), поэтому адрес для телефона сохраняется. Новый адрес
+    появляется только после перезагрузки компьютера, сбоя туннеля или выключения веб-версии."""
+
+    def __init__(self, server):
+        self.server = server
+        self.proc = None
+        self.pid = 0
+        self.url = ""
+        self.error = ""
+        self._stop = threading.Event()
+        self._thread = None
+
+    @staticmethod
+    def exe_path():
+        from .paths import app_dir
+        return app_dir() / ("cloudflared.exe" if sys.platform == "win32" else "cloudflared")
+
+    @staticmethod
+    def _state_file():
+        from .paths import app_dir
+        return app_dir() / "cloudflared.json"
+
+    def _load_state(self):
+        try:
+            return json.loads(self._state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save_state(self):
+        try:
+            self._state_file().write_text(json.dumps({"pid": self.pid, "url": self.url, "port": self.server.port}),
+                                          encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _alive(pid):
+        """Процесс pid — работающий cloudflared."""
+        if not pid:
+            return False
+        try:
+            import psutil
+            p = psutil.Process(int(pid))
+            return p.is_running() and p.status() != psutil.STATUS_ZOMBIE and "cloudflared" in (p.name() or "").lower()
+        except Exception:  # noqa
+            return False
+
+    @staticmethod
+    def _terminate(pid):
+        try:
+            import psutil
+            p = psutil.Process(int(pid))
+            if "cloudflared" in (p.name() or "").lower():
+                p.terminate()
+                try:
+                    p.wait(5)
+                except Exception:  # noqa
+                    p.kill()
+        except Exception:  # noqa
+            pass
+
+    def _exe(self):
+        import shutil
+        path = self.exe_path()
+        if path.exists() and path.stat().st_size > 1_000_000:
+            return path
+        if sys.platform != "win32":
+            found = shutil.which("cloudflared")
+            if found:
+                return Path(found)
+            raise RuntimeError("cloudflared не установлен")
+        import requests
+        log("скачивание cloudflared")
+        self.error = "скачивается cloudflared для доступа из интернета…"
+        tmp = path.with_suffix(".part")
+        with requests.get(CLOUDFLARED_URL, stream=True, timeout=60) as r:
+            if r.status_code != 200:
+                raise RuntimeError(f"не удалось скачать cloudflared: ответ {r.status_code}")
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_content(1 << 16):
+                    if self._stop.is_set():
+                        raise RuntimeError("остановлено")
+                    f.write(chunk)
+        tmp.replace(path)
+        return path
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="Веб-версия: туннель")
+        self._thread.start()
+
+    def stop(self, keep=False):
+        """keep — оставить cloudflared работать (передача работы новой копии программы при обновлении)."""
+        self._stop.set()
+        p, self.proc = self.proc, None
+        pid, self.pid = self.pid, 0
+        if not keep:
+            if p is not None and p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(5)
+                except Exception:  # noqa
+                    try:
+                        p.kill()
+                    except Exception:  # noqa
+                        pass
+            elif pid:
+                self._terminate(pid)
+        self.url = ""
+
+    def _adopt(self):
+        """Подхватить туннель, оставленный прежней копией программы. Возвращает True, пока он работает."""
+        st = self._load_state()
+        pid, url = st.get("pid"), st.get("url") or ""
+        if not (pid and url and st.get("port") == self.server.port and self._alive(pid)):
+            if pid and self._alive(pid):
+                self._terminate(pid)              # туннель к другому порту или без адреса — закрыть
+            return False
+        self.pid, self.url, self.error = int(pid), url, ""
+        log(f"туннель прежней копии программы подхвачен: {url}")
+        self.server.announce(url, quiet=True)
+        while not self._stop.is_set() and self._alive(self.pid):
+            self._stop.wait(10)
+        if not self._stop.is_set():
+            self.url, self.pid = "", 0
+        return True
+
+    def _run(self):
+        backoff = 15
+        try:
+            self._adopt()
+        except Exception as ex:  # noqa
+            log(f"туннель: {ex}")
+        while not self._stop.is_set():
+            try:
+                exe = self._exe()
+                kw = {}
+                if sys.platform == "win32":
+                    # без чёрного окна; отдельная группа процессов — туннель переживает перезапуск программы
+                    kw["creationflags"] = 0x08000000 | 0x00000200
+                else:
+                    kw["start_new_session"] = True
+                # вывод — в файл, а не в канал: туннель продолжает работать и после завершения этой копии программы
+                logf = self._state_file().with_name("cloudflared.log")
+                with open(logf, "wb") as out:
+                    self.proc = subprocess.Popen(
+                        [str(exe), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.server.port}"],
+                        stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
+                self.pid = self.proc.pid
+                self.error = "туннель запускается…"
+                pos = 0
+                while self.proc is not None and self.proc.poll() is None:
+                    if self._stop.wait(1):
+                        return                    # остановка: процесс закрыт (или оставлен) в stop()
+                    try:
+                        with open(logf, "rb") as f:
+                            f.seek(pos)
+                            chunk = f.read()
+                    except OSError:
+                        continue
+                    pos += len(chunk)
+                    m = TUNNEL_RE.search(chunk.decode("utf-8", "replace"))
+                    if m and m.group(0) != self.url:
+                        self.url = m.group(0)
+                        self.error = ""
+                        backoff = 15
+                        self._save_state()
+                        self.server.announce(self.url)
+                if self.proc is not None:
+                    self.proc.wait()
+                self.url = ""
+                if not self._stop.is_set():
+                    self.error = "туннель остановился — перезапуск"
+            except Exception as ex:  # noqa
+                self.error = str(ex)
+                log(f"туннель: {ex}")
+            if self._stop.wait(backoff):
+                break
+            backoff = min(600, backoff * 2)
+
+
+# ====================================================================== сервер
+class WebServer:
+    """Веб-сервер программы. svc — служба программы (проверки дел запускаются через неё)."""
+
+    def __init__(self, svc=None):
+        self.svc = svc
+        self.httpd = None
+        self.port = 0
+        self.error = ""
+        self.tunnel = Tunnel(self)
+        self._fails = []
+        self._lock = threading.Lock()
+        self._gen = 0
+
+    # ---------------------------------------------------------------- управление
+    def status(self):
+        return {"running": self.httpd is not None, "port": self.port,
+                "local": f"http://localhost:{self.port}" if self.httpd is not None else "",
+                "url": self.tunnel.url, "error": self.error or self.tunnel.error}
+
+    def apply(self, db=None):
+        """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
+        db = db or _db()
+        c = cfg(db)
+        want = c["enabled"] and bool(c["password"].strip()) and c["tunnel"]
+        self.stop(keep_tunnel=want)          # работающий туннель подхватывается снова — адрес не меняется
+        if c["enabled"] and c["password"].strip():
+            self.start(c)
+            if c["tunnel"]:
+                self.tunnel.start()
+        elif c["enabled"]:
+            self.error = "не задан пароль для входа"
+        return self.status()
+
+    def start(self, c):
+        """Запуск в фоне. Пока порт занят (например, новая копия программы запущена, а прежняя ещё работает),
+        попытки повторяются каждые 5 секунд."""
+        with self._lock:
+            self._gen += 1
+            gen = self._gen
+        self.port = c["port"]
+        host = "0.0.0.0" if (c["lan"] or not c["tunnel"]) else "127.0.0.1"
+
+        def work():
+            for attempt in range(120):
+                if gen != self._gen:
+                    return
+                try:
+                    httpd = ThreadingHTTPServer((host, self.port), _handler(self))
+                    httpd.daemon_threads = True
+                except OSError as ex:
+                    self.error = f"порт {self.port} занят ({ex.strerror or ex}); повтор через 5 с"
+                    time.sleep(5)
+                    continue
+                with self._lock:
+                    if gen != self._gen:
+                        httpd.server_close()
+                        return
+                    self.httpd = httpd
+                self.error = ""
+                log(f"веб-сервер запущен: {host}:{self.port}")
+                try:
+                    httpd.serve_forever(poll_interval=0.5)
+                finally:
+                    httpd.server_close()
+                return
+        threading.Thread(target=work, daemon=True, name="Веб-версия").start()
+
+    def stop(self, keep_tunnel=False):
+        with self._lock:
+            self._gen += 1
+            httpd, self.httpd = self.httpd, None
+        self.tunnel.stop(keep=keep_tunnel)
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:  # noqa
+                pass
+        self.error = ""
+
+    def announce(self, url, quiet=False):
+        """Адрес туннеля: в общие настройки (его видит бот на любом из компьютеров); новый адрес — владельцу в Telegram."""
+        log(f"адрес для телефона: {url}")
+        try:
+            db = _db()
+            if db.get_setting("web_url", "") == url:
+                return
+            db.set_setting("web_url", url)
+            db.set_setting("web_url_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
+            if not quiet and db.get_setting("tg_token", ""):
+                from .tg_api import TgApi
+                api = TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
+                for u in db.tg_users():
+                    if u["role"] == "owner":
+                        try:
+                            api.send(u["user_id"], "🌐 <b>Мониторинг судебных дел — веб-версия</b>\n"
+                                                   f"Адрес для телефона: {url}\n"
+                                                   "Адрес меняется при перезапуске программы; актуальный — по команде /web.")
+                        except Exception:  # noqa
+                            pass
+        except Exception as ex:  # noqa
+            log(f"сообщение об адресе: {ex}")
+
+    # ---------------------------------------------------------------- вход
+    def check_login(self, db, password, now=None):
+        now = now or time.time()
+        self._fails = [t for t in self._fails if now - t < 600]
+        if len(self._fails) >= 8:
+            return None, "Слишком много попыток. Подождите 10 минут."
+        pw = cfg(db)["password"]
+        if not pw or not hmac.compare_digest(str(password or "").encode("utf-8"), pw.encode("utf-8")):
+            self._fails.append(now)
+            return None, "Неверный пароль"
+        return token(db), None
+
+    def authed(self, db, cookie_header):
+        c = SimpleCookie()
+        try:
+            c.load(cookie_header or "")
+        except Exception:  # noqa
+            return False
+        tok = c[COOKIE].value if COOKIE in c else ""
+        return bool(tok) and bool(cfg(db)["password"]) and hmac.compare_digest(tok, token(db))
+
+    # ---------------------------------------------------------------- проверка дел
+    def run_check(self, ids, source="веб-версия"):
+        """Запуск проверки через службу программы (в основном потоке); без службы — в фоне здесь."""
+        svc = self.svc
+        if svc is not None and hasattr(svc, "web_check"):
+            if getattr(svc, "_running_check", False):
+                return False
+            svc.web_check.emit(list(ids), source)
+            return True
+
+        def work():
+            from . import bot as botmod
+            try:
+                botmod.run_checks(ids, workers=3)
+            except Exception as ex:  # noqa
+                log(f"проверка: {ex}")
+        threading.Thread(target=work, daemon=True, name="Веб-версия: проверка").start()
+        return True
+
+    def check_running(self):
+        return bool(getattr(self.svc, "_running_check", False))
+
+
+# ====================================================================== обработчик запросов
+def _handler(server):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "CourtMonitor"
+
+        def log_message(self, *a):          # без журнала каждого запроса
+            pass
+
+        # ------------------------------------------------ ответы
+        def _send(self, code, body, ctype, headers=None):
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, code, obj, headers=None):
+            self._send(code, json.dumps(obj, ensure_ascii=False, default=str), "application/json; charset=utf-8", headers)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                raise ValueError("слишком большой запрос")
+            raw = self.rfile.read(n) if n else b""
+            try:
+                return json.loads(raw.decode("utf-8")) if raw else {}
+            except ValueError:
+                return {}
+
+        def _secure(self):
+            return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+        # ------------------------------------------------ GET
+        def do_GET(self):
+            u = urlparse(self.path)
+            p = u.path
+            if p in ("/", "/index.html"):
+                from .web_ui import PAGE
+                from . import __version__
+                return self._send(200, PAGE.replace("{{VERSION}}", __version__), "text/html; charset=utf-8")
+            if p == "/manifest.json":
+                return self._json(200, {"name": "Мониторинг судебных дел", "short_name": "Суды", "start_url": "/",
+                                        "display": "standalone", "background_color": "#f4f6fa", "theme_color": "#1f3a5f",
+                                        "icons": [{"src": "/icon.png", "sizes": "180x180", "type": "image/png"}]})
+            if p in ("/icon.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico"):
+                from .web_icon import png
+                return self._send(200, png(), "image/png", {"Cache-Control": "max-age=86400"})
+            db = _db()
+            if not server.authed(db, self.headers.get("Cookie")):
+                return self._send(401, "Требуется вход", "text/plain; charset=utf-8")
+            q = parse_qs(u.query)
+            if p == "/file":
+                return self._file(db, (q.get("p") or [""])[0], (q.get("dl") or [""])[0] == "1")
+            if p == "/act":
+                try:
+                    r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int((q.get("id") or ["0"])[0]),)).fetchone()
+                except ValueError:
+                    r = None
+                if r is None or not r["saved_path"]:
+                    return self._send(404, "Файл акта не сохранён на компьютере", "text/plain; charset=utf-8")
+                return self._file(db, r["saved_path"], False)
+            if p == "/ics":
+                from . import calendar_sync as CAL
+                return self._send(200, CAL.ics_bytes(db), "text/calendar; charset=utf-8",
+                                  {"Content-Disposition": "attachment; filename*=UTF-8''" + quote("Судебные дела.ics")})
+            return self._send(404, "Не найдено", "text/plain; charset=utf-8")
+
+        do_HEAD = do_GET
+
+        def _file(self, db, path, download):
+            from .mcp_server import _inside_case_folders
+            fp = Path(path)
+            if not path or not _inside_case_folders(db, fp):
+                return self._send(403, "Открыть можно только документы из папок дел", "text/plain; charset=utf-8")
+            if not fp.is_file():
+                return self._send(404, "Файл не найден", "text/plain; charset=utf-8")
+            if fp.stat().st_size > MAX_FILE:
+                return self._send(413, "Файл слишком большой для передачи на телефон", "text/plain; charset=utf-8")
+            ctype = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+            if fp.suffix.lower() == ".docx":
+                ctype = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            disp = ("attachment" if download else "inline") + "; filename*=UTF-8''" + quote(fp.name)
+            return self._send(200, fp.read_bytes(), ctype, {"Content-Disposition": disp})
+
+        # ------------------------------------------------ POST
+        def do_POST(self):
+            p = urlparse(self.path).path
+            try:
+                data = self._body()
+            except ValueError as ex:
+                return self._json(413, {"error": str(ex)})
+            db = _db()
+            if p == "/login":
+                tok, err = server.check_login(db, data.get("password"))
+                if err:
+                    time.sleep(1.0)
+                    return self._json(401 if "Неверный" in err else 429, {"error": err})
+                log("выполнен вход")
+                attrs = "; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" + ("; Secure" if self._secure() else "")
+                return self._json(200, {"ok": True}, {"Set-Cookie": f"{COOKIE}={tok}{attrs}"})
+            if p == "/logout":
+                return self._json(200, {"ok": True}, {"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0"})
+            if not p.startswith("/api/"):
+                return self._json(404, {"error": "не найдено"})
+            if not server.authed(db, self.headers.get("Cookie")):
+                return self._json(401, {"error": "auth"})
+            action = p[5:]
+            fn = API.get(action)
+            if fn is None:
+                return self._json(404, {"error": "неизвестное действие"})
+            try:
+                return self._json(200, fn(server, db, data or {}))
+            except (ValueError, KeyError) as ex:
+                return self._json(400, {"error": str(ex).strip("'")})
+            except Exception as ex:  # noqa
+                import traceback
+                log(f"{action}: " + traceback.format_exc())
+                return self._json(500, {"error": f"{type(ex).__name__}: {ex}"})
+    return H
+
+
+# ====================================================================== действия
+def _session():
+    from . import assistant as A
+    return A.Session(actor=ACTOR)
+
+
+def _case(db, a):
+    from .mcp_server import _find_case
+    return _find_case(db, {"case_id": a.get("id") or a.get("case_id"), "number": a.get("number")})
+
+
+def _change_kind(row):
+    try:
+        from .ui_main import change_kind
+        return change_kind(row)
+    except Exception:  # noqa
+        return row["kind"] if "kind" in row.keys() and row["kind"] else "Новое событие"
+
+
+def _kinds():
+    try:
+        from .ui_main import JOURNAL_KINDS, JOURNAL_HIDDEN_DEFAULT
+        return list(JOURNAL_KINDS), list(JOURNAL_HIDDEN_DEFAULT)
+    except Exception:  # noqa
+        return [], ["Сбой проверки", "Проверка восстановлена"]
+
+
+def a_overview(server, db, a):
+    from . import __version__
+    from . import calc236 as C
+    from .mcp_server import t_upcoming
+    t = C.totals(db)
+    planned = sum(t["planned"].values())
+    left = t.get("remaining", 0.0) or 0.0
+    cases = db.cases()
+    live = [c for c in cases if (c["state"] or "") != "Архив"]
+    failed = [c for c in live if c["monitored"] and c["check_status"] in ("error", "partial")]
+    last = max((c["last_checked"] or "" for c in cases), default="")
+    up = t_upcoming(db, {"days": int(a.get("days") or 14)})
+    hidden = set(_kinds()[1])
+    rows = db.conn.execute(
+        "SELECT changes.*, cases.number, cases.client FROM changes LEFT JOIN cases ON cases.id = changes.case_id "
+        "ORDER BY changes.id DESC LIMIT 60").fetchall()
+    recent = [{"when": r["detected_at"], "kind": _change_kind(r), "text": r["description"], "case_id": r["case_id"],
+               "number": r["number"], "client": r["client"]} for r in rows if _change_kind(r) not in hidden][:12]
+    by_case = []
+    for cid, v in t["cases"].items():
+        if v.get("remaining") or v.get("planned"):
+            c = db.case(cid)
+            if c is not None:
+                by_case.append({"case_id": cid, "number": c["number"], "client": c["client"],
+                                "remaining": v.get("remaining") or 0, "planned": v.get("planned") or 0})
+    by_case.sort(key=lambda x: -(x["remaining"] + x["planned"]))
+    return {"version": __version__, "now": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "money": {"remaining": left, "planned": planned, "remaining_text": C.money(left), "planned_text": C.money(planned),
+                      "cases": by_case[:40]},
+            "cases_total": len(cases), "cases_live": len(live), "failed": len(failed), "last_checked": last,
+            "checking": server.check_running(), "hearings": up["hearings"], "deadlines": up["deadlines"],
+            "recent": recent, "mos_lk_last": db.get_setting("mos_lk_last", ""), "gas_last": db.get_setting("gas_last", "")}
+
+
+def a_cases(server, db, a):
+    from .constants import CASE_STATES
+    from .mcp_server import t_list_cases
+    r = t_list_cases(db, {"query": a.get("query") or "", "state": a.get("state") or "active", "group": a.get("group") or "",
+                          "limit": int(a.get("limit") or 500)})
+    extra = {c["id"]: c for c in db.cases()}
+    for x in r["cases"]:
+        c = extra.get(x["case_id"])
+        if c is not None:
+            x["check_status"] = c["check_status"]
+            x["monitored"] = bool(c["monitored"])
+    r["groups"] = [g["name"] for g in db.case_groups()]
+    r["states"] = list(CASE_STATES)
+    return r
+
+
+def a_case(server, db, a):
+    from .assistant import EDITABLE
+    from .constants import CASE_STATES, CATEGORIES, INSTANCES
+    from .mcp_server import t_get_case
+    c = _case(db, a)
+    d = t_get_case(db, {"case_id": c["id"], "events": int(a.get("events") or 300)})
+    d["monitored"] = bool(c["monitored"])
+    d["check_status"] = c["check_status"]
+    d["editable"] = {k: v for k, v in EDITABLE.items() if k not in ("folder",)}
+    d["values"] = {k: c[k] for k in EDITABLE if k in c.keys() and k != "folder"}
+    d["states"], d["instances"], d["categories"] = list(CASE_STATES), list(INSTANCES), list(CATEGORIES)
+    d["all_groups"] = [g["name"] for g in db.case_groups()]
+    d["changes"] = [{"when": r["detected_at"], "kind": _change_kind(r), "text": r["description"]}
+                    for r in db.conn.execute("SELECT * FROM changes WHERE case_id = ? ORDER BY id DESC LIMIT 100",
+                                             (c["id"],)).fetchall()]
+    return d
+
+
+def a_case_sums(server, db, a):
+    from . import sums
+    return sums.get_sums(db, _case(db, a))
+
+
+def a_case_parties(server, db, a):
+    from .mcp_server import t_case_parties
+    return t_case_parties(db, {"case_id": _case(db, a)["id"]})
+
+
+def a_case_files(server, db, a):
+    from .mcp_server import t_case_files
+    c = _case(db, a)
+    try:
+        r = t_case_files(db, {"case_id": c["id"]})
+    except Exception as ex:  # noqa
+        return {"folder": "", "files": [], "error": str(ex)}
+    skip = ("_ОПИСЬ", "_опись")
+    r["files"] = [f for f in r["files"] if not any(s in f["name"] for s in skip)]
+    return r
+
+
+def a_case_brief(server, db, a):
+    from . import casebrief as CB
+    c = _case(db, a)
+    p = CB.existing_brief(c)
+    if p is None:
+        return {"brief": "", "note": "Сводка «Анализ дела» по этому делу ещё не подготовлена."}
+    body, _reg = CB.split(p.read_text(encoding="utf-8", errors="replace"))
+    return {"brief": body, "file": str(p), "modified": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
+
+
+def a_case_contacts(server, db, a):
+    from .mcp_server import t_court_contacts
+    return t_court_contacts(db, {"case_id": _case(db, a)["id"]})
+
+
+def a_read_act(server, db, a):
+    from .mcp_server import t_read_act
+    return t_read_act(db, {"act_id": int(a["act_id"])})
+
+
+def a_read_file(server, db, a):
+    from .mcp_server import t_read_file
+    return t_read_file(db, {"path": a.get("path") or ""})
+
+
+def a_changes(server, db, a):
+    kinds, hidden_default = _kinds()
+    hidden = set(a["hidden"]) if isinstance(a.get("hidden"), list) else set(hidden_default)
+    days = int(a.get("days") or 7)
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    q = ("SELECT changes.*, cases.number, cases.client, courts.name AS court_name FROM changes "
+         "LEFT JOIN cases ON cases.id = changes.case_id LEFT JOIN courts ON courts.id = cases.court_id "
+         "WHERE changes.detected_at >= ? ORDER BY changes.detected_at DESC, changes.id DESC LIMIT 2000")
+    text = (a.get("query") or "").lower().strip()
+    out = []
+    for r in db.conn.execute(q, (since,)).fetchall():
+        k = _change_kind(r)
+        if k in hidden:
+            continue
+        if text and text not in " ".join(str(r[x] or "") for x in ("description", "number", "client", "court_name")).lower():
+            continue
+        out.append({"when": r["detected_at"], "kind": k, "text": r["description"], "case_id": r["case_id"],
+                    "number": r["number"], "client": r["client"], "court": r["court_name"]})
+    return {"kinds": kinds, "hidden_default": hidden_default, "hidden": sorted(hidden), "items": out[:500],
+            "total": len(out)}
+
+
+def a_deadlines(server, db, a):
+    from . import deadlines as DL
+    days = int(a.get("days") or 60)
+    return {"items": [{"deadline_id": r["id"], "due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]),
+                       "title": r["title"], "case_id": r["case_id"], "number": r["number"], "court": r["court_name"],
+                       "client": r["client"], "basis": r["basis"], "note": r["note"]}
+                      for r in DL.open_deadlines(db, days)]}
+
+
+def a_writs(server, db, a):
+    from .mcp_server import t_writs
+    return t_writs(db, {})
+
+
+def a_plan(server, db, a):
+    from .mcp_server import t_hearing_plan
+    return t_hearing_plan(db, {"days": int(a.get("days") or 14)})
+
+
+def a_gas(server, db, a):
+    from .mcp_server import t_list_gas_appeals
+    return t_list_gas_appeals(db, {"query": a.get("query") or "", "limit": 300})
+
+
+def a_moslk(server, db, a):
+    from .mcp_server import t_list_mos_lk
+    return {"docs": t_list_mos_lk(db, {"kind": "docs", "limit": 200}),
+            "access": t_list_mos_lk(db, {"kind": "access", "limit": 200}), "last": db.get_setting("mos_lk_last", "")}
+
+
+def a_stale(server, db, a):
+    from .mcp_server import t_stale_requests
+    r = t_stale_requests(db, {})
+    return {"total": r.get("total", len(r.get("items") or [])),
+            "items": [{"source": x.get("source"), "number": x.get("number"), "filed": x.get("filed"), "court": x.get("court"),
+                       "case_number": x.get("case_number"), "case_id": x.get("case_id"), "status": x.get("status"),
+                       "days": x.get("days_in_status"), "problem": x.get("problem"), "template": x.get("template")}
+                      for x in r.get("items") or []]}
+
+
+def a_courts(server, db, a):
+    from .mcp_server import t_find_court
+    return t_find_court(db, {"query": a.get("query") or ""})
+
+
+def a_court_contacts(server, db, a):
+    from .mcp_server import t_court_contacts
+    return t_court_contacts(db, {"court": a.get("court") or "", "query": a.get("query") or ""})
+
+
+def a_search_files(server, db, a):
+    from .mcp_server import t_search_files
+    if not (a.get("query") or "").strip():
+        raise ValueError("введите текст для поиска")
+    args = {"query": a["query"].strip(), "limit": 30, "time_budget": 15}
+    if a.get("case_id"):
+        args["case_id"] = a["case_id"]
+    return t_search_files(db, args)
+
+
+def a_calc236(server, db, a):
+    from .mcp_server import t_calc236
+    args = {k: a[k] for k in ("amount", "due", "until", "date_from", "date_to") if a.get(k) not in (None, "")}
+    for k in ("due", "until", "date_from", "date_to"):
+        if args.get(k) and re.match(r"^\d{2}\.\d{2}\.\d{4}$", args[k]):
+            args[k] = datetime.strptime(args[k], "%d.%m.%Y").date().isoformat()
+    if args.get("amount"):
+        from . import calc236 as C
+        args["amount"] = C.kop(args["amount"]) / 100
+    if args.get("until"):
+        args["until"] = datetime.strptime(args["until"], "%Y-%m-%d").date()
+    return t_calc236(db, args)
+
+
+def a_overview_program(server, db, a):
+    """Состояние программы — по-русски, со ссылками на дела."""
+    from . import assistant as A
+    o = A.program_overview(db)
+
+    def cases(ids):
+        out = []
+        for i in ids:
+            c = db.case(i)
+            if c is not None:
+                out.append({"case_id": i, "title": c["client"] or c["number"] or str(i), "note": c["number"] or ""})
+        return out
+    sec = [{"title": "Сбои проверки", "items": [{"case_id": x["case_id"], "title": x["number"] or str(x["case_id"]),
+                                                 "note": x.get("error") or ""} for x in o.get("check_failures") or []]},
+           {"title": "Дела без доверителя", "items": cases(o.get("not_archived_without_client") or [])},
+           {"title": "Дела без ссылки на сайт суда", "items": cases(o.get("not_archived_without_link_to_site") or [])},
+           {"title": "Дела не отслеживаются", "items": cases(o.get("not_archived_not_monitored") or [])}]
+    facts = [["Версия программы", o.get("version")], ["Дел всего", o.get("cases_total")]]
+    facts += [[f"— {k}", v] for k, v in (o.get("cases_by_state") or {}).items()]
+    facts += [["Рассмотрены, но не в архиве", o.get("considered_but_not_archived")],
+              ["Просроченные невыполненные сроки", o.get("overdue_open_deadlines")],
+              ["Последнее изменение", o.get("last_change_detected")],
+              ["Дел с суммами", (o.get("sums") or {}).get("cases_with_sums")],
+              ["Групп дел", len(o.get("groups") or [])],
+              ["Последнее чтение ГАС «Правосудие»", db.get_setting("gas_last", "")],
+              ["Последнее чтение кабинета mos-gorsud.ru", db.get_setting("mos_lk_last", "")]]
+    return {"facts": [f for f in facts if f[1] not in (None, "")], "sections": sec}
+
+
+# ---------------------------------------------------------------- изменения
+def a_add_note(server, db, a):
+    c = _case(db, a)
+    text = (a.get("text") or "").strip()
+    if not text:
+        raise ValueError("пустое примечание")
+    stamp = datetime.now().strftime("%d.%m.%Y")
+    notes = ((c["notes"] or "").rstrip() + f"\n{stamp}: {text}").strip()
+    db.update_case_fields(c["id"], notes=notes)
+    db.add_change(c["id"], f"{ACTOR}: добавлено примечание «{text[:200]}»", "Изменено вручную")
+    return {"ok": True, "notes": notes}
+
+
+def a_add_deadline(server, db, a):
+    from . import deadlines as DL
+    c = _case(db, a)
+    title = (a.get("title") or "").strip()
+    due = DL.parse_date(a.get("due_date") or "")
+    if not title or due is None:
+        raise ValueError("укажите название срока и дату его окончания (ДД.ММ.ГГГГ)")
+    db.conn.execute(
+        "INSERT INTO deadlines(case_id, kind, title, base_date, due_date, basis, auto, done, note, created_at) "
+        "VALUES (?,?,?,?,?,?,0,0,?,?)",
+        (c["id"], "manual", title, "", due.isoformat(), (a.get("basis") or "").strip() or "внесён в веб-версии",
+         (a.get("note") or "").strip(), datetime.now().strftime("%Y-%m-%d %H:%M")))
+    db.conn.commit()
+    db.add_change(c["id"], f"{title}: срок истекает {DL.fmt(due)} (внесён в веб-версии)", "Процессуальный срок")
+    return {"ok": True}
+
+
+def a_deadline_done(server, db, a):
+    r = db.conn.execute("SELECT * FROM deadlines WHERE id = ?", (int(a["deadline_id"]),)).fetchone()
+    if r is None:
+        raise ValueError("срок не найден")
+    done = 1 if a.get("done", True) else 0
+    db.conn.execute("UPDATE deadlines SET done = ? WHERE id = ?", (done, r["id"]))
+    db.conn.commit()
+    db.add_change(r["case_id"], f"{r['title']}: срок отмечен {'выполненным' if done else 'невыполненным'} (веб-версия)",
+                  "Процессуальный срок")
+    return {"ok": True, "done": bool(done)}
+
+
+def a_update_case(server, db, a):
+    fields = dict(a.get("fields") or {})
+    fields.pop("folder", None)          # папку дела можно указать только в окне программы
+    c = _case(db, a)
+    return _session().update_case(db, {"case_id": c["id"], "fields": fields})
+
+
+def a_set_groups(server, db, a):
+    c = _case(db, a)
+    return _session().set_groups(db, {"case_id": c["id"], "add": a.get("add") or [], "remove": a.get("remove") or []})
+
+
+def a_plan_item(server, db, a):
+    from .mcp_server import t_plan_item
+    return t_plan_item(db, {k: a[k] for k in ("item_id", "done", "text", "delete") if k in a})
+
+
+def a_add_plan_item(server, db, a):
+    from . import plan as PL
+    c = _case(db, a)
+    text = (a.get("text") or "").strip()
+    if not text:
+        raise ValueError("пустой пункт")
+    PL.set_plan(db, c["id"], PL.fmt(c["next_hearing"]), [{"kind": a.get("kind") or "Иное", "text": text,
+                                                           "due": a.get("due") or ""}], replace=False,
+                source=PL.MANUAL)
+    db.add_change(c["id"], f"{ACTOR}: в план к заседанию добавлен пункт «{text[:150]}»", "План")
+    return {"ok": True}
+
+
+def a_add_receipt(server, db, a):
+    from . import calc236 as C
+    c = _case(db, a)
+    amount = C.kop(a.get("amount"))
+    if not amount or amount <= 0:
+        raise ValueError("укажите полученную сумму")
+    d = a.get("date") or datetime.now().date().isoformat()
+    if re.match(r"^\d{2}\.\d{2}\.\d{4}$", d):
+        d = datetime.strptime(d, "%d.%m.%Y").date().isoformat()
+    C.save_receipt(db, c["id"], {"paid_date": d, "amount_kop": amount, "way": (a.get("way") or "").strip(),
+                                 "note": (a.get("note") or "").strip(), "source": "веб"})
+    db.add_change(c["id"], f"{ACTOR}: внесено получение {C.rub_kop(amount)} ₽ от {datetime.fromisoformat(d):%d.%m.%Y}",
+                  "Суммы")
+    return {"ok": True}
+
+
+def a_delete_receipt(server, db, a):
+    from . import calc236 as C
+    c = _case(db, a)
+    rid = int(a["receipt_id"])
+    if rid not in {r["id"] for r in C.receipts(db, c["id"])}:
+        raise ValueError("получение не относится к этому делу")
+    C.delete_receipt(db, rid)
+    db.add_change(c["id"], f"{ACTOR}: удалена запись о получении", "Суммы")
+    return {"ok": True}
+
+
+def a_set_writ(server, db, a):
+    from .mcp_server import t_set_writ
+    keys = ("writ_id", "case_id", "kind", "requested", "request_way", "request_ref", "issued", "number_writ",
+            "recipient", "sent", "received", "note", "delete")
+    args = {k: a[k] for k in keys if k in a}
+    if a.get("writ_id") and a.get("number_writ") is not None:
+        args["number"] = args.pop("number_writ")
+    return t_set_writ(db, args)
+
+
+def a_check(server, db, a):
+    if a.get("case_id"):
+        c = _case(db, a)
+        ids, what = [c["id"]], f"дела {c['number'] or c['id']}"
+    else:
+        ids = [c["id"] for c in db.cases() if c["monitored"]]
+        what = f"дел: {len(ids)}"
+    if not ids:
+        raise ValueError("нет дел для проверки")
+    if not server.run_check(ids):
+        raise ValueError("уже идёт проверка дел — повторите через несколько минут")
+    return {"ok": True, "note": f"Запущена проверка {what}. Изменения появятся в журнале."}
+
+
+def a_add_case(server, db, a):
+    url = (a.get("url") or "").strip()
+    if not re.match(r"^https?://", url):
+        raise ValueError("укажите ссылку на карточку дела на сайте суда (sudrf.ru, mos-gorsud.ru)")
+    client, status = (a.get("client") or "").strip(), (a.get("status") or "").strip()
+
+    def work():
+        from . import batch
+        d = _db()
+        try:
+            res = batch.add_many(d, [{"url": url, "client": client, "status": status}],
+                                 {"status": status, "client": client, "monitored": True})
+            text = batch.summary(res)
+            cid = res[0][4] if res and res[0] else None
+            d.add_change(cid, f"{ACTOR}: добавление дела по ссылке — {text}", "Сведения о деле")
+        except Exception as ex:  # noqa
+            log(f"добавление дела: {ex}")
+            d.add_change(None, f"{ACTOR}: не удалось добавить дело по ссылке {url}: {ex}", "Ошибка")
+    threading.Thread(target=work, daemon=True, name="Веб-версия: добавление дела").start()
+    return {"ok": True, "note": "Дело добавляется: сведения загружаются с сайта суда. Результат — в журнале изменений."}
+
+
+def a_delete_case(server, db, a):
+    if not a.get("confirm"):
+        raise ValueError("подтвердите удаление")
+    c = _case(db, a)
+    db.delete_case(c["id"])
+    db.add_change(None, f"{ACTOR}: удалено дело {c['number'] or c['id']} ({c['court_name'] or ''}); файлы в папке дела "
+                        "не удалены", "Изменено вручную")
+    return {"ok": True}
+
+
+API = {name[2:]: fn for name, fn in globals().items() if name.startswith("a_") and callable(fn)}

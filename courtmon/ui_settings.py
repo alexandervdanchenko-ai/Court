@@ -269,6 +269,53 @@ class SettingsTab(QWidget):
         self.svc.synced.connect(lambda _r: self._sync_state())
         self._sync_state()
 
+        # --- веб-версия для телефона ---
+        from . import web as WEB
+        wc = WEB.cfg(db)
+        gw = QGroupBox("Веб-версия для телефона (iPhone) — доступ к программе из любого места"); fw = QFormLayout(gw)
+        self.web_on = QCheckBox("Включить веб-версию программы на этом компьютере")
+        self.web_on.setChecked(wc["enabled"])
+        fw.addRow("", self.web_on)
+        self.web_pw = QLineEdit(wc["password"]); self.web_pw.setEchoMode(QLineEdit.Password)
+        self.web_pw.setPlaceholderText("пароль для входа с телефона (не короче 8 знаков)")
+        pwl = QHBoxLayout(); pwl.addWidget(self.web_pw, 1)
+        b_show = QPushButton("Показать"); b_show.setCheckable(True)
+        b_show.toggled.connect(lambda on: self.web_pw.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        pwl.addWidget(b_show)
+        fw.addRow("Пароль:", pwl)
+        self.web_tunnel = QCheckBox("Доступ из интернета (туннель Cloudflare: бесплатно, без настройки роутера)")
+        self.web_tunnel.setChecked(wc["tunnel"])
+        fw.addRow("", self.web_tunnel)
+        self.web_lan = QCheckBox("Также доступ из домашней сети по адресу компьютера")
+        self.web_lan.setChecked(wc["lan"])
+        fw.addRow("", self.web_lan)
+        self.web_port = QLineEdit(str(wc["port"])); self.web_port.setMaximumWidth(90)
+        fw.addRow("Порт:", self.web_port)
+        self.web_url = QLineEdit(db.get_setting("web_url", "") if wc["enabled"] else ""); self.web_url.setReadOnly(True)
+        self.web_url.setPlaceholderText("адрес появится после запуска")
+        fw.addRow("Адрес:", self.web_url)
+        self.web_state = QLabel("")
+        fw.addRow("", self.web_state)
+        wb = QHBoxLayout()
+        b_wa = QPushButton("Применить"); b_wa.clicked.connect(self.web_apply)
+        b_wc = QPushButton("Скопировать адрес"); b_wc.clicked.connect(self.web_copy)
+        b_wo = QPushButton("Открыть в браузере"); b_wo.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(self.web_url.text() or self.svc.web.status().get("local") or "")))
+        wb.addWidget(b_wa); wb.addWidget(b_wc); wb.addWidget(b_wo); wb.addStretch()
+        fw.addRow("", wb)
+        whint = QLabel("В веб-версии доступно всё, кроме настроек: дела и карточки дел, журнал, сроки, суммы, "
+                       "исполнительные листы, план к заседаниям, файлы дел, ГАС «Правосудие», Мосгорсуд, телефоны судов, "
+                       "калькулятор, проверка и добавление дел. Работает, пока программа запущена на этом компьютере. "
+                       "Адрес присылает Telegram-бот (команда /web); он сохраняется при обновлении программы и меняется "
+                       "после перезагрузки компьютера. На iPhone: открыть адрес в Safari → «Поделиться» → "
+                       "«На экран „Домой“». Включайте веб-версию на одном компьютере.")
+        whint.setWordWrap(True)
+        fw.addRow("", whint)
+        lay.addWidget(gw)
+        from PySide6.QtCore import QTimer
+        self._web_timer = QTimer(self); self._web_timer.timeout.connect(self._web_status); self._web_timer.start(3000)
+        self._web_status()
+
         # --- календарь по ссылке (без Apple ID) ---
         from . import calendar_sync as CAL
         g9 = QGroupBox("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
@@ -616,6 +663,48 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "Календарь по ссылке", str(ex)); return
         self.feed_link.setText(url)
         QMessageBox.information(self, "Календарь по ссылке", "Календарь опубликован. Ссылка:\n\n" + url + "\n\n" + CAL.IPHONE_HOWTO)
+
+    def _web_save(self):
+        self.db.set_setting("web_enabled", "1" if self.web_on.isChecked() else "0")
+        self.db.set_setting("web_password", self.web_pw.text().strip())
+        self.db.set_setting("web_tunnel", "1" if self.web_tunnel.isChecked() else "0")
+        self.db.set_setting("web_lan", "1" if self.web_lan.isChecked() else "0")
+        port = self.web_port.text().strip()
+        self.db.set_setting("web_port", port if port.isdigit() and 1024 <= int(port) <= 65000 else "8912")
+
+    def web_apply(self):
+        if self.web_on.isChecked() and len(self.web_pw.text().strip()) < 8:
+            QMessageBox.warning(self, "Веб-версия", "Задайте пароль для входа не короче 8 знаков: по адресу веб-версии "
+                                                     "страница входа открывается из интернета.")
+            return
+        self._web_save()
+        self.web_state.setText("применяется…")
+        self.svc.web_apply()
+        self._web_status()
+
+    def _web_status(self):
+        try:
+            st = self.svc.web.status()
+        except Exception:  # noqa
+            return
+        if not self.web_on.isChecked() and not st.get("running"):
+            self.web_state.setText("выключена"); return
+        url = st.get("url") or ""
+        if url and self.web_url.text() != url:
+            self.web_url.setText(url)
+        parts = []
+        if st.get("running"):
+            parts.append(f"работает на этом компьютере: {st.get('local')}")
+        if st.get("error"):
+            parts.append(st["error"])
+        elif self.web_tunnel.isChecked() and not url and st.get("running"):
+            parts.append("туннель запускается…")
+        self.web_state.setText("; ".join(parts) or "не запущена")
+
+    def web_copy(self):
+        from PySide6.QtGui import QGuiApplication
+        if self.web_url.text():
+            QGuiApplication.clipboard().setText(self.web_url.text())
 
     def feed_copy(self):
         from PySide6.QtGui import QGuiApplication

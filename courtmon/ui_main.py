@@ -1982,6 +1982,8 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self._quit = True
+        # при передаче работы новой копии (обновление, перезапуск) туннель веб-версии не закрывается — адрес сохраняется
+        self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
         self.svc.stop_bot()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()

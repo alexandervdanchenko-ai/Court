@@ -59,6 +59,7 @@ class Service(QObject):
     deadlines_done = Signal()     # сроки пересчитаны
     synced = Signal(dict)         # совместная работа: применены изменения с других компьютеров
     _sync_result = Signal(dict)   # внутреннее: результат цикла синхронизации (из фонового потока)
+    web_check = Signal(list, str)  # веб-версия: запустить проверку дел (из потока веб-сервера)
 
     def __init__(self, db):
         super().__init__()
@@ -101,6 +102,26 @@ class Service(QObject):
             app = QCoreApplication.instance()
             if app is not None:
                 app.aboutToQuit.connect(self._sync_leave)
+                app.aboutToQuit.connect(self.web_stop)
+        except Exception:  # noqa
+            pass
+        # веб-версия (телефон): запуск по настройкам через несколько секунд после старта программы
+        from . import web as webmod
+        self.web = webmod.WebServer(self)
+        self.web_check.connect(lambda ids, source: self.run_check(ids, source=source))
+        if db.get_setting("web_enabled", "0") == "1":
+            QTimer.singleShot(3000, self.web_apply)
+
+    def web_apply(self):
+        try:
+            return self.web.apply()
+        except Exception as ex:  # noqa — сбой веб-версии не должен мешать работе программы
+            botmod.log(f"Веб-версия: {ex}")
+            return self.web.status()
+
+    def web_stop(self):
+        try:
+            self.web.stop(keep_tunnel=getattr(self, "web_keep_tunnel", False))
         except Exception:  # noqa
             pass
 
