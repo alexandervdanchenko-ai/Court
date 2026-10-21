@@ -169,7 +169,8 @@ class _W:
     WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_CLOSE = 0x000C, 0x000D, 0x000E, 0x0010
     WM_COMMAND, BM_CLICK, WM_MDIGETACTIVE, WM_MDIACTIVATE = 0x0111, 0x00F5, 0x0229, 0x0222
     ID_EDIT_SELECT_ALL, ID_EDIT_COPY = 0xE12A, 0xE122
-    VK = {"tab": 0x09, "enter": 0x0D, "down": 0x28, "home": 0x24, "ctrl": 0x11, "alt": 0x12, "a": 0x41, "c": 0x43}
+    VK = {"tab": 0x09, "enter": 0x0D, "down": 0x28, "home": 0x24, "ctrl": 0x11, "alt": 0x12, "a": 0x41, "c": 0x43,
+          "f24": 0x87}
 
     def __init__(self):
         if sys.platform != "win32":
@@ -277,7 +278,9 @@ class _W:
         me = self.k.GetCurrentThreadId()
         fg = self.u.GetWindowThreadProcessId(self.u.GetForegroundWindow(), None)
         tg = self.u.GetWindowThreadProcessId(h, None)
-        self.key("alt")                              # разрешение Windows на смену переднего окна
+        # разрешение Windows на смену переднего окна — любой ввод с клавиатуры; F24 (не Alt: Alt раскрывает главное
+        # меню КонсультантПлюс) — клавиши F24 на клавиатурах нет, программы её не обрабатывают
+        self.key("f24")
         self.u.AttachThreadInput(me, fg, True)
         self.u.AttachThreadInput(me, tg, True)
         ok = bool(self.u.SetForegroundWindow(h))

@@ -28,7 +28,7 @@ def preload(include_ui=True):
     # стандартные модули, которые программа подгружает «лениво»
     for name in ("sqlite3", "json", "zipfile", "hashlib", "html", "concurrent.futures", "xml.etree.ElementTree",
                  "email", "csv", "docx", "pypdf", "bs4", "lxml", "requests", "websocket",
-                 "grpc", "grpc_tools.protoc", "google.protobuf.json_format", "google.protobuf.descriptor_pool",
+                 "ctypes", "ctypes.wintypes", "grpc", "grpc_tools.protoc", "google.protobuf.json_format", "google.protobuf.descriptor_pool",
                  "google.protobuf.message_factory", "google.protobuf.descriptor_pb2"):
         try:
             importlib.import_module(name)
