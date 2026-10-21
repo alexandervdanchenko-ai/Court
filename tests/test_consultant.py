@@ -218,7 +218,7 @@ def test_window(server, monkeypatch, tmp_path):
     t0 = time.time()
     while not w.docs and time.time() - t0 < 20:
         app.processEvents(); time.sleep(0.02)
-    assert w.table.rowCount() == 3 and "Налоговый кодекс" in w.table.item(0, 1).text()
+    assert w.table.rowCount() == 3 and "Налоговый кодекс" in w.table.item(0, 2).text()
     assert "налогом" in w.view.toPlainText() and "параграф 418" in w.view.toPlainText()
     w.copy_citation()
     assert QApplication.clipboard().text().endswith("// СПС КонсультантПлюс")

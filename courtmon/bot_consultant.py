@@ -24,25 +24,45 @@ def _mark(text, marks):
     return s
 
 
+SECTION_WORDS = {"закон": "law", "законодательство": "law", "суд": "court", "практика": "court",
+                 "адм": "admin", "консультации": "consult", "конс": "consult", "формы": "forms", "форма": "forms"}
+
+
+def split_section(query):
+    """«/kp практика сверхурочная работа» → ('court', 'сверхурочная работа')."""
+    head, _, rest = (query or "").strip().partition(" ")
+    sec = SECTION_WORDS.get(head.lower().rstrip(":"))
+    return (sec, rest.strip()) if sec and rest.strip() else ("all", (query or "").strip())
+
+
 def search_text(db, query):
     from . import consultant as C
     query = (query or "").strip()
     if not query:
         return ("Поиск в КонсультантПлюс: <code>/kp текст запроса</code>\nНапример: <code>/kp ст. 236 ТК РФ</code>. "
-                "Ответьте на это сообщение текстом запроса.")
+                "Раздел — первым словом: <code>/kp практика сверхурочная работа</code> (также закон, консультации, "
+                "формы). Ответьте на это сообщение текстом запроса.")
+    section, query = split_section(query)
     try:
-        docs = C.search(C.settings(db), query, limit=LIMIT)
+        docs, source = C.search_any(db, query, section=section, limit=LIMIT)
     except C.ConsultantError as ex:
         return f"КонсультантПлюс: {html.escape(str(ex))}"
     if not docs:
         return f"КонсультантПлюс: по запросу «{html.escape(query)}» ничего не найдено."
-    lines = [f"<b>КонсультантПлюс: «{html.escape(query)}»</b>"]
+    lines = [f"<b>КонсультантПлюс: «{html.escape(query)}»</b>"
+             + (" <i>(флешка, без интернета)</i>" if source == "local" else "")]
     for i, d in enumerate(docs, 1):
         lines.append("")
+        if d.kind:
+            lines.append(f"<i>{html.escape(d.kind)}</i>")
         name = html.escape(d.name)
         lines.append(f"{i}. <a href=\"{html.escape(d.link)}\">{name}</a>" if d.link else f"{i}. {name}")
         if d.edition:
             lines.append(f"<i>{html.escape(d.edition)}</i>")
+        if d.status:
+            lines.append(f"⚠️ {html.escape(d.status)}")
+        if d.annotation.get("Решение"):
+            lines.append("Решение: " + html.escape(d.annotation["Решение"][:400]))
         if d.quotes:
             q = d.quotes[0]
             lines.append(_mark(q.text, q.marks))

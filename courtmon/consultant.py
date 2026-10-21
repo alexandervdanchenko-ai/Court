@@ -341,6 +341,13 @@ class Doc:
     quotes: list = field(default_factory=list)
     contents: str = ""
     raw: dict = field(default_factory=dict)
+    # сведения локальной версии (КонсультантПлюс на флешке)
+    origin: str = "api"                       # api — через API, local — КонсультантПлюс на флешке
+    kind: str = ""                            # «Готовое решение», «Вопрос», «Путеводитель…»
+    status: str = ""                          # «Документ утратил силу или отменен» и т.п.
+    annotation: dict = field(default_factory=dict)   # аннотация практики: категория спора, требования, решение
+    uid: str = ""
+    index: int = None                         # номер в списке результатов (для открытия документа)
 
     @property
     def link(self):
@@ -359,8 +366,9 @@ class Doc:
         return " ".join(x.strip() for x in (self.title or "").split("\n")[1:] if x.strip())
 
     def as_dict(self, quotes=True):
-        d = {"title": self.title, "bank": self.bank, "doc_num": self.num, "par_num": self.par, "label": self.label,
-             "link": self.link}
+        d = {"index": self.index, "kind": self.kind, "title": self.title, "status": self.status,
+             "bank": self.bank, "doc_num": self.num, "par_num": self.par, "label": self.label,
+             "link": self.link, "annotation": self.annotation or None, "uid": self.uid, "origin": self.origin}
         if quotes and self.quotes:
             d["quotes"] = [{"par": q.par, "text": q.text} for q in self.quotes]
         if self.contents:
@@ -452,3 +460,50 @@ def citation(doc: Doc) -> str:
     if doc.edition:
         s += f" {doc.edition}"
     return s + " // СПС КонсультантПлюс"
+
+
+# ---------------------------------------------------------------- выбор источника: API или КонсультантПлюс на флешке
+MODES = {"auto": "Автоматически: API, а без интернета или без API — КонсультантПлюс на флешке",
+         "api": "Только API КонсультантПлюс (нужен интернет)",
+         "local": "Только КонсультантПлюс на флешке (без интернета)"}
+
+
+def mode(db) -> str:
+    m = (db.get_setting("cons_mode", "") if db is not None else "") or "auto"
+    return m if m in MODES else "auto"
+
+
+def from_local(it: dict) -> Doc:
+    title = it.get("title", "") + (("\n" + it["source"]) if it.get("source") else "")
+    return Doc(title=title, origin="local", kind=it.get("kind", ""), status=it.get("status", ""),
+               annotation=dict(it.get("annotation") or {}), uid=it.get("uid", ""), index=it.get("index"),
+               quotes=[Quote(text=it["snippet"])] if it.get("snippet") else [])
+
+
+def search_any(db, query, section="all", limit=10, source=None):
+    """Поиск через API или в КонсультантПлюс на флешке. Возвращает (документы, источник: api|local).
+    section (только для флешки): all, law, admin, court, consult, forms."""
+    src = source if source in MODES else mode(db)
+    try:
+        cfg = settings(db)
+    except AttributeError:                      # без базы (проверки) — API не настроен
+        cfg = Settings()
+    errors = []
+    if src in ("auto", "api"):
+        usable = cfg.configured and any(Path(cfg.proto_dir).glob("*.proto")) if cfg.proto_dir else False
+        if usable or src == "api":
+            try:
+                return search(cfg, query, limit=limit), "api"
+            except ConsultantError as ex:
+                if src == "api":
+                    raise
+                errors.append(f"API: {ex}")
+    if src in ("auto", "local"):
+        from . import kplus_local as KL
+        try:
+            items = KL.KPlus(db).search(query, section, limit)
+            return [from_local(it) for it in items], "local"
+        except ConsultantError as ex:
+            errors.append(f"КонсультантПлюс на флешке: {ex}")
+    raise ConsultantError(" ".join(errors) or "Не подключены ни API КонсультантПлюс, ни КонсультантПлюс на флешке "
+                                              "(Настройки → «КонсультантПлюс»).")

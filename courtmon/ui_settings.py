@@ -505,7 +505,26 @@ class SettingsTab(QWidget):
 
         # --- КонсультантПлюс ---
         from . import consultant as CONS
-        gk = QGroupBox("КонсультантПлюс (API)"); fk = QFormLayout(gk)
+        gk = QGroupBox("КонсультантПлюс (API и флешка)"); fk = QFormLayout(gk)
+        self.cons_mode = QComboBox()
+        for k, t in CONS.MODES.items():
+            self.cons_mode.addItem(t, k)
+        self.cons_mode.setCurrentIndex(max(0, self.cons_mode.findData(CONS.mode(db))))
+        fk.addRow("Источник:", self.cons_mode)
+        self.kplus_dir = QLineEdit(db.get_setting("kplus_dir", ""))
+        self.kplus_dir.setPlaceholderText("необязательно: папка Consultant на флешке (по умолчанию ищется на всех дисках)")
+        fk.addRow("Папка на флешке:", self.kplus_dir)
+        self.kplus_state = QLabel(""); self.kplus_state.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        fk.addRow("Флешка:", self.kplus_state)
+        kb3 = QHBoxLayout()
+        b_kp = QPushButton("Проверить КонсультантПлюс на флешке"); b_kp.clicked.connect(self.kplus_test)
+        kb3.addWidget(b_kp); kb3.addStretch()
+        fk.addRow("", kb3)
+        fk.addRow("", QLabel("КонсультантПлюс на флешке работает без интернета: программа сама вводит запрос в окно "
+                             "КонсультантПлюс и копирует результаты (буфер обмена затем восстанавливается). При открытии "
+                             "документа окно КонсультантПлюс на несколько секунд выходит на передний план — в это время "
+                             "не пользуйтесь клавиатурой. Если КонсультантПлюс спросит, какую версию открыть, выберите "
+                             "«Перейти в локальную версию»."))
         fk.addRow("", QLabel("Поиск в СПС КонсультантПлюс из программы (окно «Поиск в КонсультантПлюс», Ctrl+Shift+L), "
                              "из Telegram-бота (/kp) и для Claude (инструмент consultant_search). Нужны логин и пароль "
                              "API и файлы описания API (consult_ext_service.proto и common.proto) — их присылает "
@@ -993,8 +1012,42 @@ class SettingsTab(QWidget):
         from . import consultant as CONS
         d = CONS.settings(self.db).proto_dir
         self.cons_proto.setText(f"{CONS.proto_state(d)}\nПапка: {d}")
+        try:
+            from . import kplus_local as KL
+            st = KL.status(self.db)
+            self.kplus_state.setText(
+                (f"найдена: {st['folder']}" if st["folder"] else "папка Consultant не найдена (вставьте флешку)")
+                + (f"; последнее пополнение {st['last_update']}" if st.get("last_update") else "")
+                + ("; КонсультантПлюс запущен" if st.get("running") else ""))
+        except Exception as ex:  # noqa
+            self.kplus_state.setText(f"не определено: {ex}")
+
+    def kplus_test(self):
+        import time
+        from PySide6.QtWidgets import QApplication
+        from . import consultant as CONS
+        from . import kplus_local as KL
+        self._cons_save()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        t0 = time.time()
+        try:
+            items = KL.KPlus(self.db).search("трудовой договор", "law", 5)
+            QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "КонсультантПлюс на флешке",
+                                    f"Поиск работает ({time.time() - t0:.0f} с). Найдено, первые документы:\n\n" +
+                                    "\n".join(f"{it['index']}. {it['title'][:120]}" for it in items[:5]))
+        except CONS.ConsultantError as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "КонсультантПлюс на флешке", str(ex))
+        except Exception as ex:  # noqa
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "КонсультантПлюс на флешке", f"{type(ex).__name__}: {ex}\n\nПодробности — в "
+                                f"файле kplus.log в рабочей папке программы.")
+        self._cons_state()
 
     def _cons_save(self):
+        self.db.set_setting("cons_mode", self.cons_mode.currentData() or "auto")
+        self.db.set_setting("kplus_dir", self.kplus_dir.text().strip())
         self.db.set_setting("cons_login", self.cons_login.text().strip())
         self.db.set_setting("cons_password", self.cons_password.text())
         self.db.set_setting("cons_host", self.cons_host.text().strip())

@@ -5,17 +5,21 @@ import threading
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox, QSplitter,
-    QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox,
+    QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import consultant as C
 
-COLS = ["№", "Документ", "Редакция", "Банк", "Номер"]
+COLS = ["№", "Вид", "Документ", "Источник / редакция", "Отметка"]
+SECTIONS = [("all", "Все разделы"), ("law", "Законодательство"), ("court", "Судебная практика"),
+            ("admin", "Административная практика"), ("consult", "Консультации"), ("forms", "Формы документов")]
+SOURCES = [("", "Источник: по настройке"), ("api", "API (интернет)"), ("local", "Флешка (без интернета)")]
 
 
 class _Bridge(QObject):
     done = Signal(object, str)        # список документов, ошибка
+    opened = Signal(object, str)      # документ с флешки (словарь), ошибка
 
 
 def _marked(text, marks):
@@ -41,8 +45,17 @@ class ConsultantWindow(QWidget):
         self.query.returnPressed.connect(self.run)
         self.limit = QSpinBox(); self.limit.setRange(1, 100); self.limit.setValue(20); self.limit.setPrefix("до ")
         self.limit.setSuffix(" док.")
+        self.section = QComboBox()
+        for k, t in SECTIONS:
+            self.section.addItem(t, k)
+        self.source = QComboBox()
+        for k, t in SOURCES:
+            self.source.addItem(t, k)
+        self.section.setToolTip("Раздел поиска — для КонсультантПлюс на флешке (в API разделы не выбираются)")
         self.btn = QPushButton("Найти"); self.btn.clicked.connect(self.run)
-        top = QHBoxLayout(); top.addWidget(self.query, 1); top.addWidget(self.limit); top.addWidget(self.btn)
+        top = QHBoxLayout(); top.addWidget(self.query, 1); top.addWidget(self.section); top.addWidget(self.source)
+        top.addWidget(self.limit); top.addWidget(self.btn)
+        self.doc_text = ""
 
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
@@ -51,7 +64,7 @@ class ConsultantWindow(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(False)
-        for i, w in enumerate([40, 560, 330, 70, 90]):
+        for i, w in enumerate([40, 130, 520, 300, 150]):
             self.table.setColumnWidth(i, w)
         self.table.itemSelectionChanged.connect(self.show_doc)
         self.table.doubleClicked.connect(self.open_doc)
@@ -61,12 +74,16 @@ class ConsultantWindow(QWidget):
 
         self.view = QTextBrowser(); self.view.setOpenLinks(False)
         self.view.anchorClicked.connect(lambda u: QDesktopServices.openUrl(u))
-        b_open = QPushButton("Открыть в КонсультантПлюс"); b_open.clicked.connect(self.open_doc)
+        b_open = QPushButton("Открыть документ"); b_open.clicked.connect(self.open_doc)
+        b_open.setToolTip("API — в КонсультантПлюс через интернет; флешка — текст документа здесь (на несколько секунд "
+                          "окно КонсультантПлюс выйдет на передний план)")
         b_cit = QPushButton("Копировать ссылку на документ"); b_cit.clicked.connect(self.copy_citation)
         b_q = QPushButton("Копировать фрагменты"); b_q.clicked.connect(self.copy_quotes)
         b_link = QPushButton("Копировать адрес"); b_link.clicked.connect(self.copy_link)
+        b_txt = QPushButton("Копировать текст документа")
+        b_txt.clicked.connect(lambda: self._copy(self.doc_text, "текст документа"))
         btns = QHBoxLayout()
-        for b in (b_open, b_cit, b_q, b_link):
+        for b in (b_open, b_cit, b_q, b_link, b_txt):
             btns.addWidget(b)
         btns.addStretch()
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
@@ -75,7 +92,7 @@ class ConsultantWindow(QWidget):
 
         self.state = QLabel(""); self.state.setWordWrap(True)
         lay = QVBoxLayout(self); lay.addLayout(top); lay.addWidget(self.state); lay.addWidget(split, 1)
-        self.bridge = _Bridge(); self.bridge.done.connect(self._done)
+        self.bridge = _Bridge(); self.bridge.done.connect(self._done); self.bridge.opened.connect(self._opened)
         cfg = C.settings(db)
         if not cfg.configured:
             self.state.setText("Укажите логин и пароль API КонсультантПлюс и файлы .proto: Настройки → «КонсультантПлюс».")
@@ -89,11 +106,19 @@ class ConsultantWindow(QWidget):
             return
         self.btn.setEnabled(False)
         self.state.setText(f"Ищу «{q}» в КонсультантПлюс…")
-        cfg, limit = C.settings(self.db), self.limit.value()
+        limit, section, source = self.limit.value(), self.section.currentData(), self.source.currentData() or None
+        db_path = getattr(self.db, "path", None)
 
         def work():
             try:
-                self.bridge.done.emit(C.search(cfg, q, limit=limit), "")
+                db = self.db
+                if db_path is not None:                 # своё подключение к базе в фоновом потоке
+                    from .db import Database
+                    db = Database(db_path)
+                docs, src = C.search_any(db, q, section=section, limit=limit, source=source)
+                for d in docs:
+                    d.raw = dict(d.raw or {}, _source=src)
+                self.bridge.done.emit(docs, "")
             except C.ConsultantError as ex:
                 self.bridge.done.emit([], str(ex))
             except Exception as ex:  # noqa — сбой сообщается в окне, программа продолжает работу
@@ -107,10 +132,12 @@ class ConsultantWindow(QWidget):
         self.docs = docs
         self.table.setRowCount(len(docs))
         for r, d in enumerate(docs):
-            for c, v in enumerate([str(r + 1), d.name, d.edition, d.bank, str(d.num or "")]):
-                it = QTableWidgetItem(v); it.setToolTip(d.title if c in (1, 2) else v)
+            for c, v in enumerate([str(r + 1), d.kind, d.name, d.edition, d.status or (d.bank and f"{d.bank} № {d.num}")]):
+                it = QTableWidgetItem(v or ""); it.setToolTip(d.title if c in (2, 3) else (v or ""))
                 self.table.setItem(r, c, it)
-        self.state.setText(f"Найдено документов: {len(docs)}." if docs else "Ничего не найдено.")
+        src = "флешка, без интернета" if docs and docs[0].origin == "local" else "API"
+        self.state.setText(f"Найдено документов: {len(docs)} ({src})." + (" Двойной щелчок — текст документа."
+                           if docs and docs[0].origin == "local" else "") if docs else "Ничего не найдено.")
         if docs:
             self.table.selectRow(0)
         else:
@@ -125,25 +152,58 @@ class ConsultantWindow(QWidget):
         d = self.current()
         if d is None:
             self.view.clear(); return
-        parts = [f"<h3>{html.escape(d.name)}</h3>"]
+        parts = [f"<p style='color:#888'>{html.escape(d.kind)}</p>"] if d.kind else []
+        parts.append(f"<h3>{html.escape(d.name)}</h3>")
+        if d.status:
+            parts.append(f"<p style='color:#c0392b'><b>{html.escape(d.status)}</b></p>")
         if d.edition:
             parts.append(f"<p><i>{html.escape(d.edition)}</i></p>")
-        parts.append(f"<p>Банк {html.escape(d.bank)}, документ № {d.num or '—'}"
-                     + (f", параграф {d.par}" if d.par else "")
-                     + (f" — <a href='{html.escape(d.link)}'>открыть в КонсультантПлюс</a>" if d.link else "") + "</p>")
+        if d.origin != "local":
+            parts.append(f"<p>Банк {html.escape(d.bank)}, документ № {d.num or '—'}"
+                         + (f", параграф {d.par}" if d.par else "")
+                         + (f" — <a href='{html.escape(d.link)}'>открыть в КонсультантПлюс</a>" if d.link else "") + "</p>")
+        for k, v in (d.annotation or {}).items():
+            parts.append(f"<p><b>{html.escape(k)}:</b> {html.escape(v)}</p>")
         if d.contents:
             parts.append(f"<p><b>Раздел:</b> {html.escape(d.contents)}</p>")
         for q in d.quotes:
-            parts.append(f"<p style='margin-top:10px'><span style='color:#888'>параграф {q.par or '—'}</span><br>"
-                         f"{_marked(q.text, q.marks)}</p>")
+            parts.append(f"<p style='margin-top:10px'>" + (f"<span style='color:#888'>параграф {q.par}</span><br>"
+                         if q.par else "") + f"{_marked(q.text, q.marks)}</p>")
         if not d.quotes:
             parts.append("<p style='color:#888'>Фрагменты текста не получены.</p>")
         self.view.setHtml("".join(parts))
 
     def open_doc(self):
         d = self.current()
-        if d and d.link:
-            QDesktopServices.openUrl(QUrl(d.link))
+        if d is None:
+            return
+        if d.origin != "local":
+            if d.link:
+                QDesktopServices.openUrl(QUrl(d.link))
+            return
+        self.state.setText(f"Открываю документ № {d.index} в КонсультантПлюс на флешке…")
+        db_path, idx, name = getattr(self.db, "path", None), d.index, d.name
+
+        def work():
+            try:
+                from .kplus_local import KPlus
+                from .db import Database
+                db = Database(db_path) if db_path is not None else None
+                self.bridge.opened.emit(KPlus(db).open_result(idx, expect=name), "")
+            except C.ConsultantError as ex:
+                self.bridge.opened.emit(None, str(ex))
+            except Exception as ex:  # noqa
+                self.bridge.opened.emit(None, f"{type(ex).__name__}: {ex}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _opened(self, doc, err):
+        if err:
+            self.state.setText(err); return
+        self.doc_text = doc.get("text", "")
+        self.state.setText(f"Открыт: {doc['title']} ({len(self.doc_text)} знаков)" + (f". {doc['warning']}"
+                           if doc.get("warning") else ""))
+        body = html.escape(self.doc_text[:400000]).replace("\n", "<br>")
+        self.view.setHtml(f"<h3>{html.escape(doc['title'])}</h3>" + body)
 
     def _copy(self, text, what):
         if text:

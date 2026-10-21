@@ -24,7 +24,9 @@ MAX_TEXT = 60000
 INSTRUCTIONS = (
     "Инструменты программы «Мониторинг судебных дел» (CourtMonitor) юриста: реестр судебных дел и их движение, "
     "процессуальные сроки, судебные акты, обращения через ГАС «Правосудие», документы личного кабинета mos-gorsud.ru, "
-    "телефоны судов, поиск в СПС КонсультантПлюс (consultant_search — проверка норм, редакций и реквизитов). "
+    "телефоны судов, поиск в СПС КонсультантПлюс (consultant_search — проверка норм, редакций и реквизитов; "
+    "без интернета — КонсультантПлюс на флешке: разделы, consultant_open — текст документа, consultant_article — "
+    "статья кодекса в действующей редакции). "
     "Дело указывается идентификатором case_id (из list_cases) либо номером дела. "
     "Инструменты prepare_* только заполняют форму в окне браузера программы — отправляет пользователь сам; "
     "сообщайте ему об этом и о том, что нужно сделать вручную.")
@@ -867,11 +869,67 @@ def t_export_calendar(db, a):
 
 def t_consultant_search(db, a):
     from . import consultant as C
-    docs = C.search(C.settings(db), a.get("query") or "", limit=a.get("limit") or 10,
-                    quotes=a.get("quotes", True) is not False, contents=bool(a.get("contents")))
-    return {"query": a.get("query"), "found": len(docs), "documents": [d.as_dict() for d in docs],
-            "note": "сведения СПС КонсультантПлюс: title содержит действующую редакцию документа; quotes — фрагменты "
-                    "текста с найденными словами (par — номер параграфа); link открывает документ в КонсультантПлюс"}
+    src = a.get("source") or C.mode(db)
+    section = a.get("section") or "all"
+    if src == "api":
+        docs, used = C.search(C.settings(db), a.get("query") or "", limit=a.get("limit") or 10,
+                              quotes=a.get("quotes", True) is not False, contents=bool(a.get("contents"))), "api"
+    else:
+        docs, used = C.search_any(db, a.get("query") or "", section=section, limit=a.get("limit") or 10, source=src)
+    out = {"query": a.get("query"), "source": used, "found": len(docs), "documents": [d.as_dict() for d in docs]}
+    if used == "local":
+        out["section"] = section
+        out["note"] = ("КонсультантПлюс на флешке (локальная версия, без интернета). index — номер документа для "
+                       "consultant_open; annotation — аннотация практики КонсультантПлюс (категория спора, требования, "
+                       "обстоятельства, решение); status — отметка «утратил силу» и т.п.; в title после перевода строки — "
+                       "источник и редакция.")
+    else:
+        out["note"] = ("API КонсультантПлюс: title содержит действующую редакцию документа; quotes — фрагменты текста с "
+                       "найденными словами (par — номер параграфа); link открывает документ в КонсультантПлюс. "
+                       "Разделы (section) в API не выбираются.")
+    return out
+
+
+def _fragments(text, needle, width=1500, limit=8):
+    out, low, n = [], text.lower(), (needle or "").lower().strip()
+    pos = 0
+    while n and len(out) < limit:
+        i = low.find(n, pos)
+        if i < 0:
+            break
+        a, b = max(0, i - width // 2), min(len(text), i + width // 2)
+        out.append(("…" if a else "") + text[a:b] + ("…" if b < len(text) else ""))
+        pos = b
+    return out
+
+
+def t_consultant_open(db, a):
+    from . import kplus_local as KL
+    doc = KL.KPlus(db).open_result(a.get("index") or 1, expect=a.get("expect"), keep_open=bool(a.get("keep_open")))
+    text = doc.pop("text", "")
+    res = dict(doc, length=len(text))
+    if a.get("article"):
+        res["article_text"] = KL.extract_article(text, a["article"]) or f"статья {a['article']} в документе не найдена"
+    if a.get("find"):
+        res["fragments"] = _fragments(text, a["find"])
+    if not a.get("article") and not a.get("find"):
+        res["text"] = _cut(text)
+    return res
+
+
+def t_consultant_article(db, a):
+    from . import kplus_local as KL
+    return KL.KPlus(db).article(a.get("code") or "", a.get("article") or "", keep_open=bool(a.get("keep_open")))
+
+
+def t_consultant_status(db, a):
+    from . import consultant as C
+    from . import kplus_local as KL
+    st = KL.status(db)
+    cfg = C.settings(db)
+    st.update({"mode": C.mode(db), "api_configured": cfg.configured,
+               "api_proto": C.proto_state(cfg.proto_dir) if cfg.proto_dir else ""})
+    return st
 
 
 def t_consultant_methods(db, a):
@@ -1062,10 +1120,33 @@ TOOLS = [
                           "номером, фрагменты текста с найденными словами и ссылку. Используй для проверки норм, "
                           "реквизитов и редакций перед подготовкой процессуальных документов.",
      _s({"query": dict(S, description="текст запроса, например: ст. 236 ТК РФ компенсация за задержку"),
+         "section": dict(S, enum=["all", "law", "admin", "court", "consult", "forms"],
+                         description="раздел (для КонсультантПлюс на флешке): all — все, law — законодательство, admin — "
+                                     "административная практика, court — судебная практика, consult — консультации, "
+                                     "forms — формы документов"),
+         "source": dict(S, enum=["auto", "api", "local"],
+                        description="auto — по настройке программы (по умолчанию), api — через интернет, local — "
+                                    "КонсультантПлюс на флешке без интернета"),
          "limit": dict(I, description="сколько документов вернуть (по умолчанию 10, не больше 100)"),
          "quotes": {"type": "boolean", "description": "фрагменты текста (по умолчанию да)"},
-         "contents": {"type": "boolean", "description": "запросить элемент оглавления документа"}}, ["query"]),
+         "contents": {"type": "boolean", "description": "запросить элемент оглавления документа (API)"}}, ["query"]),
      t_consultant_search, True),
+    ("consultant_open", "КонсультантПлюс на флешке: открыть документ № index из последнего списка consultant_search "
+                        "(source local) и получить его текст. Для больших документов (кодексы) укажи article — вернётся "
+                        "только эта статья, или find — фрагменты вокруг слов. На несколько секунд окно КонсультантПлюс "
+                        "выходит на передний план.",
+     _s({"index": dict(I, description="номер документа в списке (index из consultant_search)"),
+         "expect": dict(S, description="часть названия документа — для сверки, что открылся нужный"),
+         "article": dict(S, description="номер статьи, например 81 или 19.1"),
+         "find": dict(S, description="слова, вокруг которых вернуть фрагменты текста"),
+         "keep_open": {"type": "boolean", "description": "оставить документ открытым в КонсультантПлюс"}}, ["index"]),
+     t_consultant_open, True),
+    ("consultant_article", "КонсультантПлюс на флешке: текст статьи кодекса в действующей редакции (code — ТК, ГК, ГПК, "
+                           "АПК, КАС, КоАП, УК, УПК, СК, ЖК, НК …; article — номер статьи). Возвращает текст статьи с "
+                           "отметками об изменениях и примечаниями КонсультантПлюс и дату редакции кодекса.",
+     _s({"code": S, "article": S, "keep_open": {"type": "boolean"}}, ["code", "article"]), t_consultant_article, True),
+    ("consultant_status", "Состояние КонсультантПлюс: найдена ли флешка, запущен ли КонсультантПлюс, дата последнего "
+                          "пополнения баз, режим (API / флешка), настроен ли API.", _s({}), t_consultant_status, True),
     ("consultant_methods", "Методы API КонсультантПлюс из файлов описания (.proto) и поля их запросов — чтобы вызвать "
                            "метод, кроме быстрого поиска, через consultant_call.",
      _s({"fields": {"type": "boolean"}}), t_consultant_methods, True),
