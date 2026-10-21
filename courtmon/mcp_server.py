@@ -24,7 +24,8 @@ MAX_TEXT = 60000
 INSTRUCTIONS = (
     "Инструменты программы «Мониторинг судебных дел» (CourtMonitor) юриста: реестр судебных дел и их движение, "
     "процессуальные сроки, судебные акты, обращения через ГАС «Правосудие», документы личного кабинета mos-gorsud.ru, "
-    "телефоны судов. Дело указывается идентификатором case_id (из list_cases) либо номером дела. "
+    "телефоны судов, поиск в СПС КонсультантПлюс (consultant_search — проверка норм, редакций и реквизитов). "
+    "Дело указывается идентификатором case_id (из list_cases) либо номером дела. "
     "Инструменты prepare_* только заполняют форму в окне браузера программы — отправляет пользователь сам; "
     "сообщайте ему об этом и о том, что нужно сделать вручную.")
 
@@ -864,6 +865,32 @@ def t_export_calendar(db, a):
                                        "(Настройки программы → «Календарь по ссылке»; ссылку присылает бот по /ics)"}
 
 
+def t_consultant_search(db, a):
+    from . import consultant as C
+    docs = C.search(C.settings(db), a.get("query") or "", limit=a.get("limit") or 10,
+                    quotes=a.get("quotes", True) is not False, contents=bool(a.get("contents")))
+    return {"query": a.get("query"), "found": len(docs), "documents": [d.as_dict() for d in docs],
+            "note": "сведения СПС КонсультантПлюс: title содержит действующую редакцию документа; quotes — фрагменты "
+                    "текста с найденными словами (par — номер параграфа); link открывает документ в КонсультантПлюс"}
+
+
+def t_consultant_methods(db, a):
+    from . import consultant as C
+    return {"methods": C.methods(C.settings(db), with_fields=a.get("fields", True) is not False)}
+
+
+def t_consultant_call(db, a):
+    from . import consultant as C
+    req = a.get("request") or {}
+    if isinstance(req, str):
+        req = json.loads(req) if req.strip() else {}
+    res = C.call(C.settings(db), a.get("method") or "", req, limit=min(int(a.get("limit") or 20), 200))
+    text = json.dumps(res, ensure_ascii=False)
+    if len(text) > MAX_TEXT:
+        return {"method": a.get("method"), "truncated": True, "responses_json": _cut(text)}
+    return {"method": a.get("method"), "responses": res}
+
+
 def t_undo_changes(db, a):
     return {"reverted": _session().revert(db)}
 
@@ -1030,6 +1057,21 @@ TOOLS = [
      _s({"path": S, "name": S}), t_export_calendar, False),
     ("undo_changes", "Отменить все изменения карточек, групп, связей и сроков, внесённые через Claude с момента запуска "
                      "Claude Desktop.", _s({}), t_undo_changes, False),
+    ("consultant_search", "Поиск в СПС КонсультантПлюс (API, быстрый поиск): нормы, кодексы, постановления Пленумов, "
+                          "судебная практика, формы. Возвращает документы с действующей редакцией (title), банком и "
+                          "номером, фрагменты текста с найденными словами и ссылку. Используй для проверки норм, "
+                          "реквизитов и редакций перед подготовкой процессуальных документов.",
+     _s({"query": dict(S, description="текст запроса, например: ст. 236 ТК РФ компенсация за задержку"),
+         "limit": dict(I, description="сколько документов вернуть (по умолчанию 10, не больше 100)"),
+         "quotes": {"type": "boolean", "description": "фрагменты текста (по умолчанию да)"},
+         "contents": {"type": "boolean", "description": "запросить элемент оглавления документа"}}, ["query"]),
+     t_consultant_search, True),
+    ("consultant_methods", "Методы API КонсультантПлюс из файлов описания (.proto) и поля их запросов — чтобы вызвать "
+                           "метод, кроме быстрого поиска, через consultant_call.",
+     _s({"fields": {"type": "boolean"}}), t_consultant_methods, True),
+    ("consultant_call", "Вызов любого метода API КонсультантПлюс (из consultant_methods): method — например "
+                        "ConsultPb.ConsExt/QuickSearchExt, request — поля запроса (как в .proto).",
+     _s({"method": S, "request": {"type": "object"}, "limit": I}, ["method"]), t_consultant_call, True),
     ("program_overview", "Сводка состояния программы (дела без доверителя или ссылки, сбои проверки, просроченные сроки, "
                          "настройки) и описание возможностей программы — для рекомендаций по работе с ней.",
      _s({}), t_program_overview, True),

@@ -9,3 +9,6 @@ websocket-client==1.8.0
 cryptography==50.0.2
 qrcode==8.0
 psutil==7.2.2
+grpcio==1.84.0
+grpcio-tools==1.84.0
+protobuf==7.36.2

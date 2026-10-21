@@ -503,6 +503,36 @@ class SettingsTab(QWidget):
         lay.addWidget(g11)
         self._claude_state()
 
+        # --- КонсультантПлюс ---
+        from . import consultant as CONS
+        gk = QGroupBox("КонсультантПлюс (API)"); fk = QFormLayout(gk)
+        fk.addRow("", QLabel("Поиск в СПС КонсультантПлюс из программы (окно «Поиск в КонсультантПлюс», Ctrl+Shift+L), "
+                             "из Telegram-бота (/kp) и для Claude (инструмент consultant_search). Нужны логин и пароль "
+                             "API и файлы описания API (consult_ext_service.proto и common.proto) — их присылает "
+                             "КонсультантПлюс. Пароль хранится в зашифрованном виде; запросы уходят только на сервер "
+                             "КонсультантПлюс."))
+        self.cons_login = QLineEdit(db.get_setting("cons_login", ""))
+        self.cons_password = QLineEdit(db.get_setting("cons_password", ""))
+        self.cons_password.setEchoMode(QLineEdit.Password)
+        show_k = QCheckBox("показать")
+        show_k.toggled.connect(lambda on: self.cons_password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        kh = QHBoxLayout(); kh.addWidget(self.cons_password); kh.addWidget(show_k)
+        self.cons_host = QLineEdit(db.get_setting("cons_host", ""))
+        self.cons_host.setPlaceholderText(f"по умолчанию {CONS.DEFAULT_HOST}")
+        fk.addRow("Логин:", self.cons_login); fk.addRow("Пароль:", kh); fk.addRow("Адрес сервера:", self.cons_host)
+        self.cons_proto = QLabel(""); self.cons_proto.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        fk.addRow("Файлы .proto:", self.cons_proto)
+        kb2 = QHBoxLayout()
+        b_pick = QPushButton("Выбрать файлы .proto…"); b_pick.clicked.connect(self.cons_pick)
+        b_dir = QPushButton("Открыть папку")
+        b_dir.clicked.connect(lambda: (CONS.settings(self.db).proto_dir.mkdir(parents=True, exist_ok=True),
+                                       QDesktopServices.openUrl(QUrl.fromLocalFile(str(CONS.settings(self.db).proto_dir)))))
+        b_test = QPushButton("Проверить подключение"); b_test.clicked.connect(self.cons_test)
+        kb2.addWidget(b_pick); kb2.addWidget(b_dir); kb2.addWidget(b_test); kb2.addStretch()
+        fk.addRow("", kb2)
+        lay.addWidget(gk)
+        self._cons_state()
+
         # --- обновления ---
         from . import updater
         g4 = QGroupBox("Обновления программы"); f4 = QFormLayout(g4)
@@ -959,6 +989,48 @@ class SettingsTab(QWidget):
         if d:
             self.cases_dir.setText(d)
 
+    def _cons_state(self):
+        from . import consultant as CONS
+        d = CONS.settings(self.db).proto_dir
+        self.cons_proto.setText(f"{CONS.proto_state(d)}\nПапка: {d}")
+
+    def _cons_save(self):
+        self.db.set_setting("cons_login", self.cons_login.text().strip())
+        self.db.set_setting("cons_password", self.cons_password.text())
+        self.db.set_setting("cons_host", self.cons_host.text().strip())
+
+    def cons_pick(self):
+        from PySide6.QtWidgets import QFileDialog
+        from . import consultant as CONS
+        files, _ = QFileDialog.getOpenFileNames(self, "Файлы описания API КонсультантПлюс (consult_ext_service.proto "
+                                                      "и common.proto)", str(Path.home() / "Downloads"),
+                                                "Описание API (*.proto)")
+        if not files:
+            return
+        try:
+            names = CONS.install_protos(files, CONS.settings(self.db).proto_dir)
+        except OSError as ex:
+            QMessageBox.warning(self, "КонсультантПлюс", f"Не удалось скопировать файлы: {ex}"); return
+        self._cons_state()
+        QMessageBox.information(self, "КонсультантПлюс", "Скопированы в папку программы: " + ", ".join(names))
+
+    def cons_test(self):
+        from PySide6.QtWidgets import QApplication
+        from . import consultant as CONS
+        self._cons_save()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            text = CONS.check(CONS.settings(self.db))
+            QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "КонсультантПлюс", text)
+        except CONS.ConsultantError as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "КонсультантПлюс", str(ex))
+        except Exception as ex:  # noqa
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "КонсультантПлюс", f"{type(ex).__name__}: {ex}")
+        self._cons_state()
+
     def _ai_load(self):
         from . import ai
         k = self.ai_provider.currentData()
@@ -1137,6 +1209,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("inbox_threshold", self.inbox_threshold.currentData() or "medium")
         self.db.set_setting("file_index", "1" if self.file_index.isChecked() else "0")
         self._ai_save()
+        self._cons_save()
         for k, w in (("rep_name", self.rep_name), ("rep_address", self.rep_address),
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
             self.db.set_setting(k, w.text().strip())

@@ -166,6 +166,7 @@ class CasesTab(QWidget):
                            ("Группы дела…", self.group_menu_here),
                            (None, None), ("В архив / из архива", self.toggle_archive),
                            (None, None), ("Калькуляторы…", self.calculators),
+                           ("КонсультантПлюс…", self.consultant),
                            (None, None), ("Поиск дел по фамилии", self.search_cases),
                            ("Подобрать папки дел…", self.match_folders)]:
             if text is None:
@@ -290,6 +291,7 @@ class CasesTab(QWidget):
                                      ("Добавить в группу…", self.group_menu_here, "add_many"),
                                      ("В архив / из архива", self.toggle_archive, "archive")])
             pane.add_group("Суммы", [("Калькуляторы (ст. 236, рабочие дни)", self.calculators, "excel")])
+            pane.add_group("Правовая информация", [("Поиск в КонсультантПлюс", self.consultant, "search")])
             pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
                                             ("Подобрать папки дел…", self.match_folders, "folder"),
                                             ("Открыть на сайте суда", self.open_url, "web"),
@@ -1151,6 +1153,11 @@ class CasesTab(QWidget):
             QMessageBox.information(self, "Документ по делу (ИИ)", "Выберите дело в списке."); return
         from .ui_ai import AIDialog
         show_window(AIDialog(self.db, cid, self), key=("ai", cid))
+
+    def consultant(self):
+        """Поиск в СПС КонсультантПлюс (отдельное окно)."""
+        from .ui_consultant import open_window
+        open_window(self.db, self)
 
     def phonebook(self):
         """Телефонный справочник судов (отдельное окно) — сразу на суде выбранного дела."""

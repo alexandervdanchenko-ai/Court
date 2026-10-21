@@ -41,6 +41,7 @@ COMMANDS = [
     ("web", "Веб-версия программы: адрес для телефона"),
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
+    ("kp", "Поиск в КонсультантПлюс: /kp ст. 236 ТК РФ"),
     ("add", "Добавить дело: /add ссылка | УИД | номер"),
     ("check", "Проверить все дела сейчас"),
     ("mute", "Отключить уведомления в этом чате"),
@@ -75,6 +76,9 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 /saved — сохранённые запросы: повторный поиск показывает только новые дела
 /add <i>ссылка | УИД | номер</i> — добавить дело в мониторинг; несколько ссылок — каждая с новой строки (после ссылки можно через «;» указать доверителя и статус)
 /check — проверить все дела сейчас
+
+<b>КонсультантПлюс</b>
+/kp <i>запрос</i> — поиск в СПС КонсультантПлюс: документы с действующей редакцией, фрагмент текста с найденными словами и ссылка (нужны логин и пароль API в настройках программы)
 
 <b>Уведомления</b>: об изменениях — сразу; сводка — ежедневно утром.
 /mute, /unmute — отключить/включить уведомления в этом чате.
@@ -276,7 +280,7 @@ class Bot:
             self.state.pop(cid, None)
             return self.api.send(cid, "Действие отменено.")
         text_modes = ("find", "add", "add_court", "add_client", "search_value", "search_period",
-                      "search_court", "captcha", "save_title")
+                      "search_court", "captcha", "save_title", "kp")
         if st and st.get("mode") in text_modes and (not cmd or cmd == "skip"):
             return self.on_state_reply(chat, frm, st, text if not cmd else "/skip")
         if cmd and st:
@@ -298,6 +302,7 @@ class Bot:
             "money": lambda: self.api.send(cid, __import__("courtmon.bot_greeting", fromlist=["x"]).greeting_text(self.db)),
             "summary": lambda: self.api.send(cid, summary_text(self.db, with_plan=chat["type"] == "private")),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
+            "kp": lambda: self.cmd_kp(cid, arg),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
             "mute": lambda: self.cmd_mute(cid, 1), "unmute": lambda: self.cmd_mute(cid, 0),
             "invite": lambda: self.cmd_invite(cid, frm), "users": lambda: self.cmd_users(cid, frm),
@@ -459,6 +464,14 @@ class Bot:
             return self.api.send(cid, "Что ищем? Ответьте на это сообщение: фамилия доверителя или стороны, номер, УИД, суд.",
                                  force_reply=True)
         self.send_case_list(cid, search_cases(self.db, arg), f"Поиск «{arg}»")
+
+    def cmd_kp(self, cid, arg):
+        """Поиск в СПС КонсультантПлюс (API): документы с действующей редакцией, фрагмент текста и ссылка."""
+        from . import bot_consultant
+        if not arg:
+            self.state[cid] = {"mode": "kp"}
+            return self.api.send(cid, bot_consultant.search_text(self.db, ""), force_reply=True)
+        self.api.send(cid, bot_consultant.search_text(self.db, arg))
 
     def cmd_web(self, chat, frm):
         """Адрес веб-версии — только владельцу и только в личном чате (по адресу открывается страница входа)."""
@@ -798,6 +811,8 @@ class Bot:
     def on_state_reply(self, chat, frm, st, text):
         cid = chat["id"]
         mode = st["mode"]
+        if mode == "kp":
+            self.state.pop(cid, None); return self.cmd_kp(cid, "" if text == "/skip" else text)
         if mode == "find":
             self.state.pop(cid, None); return self.cmd_find(cid, text)
         if mode == "add":
