@@ -67,3 +67,15 @@ def test_windows_only():
         pytest.skip("проверка для других систем")
     with pytest.raises(K.LocalError, match="только в Windows"):
         K.KPlus()
+
+
+def test_match_opened_document():
+    items = K.parse_list(read("kplus_list_court.txt"))
+    which = K.KPlus._which.__get__(object.__new__(K.KPlus))
+    title = ("Определение Судебной коллегии по гражданским делам Верховного Суда Российской Федерации "
+             "от 15.06.2026 N 80-КГ26-4-К6 (УИД 73RS0004-01-2025-001608-75)")
+    idx = next(it["index"] for it in items if "80-КГ26" in it["title"])
+    assert which(title, items) == idx
+    assert which('Определение Конституционного Суда РФ от 28.05.2026 N 1587-О "Об отказе в принятии"', items) == \
+        next(it["index"] for it in items if "1587-О" in it["title"])
+    assert which("Новости", items) is None

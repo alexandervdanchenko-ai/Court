@@ -589,7 +589,61 @@ class KPlus:
             _log(f"поиск [{SECTIONS[sec]}] «{query}»: {len(items)} док., {time.time() - t0:.1f} с")
             return items[:max(1, int(limit or 20))]
 
+    @staticmethod
+    def _key(title):
+        """Ключ для сверки названия документа: «от ДД.ММ.ГГГГ N номер», иначе начало названия без кавычек."""
+        t = re.sub(r"\s+", " ", (title or "").replace('"', "").replace("«", "").replace("»", "")).strip().lower()
+        m = re.search(r"от \d{2}\.\d{2}\.\d{4} n [^\s,()]+", t)
+        return m.group(0) if m else t[:45]
+
+    def _which(self, title, items):
+        """Номер документа списка, совпадающего с открытым (по названию), или None."""
+        key = self._key(title)
+        for it in items:
+            k = self._key(it["title"])
+            if key and k and (key == k or key.startswith(k) or k.startswith(key)):
+                return it["index"]
+        return None
+
     def open_result(self, index=1, expect=None, keep_open=False):
+        """Открыть документ № index из последнего списка результатов и скопировать его текст.
+        В окне КонсультантПлюс часть материалов сгруппирована в блоки, поэтому номер в скопированном списке может не
+        совпадать с числом шагов «вниз»: открытый документ сверяется со списком по названию, при несовпадении
+        вычисляется сдвиг, документ открывается заново, а сдвиг запоминается для этого списка."""
+        index = max(1, int(index or 1))
+        items = KPlus._last.get("items") or []
+        want = next((it for it in items if it["index"] == index), None)
+        expect = expect or (want["title"] if want else None)
+        res = None
+        for _attempt in range(3):
+            shift = KPlus._last.get("shift", 0)
+            res = self._open_once(max(1, index + shift), expect, keep_open=True)
+            got = self._which(res["title"], items) if items else None
+            if want is None or got is None or got == index:
+                break
+            KPlus._last["shift"] = shift + (index - got)
+            _log(f"сдвиг нумерации: открыт №{got} вместо №{index}, поправка {KPlus._last['shift']:+d}")
+            self._close_doc(res)
+        if res and not keep_open:
+            self._close_doc(res)
+        if res and want is not None and items and self._which(res["title"], items) == index:
+            res.pop("warning", None)
+        res.pop("_doc", None)
+        return res
+
+    def _close_doc(self, res):
+        doc = res.get("_doc")
+        if doc and self.w.alive(doc):
+            main = self.w.find_main()
+            self._close(doc)
+            time.sleep(0.5)
+            child = KPlus._last.get("child")
+            mdi = self._mdi(main) if main else None
+            if mdi and child:
+                self.w.post(mdi, self.w.WM_MDIACTIVATE, child)
+                time.sleep(0.4)
+
+    def _open_once(self, index=1, expect=None, keep_open=False):
         """Открыть документ № index из последнего списка результатов и скопировать его текст.
         expect — часть названия документа для сверки (если открылся другой — сообщается)."""
         last = KPlus._last
@@ -628,7 +682,7 @@ class KPlus:
             text = self._copy(main, doc, keyboard=True, wait=40)
             _log(f"документ №{index} из «{last['query']}»: {title} ({len(text)} знаков)")
             res = {"index": index, "title": title, "edition": edition_of(title), "text": text,
-                   "list_title": list_title}
+                   "list_title": list_title, "_doc": doc}
             if expect and expect.lower()[:40] not in (title + " " + text[:3000]).lower():
                 res["warning"] = f"открылся документ «{title}», а ожидался «{expect}»"
             if not keep_open:
