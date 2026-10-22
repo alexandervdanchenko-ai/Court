@@ -765,6 +765,9 @@ class SettingsTab(QWidget):
             parts.append(st["error"])
         elif self.web_tunnel.isChecked() and not url and st.get("running"):
             parts.append("туннель запускается…")
+        perr = self.db.get_setting("web_pages_error", "")
+        if perr and not self.db.get_setting("web_pages_url", ""):
+            parts.append("постоянный адрес на GitHub не создан: " + perr)
         self.web_state.setText("; ".join(parts) or "не запущена")
 
     def web_stable_setup(self):

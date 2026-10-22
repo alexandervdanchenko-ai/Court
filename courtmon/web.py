@@ -433,6 +433,7 @@ class WebServer:
                 except Exception as ex:  # noqa
                     self.error = f"постоянный адрес не обновлён: {ex}"
                     log(self.error)
+            self._pages(db, url)
             if db.get_setting("web_url", "") == url:
                 return
             db.set_setting("web_url", url)
@@ -445,6 +446,30 @@ class WebServer:
                                     "адрес (Настройки → «Веб-версия для телефона»). Актуальный адрес — по команде /web.")
         except Exception as ex:  # noqa
             log(f"сообщение об адресе: {ex}")
+
+    def _pages(self, db, url):
+        """Постоянный адрес на GitHub Pages: текущий адрес туннеля — в gist, страница создаётся при первом запуске."""
+        from . import ghpages
+        if not ghpages.token(db):
+            return
+        try:
+            if db.get_setting("web_pages_target", "") != url and ghpages.update_target(db, url):
+                db.set_setting("web_pages_target", url)
+                log(f"адрес для страницы GitHub Pages обновлён: {url}")
+            if not ghpages.pages_url(db):
+                purl = ghpages.setup(db)
+                log(f"постоянный адрес создан: {purl}")
+                if not db.get_setting("web_stable_url", ""):
+                    db.set_setting("web_stable_url", purl)
+                if db.get_setting("tg_token", ""):
+                    self.tell_owner(db, "🌐 <b>Веб-версия: постоянный адрес</b>\n" + purl + "\n\nНа iPhone: откройте "
+                                    "ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес больше не меняется; "
+                                    "первые 1-2 минуты страница может ещё не открываться.")
+        except ghpages.PagesError as ex:
+            db.set_setting("web_pages_error", str(ex))
+            log(f"постоянный адрес (GitHub Pages): {ex}")
+        except Exception as ex:  # noqa
+            log(f"постоянный адрес (GitHub Pages): {ex}")
 
     @staticmethod
     def tell_owner(db, text):
