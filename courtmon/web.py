@@ -491,7 +491,15 @@ class WebServer:
             db.set_setting("web_url", url)
             db.set_setting("web_url_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
             stable = db.get_setting("web_stable_url", "")
-            if not quiet and not stable and db.get_setting("tg_token", ""):
+            # не чаще раза в 6 часов: актуальный адрес всегда выдаёт команда бота /web
+            last = db.get_setting("web_url_told", "")
+            recent = False
+            try:
+                recent = bool(last) and datetime.now() - datetime.strptime(last, "%Y-%m-%d %H:%M") < timedelta(hours=6)
+            except ValueError:
+                pass
+            if not quiet and not stable and not recent and db.get_setting("tg_token", ""):
+                db.set_setting("web_url_told", datetime.now().strftime("%Y-%m-%d %H:%M"))
                 self.tell_owner(db, "🌐 <b>Мониторинг судебных дел — веб-версия</b>\n"
                                     f"Адрес для телефона: {url}\n"
                                     "Адрес меняется при перезапуске туннеля; чтобы он не менялся, задайте постоянный "
