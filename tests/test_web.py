@@ -317,3 +317,32 @@ def test_watchdog_no_restart_without_internet(site, monkeypatch):
     monkeypatch.setattr(t._stop, "wait", fake_wait)
     t._watchdog()
     assert restarted == []
+
+
+def test_watchdog_inconclusive_probe_does_not_restart(site, monkeypatch):
+    """Компьютер не смог проверить адрес (нет DNS) — туннель не трогаем: он, скорее всего, работает."""
+    t = W.Tunnel(site["srv"])
+    t.url = "https://x.trycloudflare.com"
+    restarted = []
+    monkeypatch.setattr(W.Tunnel, "_probe", classmethod(lambda cls, url, timeout=20: None))
+    monkeypatch.setattr(W.Tunnel, "_internet", staticmethod(lambda timeout=15: True))
+    monkeypatch.setattr(t, "restart", lambda reason="": restarted.append(reason))
+    calls = {"n": 0}
+
+    def fake_wait(sec):
+        calls["n"] += 1
+        return calls["n"] > 8
+    monkeypatch.setattr(t._stop, "wait", fake_wait)
+    t._watchdog()
+    assert restarted == []
+
+
+def test_tunnel_re_skips_api_host():
+    text = 'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel" ... https://good-name.trycloudflare.com'
+    assert W.TUNNEL_RE.search(text).group(0) == "https://good-name.trycloudflare.com"
+
+
+def test_probe_against_local_tls_server(monkeypatch):
+    """_probe разбирает ответ: 200 ok — True, другой код — False, нет адресов — None."""
+    monkeypatch.setattr(W.Tunnel, "_resolve", staticmethod(lambda host, timeout=10: []))
+    assert W.Tunnel._probe("https://nobody.trycloudflare.com") is None

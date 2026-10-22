@@ -66,7 +66,8 @@ class PagesError(Exception):
 
 
 def token(db):
-    return db.get_setting("gh_token", "") or db.get_setting("cal_feed_token", "") or db.get_setting("mobile_token", "")
+    # сначала токен календаря по ссылке: он уже умеет писать gist (токен обновлений часто только для чтения)
+    return db.get_setting("cal_feed_token", "") or db.get_setting("mobile_token", "") or db.get_setting("gh_token", "")
 
 
 def pages_url(db):

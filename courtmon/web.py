@@ -35,12 +35,12 @@ COOKIE = "cmweb"
 DEFAULT_PORT = 8912
 ACTOR = "Веб-версия"
 CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
-TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+TUNNEL_RE = re.compile(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com")
 MAX_BODY = 2 * 1024 * 1024
 MAX_FILE = 60 * 1024 * 1024
 WATCH_FIRST = 90          # первая проверка адреса туннеля после запуска, с
 WATCH_EVERY = 300         # далее — каждые 5 минут
-WATCH_FAILS = 2           # столько неудач подряд — и туннель перезапускается
+WATCH_FAILS = 3           # столько неудач подряд — и туннель перезапускается
 
 
 def _db():
@@ -187,14 +187,65 @@ class Tunnel:
 
     # ------------------------------------------------ проверка адреса
     @staticmethod
-    def _probe(url, timeout=20):
-        """Адрес отвечает из интернета (запрос идёт через Cloudflare, как с телефона)."""
+    def _resolve(host, timeout=10):
+        """IP-адреса имени: сначала через DNS-over-HTTPS Cloudflare (1.1.1.1, без местного DNS — он на некоторых
+        компьютерах не видит свежие адреса trycloudflare.com), затем обычным способом."""
+        ips = []
         try:
             import requests
-            r = requests.get(url.rstrip("/") + "/ping", timeout=timeout, allow_redirects=False)
-            return r.status_code == 200 and r.text.strip() == "ok"
+            r = requests.get("https://1.1.1.1/dns-query", params={"name": host, "type": "A"},
+                             headers={"accept": "application/dns-json"}, timeout=timeout)
+            ips = [a["data"] for a in (r.json().get("Answer") or []) if a.get("type") == 1]
         except Exception:  # noqa
+            pass
+        if not ips:
+            try:
+                import socket
+                ips = sorted({ai[4][0] for ai in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)})
+            except Exception:  # noqa
+                pass
+        return ips
+
+    @classmethod
+    def _probe(cls, url, timeout=20):
+        """Проверка адреса через Cloudflare, как с телефона. True — открывается; False — Cloudflare ответил, что
+        туннеля нет (ошибка 530/1033 и т. п.); None — проверить не удалось (нет DNS или связи у компьютера), это не
+        повод перезапускать туннель."""
+        import socket
+        import ssl
+        host = urlparse(url).hostname or ""
+        ips = cls._resolve(host)
+        if not ips:
+            return None
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:  # noqa
+            ctx = ssl.create_default_context()
+        for ip in ips[:3]:
+            try:
+                with socket.create_connection((ip, 443), timeout) as raw:
+                    with ctx.wrap_socket(raw, server_hostname=host) as s:
+                        s.settimeout(timeout)
+                        s.sendall(f"GET /ping HTTP/1.1\r\nHost: {host}\r\nUser-Agent: CourtMonitor\r\n"
+                                  f"Connection: close\r\n\r\n".encode("ascii"))
+                        data = b""
+                        while len(data) < 8192:
+                            chunk = s.recv(4096)
+                            if not chunk:
+                                break
+                            data += chunk
+            except Exception:  # noqa
+                continue
+            head, _, body = data.partition(b"\r\n\r\n")
+            m = re.match(rb"HTTP/1\.[01] (\d{3})", head)
+            if not m:
+                continue
+            code = int(m.group(1))
+            if code == 200 and b"ok" in body:
+                return True
             return False
+        return None
 
     @staticmethod
     def _internet(timeout=15):
@@ -228,8 +279,9 @@ class Tunnel:
         while not self._stop.is_set():
             url = self.url
             if url:
-                if self._probe(url):
-                    fails = 0
+                res = self._probe(url)
+                if res is True or res is None:
+                    fails = 0 if res else fails
                 elif self._internet():
                     fails += 1
                     log(f"адрес туннеля не отвечает ({fails}/{WATCH_FAILS}): {url}")
