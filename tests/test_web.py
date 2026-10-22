@@ -273,3 +273,47 @@ def test_bot_web_command_prefers_stable(site):
     b.db, b.api = db, Api()
     b.cmd_web({"type": "private", "id": 1}, {"id": 1})
     assert "cm-abc.alex.workers.dev" in sent[0] and "trycloudflare" not in sent[0]
+
+
+def test_ping_without_login(site):
+    """/ping отвечает без входа — по нему программа проверяет, открывается ли адрес из интернета."""
+    import urllib.request
+    with urllib.request.urlopen(site["base"] + "/ping", timeout=10) as r:
+        assert r.status == 200 and r.read().decode() == "ok"
+
+
+def test_watchdog_restarts_dead_tunnel(site, monkeypatch):
+    """Адрес не отвечает при работающем интернете — после WATCH_FAILS проверок туннель перезапускается."""
+    srv = site["srv"]
+    t = W.Tunnel(srv)
+    t.url = "https://dead-url.trycloudflare.com"
+    restarted = []
+    monkeypatch.setattr(W.Tunnel, "_probe", staticmethod(lambda url, timeout=20: False))
+    monkeypatch.setattr(W.Tunnel, "_internet", staticmethod(lambda timeout=15: True))
+    monkeypatch.setattr(t, "restart", lambda reason="": restarted.append(reason))
+    calls = {"n": 0}
+
+    def fake_wait(sec):
+        calls["n"] += 1
+        return calls["n"] > W.WATCH_FAILS + 1
+    monkeypatch.setattr(t._stop, "wait", fake_wait)
+    t._watchdog()
+    assert len(restarted) == 1
+
+
+def test_watchdog_no_restart_without_internet(site, monkeypatch):
+    srv = site["srv"]
+    t = W.Tunnel(srv)
+    t.url = "https://x.trycloudflare.com"
+    restarted = []
+    monkeypatch.setattr(W.Tunnel, "_probe", staticmethod(lambda url, timeout=20: False))
+    monkeypatch.setattr(W.Tunnel, "_internet", staticmethod(lambda timeout=15: False))
+    monkeypatch.setattr(t, "restart", lambda reason="": restarted.append(reason))
+    calls = {"n": 0}
+
+    def fake_wait(sec):
+        calls["n"] += 1
+        return calls["n"] > 5
+    monkeypatch.setattr(t._stop, "wait", fake_wait)
+    t._watchdog()
+    assert restarted == []

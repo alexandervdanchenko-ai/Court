@@ -38,6 +38,9 @@ CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/dow
 TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 MAX_BODY = 2 * 1024 * 1024
 MAX_FILE = 60 * 1024 * 1024
+WATCH_FIRST = 90          # первая проверка адреса туннеля после запуска, с
+WATCH_EVERY = 300         # далее — каждые 5 минут
+WATCH_FAILS = 2           # столько неудач подряд — и туннель перезапускается
 
 
 def _db():
@@ -96,6 +99,7 @@ class Tunnel:
         self.error = ""
         self._stop = threading.Event()
         self._thread = None
+        self._watch = None
 
     @staticmethod
     def exe_path():
@@ -177,6 +181,64 @@ class Tunnel:
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True, name="Веб-версия: туннель")
         self._thread.start()
+        if self._watch is None or not self._watch.is_alive():
+            self._watch = threading.Thread(target=self._watchdog, daemon=True, name="Веб-версия: проверка адреса")
+            self._watch.start()
+
+    # ------------------------------------------------ проверка адреса
+    @staticmethod
+    def _probe(url, timeout=20):
+        """Адрес отвечает из интернета (запрос идёт через Cloudflare, как с телефона)."""
+        try:
+            import requests
+            r = requests.get(url.rstrip("/") + "/ping", timeout=timeout, allow_redirects=False)
+            return r.status_code == 200 and r.text.strip() == "ok"
+        except Exception:  # noqa
+            return False
+
+    @staticmethod
+    def _internet(timeout=15):
+        """Есть ли у компьютера связь с Cloudflare вообще (без неё перезапуск туннеля бесполезен)."""
+        try:
+            import requests
+            return requests.get("https://www.cloudflare.com/cdn-cgi/trace", timeout=timeout).status_code == 200
+        except Exception:  # noqa
+            return False
+
+    def restart(self, reason=""):
+        """Закрыть текущий cloudflared: цикл _run запустит новый и получит новый адрес (постоянный адрес и Telegram
+        обновятся сами)."""
+        log(f"перезапуск туннеля{': ' + reason if reason else ''}")
+        p, pid = self.proc, self.pid
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:  # noqa
+                pass
+        elif pid:
+            self._terminate(pid)
+
+    def _watchdog(self):
+        """Каждые WATCH_EVERY секунд проверяет, открывается ли адрес туннеля из интернета. После WATCH_FAILS неудач
+        подряд (при работающем интернете) туннель перезапускается — «мёртвый» адрес trycloudflare.com не остаётся
+        висеть неделями."""
+        fails = 0
+        if self._stop.wait(WATCH_FIRST):
+            return
+        while not self._stop.is_set():
+            url = self.url
+            if url:
+                if self._probe(url):
+                    fails = 0
+                elif self._internet():
+                    fails += 1
+                    log(f"адрес туннеля не отвечает ({fails}/{WATCH_FAILS}): {url}")
+                    if fails >= WATCH_FAILS:
+                        fails = 0
+                        self.restart("адрес не открывается из интернета")
+                        self.error = "адрес не отвечал — туннель перезапущен, получаю новый адрес…"
+            if self._stop.wait(WATCH_EVERY):
+                return
 
     def stop(self, keep=False):
         """keep — оставить cloudflared работать (передача работы новой копии программы при обновлении)."""
@@ -233,7 +295,8 @@ class Tunnel:
                 logf = self._state_file().with_name("cloudflared.log")
                 with open(logf, "wb") as out:
                     self.proc = subprocess.Popen(
-                        [str(exe), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.server.port}"],
+                        [str(exe), "tunnel", "--no-autoupdate", "--protocol", "http2",
+                         "--url", f"http://127.0.0.1:{self.server.port}"],
                         stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
                 self.pid = self.proc.pid
                 self.error = "туннель запускается…"
@@ -496,6 +559,8 @@ def _handler(server):
                 from .web_ui import PAGE
                 from . import __version__
                 return self._send(200, PAGE.replace("{{VERSION}}", __version__), "text/html; charset=utf-8")
+            if p == "/ping":
+                return self._send(200, "ok", "text/plain; charset=utf-8")
             if p == "/manifest.json":
                 return self._json(200, {"name": "Мониторинг судебных дел", "short_name": "Суды", "start_url": "/",
                                         "display": "standalone", "background_color": "#f4f6fa", "theme_color": "#1f3a5f",
