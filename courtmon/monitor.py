@@ -1,7 +1,7 @@
 """Проверка дел на сайтах судов и выявление изменений."""
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -434,6 +434,19 @@ KIND_WRIT = "Исполнительный лист"
 KIND_APPEAL = "Обжалование"
 KIND_FAIL = "Сбой проверки"
 KIND_RESTORED = "Проверка восстановлена"
+KIND_NO_HEARING = "Заседание не назначено"
+
+# повторные попытки скачать судебный акт, который сайт суда не отдаёт (например, ошибка 404 по ссылке «Скачать файл»):
+# после ACT_FAIL_LIMIT неудач подряд — не чаще раза в ACT_RETRY_DAYS дней; в журнал — только первая неудача и переход
+# к редким попыткам, без повторов при каждой проверке
+ACT_FAIL_LIMIT = 3
+ACT_RETRY_DAYS = 7
+# заседание долго не назначается: дело в производстве, будущего заседания нет дольше NO_HEARING_DAYS дней
+# (настройка «no_hearing_days») с последнего заседания, а если заседаний не было — с принятия к производству;
+# напоминание повторяется не чаще раза в NO_HEARING_REPEAT дней
+NO_HEARING_DAYS = 30
+NO_HEARING_REPEAT = 30
+_ACCEPT_RE = re.compile(r"принят[оа]? к производству|возбужден|регистрация поступившего|поступил", re.I)
 
 # состояние последней проверки дела
 CHECK_OK, CHECK_PARTIAL, CHECK_ERROR = "ok", "partial", "error"
@@ -749,6 +762,13 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         if not first_load:
             changes.append((KIND_STATE, f"Было «{c['state'] or 'не указано'}», стало «{new_state}»"))
     db.update_case_fields(cid, **fields)
+    if not first_load:
+        try:
+            note = no_hearing_note(db, db.case(cid), card.events, bool(future))
+            if note:
+                changes.append((KIND_NO_HEARING, note))
+        except Exception:  # noqa — напоминание не должно мешать проверке дела
+            pass
 
     if download_acts:
         from . import inbox as IB
@@ -770,6 +790,8 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         for name, url in card.acts:
             if db.act_known(cid, url):
                 continue
+            if not _act_attempt_due(db, cid, url):
+                continue                # акт недоступен на сайте суда — редкие попытки, см. ACT_RETRY_DAYS
             try:
                 if MG.is_doc_url(url):          # mos-gorsud.ru: документ скачивается файлом (PDF, Word)
                     path = MG.download_doc(session, url, IB.acts_dir(db, db.case(cid)), name,
@@ -779,8 +801,11 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
                     changes.append((KIND_ACT, f"Опубликован документ «{name}» — сохранён в папку дела"))
                 else:
                     save_act(name, url, sudrf.act_text(session.get(url)), url)
+                _act_fail_clear(db, cid, url)
             except sudrf.SudrfError as e:
-                changes.append((KIND_ERROR, f"Не удалось скачать судебный акт «{name}»: {e}"))
+                msg = _act_fail_note(db, cid, url, name, e)
+                if msg:
+                    changes.append((KIND_ERROR, msg))
         if new_acts and (db.get_setting("inbox_autosort", "1") or "1") == "1":
             own = IB.own_folder(db.case(cid))       # новые акты сразу раскладываются по разделам папки дела
             if own is not None and any(IB.inbox_name() in Path(p).parts for p in new_acts):
@@ -806,6 +831,98 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
     out = [f"{k}: {t}" for k, t in changes]
     out += record_check(db, cid, CHECK_PARTIAL if partial else CHECK_OK, "; ".join(problems))
     return out
+
+
+def _act_key(cid, url):
+    return f"actfail:{cid}:{url}"
+
+
+def _act_fail_state(db, cid, url):
+    """(число неудач подряд, дата последней попытки) по ссылке на акт."""
+    raw = db.get_setting(_act_key(cid, url), "") or ""
+    n, _, last = raw.partition("|")
+    try:
+        return int(n or 0), (datetime.strptime(last, "%Y-%m-%d %H:%M") if last else None)
+    except ValueError:
+        return 0, None
+
+
+def _act_attempt_due(db, cid, url, now=None):
+    n, last = _act_fail_state(db, cid, url)
+    if n < ACT_FAIL_LIMIT or last is None:
+        return True
+    return ((now or datetime.now()) - last).days >= ACT_RETRY_DAYS
+
+
+def _act_fail_clear(db, cid, url):
+    if db.get_setting(_act_key(cid, url)):
+        db.conn.execute("DELETE FROM settings WHERE key = ?", (_act_key(cid, url),))
+        db.conn.commit()
+
+
+def _act_fail_note(db, cid, url, name, err, now=None):
+    """Учитывает неудачную попытку скачать акт; возвращает текст для журнала или None (повтор не записывается)."""
+    n, _last = _act_fail_state(db, cid, url)
+    n += 1
+    db.set_setting(_act_key(cid, url), f"{n}|{(now or datetime.now()):%Y-%m-%d %H:%M}")
+    if n == 1:
+        return f"Не удалось скачать судебный акт «{name}»: {err}. Программа повторит попытку при следующих проверках"
+    if n == ACT_FAIL_LIMIT:
+        return (f"Судебный акт «{name}» по-прежнему не скачивается с сайта суда ({err}). Вероятно, файл недоступен "
+                f"на сайте суда; дальнейшие попытки — раз в {ACT_RETRY_DAYS} дней, без записи в журнал. "
+                "Копию акта можно запросить в суде")
+    return None
+
+
+def _event_day(e):
+    d = getattr(e, "date", None) if not isinstance(e, dict) else e.get("date")
+    try:
+        return datetime.strptime((d or "").strip(), "%d.%m.%Y")
+    except ValueError:
+        return None
+
+
+def no_hearing_note(db, c, events, has_future, now=None):
+    """Напоминание о том, что заседание долго не назначается, или None.
+    Отсчёт — от последнего заседания (беседы, подготовки), а если их не было — от принятия к производству
+    (регистрации) или даты поступления дела."""
+    if not c or (c["state"] or "В производстве") != "В производстве" or has_future:
+        return None
+    now = now or datetime.now()
+    try:
+        limit = int(db.get_setting("no_hearing_days", "") or NO_HEARING_DAYS)
+    except ValueError:
+        limit = NO_HEARING_DAYS
+    if limit <= 0:
+        return None
+    hearings, accepts = [], []
+    for e in events:
+        d = _event_day(e)
+        if d is None or d > now:
+            continue
+        name = getattr(e, "name", "") or ""
+        if HEARING_RE.search(name):
+            hearings.append(d)
+        elif not name.startswith("Документ:") and _ACCEPT_RE.search(name):
+            accepts.append(d)
+    ref, what = (max(hearings), "hearing") if hearings else ((max(accepts), "accept") if accepts else (None, ""))
+    if ref is None:
+        try:
+            ref = datetime.strptime((c["entry_date"] if "entry_date" in c.keys() else "") or "", "%d.%m.%Y")
+            what = "entry"
+        except (TypeError, ValueError):
+            return None
+    days = (now - ref).days
+    if days < limit:
+        return None
+    since = max(ref, now - timedelta(days=NO_HEARING_REPEAT)).strftime("%Y-%m-%d %H:%M:%S")
+    if db.conn.execute("SELECT 1 FROM changes WHERE case_id = ? AND kind = ? AND detected_at >= ?",
+                       (c["id"], KIND_NO_HEARING, since)).fetchone():
+        return None
+    base = {"hearing": "последнего заседания", "accept": "принятия дела к производству",
+            "entry": "поступления дела в суд"}[what]
+    return (f"Заседание не назначено уже {days} дн. — с {base} {ref:%d.%m.%Y}. Можно подать заявление об ускорении "
+            "рассмотрения дела (шаблон «Не назначено судебное заседание / дело не рассматривается»)")
 
 
 def check_case(session, db, c):

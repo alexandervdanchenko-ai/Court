@@ -237,12 +237,13 @@ def case_line(c):
     return " · ".join(parts) + (f" · {' · '.join(tail)}" if tail else "")
 
 
-# сбои и восстановление проверки — служебные сведения программы: в Telegram не отправляются
-SERVICE_KINDS = ("Сбой проверки", "Проверка восстановлена")
+# сбои и восстановление проверки, ошибки программы (в т. ч. ошибки скачивания судебных актов) — служебные сведения:
+# остаются в журнале программы, в Telegram и уведомления Windows не отправляются
+SERVICE_KINDS = ("Сбой проверки", "Проверка восстановлена", "Ошибка")
 
 
 def last_changes(db, c, n=3):
-    rows = db.conn.execute("SELECT * FROM changes WHERE case_id = ? AND COALESCE(kind, '') NOT IN (?, ?) "
+    rows = db.conn.execute("SELECT * FROM changes WHERE case_id = ? AND COALESCE(kind, '') NOT IN (" + ",".join("?" * len(SERVICE_KINDS)) + ") "
                            "ORDER BY id DESC LIMIT ?", (c["id"], *SERVICE_KINDS, n)).fetchall()
     return [f"– {e(r['detected_at'][:10][8:10] + '.' + r['detected_at'][5:7])} {e(change_text(r['kind'], r['description']))}"
             for r in rows]
@@ -522,7 +523,7 @@ def summary_text(db, with_plan=True):
         lines.append("\n<b>Процессуальные сроки (7 дней и просроченные):</b>")
         lines += dl
     since = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
-    ch = db.changes_since(since)
+    ch = [x for x in db.changes_since(since) if (x["kind"] if "kind" in x.keys() else None) not in SERVICE_KINDS]
     lines.append("\n<b>Изменения за сутки:</b> " + ("нет" if not ch else ""))
     lines += grouped_changes(db, [(x["case_id"], x["kind"] if "kind" in x.keys() else None, x["description"]) for x in ch[:40]])
     if len(ch) > 40:

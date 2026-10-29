@@ -313,9 +313,11 @@ class Service(QObject):
             except Exception as ex:  # noqa
                 botmod.log(f"Индекс поиска по материалам дел: {ex}")
         self.sync_calendar(db)
-        if res.get("changes") and setting(db, "notify_windows") == "1":
-            n = len(res["changes"])
-            first = res["changes"][0]
+        from .bot_views import SERVICE_KINDS
+        real = [x for x in res.get("changes") or [] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
+        if real and setting(db, "notify_windows") == "1":
+            n = len(real)
+            first = real[0]
             self.toast.emit(f"Изменения по делам: {n}", f"{first[0]}: {first[2]}"[:240])
         self.checked.emit(res)
 

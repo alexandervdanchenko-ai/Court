@@ -408,10 +408,14 @@ def fetch_card(session, url, port=None):
 
 def download_doc(session, url, folder: Path, name, port=None):
     """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу."""
-    data, ext = None, ""
+    data, ext, why = None, "", ""
     try:
         r = session.s.get(url, timeout=60)
         ctype = r.headers.get("Content-Type", "")
+        if r.status_code != 200:
+            why = f"сайт суда ответил ошибкой {r.status_code}"
+        elif "text/html" in ctype:
+            why = "вместо файла сайт суда вернул страницу"
         if r.status_code == 200 and "text/html" not in ctype:
             data = r.content
             ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
@@ -430,11 +434,13 @@ def download_doc(session, url, folder: Path, name, port=None):
             with ch.background_tab(BASE + "/") as tab:
                 tab.wait("document.readyState === 'complete'", 20)
                 res = tab.eval(js, timeout=120) or {}
+            if res.get("error"):
+                why = f"сайт суда ответил ошибкой {res['error']}"
             if res.get("data") and "text/html" not in res.get("type", ""):
                 data = base64.b64decode(res["data"])
                 ext = _ext(res.get("cd", ""), res.get("type", ""))
     if not data:
-        raise SudrfError(f"не удалось скачать документ «{name}»")
+        raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
     from .monitor import safe_name
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + (ext or ".pdf"))
