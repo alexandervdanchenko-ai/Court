@@ -5,19 +5,38 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea, QTabWidget, QGridLayout,
 )
 
 from . import __version__
+from . import blocks as BLK
 from .paths import app_dir, cases_root
 from .service import autostart_enabled, set_autostart, setting
+
+# подвкладки окна настроек: ключ -> заголовок
+SETTINGS_PAGES = [
+    ("cases", "Дела и мониторинг"),
+    ("portals", "Личные кабинеты"),
+    ("notify", "Уведомления"),
+    ("sync", "Синхронизация"),
+    ("look", "Внешний вид"),
+    ("blocks", "Блоки функций"),
+    ("license", "Лицензия"),
+]
 
 
 class SettingsTab(QWidget):
     def __init__(self, db, service, parent=None):
         super().__init__(parent)
         self.db, self.svc = db, service
-        inner = QWidget(); lay = QVBoxLayout(inner)
+        self.subtabs = QTabWidget()
+        self._pages = {}
+        for key, title in SETTINGS_PAGES:
+            page = QWidget(); pl = QVBoxLayout(page)
+            sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(page)
+            self._pages[key] = pl
+            self.subtabs.addTab(sc, title)
+        lay = self._pages["cases"]        # «неразобранные» группы попадают сюда
 
         # --- Telegram ---
         g = QGroupBox("Telegram-бот"); f = QFormLayout(g)
@@ -61,7 +80,7 @@ class SettingsTab(QWidget):
         f.addRow("Пользователи:", self.users)
         rb = QPushButton("Обновить список"); rb.clicked.connect(self.refresh_users)
         f.addRow("", rb)
-        lay.addWidget(g)
+        self._pages["notify"].addWidget(g)
 
         # --- расписание ---
         g2 = QGroupBox("Расписание (московское время)"); f2 = QFormLayout(g2)
@@ -85,15 +104,20 @@ class SettingsTab(QWidget):
                              "Если компьютер был выключен, пропущенная проверка и сводка выполняются после запуска."))
         lay.addWidget(g2)
 
-        # --- Windows ---
-        g3 = QGroupBox("Windows"); v3 = QVBoxLayout(g3)
+        # --- Windows: уведомления в трее (вкладка «Уведомления») ---
+        gwin = QGroupBox("Уведомления Windows"); vwin = QVBoxLayout(gwin)
         self.win_notify = QCheckBox("Всплывающие уведомления в трее (изменения по делам, обновления, ошибки синхронизации)")
         self.win_notify.setChecked(db.get_setting("tray_notify", "0") == "1")
         self.win_notify.setToolTip("По умолчанию выключены. Быстро включить или выключить — правой кнопкой по значку "
                                    "программы в трее → «Всплывающие уведомления». Telegram-уведомления от этого не зависят.")
+        vwin.addWidget(self.win_notify)
+        self._pages["notify"].addWidget(gwin)
+
+        # --- Windows: поведение окна и оформление (вкладка «Внешний вид») ---
+        g3 = QGroupBox("Windows"); v3 = QVBoxLayout(g3)
         self.to_tray = QCheckBox("При закрытии окна сворачивать в трей (программа продолжает работать)"); self.to_tray.setChecked(setting(db, "close_to_tray") == "1")
         self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)"); self.autostart.setChecked(autostart_enabled())
-        for w in (self.win_notify, self.to_tray, self.autostart):
+        for w in (self.to_tray, self.autostart):
             v3.addWidget(w)
         th = QHBoxLayout()
         self.theme = QComboBox()
@@ -121,7 +145,7 @@ class SettingsTab(QWidget):
         self.browser_info = QLabel(""); v3.addWidget(self.browser_info)
         self.browser.currentIndexChanged.connect(self._browser_info)
         self._browser_info()
-        lay.addWidget(g3)
+        self._pages["look"].addWidget(g3)
 
         # --- папка для дел ---
         g5 = QGroupBox("Материалы дел"); f5 = QFormLayout(g5)
@@ -216,7 +240,7 @@ class SettingsTab(QWidget):
                              "приложения-аутентификатора (строка из букв и цифр, которую Госуслуги показывают при "
                              "подключении аутентификатора рядом с QR-кодом), код программа введёт сама. "
                              "Логин, пароль и ключ хранятся в базе программы в открытом виде."))
-        lay.addWidget(g9)
+        self._pages["portals"].addWidget(g9)
 
         # --- телефонный справочник судов ---
         g10 = QGroupBox("Телефонный справочник судов"); f10 = QFormLayout(g10)
@@ -265,7 +289,7 @@ class SettingsTab(QWidget):
                       "включённых компьютеров, плановую проверку и утреннюю сводку выполняет один из них.")
         hint.setWordWrap(True)
         f11.addRow("", hint)
-        lay.addWidget(g11)
+        self._pages["sync"].addWidget(g11)
         self.svc.synced.connect(lambda _r: self._sync_state())
         self._sync_state()
 
@@ -328,7 +352,7 @@ class SettingsTab(QWidget):
                        "Включайте веб-версию на одном компьютере.")
         whint.setWordWrap(True)
         fw.addRow("", whint)
-        lay.addWidget(gw)
+        self._pages["sync"].addWidget(gw)
         from PySide6.QtCore import QTimer
         self._web_timer = QTimer(self); self._web_timer.timeout.connect(self._web_status); self._web_timer.start(3000)
         self._web_status()
@@ -359,7 +383,7 @@ class SettingsTab(QWidget):
                       "/ics. Если ссылка попала к посторонним — нажмите «Новая ссылка».\n" + CAL.IPHONE_HOWTO)
         hint.setWordWrap(True)
         f9.addRow("", hint)
-        lay.addWidget(g9)
+        self._pages["sync"].addWidget(g9)
 
         # --- календарь iPhone ---
         g8 = QGroupBox("Календарь iPhone (iCloud)"); f8 = QFormLayout(g8)
@@ -382,7 +406,7 @@ class SettingsTab(QWidget):
         f8.addRow("", cb)
         self.cal_info = QLabel(("Последняя синхронизация: " + db.get_setting("caldav_last", "")) if db.get_setting("caldav_last", "") else "")
         f8.addRow("", self.cal_info)
-        lay.addWidget(g8)
+        self._pages["sync"].addWidget(g8)
 
         # --- нагрузка на компьютер ---
         from . import resources as R
@@ -500,7 +524,7 @@ class SettingsTab(QWidget):
         b_off = QPushButton("Отключить"); b_off.clicked.connect(self.claude_disconnect)
         cb.addWidget(b_on); cb.addWidget(b_off); cb.addStretch()
         f11.addRow("", cb)
-        lay.addWidget(g11)
+        self._pages["sync"].addWidget(g11)
         self._claude_state()
 
         # --- КонсультантПлюс ---
@@ -569,9 +593,6 @@ class SettingsTab(QWidget):
         f4.addRow("", ub)
         lay.addWidget(g4)
 
-        save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)
-        lay.addWidget(save, alignment=Qt.AlignLeft)
-
         info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
                       f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {cases_root()}<br>"
                       "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
@@ -586,13 +607,69 @@ class SettingsTab(QWidget):
         lay.addWidget(eb, alignment=Qt.AlignLeft)
         ob = QPushButton("Открыть рабочую папку")
         ob.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
-        lay.addWidget(ob, alignment=Qt.AlignLeft); lay.addStretch()
+        lay.addWidget(ob, alignment=Qt.AlignLeft)
 
-        for lbl in inner.findChildren(QLabel):
+        # --- подвкладки «Блоки функций», «Уведомления» (по типам), «Лицензия» ---
+        self._build_blocks_page()
+        self._build_notify_page()
+        self._build_license_page()
+
+        for pl in self._pages.values():
+            pl.addStretch()
+        for lbl in self.findChildren(QLabel):
             lbl.setWordWrap(True)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
-        outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.addWidget(scroll)
+
+        # кнопка сохранения — вне подвкладок, всегда видна
+        save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)
+        bottom = QHBoxLayout(); bottom.setContentsMargins(8, 4, 8, 4); bottom.addWidget(save); bottom.addStretch()
+        outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.subtabs); outer.addLayout(bottom)
         self.refresh_users()
+
+    # ---------- подвкладки «Блоки функций», «Уведомления», «Лицензия» ----------
+    def _build_blocks_page(self):
+        g = QGroupBox("Блоки функций"); v = QVBoxLayout(g)
+        v.addWidget(QLabel("Отключённый блок скрывает свои вкладки и кнопки в окне программы и не запускает свои "
+                           "фоновые проверки. Изменения вступают в силу после сохранения и перезапуска программы."))
+        self.block_checks = {}
+        for name, title, note in BLK.BLOCKS:
+            cb = QCheckBox(title); cb.setChecked(BLK.block_enabled(self.db, name))
+            cb.setToolTip(note)
+            self.block_checks[name] = cb
+            v.addWidget(cb)
+            hint = QLabel(note); hint.setWordWrap(True); hint.setStyleSheet("color:#667085")
+            v.addWidget(hint)
+        self._pages["blocks"].addWidget(g)
+
+    def _build_notify_page(self):
+        from .bot_views import NOTIFY_KINDS, NOTIFY_MODES, notify_pref
+        g = QGroupBox("Уведомления Telegram по типам изменений"); v = QVBoxLayout(g)
+        v.addWidget(QLabel("Для каждого типа изменения: слать ли в Telegram и когда - сразу или только в утренней сводке. "
+                           "Служебные сообщения (сбой проверки, восстановление, ошибка) по умолчанию выключены."))
+        grid = QGridLayout(); grid.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(QLabel("<b>Тип изменения</b>"), 0, 0)
+        grid.addWidget(QLabel("<b>Слать</b>"), 0, 1)
+        grid.addWidget(QLabel("<b>Когда</b>"), 0, 2)
+        self.notify_rows = {}
+        for r, kind in enumerate(NOTIFY_KINDS, start=1):
+            send, mode = notify_pref(self.db, kind)
+            lbl = QLabel(kind); lbl.setWordWrap(True)
+            cb = QCheckBox(); cb.setChecked(bool(send))
+            combo = QComboBox()
+            for mk, mt in NOTIFY_MODES:
+                combo.addItem(mt, mk)
+            combo.setCurrentIndex(max(0, combo.findData(mode)))
+            grid.addWidget(lbl, r, 0); grid.addWidget(cb, r, 1); grid.addWidget(combo, r, 2)
+            self.notify_rows[kind] = (cb, combo)
+        grid.setColumnStretch(0, 1)
+        holder = QWidget(); holder.setLayout(grid)
+        v.addWidget(holder)
+        self._pages["notify"].addWidget(g)
+
+    def _build_license_page(self):
+        g = QGroupBox("Лицензия"); v = QVBoxLayout(g)
+        v.addWidget(QLabel("Сведения о лицензии появятся здесь позднее."))
+        self._pages["license"].addWidget(g)
 
     def refresh(self):
         self.refresh_users()
@@ -1270,6 +1347,13 @@ class SettingsTab(QWidget):
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
             self.db.set_setting(k, w.text().strip())
         self.db.set_setting("gh_token", self.gh_token.text().strip())
+        # блоки функций
+        for name, cb in getattr(self, "block_checks", {}).items():
+            BLK.set_block(self.db, name, cb.isChecked())
+        # уведомления Telegram по типам изменений
+        from .bot_views import set_notify_pref
+        for kind, (cb, combo) in getattr(self, "notify_rows", {}).items():
+            set_notify_pref(self.db, kind, cb.isChecked(), combo.currentData() or "instant")
         try:
             set_autostart(self.autostart.isChecked())
         except OSError as ex:
