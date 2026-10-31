@@ -1191,7 +1191,7 @@ def auto_chain(res, max_cases=40):
         if not c["monitored"] or not (c["uid"] or c["fi_number"] or c["instance"] == "Первая инстанция") \
                 or (c["chain_checked"] or "") >= today:
             continue
-        if c["state"] not in ("Рассмотрено", "Обжалуется") or c["instance"] in ("Верховный Суд РФ", "Конституционный Суд РФ"):
+        if c["state"] not in ("Рассмотрено", "Обжалуется", "Передано по подсудности") or c["instance"] in ("Верховный Суд РФ", "Конституционный Суд РФ"):
             continue
         ms, _ = chains.members(db, c["id"])
         if ms[-1]["id"] != c["id"]:
@@ -1217,6 +1217,49 @@ def auto_chain(res, max_cases=40):
                     pass
             except (sudrf.SudrfError, monitor.NeedsCaptcha):
                 pass
+    return res
+
+
+def follow_materials(res, max_cases=20):
+    """После плановой проверки, раз в сутки: материалы mos-gorsud.ru, принятые к производству, — поиск основной карточки
+    дела по УИД; найденная карточка добавляется в реестр и цепочку, карточка материала переводится в «Завершено»."""
+    db = Database(db_path())
+    session = sudrf.Session()
+    today = datetime.now().strftime("%Y-%m-%d")
+    done = 0
+    for c in db.cases():
+        if done >= max_cases:
+            break
+        if not c["monitored"] or (c["state"] or "В производстве") != "В производстве" or not monitor.material_card(c) \
+                or not c["uid"] or (c["chain_checked"] or "") >= today:
+            continue
+        if not any(monitor.MATERIAL_ACCEPT_RE.search(f"{e['name'] or ''} {e['result'] or ''}") for e in db.events(c["id"])
+                   if not (e["name"] or "").startswith("Документ:")):
+            continue                     # материал ещё не принят к производству
+        done += 1
+        db.update_case_fields(c["id"], chain_checked=today)
+        siblings = monitor._uid_siblings(db, c)
+        try:
+            found = [] if siblings else monitor.follow_material(session, db, c)
+        except Exception as ex:  # noqa — сбой портала не должен прерывать остальные дела
+            log(f"Поиск карточки дела по материалу {c['id']}: {ex}")
+            continue
+        new_ids = []
+        for court, url, card in found:
+            if db.is_deleted(url):
+                continue
+            new_id = monitor.add_linked_case(db, c, court, url, card)
+            new_ids.append(new_id)
+            db.add_change(new_id, f"Карточка дела найдена по УИД: материал {c['number'] or c['uid']} принят к производству; "
+                                  f"дело поставлено на мониторинг", "Сведения о деле")
+            res.setdefault("changes", []).append((f"{card.number} ({court['name']})", c["client"],
+                                                  f"Сведения о деле: материал принят к производству, дело № {card.number} "
+                                                  f"добавлено в реестр", url, new_id))
+        if siblings or new_ids:
+            main = db.case(new_ids[0]) if new_ids else siblings[0]
+            db.update_case_fields(c["id"], state="Завершено")
+            db.add_change(c["id"], f"Материал принят к производству, дело продолжается в карточке № {main['number']}: "
+                                   "материал переведён в «Завершено»", "Состояние дела")
     return res
 
 

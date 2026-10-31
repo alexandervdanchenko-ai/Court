@@ -20,7 +20,8 @@ def _db(tmp_path):
 
 
 def test_client_key():
-    assert G.client_key("Сидоров") == G.client_key("Сидоров О.П.") == G.client_key("сидоров о. п.")
+    assert G.client_key("Сидоров О.П.") == G.client_key("сидоров о. п.") == G.client_key("Сидоров Олег Петрович")
+    assert G.client_key("Сидоров") == "сидоров"           # фамилия без инициалов сводится к доверителю в by_client
     assert G.client_key("Ёлкин") == G.client_key("елкин")
     assert G.client_key("ООО «Ромашка»") != G.client_key("ООО «Лютик»")
 
@@ -96,3 +97,12 @@ def test_cases_tab_grouping(app, tmp_path, monkeypatch):
     assert db.case_groups() == [] and heads()[0].lstrip("▾ ").startswith("Без группы")
     tab.group_f.setCurrentIndex(tab.group_f.findData("none"))
     assert heads() == [] and tab.table.isSortingEnabled()
+
+
+def test_client_variants_and_namesakes():
+    cs = [{"id": i, "client": n} for i, n in enumerate(
+        ["Данченко Александр Васильевич", "Данченко А.В.", "Брудно М.Г.", "Брудно К.А.", "Брудно", "Сычёва", "Сычёва Е.А"])]
+    v = {x["key"]: x["names"] for x in G.variants(cs)}
+    assert set(v) == {"данченко а в", "сычева е а"}                       # однофамильцы Брудно не сливаются
+    parts = {t: len(items) for _k, t, items in G.by_client(cs)}
+    assert parts.get("Брудно") == 1 and parts.get("Брудно М.Г.") == 1

@@ -136,7 +136,8 @@ def t_list_cases(db, a):
             continue
         if state not in ("active", "all") and st != state:
             continue
-        if client and client not in client_key(c["client"]):
+        ck = client_key(c["client"])
+        if client and client not in ck and not (ck and (client.startswith(ck + " ") or ck.startswith(client + " "))):
             continue
         names = [n for _i, n in gm.get(c["id"], [])]
         if group and not any(group in n.lower() for n in names):
@@ -212,7 +213,8 @@ def t_upcoming(db, a):
                         "client": c["client"], "opponent": c["opponent"]})
                 for c in db.cases() if c["next_hearing"] and now.strftime("%Y-%m-%d %H:%M") <= c["next_hearing"] <= till]
     hearings.sort(key=lambda x: x["when"])
-    dl = [_clean({"due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]), "title": r["title"],
+    dl = [_clean({"due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]),
+                  "legal_due": (r["legal_due"] if r["legal_due"] != r["due_date"] else None), "title": r["title"],
                   "case_id": r["case_id"], "number": r["number"], "court": r["court_name"], "client": r["client"],
                   "basis": r["basis"]}) for r in DL.open_deadlines(db, days)]
     return {"period_days": days, "hearings": hearings, "deadlines": dl}
@@ -227,6 +229,11 @@ def t_list_changes(db, a):
     params = [since]
     if a.get("case_id"):
         q += " AND changes.case_id = ?"; params.append(int(a["case_id"]))
+    if not a.get("technical"):
+        # сбои проверки, их восстановление и ошибки скачивания — технический журнал (technical=true)
+        from .bot_views import SERVICE_KINDS
+        q += " AND COALESCE(changes.kind, '') NOT IN (" + ",".join("?" * len(SERVICE_KINDS)) + ")"
+        params += list(SERVICE_KINDS)
     q += " ORDER BY changes.detected_at DESC LIMIT ?"
     params.append(int(a.get("limit") or 200))
     return {"changes": [_clean({"when": r["detected_at"], "kind": r["kind"], "text": r["description"],
@@ -634,7 +641,28 @@ def t_plan_item(db, a):
 
 def t_stale_requests(db, a):
     from . import stale
-    return stale.report(db, int(a.get("days") or 0) or None)
+    return dict(stale.report(db, int(a.get("days") or 0) or None),
+                marks_note="отметить обращение (ответ получен, закрыто, подано повторно) - mark_stale с key из списка")
+
+
+def t_mark_stale(db, a):
+    from . import stale
+    mark = a.get("mark") or None
+    return {"key": a["key"], "mark": stale.set_mark(db, a["key"], None if mark in (None, "", "none") else mark,
+                                                    a.get("note") or "")}
+
+
+def t_archive_candidates(db, a):
+    from . import archive_rules as AR
+    return {"items": [_clean({"case_id": c["id"], "number": c["number"], "client": c["client"], "court": c["court_name"],
+                              "state": c["state"], "result": c["result"], "why": why}) for c, why in AR.candidates(db)],
+            "note": "в архив переводит пользователь: после его согласия - update_case (fields.state = «Архив»)"}
+
+
+def t_client_variants(db, a):
+    from . import groups as G
+    return {"items": G.variants([c for c in db.cases() if (c["state"] or "") != "Архив"]),
+            "note": "одно написание доверителя - после согласия пользователя update_case (fields.client) по каждому делу"}
 
 
 # ---------------------------------------------------------------- инструменты: запись
@@ -974,8 +1002,9 @@ TOOLS = [
                  "судебные акты (act_id), цепочка инстанций, папка дела; sums_summary — итоги вкладки «Суммы» "
                  "(подробно — get_sums, изменение — set_sums).", _s(dict(CASE, events=I)), t_get_case, True),
     ("upcoming", "Ближайшие судебные заседания и истекающие процессуальные сроки.", _s({"days": I}), t_upcoming, True),
-    ("list_changes", "Журнал изменений по делам за последние дни (новые события, акты, заседания).",
-     _s({"days": I, "case_id": I, "limit": I}), t_list_changes, True),
+    ("list_changes", "Журнал изменений по делам за последние дни (новые события, акты, заседания). Сбои проверки, "
+                     "их восстановление и ошибки скачивания не выводятся; technical=true — вместе с ними.",
+     _s({"days": I, "case_id": I, "limit": I, "technical": {"type": "boolean"}}), t_list_changes, True),
     ("read_act", "Текст сохранённого судебного акта (act_id — из get_case).", _s({"act_id": I}, ["act_id"]), t_read_act, True),
     ("case_files", "Файлы в папке дела.", _s(CASE), t_case_files, True),
     ("read_file", "Текст файла из папки дела (docx, pdf, txt, html, rtf).", _s({"path": S}, ["path"]), t_read_file, True),
@@ -1062,7 +1091,7 @@ TOOLS = [
               "направление, задержка) и записи; без дела — дела, где лист задерживается, не запрошен или ожидается.",
      _s(CASE), t_writs, True),
     ("set_writ", "Записать сведения об исполнительном листе: новая запись (case_id/number; kind: main — взыскателю, "
-                 "duty — госпошлина в бюджет; requested — дата заявления, request_way, request_ref — номер заявления, "
+                 "duty — госпошлина в бюджет; closed — лист не требуется или получен вне программы, note — пояснение; requested — дата заявления, request_way, request_ref — номер заявления, "
                  "issued, number_writ — серия и номер листа, recipient, sent, received, note) или изменение (writ_id + "
                  "поля; delete=true — удалить).",
      _s(dict(CASE, writ_id=I, delete={"type": "boolean"}, kind=S, requested=S, request_way=S, request_ref=S, issued=S,
@@ -1086,6 +1115,17 @@ TOOLS = [
     ("stale_requests", "Зависшие обращения и документы: поданные через ГАС «Правосудие» и личный кабинет mos-gorsud.ru "
                        "без движения дольше обычного срока, обращения без ответа дольше 30 дней (59-ФЗ), с подходящим "
                        "шаблоном жалобы.", _s({"days": I}), t_stale_requests, True),
+    ("mark_stale", "Отметка по зависшему обращению: key — из stale_requests; mark — answered (ответ получен), closed "
+                   "(закрыто), repeated (подано повторное обращение: напомнить снова через 30 дней), refiled (документ "
+                   "подан повторно) или none — снять отметку; note — пояснение. Только по словам пользователя.",
+     _s({"key": S, "mark": S, "note": S}, ["key", "mark"]), t_mark_stale, False),
+    ("archive_candidates", "Дела, которые можно перевести в архив: рассмотрены, акт вступил в силу больше 30 дней назад, "
+                           "заседаний и открытых сроков нет, вопрос с исполнительным листом закрыт, вышестоящая инстанция "
+                           "не рассматривает. Такие дела проверяются на сайтах судов раз в сутки.",
+     _s({}), t_archive_candidates, True),
+    ("client_variants", "Разные написания одного доверителя в реестре (например, «Данченко А.В.» и «Данченко Александр "
+                        "Васильевич») — для приведения к одному виду через update_case после согласия пользователя.",
+     _s({}), t_client_variants, True),
     ("save_document", "Сохранить подготовленный документ в папку дела: format=docx (оформление по ГОСТ Р 7.0.97; строки "
                       "«# …» — заголовки по центру, строки «> …» — шапка справа), txt или md; либо файл в base64.",
      _s(dict(CASE, filename=S, text=S, title=S, format=S, base64=S, overwrite={"type": "boolean"}), ["filename"]),

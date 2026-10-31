@@ -118,3 +118,29 @@ def test_portals_daily_once(tmp_path, monkeypatch):
     svc.db.set_setting("portals_day", datetime.now().strftime("%Y-%m-%d"))
     svc.tick()
     assert calls == [True]                                 # повторно в этот день — нет
+
+
+def test_writ_forecast_refusal_and_claimant(tmp_path, monkeypatch):
+    """Прогноз «Вступит в силу» не факт; отказ в иске и доверитель-ответчик не требуют листа; отметка «не требуется»."""
+    db, a, _court = _db(tmp_path, monkeypatch)
+    now = datetime(2026, 10, 31)
+    _snap(db, a, {"Дата вступления решения в силу": "Вступит в силу 24.11.2026"})
+    assert WR.force_date(db, db.case(a), now) is None
+    assert WR.state(db, db.case(a), now)["state"] == "not_in_force"
+    _snap(db, a, {"Дата вступления решения в силу": "24.11.2026"})
+    assert WR.force_date(db, db.case(a), now) is None
+    _snap(db, a, {"Дата вступления решения в силу": "27.10.2026"})
+    assert WR.state(db, db.case(a), now)["state"] == "need_request"
+    for res in ("Отказано в удовлетворении", "ОТКАЗАНО в удовлетворении иска (заявлении, жалобы)", "Передано по подсудности",
+                "Жалоба / представление ОСТАВЛЕНО БЕЗ УДОВЛЕТВОРЕНИЯ"):
+        db.update_case_fields(a, result=res)
+        assert WR.state(db, db.case(a), now)["state"] == "none", res
+    db.update_case_fields(a, result="Удовлетворено", status="", client="Кирьязов К.Ю.",
+                          parties="Истец: Кирьязова Е.А.; Ответчик: Кирьязов К.Ю.")
+    assert WR.state(db, db.case(a), now)["state"] == "none"
+    db.update_case_fields(a, client="Кирьязова Е.А.")
+    assert WR.state(db, db.case(a), now)["state"] == "need_request"
+    WR.add(db, a, "closed", note="получен вне программы")
+    st = WR.state(db, db.case(a), now)
+    assert st["state"] == "closed" and "вне программы" in st["detail"]
+    assert all(c["id"] != a for c, _ in WR.overview(db, now))

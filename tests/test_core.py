@@ -245,3 +245,44 @@ def test_all_themes_build():
             left = set(re.findall(r"@(\w+)@", s)) - {"ARROW", "CHECK", "PART", "STARS"}
             assert not left, (k, left)
     assert theme.normalize("seal") == "brand" and theme.normalize("нет такого") == "brand"
+
+
+def test_event_removed_only_after_two_checks(db):
+    """mos-gorsud.ru и sudrf временно скрывают события: удаление фиксируется, только если события нет две проверки
+    подряд; вернувшееся событие не порождает записей «удалено» и «снова опубликовано»."""
+    cid = add(db)
+    full = sudrf.parse_card(page(), URL)
+    monitor.apply_card(db, db.case(cid), full, None, download_acts=False)
+    short_move = ("ДВИЖЕНИЕ ДЕЛА", rows(("Наименование события", "Дата", "Время", "Место", "Результат", "Основание", "Примечание", "Дата размещения"),
+                                        ("Судебное заседание", "20.03.2026", "11:00", "зал 5", "Вынесено решение по делу", "", "", "20.03.2026")))
+    short = sudrf.parse_card(page(tabs=[TAB_CASE, short_move, TAB_SIDES]), URL)
+    out = monitor.apply_card(db, db.case(cid), short, None, download_acts=False)
+    assert not any("удалено событие" in x.lower() for x in out)
+    out = monitor.apply_card(db, db.case(cid), full, None, download_acts=False)        # событие вернулось
+    assert not any("снова опубликовано" in x.lower() or "удалено событие" in x.lower() for x in out)
+    monitor.apply_card(db, db.case(cid), short, None, download_acts=False)
+    out = monitor.apply_card(db, db.case(cid), short, None, download_acts=False)       # вторая проверка подряд
+    assert any("удалено событие" in x.lower() for x in out)
+
+
+def test_publication_forbidden_flip_is_silent(db):
+    cid = add(db)
+    def move(res):
+        return ("ДВИЖЕНИЕ ДЕЛА", rows(("Наименование события", "Дата", "Время", "Место", "Результат", "Основание", "Примечание", "Дата размещения"),
+                                      ("Определение о принятии заявления к производству", "15.05.2026", "", "", res, "", "", "")))
+    monitor.apply_card(db, db.case(cid), sudrf.parse_card(page(tabs=[TAB_CASE, move(""), TAB_SIDES]), URL), None, download_acts=False)
+    out = monitor.apply_card(db, db.case(cid), sudrf.parse_card(page(tabs=[TAB_CASE, move("публикация запрещена"), TAB_SIDES]), URL),
+                             None, download_acts=False)
+    assert not any("было «" in x for x in out)
+
+
+def test_transfer_by_jurisdiction_state(db):
+    cid = add(db)
+    tab = ("ДЕЛО", rows(("Уникальный идентификатор дела", "50RS0001-01-2026-000001-11"), ("Дата поступления", "10.01.2026"),
+                        ("Дата рассмотрения", "26.10.2026"), ("Результат рассмотрения", "Передано по подсудности")))
+    monitor.apply_card(db, db.case(cid), sudrf.parse_card(page(), URL), None, download_acts=False)
+    db.update_case_fields(cid, state="В производстве")
+    out = monitor.apply_card(db, db.case(cid), sudrf.parse_card(page(tabs=[tab, TAB_MOVE, TAB_SIDES]), URL), None,
+                             download_acts=False)
+    assert db.case(cid)["state"] == "Передано по подсудности"
+    assert any("частной жалобой" in x for x in out)

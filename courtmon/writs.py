@@ -25,7 +25,15 @@ FORCE_RE = re.compile(r"вступил\w*\s+в\s+(законную\s+)?силу|
 WRIT_EVENT_RE = re.compile(r"исполнительн\w*\s+(лист|документ)", re.I)
 IMMEDIATE_RE = re.compile(r"восстанов\w*\s+на\s+работ", re.I)
 WAYS = ["ГАС «Правосудие»", "Личный кабинет mos-gorsud.ru", "Лично в суде", "Почтой", "Иное"]
-KINDS = {"main": "взыскателю", "duty": "госпошлина (в бюджет)", "other": "иное"}
+KINDS = {"main": "взыскателю", "duty": "госпошлина (в бюджет)", "other": "иное",
+         "closed": "не требуется / получен вне программы"}
+# Прогноз сайта («Вступит в силу 24.11.2026») — не факт вступления в силу.
+FORECAST_RE = re.compile(r"вступит\b|будет\s+вступ|ожида", re.I)
+# Отказ в иске: «Отказано в удовлетворении», «ОТКАЗАНО в удовлетворении иска», «в удовлетворении ... отказано».
+REFUSED_RE = re.compile(r"^\s*(отказано|отказ\b|отклонено)|отказано\s+(полностью|в\s+удовлетворении)|"
+                        r"в\s+удовлетворении\s+.*отказ|без\s+удовлетворения|без\s+рассмотрения|возвращ|прекращ|"
+                        r"передано\s+по\s+подсудности|не\s+подсудно", re.I)
+CLAIMANT_ROLE_RE = re.compile(r"(административный\s+истец|истец|заявитель|взыскатель)\s*:\s*([^;]+)", re.I)
 
 STATE_TITLES = {
     "none": "",
@@ -35,6 +43,7 @@ STATE_TITLES = {
     "delayed": "задержка выдачи",
     "issued": "выдан",
     "sent": "направлен",
+    "closed": "не требуется",
 }
 
 
@@ -87,20 +96,26 @@ def writ_events(db, case_id):
         if WRIT_EVENT_RE.search(f"{e['name']} {e['result'] or ''}")]
 
 
-def force_date(db, c):
-    """Дата вступления судебного акта в законную силу (по сведениям карточки или движению дела)."""
+def force_date(db, c, now=None):
+    """Дата вступления судебного акта в законную силу (по сведениям карточки или движению дела).
+
+    Прогноз сайта («Вступит в силу 24.11.2026») и любая дата позже сегодняшней фактом вступления в силу не считаются:
+    до этой даты акт может быть обжалован, и исполнительный лист не выдаётся (ч. 1 ст. 428 ГПК РФ)."""
+    now = now or datetime.now()
     info = _snap(c).get("info", {})
     for k, v in info.items():
         if FORCE_RE.search(k) or re.search(r"вступлени", k, re.I):
+            if FORECAST_RE.search(v or ""):
+                continue
             d = _date(v)
-            if d:
+            if d and d <= now:
                 return d
     best = None
     for e in db.conn.execute("SELECT event_date, name, result FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0",
                              (c["id"],)):
         if FORCE_RE.search(f"{e['name']} {e['result'] or ''}"):
             d = _date(e["event_date"])
-            if d and (best is None or d > best):
+            if d and d <= now and (best is None or d > best):
                 best = d
     return best
 
@@ -175,16 +190,30 @@ def refresh_all(db):
     return n
 
 
+def _surname(name):
+    w = re.findall(r"[А-ЯЁа-яё-]{3,}", name or "")
+    return w[0].lower().replace("ё", "е") if w else ""
+
+
 def _claimant(c):
-    """Доверитель — истец (заявитель, взыскатель): исполнительный лист нужен ему."""
+    """Доверитель — истец (заявитель, взыскатель): исполнительный лист нужен ему.
+
+    Если процессуальный статус в карточке не указан, доверитель ищется среди истцов в сведениях о сторонах
+    («Истец: Кирьязова Е.А.; Ответчик: Кирьязов К.Ю.» — доверитель Кирьязов не истец)."""
     st = (c["status"] or "").lower()
-    return not st or any(x in st for x in ("истец", "заявител", "взыскател", "административный истец"))
+    if st:
+        return any(x in st for x in ("истец", "заявител", "взыскател", "административный истец"))
+    parties = (c["parties"] if "parties" in c.keys() else "") or ""
+    sur = _surname(c["client"] if "client" in c.keys() else "")
+    claimants = [m.group(2) for m in CLAIMANT_ROLE_RE.finditer(parties)]
+    if not sur or not claimants:
+        return True
+    return any(re.search(rf"(?<![а-яё]){re.escape(sur)}(?![а-яё])", x.lower().replace("ё", "е")) for x in claimants)
 
 
 def _won(c):
     res = (c["result"] if "result" in c.keys() else "") or ""
-    return bool(re.search(r"удовлетвор|взыск", res, re.I)) and not re.search(r"отказано\s+полностью|в\s+удовлетворении\s+.*отказ",
-                                                                           res, re.I)
+    return bool(re.search(r"удовлетвор|взыск", res, re.I)) and not REFUSED_RE.search(res)
 
 
 def state(db, c, now=None):
@@ -196,12 +225,15 @@ def state(db, c, now=None):
     duty = [r for r in rows if r["kind"] == "duty"]
     reqs = [r for r in rows if r["kind"] == "main" and r["requested"] and not (r["issued"] or r["sent"] or r["received"])]
     evs = writ_events(db, c["id"])
-    force = force_date(db, c)
+    force = force_date(db, c, now)
+    closed = [r for r in rows if r["kind"] == "closed"]
     res = (c["result"] if "result" in c.keys() else "") or ""
     immediate = bool(IMMEDIATE_RE.search(res))
     out = {"force": force.strftime("%d.%m.%Y") if force else "", "main": main, "duty": duty, "requests": reqs,
            "events": evs, "immediate": immediate, "days": None, "template": None}
-    if main:
+    if closed:
+        out.update(state="closed", detail=closed[-1]["note"] or "отмечено пользователем")
+    elif main:
         last = main[-1]
         sent = last["sent"] or ("направлен" in (last["note"] or "").lower())
         out.update(state="sent" if sent else "issued",
@@ -217,9 +249,12 @@ def state(db, c, now=None):
         if days >= WAIT_DAYS:
             out["template"] = "Не выдан исполнительный лист"
     elif (force or immediate) and _claimant(c) and _won(c):
-        out.update(state="need_request",
-                   detail=("решение подлежит немедленному исполнению (ст. 211 ГПК РФ)" if immediate and not force
-                           else f"акт вступил в силу {out['force']}") + "; заявление о выдаче не учтено")
+        detail = ("решение подлежит немедленному исполнению (ст. 211 ГПК РФ)" if immediate and not force
+                  else f"акт вступил в силу {out['force']}") + "; заявление о выдаче не учтено"
+        if force and (now - force).days > 3 * 365:
+            detail += ("; прошло больше трёх лет - срок предъявления листа (ч. 1 ст. 21 Федерального закона № 229-ФЗ) мог "
+                       "истечь; если лист получен вне программы - отметьте «не требуется» (set_writ, kind=closed)")
+        out.update(state="need_request", detail=detail)
     elif _claimant(c) and _won(c) and not force:
         out.update(state="not_in_force", detail="")
     else:

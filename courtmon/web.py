@@ -751,7 +751,7 @@ def _kinds():
         from .ui_main import JOURNAL_KINDS, JOURNAL_HIDDEN_DEFAULT
         return list(JOURNAL_KINDS), list(JOURNAL_HIDDEN_DEFAULT)
     except Exception:  # noqa
-        return [], ["Сбой проверки", "Проверка восстановлена"]
+        return [], ["Сбой проверки", "Проверка восстановлена", "Ошибка"]
 
 
 def a_overview(server, db, a):
@@ -896,7 +896,8 @@ def a_deadlines(server, db, a):
     days = int(a.get("days") or 60)
     return {"items": [{"deadline_id": r["id"], "due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]),
                        "title": r["title"], "case_id": r["case_id"], "number": r["number"], "court": r["court_name"],
-                       "client": r["client"], "basis": r["basis"], "note": r["note"]}
+                       "client": r["client"], "basis": r["basis"], "note": r["note"],
+                       "legal_due": r["legal_due"] if r["legal_due"] != r["due_date"] else None}
                       for r in DL.open_deadlines(db, days)]}
 
 

@@ -469,7 +469,9 @@ def deadline_lines(db, within_days=30):
         n = DL.days_left(r["due_date"])
         mark = "❗" if n is not None and n <= 3 else ""
         out.append(f"{mark}<b>{e(DL.fmt(DL.parse_date(r['due_date'])))}</b> ({e(DL.left_text(n))}) {head(c)} · {defn(c)}")
-        out.append(f"    {e(r['title'])}" + (f" — {e(r['basis'])}" if r["basis"] else ""))
+        legal = r["legal_due"] if "legal_due" in r.keys() else None
+        out.append(f"    {e(r['title'])}" + (f" — {e(r['basis'])}" if r["basis"] else "")
+                   + (f"; крайний день по закону {e(DL.fmt(DL.parse_date(legal)))}" if legal and legal != r["due_date"] else ""))
     return out
 
 

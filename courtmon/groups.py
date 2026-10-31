@@ -6,21 +6,67 @@ NO_CLIENT = "Доверитель не указан"
 NO_GROUP = "Без группы"
 
 
+ORG_WORDS_RE = re.compile(r"\b(ооо|ао|пао|зао|оао|ип|гбу|гку|гуп|муп|нко|ано|фгуп|фгбу|администрац|прокуратур|"
+                          r"управлени|министерств|департамент|инспекц|служб|отдел|банк|компан|общество)", re.I)
+
+
 def client_key(name):
-    """Ключ доверителя: регистр, «ё», инициалы и знаки препинания не учитываются —
-    «Маъруфов», «Маъруфов С.С.» и «маъруфов с. с.» — один доверитель."""
+    """Ключ доверителя: фамилия и инициалы; регистр, «ё» и знаки препинания не учитываются, полное имя и отчество
+    сводятся к инициалам — «Данченко Александр Васильевич», «Данченко А.В.» и «данченко а. в.» — один доверитель.
+    Организации — по наименованию без кавычек и знаков препинания."""
     n = (name or "").lower().replace("ё", "е")
-    n = re.sub(r"\b[а-яa-z]\.\s*", " ", n)            # инициалы «С.», «С.С.»
-    n = re.sub(r"[«»\"'.,;:()]+", " ", n)
-    return re.sub(r"\s+", " ", n).strip()
+    if ORG_WORDS_RE.search(n):
+        n = re.sub(r"[«»\"'.,;:()]+", " ", n)
+        return re.sub(r"\s+", " ", n).strip()
+    words = [w for w in re.split(r"[\s.,;:«»\"'()]+", n) if w]
+    if not words:
+        return ""
+    return " ".join([words[0]] + [w[0] for w in words[1:3]])
+
+
+def _merge_surname_only(groups):
+    """Ключ из одной фамилии («маъруфов») присоединяется к единственному ключу с той же фамилией и инициалами
+    («маъруфов с с»); при нескольких однофамильцах («брудно м г», «брудно к а») — остаётся отдельным."""
+    full = {}
+    for k in groups:
+        if " " in k:
+            full.setdefault(k.split(" ")[0], []).append(k)
+    out = {}
+    for k, items in groups.items():
+        target = k
+        if k and " " not in k and len(full.get(k, [])) == 1:
+            target = full[k][0]
+        out.setdefault(target, []).extend(items)
+    return out
+
+
+def variants(cases):
+    """Разные написания одного доверителя: [{key, names: {написание: число дел}}] — для приведения к одному виду."""
+    groups = {}
+    for c in cases:
+        if (c["client"] or "").strip():
+            groups.setdefault(client_key(c["client"]), []).append(c)
+    out = []
+    for k, items in _merge_surname_only(groups).items():
+        names = Counter(c["client"].strip() for c in items)
+        if len(names) > 1:
+            out.append({"key": k, "names": dict(names.most_common())})
+    return out
 
 
 def by_client(cases):
     """[(ключ, заголовок, [дела…])] — доверители по алфавиту, без доверителя — в конце.
     Заголовок — самое частое написание доверителя в его делах."""
     groups, names = {}, {}
+    raw = {}
     for c in cases:
-        k = client_key(c["client"])
+        raw.setdefault(client_key(c["client"]), []).append(c)
+    remap = {}
+    for target, items in _merge_surname_only(raw).items():
+        for c in items:
+            remap[c["id"]] = target
+    for c in cases:
+        k = remap.get(c["id"], client_key(c["client"]))
         groups.setdefault(k, []).append(c)
         if (c["client"] or "").strip():
             names.setdefault(k, Counter())[c["client"].strip()] += 1

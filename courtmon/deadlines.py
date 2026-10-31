@@ -11,10 +11,19 @@
 - КоАП РФ: жалоба на постановление (решение) — 10 дней (ч. 1 ст. 30.3 КоАП РФ); срок исчисляется со дня вручения
   или получения копии, которой программа не знает, поэтому расчёт ведётся от даты вынесения — с пометкой.
 
-По выбору пользователя нерабочие дни не учитываются (окончание срока на выходной день не переносится;
-сроки ГПК РФ, исчисляемые днями, по ч. 3 ст. 107 ГПК РФ считаются в рабочих днях — здесь они считаются календарными,
-т. е. с запасом). Срок, исчисляемый месяцами, истекает в соответствующее число последнего месяца, а если такого
-числа нет — в последний день месяца (ст. 108 ГПК РФ, ст. 93 КАС РФ). Прочие сроки вносятся вручную.
+- определение о передаче дела по подсудности: частная жалоба — 15 дней со дня вынесения определения
+  (ч. 1 ст. 332 ГПК РФ; ч. 1 ст. 314 КАС РФ).
+
+По выбору пользователя основная дата срока (due_date) считается с запасом: нерабочие дни не учитываются, окончание
+срока на выходной день не переносится, сроки, исчисляемые днями, считаются календарными. Рядом хранится крайний день
+по закону (legal_due): в сроки ГПК РФ и КАС РФ, исчисляемые днями, нерабочие дни не включаются (ч. 3 ст. 107 ГПК РФ,
+ч. 2 ст. 92 КАС РФ); если последний день срока приходится на нерабочий день, днём окончания срока считается
+следующий за ним рабочий день (ч. 2 ст. 108 ГПК РФ, ч. 2 ст. 93 КАС РФ, ч. 2 ст. 128 УПК РФ, ч. 3 ст. 4.8 КоАП РФ).
+Срок, исчисляемый месяцами, истекает в соответствующее число последнего месяца, а если такого числа нет — в последний
+день месяца (ст. 108 ГПК РФ, ст. 93 КАС РФ).
+
+Срок обжалования, который истёк без подачи жалобы, закрывается автоматически, когда сайт суда сообщает
+о вступлении акта в законную силу («не обжаловалось»). Прочие сроки вносятся вручную.
 """
 import calendar
 import re
@@ -22,6 +31,7 @@ from datetime import date, datetime, timedelta
 
 KIND_APPEAL = "appeal"
 KIND_CASSATION = "cassation"
+KIND_PRIVATE = "private"
 
 CIVIL = "Гражданское дело (ГПК РФ)"
 ADMIN = "Административное дело (КАС РФ)"
@@ -39,6 +49,10 @@ RULES = [
     ((ADMIN,), "Апелляция", KIND_CASSATION, "Кассационная жалоба", 6, "month", "ч. 2 ст. 318 КАС РФ", "decision"),
     ((CRIMINAL, MATERIAL), "Апелляция", KIND_CASSATION, "Кассационная жалоба", 6, "month", "ч. 4 ст. 401.3 УПК РФ", "decision"),
 ]
+
+TRANSFER_RE = re.compile(r"передан\w*\s+(дела\s+)?по\s+подсудности|направлен\w*\s+по\s+подсудности", re.I)
+PRIVATE_BY_CAT = {CIVIL: (15, "ч. 1 ст. 332 ГПК РФ"), ADMIN: (15, "ч. 1 ст. 314 КАС РФ")}
+WORKDAY_CATS = (CIVIL, ADMIN)      # сроки в днях — без нерабочих дней (ч. 3 ст. 107 ГПК РФ, ч. 2 ст. 92 КАС РФ)
 
 FINAL_RE = re.compile(r"мотивированн\w* решени|решени\w* в окончательной форме", re.I)
 FILED_RE = re.compile(r"^Обжалование:|^Обжаловано|поступил\w* (апелляционн|кассационн)\w* жалоб|Поступила жалоба", re.I)
@@ -63,6 +77,29 @@ def add_months(d: date, n: int) -> date:
 
 def due_date(base: date, amount: int, unit: str) -> date:
     return add_months(base, amount) if unit == "month" else base + timedelta(days=amount)
+
+
+def _workday(d, db=None):
+    from .calc236 import day_type
+    return day_type(d, db) in ("work", "short")
+
+
+def legal_due(base: date, amount: int, unit: str, category: str, db=None) -> date:
+    """Крайний день срока по закону: дни ГПК РФ и КАС РФ — рабочие; окончание на нерабочий день переносится
+    на следующий рабочий день."""
+    if unit == "day" and category in WORKDAY_CATS:
+        d, n = base, 0
+        while n < amount:
+            d += timedelta(days=1)
+            if _workday(d, db):
+                n += 1
+        return d
+    d = due_date(base, amount, unit)
+    for _ in range(20):
+        if _workday(d, db):
+            break
+        d += timedelta(days=1)
+    return d
 
 
 def fmt(d):
@@ -108,9 +145,21 @@ def compute(db, c, chain=None, today=None):
         return []
     chain = chain if chain is not None else [c]
     out = []
+    transfer = bool(TRANSFER_RE.search(c["result"] or ""))
+    if transfer and c["category"] in PRIVATE_BY_CAT:
+        base = parse_date(c["decision_date"])
+        if base:
+            amount, norm = PRIVATE_BY_CAT[c["category"]]
+            due = due_date(base, amount, "day")
+            if (today - due).days <= KEEP_EXPIRED_DAYS:
+                out.append({"kind": KIND_PRIVATE, "title": "Частная жалоба на определение о передаче дела по подсудности",
+                            "base": base, "due": due, "legal_due": legal_due(base, amount, "day", c["category"], db),
+                            "basis": f"{norm}; от вынесения определения", "filed": _filed_after(db, c, base, chain)})
     for cats, inst, kind, title, amount, unit, norm, start in RULES:
         if c["category"] not in cats or (c["instance"] or "Первая инстанция") != inst:
             continue
+        if transfer and kind == KIND_APPEAL:
+            continue           # дело передано в другой суд — решения нет, обжалуется определение (частная жалоба)
         if start == "final":
             base = _final_date(db, c)
             basis = f"{norm}; от изготовления решения в окончательной форме"
@@ -125,6 +174,7 @@ def compute(db, c, chain=None, today=None):
         if (today - due).days > KEEP_EXPIRED_DAYS:
             continue
         out.append({"kind": kind, "title": title, "base": base, "due": due, "basis": basis,
+                    "legal_due": legal_due(base, amount, unit, c["category"], db),
                     "filed": _filed_after(db, c, base, chain)})
     out += _cassation_from_appeal_tab(db, c, chain, today)
     return out
@@ -156,34 +206,73 @@ def _cassation_from_appeal_tab(db, c, chain, today):
         return []
     filed = any(inst_num(x) >= 3 and (parse_date(x["entry_date"]) or base) >= base for x in chain)
     return [{"kind": KIND_CASSATION, "title": "Кассационная жалоба", "base": base, "due": due,
+             "legal_due": legal_due(base, months, "month", c["category"], db),
              "basis": f"{norm}; от даты апелляционного рассмотрения (вкладка «Обжалование»)", "filed": filed}]
+
+
+def _legal_text(d):
+    ld = d.get("legal_due")
+    return f"; крайний день по закону {fmt(ld)}" if ld and ld != d["due"] else ""
+
+
+def _force(db, c, today):
+    from . import writs as WR
+    f = WR.force_date(db, c, datetime.combine(today, datetime.max.time()))
+    return f.date() if f else None
 
 
 def refresh_case(db, c, chain=None, today=None):
     """Создание и обновление автоматических сроков дела. Возвращает [(вид изменения, текст)] для журнала."""
+    today = today or date.today()
     changes = []
     for d in compute(db, c, chain, today):
         row = db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind = ?", (c["id"], d["kind"])).fetchone()
         due = d["due"].isoformat()
+        legal = d["legal_due"].isoformat() if d.get("legal_due") else None
         if row is None:
             db.conn.execute(
-                "INSERT INTO deadlines(case_id, kind, title, base_date, due_date, basis, auto, done, created_at) "
-                "VALUES (?,?,?,?,?,?,1,?,?)",
+                "INSERT INTO deadlines(case_id, kind, title, base_date, due_date, basis, auto, done, created_at, legal_due) "
+                "VALUES (?,?,?,?,?,?,1,?,?,?)",
                 (c["id"], d["kind"], d["title"], fmt(d["base"]), due, d["basis"], 1 if d["filed"] else 0,
-                 datetime.now().strftime("%Y-%m-%d %H:%M")))
+                 datetime.now().strftime("%Y-%m-%d %H:%M"), legal))
             if not d["filed"]:
-                changes.append(("Процессуальный срок", f"{d['title']}: срок истекает {fmt(d['due'])} ({d['basis']})"))
-        elif row["auto"]:
-            if row["due_date"] != due:
-                db.conn.execute("UPDATE deadlines SET base_date = ?, due_date = ?, basis = ? WHERE id = ?",
-                                (fmt(d["base"]), due, d["basis"], row["id"]))
-                changes.append(("Процессуальный срок", f"{d['title']}: окончание срока изменилось — было "
-                                                       f"{fmt(parse_date(row['due_date']))}, стало {fmt(d['due'])}"))
-            if d["filed"] and not row["done"]:
-                db.conn.execute("UPDATE deadlines SET done = 1, note = COALESCE(note, '') || ? WHERE id = ?",
-                                ("жалоба подана (по сведениям сайта суда)", row["id"]))
+                changes.append(("Процессуальный срок", f"{d['title']}: срок истекает {fmt(d['due'])}{_legal_text(d)} "
+                                                       f"({d['basis']})"))
+            continue
+        if not row["auto"]:
+            continue
+        if (row["legal_due"] if "legal_due" in row.keys() else None) != legal:
+            db.conn.execute("UPDATE deadlines SET legal_due = ? WHERE id = ?", (legal, row["id"]))
+        if row["due_date"] != due:
+            db.conn.execute("UPDATE deadlines SET base_date = ?, due_date = ?, basis = ? WHERE id = ?",
+                            (fmt(d["base"]), due, d["basis"], row["id"]))
+            changes.append(("Процессуальный срок", f"{d['title']}: окончание срока изменилось — было "
+                                                   f"{fmt(parse_date(row['due_date']))}, стало {fmt(d['due'])}"))
+        if d["filed"] and not row["done"]:
+            db.conn.execute("UPDATE deadlines SET done = 1, note = COALESCE(note, '') || ? WHERE id = ?",
+                            ("жалоба подана (по сведениям сайта суда)", row["id"]))
+    changes += _close_unappealed(db, c, today)
     db.conn.commit()
     return changes
+
+
+def _close_unappealed(db, c, today):
+    """Срок апелляционной (частной) жалобы истёк, жалоба не подана, а сайт суда сообщает о вступлении акта в законную
+    силу после окончания срока — обжалования не было: срок закрывается с отметкой «не обжаловалось»."""
+    out, force = [], None
+    for row in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND auto = 1 AND done = 0 AND kind IN (?, ?)",
+                               (c["id"], KIND_APPEAL, KIND_PRIVATE)).fetchall():
+        due = parse_date(row["due_date"])
+        legal = parse_date(row["legal_due"] if "legal_due" in row.keys() else None) or due
+        if not due or legal >= today:
+            continue
+        force = force or _force(db, c, today)
+        if force and force >= due:
+            db.conn.execute("UPDATE deadlines SET done = 1, note = COALESCE(note, '') || ? WHERE id = ?",
+                            (f"не обжаловалось: акт вступил в законную силу {fmt(force)}", row["id"]))
+            out.append(("Процессуальный срок", f"{row['title']}: срок истёк без подачи жалобы, акт вступил в законную "
+                                               f"силу {fmt(force)} - срок закрыт"))
+    return out
 
 
 def refresh_all(db):

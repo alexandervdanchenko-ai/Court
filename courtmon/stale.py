@@ -36,6 +36,46 @@ def _last_status_time(row):
 
 TPL_ACCEPT = "Иск (заявление) не принят к производству в срок"
 
+# Отметки пользователя: статус обращения в ГАС «Правосудие» по жалобам по 59-ФЗ почти никогда не меняется (ответ
+# приходит почтой), поэтому без отметки такие обращения висели бы в списке всегда.
+MARKS = {"answered": "ответ получен", "closed": "закрыто", "repeated": "подано повторное обращение",
+         "refiled": "документ подан повторно"}
+REPEAT_DAYS = 30          # после повторного обращения — снова напомнить через этот срок
+
+
+def item_key(source, number, filed=""):
+    return f"{'gas' if source.startswith('ГАС') else 'lk'}:{number or filed or ''}"
+
+
+def marks(db):
+    try:
+        return json.loads(db.get_setting("stale_marks", "") or "{}")
+    except ValueError:
+        return {}
+
+
+def set_mark(db, key, mark, note="", now=None):
+    """Отметка по зависшему обращению (key — из report: item_key); mark=None — снять отметку."""
+    m = marks(db)
+    if mark is None:
+        m.pop(key, None)
+    else:
+        if mark not in MARKS:
+            raise ValueError("отметка: " + ", ".join(MARKS))
+        m[key] = {"mark": mark, "note": note or "", "date": (now or datetime.now()).strftime("%d.%m.%Y")}
+    db.set_setting("stale_marks", json.dumps(m, ensure_ascii=False))
+    return m.get(key)
+
+
+def _hidden(m, key, now):
+    x = m.get(key)
+    if not x:
+        return False
+    if x.get("mark") == "repeated":
+        d = _date(x.get("date"))
+        return d is not None and (now - d).days < REPEAT_DAYS
+    return True
+
 
 def _gas_rule(kind, status):
     """(порог в днях, шаблон, пояснение) для обращения ГАС «Правосудие» в текущем статусе.
@@ -82,6 +122,7 @@ def report(db, min_days=None, now=None, max_age=180):
     """{'items': [...], 'total': n} — зависшие обращения, самые давние сначала."""
     now = now or datetime.now()
     items = []
+    mk = marks(db)
     for r in db.conn.execute("SELECT * FROM gas_appeals"):
         if r["status"] in FINAL_GAS:
             continue
@@ -100,7 +141,10 @@ def report(db, min_days=None, now=None, max_age=180):
             continue                       # заявление уже стало делом реестра
         if _moved(db, r["case_id"], filed, tpl):
             continue
-        items.append({"source": "ГАС «Правосудие»", "number": r["number"], "filed": r["reg_date"], "court": r["court"],
+        if _hidden(mk, item_key("ГАС", r["number"], r["reg_date"]), now):
+            continue
+        items.append({"key": item_key("ГАС", r["number"], r["reg_date"]),
+                      "source": "ГАС «Правосудие»", "number": r["number"], "filed": r["reg_date"], "court": r["court"],
                       "case_number": r["case_number"], "case_id": r["case_id"], "kind": r["kind"], "status": r["status"],
                       "days_in_status": days, "problem": why, "template": tpl})
     for r in db.conn.execute("SELECT * FROM mos_lk"):
@@ -125,7 +169,9 @@ def report(db, min_days=None, now=None, max_age=180):
             continue
         if days < (min_days or limit):
             continue
-        items.append({"source": "mos-gorsud.ru", "number": r["number"], "filed": r["filed"], "court": r["court"],
+        if _hidden(mk, item_key("lk", r["number"], r["filed"]), now):
+            continue
+        items.append({"key": item_key("lk", r["number"], r["filed"]), "source": "mos-gorsud.ru", "number": r["number"], "filed": r["filed"], "court": r["court"],
                       "case_number": r["case_number"], "case_id": r["case_id"],
                       "kind": "ходатайство об ознакомлении" if r["kind"] == "access" else "документ",
                       "status": st, "days_in_status": days, "problem": why, "template": tpl})

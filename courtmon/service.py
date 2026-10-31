@@ -77,6 +77,8 @@ class Service(QObject):
         self._feed_lock = threading.Lock()
         self._next_feed = datetime.now() + timedelta(minutes=1)
         self._deadlines_day = None
+        # повторная проверка дел, по которым сайт суда не ответил при плановой проверке
+        self._retry_ids, self._retry_at = [], None
         self._next_gas = datetime.now() + timedelta(minutes=2)
         self._bot_wanted = False
         self._bot_lock = threading.Lock()
@@ -260,6 +262,10 @@ class Service(QObject):
                         botmod.auto_chain(res)
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка поиска вышестоящих инстанций: {ex}")
+                    try:
+                        botmod.follow_materials(res)
+                    except Exception as ex:  # noqa
+                        botmod.log(f"Ошибка поиска карточек дел по принятым материалам: {ex}")
                 self.after_check(res)
             except Exception:  # noqa — сбой проверки не должен оставаться незамеченным
                 import traceback
@@ -273,6 +279,16 @@ class Service(QObject):
     def after_check(self, res):
         """Вызывается из фонового потока: уведомления в Telegram и Windows."""
         db = Database(db_path())
+        if (res.get("source") or "").startswith("по расписанию"):
+            # сайты судов чаще всего недоступны временно (ошибки 504, превышение времени ожидания): дела со сбоем
+            # проверяются ещё раз через retry_minutes минут, не дожидаясь следующей плановой проверки
+            try:
+                minutes = max(5, int(db.get_setting("retry_minutes", "30") or 30))
+            except ValueError:
+                minutes = 30
+            self._retry_ids = [c["id"] for c in db.cases() if c["monitored"] and c["check_status"] == "error"
+                               and (c["state"] or "") != "Архив"]
+            self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
         token = db.get_setting("tg_token", "")
         if token and res.get("changes"):
             try:
@@ -900,6 +916,9 @@ class Service(QObject):
         if datetime.now() >= self._next_sync and self.sync_enabled():
             self._next_sync = datetime.now() + timedelta(seconds=120 if eco else 30)
             self.sync_now()
+        if self._retry_ids and self._retry_at and datetime.now() >= self._retry_at and not self._running_check:
+            ids, self._retry_ids, self._retry_at = self._retry_ids, [], None
+            self.run_check(ids, source="повтор после сбоя сайта суда")
         now = msk_now()
         hm, today = now.strftime("%H:%M"), now.strftime("%Y-%m-%d")
         pending = [t for t in parse_times(setting(self.db, "check_times"))
@@ -913,8 +932,15 @@ class Service(QObject):
             elif verdict == "wait":
                 pending = []
         if pending and not self._running_check:
-            # если программа была выключена и пропущено несколько плановых проверок — выполняется одна
-            ids = [c["id"] for c in self.db.cases() if c["monitored"]]
+            # если программа была выключена и пропущено несколько плановых проверок — выполняется одна;
+            # давно рассмотренные дела без заседаний и сроков — только при первой проверке дня (archive_rules)
+            from . import archive_rules as AR
+            times = parse_times(setting(self.db, "check_times"))
+            first_of_day = bool(times) and times[0] in pending
+            try:
+                ids = AR.scheduled_ids(self.db, first_of_day)
+            except Exception:  # noqa — правило не должно мешать проверке
+                ids = [c["id"] for c in self.db.cases() if c["monitored"]]
             if not ids or self.run_check(ids, source=f"по расписанию {pending[-1]}"):
                 for t in pending:
                     self.db.set_setting(f"done_check_{t}", today)

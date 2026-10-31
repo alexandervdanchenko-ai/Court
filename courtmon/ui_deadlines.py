@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from . import deadlines as DL
 from .ui_windows import show_window
 
-COLS = ["Истекает", "Осталось", "Срок", "Номер дела", "Суд", "Доверитель", "Основание", "Отметка"]
+COLS = ["Истекает", "Осталось", "Срок", "Номер дела", "Суд", "Доверитель", "Основание", "Отметка", "Крайний день по закону"]
 
 
 class _Item(QTableWidgetItem):
@@ -146,7 +146,9 @@ class DeadlinesTab(QWidget):
                     (r["title"], r["title"] or ""), ((r["number"] or "").split("~")[0].strip(), r["number"] or ""),
                     (r["court_name"], r["court_name"] or ""), (r["client"], r["client"] or ""),
                     ((r["basis"] or "") + (f"; {r['note']}" if r["note"] else ""), r["basis"] or ""),
-                    ("выполнено" if r["done"] else ("авто" if r["auto"] else "вручную"), r["done"])]
+                    ("выполнено" if r["done"] else ("авто" if r["auto"] else "вручную"), r["done"]),
+                    (DL.fmt(DL.parse_date(r["legal_due"])) if r["legal_due"] and r["legal_due"] != r["due_date"] else "",
+                     r["legal_due"] or "")]
             from . import theme as _t
             color = None
             if not r["done"] and n is not None:

@@ -15,6 +15,8 @@ HEARING_RE = re.compile(r"^(?!Документ:|Местонахождение).
                         r"подготовка к судебному разбирательству)", re.I | re.S)
 FINAL_RE = re.compile(r"удовлетвор|отказано|прекращено|оставлен без рассмотрения|возвращ|вынесено решение|рассмотрено", re.I)
 SUSPEND_RE = re.compile(r"приостановлен", re.I)
+TRANSFER_STATE = "Передано по подсудности"
+TRANSFER_RE = re.compile(r"передан\w*\s+(дела\s+)?по\s+подсудности|направлен\w*\s+по\s+подсудности", re.I)
 
 
 NO_CARD_TEXT = ("программа не может открыть карточку дела на сайте суда: в деле нет ссылки на карточку, "
@@ -284,36 +286,60 @@ def _bare(number):
 
 def known_keys(db):
     """Уже имеющиеся в реестре карточки: адрес (сайт + номер карточки) и пара «суд — номер дела».
-    Одна и та же карточка может иметь разные адреса (с srv_num, delo_id и без), поэтому сравнивается не строка адреса."""
+    Одна и та же карточка может иметь разные адреса (с srv_num, delo_id и без), поэтому сравнивается не строка адреса.
+    Суд сравнивается и по записи справочника, и по наименованию без уточнения в скобках: один и тот же суд может
+    значиться в справочнике дважды («Второй кассационный суд общей юрисдикции» и «… (Город Москва)»)."""
     from .batch import case_key
     urls, pairs = set(), set()
     for x in db.cases():
         if x["url"]:
             urls.add(case_key(x["url"]))
-        if x["court_id"] and x["number"]:
-            pairs.add((x["court_id"], _bare(x["number"])))
+        if x["number"]:
+            if x["court_id"]:
+                pairs.add((x["court_id"], _bare(x["number"])))
+            name = x["court_name"] if "court_name" in x.keys() else ""
+            if name:
+                pairs.add((_court_canon(name), _bare(x["number"])))
     return urls, pairs
+
+
+def _court_canon(name):
+    return re.sub(r"\s+", " ", re.sub(r"\([^)]*\)", " ", (name or "").lower().replace("ё", "е"))).strip()
 
 
 def is_known(known, court, url, number):
     from .batch import case_key
     urls, pairs = known
-    return case_key(url) in urls or (court is not None and number and (court["id"], _bare(number)) in pairs)
+    if case_key(url) in urls:
+        return True
+    if court is None or not number:
+        return False
+    keys = [(court["id"], _bare(number))]
+    if "name" in court.keys() and court["name"]:
+        keys.append((_court_canon(court["name"]), _bare(number)))
+    return any(k in pairs for k in keys)
 
 
 def remove_auto_duplicates(db):
     """Удаляет дубли, которые программа сама добавила при поиске вышестоящих инстанций: та же карточка
-    (сайт и номер карточки), что и у дела, внесённого раньше. Дела, внесённые вручную, не удаляются."""
+    (сайт и номер карточки), что и у дела, внесённого раньше. Дела, внесённые вручную, не удаляются.
+    Дублем считается и дело с тем же номером в том же суде (суд сравнивается по наименованию без уточнения в скобках)."""
     from .batch import case_key
     seen, removed = {}, []
     for x in sorted(db.cases(), key=lambda r: r["id"]):
-        if not x["url"]:
+        keys = []
+        if x["url"]:
+            keys.append(case_key(x["url"]))
+        if x["number"] and x["court_name"]:
+            keys.append(("num", _court_canon(x["court_name"]), _bare(x["number"])))
+        if not keys:
             continue
-        k = case_key(x["url"])
-        if k in seen and (x["notes"] or "").startswith("Связано с делом"):
-            removed.append((x["id"], seen[k]))
+        prev = next((seen[k] for k in keys if k in seen), None)
+        if prev is not None and (x["notes"] or "").startswith("Связано с делом"):
+            removed.append((x["id"], prev))
         else:
-            seen.setdefault(k, x["id"])
+            for k in keys:
+                seen.setdefault(k, x["id"])
     for dup, keep in removed:
         c = db.case(dup)
         db.delete_case(dup, remember=False)
@@ -508,6 +534,13 @@ def _fmt_dt(s):
         return s or "—"
 
 
+_NOISE_RESULTS = ("", "без результата", "публикация запрещена")
+
+
+def _noise_result(v):
+    return (v or "").strip().lower() in _NOISE_RESULTS
+
+
 def _sync_events(db, cid, card, first_load, changes, partial=False):
     """Сравнение движения дела на сайте с сохранённым: новые, изменённые и удалённые с сайта события."""
     stored = {}
@@ -530,12 +563,17 @@ def _sync_events(db, cid, card, first_load, changes, partial=False):
         same = next((r for r in cands if (r["result"] or "") == details), None)
         r = same or cands[0]
         seen_ids.add(r["id"])
+        if "missing_since" in r.keys() and r["missing_since"]:
+            # при прошлой проверке события на сайте не было, теперь оно снова есть — временный сбой сайта
+            db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
         if r["removed"]:
             db.set_event_removed(r["id"], 0)
             changes.append((KIND_EVENT_NEW, "Событие снова опубликовано на сайте: " + _ev_text(ev)))
         if same is None:
             old = r["result"] or "без результата"
             db.update_event(r["id"], ev)
+            if _noise_result(r["result"]) and _noise_result(details):
+                continue        # «публикация запрещена» ↔ «без результата»: сайт меняет отметку туда и обратно
             changes.append((KIND_EVENT_CHANGED, f"{ev.name} {ev.date} {ev.time}".strip()
                             + f": было «{old}», стало «{details or 'без результата'}»"))
     # события, исчезнувшие с сайта
@@ -547,6 +585,13 @@ def _sync_events(db, cid, card, first_load, changes, partial=False):
                     if key_found and r["ekey"] in stored and len(stored[r["ekey"]]) > 1:
                         continue
                     if not key_found:
+                        # сайт суда (особенно mos-gorsud.ru) временно скрывает события и публикует их снова:
+                        # удалённым событие считается, только если его нет на сайте две проверки подряд
+                        if "missing_since" in r.keys() and not r["missing_since"]:
+                            db.conn.execute("UPDATE events SET missing_since = ? WHERE id = ?",
+                                            (datetime.now().strftime("%Y-%m-%d %H:%M"), r["id"]))
+                            continue
+                        db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
                         db.set_event_removed(r["id"], 1)
                         changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
                                                            f"{r['event_time'] or ''}".strip()
@@ -747,7 +792,14 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             changes.append((KIND_HEARING_DATE, f"Ближайшее заседание: {_fmt_dt(new_hearing)}"))
 
     new_state = None
-    if c["state"] in (None, "", "В производстве", "Приостановлено") and (card.events or res):
+    if res and TRANSFER_RE.search(res) and c["state"] in (None, "", "В производстве", "Приостановлено", "Рассмотрено"):
+        # дело не рассмотрено по существу, а передано в другой суд: спор продолжается там
+        new_state = TRANSFER_STATE
+        if not first_load and c["state"] != TRANSFER_STATE:
+            changes.append((KIND_STATE, "Дело передано по подсудности: определение можно обжаловать частной жалобой "
+                                        "в течение 15 дней; программа будет искать дело в новом суде по УИД и добавит его "
+                                        "в цепочку (вручную - «Найти во всех инстанциях по УИД»)"))
+    elif c["state"] in (None, "", "В производстве", "Приостановлено") and (card.events or res):
         last = card.events[-1] if card.events else None
         txt = " ".join([last.name, last.result, last.basis]) if last else ""
         if SUSPEND_RE.search(txt):
@@ -882,12 +934,42 @@ def _event_day(e):
         return None
 
 
+MATERIAL_ACCEPT_RE = re.compile(r"принят\w*\s+к\s+(рассмотрению|производству)", re.I)
+MATERIAL_NUM_RE = re.compile(r"^\s*(ма?\s*[-(]|ма?\s*$|ма-|м\s*\(|9-|м-)", re.I)
+
+
+def material_card(c):
+    """Карточка первичного материала (заявления до принятия к производству) на портале mos-gorsud.ru: номера дела нет
+    или он вида «Ма-0489/2025», «М-11919/2025», «М (2) от 19.01.2026». После принятия заявления к производству дело
+    продолжается в другой карточке с тем же УИД, а эта остаётся без движения."""
+    if not c or not MG.is_card_url(c["url"] or ""):
+        return False
+    num = (c["number"] or "").strip()
+    return not num or bool(MATERIAL_NUM_RE.match(num))
+
+
+def _uid_siblings(db, c):
+    """Другие дела реестра с тем же УИД и той же инстанцией, у которых есть номер (основная карточка дела)."""
+    uid = K.normalize_uid(c["uid"] or "") if c["uid"] else ""
+    if not uid:
+        return []
+    return [x for x in db.cases() if x["id"] != c["id"] and x["uid"] and K.normalize_uid(x["uid"]) == uid
+            and (x["instance"] or "Первая инстанция") == (c["instance"] or "Первая инстанция") and x["number"]
+            and not MATERIAL_NUM_RE.match(x["number"])]
+
+
 def no_hearing_note(db, c, events, has_future, now=None):
     """Напоминание о том, что заседание долго не назначается, или None.
     Отсчёт — от последнего заседания (беседы, подготовки), а если их не было — от принятия к производству
-    (регистрации) или даты поступления дела."""
+    (регистрации) или даты поступления дела.
+
+    Карточка материала, принятого к производству, напоминания не даёт: заседания назначаются по основной карточке
+    дела. Если основной карточки в реестре нет — напоминание найти её по УИД (не чаще раза в NO_HEARING_REPEAT дней)."""
     if not c or (c["state"] or "В производстве") != "В производстве" or has_future:
         return None
+    if material_card(c) or not (c["number"] or "").strip():
+        if _uid_siblings(db, c):
+            return None                 # основная карточка дела уже в реестре — заседания отслеживаются по ней
     now = now or datetime.now()
     try:
         limit = int(db.get_setting("no_hearing_days", "") or NO_HEARING_DAYS)
@@ -905,6 +987,15 @@ def no_hearing_note(db, c, events, has_future, now=None):
             hearings.append(d)
         elif not name.startswith("Документ:") and _ACCEPT_RE.search(name):
             accepts.append(d)
+    taken = [d for e in events for d in [_event_day(e)] if d and d <= now and not (getattr(e, "name", "") or "").startswith("Документ:")
+             and MATERIAL_ACCEPT_RE.search(f"{getattr(e, 'name', '')} {getattr(e, 'result', '') or ''}")]
+    if material_card(c) and taken and not hearings:
+        since = (now - timedelta(days=NO_HEARING_REPEAT)).strftime("%Y-%m-%d %H:%M:%S")
+        if db.conn.execute("SELECT 1 FROM changes WHERE case_id = ? AND kind = ? AND detected_at >= ?",
+                           (c["id"], KIND_NO_HEARING, since)).fetchone():
+            return None
+        return (f"Материал принят к производству {max(taken):%d.%m.%Y}, дальнейшее движение - в карточке дела с тем же "
+                "УИД, которой нет в реестре: программа ищет её автоматически; вручную - «Найти во всех инстанциях по УИД»")
     ref, what = (max(hearings), "hearing") if hearings else ((max(accepts), "accept") if accepts else (None, ""))
     if ref is None:
         try:
@@ -999,6 +1090,25 @@ def mos_linked(session, db, c, known):
             if court and not is_known(known, court, link, lc.number):
                 out.append((court, link, lc))
             todo.append(link)
+    return out
+
+
+def follow_material(session, db, c, known=None):
+    """Материал, принятый к производству (mos-gorsud.ru): карточки дела с тем же УИД, которых нет в реестре —
+    [(суд, ссылка, карточка)]. Поиск по УИД на портале, капча не требуется."""
+    if not material_card(c) or not c["uid"]:
+        return []
+    port = getattr(session, "browser_port", None) or _browser_port(db)
+    known = known or known_keys(db)
+    own = (c["url"] or "").split("?")[0]
+    out = []
+    for r in MG.search(session, port, uid=K.normalize_uid(c["uid"])):
+        if r["url"].split("?")[0] == own or MATERIAL_NUM_RE.match(r["number"] or ""):
+            continue
+        lc = MG.fetch_card(session, r["url"], port)
+        court = db.mos_court(r["url"], lc.court_name)
+        if court and not is_known(known, court, r["url"], lc.number):
+            out.append((court, r["url"], lc))
     return out
 
 

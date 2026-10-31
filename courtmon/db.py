@@ -183,7 +183,8 @@ CREATE TABLE IF NOT EXISTS deadlines (
     auto INTEGER NOT NULL DEFAULT 0,
     done INTEGER NOT NULL DEFAULT 0,
     note TEXT,
-    created_at TEXT
+    created_at TEXT,
+    legal_due TEXT
 );
 CREATE INDEX IF NOT EXISTS deadlines_case ON deadlines(case_id, kind);
 CREATE TABLE IF NOT EXISTS gas_appeals (
@@ -356,6 +357,11 @@ class Database:
             self.conn.execute("ALTER TABLE events ADD COLUMN place TEXT")
         if "removed" not in ecols:
             self.conn.execute("ALTER TABLE events ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
+        if "missing_since" not in ecols:   # событие не найдено на сайте при одной проверке (ещё не считается удалённым)
+            self.conn.execute("ALTER TABLE events ADD COLUMN missing_since TEXT")
+        dcols = {r[1] for r in self.conn.execute("PRAGMA table_info(deadlines)")}
+        if "legal_due" not in dcols:       # крайний день по закону (с учётом нерабочих дней), due_date — с запасом
+            self.conn.execute("ALTER TABLE deadlines ADD COLUMN legal_due TEXT")
         chcols = {r[1] for r in self.conn.execute("PRAGMA table_info(changes)")}
         if "kind" not in chcols:
             self.conn.execute("ALTER TABLE changes ADD COLUMN kind TEXT")
