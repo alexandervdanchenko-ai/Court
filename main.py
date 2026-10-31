@@ -6,6 +6,14 @@ if "--mcp" in sys.argv:
     from courtmon.mcp_server import main as _mcp_main
     sys.exit(_mcp_main())
 
+if "--demo" in sys.argv:
+    # публичная демоверсия веб-версии: вымышленные данные, без базы, судов и кабинетов, без окна программы
+    from courtmon import webdemo
+    _args = [a for a in sys.argv[1:] if a != "--demo"]
+    _port = int(_args[0]) if _args and _args[0].isdigit() else webdemo.DEFAULT_PORT
+    webdemo.serve(port=_port)
+    sys.exit(0)
+
 import getpass
 import os
 import sys
