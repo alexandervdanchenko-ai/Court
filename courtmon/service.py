@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import bot as botmod
+from . import blocks
 from .bot_views import msk_now
 from .db import Database
 from .paths import db_path
@@ -295,11 +296,12 @@ class Service(QObject):
                 botmod.broadcast_changes(self.tg_api(db), db, res)
             except Exception as ex:  # noqa
                 botmod.log(f"Ошибка рассылки: {ex}")
-        try:
-            from . import writs as WR
-            WR.refresh_all(db)
-        except Exception as ex:  # noqa
-            botmod.log(f"Исполнительные листы: {ex}")
+        if blocks.block_enabled(db, "writs"):
+            try:
+                from . import writs as WR
+                WR.refresh_all(db)
+            except Exception as ex:  # noqa
+                botmod.log(f"Исполнительные листы: {ex}")
         try:                                     # судья, не указанный на сайте, — по тексту сохранённых актов
             from . import judges
             judges.fill_missing(db)
@@ -360,11 +362,12 @@ class Service(QObject):
                     GAS.relink(db, full=True); MLK.relink(db)
                 except Exception as ex:  # noqa
                     botmod.log(f"Привязка обращений: {ex}")
-                try:                                       # исполнительные листы: с сайтов судов и из обращений
-                    from . import writs as WR
-                    WR.refresh_all(db)
-                except Exception as ex:  # noqa
-                    botmod.log(f"Исполнительные листы: {ex}")
+                if blocks.block_enabled(db, "writs"):
+                    try:                                   # исполнительные листы: с сайтов судов и из обращений
+                        from . import writs as WR
+                        WR.refresh_all(db)
+                    except Exception as ex:  # noqa
+                        botmod.log(f"Исполнительные листы: {ex}")
                 from . import parties as PT
                 n = PT.share(db)
                 if n:
@@ -518,11 +521,12 @@ class Service(QObject):
                             if "одноразовый код" in problem else
                             "войдите заново (в программе: вкладка «ГАС «Правосудие»» → «Открыть ГАС «Правосудие» и войти»)."))
                     return
-                try:
-                    from . import writs as WR
-                    WR.refresh_all(db)
-                except Exception as ex:  # noqa
-                    botmod.log(f"Исполнительные листы: {ex}")
+                if blocks.block_enabled(db, "writs"):
+                    try:
+                        from . import writs as WR
+                        WR.refresh_all(db)
+                    except Exception as ex:  # noqa
+                        botmod.log(f"Исполнительные листы: {ex}")
                 total = db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0]
                 self.gas_status.emit(f"Обращения обновлены: {datetime.now():%H:%M}; в таблице {total}"
                                      + (f", изменений: {len(changes)}" if changes else "")
@@ -848,8 +852,9 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        portals_on = blocks.block_enabled(self.db, "portals")
         daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
-        if daily:
+        if daily and portals_on:
             # один раз в день: при запуске программы (через минуту после запуска) — с возможностью ввести
             # одноразовый код; если программа работает с вечера — в заданное время
             today_ = datetime.now().strftime("%Y-%m-%d")
@@ -861,7 +866,7 @@ class Service(QObject):
                 self.portals_daily(interactive=not self._portals_first_done)
             if started:
                 self._portals_first_done = True
-        if not daily and self.db.get_setting("gas_enabled", "1") == "1" and datetime.now() >= self._next_gas:
+        if not daily and portals_on and self.db.get_setting("gas_enabled", "1") == "1" and datetime.now() >= self._next_gas:
             try:
                 minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
             except ValueError:
@@ -870,7 +875,7 @@ class Service(QObject):
             from . import gas
             if gas.chrome(self.db).running():
                 self.gas_refresh()
-        if not daily and self.db.get_setting("mos_lk_enabled", "1") == "1" and datetime.now() >= self._next_mos:
+        if not daily and portals_on and self.db.get_setting("mos_lk_enabled", "1") == "1" and datetime.now() >= self._next_mos:
             try:
                 minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
             except ValueError:
@@ -892,7 +897,8 @@ class Service(QObject):
             from . import gas
             prof = gas.profile_dir()
             threading.Thread(target=lambda: R.log_snapshot(prof), daemon=True, name="Замер нагрузки").start()
-        if self.db.get_setting("phonebook_enabled", "1") == "1" and datetime.now() >= self._next_pb:
+        if blocks.block_enabled(self.db, "phonebook") and self.db.get_setting("phonebook_enabled", "1") == "1" \
+                and datetime.now() >= self._next_pb:
             self._next_pb = datetime.now() + timedelta(hours=6)
             from . import gas
             if gas.chrome(self.db).running() and not self._gas_running:
@@ -913,7 +919,7 @@ class Service(QObject):
         if self._bot_wanted and not self._connecting and not self.bot_alive() and self._last_attempt \
                 and datetime.now() - self._last_attempt > timedelta(minutes=5):
             self.start_bot()
-        if datetime.now() >= self._next_sync and self.sync_enabled():
+        if datetime.now() >= self._next_sync and blocks.block_enabled(self.db, "sync") and self.sync_enabled():
             self._next_sync = datetime.now() + timedelta(seconds=120 if eco else 30)
             self.sync_now()
         if self._retry_ids and self._retry_at and datetime.now() >= self._retry_at and not self._running_check:

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from . import blocks
 from .constants import CATEGORIES, PLATFORMS
 from .export import export
 from .paths import app_dir
@@ -173,6 +174,14 @@ class CasesTab(QWidget):
             if text is None:
                 tb2.addSeparator(); continue
             a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
+        if not blocks.block_enabled(db, "ai"):          # блок «ИИ-помощник» отключён — кнопка скрыта
+            for a in tb.actions():
+                if a.text() == "ИИ-помощник":
+                    a.setVisible(False)
+        if not blocks.block_enabled(db, "consultant"):  # блок «КонсультантПлюс» отключён — кнопка скрыта
+            for a in tb2.actions():
+                if a.text() == "КонсультантПлюс…":
+                    a.setVisible(False)
         self.svc.checked.connect(self.check_done)
         self.svc.mos_done.connect(self.refresh)        # дела, добавленные из личного кабинета mos-gorsud.ru
 
@@ -918,7 +927,16 @@ class CasesTab(QWidget):
                 self.window().statusBar().showMessage(f"Добавлено дел: {len(d.added_ids)}")
         show_window(BatchDialog(self), on_close=closed, key="batch")
 
+    def _block_off(self, name, title):
+        """Блок функций отключён: показать подсказку и не выполнять действие."""
+        if blocks.block_enabled(self.db, name):
+            return False
+        QMessageBox.information(self, title, f"Блок «{title}» отключён. Включить - в «Настройки» → «Блоки функций».")
+        return True
+
     def edit_case(self, *_, form=False):
+        if self._block_off("cards", "Карточки дел"):
+            return
         cid = self.current_id()
         if cid is None:
             return
@@ -1112,6 +1130,8 @@ class CasesTab(QWidget):
 
     def ai_helper(self):
         """ИИ-помощник: разговор о делах и о программе; может изменять карточки и готовить документы."""
+        if self._block_off("ai", "ИИ-помощник"):
+            return
         from .ui_assistant import AssistantWindow
         show_window(AssistantWindow(self.db, self, self), key="assistant")
 
@@ -1133,6 +1153,8 @@ class CasesTab(QWidget):
 
     def case_brief(self):
         """Сводка по делу в Markdown: ИИ-помощник читает только новые файлы и дополняет «Анализ дела.md»."""
+        if self._block_off("ai", "ИИ-помощник"):
+            return
         cid = self.current_id()
         if cid is None:
             QMessageBox.information(self, "Анализ дела", "Выберите дело в списке."); return
@@ -1149,6 +1171,8 @@ class CasesTab(QWidget):
 
     def ai_document(self):
         """Подготовка документа по делу на основе материалов папки дела (задачи-шаблоны)."""
+        if self._block_off("ai", "ИИ-помощник"):
+            return
         cid = self.current_id()
         if cid is None:
             QMessageBox.information(self, "Документ по делу (ИИ)", "Выберите дело в списке."); return
@@ -1157,6 +1181,8 @@ class CasesTab(QWidget):
 
     def consultant(self):
         """Поиск в СПС КонсультантПлюс (отдельное окно)."""
+        if self._block_off("consultant", "КонсультантПлюс"):
+            return
         from .ui_consultant import open_window
         open_window(self.db, self)
 
@@ -1622,15 +1648,18 @@ class MainWindow(QMainWindow):
         self.svc.deadlines_done.connect(self.deadlines_tab.refresh)
         self.svc.deadlines_done.connect(self.cases_tab.refresh)
         self.tabs.addTab(self.deadlines_tab, "Сроки")
-        from .ui_gas import GasTab
-        self.gas_tab = GasTab(db, self.svc)
-        self.gas_tab.open_case = self.open_case_from_journal
-        self.tabs.addTab(self.gas_tab, "ГАС «Правосудие»")
-        from .ui_mos import MosTab
-        self.mos_tab = MosTab(db, self.svc)
-        self.mos_tab.open_case = self.open_case_from_journal
-        self.tabs.addTab(self.mos_tab, "Мосгорсуд")
-        self.tabs.addTab(CourtsTab(db, service=self.svc), "Суды")
+        self.gas_tab = self.mos_tab = None
+        if blocks.block_enabled(db, "portals"):   # блок «Личные кабинеты» отключён — вкладки скрыты
+            from .ui_gas import GasTab
+            self.gas_tab = GasTab(db, self.svc)
+            self.gas_tab.open_case = self.open_case_from_journal
+            self.tabs.addTab(self.gas_tab, "ГАС «Правосудие»")
+            from .ui_mos import MosTab
+            self.mos_tab = MosTab(db, self.svc)
+            self.mos_tab.open_case = self.open_case_from_journal
+            self.tabs.addTab(self.mos_tab, "Мосгорсуд")
+        if blocks.block_enabled(db, "phonebook"):  # блок «Телефонные справочники» отключён — вкладка «Суды» скрыта
+            self.tabs.addTab(CourtsTab(db, service=self.svc), "Суды")
         self.settings_tab = SettingsTab(db, self.svc)
         self.tabs.addTab(self.settings_tab, "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
