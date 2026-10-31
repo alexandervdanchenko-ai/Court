@@ -1,0 +1,133 @@
+"""Инструмент администратора (владельца) для админ-центра.
+
+Работает напрямую с базой админ-центра (sqlite). Позволяет выпускать ключи активации, продлевать подписку,
+менять статус фирмы, смотреть установки и журналы диагностики, вычислять подпись webhook для теста оплаты.
+Запуск: python admin_tool.py <команда> [аргументы]. Команда без аргументов печатает подсказку.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import sys
+
+from admincenter import keys as KEYS
+from admincenter.storage import Storage
+
+DB_PATH = os.environ.get("ADMINCENTER_DB", "admincenter.db")
+
+
+def _store():
+    return Storage(DB_PATH)
+
+
+def cmd_new_firm(args):
+    st = _store()
+    blocks = [b.strip() for b in (args.blocks or "").split(",") if b.strip()]
+    firm_id = st.create_firm(args.name, blocks=blocks or None, seats=args.seats, days=args.days)
+    key = st.issue_key(firm_id)
+    firm = st.firm(firm_id)
+    print(f"Фирма создана: id={firm_id}, «{args.name}»")
+    print(f"Тариф: блоки={blocks or 'все'}, рабочих мест={args.seats}; оплачено до {firm['paid_until']} (UTC)")
+    print(f"Ключ активации (выдать фирме):\n{key}")
+
+
+def cmd_issue_key(args):
+    st = _store()
+    if not st.firm(args.firm_id):
+        sys.exit(f"Фирма id={args.firm_id} не найдена")
+    print(st.issue_key(args.firm_id))
+
+
+def cmd_revoke_key(args):
+    _store().revoke_key(args.key)
+    print("Ключ отозван")
+
+
+def cmd_extend(args):
+    st = _store()
+    new = st.extend(args.firm_id, args.days)
+    if new is None:
+        sys.exit(f"Фирма id={args.firm_id} не найдена")
+    print(f"Подписка продлена, оплачено до {new} (UTC)")
+
+
+def cmd_status(args):
+    st = _store()
+    st.set_status(args.firm_id, args.value)
+    print(f"Статус фирмы id={args.firm_id}: {args.value}")
+
+
+def cmd_firms(args):
+    for f in _store().firms():
+        print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} тариф={f['tariff']}")
+
+
+def cmd_installs(args):
+    st = _store()
+    for i in st.installations(args.firm_id):
+        print(f"{i['install_id']} место, активир.={i['activated_at']} последний раз={i['last_seen']} "
+              f"машина={i['machine_info']}")
+    print(f"Использовано рабочих мест: {st.seats_used(args.firm_id)}")
+
+
+def cmd_logs(args):
+    for r in _store().diag_logs(args.firm_id, args.limit):
+        print(f"[{r['received_at']}] firm={r['firm_id']} install={r['install_id']} v={r['app_version']} "
+              f"{r['kind']}: {r['message'][:200]}")
+
+
+def cmd_pubkey(args):
+    sys.stdout.buffer.write(KEYS.public_pem())
+
+
+def cmd_sign_webhook(args):
+    """Подпись тела webhook тем же общим секретом - для проверки приёма оплаты вручную."""
+    secret = (args.secret or os.environ.get("WEBHOOK_SECRET", "")).encode("utf-8")
+    body = sys.stdin.read().encode("utf-8") if args.body == "-" else args.body.encode("utf-8")
+    print(hmac.new(secret, body, hashlib.sha256).hexdigest())
+
+
+def main():
+    p = argparse.ArgumentParser(description="Админ-центр: инструмент владельца")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("new-firm", help="создать фирму и выпустить ключ активации")
+    s.add_argument("name"); s.add_argument("--seats", type=int, default=1)
+    s.add_argument("--days", type=int, default=30)
+    s.add_argument("--blocks", default="", help="разрешённые блоки через запятую (пусто - все)")
+    s.set_defaults(func=cmd_new_firm)
+
+    s = sub.add_parser("issue-key", help="выпустить ещё один ключ активации для фирмы")
+    s.add_argument("firm_id", type=int); s.set_defaults(func=cmd_issue_key)
+
+    s = sub.add_parser("revoke-key", help="отозвать ключ"); s.add_argument("key"); s.set_defaults(func=cmd_revoke_key)
+
+    s = sub.add_parser("extend", help="продлить подписку")
+    s.add_argument("firm_id", type=int); s.add_argument("days", type=int); s.set_defaults(func=cmd_extend)
+
+    s = sub.add_parser("status", help="сменить статус фирмы (active/blocked)")
+    s.add_argument("firm_id", type=int); s.add_argument("value", choices=["active", "blocked"])
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("firms", help="список фирм"); s.set_defaults(func=cmd_firms)
+
+    s = sub.add_parser("installs", help="установки (рабочие места) фирмы")
+    s.add_argument("firm_id", type=int); s.set_defaults(func=cmd_installs)
+
+    s = sub.add_parser("logs", help="журналы диагностики")
+    s.add_argument("--firm-id", type=int, dest="firm_id", default=None)
+    s.add_argument("--limit", type=int, default=50); s.set_defaults(func=cmd_logs)
+
+    s = sub.add_parser("pubkey", help="печать открытого ключа (вставить в клиент)"); s.set_defaults(func=cmd_pubkey)
+
+    s = sub.add_parser("sign-webhook", help="подпись тела webhook для теста оплаты")
+    s.add_argument("body", help="тело запроса JSON или '-' для чтения из stdin")
+    s.add_argument("--secret", default=""); s.set_defaults(func=cmd_sign_webhook)
+
+    args = p.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,168 @@
+# Админ-центр лицензий «Мониторинг судебных дел»
+
+Небольшой веб-сервис (Flask) на сервере владельца. Выдаёт фирмам-клиентам подписанные лицензии, принимает
+оплату от платёжного сервиса и журналы диагностики. Отдельный компонент, не связанный с рабочей программой
+на компьютере владельца.
+
+> СЕРВЕР ПОКА НЕ РАЗВЁРНУТ. VPS в России ещё не арендован - это только код и инструкция. Запускать и проверять
+> можно локально (встроенный сервер Flask и тесты через тестовый клиент), без реального сервера.
+
+## Почему Flask, а не FastAPI
+
+Клиентская часть проекта написана на стандартной библиотеке Python (`http.server`, синхронно, без asyncio и без
+тяжёлых зависимостей). Flask - такой же синхронный минималистичный стиль; он уже есть в окружении, у него есть
+встроенный тестовый клиент (`app.test_client()`), поэтому весь сервис проверяется локально без VPS. FastAPI тянет
+asyncio, pydantic и httpx (которого в окружении нет) - это избыточно для четырёх эндпоинтов.
+
+## Состав
+
+```
+server/
+  admincenter/
+    __init__.py      фабрика приложения
+    app.py           эндпоинты (Flask)
+    storage.py       хранилище (SQLite): фирмы, ключи, установки, оплаты, журналы
+    keys.py          подпись лицензий (Ed25519)
+  keys/
+    dev_ed25519_private.pem   ключ ДЛЯ РАЗРАБОТКИ (на бой заменить, см. ниже)
+    dev_ed25519_public.pem
+  admin_tool.py      инструмент владельца (ключи, продление, журналы)
+  run.py             запуск (разработка) и объект WSGI для gunicorn
+  requirements.txt
+  tests/test_server.py
+```
+
+## Хранилище (SQLite)
+
+- `firms` - фирма-клиент: наименование, тариф (`{"blocks": [...], "seats": N}`), оплачено до (`paid_until`),
+  статус (`active`/`blocked`).
+- `activation_keys` - ключи активации (не менее 50 символов разного регистра), привязаны к фирме.
+- `installations` - установки (рабочие места) на конкретных компьютерах; их число ограничено тарифом.
+- `payments` - учтённые оплаты (идемпотентно по `provider`+`ext_id`).
+- `diag_logs` - технические журналы диагностики (без паролей и персональных данных).
+
+## Эндпоинты
+
+- `POST /api/activate` - `{key, install_id, machine_info?}`. Проверяет формат и наличие ключа, статус фирмы и
+  лимит рабочих мест; привязывает установку; возвращает `{license}` - подписанную лицензию.
+- `POST /api/license` - `{key, install_id}`. Возвращает свежую подписанную лицензию (срок, тариф, статус).
+- `POST /api/webhook/payment` - webhook платёжного сервиса. Принимается только с верной подписью
+  HMAC-SHA256 (заголовок `X-Signature`, общий секрет `WEBHOOK_SECRET`). Продлевает оплаченный период.
+- `POST /api/diag` - приём журналов диагностики; данные дополнительно обезличиваются на сервере.
+
+Лицензия подписывается закрытым ключом Ed25519 сервера; программа-клиент проверяет подпись встроенным открытым
+ключом (`courtmon/license.py`, `SERVER_PUBLIC_KEY_PEM`). Правка срока или тарифа без закрытого ключа невозможна -
+подпись перестаёт сходиться.
+
+## Инструмент владельца
+
+```
+python admin_tool.py new-firm "ООО Ромашка" --seats 3 --days 30 --blocks civil,writs,cards
+python admin_tool.py issue-key 1
+python admin_tool.py extend 1 30
+python admin_tool.py status 1 blocked
+python admin_tool.py firms
+python admin_tool.py installs 1
+python admin_tool.py logs --firm-id 1
+python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для вставки в клиент
+python admin_tool.py sign-webhook '{"firm_id":1,"ext_id":"p1","period_days":30}' --secret <секрет>
+```
+
+## Запуск локально (разработка)
+
+```
+cd server
+python -m pip install -r requirements.txt
+python run.py        # http://127.0.0.1:8000
+python -m pytest tests/ -q
+```
+
+## Боевые ключи
+
+Ключи в `keys/dev_*` - только для разработки и тестов. Перед продажей на сервере создаётся рабочая пара и
+закрытый ключ в репозиторий НЕ попадает (см. `server/.gitignore`):
+
+```
+openssl genpkey -algorithm ed25519 -out keys/ed25519_private.pem
+chmod 600 keys/ed25519_private.pem
+python admin_tool.py pubkey > courtmon_pubkey.pem
+```
+
+Содержимое `courtmon_pubkey.pem` вставить в `courtmon/license.py` (`SERVER_PUBLIC_KEY_PEM`) и пересобрать клиент.
+Путь к закрытому ключу задаётся переменной `LICENSE_PRIVATE_KEY` или файлом `keys/ed25519_private.pem`.
+
+## Развёртывание на VPS в России (когда сервер появится)
+
+Сервис - обычное WSGI-приложение; разворачивается за gunicorn и nginx с TLS.
+
+1. Подготовка:
+
+```
+adduser --system --group courtlic
+mkdir -p /opt/courtlic && cd /opt/courtlic
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+# скопировать сюда папки admincenter/, keys/ (с боевым закрытым ключом), run.py, admin_tool.py
+openssl genpkey -algorithm ed25519 -out keys/ed25519_private.pem && chmod 600 keys/ed25519_private.pem
+```
+
+2. systemd - `/etc/systemd/system/courtlic.service`:
+
+```
+[Unit]
+Description=CourtMonitor license admin center
+After=network.target
+
+[Service]
+User=courtlic
+Group=courtlic
+WorkingDirectory=/opt/courtlic
+Environment=ADMINCENTER_DB=/opt/courtlic/admincenter.db
+Environment=WEBHOOK_SECRET=<общий секрет с платёжным сервисом>
+Environment=LICENSE_PRIVATE_KEY=/opt/courtlic/keys/ed25519_private.pem
+ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```
+systemctl daemon-reload && systemctl enable --now courtlic
+```
+
+3. nginx с TLS (сертификат - certbot/Let's Encrypt или российский УЦ) - `/etc/nginx/sites-available/courtlic`:
+
+```
+server {
+    listen 443 ssl;
+    server_name license.example.ru;
+    ssl_certificate     /etc/letsencrypt/live/license.example.ru/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/license.example.ru/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+server {
+    listen 80;
+    server_name license.example.ru;
+    return 301 https://$host$request_uri;
+}
+```
+
+```
+ln -s /etc/nginx/sites-available/courtlic /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+```
+
+4. В клиенте задать адрес сервера (настройка `license_server`, напр. `https://license.example.ru`) и включить
+   лицензирование (`license_enabled = 1`) - только после того, как сервер развёрнут и проверен.
+
+## Безопасность
+
+- Закрытый ключ подписи - только на сервере, в репозиторий не попадает.
+- Webhook оплаты принимается только с верной подписью HMAC-SHA256.
+- В журналы диагностики не принимаются пароли и персональные данные (обезличивание на клиенте и на сервере).
+- Удалённого выполнения команд на компьютере клиента нет: сервис только выдаёт лицензии и принимает данные.
