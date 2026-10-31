@@ -246,6 +246,13 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS notify_prefs (
+    scope TEXT NOT NULL DEFAULT 'owner',   -- 'owner'; заложена структура для коллег/групп (u<id>, g<id>)
+    kind  TEXT NOT NULL,                   -- вид изменения (monitor.KIND_*)
+    send  INTEGER NOT NULL DEFAULT 1,      -- слать ли в Telegram
+    mode  TEXT NOT NULL DEFAULT 'instant', -- 'instant' (сразу) или 'summary' (в утренней сводке)
+    PRIMARY KEY (scope, kind)
+);
 """
 
 CASE_FIELDS = [

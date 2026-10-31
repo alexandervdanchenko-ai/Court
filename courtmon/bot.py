@@ -1267,18 +1267,24 @@ def broadcast_changes(api, db, res):
     """Немедленные уведомления: по каждому делу — ДЕЛО (ссылка), ответчик и перечень изменений."""
     if not res.get("changes"):
         return
-    from .bot_views import SERVICE_KINDS
+    from .bot_views import notify_send
+
+    def _kind(x):
+        kind, sep, _t = (x[2] or "").partition(": ")
+        return kind if sep else (x[2] or "")
+
     items = []
     for x in res["changes"]:
         cid = x[4] if len(x) > 4 else None
-        kind, _, text = (x[2] or "").partition(": ")
-        if text and kind in SERVICE_KINDS:
-            continue                     # сбой/восстановление проверки — только в журнале программы
-        items.append((cid, kind if text else None, text or x[2]))
-    body = grouped_changes(db, items)
+        kind, sep, text = (x[2] or "").partition(": ")
+        # по настройкам «Уведомления»: слать ли этот тип в Telegram сразу (служебные по умолчанию выключены)
+        if not notify_send(db, kind if sep else (x[2] or "")):
+            continue
+        items.append((cid, kind if sep else None, text if sep else x[2]))
+    body = grouped_changes(db, items, keep_service=True)
     # изменения по делам, которые не удалось сопоставить с реестром
-    body += [f"– {e(x[0])}: {e(x[2])}" for x in res["changes"] if (len(x) <= 4 or not x[4])
-             and (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
+    body += [f"– {e(x[0])}: {e(x[2])}" for x in res["changes"]
+             if (len(x) <= 4 or not x[4]) and notify_send(db, _kind(x))]
     if not body:
         return
     text = "\n".join(["<b>Изменения</b>"] + body)
@@ -1287,9 +1293,10 @@ def broadcast_changes(api, db, res):
             api.send(chat_id, text)
         except TgError as ex:
             log(f"Не удалось отправить уведомление в {chat_id}: {ex}")
-    try:                                 # доверителям — только изменения по их делам
+    try:                                 # доверителям — только изменения по их делам (без служебных типов)
         from . import bot_clients
-        bot_clients.notify(api, db, [(cid, kind, text) for cid, kind, text in items], log)
+        from .bot_views import SERVICE_KINDS
+        bot_clients.notify(api, db, [(cid, kind, text) for cid, kind, text in items if kind not in SERVICE_KINDS], log)
     except Exception as ex:  # noqa
         log(f"Уведомления доверителям: {ex}")
 

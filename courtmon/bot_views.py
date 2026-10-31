@@ -241,6 +241,60 @@ def case_line(c):
 # остаются в журнале программы, в Telegram и уведомления Windows не отправляются
 SERVICE_KINDS = ("Сбой проверки", "Проверка восстановлена", "Ошибка")
 
+# ----- настраиваемые уведомления Telegram по типам изменений -----
+# Для каждого типа изменения владелец задаёт: слать ли в Telegram и когда - сразу («instant»)
+# или только в утренней сводке («summary»). По умолчанию обычные изменения шлются сразу,
+# а служебные (сбой/восстановление/ошибка) выключены - как было раньше.
+# Настройки хранятся в таблице notify_prefs (scope, kind, send, mode); scope = «owner»
+# (заложена структура для будущих отдельных наборов для коллег и групп).
+from .monitor import (KIND_HEARING, KIND_HEARING_DATE, KIND_ACT, KIND_ACT_REMOVED, KIND_RESULT,
+                      KIND_WRIT, KIND_APPEAL, KIND_STATE, KIND_PARTIES, KIND_JUDGE, KIND_NO_HEARING,
+                      KIND_EVENT_NEW, KIND_EVENT_CHANGED, KIND_EVENT_REMOVED, KIND_INFO, KIND_NUMBER,
+                      KIND_COURT, KIND_FIRST, KIND_FAIL, KIND_RESTORED, KIND_ERROR)
+
+# порядок и состав типов в окне настроек (служебные - в конце)
+NOTIFY_KINDS = [
+    KIND_HEARING, KIND_HEARING_DATE, KIND_ACT, KIND_ACT_REMOVED, KIND_RESULT,
+    KIND_WRIT, KIND_APPEAL, KIND_STATE, KIND_PARTIES, KIND_JUDGE, KIND_NO_HEARING,
+    KIND_EVENT_NEW, KIND_EVENT_CHANGED, KIND_EVENT_REMOVED, KIND_INFO, KIND_NUMBER, KIND_COURT, KIND_FIRST,
+    KIND_FAIL, KIND_RESTORED, KIND_ERROR,
+]
+# типы, выключенные по умолчанию (служебные - раньше в Telegram не отправлялись вовсе)
+NOTIFY_OFF_BY_DEFAULT = set(SERVICE_KINDS)
+NOTIFY_MODES = (("instant", "сразу"), ("summary", "в утренней сводке"))
+
+
+def _notify_default_send(kind):
+    # неизвестный заранее тип (например, обращения ГАС) по умолчанию шлётся - поведение сохраняется
+    return kind not in NOTIFY_OFF_BY_DEFAULT
+
+
+def notify_pref(db, kind, scope="owner"):
+    """(send, mode) для типа изменения: send - слать ли в Telegram, mode - instant/summary."""
+    row = None
+    try:
+        row = db.conn.execute("SELECT send, mode FROM notify_prefs WHERE scope = ? AND kind = ?",
+                              (scope, kind)).fetchone()
+    except Exception:  # noqa — таблицы ещё нет (очень старая база) — работаем по умолчанию
+        row = None
+    if row is None:
+        return _notify_default_send(kind), "instant"
+    return bool(row["send"]), (row["mode"] or "instant")
+
+
+def notify_send(db, kind, scope="owner") -> bool:
+    """Нужно ли слать изменение этого типа в Telegram сразу (мгновенным уведомлением)."""
+    send, mode = notify_pref(db, kind, scope)
+    return bool(send) and mode != "summary"
+
+
+def set_notify_pref(db, kind, send, mode="instant", scope="owner"):
+    db.conn.execute(
+        "INSERT INTO notify_prefs(scope, kind, send, mode) VALUES (?,?,?,?) "
+        "ON CONFLICT(scope, kind) DO UPDATE SET send = excluded.send, mode = excluded.mode",
+        (scope, kind, 1 if send else 0, mode or "instant"))
+    db.conn.commit()
+
 
 def last_changes(db, c, n=3):
     rows = db.conn.execute("SELECT * FROM changes WHERE case_id = ? AND COALESCE(kind, '') NOT IN (" + ",".join("?" * len(SERVICE_KINDS)) + ") "
@@ -299,11 +353,12 @@ def hearing_lines(db, hs):
     return out
 
 
-def grouped_changes(db, items):
-    """items: [(case_id, kind, text)] -> сжатые блоки по делам: ДЕЛО · Ответчик, затем изменения."""
+def grouped_changes(db, items, keep_service=False):
+    """items: [(case_id, kind, text)] -> сжатые блоки по делам: ДЕЛО · Ответчик, затем изменения.
+    keep_service=True оставляет служебные типы (их отбор делает вызывающая сторона по настройкам)."""
     by = {}
     for cid, kind, text in items:
-        if kind in SERVICE_KINDS:
+        if not keep_service and kind in SERVICE_KINDS:
             continue
         by.setdefault(cid, []).append(change_text(kind, text))
     out = []
