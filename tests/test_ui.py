@@ -128,6 +128,42 @@ def test_auxiliary_windows_are_modeless(app, tmp_path, monkeypatch):
     w.svc.timer.stop(); w.tray.hide(); w.close(); w.deleteLater(); app.processEvents()
 
 
+def test_settings_subtabs_blocks_and_notify(app, tmp_path, monkeypatch):
+    """Окно настроек открывается с подвкладками; блоки функций и уведомления по типам сохраняются."""
+    from PySide6.QtWidgets import QMessageBox, QTabWidget
+    from courtmon import paths, service
+    from courtmon import blocks as BLK
+    from courtmon.db import Database
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    import courtmon.ui_settings as us
+    monkeypatch.setattr(us, "set_autostart", lambda on: None, raising=False)
+    monkeypatch.setattr(service, "set_autostart", lambda on: None, raising=False)
+    db = Database(tmp_path / "t.db")
+    svc = service.Service(db); svc.timer.stop()
+    st = us.SettingsTab(db, svc)
+    # подвкладки созданы и покрывают все заявленные разделы
+    assert isinstance(st.subtabs, QTabWidget)
+    titles = [st.subtabs.tabText(i) for i in range(st.subtabs.count())]
+    assert titles == [t for _k, t in us.SETTINGS_PAGES]
+    # все блоки по умолчанию включены
+    assert all(BLK.block_enabled(db, n) for n in BLK.NAMES)
+    assert set(st.block_checks) == set(BLK.NAMES)
+    # уведомления: по умолчанию служебные выключены, обычные включены
+    from courtmon.bot_views import notify_send, NOTIFY_KINDS, SERVICE_KINDS
+    assert notify_send(db, "Судебный акт") is True
+    assert notify_send(db, "Ошибка") is False
+    assert set(SERVICE_KINDS) <= set(NOTIFY_KINDS)
+    # отключаем блок синхронизации и включаем уведомления об ошибках, сохраняем
+    st.block_checks["sync"].setChecked(False)
+    cb, combo = st.notify_rows["Ошибка"]
+    cb.setChecked(True)
+    st.save(); app.processEvents()
+    assert BLK.block_enabled(db, "sync") is False
+    assert notify_send(db, "Ошибка") is True
+    svc.deleteLater(); app.processEvents()
+
+
 def test_main_window_fits_screen_and_maximizes(app, tmp_path, monkeypatch):
     """Главное окно не шире экрана ноутбука (строки кнопок переносятся), размер не ограничен сверху,
     при первом запуске окно развёрнуто, положение и размер сохраняются между запусками."""
