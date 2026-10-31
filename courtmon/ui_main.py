@@ -61,6 +61,24 @@ COLUMNS = [
     ("remaining", "Осталось получить, ₽", True, 125),
 ]
 
+
+def toolbar_labels_on(db):
+    """Показывать ли подписи рядом со значками кнопок на панели действий.
+    По умолчанию да - вид как раньше; режим «только значки» включается в настройках
+    (Внешний вид). Смысл кнопки при этом сохраняется во всплывающей подсказке."""
+    try:
+        return (db.get_setting("toolbar_labels", "1") or "1") != "0"
+    except Exception:  # noqa
+        return True
+
+
+def _style_toolbar(tb, db):
+    """Единый вид панели действий: значки 16 px; подписи рядом со значком - по настройке."""
+    from PySide6.QtCore import QSize
+    tb.setIconSize(QSize(16, 16))
+    tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if toolbar_labels_on(db) else Qt.ToolButtonIconOnly)
+
+
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
 GROUP_ROLE = Qt.UserRole + 1      # ключ группы в строке-заголовке группы
 
@@ -135,9 +153,8 @@ class CasesTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.svc = service
-        from PySide6.QtCore import QSize
         from . import icons, theme
-        tb = QToolBar(); tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); tb.setIconSize(QSize(16, 16))
+        tb = QToolBar(); _style_toolbar(tb, db)
         for text, slot, icon in [("Добавить дело", self.add_case, "add"),
                                  ("Добавить несколько…", self.add_many, "add_many"),
                                  ("Изменить", self.edit_case, "edit"),
@@ -153,27 +170,34 @@ class CasesTab(QWidget):
                 tb.addSeparator(); continue
             brand_primary = theme.is_branded() and icon == "add"
             a = QAction(icons.icon(icon, theme.color("onAccent", "#FFFFFF")) if brand_primary else icons.icon(icon), text, self)
+            a.setToolTip(text)   # смысл кнопки сохраняется в подсказке (важно в режиме «только значки»)
             a.triggered.connect(slot); tb.addAction(a)
             if brand_primary:
                 tb.widgetForAction(a).setObjectName("primaryAction")   # единственное главное действие окна
         self.tb = tb
         self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
-        tb2 = QToolBar()
-        for text, slot in [("Проверить все", self.check_all), ("Проверить выбранное", self.check_selected),
-                           ("Движение дела", self.show_events), ("Найти карточку на сайте", self.find_card),
-                           ("Цепочка дела", self.show_chain), ("Сводный отчёт по УИД", self.uid_report),
-                           ("Телефоны суда", self.phonebook),
-                           ("Найти во всех инстанциях", self.find_appeal),
-                           ("Связать с делом…", self.link_case), ("Отвязать", self.unlink_case),
-                           ("Группы дела…", self.group_menu_here),
-                           (None, None), ("В архив / из архива", self.toggle_archive),
-                           (None, None), ("Калькуляторы…", self.calculators),
-                           ("КонсультантПлюс…", self.consultant),
-                           (None, None), ("Поиск дел по фамилии", self.search_cases),
-                           ("Подобрать папки дел…", self.match_folders)]:
+        # значки те же, что на боковой панели задач - одно семейство на всю программу
+        tb2 = QToolBar(); _style_toolbar(tb2, db)
+        for text, slot, icon in [("Проверить все", self.check_all, "refresh"),
+                                 ("Проверить выбранное", self.check_selected, "check_one"),
+                                 ("Движение дела", self.show_events, "events"),
+                                 ("Найти карточку на сайте", self.find_card, "find_card"),
+                                 ("Цепочка дела", self.show_chain, "instances"),
+                                 ("Сводный отчёт по УИД", self.uid_report, "excel"),
+                                 ("Телефоны суда", self.phonebook, "courts"),
+                                 ("Найти во всех инстанциях", self.find_appeal, "courts"),
+                                 ("Связать с делом…", self.link_case, "link"),
+                                 ("Отвязать", self.unlink_case, "unlink"),
+                                 ("Группы дела…", self.group_menu_here, "add_many"),
+                                 (None, None, None), ("В архив / из архива", self.toggle_archive, "archive"),
+                                 (None, None, None), ("Калькуляторы…", self.calculators, "excel"),
+                                 ("КонсультантПлюс…", self.consultant, "search"),
+                                 (None, None, None), ("Поиск дел по фамилии", self.search_cases, "search"),
+                                 ("Подобрать папки дел…", self.match_folders, "folder")]:
             if text is None:
                 tb2.addSeparator(); continue
-            a = QAction(text, self); a.triggered.connect(slot); tb2.addAction(a)
+            a = QAction(icons.icon(icon), text, self); a.setToolTip(text)
+            a.triggered.connect(slot); tb2.addAction(a)
         if not blocks.block_enabled(db, "ai"):          # блок «ИИ-помощник» отключён — кнопка скрыта
             for a in tb.actions():
                 if a.text() == "ИИ-помощник":

@@ -164,6 +164,47 @@ def test_settings_subtabs_blocks_and_notify(app, tmp_path, monkeypatch):
     svc.deleteLater(); app.processEvents()
 
 
+def test_toolbar_buttons_are_icons_with_tooltips(app, tmp_path, monkeypatch):
+    """Кнопки на панели действий главного окна показываются значками, у каждой - непустая подсказка;
+    переключатель «подписи у кнопок» меняет вид панели (значки / значки с текстом)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QToolBar
+    from courtmon import paths, theme
+    from courtmon.db import Database
+    from courtmon.ui_main import MainWindow
+    monkeypatch.setattr(paths, "documents_dir", lambda: tmp_path)
+    db = Database(tmp_path / "t.db")
+    db.save_case({"category": "Гражданское дело (ГПК РФ)", "number": "2-1/2026", "monitored": 1})
+
+    def toolbars(w):
+        return w.cases_tab.findChildren(QToolBar)
+
+    # по умолчанию подписи у кнопок сохраняются (вид как раньше): значки с текстом
+    db.set_setting("theme", "standard"); theme.apply(app, "standard")
+    w = MainWindow(db); w.show(); app.processEvents()
+    tbs = toolbars(w)
+    assert tbs, "на вкладке «Дела» нет панели действий"
+    checked = 0
+    for tb in tbs:
+        assert tb.toolButtonStyle() == Qt.ToolButtonTextBesideIcon
+        for a in tb.actions():
+            if a.isSeparator() or not a.text():
+                continue
+            wdg = tb.widgetForAction(a)
+            assert not a.icon().isNull(), f"нет значка у кнопки: {a.text()}"
+            assert (wdg.toolTip() or a.toolTip()).strip(), f"нет подсказки у кнопки: {a.text()}"
+            checked += 1
+    assert checked >= 10, f"проверено слишком мало кнопок: {checked}"
+    w.svc.timer.stop(); w.tray.hide(); w._quit = True; w.close(); w.deleteLater(); app.processEvents()
+
+    # режим «только значки»: подписи убраны, значки и подсказки остаются
+    db.set_setting("toolbar_labels", "0")
+    w = MainWindow(db); w.show(); app.processEvents()
+    for tb in toolbars(w):
+        assert tb.toolButtonStyle() == Qt.ToolButtonIconOnly
+    w.svc.timer.stop(); w.tray.hide(); w._quit = True; w.close(); w.deleteLater(); app.processEvents()
+
+
 def test_main_window_fits_screen_and_maximizes(app, tmp_path, monkeypatch):
     """Главное окно не шире экрана ноутбука (строки кнопок переносятся), размер не ограничен сверху,
     при первом запуске окно развёрнуто, положение и размер сохраняются между запусками."""
