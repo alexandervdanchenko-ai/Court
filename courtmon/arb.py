@@ -1,0 +1,283 @@
+"""Мониторинг арбитражных дел (картотека КАД, kad.arbitr.ru) - по образцу мониторинга судов общей
+юрисдикции (courtmon/monitor.py). Здесь - прикладная логика поверх разбора сайта (courtmon/kad.py)
+и разбора текстов актов (courtmon/arb_extract.py):
+
+- проверка дела: карточка -> разбор актов -> сопоставление заседаний -> сборка обособленных споров;
+- скачивание новых актов во «_ВХОДЯЩИЕ» папки дела с реестром уже скачанных (таблица arb_acts);
+- по банкротному делу - ПОЛНАЯ картина всех обособленных споров (споры с участием доверителя только
+  выделяются, не фильтруются);
+- «сторож по ответчикам»: еженедельный поиск в КАД по ИНН организаций-ответчиков из дел реестра.
+
+Доступ к kad.arbitr.ru - только через окно браузера программы (см. kad.py). Длинное тире не
+используется - только дефис.
+"""
+import re
+from datetime import datetime, timedelta
+
+from . import arb_extract as AX
+from . import kad
+from . import monitor as M
+
+
+def _browser_port(db):
+    return M._browser_port(db)
+
+
+def _ai_cfg(db):
+    """Настройки ИИ для определения предмета/типа спора, если ИИ включён; иначе None (эвристика)."""
+    try:
+        from . import ai
+        cfg = ai.settings(db)
+        return cfg if (cfg.get("key") or cfg.get("web")) else None
+    except Exception:  # noqa
+        return None
+
+
+def _act_text(db, c, act: kad.ArbAct, session, port):
+    """Текст акта для разбора: скачанный PDF распознаётся/извлекается; если текст уже в карточке - он.
+
+    TODO(сверка на живом сайте): извлечение текста из PDF КАД (pdfminer/распознавание) здесь не
+    реализовано - возвращается act.text, если он уже заполнен разбором карточки. Скачивание файла
+    выполняется для хранения в папке дела в любом случае."""
+    if act.text:
+        return act.text
+    return ""
+
+
+def _analyze_acts(db, c, card, session, port):
+    """Скачивает новые акты (во «_ВХОДЯЩИЕ») и разбирает их тексты. Возвращает:
+    (acts_with_analysis, appt_list, saved, changes), где acts_with_analysis - [(ArbAct, ActAnalysis)],
+    appt_list - [(ext_id, Appointment, analysis)] для сопоставления с календарём, saved - {ext_id: путь}
+    по скачанным файлам. Запись метаданных акта в базу выполняет apply_arb_card (после сборки споров,
+    чтобы связать акт с обособленным спором)."""
+    from . import inbox as IB
+    cid = c["id"]
+    cfg = _ai_cfg(db)
+    folder = IB.acts_dir(db, db.case(cid))
+    acts_with_analysis, appt_list, saved, changes = [], [], {}, []
+    for act in card.acts:
+        text = _act_text(db, c, act, session, port)
+        analysis = AX.analyze_act(text, cfg=cfg) if text else AX.ActAnalysis()
+        acts_with_analysis.append((act, analysis))
+        if analysis.appointment:
+            appt_list.append((act.ext_id, analysis.appointment, analysis))
+        if db.arb_act_known(cid, act.ext_id) or not act.url:
+            continue
+        try:
+            saved[act.ext_id] = str(kad.download_act(session, act, folder, port))
+        except kad.KadError as ex:
+            changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
+    return acts_with_analysis, appt_list, saved, changes
+
+
+def _client_names(db, c):
+    """Наименования/ФИО, по которым определяется участие доверителя в обособленном споре."""
+    names = set()
+    for v in (c["client"], c["parties"]):
+        for part in re.split(r"[;,]", v or ""):
+            part = re.sub(r"^\s*\w+:\s*", "", part).strip()
+            if len(part) >= 3:
+                names.add(part.lower())
+    return names
+
+
+def _involves_client(rec, client_names):
+    hay = " ".join([rec.get("applicant") or "", rec.get("respondent") or ""]).lower()
+    return any(n in hay for n in client_names)
+
+
+def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analysis=None, appt_list=None):
+    """Сохраняет сведения карточки КАД: обособленные споры, сопоставленные заседания, состояние.
+    Возвращает список строк-изменений (как monitor.apply_card). acts_with_analysis/appt_list можно
+    передать готовыми (для проверок без сети)."""
+    cid = c["id"]
+    changes = []
+    first_load = not db.arb_subcases(cid) and not db.arb_acts(cid)
+
+    saved = {}
+    if acts_with_analysis is None:
+        acts_with_analysis, appt_list, saved, ch = _analyze_acts(db, c, card, session, port)
+        changes += ch
+    acts_with_analysis = acts_with_analysis or []
+    appt_list = appt_list or []
+
+    # сопоставление всех заседаний календаря с определениями
+    kad.match_calendar_to_acts(card.calendar, appt_list)
+    unknown = [h for h in card.calendar if h.subject == "предмет не установлен"]
+
+    # сборка обособленных споров (по банкротному делу - ВСЕ, не только с участием доверителя)
+    groups = kad.group_acts_into_subcases(acts_with_analysis)
+    client_names = _client_names(db, c)
+    key_to_sid = {}
+    for key, rec in groups.items():
+        is_client = 1 if _involves_client(rec, client_names) else 0
+        title = rec["subtype"] or "основное производство"
+        if rec["applicant"]:
+            title += f" ({rec['applicant']})"
+        sid, created = db.arb_subcase_upsert(
+            cid, key, title=title, subtype=rec["subtype"], applicant=rec["applicant"],
+            respondent=rec["respondent"], amount_kop=rec["amount_kop"], is_client=is_client)
+        key_to_sid[key] = sid
+        if created and not first_load:
+            changes.append((M.KIND_ARB_SUBCASE, f"Новый обособленный спор: {title}"))
+            if is_client:
+                changes.append((M.KIND_ARB_CLIENT, f"Спор с участием доверителя: {title}"))
+
+    # запись метаданных новых актов в реестр (с привязкой к обособленному спору)
+    for act, analysis in acts_with_analysis:
+        if db.arb_act_known(cid, act.ext_id):
+            continue
+        db.add_arb_act(
+            cid, act.ext_id, subcase_id=key_to_sid.get(kad.subcase_key(analysis)),
+            name=act.name, act_date=act.date, saved_path=saved.get(act.ext_id, ""),
+            appoint_date=analysis.appointment.date, appoint_time=analysis.appointment.time,
+            appoint_place=analysis.appointment.place, appoint_kind=analysis.appointment.kind,
+            subject=analysis.subject, subtype=analysis.subtype, applicant=analysis.applicant,
+            respondent=analysis.respondent, amount_kop=analysis.amount_kop)
+        if not first_load:
+            changes.append((M.KIND_ARB_ACT, f"Опубликован судебный акт «{act.name}»"
+                            + (f" от {act.date}" if act.date else "") + " - сохранён в папку дела"))
+
+    # ближайшее заседание дела
+    future = sorted([h for h in card.calendar if _future(h)], key=lambda h: (_iso(h.date), h.time))
+    if future:
+        nf = future[0]
+        subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
+        db.update_case_fields(cid, next_hearing=f"{_iso(nf.date)} {nf.time}".strip())
+        if not first_load:
+            changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {nf.time} ({subj})"))
+
+    if unknown and not first_load:
+        changes.append((M.KIND_ARB_UNKNOWN, f"Заседаний без найденного определения: {len(unknown)} "
+                        "(предмет не установлен - определение ещё не опубликовано)"))
+
+    fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
+    if card.court:
+        court = db.ensure_arb_court(card.court) if hasattr(db, "ensure_arb_court") else None
+        if court and court["id"] != c["court_id"]:
+            fields["court_id"] = court["id"]
+    if card.number and card.number != (c["number"] or ""):
+        fields["number"] = card.number
+    if card.is_bankruptcy and (c["notes"] or "").find("банкрот") < 0:
+        fields["state"] = c["state"] or "В производстве"
+    db.update_case_fields(cid, **fields)
+
+    if first_load:
+        changes.append((M.KIND_FIRST, f"Сведения о деле загружены из КАД: обособленных споров - {len(groups)}, "
+                        f"заседаний в календаре - {len(card.calendar)}"))
+
+    for kind_, text in changes:
+        db.add_change(cid, text, kind_)
+    # обновляем список ИНН для «сторожа по ответчикам»
+    _collect_respondent_inns(db, card)
+    return [f"{k}: {t}" for k, t in changes]
+
+
+def _future(h):
+    dt = _dt(h.date, h.time)
+    return dt is not None and dt >= datetime.now()
+
+
+def _dt(date, time_):
+    try:
+        d = datetime.strptime(date, "%d.%m.%Y")
+    except (ValueError, TypeError):
+        return None
+    m = re.match(r"(\d{1,2}):(\d{2})", time_ or "")
+    return d.replace(hour=int(m.group(1)), minute=int(m.group(2))) if m else d
+
+
+def _iso(date):
+    try:
+        return datetime.strptime(date, "%d.%m.%Y").strftime("%Y-%m-%d")
+    except (ValueError, TypeError):
+        return ""
+
+
+def check_arb_case(session, db, c):
+    """Проверка одного арбитражного дела: загрузка карточки КАД через окно браузера и применение."""
+    port = getattr(session, "browser_port", None) or _browser_port(db)
+    url = c["url"]
+    if not kad.is_card_url(url or ""):
+        raise M.NeedsCaptcha()  # нет ссылки на карточку КАД - сообщение «нет ссылки на карточку»
+    card = kad.fetch_card(session, url, port)
+    return apply_arb_card(db, c, card, session, port)
+
+
+# ---------------------------------------------------------------- сторож по ответчикам
+WATCH_SETTING = "arb_respondent_inns"       # накопленный список ИНН (JSON: {инн: наименование})
+WATCH_LAST = "arb_watch_last_run"
+WATCH_INTERVAL_DAYS = 7
+
+
+def _collect_respondent_inns(db, card):
+    """Пополняет список ИНН организаций-ответчиков из карточки для последующего поиска."""
+    import json
+    try:
+        store = json.loads(db.get_setting(WATCH_SETTING, "{}") or "{}")
+    except ValueError:
+        store = {}
+    changed = False
+    for role, name, inn in card.parties:
+        if inn and re.search(r"ответчик|должник", (role or ""), re.I) and inn not in store:
+            store[inn] = name
+            changed = True
+    if changed:
+        db.set_setting(WATCH_SETTING, json.dumps(store, ensure_ascii=False))
+
+
+def respondent_inns(db):
+    import json
+    try:
+        return json.loads(db.get_setting(WATCH_SETTING, "{}") or "{}")
+    except ValueError:
+        return {}
+
+
+def watch_due(db, now=None):
+    """Пора ли запускать еженедельный поиск по ИНН ответчиков."""
+    now = now or datetime.now()
+    last = db.get_setting(WATCH_LAST, "")
+    if not last:
+        return True
+    try:
+        return datetime.strptime(last, "%Y-%m-%d %H:%M:%S") <= now - timedelta(days=WATCH_INTERVAL_DAYS)
+    except ValueError:
+        return True
+
+
+def run_respondent_watch(session, db, port=None, search_fn=None, now=None):
+    """Сторож по ответчикам: по каждому накопленному ИНН ищет в КАД дела о банкротстве. Новое дело о
+    банкротстве заносится в реестр сторожа с датой публикации и даёт отдельную пометку в журнал.
+
+    search_fn(inn, session, port) -> [{"number","url","published","is_bankruptcy","name"}] вынесен для
+    проверок; по умолчанию - kad_search_bankruptcy (TODO: реализовать на живом сайте). Возвращает
+    список строк-изменений."""
+    now = now or datetime.now()
+    search_fn = search_fn or kad_search_bankruptcy
+    out = []
+    for inn, name in respondent_inns(db).items():
+        try:
+            rows = search_fn(inn, session, port)
+        except kad.KadError as ex:
+            out.append(f"{M.KIND_ERROR}: сторож по ИНН {inn}: {ex}")
+            continue
+        for r in rows or []:
+            if not r.get("is_bankruptcy"):
+                continue
+            if db.add_arb_watch(inn, name or r.get("name", ""), r.get("number", ""),
+                                r.get("url", ""), r.get("published", "")):
+                out.append(f"{M.KIND_ARB_BANKRUPTCY}: по ответчику {name or inn} (ИНН {inn}) найдено дело о "
+                           f"банкротстве {r.get('number', '')}"
+                           + (f", опубликовано {r.get('published')}" if r.get("published") else ""))
+    db.set_setting(WATCH_LAST, now.strftime("%Y-%m-%d %H:%M:%S"))
+    return out
+
+
+def kad_search_bankruptcy(inn, session, port=None):
+    """Поиск в КАД дел о банкротстве по ИНН участника.
+
+    TODO(сверка на живом сайте): форма поиска КАД (kad.arbitr.ru) по участнику с фильтром по категории
+    «Банкротные» запрашивается POST-ом к /Kad/SearchInstances; ответ - HTML/JSON со списком дел.
+    Реализовать запрос и разбор на живых данных (через окно браузера программы). Сейчас - заглушка."""
+    raise kad.KadError("поиск по ИНН в КАД ещё не сверен на живом сайте (нужно окно браузера программы в будний день)")

@@ -461,6 +461,13 @@ KIND_APPEAL = "Обжалование"
 KIND_FAIL = "Сбой проверки"
 KIND_RESTORED = "Проверка восстановлена"
 KIND_NO_HEARING = "Заседание не назначено"
+# --- арбитраж (картотека КАД) ---
+KIND_ARB_SUBCASE = "Обособленный спор"
+KIND_ARB_HEARING = "Арбитражное заседание"
+KIND_ARB_ACT = "Арбитражный акт"
+KIND_ARB_UNKNOWN = "Предмет заседания не установлен"
+KIND_ARB_CLIENT = "Спор с участием доверителя"
+KIND_ARB_BANKRUPTCY = "Новое дело о банкротстве ответчика"
 
 # повторные попытки скачать судебный акт, который сайт суда не отдаёт (например, ошибка 404 по ссылке «Скачать файл»):
 # после ACT_FAIL_LIMIT неудач подряд — не чаще раза в ACT_RETRY_DAYS дней; в журнал — только первая неудача и переход
@@ -1021,6 +1028,10 @@ def check_case(session, db, c):
     platform = (court["platform"] if court else None)
     if c["url"]:
         platform = "sudrf" if "sudrf.ru" in c["url"] else ("mos-gorsud" if "mos-gorsud.ru" in c["url"] else platform)
+    if platform == "kad" or (c["url"] and "kad.arbitr.ru" in c["url"]):
+        from . import arb
+        session.browser_port = _browser_port(db)
+        return arb.check_arb_case(session, db, c)
     if platform == "mos-gorsud":
         session.browser_port = _browser_port(db)
         url = c["url"] if MG.is_card_url(c["url"] or "") else find_mos_card(session, db, c)
