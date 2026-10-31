@@ -217,6 +217,74 @@ def test_mcp_tools(tmp_path, monkeypatch):
     assert call("search_files", case_id=cid, query="доверенность")["results"]
 
 
+def test_case_folders_migration_and_methods(tmp_path, monkeypatch):
+    """Миграция старого folder в case_folders (is_primary) и работа методов нескольких папок."""
+    db, cid = _db(tmp_path, monkeypatch)
+    # имитируем дело, заведённое в старой версии: папка только в cases.folder, в case_folders - пусто
+    old = str(tmp_path / "OneDrive" / "Дело Саликов")
+    db.conn.execute("UPDATE cases SET folder = ? WHERE id = ?", (old, cid))
+    db.conn.execute("DELETE FROM case_folders WHERE case_id = ?", (cid,))
+    db.set_setting("case_folders_v1", "0")
+    db._migrate_case_folders()
+    rows = db.case_folders(cid)
+    assert [r["path"] for r in rows] == [old] and rows[0]["is_primary"] == 1
+    assert db.primary_folder(cid) == old
+    # повторная миграция ничего не задваивает
+    db.set_setting("case_folders_v1", "0")
+    db._migrate_case_folders()
+    assert db.case_folder_paths(cid) == [old]
+
+    # добавление второй папки: основная не меняется
+    second = str(tmp_path / "D" / "Обособленный спор")
+    db.add_case_folder(cid, second)
+    assert set(db.case_folder_paths(cid)) == {old, second}
+    assert db.primary_folder(cid) == old and db.case(cid)["folder"] == old
+
+    # смена основной: cases.folder синхронизируется с основной папкой
+    db.set_primary_folder(cid, second)
+    assert db.primary_folder(cid) == second and db.case(cid)["folder"] == second
+    assert db.case_folders(cid)[0]["path"] == second      # основная - первой
+
+    # удаление основной: основной становится оставшаяся папка, cases.folder за ней
+    db.remove_case_folder(cid, second)
+    assert db.case_folder_paths(cid) == [old] and db.case(cid)["folder"] == old
+
+    # прямая запись cases.folder (update_case_fields / save_case) заводит основную папку в case_folders
+    third = str(tmp_path / "E" / "Ещё папка")
+    db.update_case_fields(cid, folder=third)
+    assert db.primary_folder(cid) == third and set(db.case_folder_paths(cid)) == {old, third}
+
+    court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()["id"]
+    f = str(tmp_path / "Новое" / "папка")
+    nid = db.save_case({"category": "Гражданское дело (ГПК РФ)", "number": "1/2026", "client": "Икс",
+                        "court_id": court, "monitored": 0, "folder": f})
+    assert db.primary_folder(nid) == f and db.case(nid)["folder"] == f
+
+
+def test_bound_folders_and_relocate_span_all(tmp_path, monkeypatch):
+    """«Входящие», индекс и поиск перенесённых папок охватывают все папки дела, а не только основную."""
+    db, cid = _db(tmp_path, monkeypatch)
+    root = tmp_path / "OneDrive" / "001 ДЕЛА"
+    main = root / "Саликов" / "Основная"
+    extra = root / "Саликов" / "Обособленный спор"
+    main.mkdir(parents=True); extra.mkdir(parents=True)
+    db.set_setting("case_roots", str(root))
+    db.set_primary_folder(cid, str(main))
+    db.add_case_folder(cid, str(extra))
+    # обе папки привязаны - обе попадают в разбор «Входящих» / индекс
+    bound = {str(p) for p in IB.bound_folders(db).keys()}
+    assert bound == {str(main), str(extra)}
+
+    # неосновную папку перенесли - находится и перепривязывается, основная не трогается
+    db.conn.execute("UPDATE case_folders SET path = ? WHERE case_id = ? AND path = ?",
+                    (str(tmp_path / "где-то" / "Саликов" / "Обособленный спор"), cid, str(extra)))
+    db.conn.commit()
+    moved = FD.relocate(db)
+    assert moved == [(cid, str(tmp_path / "где-то" / "Саликов" / "Обособленный спор"), str(extra))]
+    assert db.primary_folder(cid) == str(main)            # основная осталась прежней
+    assert set(db.case_folder_paths(cid)) == {str(main), str(extra)}
+
+
 def test_script_rules_copy_matches():
     """Сценарий «Разобрать входящие.ps1» использует те же правила, что и программа."""
     a = json.loads((ROOT / "courtmon" / "inbox_rules.json").read_text(encoding="utf-8"))
