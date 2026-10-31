@@ -95,7 +95,7 @@ def rewrite_paths(db_file: Path, src: Path, dst: Path) -> int:
             row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
             if row and row[0] and _swap(row[0], s, d) != row[0]:
                 con.execute("UPDATE settings SET value = ? WHERE key = ?", (_swap(row[0], s, d), key)); n += 1
-        for table, col in (("acts", "saved_path"), ("cases", "folder")):
+        for table, col in (("acts", "saved_path"), ("cases", "folder"), ("case_folders", "path")):
             try:
                 rows = con.execute(f"SELECT id, {col} FROM {table} WHERE {col} IS NOT NULL AND {col} != ''").fetchall()
             except sqlite3.Error:
