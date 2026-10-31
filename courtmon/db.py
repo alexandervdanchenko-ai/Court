@@ -143,6 +143,53 @@ CREATE TABLE IF NOT EXISTS acts (
     detected_at TEXT,
     UNIQUE(case_id, url)
 );
+CREATE TABLE IF NOT EXISTS arb_subcases (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    skey TEXT NOT NULL,            -- устойчивый ключ обособленного спора (тип + заявитель/акт)
+    title TEXT,                    -- краткое наименование спора
+    subtype TEXT,                  -- тип: включение в реестр, оспаривание сделки, субсидиарная ответственность,
+                                   --      жалоба на АУ, отчёт АУ, исковое производство, иной
+    applicant TEXT,                -- заявитель
+    respondent TEXT,               -- ответчик / лицо, в отношении которого заявлено
+    amount_kop INTEGER,            -- сумма требования в копейках
+    is_client INTEGER NOT NULL DEFAULT 0,   -- участвует ли доверитель
+    state TEXT,
+    first_seen TEXT,
+    updated_at TEXT,
+    UNIQUE(case_id, skey)
+);
+CREATE TABLE IF NOT EXISTS arb_acts (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    subcase_id INTEGER REFERENCES arb_subcases(id) ON DELETE SET NULL,
+    ext_id TEXT NOT NULL,          -- идентификатор документа в КАД (устойчивый ключ скачивания)
+    name TEXT,
+    act_date TEXT,                 -- дата вынесения акта (ДД.ММ.ГГГГ)
+    saved_path TEXT,
+    appoint_date TEXT,             -- назначенная этим актом дата заседания (ДД.ММ.ГГГГ)
+    appoint_time TEXT,             -- назначенное время (ЧЧ:ММ)
+    appoint_place TEXT,            -- зал (помещение)
+    appoint_kind TEXT,             -- назначено / отложено / перерыв
+    subject TEXT,                  -- предмет заседания (из текста акта)
+    subtype TEXT,                  -- тип обособленного спора
+    applicant TEXT,
+    respondent TEXT,
+    amount_kop INTEGER,
+    detected_at TEXT,
+    UNIQUE(case_id, ext_id)
+);
+CREATE TABLE IF NOT EXISTS arb_respondent_watch (
+    id INTEGER PRIMARY KEY,
+    inn TEXT NOT NULL,             -- ИНН организации-ответчика, по которому ведётся поиск
+    name TEXT,                     -- наименование ответчика
+    case_number TEXT,              -- найденное дело о банкротстве (номер)
+    url TEXT,                      -- ссылка на карточку КАД
+    published TEXT,                -- дата публикации (появления) дела в КАД
+    found_at TEXT,
+    notified INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(inn, case_number)
+);
 CREATE TABLE IF NOT EXISTS tg_users (
     user_id INTEGER PRIMARY KEY,
     name TEXT,
@@ -336,8 +383,17 @@ class Database:
                           "WHERE amount IS NOT NULL AND amount_kop IS NULL")
         self.conn.commit()
 
+    def _migrate_arb(self):
+        """Мониторинг арбитражных дел (картотека КАД, 0.54.0): обособленные споры, реестр скачанных актов,
+        сторож по ИНН ответчиков. Таблицы создаются в SCHEMA (CREATE TABLE IF NOT EXISTS); здесь - индексы
+        и место для будущих ALTER, чтобы правки сводились с другими ветками. Старые данные не затрагиваются."""
+        self.conn.execute("CREATE INDEX IF NOT EXISTS arb_subcases_case ON arb_subcases(case_id)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS arb_acts_case ON arb_acts(case_id, subcase_id)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS arb_watch_inn ON arb_respondent_watch(inn)")
+
     def _migrate(self):
         self._migrate_money()
+        self._migrate_arb()
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
         for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder",
                     "site_snapshot", "result", "check_status", "check_error", "last_ok", "opponent"):
@@ -786,6 +842,71 @@ class Database:
 
     def acts(self, case_id):
         return self.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
+
+    # --- арбитраж: обособленные споры (кластер банкротного дела) ---
+    ARB_SUBCASE_FIELDS = ("title", "subtype", "applicant", "respondent", "amount_kop", "is_client", "state")
+
+    def arb_subcases(self, case_id):
+        return self.conn.execute("SELECT * FROM arb_subcases WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
+
+    def arb_subcase(self, case_id, skey):
+        return self.conn.execute("SELECT * FROM arb_subcases WHERE case_id = ? AND skey = ?", (case_id, skey)).fetchone()
+
+    def arb_subcase_upsert(self, case_id, skey, **fields):
+        """Создаёт обособленный спор или дополняет его сведения; возвращает (id, создан_ли_сейчас)."""
+        row = self.arb_subcase(case_id, skey)
+        data = {k: fields[k] for k in self.ARB_SUBCASE_FIELDS if k in fields}
+        if row is None:
+            cols = ["case_id", "skey", *data, "first_seen", "updated_at"]
+            vals = [case_id, skey, *data.values(), now(), now()]
+            cur = self.conn.execute(f"INSERT INTO arb_subcases({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", vals)
+            self.conn.commit()
+            return cur.lastrowid, True
+        if data:
+            # не затираем уже известные сведения пустыми значениями
+            sets = {k: v for k, v in data.items() if v not in (None, "")}
+            if sets:
+                self.conn.execute(f"UPDATE arb_subcases SET {', '.join(k + ' = ?' for k in sets)}, updated_at = ? WHERE id = ?",
+                                  (*sets.values(), now(), row["id"]))
+                self.conn.commit()
+        return row["id"], False
+
+    # --- арбитраж: реестр скачанных судебных актов ---
+    ARB_ACT_FIELDS = ("subcase_id", "name", "act_date", "saved_path", "appoint_date", "appoint_time",
+                      "appoint_place", "appoint_kind", "subject", "subtype", "applicant", "respondent", "amount_kop")
+
+    def arb_act_known(self, case_id, ext_id):
+        return self.conn.execute("SELECT 1 FROM arb_acts WHERE case_id = ? AND ext_id = ?",
+                                 (case_id, ext_id)).fetchone() is not None
+
+    def add_arb_act(self, case_id, ext_id, **fields):
+        data = {k: fields.get(k) for k in self.ARB_ACT_FIELDS}
+        cols = ["case_id", "ext_id", *data, "detected_at"]
+        vals = [case_id, ext_id, *data.values(), now()]
+        self.conn.execute(
+            f"INSERT OR IGNORE INTO arb_acts({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", vals)
+        self.conn.commit()
+
+    def arb_acts(self, case_id, subcase_id=None):
+        if subcase_id is None:
+            return self.conn.execute("SELECT * FROM arb_acts WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
+        return self.conn.execute("SELECT * FROM arb_acts WHERE case_id = ? AND subcase_id = ? ORDER BY id",
+                                 (case_id, subcase_id)).fetchall()
+
+    # --- арбитраж: сторож по ИНН ответчиков ---
+    def arb_watch_known(self, inn, case_number):
+        return self.conn.execute("SELECT 1 FROM arb_respondent_watch WHERE inn = ? AND case_number = ?",
+                                 (inn, case_number)).fetchone() is not None
+
+    def add_arb_watch(self, inn, name, case_number, url="", published=""):
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO arb_respondent_watch(inn, name, case_number, url, published, found_at) "
+            "VALUES (?,?,?,?,?,?)", (inn, name, case_number, url, published, now()))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def arb_watch_all(self):
+        return self.conn.execute("SELECT * FROM arb_respondent_watch ORDER BY found_at DESC").fetchall()
 
     # --- настройки ---
     def get_setting(self, key, default=None):
