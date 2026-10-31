@@ -10,7 +10,8 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QDateTime, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QVBoxLayout, QWidget,
 )
 
 from . import kartoteki as K
@@ -74,6 +75,7 @@ class CaseDialog(QDialog):
     def __init__(self, db, case=None, parent=None, prefill=None):
         super().__init__(parent)
         self.db = db
+        self._case_id = case["id"] if case else None
         self.setWindowTitle("Карточка дела" if case else "Новое дело")
         self.site_data = {}
 
@@ -135,6 +137,19 @@ class CaseDialog(QDialog):
         ff.clicked.connect(self.find_folder)
         fh = QHBoxLayout(); fh.setContentsMargins(0, 0, 0, 0); fh.addWidget(self.folder); fh.addWidget(fb); fh.addWidget(ff)
         self.folder_w = QWidget(); self.folder_w.setLayout(fh)
+        # несколько папок у одного дела (например, папки по обособленным спорам банкротного дела или на разных дисках)
+        self.folders_list = QListWidget(); self.folders_list.setFixedHeight(96)
+        self.folders_list.setToolTip("Папки, привязанные к делу. Основная (помечена «основная») - куда скачиваются "
+                                     "судебные акты и «Входящие»; по всем папкам идёт разбор и поиск.")
+        self.folders_list.itemDoubleClicked.connect(lambda *_: self.open_selected_folder())
+        fa = QPushButton("Добавить…"); fa.clicked.connect(self.add_folder)
+        fd = QPushButton("Удалить"); fd.clicked.connect(self.remove_folder)
+        fp_ = QPushButton("Сделать основной"); fp_.clicked.connect(self.make_primary_folder)
+        fbl = QHBoxLayout(); fbl.setContentsMargins(0, 0, 0, 0)
+        fbl.addWidget(fa); fbl.addWidget(fd); fbl.addWidget(fp_); fbl.addStretch()
+        fblw = QWidget(); fblw.setLayout(fbl)
+        flv = QVBoxLayout(); flv.setContentsMargins(0, 0, 0, 0); flv.addWidget(self.folders_list); flv.addWidget(fblw)
+        self.folders_w = QWidget(); self.folders_w.setLayout(flv)
         self.monitored = QCheckBox("Отслеживать изменения по делу"); self.monitored.setChecked(True)
 
         form = QFormLayout()
@@ -158,6 +173,10 @@ class CaseDialog(QDialog):
         form.addRow("Процессуальный статус:", self.status)
         form.addRow("Примечания:", self.notes)
         form.addRow("Папка дела:", self.folder_w)
+        if self._case_id is not None:
+            form.addRow("Все папки дела:", self.folders_w)
+        else:
+            self.folders_w.setVisible(False)
         form.addRow("", self.monitored)
 
         inner = QWidget(); inner.setLayout(form)
@@ -425,6 +444,62 @@ class CaseDialog(QDialog):
         if d:
             self.folder.setText(d)
 
+    def _reload_folders(self):
+        """Обновить список всех папок дела из базы (основная - первой, помечена)."""
+        self.folders_list.clear()
+        if self._case_id is None:
+            return
+        primary = None
+        for r in self.db.case_folders(self._case_id):
+            label = r["path"] + ("   - основная" if r["is_primary"] else "")
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, r["path"])
+            self.folders_list.addItem(it)
+            if r["is_primary"]:
+                primary = r["path"]
+        # поле «Папка дела» показывает основную папку
+        self.folder.setText(primary or "")
+
+    def _selected_folder(self):
+        it = self.folders_list.currentItem()
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def open_selected_folder(self):
+        path = self._selected_folder()
+        if path:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def add_folder(self):
+        """Привязать к делу ещё одну папку (первая становится основной)."""
+        from PySide6.QtWidgets import QFileDialog
+        from .paths import cases_root
+        if self._case_id is None:
+            return
+        d = QFileDialog.getExistingDirectory(self, "Добавить папку дела", self.folder.text() or str(cases_root()))
+        if not d:
+            return
+        self.db.add_case_folder(self._case_id, d)
+        self._reload_folders()
+
+    def remove_folder(self):
+        path = self._selected_folder()
+        if not path or self._case_id is None:
+            return
+        if QMessageBox.question(self, "Отвязать папку", f"Отвязать папку от дела?\n\n{path}\n\n"
+                                "(папка и файлы на диске не удаляются)") != QMessageBox.Yes:
+            return
+        self.db.remove_case_folder(self._case_id, path)
+        self._reload_folders()
+
+    def make_primary_folder(self):
+        path = self._selected_folder()
+        if not path or self._case_id is None:
+            return
+        self.db.set_primary_folder(self._case_id, path)
+        self._reload_folders()
+
     def find_folder(self):
         """Папка дела: поиск там, где лежат папки других дел, — по доверителю, ответчику, номеру, году, инстанции."""
         from . import folders as F
@@ -485,6 +560,7 @@ class CaseDialog(QDialog):
                 self.hearing.setDateTime(dt)
         self.notes.setPlainText(c["notes"] or "")
         self.folder.setText((c["folder"] if "folder" in c.keys() else "") or "")
+        self._reload_folders()
         self.monitored.setChecked(bool(c["monitored"]))
 
     def _show_site_info(self, c):
