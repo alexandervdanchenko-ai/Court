@@ -93,7 +93,12 @@ def is_service(path):
 def roots(db):
     """Корневые папки, в которых лежат папки дел (по уже привязанным папкам и «Корням папок дел» из настроек)."""
     out = list(case_roots(db))
-    for r in db.conn.execute("SELECT folder, client FROM cases WHERE COALESCE(folder, '') != ''"):
+    # все папки дел: и из case_folders (несколько папок у дела), и из cases.folder (на случай старых данных без миграции)
+    for r in db.conn.execute("""SELECT cf.path AS folder, c.client AS client FROM case_folders cf
+                                   JOIN cases c ON c.id = cf.case_id WHERE COALESCE(cf.path, '') != ''
+                                UNION
+                                SELECT folder AS folder, client AS client FROM cases
+                                   WHERE COALESCE(folder, '') != ''"""):
         parts = Path(r["folder"]).parts
         sn = surname(r["client"])
         idx = next((i for i, p in enumerate(parts) if sn and has_word(norm(p), sn)), None)
@@ -172,7 +177,8 @@ def suggest(db, c, found=None):
     found = found if found is not None else scan(roots(db))
     cid = c["id"] if "id" in (c.keys() if hasattr(c, "keys") else c) else None
     used = {os.path.normcase(os.path.normpath(r[0])) for r in db.conn.execute(
-        "SELECT folder FROM cases WHERE COALESCE(folder, '') != '' AND id IS NOT ?", (cid,))}
+        "SELECT path FROM case_folders WHERE COALESCE(path, '') != '' AND case_id IS NOT ? "
+        "UNION SELECT folder FROM cases WHERE COALESCE(folder, '') != '' AND id IS NOT ?", (cid, cid))}
     cands = []
     for root, rel in found:
         s = score(c, rel)
@@ -250,12 +256,17 @@ def check(db, active_only=True):
 def relocate(db):
     """Папки, перенесённые пользователем (например, из одной папки OneDrive в другую): если привязанной папки
     больше нет, она ищется по последним частям пути в «Корнях папок дел» и привязывается заново, только если
-    найдена ровно одна такая папка. Возвращает [(case_id, было, стало)]."""
+    найдена ровно одна такая папка. Проверяются все папки каждого дела (их может быть несколько).
+    Возвращает [(case_id, было, стало)]."""
     cr = case_roots(db)
     if not cr:
         return []
     out = []
-    lost = [c for c in db.cases() if c["folder"] and not Path(c["folder"]).exists()]
+    lost = []                            # (дело, исчезнувшая папка)
+    for c in db.cases():
+        for fp in db.case_folder_paths(c["id"]):
+            if fp and not Path(fp).exists():
+                lost.append((c, fp))
     if not lost:
         return out
     found = scan(cr)
@@ -264,8 +275,8 @@ def relocate(db):
         for k in (1, 2, 3):
             if len(rel) >= k:
                 by_tail.setdefault((k, tuple(norm(x) for x in rel[-k:])), set()).add(str(Path(root, *rel)))
-    for c in lost:
-        parts = Path(c["folder"]).parts
+    for c, old in lost:
+        parts = Path(old).parts
         hit = None
         sn = surname(c["client"])
         for k in (3, 2, 1):              # чем длиннее совпадающий хвост пути, тем надёжнее
@@ -279,10 +290,10 @@ def relocate(db):
             if len(cands) > 1:
                 break
         if hit:
-            db.update_case_fields(c["id"], folder=hit)
-            db.add_change(c["id"], f"Папка дела перенесена: «{c['folder']}» → «{hit}» (найдена автоматически)",
+            db.move_case_folder(c["id"], old, hit)
+            db.add_change(c["id"], f"Папка дела перенесена: «{old}» → «{hit}» (найдена автоматически)",
                           "Изменено вручную")
-            out.append((c["id"], c["folder"], hit))
+            out.append((c["id"], old, hit))
     return out
 
 

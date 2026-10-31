@@ -470,19 +470,29 @@ def acts_dir(db, c) -> Path:
     return case_folder(c)
 
 
+def case_folders(db, c):
+    """Все существующие папки дела (к одному делу можно привязать несколько; основная - первой)."""
+    out = []
+    for fp in db.case_folder_paths(c["id"]):
+        p = Path(fp) if fp and Path(fp).is_dir() else None
+        if p is not None:
+            out.append(p)
+    return out
+
+
 def bound_folders(db, case_ids=None, active_only=True):
-    """Привязанные папки дел (без повторов): {путь: [case_id, …]}."""
+    """Привязанные папки дел - все, у одного дела их может быть несколько (без повторов): {путь: [case_id, …]}."""
     out = {}
     for c in db.cases():
         if case_ids is not None and c["id"] not in case_ids:
             continue
         if active_only and (c["state"] or "") in ("Архив", "Завершено"):
             continue
-        p = own_folder(c)
-        if p is None:
-            continue
-        key = os.path.normcase(str(p.resolve()))
-        out.setdefault(key, {"path": p, "cases": []})["cases"].append(c["id"])
+        for p in case_folders(db, c):
+            key = os.path.normcase(str(p.resolve()))
+            entry = out.setdefault(key, {"path": p, "cases": []})
+            if c["id"] not in entry["cases"]:
+                entry["cases"].append(c["id"])
     return {v["path"]: v["cases"] for v in out.values()}
 
 
@@ -507,15 +517,16 @@ def relocate_acts(db):
     программы), находятся по имени файла и размеру; путь в базе обновляется. Возвращает число обновлённых актов."""
     n = 0
     for c in db.cases():
-        own = own_folder(c)
-        if own is None:
+        folders = case_folders(db, c)
+        if not folders:
             continue
         lost = [r for r in db.acts(c["id"]) if r["saved_path"] and not Path(r["saved_path"]).exists()]
         if not lost:
             continue
         names = {}
-        for p in walk_files(own):
-            names.setdefault(p.name.lower(), []).append(p)
+        for own in folders:
+            for p in walk_files(own):
+                names.setdefault(p.name.lower(), []).append(p)
         for r in lost:
             cands = names.get(Path(r["saved_path"]).name.lower(), [])
             if len(cands) == 1:

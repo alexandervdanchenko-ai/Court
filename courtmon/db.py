@@ -33,6 +33,15 @@ CREATE TABLE IF NOT EXISTS cases (
     created_at TEXT,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS case_folders (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT,
+    UNIQUE(case_id, path)
+);
+CREATE INDEX IF NOT EXISTS case_folders_case ON case_folders(case_id);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -391,6 +400,21 @@ class Database:
         self.conn.execute("CREATE INDEX IF NOT EXISTS arb_acts_case ON arb_acts(case_id, subcase_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS arb_watch_inn ON arb_respondent_watch(inn)")
 
+    def _migrate_case_folders(self):
+        """Несколько папок у одного дела (case_folders): для каждого дела с непустым folder - запись с is_primary=1,
+        чтобы уже заведённые дела при обновлении программы не потеряли привязанную папку. Переносится один раз."""
+        if self.get_setting("case_folders_v1") == "1":
+            return
+        rows = self.conn.execute("SELECT id, folder FROM cases WHERE COALESCE(folder, '') != ''").fetchall()
+        for r in rows:
+            # дело могло получить папки и раньше (новая версия на другом компьютере) - не задваиваем
+            if self.conn.execute("SELECT 1 FROM case_folders WHERE case_id = ?", (r["id"],)).fetchone():
+                continue
+            self.conn.execute(
+                "INSERT OR IGNORE INTO case_folders(case_id, path, is_primary, added_at) VALUES (?,?,1,?)",
+                (r["id"], r["folder"], now()))
+        self.set_setting("case_folders_v1", "1")
+
     def _migrate(self):
         self._migrate_money()
         self._migrate_arb()
@@ -426,6 +450,7 @@ class Database:
             self.conn.execute("ALTER TABLE courts ADD COLUMN level TEXT")
         if "vnkod" not in cols:
             self.conn.execute("ALTER TABLE courts ADD COLUMN vnkod TEXT")
+        self._migrate_case_folders()
         from .courts_seed import HIGH_COURTS
         for name, region, platform, url in HIGH_COURTS:
             self.conn.execute("INSERT OR IGNORE INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,?)",
@@ -530,6 +555,8 @@ class Database:
                 f"UPDATE cases SET {', '.join(k + ' = ?' for k in data)}, updated_at = ? WHERE id = ?",
                 (*data.values(), now(), case_id),
             )
+        if "folder" in data:
+            self._sync_primary_from_cases(case_id, data["folder"])
         self.conn.commit()
         return case_id
 
@@ -616,6 +643,101 @@ class Database:
             f"UPDATE cases SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?",
             (*fields.values(), case_id),
         )
+        if "folder" in fields:
+            self._sync_primary_from_cases(case_id, fields["folder"])
+        self.conn.commit()
+
+    # --- папки дела: к одному делу можно привязать несколько папок (case_folders); одна - основная (is_primary),
+    #     она же дублируется в cases.folder для совместимости со старыми делами и с синхронизацией ---
+    def case_folders(self, case_id):
+        """Все папки, привязанные к делу (основная - первой)."""
+        return self.conn.execute(
+            "SELECT * FROM case_folders WHERE case_id = ? ORDER BY is_primary DESC, added_at, id", (case_id,)
+        ).fetchall()
+
+    def case_folder_paths(self, case_id):
+        """Список путей всех папок дела (основная - первой)."""
+        return [r["path"] for r in self.case_folders(case_id)]
+
+    def primary_folder(self, case_id):
+        """Путь основной папки дела или None."""
+        row = self.conn.execute(
+            "SELECT path FROM case_folders WHERE case_id = ? AND is_primary = 1 ORDER BY added_at, id LIMIT 1",
+            (case_id,)).fetchone()
+        return row["path"] if row else None
+
+    def _sync_primary_from_cases(self, case_id, value):
+        """Поддержать case_folders при прямой записи cases.folder: непустой путь становится основной папкой,
+        пустое значение снимает признак основной (прочие привязанные папки сохраняются)."""
+        value = (value or "").strip()
+        if value:
+            self.set_primary_folder(case_id, value, _commit=False)
+        else:
+            self.conn.execute("UPDATE case_folders SET is_primary = 0 WHERE case_id = ?", (case_id,))
+
+    def add_case_folder(self, case_id, path, is_primary=False):
+        """Привязать к делу папку. Первая папка дела (или is_primary=True) становится основной."""
+        path = (path or "").strip()
+        if not path:
+            return
+        first = not self.conn.execute("SELECT 1 FROM case_folders WHERE case_id = ?", (case_id,)).fetchone()
+        self.conn.execute("INSERT OR IGNORE INTO case_folders(case_id, path, is_primary, added_at) VALUES (?,?,0,?)",
+                          (case_id, path, now()))
+        if is_primary or first:
+            self.set_primary_folder(case_id, path)
+        else:
+            self.conn.commit()
+
+    def set_primary_folder(self, case_id, path, _commit=True):
+        """Сделать папку основной (добавив её, если ещё не привязана); cases.folder приводится к этой папке."""
+        path = (path or "").strip()
+        if not path:
+            return
+        self.conn.execute("INSERT OR IGNORE INTO case_folders(case_id, path, is_primary, added_at) VALUES (?,?,0,?)",
+                          (case_id, path, now()))
+        self.conn.execute("UPDATE case_folders SET is_primary = 0 WHERE case_id = ?", (case_id,))
+        self.conn.execute("UPDATE case_folders SET is_primary = 1 WHERE case_id = ? AND path = ?", (case_id, path))
+        self.conn.execute("UPDATE cases SET folder = ? WHERE id = ?", (path, case_id))
+        if _commit:
+            self.conn.commit()
+
+    def remove_case_folder(self, case_id, path):
+        """Отвязать папку от дела. Если убрана основная - основной становится следующая (а cases.folder - её путь)."""
+        path = (path or "").strip()
+        row = self.conn.execute("SELECT is_primary FROM case_folders WHERE case_id = ? AND path = ?",
+                                (case_id, path)).fetchone()
+        if row is None:
+            return
+        self.conn.execute("DELETE FROM case_folders WHERE case_id = ? AND path = ?", (case_id, path))
+        if row["is_primary"]:
+            nxt = self.conn.execute("SELECT path FROM case_folders WHERE case_id = ? ORDER BY added_at, id LIMIT 1",
+                                    (case_id,)).fetchone()
+            new_primary = nxt["path"] if nxt else None
+            if new_primary:
+                self.conn.execute("UPDATE case_folders SET is_primary = 1 WHERE case_id = ? AND path = ?",
+                                  (case_id, new_primary))
+            self.conn.execute("UPDATE cases SET folder = ? WHERE id = ?", (new_primary, case_id))
+        self.conn.commit()
+
+    def move_case_folder(self, case_id, old_path, new_path):
+        """Перепривязать папку дела к новому пути (папка перенесена). Если это была основная - обновляется cases.folder."""
+        old_path = (old_path or "").strip()
+        new_path = (new_path or "").strip()
+        if not old_path or not new_path:
+            return
+        row = self.conn.execute("SELECT is_primary FROM case_folders WHERE case_id = ? AND path = ?",
+                                (case_id, old_path)).fetchone()
+        if row is None:
+            return
+        if self.conn.execute("SELECT 1 FROM case_folders WHERE case_id = ? AND path = ?",
+                             (case_id, new_path)).fetchone():
+            # папка с новым путём уже привязана - просто убираем старую запись
+            self.remove_case_folder(case_id, old_path)
+            return
+        self.conn.execute("UPDATE case_folders SET path = ? WHERE case_id = ? AND path = ?",
+                          (new_path, case_id, old_path))
+        if row["is_primary"]:
+            self.conn.execute("UPDATE cases SET folder = ? WHERE id = ?", (new_path, case_id))
         self.conn.commit()
 
     @staticmethod
@@ -685,6 +807,7 @@ class Database:
         if remember and row and row["url"]:
             self.mark_deleted(row["url"], row["number"])
         self.conn.execute("DELETE FROM case_group_members WHERE case_id = ?", (case_id,))
+        self.conn.execute("DELETE FROM case_folders WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money_calc WHERE case_id = ?", (case_id,))
         self.conn.execute("DELETE FROM case_money_received WHERE case_id = ?", (case_id,))

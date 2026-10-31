@@ -285,12 +285,18 @@ def t_sort_inbox(db, a):
     from . import inbox as IB
     if a.get("case_id") in (None, "") and not a.get("number"):
         return {"folders": IB.sort_all(db, dry_run=bool(a.get("dry_run")))}
-    c, own = _own_folder(db, a)
-    res = IB.sort_folder(own, db, threshold=a.get("threshold") or None, dry_run=bool(a.get("dry_run")))
-    if not a.get("dry_run") and (res.get("moved") or res.get("duplicates")):
-        db.add_change(c["id"], f"Claude: разобраны «Входящие» папки дела — перенесено {res.get('moved', 0)}, "
-                               f"дубликатов {res.get('duplicates', 0)}, осталось {res.get('left_in_inbox', 0)}", "Документ")
-    return res
+    c = _find_case(db, a)
+    folders = IB.case_folders(db, c)      # все папки дела (к делу можно привязать несколько)
+    if not folders:
+        raise ValueError("к делу не привязана папка материалов (папка в OneDrive); проверьте check_folders")
+    results = []
+    for own in folders:
+        res = IB.sort_folder(own, db, threshold=a.get("threshold") or None, dry_run=bool(a.get("dry_run")))
+        results.append(res)
+        if not a.get("dry_run") and (res.get("moved") or res.get("duplicates")):
+            db.add_change(c["id"], f"Claude: разобраны «Входящие» папки дела — перенесено {res.get('moved', 0)}, "
+                                   f"дубликатов {res.get('duplicates', 0)}, осталось {res.get('left_in_inbox', 0)}", "Документ")
+    return results[0] if len(results) == 1 else {"folders": results}
 
 
 def t_case_inventory(db, a):
@@ -317,8 +323,11 @@ def t_search_files(db, a):
     from . import inbox as IB
     folders, ids = None, None
     if a.get("case_id") not in (None, "") or a.get("number"):
-        c, own = _own_folder(db, a)
-        folders, ids = [own], [c["id"]]
+        c = _find_case(db, a)
+        own = IB.case_folders(db, c)          # поиск по всем папкам дела
+        if not own:
+            raise ValueError("к делу не привязана папка материалов (папка в OneDrive); проверьте check_folders")
+        folders, ids = own, [c["id"]]
     upd = fileindex.refresh(db, case_ids=ids, time_budget=int(a.get("time_budget") or 60))
     hits = fileindex.search(a["query"], folders, int(a.get("limit") or 20))
     return {"query": a["query"], "results": hits, "index": upd}
@@ -350,8 +359,9 @@ def _inside_case_folders(db, path: Path):
     from .paths import app_dir
     roots = [cases_root(), app_dir() / "ГАС Правосудие"]     # ответы и файлы обращений ГАС «Правосудие»
     for c in db.cases():
-        if c["folder"]:
-            roots.append(Path(c["folder"]))
+        for fp in db.case_folder_paths(c["id"]):     # все папки дела (к делу можно привязать несколько)
+            if fp:
+                roots.append(Path(fp))
     rp = _norm(path)
     if rp.suffix.lower() in _DENY_SUFFIXES or any(part.lower() in ("гас-браузер", "резервные копии")
                                                    for part in rp.parts):

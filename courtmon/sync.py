@@ -50,6 +50,7 @@ SHARED_SETTINGS = ("check_times", "summary_time", "summary_enabled", "tg_client_
 TABLES = {
     "courts": {"nat": ("name",)},
     "cases": {"nat": None, "fk": {"court_id": "courts"}, "paths": ("folder",), "skip_upd": ("updated_at",)},
+    "case_folders": {"nat": ("case_id", "path"), "fk": {"case_id": "cases"}, "paths": ("path",)},
     "events": {"nat": ("case_id", "fingerprint"), "fk": {"case_id": "cases"}},
     "changes": {"nat": ("case_id", "detected_at", "description"), "fk": {"case_id": "cases"}},
     "case_groups": {"nat": ("name",)},
