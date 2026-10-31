@@ -309,6 +309,20 @@ CREATE TABLE IF NOT EXISTS notify_prefs (
     mode  TEXT NOT NULL DEFAULT 'instant', -- 'instant' (сразу) или 'summary' (в утренней сводке)
     PRIMARY KEY (scope, kind)
 );
+CREATE TABLE IF NOT EXISTS license_state (
+    -- Состояние лицензии фирмы (коммерческая версия). Одна строка (id = 1). Пока лицензирование выключено
+    -- (settings.license_enabled != '1'), эта таблица пуста и ни на что не влияет - поведение не меняется.
+    -- Истина - в подписанном поле blob; остальные столбцы это удобный кэш, правка их ничего не даёт.
+    id          INTEGER PRIMARY KEY CHECK (id = 1),  -- всегда одна строка
+    install_id  TEXT,      -- идентификатор установки, для которого выдана лицензия (привязка к компьютеру)
+    firm        TEXT,      -- наименование фирмы из лицензии
+    tariff      TEXT,      -- JSON тарифа: разрешённые блоки функций и число рабочих мест
+    paid_until  TEXT,      -- конец оплаченного периода подписки (ISO, UTC)
+    status      TEXT,      -- статус из лицензии: active / blocked и т.п.
+    blob        TEXT,      -- подписанная сервером лицензия целиком (JSON) - проверяется офлайн
+    last_ok     TEXT,      -- время последней успешной проверки на сервере (для льготного периода), ISO UTC
+    updated_at  TEXT
+);
 """
 
 CASE_FIELDS = [
@@ -358,6 +372,17 @@ class Database:
         self.conn.commit()
 
     MOS_PORTAL = ("(name LIKE '%районный суд%' AND name NOT LIKE '%военн%') OR name = 'Московский городской суд'")
+
+    def _migrate_license(self):
+        """Состояние лицензии (коммерческая версия). Таблица создаётся в SCHEMA (CREATE TABLE IF NOT EXISTS);
+        здесь идемпотентно добавляются недостающие столбцы, если таблица осталась от более ранней версии.
+        Старые данные не трогаются; при выключенном лицензировании таблица пуста и ни на что не влияет."""
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(license_state)")}
+        if not cols:
+            return
+        for col in ("install_id", "firm", "tariff", "paid_until", "status", "blob", "last_ok", "updated_at"):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE license_state ADD COLUMN {col} TEXT")
 
     def _migrate_mos(self):
         if self.get_setting("mos_platform_v1") != "1":
@@ -425,6 +450,7 @@ class Database:
     def _migrate(self):
         self._migrate_money()
         self._migrate_arb()
+        self._migrate_license()
         ccols = {r[1] for r in self.conn.execute("PRAGMA table_info(cases)")}
         for col in ("chain_override", "fi_number", "fi_court", "entry_date", "decision_date", "chain_checked", "judge", "folder",
                     "site_snapshot", "result", "check_status", "check_error", "last_ok", "opponent"):

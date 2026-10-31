@@ -34,8 +34,13 @@ NAMES = [b[0] for b in BLOCKS]
 
 
 def block_enabled(db, name) -> bool:
-    """Включён ли блок функций (по умолчанию - включён, чтобы поведение прежних установок не менялось)."""
-    return (db.get_setting(f"block_{name}", "1") or "1") == "1"
+    """Включён ли блок функций (по умолчанию - включён, чтобы поведение прежних установок не менялось).
+    Дополнительно блок может быть запрещён тарифом лицензии; пока лицензирование выключено, тариф ни на что
+    не влияет (license.block_allowed возвращает True) и поведение не меняется."""
+    if (db.get_setting(f"block_{name}", "1") or "1") != "1":
+        return False
+    from . import license as _lic
+    return _lic.block_allowed(db, name)
 
 
 def set_block(db, name, on: bool):

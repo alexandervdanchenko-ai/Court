@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import bot as botmod
 from . import blocks
+from . import license as lic
 from .bot_views import msk_now
 from .db import Database
 from .paths import db_path
@@ -116,6 +117,9 @@ class Service(QObject):
             QTimer.singleShot(3000, self.web_apply)
 
     def web_apply(self):
+        if lic.is_blocked(self.db):   # нет действующей подписки: веб-версия не поднимается
+            self.web_stop()
+            return self.web.status()
         try:
             return self.web.apply()
         except Exception as ex:  # noqa — сбой веб-версии не должен мешать работе программы
@@ -142,6 +146,9 @@ class Service(QObject):
         Каждый запуск получает номер «поколения»: если во время подключения бот остановили или запустили заново,
         устаревшее подключение само завершается — двух ботов одновременно быть не может."""
         self.stop_bot()
+        if lic.is_blocked(self.db):   # нет действующей подписки: бот не запускается
+            self.status.emit("Бот остановлен: нет действующей подписки")
+            return False
         token = self.token()
         if not token:
             self.status.emit("Бот не настроен: укажите токен")
@@ -242,6 +249,8 @@ class Service(QObject):
 
     # ---------- проверки и уведомления ----------
     def run_check(self, ids, source="программа"):
+        if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
+            return False
         if self._running_check:
             return False
         self._running_check = True
@@ -852,6 +861,22 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        # Коммерческая версия: периодическая проверка лицензии на сервере. Пока лицензирование выключено,
+        # lic.enabled() == False и этот блок ничего не делает - поведение не меняется.
+        if lic.enabled(self.db) and datetime.now() >= getattr(self, "_next_license", datetime.min):
+            self._next_license = datetime.now() + timedelta(hours=6)
+            threading.Thread(target=lambda: lic.refresh(Database(db_path())),
+                             daemon=True, name="Проверка лицензии").start()
+        if lic.is_blocked(self.db):
+            # Нет действующей подписки: фоновые функции (мониторинг, бот, веб, портал, синхронизация) остановлены.
+            # Резервные копии своих данных продолжают делаться, просмотр и выгрузка дел доступны.
+            if self.bot is not None or self._bot_wanted:
+                self.stop_bot()
+            day0 = datetime.now().strftime("%Y-%m-%d")
+            if self.db.get_setting("last_backup_day") != day0:
+                self.db.set_setting("last_backup_day", day0)
+                self.backup_now()
+            return
         portals_on = blocks.block_enabled(self.db, "portals")
         daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
         if daily and portals_on:
