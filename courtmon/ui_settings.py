@@ -129,6 +129,13 @@ class SettingsTab(QWidget):
         self.theme.setCurrentIndex(max(0, self.theme.findData(_theme.normalize(setting(db, "theme")))))
         th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
         v3.addLayout(th)
+        self.toolbar_labels = QCheckBox("Показывать подписи рядом со значками кнопок на панели действий "
+                                        "(иначе - только значки)")
+        self.toolbar_labels.setChecked((db.get_setting("toolbar_labels", "1") or "1") != "0")
+        self.toolbar_labels.setToolTip("Снимите флажок, чтобы кнопки на панели показывались одними значками; "
+                                       "смысл кнопки остаётся во всплывающей подсказке. Применяется при следующем "
+                                       "запуске программы.")
+        v3.addWidget(self.toolbar_labels)
         from . import browser
         bh = QHBoxLayout()
         self.browser = QComboBox()
@@ -1312,6 +1319,7 @@ class SettingsTab(QWidget):
             w.tray_notify_action.blockSignals(True); w.tray_notify_action.setChecked(self.win_notify.isChecked())
             w.tray_notify_action.blockSignals(False)
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
+        self.db.set_setting("toolbar_labels", "1" if self.toolbar_labels.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
         self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
