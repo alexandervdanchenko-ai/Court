@@ -66,6 +66,13 @@ jobs:
       - name: Сборка исполняемого файла
         run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
 
+      - name: Сборка установщика (ярлык в меню Пуск)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $ver = python -c "import courtmon; print(courtmon.__version__)"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=$ver installer\CourtMonitor.iss
+
       - name: Публикация выпуска
         shell: bash
         env:
@@ -73,6 +80,6 @@ jobs:
         run: |
           VER=$(python -c "import courtmon; print(courtmon.__version__)")
           TAG="v${VER}-build${{ github.run_number }}"
-          gh release create "$TAG" dist/CourtMonitor.exe \
+          gh release create "$TAG" dist/CourtMonitor.exe installer_out/CourtMonitorSetup.exe \
             --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
-            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}."
+            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}. Установщик CourtMonitorSetup.exe создаёт ярлык в меню Пуск; CourtMonitor.exe - переносимый вариант."
