@@ -300,3 +300,16 @@ def test_transfer_by_jurisdiction_state(db):
                              download_acts=False)
     assert db.case(cid)["state"] == "Передано по подсудности"
     assert any("частной жалобой" in x for x in out)
+
+
+def test_author_everywhere():
+    """Программа подписана разработчиком: окно «О программе», бот, веб-версия, свойства .exe."""
+    from courtmon import author, bot, webdemo
+    from courtmon.web_ui import PAGE
+    html = author.about_html("1.2.3")
+    assert author.AUTHOR in html and author.PHONE in html and author.EMAIL in html and "1.2.3" in html
+    assert author.CREDIT in bot.HELP
+    assert "{{CREDIT}}" in PAGE and "{{CREDIT}}" not in webdemo.demo_page()
+    assert author.EMAIL in webdemo.DEMO_ORDER_CONTACT
+    vi = author.version_info("0.59.0", 77)
+    assert "(0, 59, 0, 77)" in vi and "LegalCopyright" in vi and author.COMPANY in vi

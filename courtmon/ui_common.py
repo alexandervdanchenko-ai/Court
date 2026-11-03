@@ -99,6 +99,9 @@ def wrap_rows(root, min_width=460):
             widgets.append(wd)
         if not ok or not widgets or not isinstance(parent, (QBoxLayout, QWidget)):
             continue
+        from PySide6.QtWidgets import QStatusBar
+        if isinstance(lay.parentWidget(), QStatusBar):
+            continue          # строку состояния раскладывает сама QStatusBar — перестройка ломает её
         if isinstance(parent, QWidget) and parent.layout() is not lay:
             continue
         while lay.count():

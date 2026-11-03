@@ -65,6 +65,8 @@ ICONS = {
     "unlink": '<path d="M13 7l1-1a3.5 3.5 0 0 1 5 5l-1 1"/><path d="M11 17l-1 1a3.5 3.5 0 0 1-5-5l1-1"/>'
               '<path d="M9 3.5v2.5M3.5 9H6M15 20.5V18M20.5 15H18"/>',
     # выгрузка, сведения, справочники
+    "calculator": '<rect x="5" y="3.5" width="14" height="17" rx="1.5"/><path d="M8 7.5h8v3H8z"/>'
+                  '<path d="M8.5 14h.01M12 14h.01M15.5 14h.01M8.5 17h.01M12 17h.01M15.5 17h.01" stroke-width="2"/>',
     "excel": '<rect x="4" y="4.5" width="16" height="15" rx="1.5"/><path d="M4 9.5h16M4 14.5h16M10 9.5v10"/>',
     "download": f'<path d="{_DOC}"/><path d="{_DOC_FOLD}"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/>',
     "update": '<path d="M12 4v10"/><path d="M8 10.5l4 4 4-4"/>'

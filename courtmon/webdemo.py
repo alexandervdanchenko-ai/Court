@@ -10,7 +10,7 @@
 калькулятор по ст. 236 ТК РФ, поиск по материалам), но на вымышленных данных и без входа по паролю.
 
 У каждого раздела - короткое пояснение, что умеет программа, и кнопка «Заказать у разработчика». Контакт для заказа -
-плейсхолдер-константа DEMO_ORDER_CONTACT ниже: впишите в неё свой контакт (ссылку Telegram, почту и т. п.).
+константа DEMO_ORDER_CONTACT ниже: почта разработчика из courtmon/author.py.
 
 Состояние у каждого посетителя своё: демо данные ничего не сохраняют. Любая форма (добавить дело, внести срок,
 изменить карточку, внести получение и т. п.) показывает результат, но ничего не записывает в общие данные - при
@@ -29,7 +29,8 @@ from urllib.parse import parse_qs, urlparse
 
 # ВПИШИТЕ СЮДА СВОЙ КОНТАКТ ДЛЯ ЗАКАЗА (ссылка Telegram, mailto:, адрес сайта и т. п.).
 # Это плейсхолдер - демо само по себе никуда не отправляет заявки, кнопка ведёт по этому адресу.
-DEMO_ORDER_CONTACT = "https://t.me/your_contact_here"
+from .author import AUTHOR_SHORT as _AUTHOR, COMPANY as _COMPANY, EMAIL as _EMAIL, PHONE as _PHONE
+DEMO_ORDER_CONTACT = f"mailto:{_EMAIL}?subject=CourtMonitor"
 
 DEFAULT_PORT = 8777
 MARK = "Пример / демонстрационные данные"
@@ -765,7 +766,7 @@ EXPL = {
 def demo_page():
     """Страница демо: та же веб-версия, но с демо-оформлением, без входа и на вымышленных данных."""
     from .web_ui import PAGE
-    page = PAGE.replace("{{VERSION}}", _ver() + " (демо)")
+    page = PAGE.replace("{{VERSION}}", _ver() + " (демо)").replace("{{CREDIT}}", f"Разработка: {_AUTHOR}, {_COMPANY}")
     page = page.replace("<title>Мониторинг судебных дел</title>",
                         "<title>Мониторинг судебных дел - демоверсия</title>")
 
@@ -783,7 +784,8 @@ def demo_page():
 
     bar = ('<div class="demobar"><b>' + MARK + '.</b> Это ознакомительная демоверсия программы. '
            'Данные вымышленные, суды не опрашиваются. '
-           '<a href="' + DEMO_ORDER_CONTACT + '">Заказать у разработчика</a></div>')
+           '<a href="' + DEMO_ORDER_CONTACT + '">Заказать у разработчика</a> &nbsp;·&nbsp; '
+           f'Разработчик: {_AUTHOR}, {_COMPANY}, <a href="tel:{_PHONE.replace(" ", "").replace("-", "")}">{_PHONE}</a></div>')
     page = page.replace("<body>", "<body>\n" + bar, 1)
     return page
 

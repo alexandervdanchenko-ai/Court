@@ -79,7 +79,8 @@ class SettingsTab(QWidget):
         self.users.setColumnWidth(0, 260); self.users.setMinimumHeight(140)
         f.addRow("Пользователи:", self.users)
         rb = QPushButton("Обновить список"); rb.clicked.connect(self.refresh_users)
-        f.addRow("", rb)
+        rrow = QHBoxLayout(); rrow.setContentsMargins(0, 0, 0, 0); rrow.addWidget(rb); rrow.addStretch()
+        f.addRow("", rrow)
         self._pages["notify"].addWidget(g)
 
         # --- расписание ---
@@ -632,6 +633,7 @@ class SettingsTab(QWidget):
 
         # кнопка сохранения — вне подвкладок, всегда видна
         save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)
+        save.setDefault(True)            # главное действие вкладки — оформлено как главная кнопка
         bottom = QHBoxLayout(); bottom.setContentsMargins(8, 4, 8, 4); bottom.addWidget(save); bottom.addStretch()
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.subtabs); outer.addLayout(bottom)
@@ -681,6 +683,14 @@ class SettingsTab(QWidget):
         g = QGroupBox("Лицензия"); v = QVBoxLayout(g)
         v.addWidget(QLabel("Сведения о лицензии появятся здесь позднее."))
         self._pages["license"].addWidget(g)
+        from . import __version__, author
+        g2 = QGroupBox("Разработчик и правообладатель"); v2 = QVBoxLayout(g2)
+        from . import theme as _th
+        lab = QLabel(author.about_html(__version__, _th.color("accentText", "")))
+        lab.setWordWrap(True); lab.setOpenExternalLinks(True)
+        lab.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        v2.addWidget(lab)
+        self._pages["license"].addWidget(g2)
 
     def refresh(self):
         self.refresh_users()

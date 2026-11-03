@@ -148,6 +148,21 @@ def ro_item(text, data=None):
     return it
 
 
+def _calc_img():
+    """Значок калькулятора для строки сумм (картинка в цвете оформления; без неё — прежний символ)."""
+    try:
+        from . import cm_icons, icons, theme
+        from .paths import app_dir
+        col = theme.color("accent", "#2D72D2")
+        d = app_dir() / "theme"; d.mkdir(exist_ok=True)
+        path = d / f"calc_{col.lstrip('#')}.png"
+        if not path.exists():
+            icons.save_png(cm_icons.svg("calculator", col), path, 18)
+        return f"<img src='{path.as_posix()}' width='18' height='18' style='vertical-align:middle'>"
+    except Exception:  # noqa: значок необязателен
+        return "🧮"
+
+
 class CasesTab(QWidget):
     def __init__(self, db, service, parent=None):
         super().__init__(parent)
@@ -357,18 +372,22 @@ class CasesTab(QWidget):
         aw, pl = sum(t["awarded"].values()), sum(t["planned"].values())
         got = t.get("received") or 0
         left = t.get("remaining", max(aw - got, 0)) or 0
-        calc = "<a href='calc' style='text-decoration:none'>🧮</a> "
+        from . import theme
+        muted = theme.color("muted", "#667085")
+        warn = theme.color("warningText", "#B54708")
+        acc = theme.color("accentText", "#175CD3")
+        calc = f"<a href='calc' style='text-decoration:none'>{_calc_img()}</a> "
         if not (aw or pl or got):
-            self.money_bar.setText(calc + "<span style='color:#667085'>Суммы по делам не внесены: карточка дела → "
+            self.money_bar.setText(calc + f"<span style='color:{muted}'>Суммы по делам не внесены: карточка дела → "
                                    "вкладка «Суммы» (заявлено к взысканию, взыскано, получено).</span>")
             return
         self.money_bar.setText(
-            calc + f"<b style='color:#B54708'>Осталось получить: {C236.money(left)}</b>"
-            + f" &nbsp;·&nbsp; <b style='color:#175CD3'>Заявлено к взысканию: {C236.money(pl)}</b>")
+            calc + f"<b style='color:{warn}'>Осталось получить: {C236.money(left)}</b>"
+            + f" &nbsp;·&nbsp; <b style='color:{acc}'>Заявлено к взысканию: {C236.money(pl)}</b>")
         self.money_bar.setToolTip(
             "Осталось получить — взысканное по решениям суда за вычетом поступивших денег (по каждому делу).\n"
             "Заявлено к взысканию — по исковым требованиям; средний заработок и проценты по ст. 236 ТК РФ — "
-            "по сегодняшний день.\n🧮 — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
+            "по сегодняшний день.\nЗначок калькулятора — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
 
     def refresh(self):
         from . import resources as R
@@ -1745,7 +1764,13 @@ class MainWindow(QMainWindow):
         h.addWidget(logo)
         title = QLabel("Мониторинг судебных дел"); title.setObjectName("brandTitle")
         title.setProperty("nowrap", True); title.setWordWrap(False)
-        h.addWidget(title); h.addStretch()
+        h.addWidget(title)
+        from . import author
+        credit = QPushButton(author.CREDIT); credit.setObjectName("brandAuthor"); credit.setFlat(True)
+        credit.setCursor(Qt.PointingHandCursor); credit.setFocusPolicy(Qt.TabFocus)
+        credit.setToolTip("О программе: разработчик, контакты для приобретения и поддержки")
+        credit.clicked.connect(self.show_about)
+        h.addWidget(credit); h.addStretch()
         self._chips = {}
         for key, cls, tip, filt in (("active", "stat", "Показать все дела, кроме архива", "active"),
                                     ("week", "statWarn", "Заседания в ближайшие 7 дней. Показать дела, требующие контроля", "control"),
@@ -1755,6 +1780,22 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, f=filt: self._filter_from_chip(f))
             h.addWidget(b); self._chips[key] = b
         return bar
+
+    def show_about(self):
+        """Окно «О программе»: версия, разработчик и правообладатель, контакты."""
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
+        from . import __version__, author, icons
+        dlg = QDialog(self); dlg.setWindowTitle("О программе"); dlg.setMinimumWidth(460)
+        v = QVBoxLayout(dlg); top = QHBoxLayout()
+        logo = QLabel(); pm = icons.logo_pixmap(128); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
+        logo.setAlignment(Qt.AlignTop); top.addWidget(logo)
+        from . import theme
+        text = QLabel(author.about_html(__version__, theme.color("accentText", "")))
+        text.setWordWrap(True); text.setOpenExternalLinks(True)
+        text.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        top.addWidget(text, 1); v.addLayout(top)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok); bb.accepted.connect(dlg.accept); v.addWidget(bb)
+        dlg.exec()
 
     def _show_stats(self, active, week, failed):
         if not getattr(self, "_chips", None):
@@ -1822,6 +1863,13 @@ class MainWindow(QMainWindow):
         b.setMenu(m)
         self.statusBar().addPermanentWidget(b)
         self._theme_btn = b
+        from . import author
+        link = theme.color("muted", "")
+        st = f" style='color:{link};text-decoration:none'" if link else ""
+        ab = QLabel(f"<a href='about'{st}>© {author.AUTHOR_SHORT}</a>"); ab.setToolTip("О программе")
+        ab.setProperty("nowrap", True); ab.setWordWrap(False)     # перенос строк ломает раскладку строки состояния
+        ab.setContentsMargins(4, 0, 8, 0); ab.linkActivated.connect(lambda _=None: self.show_about())
+        self.statusBar().addPermanentWidget(ab)
 
     def set_theme(self, key):
         """Сменить оформление: цвета меняются сразу, значки и панели — после перезапуска (предлагается)."""
@@ -1844,7 +1892,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QMenu, QSystemTrayIcon
         from . import icons
         self.tray = QSystemTrayIcon(icons.app_icon(), self)
-        self.tray.setToolTip("Мониторинг судебных дел")
+        from . import author
+        self.tray.setToolTip(f"Мониторинг судебных дел - {author.CREDIT}")
         m = QMenu()
         m.addAction(icons.icon("open"), "Открыть", self.show_normal)
         m.addAction(icons.icon("refresh"), "Проверить все дела", self.cases_tab.check_all)

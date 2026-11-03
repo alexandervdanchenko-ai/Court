@@ -64,4 +64,11 @@ def export(db, path: Path):
           ch["description"]) for ch in db.changes()],
         [18, 34, 18, 26, 22, 60],
     )
+    from .author import COMPANY, COPYRIGHT, CREDIT
+    wb.properties.creator = "Мониторинг судебных дел (CourtMonitor)"
+    wb.properties.description = f"{CREDIT}. {COPYRIGHT}"
+    try:
+        wb.properties.company = COMPANY      # есть не во всех версиях openpyxl
+    except Exception:  # noqa
+        pass
     wb.save(str(path))

@@ -113,6 +113,7 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   <input id="pw" class="in" type="password" placeholder="Пароль" autocomplete="current-password" style="margin:18px 0 10px;text-align:center">
   <button class="btn p" style="width:100%" onclick="login()">Войти</button>
   <div id="lerr" class="err" style="margin-top:10px"></div>
+  <div class="s" style="margin-top:22px;font-size:12px">{{CREDIT}}</div>
 </div>
 <div id="app" style="display:none">
   <header class="top"><span id="dot" class="dot"></span><h1 id="title">Сводка</h1>

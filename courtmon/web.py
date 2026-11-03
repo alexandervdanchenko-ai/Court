@@ -643,7 +643,9 @@ def _handler(server):
             if p in ("/", "/index.html"):
                 from .web_ui import PAGE
                 from . import __version__
-                return self._send(200, PAGE.replace("{{VERSION}}", __version__), "text/html; charset=utf-8")
+                from .author import CREDIT
+                return self._send(200, PAGE.replace("{{VERSION}}", __version__).replace("{{CREDIT}}", CREDIT),
+                                  "text/html; charset=utf-8")
             if p == "/ping":
                 return self._send(200, "ok", "text/plain; charset=utf-8")
             if p == "/manifest.json":

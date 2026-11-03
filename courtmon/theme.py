@@ -166,6 +166,9 @@ QLabel:disabled { color: @subtle@; }
 /* ---------- навигационная полоса (Navbar, 50 px) и сводка метками (Tag minimal) ---------- */
 QFrame#brandbar { background: @surface@; border: none; border-bottom: 1px solid @line@; }
 QLabel#brandTitle { font-family: @titleFont@; font-size: @fsTitle@; font-weight: 600; color: @text@; }
+QPushButton#brandAuthor { background: transparent; border: none; color: @muted@; font-size: @fsSmall@;
+    padding: 2px 4px; min-height: 0px; }
+QPushButton#brandAuthor:hover { color: @accentText@; text-decoration: underline; background: transparent; }
 QPushButton.stat, QPushButton.statWarn, QPushButton.statDanger {
     border: none; border-radius: @r1@; padding: 3px 8px; min-height: 16px; font-size: @fsSmall@; font-weight: 600; }
 QPushButton.stat { background: @neutralTag@; color: @text@; }
@@ -422,6 +425,8 @@ THEMES = {
 QFrame#brandbar { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #14263D, stop:0.6 #172C47, stop:1 #14263D);
     border-bottom: 2px solid #C9A45C; }
 QLabel#brandTitle { color: #E3C78A; }
+QPushButton#brandAuthor { color: #A99A7A; background: transparent; border: none; }
+QPushButton#brandAuthor:hover { color: #E3C78A; background: transparent; border: none; }
 QTabBar { background: transparent; }
 QTabBar::tab:selected { color: #E3C78A; border-bottom: 3px solid #C9A45C; }
 
