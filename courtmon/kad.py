@@ -21,10 +21,11 @@ from dataclasses import dataclass, field
 from . import arb_extract as AX
 
 BASE = "https://kad.arbitr.ru"
-READY_JS = "document.querySelector('.b-case-header, #chrono_list_content, .js-case-info') !== null"
-# проверка браузера / капча КАД (SmartCaptcha или собственная заглушка)
-CAPTCHA_JS = ("!!(document.querySelector('.b-pravo-card, #captcha, .b-checking, form[action*=\"captcha\"]') "
-              "|| /не\\s*робот|captcha|подтвердите/i.test(document.title))")
+# карточка готова, когда появился её номер или список хронологии (сверено на сохранённых страницах КАД)
+READY_JS = "document.querySelector('.js-case-header-case_num, #chrono_list_content, .b-case-chrono') !== null"
+# проверка браузера / капча КАД: модальное окно капчи ВИДИМО и содержимого карточки ещё нет
+CAPTCHA_JS = ("(function(){var m=document.querySelector('.b-pravocaptcha-modal_wrapper, #captcha, .b-checking');"
+              "return !!(m && m.offsetParent !== null) && !document.querySelector('.js-case-header-case_num');})()")
 
 
 class KadError(Exception):
@@ -174,69 +175,113 @@ def fetch_card(session, url, port=None) -> ArbCard:
     return parse_card(fetch(session, url, port), url)
 
 
-# ---------------------------------------------------------------- разбор карточки (предполагаемая разметка)
-def parse_card(html: str, url: str) -> ArbCard:
-    """Разбор HTML карточки дела КАД.
+# ---------------------------------------------------------------- разбор карточки (сверено на страницах КАД)
+# Роли сторон КАД задаются классом столбца таблицы участников.
+_PARTY_ROLES = {"plaintiffs": "Истец/заявитель", "defendants": "Ответчик/должник",
+                "third": "Третье лицо", "others": "Иное лицо"}
+# Вид акта определяется по имени файла PDF (A40-..._ГГГГММДД_Opredelenija.pdf и т. п.).
+_DOC_TYPES = ((re.compile(r"Reshenij|Postanovlenij", re.I), "Решение/постановление"),
+              (re.compile(r"Opredelenij", re.I), "Определение"),
+              (re.compile(r"Ispolnitel", re.I), "Исполнительный лист"),
+              (re.compile(r"Zajavlenij|Isk", re.I), "Заявление"))
 
-    TODO(сверка на живом сайте): селекторы ниже предполагаемые. На kad.arbitr.ru в карточке:
-    номер дела и суд - в шапке (.b-case-header); стороны с ИНН - в блоке участников; хронология
-    документов (определения, решения) - в списке #chrono_list_content; календарь заседаний - в
-    отдельном блоке. Точные классы/структуру нужно сверить на живых данных и поправить разбор здесь."""
+
+def _act_type_from_url(href: str) -> str:
+    for rx, label in _DOC_TYPES:
+        if rx.search(href or ""):
+            return label
+    return "Судебный акт"
+
+
+def _doc_id(href: str) -> str:
+    """Устойчивый идентификатор документа из ссылки /Kad/PdfDocument/<caseId>/<docId>/<файл>.pdf."""
+    m = re.search(r"/PdfDocument/[0-9a-f-]+/([0-9a-f-]{8,})/", href or "", re.I)
+    return m.group(1) if m else ""
+
+
+def parse_card(html: str, url: str) -> ArbCard:
+    """Разбор HTML карточки дела КАД (kad.arbitr.ru/Card/<id>). Разметка сверена на сохранённых
+    страницах карточек: номер дела - в .js-case-header-case_num; признак банкротства - по тексту
+    шапки .b-case-header; стороны - в таблице участников (классы столбцов plaintiffs/defendants/
+    third/others; ИНН в КАД часто скрыт - «Данные скрыты»); опубликованные акты - в элементах
+    .b-chrono-item-header (инстанция в .l-col strong, дата публикации в .b-reg-date, результат и
+    ссылка на PDF в h2.b-case-result a). Даты будущих заседаний сайт в карточке не показывает - они
+    берутся из текста определений при их разборе."""
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html or "", "html.parser")
     card = ArbCard(url=url, card_id=card_id_from_url(url))
 
-    head = soup.select_one(".b-case-header, .case-header, h1")
-    htext = head.get_text(" ", strip=True) if head else ""
-    mnum = _NUMBER_PARTS.search(htext.replace(" ", ""))
-    card.number = normalize_number(mnum.group(0)) if mnum else ""
+    header = soup.select_one(".b-case-header")
+    htext = header.get_text(" ", strip=True) if header else ""
+    # В карточке может быть несколько номеров (например, номер апелляции 09АП-.../ГГГГ и номер дела
+    # первой инстанции А40-.../ГГГГ). Берём именно арбитражный номер дела (А..-../....).
+    cands = [e.get_text(strip=True) for e in soup.select(".js-case-header-case_num")]
+    if soup.title:
+        cands.append(soup.title.get_text(strip=True))
+    num = ""
+    for cand in cands:
+        if _NUMBER_PARTS.search((cand or "").replace(" ", "")):
+            num = cand
+            break
+    if not num:
+        num = cands[0] if cands else ""
+    if not num:
+        m = _NUMBER_PARTS.search(htext.replace(" ", ""))
+        num = m.group(0) if m else ""
+    card.number = normalize_number(num)
     card.court = court_name(card.number)
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
 
-    # стороны (роль, наименование, ИНН)
-    for row in soup.select(".js-rolleftG, .b-case-chrono-sub, .participant, .b-person"):
-        role = (row.select_one(".role, .b-case-chrono-sub-head") or _Empty()).get_text(strip=True)
-        name = (row.select_one(".name, .js-name, .b-case-chrono-sub-name") or _Empty()).get_text(" ", strip=True)
-        inn = ""
-        minn = re.search(r"ИНН[:\s]*([\d]{10,12})", row.get_text(" ", strip=True))
-        if minn:
-            inn = minn.group(1)
-        if name:
-            card.parties.append((role, name, inn))
+    # стороны (роль, наименование, ИНН); имя берём из ссылки участника, адрес/«Данные скрыты» отбрасываем
+    seen = set()
+    for role_cls, label in _PARTY_ROLES.items():
+        for td in soup.select(f"td.{role_cls}"):
+            for a in td.select("li a"):
+                name = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+                if name and (label, name) not in seen:
+                    seen.add((label, name))
+                    card.parties.append((label, name, ""))
 
-    # хронология документов / судебные акты
-    for item in soup.select("#chrono_list_content .b-chrono-item, .b-case-chrono-content li, .chrono-item"):
-        link = item.select_one("a[href$='.pdf'], a[href*='/Document/']")
+    # опубликованные судебные акты (хронология)
+    for item in soup.select(".b-chrono-item-header"):
+        inst_el = item.select_one(".l-col strong")
+        instance = inst_el.get_text(strip=True) if inst_el else ""
+        date = ""
+        de = item.select_one(".b-reg-date")
+        if de:
+            md = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", de.get_text(" ", strip=True))
+            if md:
+                date = md.group(0)
+        link = item.select_one("h2.b-case-result a[href]")
         href = link["href"] if link and link.has_attr("href") else ""
-        if href and href.startswith("/"):
+        if href.startswith("/"):
             href = BASE + href
-        name = (item.select_one(".b-case-chrono-content-link, .doc-type, a") or _Empty()).get_text(" ", strip=True)
-        md = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", item.get_text(" ", strip=True))
-        date = f"{md.group(1)}.{md.group(2)}.{md.group(3)}" if md else ""
-        ext = card_id_from_url(href) or re.sub(r"[^0-9a-zA-Z]", "", href)[-40:] or (name + date)
-        if href or name:
-            card.acts.append(ArbAct(ext_id=ext, name=name or "Судебный акт", date=date, url=href))
+        result = link.get_text(" ", strip=True) if link else ""
+        kind = _act_type_from_url(href)
+        name = f"{kind}: {result}" if (result and kind != "Судебный акт") else (result or kind)
+        ext = _doc_id(href) or (date + "|" + result)[:60]
+        if href or result:
+            card.acts.append(ArbAct(ext_id=ext, name=name, date=date, url=href, instance=instance))
 
     card.calendar = parse_calendar(soup)
     return card
 
 
 def parse_calendar(soup) -> list:
-    """Разбор блока «Календарь» карточки: все заседания дела (дата, время, зал). Предмет сайт не
-    указывает - он берётся из определений при сопоставлении.
-
-    TODO(сверка на живом сайте): структура блока календаря предполагаемая."""
+    """Заседания дела из карточки. На странице карточки КАД отдельного блока с датами будущих
+    заседаний нет (в хронологии - только опубликованные акты), поэтому обычно список пуст, а даты
+    заседаний восстанавливаются из текста определений. Если на странице всё же есть блок календаря
+    (сохранённая страница «Календарь»), он разбирается здесь."""
     out = []
-    for row in soup.select(".b-case-calendar tr, .calendar-item, .b-calendar-item"):
+    for row in soup.select(".b-case-calendar tr, .calendar-item, .b-calendar-item, .js-calendar-item"):
         txt = row.get_text(" ", strip=True)
         md = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", txt)
         if not md:
             continue
         mt = re.search(r"(\d{1,2}):(\d{2})", txt)
-        appt = AX._find_place(txt)
-        out.append(ArbHearing(date=f"{md.group(1)}.{md.group(2)}.{md.group(3)}",
+        out.append(ArbHearing(date=md.group(0),
                               time=f"{int(mt.group(1)):02d}:{mt.group(2)}" if mt else "",
-                              place=appt))
+                              place=AX._find_place(txt)))
     return out
 
 

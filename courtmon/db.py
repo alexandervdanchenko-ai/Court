@@ -638,6 +638,18 @@ class Database:
                 return c
         return None
 
+    def ensure_arb_court(self, name):
+        """Арбитражный суд (картотека КАД) по наименованию; если его нет в справочнике - добавляется
+        автоматически с площадкой «kad». Арбитражные суды определяются по номеру дела (А40 - АС г. Москвы)."""
+        name = (name or "Арбитражный суд").strip()
+        row = self.conn.execute("SELECT * FROM courts WHERE name = ? AND platform = 'kad'", (name,)).fetchone()
+        if row:
+            return row
+        self.conn.execute("INSERT INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,?)",
+                          (name, "", "kad", "", "arbitrazh"))
+        self.conn.commit()
+        return self.conn.execute("SELECT * FROM courts WHERE name = ? AND platform = 'kad'", (name,)).fetchone()
+
     def mos_court(self, url, name=""):
         """Суд г. Москвы по адресу на портале mos-gorsud.ru (раздел /rs/<суд> или /mgs) и наименованию с портала.
         Найденному суду записывается адрес его раздела на портале; если суда нет в справочнике, он добавляется."""

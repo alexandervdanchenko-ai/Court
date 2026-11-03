@@ -25,6 +25,8 @@ def detect(text: str) -> dict:
             res["platform"] = "sudrf"
         elif host.removeprefix("www.") in ("vsrf.ru", "ksrf.ru"):
             res["platform"] = host.removeprefix("www.")[:4]
+        elif "kad.arbitr.ru" in host:
+            res["platform"] = "kad"
         decoded = unquote(text)
         m = UID_RE.search(decoded)
         if m:

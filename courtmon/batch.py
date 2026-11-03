@@ -106,6 +106,36 @@ def _add_one(db, session, it, url, defaults):
     return (url, "добавлено", court["name"] if court else "", card.number, cid)
 
 
+def _add_kad_one(db, session, it, url, defaults):
+    """Добавление арбитражного дела из картотеки КАД по ссылке на карточку (kad.arbitr.ru/Card/<id>).
+    Карточку читает окно браузера программы (прямые запросы КАД блокирует, нужна проверка браузера/капча)."""
+    from . import kad as KAD, arb
+    port = getattr(session, "browser_port", None)
+    try:
+        card = KAD.fetch_card(session, url, port)
+    except KAD.KadError as ex:
+        return (url, f"ошибка: {ex}", "", "", None)
+    except Exception as ex:  # noqa
+        return (url, f"ошибка чтения карточки КАД: {ex}", "", "", None)
+    if not card.number:
+        return (url, "не удалось прочитать номер дела из карточки КАД", "", "", None)
+    court = db.ensure_arb_court(card.court or KAD.court_name(card.number))
+    cid = db.save_case({
+        "category": "Арбитражное дело (АПК РФ)", "court_id": court["id"] if court else None,
+        "number": card.number, "uid": None, "url": card.url or url,
+        "client": it.get("client") or defaults.get("client", ""),
+        "status": it.get("status") or defaults.get("status", ""),
+        "instance": "Первая инстанция", "state": "В производстве",
+        "parties": "; ".join(f"{r}: {n}" for r, n, _inn in card.parties),
+        "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
+    })
+    try:
+        arb.apply_arb_card(db, db.case(cid), card, session, port)   # обособленные споры, акты, заседания
+    except Exception as ex:  # noqa
+        return (url, f"добавлено, но сведения загружены не полностью: {ex}", court["name"] if court else "", card.number, cid)
+    return (url, "добавлено", court["name"] if court else "", card.number, cid)
+
+
 MAX_FOUND = 8      # по одной ссылке на поиск добавляется не больше стольких дел (иначе запрос слишком общий)
 
 
@@ -175,8 +205,15 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
                               "", "", None)
                 continue
             groups.setdefault("mos-gorsud.ru", []).append((i, it, url)); continue
+        from . import kad as KAD
+        if KAD.is_kad_url(url):
+            if not KAD.is_card_url(url):
+                results[i] = (url, "это не ссылка на карточку дела КАД (откройте карточку дела и скопируйте адрес вида "
+                              "kad.arbitr.ru/Card/...)", "", "", None)
+                continue
+            groups.setdefault("kad.arbitr.ru", []).append((i, it, url)); continue
         if not host.endswith("sudrf.ru"):
-            results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru или mos-gorsud.ru", "", "", None); continue
+            results[i] = (url, "не поддерживается: сайт не на платформе sudrf.ru, mos-gorsud.ru или kad.arbitr.ru", "", "", None); continue
         if not sudrf.is_card_url(url):
             results[i] = (url, "это не ссылка на карточку дела (откройте на сайте суда страницу самого дела и скопируйте её адрес)", "", "", None)
             continue
@@ -196,6 +233,12 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
                 done[0] += 1
                 progress(done[0], total, url)
             from . import mosgorsud as MG
+            from . import kad as KAD
+            if KAD.is_kad_url(url):
+                with lock:
+                    added.add(case_key(url))
+                results[i] = _add_kad_one(gdb, session, it, url, defaults)
+                continue
             if MG.is_mos(url) and not MG.is_card_url(url):
                 results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock)
                 continue
