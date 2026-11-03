@@ -242,9 +242,23 @@ def test_all_themes_build():
     for k in keys:
         if k in theme.THEMES:
             s = theme.build_qss(k)
-            left = set(re.findall(r"@(\w+)@", s)) - {"ARROW", "CHECK", "PART", "STARS"}
+            left = set(re.findall(r"@(\w+)@", s)) - {"ARROW", "CHECK", "PART", "STARS",
+                                                    "SWON", "SWONH", "SWOFF", "SWOFFH", "SWDIS", "SWONDIS"}
             assert not left, (k, left)
-    assert theme.normalize("seal") == "brand" and theme.normalize("нет такого") == "brand"
+    assert theme.normalize("seal") == "brand" and theme.normalize("нет такого") == theme.DEFAULT == "navy"
+
+
+def test_cm_icon_family():
+    """Собственное семейство значков: каждый значок программы есть в семействе и даёт корректный SVG."""
+    import xml.etree.ElementTree as ET
+    from courtmon import cm_icons
+    from courtmon.bp_icons import ICONS as BP
+    missing = set(BP) - set(cm_icons.ICONS)
+    assert not missing, missing
+    for name in cm_icons.ICONS:
+        root = ET.fromstring(cm_icons.svg(name, "#C9A45C"))
+        assert root.get("viewBox") == "0 0 24 24" and root.get("stroke-width") == "1.5", name
+    assert cm_icons.svg("нет такого", "#000") is None
 
 
 def test_event_removed_only_after_two_checks(db):

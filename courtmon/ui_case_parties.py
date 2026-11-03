@@ -35,7 +35,7 @@ class PartiesWindow(QDialog):
         for role in P.ROLES:
             menu.addAction(role, lambda r=role: self.add(r))
         b_add.setMenu(menu)
-        b_del = QPushButton("Удалить"); b_del.clicked.connect(self.delete)
+        b_del = QPushButton("Удалить"); b_del.setProperty("class", "danger"); b_del.clicked.connect(self.delete)
         b_imp = QPushButton("Из сведений суда"); b_imp.clicked.connect(self.import_site)
         lb = QHBoxLayout(); lb.addWidget(b_add); lb.addWidget(b_del); lb.addWidget(b_imp)
         left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)

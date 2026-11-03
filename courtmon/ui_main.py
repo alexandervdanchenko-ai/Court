@@ -165,7 +165,7 @@ class CasesTab(QWidget):
                                  ("Папка дела", self.open_folder, "folder"),
                                  ("На сайте суда", self.open_url, "web"),
                                  ("В Excel", self.export_excel, "excel"),
-                                 ("В календарь", self.export_ics, "events")]:
+                                 ("В календарь", self.export_ics, "calendar")]:
             if text is None:
                 tb.addSeparator(); continue
             brand_primary = theme.is_branded() and icon == "add"
@@ -174,6 +174,8 @@ class CasesTab(QWidget):
             a.triggered.connect(slot); tb.addAction(a)
             if brand_primary:
                 tb.widgetForAction(a).setObjectName("primaryAction")   # единственное главное действие окна
+            elif icon == "delete":
+                tb.widgetForAction(a).setObjectName("dangerAction")    # опасное действие: красная подсветка
         self.tb = tb
         self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
         # значки те же, что на боковой панели задач - одно семейство на всю программу
@@ -184,16 +186,16 @@ class CasesTab(QWidget):
                                  ("Найти карточку на сайте", self.find_card, "find_card"),
                                  ("Цепочка дела", self.show_chain, "instances"),
                                  ("Сводный отчёт по УИД", self.uid_report, "excel"),
-                                 ("Телефоны суда", self.phonebook, "courts"),
+                                 ("Телефоны суда", self.phonebook, "phonebook"),
                                  ("Найти во всех инстанциях", self.find_appeal, "courts"),
                                  ("Связать с делом…", self.link_case, "link"),
                                  ("Отвязать", self.unlink_case, "unlink"),
                                  ("Группы дела…", self.group_menu_here, "add_many"),
                                  (None, None, None), ("В архив / из архива", self.toggle_archive, "archive"),
                                  (None, None, None), ("Калькуляторы…", self.calculators, "excel"),
-                                 ("КонсультантПлюс…", self.consultant, "search"),
-                                 (None, None, None), ("Поиск дел по фамилии", self.search_cases, "search"),
-                                 ("Подобрать папки дел…", self.match_folders, "folder")]:
+                                 ("КонсультантПлюс…", self.consultant, "book"),
+                                 (None, None, None), ("Поиск дел по фамилии", self.search_cases, "person_search"),
+                                 ("Подобрать папки дел…", self.match_folders, "folder_link")]:
             if text is None:
                 tb2.addSeparator(); continue
             a = QAction(icons.icon(icon), text, self); a.setToolTip(text)
@@ -311,7 +313,7 @@ class CasesTab(QWidget):
                                                ("Движение дела", self.show_events, "events"),
                                                ("Цепочка дела", self.show_chain, "instances"),
                                                ("Сводный отчёт по УИД", self.uid_report, "excel"),
-                                               ("Телефоны суда", self.phonebook, "courts"),
+                                               ("Телефоны суда", self.phonebook, "phonebook"),
                                                ("ИИ-помощник", self.ai_helper, "ai"),
                                                ("Документ по делу (ИИ)", self.ai_document, "ai"),
                                                ("Удалить дело", self.delete_case, "delete")], main=True)
@@ -319,7 +321,7 @@ class CasesTab(QWidget):
                                            ("Проверить выбранное", self.check_selected, "check_one"),
                                            ("Найти во всех инстанциях", self.find_appeal, "courts"),
                                            ("Найти карточку на сайте", self.find_card, "find_card"),
-                                           ("Поиск дел по фамилии", self.search_cases, "search")])
+                                           ("Поиск дел по фамилии", self.search_cases, "person_search")])
             pane.add_group("Связи", [("Связать с делом…", self.link_case, "link"),
                                      ("Отвязать от цепочки", self.unlink_case, "unlink"),
                                      ("Добавить в группу…", self.group_menu_here, "add_many"),
@@ -327,7 +329,7 @@ class CasesTab(QWidget):
             pane.add_group("Суммы", [("Калькуляторы (ст. 236, рабочие дни)", self.calculators, "excel")])
             pane.add_group("Правовая информация", [("Поиск в КонсультантПлюс", self.consultant, "search")])
             pane.add_group("Другие места", [("Папка дела", self.open_folder, "folder"),
-                                            ("Подобрать папки дел…", self.match_folders, "folder"),
+                                            ("Подобрать папки дел…", self.match_folders, "folder_link"),
                                             ("Открыть на сайте суда", self.open_url, "web"),
                                             ("Выгрузить в Excel", self.export_excel, "excel"),
                                             ("Заседания и сроки в календарь (.ics)", self.export_ics, "events")])

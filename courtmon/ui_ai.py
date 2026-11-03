@@ -70,7 +70,7 @@ class AIDialog(QDialog):
         tb = QHBoxLayout()
         sv = QPushButton("Сохранить как шаблон…"); sv.clicked.connect(self.save_template)
         sv.setToolTip("Сохранить текст задачи как собственный шаблон (с новым названием или вместо выбранного)")
-        dl = QPushButton("Удалить шаблон"); dl.clicked.connect(self.delete_template)
+        dl = QPushButton("Удалить шаблон"); dl.setProperty("class", "danger"); dl.clicked.connect(self.delete_template)
         tb.addWidget(sv); tb.addWidget(dl); tb.addStretch()
         ll.addWidget(QLabel("Задача (шаблон можно править):")); ll.addWidget(self.task); ll.addWidget(self.task_text, 2)
         ll.addLayout(tb)

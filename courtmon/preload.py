@@ -12,7 +12,7 @@ import courtmon
 
 # модули, которые не нужны без окна программы (сервер для Claude Desktop) и загружают графическую библиотеку
 UI_PREFIXES = ("ui_",)
-UI_MODULES = {"icons", "bp_icons", "theme", "actionlog"}
+UI_MODULES = {"icons", "bp_icons", "cm_icons", "ph_icons", "theme", "actionlog"}
 
 
 def preload(include_ui=True):

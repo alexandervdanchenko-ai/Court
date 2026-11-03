@@ -62,7 +62,7 @@ class WritsPanel(QWidget):
         self.table.doubleClicked.connect(self.edit)
         b_add = QPushButton("Добавить запрос или лист…"); b_add.clicked.connect(self.add)
         b_edit = QPushButton("Изменить…"); b_edit.clicked.connect(self.edit)
-        b_del = QPushButton("Удалить"); b_del.clicked.connect(self.delete)
+        b_del = QPushButton("Удалить"); b_del.setProperty("class", "danger"); b_del.clicked.connect(self.delete)
         b_upd = QPushButton("Обновить из сведений суда и обращений"); b_upd.clicked.connect(self.refresh_from_site)
         self.b_doc = QPushButton("Подготовить документ (ИИ)…"); self.b_doc.clicked.connect(self.document)
         bl = QHBoxLayout()

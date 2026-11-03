@@ -200,6 +200,15 @@ QPushButton:default:pressed { background: @accentPress@; }
 QPushButton:disabled { color: @subtle@; background: @raised@; border-color: @line2@; }
 QPushButton:checked { background: @accentTint@; color: @accentText@; border-color: @accent@; }
 QDialogButtonBox QPushButton { min-width: 80px; }
+/* опасное действие (удаление) и акцентное (анализ дела): QPushButton с классом danger / gold */
+QPushButton.danger { background: @danger@; color: #FFFFFF; border: 1px solid @dangerBorder@; }
+QPushButton.danger:hover { background: @dangerHover@; }
+QPushButton.danger:pressed { background: @dangerPress@; }
+QPushButton.danger:focus { border: 1px solid @focus@; }
+QPushButton.gold { background: @gold@; color: @onGold@; border: 1px solid @goldPress@; font-weight: 600; }
+QPushButton.gold:hover { background: @goldHover@; }
+QPushButton.gold:pressed { background: @goldPress@; }
+QPushButton.danger:disabled, QPushButton.gold:disabled { color: @subtle@; background: @raised@; border-color: @line2@; }
 
 /* ---------- панели инструментов: «минимальные» кнопки; строка состояния ---------- */
 QToolBar { background: @surface@; border: none; border-bottom: 1px solid @line@; spacing: 2px; padding: 5px 10px; }
@@ -375,6 +384,12 @@ def _palette(base, dark=False):
     p.setdefault("dangerBorder", _mix(p["dangerTint"], p["danger"], 0.35))
     p.setdefault("warnBorder", _mix(p["warningTint"], p["warning"], 0.35))
     p.setdefault("focus", acc)
+    p.setdefault("dangerHover", _mix(p["danger"], "#FFFFFF", 0.12))
+    p.setdefault("dangerPress", _mix(p["danger"], "#000000", 0.18))
+    p.setdefault("gold", "#C9A45C")
+    p.setdefault("onGold", "#14263D")
+    p.setdefault("goldHover", _mix(p["gold"], "#FFFFFF", 0.15))
+    p.setdefault("goldPress", _mix(p["gold"], "#000000", 0.18))
     p.setdefault("inputBorder", _mix(surf, text, 0.22))
     p.setdefault("textSel", _mix(surf, "#7DBCFF", 0.45 if dark else 0.6))
     p.setdefault("tooltipBg", _mix(text, surf, 0.12))
@@ -388,6 +403,62 @@ SEGOE = '"Segoe UI", "Segoe UI Variable Text", "Arial", sans-serif'
 THEMES = {
     "brand": dict(title="Фирменное", dark=False, pal=PALETTE, font=SEGOE, extra=""),
 
+    # «CourtMonitor» — основное оформление (по листу «CourtMonitor - кнопки и значки» от 04.11.2026):
+    # глубокий тёмно-синий #14263D и латунное золото #C9A45C; кнопки — тёмно-синие с белым текстом, главное
+    # действие — светлее и насыщеннее, «Анализ дела» — золотая, удаление — тёмно-красная #B23A3A, успех — #2E7D5B;
+    # фокус — золотая рамка;
+    # подсказки — тёмная плашка с золотой рамкой; флажки — зелёные переключатели; значки — собственное семейство.
+    # Из вариантов листа отклонены: разноцветные значки (Excel зелёный, папка жёлтая) — значок одного цвета;
+    # золотая заливка главной кнопки при наведении — золото остаётся знаком «Анализа дела» и фокуса.
+    "navy": dict(title="CourtMonitor (синий с золотом)", dark=True, font=SEGOE, r1="6px", r2="8px", pal={
+        "accent": "#C9A45C", "accentHover": "#D8B672", "accentPress": "#A8853F", "accentText": "#E3C78A",
+        "onAccent": "#14263D", "canvas": "#0F1D30", "surface": "#14263D", "raised": "#1B314E", "pane": "#112137",
+        "paneHover": "#1D3757", "text": "#E9EEF5", "text2": "#C9D3E0", "muted": "#9AA8BA", "subtle": "#6B7280",
+        "line": "#2B4466", "line2": "#1F3552", "scroll": "#34507A", "inputBorder": "#35507A",
+        "sel": "#24476F", "selText": "#FFFFFF", "focus": "#C9A45C", "icon": "#C9D3E0", "textSel": "#3A5F8E",
+        "ok": "#2E7D5B", "okText": "#7BCFA4", "danger": "#B23A3A", "dangerText": "#F29A9A",
+        "tooltipBg": "#0B1626", "tooltipText": "#E9EEF5"},
+        extra="""
+QFrame#brandbar { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #14263D, stop:0.6 #172C47, stop:1 #14263D);
+    border-bottom: 2px solid #C9A45C; }
+QLabel#brandTitle { color: #E3C78A; }
+QTabBar { background: transparent; }
+QTabBar::tab:selected { color: #E3C78A; border-bottom: 3px solid #C9A45C; }
+
+/* кнопки: тёмно-синие с белым текстом, фокус — золотая рамка */
+QPushButton { background: #1E3A5F; color: #E9EEF5; border: 1px solid #2E4E78; }
+QPushButton:hover { background: #24476F; border-color: #3A5F8E; }
+QPushButton:pressed { background: #183150; border-color: #2E4E78; }
+QPushButton:focus { border: 1px solid #C9A45C; }
+QPushButton:disabled { background: #1A2A40; color: #6B7280; border-color: #22344D; }
+QPushButton:default, QToolButton#primaryAction { background: #2D5A8C; color: #FFFFFF; border: 1px solid #3A6CA3; }
+QPushButton:default:hover, QToolButton#primaryAction:hover { background: #3567A0; }
+QPushButton:default:pressed, QToolButton#primaryAction:pressed { background: #234A75; }
+QPushButton:checked { background: #3A3220; color: #E3C78A; border-color: #C9A45C; }
+
+/* панели инструментов: значки без рамки, при наведении — плитка */
+QToolBar { background: #14263D; border-bottom: 1px solid #2B4466; }
+QToolButton { color: #E9EEF5; }
+QToolButton:hover { background: #1D3757; border: 1px solid #2E4E78; }
+QToolButton:pressed { background: #183150; }
+QToolButton:focus { border: 1px solid #C9A45C; }
+QToolButton#dangerAction:hover { background: #3A1E26; border-color: #B23A3A; color: #F29A9A; }
+
+QHeaderView, QHeaderView::section, QTableView QTableCornerButton::section { background: #1B314E; color: #C9D3E0; }
+QGroupBox::title { color: #E3C78A; }
+QToolTip { background: #0B1626; color: #E9EEF5; border: 1px solid #8C7442; padding: 6px 9px; }
+QStatusBar { background: #0F1D30; }
+
+/* флажки — переключатели (как на листах: вкл. — зелёный #2E7D5B с белой ручкой, выкл. — серый) */
+QCheckBox::indicator { width: 34px; height: 18px; border: none; background: transparent; border-radius: 0px;
+    image: url(@SWOFF@); }
+QCheckBox::indicator:hover { background: transparent; image: url(@SWOFFH@); }
+QCheckBox::indicator:checked { background: transparent; border: none; image: url(@SWON@); }
+QCheckBox::indicator:checked:hover { image: url(@SWONH@); }
+QCheckBox::indicator:disabled { background: transparent; image: url(@SWDIS@); }
+QCheckBox::indicator:checked:disabled { image: url(@SWONDIS@); }
+"""),
+
     # «Современное». Фиксация референса (методика design-reference-lock):
     # основное направление — Attio (карточка стиля Refero «Precision Digital Toolkit»): белый фон, монохром «чернил»,
     # разделение тонкими рамками, цвет только для взаимодействия и статусов, шрифт Inter;
@@ -397,7 +468,7 @@ THEMES = {
     # отклонено: засечный шрифт заголовков Attio (в рабочем окне нет заголовков крупнее 28 px), градиенты, тени,
     # тёмные полосы; статусы — тёмный текст на бледной подложке (зелёный, янтарный, красный Attio).
     "modern": dict(title="Современное", dark=False, font='"Inter", "Segoe UI", sans-serif', fs="14px", fsSmall="13px",
-                   fsTitle="16px", r1="7px", r2="8px", icons="phosphor", chainSoft=0.45, fonts=("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf"),
+                   fsTitle="16px", r1="7px", r2="8px", chainSoft=0.45, fonts=("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf"),
                    pal={"accent": "#1C1D1F", "accentHover": "#3A3C40", "accentPress": "#000000", "accentText": "#1C1D1F",
                         "accentTint": "#F3F4F6", "onAccent": "#FFFFFF",
                         "canvas": "#FFFFFF", "surface": "#FFFFFF", "raised": "#FFFFFF", "pane": "#F3F4F6",
@@ -672,7 +743,8 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+ORDER = ["navy", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+DEFAULT = "navy"       # основное оформление с версии 0.58.0
 _current = "brand"
 _P = _palette(PALETTE)
 
@@ -684,7 +756,7 @@ def choices():
 
 def normalize(name):
     name = LEGACY.get(name, name)
-    return name if name in THEMES or name in OTHER_THEMES else "brand"
+    return name if name in THEMES or name in OTHER_THEMES else DEFAULT
 
 
 def current():
@@ -697,8 +769,9 @@ def is_branded(name=None):
 
 
 def icon_set():
-    """Семейство значков текущего оформления: 'blueprint' (по умолчанию) или 'phosphor'."""
-    return THEMES[_current].get("icons", "blueprint") if _current in THEMES else "blueprint"
+    """Семейство значков: собственное семейство CourtMonitor ('cm') во всех оформлениях (решение от 31.10.2026);
+    оформление может явно указать 'blueprint' или 'phosphor'."""
+    return THEMES[_current].get("icons", "cm") if _current in THEMES else "cm"
 
 
 def is_dark():
@@ -804,9 +877,31 @@ def _brand_images(name, p):
         path = d / f"{name}_{key}.png"
         save_png(svg, path, 24)
         out[key] = path.as_posix()
+    # переключатели 34x18: дорожка и ручка (вкл. — ручка справа на синем, выкл. — слева на сером)
+    on, off = p["ok"], _mix(p["surface"], p["text"], 0.28)
+    for key, track, knob, x in (("swon", on, "#FFFFFF", 25), ("swonh", _mix(on, "#FFFFFF", 0.12), "#FFFFFF", 25),
+                                ("swoff", off, "#E9EEF5", 9), ("swoffh", _mix(off, "#FFFFFF", 0.1), "#FFFFFF", 9),
+                                ("swdis", _mix(p["surface"], p["text"], 0.12), p["subtle"], 9),
+                                ("swondis", _mix(p["surface"], on, 0.45), _mix(p["surface"], "#FFFFFF", 0.6), 25)):
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 18"><rect x="0.5" y="0.5" width="33" height="17" '
+               f'rx="8.5" fill="{track}"/><circle cx="{x}" cy="9" r="6.5" fill="{knob}"/></svg>')
+        path = d / f"{name}_{key}.png"
+        _save_wide(svg, path, 34, 18)
+        out[key] = path.as_posix()
     if THEMES[name].get("stars"):
         out["stars"] = _starfield(d / "space_stars.png")
     return out
+
+
+def _save_wide(svg, path, w, h):
+    """Сохранить SVG в PNG заданного размера (с запасом по чёткости: вдвое крупнее, Qt масштабирует сам)."""
+    from PySide6.QtCore import QByteArray, QRectF, Qt
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+    img = QImage(w, h, QImage.Format_ARGB32_Premultiplied); img.fill(Qt.transparent)
+    pa = QPainter(img); pa.setRenderHint(QPainter.Antialiasing)
+    QSvgRenderer(QByteArray(svg.encode("utf-8"))).render(pa, QRectF(0, 0, w, h)); pa.end()
+    img.save(str(path))
 
 
 def _starfield(path, size=420, n=170, seed=7):
@@ -904,9 +999,13 @@ def apply(app, name="brand"):
             im = _brand_images(name, _P)
             s = s.replace("@ARROW@", im["arrow"]).replace("@CHECK@", im["check"]).replace("@PART@", im["part"])
             s = s.replace("@STARS@", im.get("stars", ""))
+            for k in ("SWONDIS", "SWOFFH", "SWONH", "SWOFF", "SWDIS", "SWON"):
+                s = s.replace(f"@{k}@", im[k.lower()])
         except Exception:  # noqa: без картинок оформление всё равно применяется
             s = s.replace("image: url(@ARROW@);", "").replace("image: url(@CHECK@);", "").replace("image: url(@PART@);", "")
             s = s.replace("background-image: url(@STARS@);", "")
+            import re as _re
+            s = _re.sub(r"image: url\(@SW[A-Z]+@\);", "", s)
         app.setStyleSheet(s)
     elif name == "xp":
         app.setStyle("Fusion")

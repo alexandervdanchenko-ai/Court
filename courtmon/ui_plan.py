@@ -35,7 +35,7 @@ class PlanDialog(QDialog):
         self.text.returnPressed.connect(self.add)
         row = QHBoxLayout(); row.addWidget(self.kind); row.addWidget(self.text, 1); row.addWidget(self.due); row.addWidget(add)
 
-        delete = QPushButton("Удалить выбранное"); delete.clicked.connect(self.delete)
+        delete = QPushButton("Удалить выбранное"); delete.setProperty("class", "danger"); delete.clicked.connect(self.delete)
         hide = QPushButton("Скрыть выполненные"); hide.setCheckable(True); hide.toggled.connect(self._hide_done)
         self.hide_done = False
         close = QPushButton("Закрыть"); close.clicked.connect(self.accept)

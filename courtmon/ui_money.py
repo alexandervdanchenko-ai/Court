@@ -474,7 +474,7 @@ class MoneyPanel(QWidget):
         self.detail = QPlainTextEdit(); self.detail.setReadOnly(True); self.detail.setMaximumHeight(130)
         b_add = QPushButton("Добавить…"); b_add.clicked.connect(self.add)
         b_edit = QPushButton("Изменить…"); b_edit.clicked.connect(self.edit)
-        b_del = QPushButton("Удалить"); b_del.clicked.connect(self.delete)
+        b_del = QPushButton("Удалить"); b_del.setProperty("class", "danger"); b_del.clicked.connect(self.delete)
         b_ref = QPushButton("Обновить"); b_ref.clicked.connect(self.reload)
         b_ref.setToolTip("Перечитать вкладку (например, после того как ИИ-помощник внёс расчёт через set_sums)")
         b_award = QPushButton("Отметить как взысканное"); b_award.clicked.connect(self.award)
@@ -514,7 +514,7 @@ class MoneyPanel(QWidget):
         self.rec.doubleClicked.connect(self.edit_receipt)
         r_add = QPushButton("Добавить получение…"); r_add.clicked.connect(lambda: self.add_receipt())
         r_edit = QPushButton("Изменить…"); r_edit.clicked.connect(self.edit_receipt)
-        r_del = QPushButton("Удалить"); r_del.clicked.connect(self.delete_receipt)
+        r_del = QPushButton("Удалить"); r_del.setProperty("class", "danger"); r_del.clicked.connect(self.delete_receipt)
         self.rec_total = QLabel("")
         rbl = QHBoxLayout()
         for b in (r_add, r_edit, r_del):

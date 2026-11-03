@@ -1,6 +1,8 @@
 """Эмблема программы и значки действий.
 
-Значки действий: Blueprint Icons (Palantir, Apache-2.0), одно семейство на всю программу. У Blueprint два набора,
+Значки действий: собственное семейство CourtMonitor (cm_icons.py) во всех оформлениях; если значка в нём
+нет, берётся значок Blueprint. Прежние семейства:
+Blueprint Icons (Palantir, Apache-2.0), одно семейство на всю программу. У Blueprint два набора,
 нарисованных под свою сетку: 16 px (панели, меню, таблицы) и 20 px (крупные размеры); здесь для каждого размера
 берётся свой набор. Контуры хранятся в bp_icons.py и перекрашиваются под оформление (у программы нет внешних файлов).
 Оформление «Современное» использует линейные значки Phosphor Icons (MIT, ph_icons.py) — по своему референсу (Attio);
@@ -9,6 +11,7 @@
 Эмблема: монограмма «М», у которой средняя часть образована галочкой. Буква означает мониторинг,
 галочка означает проверенное дело. Плитка залита единственным акцентным цветом программы."""
 from .bp_icons import ICONS
+from .cm_icons import ICONS as CM, svg as cm_svg
 
 ACCENT = "#2D72D2"      # Blueprint Blue3: основной цвет (intent primary)
 INK = "#16181D"
@@ -16,7 +19,7 @@ ICON = "#5F6B7C"        # Blueprint Gray1: цвет значков ($pt-icon-col
 DANGER = "#CD4246"
 WARNING = "#C87619"
 
-NAMES = tuple(ICONS)
+NAMES = tuple(dict.fromkeys(list(CM) + list(ICONS)))
 
 
 def icon_svg(name, color=ICON, grid=16):
@@ -78,7 +81,9 @@ def icon(name, color=None, *_ignored):
     key = ("i", name, color, icon_set)
     if key not in _cache:
         from PySide6.QtGui import QIcon
-        if icon_set == "phosphor":
+        if icon_set == "cm" and name in CM:
+            _cache[key] = _icon_from(cm_svg(name, color), sizes=(16, 20, 24, 32, 40))
+        elif icon_set == "phosphor":
             from .ph_icons import ICONS as PH
             if name in PH:
                 svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="{color}">{PH[name][1]}</svg>'

@@ -143,7 +143,7 @@ class CaseDialog(QDialog):
                                      "судебные акты и «Входящие»; по всем папкам идёт разбор и поиск.")
         self.folders_list.itemDoubleClicked.connect(lambda *_: self.open_selected_folder())
         fa = QPushButton("Добавить…"); fa.clicked.connect(self.add_folder)
-        fd = QPushButton("Удалить"); fd.clicked.connect(self.remove_folder)
+        fd = QPushButton("Удалить"); fd.setProperty("class", "danger"); fd.clicked.connect(self.remove_folder)
         fp_ = QPushButton("Сделать основной"); fp_.clicked.connect(self.make_primary_folder)
         fbl = QHBoxLayout(); fbl.setContentsMargins(0, 0, 0, 0)
         fbl.addWidget(fa); fbl.addWidget(fd); fbl.addWidget(fp_); fbl.addStretch()
