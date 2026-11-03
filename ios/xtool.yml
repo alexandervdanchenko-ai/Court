@@ -1,0 +1,6 @@
+version: 1
+bundleID: ru.danchenko.courtmonitor
+product: CourtMobile
+# Сведения о приложении (название, разрешения, фоновое обновление) - те же, что в project.yml.
+infoPath: CourtMobile/xtool-Info.plist
+iconPath: CourtMobile/Assets.xcassets/AppIcon.appiconset/icon-1024.png

@@ -278,7 +278,11 @@ class SettingsTab(QWidget):
         b_sync_now = QPushButton("Синхронизировать сейчас"); b_sync_now.clicked.connect(self.sync_run)
         b_sync_off = QPushButton("Отключить"); b_sync_off.clicked.connect(self.sync_disable)
         b_phone = QPushButton("Подключить iPhone…"); b_phone.clicked.connect(self.sync_phone)
-        sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addWidget(b_phone); sb.addStretch()
+        b_ipa = QPushButton("Установить на iPhone…"); b_ipa.clicked.connect(self.install_iphone)
+        b_ipa.setToolTip("Скачать свежую сборку приложения «Мониторинг дел» и установить её на iPhone по кабелю "
+                         "через xtool (без Mac и Sideloadly). Повторять раз в 7 дней.")
+        sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addWidget(b_phone)
+        sb.addWidget(b_ipa); sb.addStretch()
         f11.addRow("", sb)
         self.mobile_gist = QCheckBox("Приложение для iPhone: запасной канал через интернет (секретный gist GitHub, данные "
                                      "зашифрованы) — когда OneDrive на телефоне недоступен")
@@ -784,6 +788,12 @@ class SettingsTab(QWidget):
         lay.addWidget(info); lay.addWidget(pic); lay.addWidget(txt)
         from .ui_windows import show_window
         show_window(d, key=("pair_iphone",))
+
+    def install_iphone(self):
+        """Установка приложения для iPhone через xtool: свежая сборка из выпусков ios-buildN и установщик."""
+        from .ui_iphone import install_on_iphone
+        token = self.gh_token.text().strip() if hasattr(self, "gh_token") else ""
+        install_on_iphone(self, token or self.db.get_setting("gh_token", ""))
 
     def sync_run(self):
         if not self.svc.sync_now():

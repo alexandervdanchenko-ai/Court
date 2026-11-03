@@ -64,4 +64,36 @@ jobs:
         run: |
           gh release create "ios-build${{ github.run_number }}" CourtMobile.ipa --prerelease --latest=false \
             --title "Приложение для iPhone (сборка ${{ github.run_number }})" \
-            --notes "$(git log -1 --format=%s). Установка: Sideloadly или AltStore (см. ios/README.md)."
+            --notes "$(git log -1 --format=%s). Установка: кнопка «Установить на iPhone…» в программе (xtool) или Sideloadly (см. ios/README.md)."
+
+  # Проверка проекта xtool (ios/Package.swift, ios/xtool.yml): тот же код должен собираться через xtool,
+  # которым приложение ставится на iPhone из Windows без Mac. Сбой здесь не мешает выпуску сборки.
+  xtool:
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Установка xtool
+        run: |
+          brew install xtool-org/tap/xtool
+          xtool --help | head -5
+
+      - name: Сборка через xtool (без подписи)
+        run: |
+          set -o pipefail
+          cd ios
+          xtool dev build --configuration release --ipa 2>&1 | tee ../xtool-build.log
+          ls -l xtool/
+
+      - name: Журнал сборки xtool
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xtool-build
+          path: |
+            xtool-build.log
+            ios/xtool/*.ipa
+          if-no-files-found: ignore
