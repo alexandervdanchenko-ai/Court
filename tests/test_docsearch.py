@@ -39,6 +39,12 @@ for line in sys.stdin:
             q = a["query"].lower()[:5]
             payload = {"results": [{"path": path, "snippet": text[:60]} for path, text in docs.items()
                                    if q in text.lower() and (not a.get("path") or path.startswith(a["path"]))]}
+        elif name == "document_outline":
+            payload = {"path": a["path"], "sections": [{"id": "1", "level": 1, "title": "РЕШЕНИЕ", "pages": "1"},
+                                                       {"id": "2", "level": 2, "title": "РЕШИЛ", "pages": "1"}]}
+        elif name == "read_section":
+            payload = {"path": a["path"], "text": "РЕШИЛ: Восстановить истца на работе.", "next_offset": None,
+                       "section": {"id": a["section"], "title": "РЕШИЛ"}}
         elif name == "read_document":
             if a["path"] not in docs:
                 print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"isError": True,
@@ -242,3 +248,39 @@ def test_bundle_dir_prefers_installed_component(tmp_path, monkeypatch):
     inst = DS.install_dir(); inst.mkdir(parents=True)
     (inst / DS.GUI_EXE).write_text(""); (inst / DS.CLI_EXE).write_text("")
     assert DS.bundle_dir() == inst and DS.available()
+
+
+def test_outline_and_section_through_program_boundary(tmp_path, monkeypatch, bundle):
+    case = tmp_path / "home" / "Дела" / "Петров"
+    case.mkdir(parents=True)
+    doc = case / "решение.pdf"
+    doc.write_bytes(b"%PDF")
+    bundle.write_text(json.dumps({str(doc): "РЕШЕНИЕ РЕШИЛ"}, ensure_ascii=False), encoding="utf-8")
+    db, cid = _db(tmp_path, monkeypatch)
+    db.update_case_fields(cid, folder=str(case))
+    from courtmon import mcp_server as M
+
+    def call(name, **args):
+        out = M.handle({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                        "params": {"name": name, "arguments": args}}, lambda: db)["result"]
+        return out["isError"], out["content"][0]["text"]
+    err, text = call("document_outline", path=str(doc))
+    assert not err and [s["title"] for s in json.loads(text)["sections"]] == ["РЕШЕНИЕ", "РЕШИЛ"]
+    err, text = call("read_section", path=str(doc), section="2")
+    assert not err and "Восстановить" in json.loads(text)["text"]
+    err, text = call("document_outline", path=str(tmp_path / "чужое.pdf"))
+    assert err and "папок дел" in text
+
+
+def test_outline_without_component_points_to_read_document(tmp_path, monkeypatch):
+    monkeypatch.setenv("COURTMON_INDEX_OSR", str(tmp_path / "нет"))
+    db, cid = _db(tmp_path, monkeypatch)
+    case = tmp_path / "home" / "Дела" / "Петров"
+    case.mkdir(parents=True)
+    (case / "a.txt").write_text("текст", encoding="utf-8")
+    db.update_case_fields(cid, folder=str(case))
+    from courtmon import mcp_server as M
+    out = M.handle({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                    "params": {"name": "document_outline", "arguments": {"path": str(case / "a.txt")}}},
+                   lambda: db)["result"]
+    assert out["isError"] and "read_document" in out["content"][0]["text"]

@@ -396,6 +396,17 @@ def read_document(path, offset=0, max_chars=30000):
                                    "max_chars": max(1000, min(int(max_chars or 30000), 100000))})
 
 
+def outline(path, max_level=3):
+    """Оглавление документа из индекса: разделы судебных актов, главы и статьи, пункты, страницы."""
+    return _call("document_outline", {"path": str(path), "max_level": max(1, min(int(max_level or 3), 3))})
+
+
+def read_section(path, section, offset=0, max_chars=30000):
+    """Текст одного раздела документа (по id из оглавления), постранично."""
+    return _call("read_section", {"path": str(path), "section": str(section), "offset": int(offset or 0),
+                                  "max_chars": max(1000, min(int(max_chars or 30000), 100000))})
+
+
 def search_all(db, query, folders=None, limit=20, time_budget=60):
     """Поиск по материалам дел: «Поиск по документам» (содержимое, распознанные сканы, словоформы, смысл) плюс
     собственный индекс программы (описи дел: вид документа, краткое содержание, ключевые слова). Совпадения

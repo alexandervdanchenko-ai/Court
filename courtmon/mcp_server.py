@@ -409,6 +409,31 @@ def t_read_file(db, a):
     return {"file": str(p), "text": _cut(_text_or_index(db, p))}
 
 
+def _indexed_doc(db, a):
+    from . import docsearch
+    p = Path(a["path"])
+    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
+        raise ValueError("читать можно только файлы документов из папок дел")
+    if not (docsearch.setting_on(db) and docsearch.available()):
+        raise ValueError("оглавление строится компонентом «Поиск по документам», он не установлен - "
+                         "используйте read_document")
+    return docsearch, p
+
+
+def t_document_outline(db, a):
+    docsearch, p = _indexed_doc(db, a)
+    out = docsearch.outline(p, a.get("max_level") or 3)
+    out["file"] = str(p)
+    return out
+
+
+def t_read_section(db, a):
+    docsearch, p = _indexed_doc(db, a)
+    out = docsearch.read_section(p, a["section"], a.get("offset") or 0, a.get("max_chars") or 30000)
+    out["file"] = str(p)
+    return out
+
+
 def _text_or_index(db, path: Path):
     """Текст файла; для сканов и изображений, где текста нет, - распознанный текст из «Поиска по документам»."""
     try:
@@ -1094,6 +1119,14 @@ TOOLS = [
                       "уже распознанный текст из индекса «Поиск по документам», без повторного распознавания. Для "
                       "анализа дела найдите документы (search_files) и читайте их целиком; цитаты из сканов сверяйте "
                       "с оригиналом.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
+    ("document_outline", "Оглавление документа из папки дела: части судебного акта (РЕШЕНИЕ, УСТАНОВИЛ, РЕШИЛ), главы "
+                         "и статьи, пункты договора, заголовки, страницы - с id, страницами, размером и началом текста "
+                         "раздела. Для длинных документов (тома дела, заключения, кодексы): сначала оглавление, затем "
+                         "read_section нужных разделов. max_level 1-3.",
+     _s({"path": S, "max_level": I}, ["path"]), t_document_outline, True),
+    ("read_section", "Текст раздела документа по id из document_outline (вместе с подразделами), постранично "
+                     "(offset, max_chars).", _s({"path": S, "section": S, "offset": I, "max_chars": I},
+                                                ["path", "section"]), t_read_section, True),
     ("list_gas_appeals", "Обращения, поданные через ГАС «Правосудие» (номер, суд, дело, вид, статус).",
      _s({"query": S, "status": S, "limit": I}), t_list_gas_appeals, True),
     ("list_mos_lk", "Личный кабинет mos-gorsud.ru: поданные документы (kind=docs) или ходатайства об ознакомлении "
