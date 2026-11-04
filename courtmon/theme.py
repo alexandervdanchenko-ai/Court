@@ -464,6 +464,123 @@ QCheckBox::indicator:disabled { background: transparent; image: url(@SWDIS@); }
 QCheckBox::indicator:checked:disabled { image: url(@SWONDIS@); }
 """),
 
+    # «Синий с оранжевым» — светлое оформление по палитре пользователя от 05.11.2026 (пять цветов):
+    # #004E98 — фирменная полоса и нажатие, #3A6EA5 — главное действие, выделение и фокус, #FF6700 — единственный
+    # яркий акцент («Анализ дела», выбранная вкладка, скорые заседания), #EBEBEB — фон окна, #C0C0C0 — рамки.
+    # Кнопки — «таблетки» с полным скруглением, как на образце; поверхности таблиц и карточек — белые.
+    "orange": dict(title="Синий с оранжевым", dark=False, font=SEGOE, r1="6px", r2="10px", pal={
+        "accent": "#3A6EA5", "accentHover": "#2F5E92", "accentPress": "#004E98", "accentText": "#004E98",
+        "onAccent": "#FFFFFF", "canvas": "#EBEBEB", "surface": "#FFFFFF", "raised": "#F5F5F5", "pane": "#E2E2E2",
+        "paneHover": "#D6D6D6", "text": "#1E2430", "text2": "#3A4250", "muted": "#5C6470", "subtle": "#8C8C8C",
+        "line": "#C0C0C0", "line2": "#DADADA", "scroll": "#C0C0C0", "inputBorder": "#C0C0C0",
+        "sel": "#D8E3F0", "selText": "#1E2430", "focus": "#3A6EA5", "icon": "#3A6EA5",
+        "warning": "#FF6700", "warningText": "#B84A00", "gold": "#FF6700", "onGold": "#FFFFFF",
+        "tooltipBg": "#004E98", "tooltipText": "#FFFFFF"},
+        extra="""
+QFrame#brandbar { background: #004E98; border: none; border-bottom: 3px solid #FF6700; }
+QLabel#brandTitle { color: #FFFFFF; }
+QPushButton#brandAuthor { color: #C9D8EA; background: transparent; border: none; }
+QPushButton#brandAuthor:hover { color: #FFFFFF; background: transparent; border: none; }
+QFrame#brandbar QPushButton.stat { background: #3A6EA5; color: #FFFFFF; }
+QFrame#brandbar QPushButton.stat:hover { background: #4A7DB3; }
+QFrame#brandbar QPushButton.statWarn { background: #FF6700; color: #FFFFFF; }
+QFrame#brandbar QPushButton.statWarn:hover { background: #FF7D26; }
+
+QTabBar { background: #FFFFFF; }
+QTabBar::tab:hover { color: #004E98; }
+QTabBar::tab:selected { color: #004E98; border-bottom: 3px solid #FF6700; }
+
+/* кнопки-«таблетки», как на образце палитры */
+QPushButton { background: #EBEBEB; color: #1E2430; border: 1px solid #C0C0C0; border-radius: 15px; padding: 4px 16px; }
+QPushButton:hover { background: #E0E0E0; }
+QPushButton:pressed { background: #C0C0C0; }
+QPushButton:focus { border: 1px solid #3A6EA5; }
+QPushButton:disabled { background: #F2F2F2; color: #A6A6A6; border-color: #DADADA; }
+QPushButton:default, QToolButton#primaryAction { background: #3A6EA5; color: #FFFFFF; border: 1px solid #3A6EA5; }
+QPushButton:default:hover, QToolButton#primaryAction:hover { background: #2F5E92; }
+QPushButton:default:pressed, QToolButton#primaryAction:pressed { background: #004E98; }
+QPushButton.gold { border-radius: 15px; }
+QPushButton.danger { border-radius: 15px; }
+QDialogButtonBox QPushButton { min-width: 90px; }
+
+QToolBar { background: #FFFFFF; border-bottom: 1px solid #C0C0C0; }
+QToolButton { border-radius: 15px; padding: 4px 12px; }
+QToolButton:hover { background: #EBEBEB; }
+QToolButton:pressed { background: #C0C0C0; }
+QToolButton#primaryAction { padding: 4px 16px; }
+QToolButton#dangerAction:hover { background: #FBE3E3; color: #AC2F33; }
+
+QHeaderView, QHeaderView::section, QTableView QTableCornerButton::section { background: #F5F5F5; color: #004E98; }
+QGroupBox::title { color: #004E98; }
+QFrame#taskpane { background: #F5F5F5; border-right: 1px solid #C0C0C0; }
+QLabel.tpHeader, QLabel.tpHeaderMain { color: #004E98; }
+QPushButton.tpLink { border-radius: 6px; }
+QPushButton.tpLink:hover { background: #E2E9F2; color: #004E98; }
+QProgressBar::chunk { background: #FF6700; }
+QToolTip { background: #004E98; color: #FFFFFF; border: none; }
+QStatusBar { background: #EBEBEB; border-top: 1px solid #C0C0C0; }
+"""),
+
+    # «Графит с красным» — палитра «Сила» (05.11.2026): графит #1F2933, красный #E63946, белый #F8F9FA.
+    # Графит — полоса, главное действие, текст; красный — единственный акцент (черта под полосой и вкладкой,
+    # скорые заседания, «Анализ дела» — сплошная заливка). Удаление — белая кнопка с красным контуром, чтобы
+    # не совпасть по виду с «Анализом дела».
+    "graphite_red": dict(title="Графит с красным", dark=False, font=SEGOE, r1="5px", r2="8px", pal={
+        "accent": "#1F2933", "accentHover": "#323F4B", "accentPress": "#11181F", "accentText": "#1F2933",
+        "onAccent": "#FFFFFF", "canvas": "#F8F9FA", "surface": "#FFFFFF", "raised": "#F1F3F5", "pane": "#EEF0F2",
+        "paneHover": "#E2E5E9", "text": "#1F2933", "text2": "#323F4B", "muted": "#616E7C", "subtle": "#9AA5B1",
+        "line": "#D3D8DE", "line2": "#E8EBEE", "inputBorder": "#C5CCD3", "sel": "#E4E7EB", "selText": "#1F2933",
+        "focus": "#E63946", "icon": "#1F2933", "warning": "#E63946", "warningText": "#B8232F",
+        "gold": "#E63946", "onGold": "#FFFFFF", "danger": "#B8232F", "dangerText": "#B8232F",
+        "tooltipBg": "#1F2933", "tooltipText": "#F8F9FA"},
+        extra="""
+QFrame#brandbar { background: #1F2933; border: none; border-bottom: 3px solid #E63946; }
+QLabel#brandTitle { color: #F8F9FA; }
+QPushButton#brandAuthor { color: #9AA5B1; background: transparent; border: none; }
+QPushButton#brandAuthor:hover { color: #F8F9FA; background: transparent; border: none; }
+QFrame#brandbar QPushButton.stat { background: #323F4B; color: #F8F9FA; }
+QFrame#brandbar QPushButton.statWarn { background: #E63946; color: #FFFFFF; }
+QTabBar { background: #FFFFFF; }
+QTabBar::tab:hover { color: #E63946; }
+QTabBar::tab:selected { color: #1F2933; border-bottom: 3px solid #E63946; font-weight: 600; }
+QPushButton.danger { background: #FFFFFF; color: #B8232F; border: 1px solid #E63946; }
+QPushButton.danger:hover { background: #FDECEE; }
+QPushButton.danger:pressed { background: #F9D5D9; }
+QToolButton#dangerAction:hover { background: #FDECEE; color: #B8232F; }
+QHeaderView, QHeaderView::section, QTableView QTableCornerButton::section { background: #F1F3F5; color: #1F2933; }
+QGroupBox::title { color: #1F2933; }
+QLabel.tpHeader, QLabel.tpHeaderMain { color: #1F2933; }
+QPushButton.tpLink:hover { background: #E4E7EB; }
+QProgressBar::chunk { background: #E63946; }
+"""),
+
+    # «Синий с голубым» — палитра «Технологичность» (05.11.2026): синий #123B73, белый #FFFFFF, голубой #3BA7FF.
+    # Синий — полоса, главное действие, заголовки; голубой — акцент (черта под полосой и вкладкой, фокус,
+    # «Анализ дела» с тёмным текстом: белый на голубом нечитаем); фон окна — белый с лёгкой синевой.
+    "tech_blue": dict(title="Синий с голубым", dark=False, font=SEGOE, r1="6px", r2="10px", pal={
+        "accent": "#123B73", "accentHover": "#1B4C8F", "accentPress": "#0B2850", "accentText": "#123B73",
+        "onAccent": "#FFFFFF", "canvas": "#F3F7FC", "surface": "#FFFFFF", "raised": "#F3F7FC", "pane": "#E8F0FA",
+        "paneHover": "#D7E6F7", "text": "#0E2748", "text2": "#1D3A63", "muted": "#566B88", "subtle": "#8FA0B7",
+        "line": "#CBD8E8", "line2": "#E3EBF5", "inputBorder": "#BCCDE2", "sel": "#DCEEFF", "selText": "#0E2748",
+        "focus": "#3BA7FF", "icon": "#123B73", "gold": "#3BA7FF", "onGold": "#0B2447",
+        "tooltipBg": "#123B73", "tooltipText": "#FFFFFF"},
+        extra="""
+QFrame#brandbar { background: #123B73; border: none; border-bottom: 3px solid #3BA7FF; }
+QLabel#brandTitle { color: #FFFFFF; }
+QPushButton#brandAuthor { color: #A9C8EC; background: transparent; border: none; }
+QPushButton#brandAuthor:hover { color: #FFFFFF; background: transparent; border: none; }
+QFrame#brandbar QPushButton.stat { background: #1E4F92; color: #FFFFFF; }
+QFrame#brandbar QPushButton.statWarn { background: #3BA7FF; color: #0B2447; }
+QTabBar { background: #FFFFFF; }
+QTabBar::tab:hover { color: #3BA7FF; }
+QTabBar::tab:selected { color: #123B73; border-bottom: 3px solid #3BA7FF; font-weight: 600; }
+QHeaderView, QHeaderView::section, QTableView QTableCornerButton::section { background: #F3F7FC; color: #123B73; }
+QGroupBox::title { color: #123B73; }
+QLabel.tpHeader, QLabel.tpHeaderMain { color: #123B73; }
+QPushButton.tpLink:hover { background: #DCEEFF; color: #123B73; }
+QProgressBar::chunk { background: #3BA7FF; }
+"""),
+
     # «Современное». Фиксация референса (методика design-reference-lock):
     # основное направление — Attio (карточка стиля Refero «Precision Digital Toolkit»): белый фон, монохром «чернил»,
     # разделение тонкими рамками, цвет только для взаимодействия и статусов, шрифт Inter;
@@ -748,7 +865,7 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["navy", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+ORDER = ["navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
 DEFAULT = "navy"       # основное оформление с версии 0.58.0
 _current = "brand"
 _P = _palette(PALETTE)
