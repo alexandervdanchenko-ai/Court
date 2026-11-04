@@ -934,6 +934,32 @@ def t_link_cases(db, a):
     return _session().link_cases(db, a)
 
 
+# ---------------------------------------------------------------- управление программой (courtmon/appctl.py)
+def t_app_status(db, a):
+    from . import appctl
+    return appctl.status(db, check_latest=a.get("check_latest", True) is not False)
+
+
+def t_app_update(db, a):
+    from . import appctl
+    return appctl.command("update")
+
+
+def t_app_restart(db, a):
+    from . import appctl
+    return appctl.command("restart")
+
+
+def t_app_start(db, a):
+    from . import appctl
+    return appctl.start()
+
+
+def t_app_show(db, a):
+    from . import appctl
+    return appctl.command("show")
+
+
 def t_program_overview(db, a):
     from . import assistant as A
     return dict(A.program_overview(db), guide=A.HELP)
@@ -1295,6 +1321,16 @@ TOOLS = [
     ("program_overview", "Сводка состояния программы (дела без доверителя или ссылки, сбои проверки, просроченные сроки, "
                          "настройки) и описание возможностей программы — для рекомендаций по работе с ней.",
      _s({}), t_program_overview, True),
+    ("app_status", "Состояние самой программы на компьютере: запущена ли, версия и сборка, процессы CourtMonitor.exe, "
+                   "ход обновления (update_state), последний выпуск на GitHub и есть ли обновление; версия сервера "
+                   "инструментов (он запущен Claude Desktop и обновляется после перезапуска Claude Desktop).",
+     _s({"check_latest": {"type": "boolean", "description": "false — не обращаться к GitHub"}}), t_app_status, True),
+    ("app_update", "Проверить выпуски на GitHub и установить новую версию программы (проверка сборки GitHub Actions и "
+                   "контрольной суммы, установка, перезапуск — как автоматическое обновление). Ход — app_status.",
+     _s({}), t_app_update, False),
+    ("app_restart", "Перезапустить программу.", _s({}), t_app_restart, False),
+    ("app_start", "Запустить программу, если она не запущена.", _s({}), t_app_start, False),
+    ("app_show", "Показать окно программы на экране.", _s({}), t_app_show, False),
     ("prepare_gas_appeal", "Заполнить форму обращения гражданина (59-ФЗ) в суд на сайте ГАС «Правосудие» в окне браузера "
                            "программы: суд, тема, текст, файлы. Не отправляет — отправляет пользователь.",
      _s(dict(CASE, court=S, region=S, subject=S, text=S, files=FILES,

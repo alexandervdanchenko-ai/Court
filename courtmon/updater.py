@@ -44,10 +44,16 @@ def _headers(token, binary=False):
 
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
-    try:
-        r = requests.get(API, headers=_headers(token), timeout=(10, 30))
-    except requests.RequestException as e:
-        raise UpdateError(f"Нет связи с GitHub: {e}")
+    import time
+    r = None
+    for attempt in range(3):               # связь с GitHub бывает неустойчивой: три попытки с паузой
+        try:
+            r = requests.get(API, headers=_headers(token), timeout=(15, 30))
+            break
+        except requests.RequestException as e:
+            if attempt == 2:
+                raise UpdateError(f"Нет связи с GitHub (три попытки): {e}")
+            time.sleep(3 + attempt * 3)
     if r.status_code in (403, 404) and not token:
         raise UpdateError("Выпуски не найдены. Репозиторий программы закрытый: укажите в настройках токен GitHub "
                           "для обновлений либо сделайте репозиторий открытым (см. справку в настройках).")

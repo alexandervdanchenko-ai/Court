@@ -14,7 +14,6 @@ if "--demo" in sys.argv:
     webdemo.serve(port=_port)
     sys.exit(0)
 
-import getpass
 import os
 import sys
 import traceback
@@ -27,7 +26,7 @@ from courtmon.db import Database
 from courtmon.paths import app_dir, db_path
 from courtmon.ui_main import MainWindow
 
-SERVER_NAME = f"CourtMonitor-{getpass.getuser()}"
+from courtmon.appctl import PIPE_NAME as SERVER_NAME   # канал «уже запущена» и команды сервера инструментов
 
 
 def excepthook(exc_type, exc, tb):
@@ -155,6 +154,18 @@ def main():
 
     def on_message(c, data):
         c.setProperty("got", True)
+        cmd = data.strip()
+        if cmd in (b"status", b"update", b"restart"):      # команды сервера инструментов Claude (courtmon/appctl.py)
+            try:
+                reply = w.remote_command(cmd.decode("ascii"))
+            except Exception as ex:  # noqa — ответ об ошибке, а не обрыв канала
+                reply = {"error": str(ex)}
+            try:
+                import json
+                c.write(json.dumps(reply, ensure_ascii=False).encode("utf-8")); c.flush()
+            except RuntimeError:
+                pass
+            return
         try:
             c.write(b"ok"); c.flush()
         except RuntimeError:

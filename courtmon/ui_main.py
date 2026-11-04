@@ -1,5 +1,7 @@
 """Главное окно программы."""
+import os
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -2022,6 +2024,67 @@ class MainWindow(QMainWindow):
             return self._auto_update(info)
         self._notify_update(info)
 
+    # ---------- команды сервера инструментов Claude (courtmon/appctl.py) ----------
+    def _upd(self, text, show=True):
+        """Состояние обновления: строка состояния и ответ на команду status."""
+        self._upd_state = f"{datetime.now():%H:%M:%S} {text}"
+        if show:
+            self.statusBar().showMessage(text)
+
+    def remote_command(self, cmd):
+        """Команда по локальному каналу: status — состояние; update — проверить и установить обновление;
+        restart — перезапуск. Действия выполняются после ответа (через цикл событий), ответ — словарь."""
+        from PySide6.QtCore import QTimer
+        from . import __version__, updater
+        if cmd == "status":
+            pend = getattr(self, "_pending_update", None)
+            return {"version": __version__, "build": updater.current_build(), "pid": os.getpid(),
+                    "file": sys.executable, "visible": self.isVisible(),
+                    "updating": bool(getattr(self, "_auto_updating", False)),
+                    "update_state": getattr(self, "_upd_state", ""),
+                    "pending_update": pend.get("version") if isinstance(pend, dict) else None,
+                    "restarting": bool(getattr(self, "_handover", False)),
+                    "checking_cases": bool(self.svc.busy())}
+        if cmd == "update":
+            if getattr(self, "_auto_updating", False):
+                return {"message": "Обновление уже выполняется: " + getattr(self, "_upd_state", "")}
+            QTimer.singleShot(0, self.remote_update)
+            return {"message": "Проверка обновлений начата; ход — в ответе status (update_state)."}
+        if cmd == "restart":
+            QTimer.singleShot(0, self.restart_app)
+            return {"message": "Программа перезапускается."}
+        return {"error": f"Неизвестная команда: {cmd}"}
+
+    def remote_update(self):
+        """Проверка выпусков в фоне и установка новой версии без вопросов (по команде пользователя через Claude)."""
+        import threading
+        from PySide6.QtCore import QObject, Signal
+        from . import updater
+
+        class _Sig(QObject):
+            done = Signal(object, str)
+        self._remote_sig = _Sig()
+
+        def found(info, err):
+            if err:
+                self._upd(f"Проверка обновлений не удалась: {err}")
+            elif info is None or info["build"] <= updater.current_build():
+                self._upd(f"Установлена последняя версия ({__version__}).", show=False)
+            elif not updater.is_frozen():
+                self._upd("Запуск из исходного кода — обновление не устанавливается.")
+            else:
+                self._auto_update(info)
+        self._remote_sig.done.connect(found)
+        token = self.db.get_setting("gh_token", "")
+        self._upd("Проверка обновлений…")
+
+        def work():
+            try:
+                self._remote_sig.done.emit(updater.latest(token), "")
+            except Exception as ex:  # noqa
+                self._remote_sig.done.emit(None, str(ex))
+        threading.Thread(target=work, daemon=True).start()
+
     # ---------- автоматическое обновление ----------
     def _auto_update(self, info):
         """Тихая загрузка новой версии; установка и перезапуск — как только программа не занята."""
@@ -2029,7 +2092,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QObject, Signal
         from . import updater
         self._auto_updating = True
-        self.statusBar().showMessage(f"Загружается обновление до версии {info['version']}…")
+        self._upd(f"Загружается обновление до версии {info['version']}…")
 
         class _Sig(QObject):
             done = Signal(object, str)
@@ -2049,7 +2112,7 @@ class MainWindow(QMainWindow):
         if path is None or not updater.is_frozen():
             self._auto_updating = False
             if err:
-                self.statusBar().showMessage(f"Обновление не загружено: {err}")
+                self._upd(f"Обновление не загружено: {err}")
             self._notify_update(info)
             return
         self._ready_update = (info, path)
@@ -2069,18 +2132,19 @@ class MainWindow(QMainWindow):
         waited = getattr(self, "_install_waits", 0)
         if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and waited < 30:
             self._install_waits = waited + 1
-            self.statusBar().showMessage(f"Обновление {info['version']} загружено и будет установлено, "
-                                         "как только закроются окна редактирования и завершится проверка дел "
-                                         "(не позднее чем через полчаса).")
+            self._upd(f"Обновление {info['version']} загружено и будет установлено, "
+                      "как только закроются окна редактирования и завершится проверка дел "
+                      "(не позднее чем через полчаса).")
             QTimer.singleShot(60_000, self._try_install)
             return
         try:
             updater.install_and_restart(path, launch=False)
         except updater.UpdateError as ex:
             self._auto_updating = False
-            self.statusBar().showMessage(f"Обновление не установлено: {ex}")
+            self._upd(f"Обновление не установлено: {ex}")
             self._notify_update(info)
             return
+        self._upd(f"Обновление {info['version']} установлено — программа перезапускается…", show=False)
         self.handover(updater.launch_new, f"Обновление {info['version']} установлено — программа перезапускается…")
 
     def _notify_update(self, info):
