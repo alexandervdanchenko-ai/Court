@@ -1301,6 +1301,14 @@ class CasesTab(QWidget):
         """Окно «Поиск по документам»: поиск по содержимому материалов всех дел (включая распознанные сканы).
         Если компонент ещё не установлен - предложить скачать его (с согласия пользователя)."""
         from . import docsearch
+        if docsearch.outdated():
+            ok = QMessageBox.question(
+                self, "Поиск по документам",
+                "Доступна новая версия компонента «Поиск по документам» "
+                f"(загрузка около {docsearch.BUNDLE_SIZE_MB} МБ, файл проверяется по контрольной сумме).\n\n"
+                "Обновить сейчас? Если отказаться, будет открыта установленная версия.")
+            if ok == QMessageBox.Yes and not self._install_docsearch():
+                return
         if not docsearch.available():
             if not docsearch.installable():
                 QMessageBox.information(self, "Поиск по документам", "Компонент недоступен в этой версии программы.")

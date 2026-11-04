@@ -229,6 +229,7 @@ def test_install_verifies_checksum_and_replaces_old_bundle(tmp_path, monkeypatch
         assert (target / "old.txt").exists()                   # старый комплект не тронут
         seen = []
         out = DS.install(lambda d, t: seen.append(d), url=f"{base}/good.zip", sha256=good, target=target)
+        assert (target / DS.RELEASE_MARK).read_text(encoding="utf-8") == "custom"
         assert out == target and (target / DS.GUI_EXE).read_text() == "gui"
         assert not (target / "old.txt").exists() and seen
         assert (target / "tesseract" / "tessdata" / "rus.traineddata").exists()
@@ -284,3 +285,15 @@ def test_outline_without_component_points_to_read_document(tmp_path, monkeypatch
                     "params": {"name": "document_outline", "arguments": {"path": str(case / "a.txt")}}},
                    lambda: db)["result"]
     assert out["isError"] and "read_document" in out["content"][0]["text"]
+
+
+def test_outdated_component_is_detected(tmp_path, monkeypatch):
+    monkeypatch.setenv("COURTMON_INDEX_OSR", str(tmp_path / "osr"))
+    monkeypatch.setattr(DS, "installable", lambda: True)
+    b = tmp_path / "osr"; b.mkdir()
+    (b / DS.GUI_EXE).write_text(""); (b / DS.CLI_EXE).write_text("")
+    assert DS.outdated()                                      # установка 0.60.0: отметки выпуска нет
+    (b / DS.RELEASE_MARK).write_text(DS.BUNDLE_RELEASE, encoding="utf-8")
+    assert not DS.outdated()
+    (b / DS.RELEASE_MARK).write_text("osr-build-1", encoding="utf-8")
+    assert DS.outdated()

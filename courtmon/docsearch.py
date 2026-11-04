@@ -78,6 +78,22 @@ def available() -> bool:
     return _exe(GUI_EXE).is_file() and _exe(CLI_EXE).is_file()
 
 
+RELEASE_MARK = "release.txt"
+
+
+def installed_release() -> str:
+    """Выпуск установленного компонента (файл release.txt пишется при установке; у ранних установок его нет)."""
+    try:
+        return (bundle_dir() / RELEASE_MARK).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def outdated() -> bool:
+    """Установлен компонент другого выпуска, чем закреплён в этой версии программы."""
+    return available() and installable() and installed_release() != BUNDLE_RELEASE
+
+
 def installable() -> bool:
     """Комплект можно скачать: Windows и закреплённый выпуск."""
     return os.name == "nt" and bool(BUNDLE_SHA256)
@@ -126,6 +142,7 @@ def install(progress=lambda done, total: None, url=None, sha256=None, target=Non
     if target.exists():
         _stop_gui()
         shutil.rmtree(target, ignore_errors=True)
+    (fresh / RELEASE_MARK).write_text(BUNDLE_RELEASE if url == BUNDLE_URL else "custom", encoding="utf-8")
     fresh.rename(target)
     return target
 
