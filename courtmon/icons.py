@@ -8,8 +8,7 @@ Blueprint Icons (Palantir, Apache-2.0), одно семейство на всю 
 Оформление «Современное» использует линейные значки Phosphor Icons (MIT, ph_icons.py) — по своему референсу (Attio);
 в каждом оформлении действует одно семейство значков.
 
-Эмблема: монограмма «М», у которой средняя часть образована галочкой. Буква означает мониторинг,
-галочка означает проверенное дело. Плитка залита единственным акцентным цветом программы."""
+Эмблема: «Da» на графитовой плитке с бордовой полосой (с версии 0.66.0; до неё - монограмма «М» с галочкой)."""
 from .bp_icons import ICONS
 from .cm_icons import ICONS as CM, svg as cm_svg
 
@@ -29,20 +28,46 @@ def icon_svg(name, color=ICON, grid=16):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {grid} {grid}" fill="{color}">{body}</svg>'
 
 
-def logo_svg(badge=None, tile=ACCENT, mark="#FFFFFF"):
-    """Эмблема: скруглённая плитка и монограмма «М» с галочкой. badge — число непросмотренных изменений."""
-    s = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">',
-         f'<rect x="3" y="3" width="58" height="58" rx="14" fill="{tile}"/>',
-         # левая стойка и галочка (короткое плечо вниз, длинное вверх и за пределы правой стойки)
-         f'<path d="M17 46V19l12.5 16.5L47.5 13" fill="none" stroke="{mark}" stroke-width="6.2" '
-         'stroke-linecap="round" stroke-linejoin="round"/>',
-         # правая стойка
-         f'<path d="M45.5 28.5V46" fill="none" stroke="{mark}" stroke-width="6.2" stroke-linecap="round"/>']
+# Эмблема «Da» (вариант 4-C, палитра 4, утверждена 05.11.2026): графитовая плитка, буквы Alice Blue,
+# бордовая полоса внизу. Буквы - контуры Inter ExtraBold (SIL OFL), как в значке языка Дан.
+LOGO_TILE, LOGO_MARK, LOGO_BAND = "#39404B", "#ECF4F7", "#910029"
+_LOGO_D = "M664 0C1117 0 1397 280 1397 745C1397 1210 1117 1490 664 1490H116V0ZM469 302V1188H644C905 1188 1044 1068 1044 745C1044 422 905 302 649 302Z"
+_LOGO_A = "M428 -20C583 -20 691 42 752 157H761V0H1089V759C1089 999 870 1132 592 1132C312 1132 136 1001 92 810L408 769C427 839 492 884 589 884C684 884 741 840 741 763V759C741 690 665 676 476 660C250 641 60 558 60 310C60 89 213 -20 428 -20ZM534 211C450 211 390 251 390 326C390 400 448 444 551 459C616 469 704 484 744 505V398C744 288 651 211 534 211Z"
+
+
+def _mix(a, b, t):
+    a, b = a.lstrip("#"), b.lstrip("#")
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) + (int(b[i:i + 2], 16) - int(a[i:i + 2], 16)) * t):02X}" for i in (0, 2, 4))
+
+
+def logo_svg(badge=None, tile=LOGO_TILE, mark=LOGO_MARK, band=LOGO_BAND, small=False, square=False):
+    """Эмблема «Da». small - упрощённый рисунок для 32 px и меньше (буквы крупнее, без блика);
+    square - на весь квадрат без скругления (значок iPhone и аватар бота: углы скругляет система);
+    badge - число непросмотренных изменений."""
+    k = 0.07517 if small else 0.06711
+    xd, xa = (28.21, 137.22) if small else (38.90, 136.23)
+    base = 172 if small else 160
+    top, bot = _mix(tile, "#FFFFFF", .10), _mix(tile, "#000000", .12)
+    if square:
+        plate = '<rect x="0" y="0" width="256" height="256" fill="url(#bg)"/>'
+        stripe = f'<rect x="0" y="192" width="256" height="64" fill="{band}"/>'
+        edge = ""
+    else:
+        plate = '<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>'
+        stripe = f'<path d="M8 192 H248 a56 56 0 0 1 -56 56 H64 a56 56 0 0 1 -56 -56 Z" fill="{band}"/>'
+        edge = (f'<rect x="9" y="9" width="238" height="238" rx="56" fill="none" stroke="{_mix(tile, "#000000", .35)}" '
+                f'stroke-opacity=".45" stroke-width="{4 if small else 2}"/>')
+    s = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><defs>'
+         f'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{top}"/>'
+         f'<stop offset=".5" stop-color="{tile}"/><stop offset="1" stop-color="{bot}"/></linearGradient></defs>',
+         plate, stripe, edge,
+         f'<path transform="translate({xd} {base}) scale({k} -{k})" d="{_LOGO_D}" fill="{mark}"/>',
+         f'<path transform="translate({xa} {base}) scale({k} -{k})" d="{_LOGO_A}" fill="{mark}"/>']
     if badge:
         txt = "99+" if badge > 99 else str(badge)
-        fs = 17 if len(txt) == 1 else 13.5 if len(txt) == 2 else 10.5
-        s += [f'<circle cx="47" cy="17" r="15" fill="{DANGER}" stroke="#FFFFFF" stroke-width="3"/>',
-              f'<text x="47" y="{17 + fs * 0.36:.1f}" font-family="Segoe UI, Arial, sans-serif" font-weight="700" '
+        fs = 68 if len(txt) == 1 else 54 if len(txt) == 2 else 42
+        s += [f'<circle cx="188" cy="68" r="60" fill="{DANGER}" stroke="#FFFFFF" stroke-width="12"/>',
+              f'<text x="188" y="{68 + fs * 0.36:.1f}" font-family="Segoe UI, Arial, sans-serif" font-weight="700" '
               f'font-size="{fs}" text-anchor="middle" fill="#FFFFFF">{txt}</text>']
     s.append("</svg>")
     return "".join(s)
@@ -103,14 +128,18 @@ def icon(name, color=None, *_ignored):
 def app_icon(badge=None):
     key = ("logo", badge)
     if key not in _cache:
-        _cache[key] = _icon_from(logo_svg(badge=badge), sizes=(16, 20, 24, 32, 48, 64, 128, 256))
+        from PySide6.QtGui import QIcon
+        ic = QIcon()
+        for sz in (16, 20, 24, 32, 48, 64, 128, 256):
+            ic.addPixmap(_pixmap(logo_svg(badge=badge, small=sz <= 32), sz))
+        _cache[key] = ic
     return _cache[key]
 
 
 def logo_pixmap(size=32):
-    """Эмблема в цветах текущего оформления (плитка — акцент, знак — цвет текста на акценте)."""
-    from . import theme
-    return _pixmap(logo_svg(tile=theme.color("accent", ACCENT), mark=theme.color("onAccent", "#FFFFFF")), size)
+    """Эмблема «Da» - одна во всех оформлениях (фирменный знак). Пиксельный размер size; при показе с
+    плотностью 2 (как в полосе и окне «О программе») до 64 px берётся упрощённый рисунок."""
+    return _pixmap(logo_svg(small=size <= 64), size)
 
 
 def save_png(svg, path, size):

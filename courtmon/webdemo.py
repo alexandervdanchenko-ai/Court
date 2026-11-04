@@ -868,7 +868,7 @@ def _handler():
             if p == "/manifest.json":
                 return self._json(200, {"name": "Мониторинг судебных дел - демо", "short_name": "Суды (демо)",
                                         "start_url": "/", "display": "standalone", "background_color": "#f4f6fa",
-                                        "theme_color": "#1f3a5f",
+                                        "theme_color": "#39404B",
                                         "icons": [{"src": "/icon.png", "sizes": "180x180", "type": "image/png"}]})
             if p in ("/icon.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico"):
                 from .web_icon import png
