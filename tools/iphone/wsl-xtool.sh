@@ -16,14 +16,14 @@ die() { printf '\n\033[31mОШИБКА: %s\033[0m\n' "$*"; exit 1; }
 
 prepare() {
     local missing=0
-    for c in usbmuxd idevice_id idevicepair curl; do
+    for c in usbmuxd idevice_id idevicepair curl unzip zip; do
         command -v "$c" >/dev/null 2>&1 || missing=1
     done
     if [ "$missing" = 1 ]; then
         say "Устанавливаю пакеты Linux (usbmuxd, libimobiledevice) - один раз, несколько минут..."
         apt-get update -y || die "не удалось обновить список пакетов Ubuntu (нет интернета в WSL?)"
-        apt-get install -y usbmuxd libimobiledevice-utils curl ca-certificates \
-            || die "не удалось установить пакеты usbmuxd и libimobiledevice-utils"
+        apt-get install -y usbmuxd libimobiledevice-utils curl ca-certificates unzip zip \
+            || die "не удалось установить пакеты usbmuxd, libimobiledevice-utils, unzip и zip"
     fi
     if [ ! -x /usr/local/bin/xtool ] || [ "$arg" = "update" ]; then
         say "Загружаю xtool (последний выпуск с github.com/xtool-org/xtool)..."
