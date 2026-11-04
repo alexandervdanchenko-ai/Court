@@ -176,6 +176,7 @@ class CasesTab(QWidget):
                                  ("Удалить", self.delete_case, "delete"), (None, None, None),
                                  ("Проверить все", self.check_all, "refresh"),
                                  ("Поиск", self.search_cases, "search"),
+                                 ("Поиск по документам", self.doc_search, "search"),
                                  ("ИИ-помощник", self.ai_helper, "ai"), (None, None, None),
                                  ("Папка дела", self.open_folder, "folder"),
                                  ("На сайте суда", self.open_url, "web"),
@@ -215,6 +216,11 @@ class CasesTab(QWidget):
                 tb2.addSeparator(); continue
             a = QAction(icons.icon(icon), text, self); a.setToolTip(text)
             a.triggered.connect(slot); tb2.addAction(a)
+        from . import docsearch
+        if not docsearch.available() and not docsearch.installable():   # компонент недоступен на этой системе
+            for a in tb.actions():
+                if a.text() == "Поиск по документам":
+                    a.setVisible(False)
         if not blocks.block_enabled(db, "ai"):          # блок «ИИ-помощник» отключён — кнопка скрыта
             for a in tb.actions():
                 if a.text() == "ИИ-помощник":
@@ -1290,6 +1296,72 @@ class CasesTab(QWidget):
                                 "будет отключено (вернуть можно кнопкой «Связать с делом…»).") == QMessageBox.Yes:
             CH.unlink(self.db, cid)
             self.refresh()
+
+    def doc_search(self):
+        """Окно «Поиск по документам»: поиск по содержимому материалов всех дел (включая распознанные сканы).
+        Если компонент ещё не установлен - предложить скачать его (с согласия пользователя)."""
+        from . import docsearch
+        if not docsearch.available():
+            if not docsearch.installable():
+                QMessageBox.information(self, "Поиск по документам", "Компонент недоступен в этой версии программы.")
+                return
+            ok = QMessageBox.question(
+                self, "Поиск по документам",
+                "Компонент «Поиск по документам» ещё не установлен.\n\n"
+                f"Он ищет по содержимому всех документов в папках дел, распознаёт сканы на русском языке и "
+                f"даёт Claude полный текст документов. Размер загрузки - около {docsearch.BUNDLE_SIZE_MB} МБ "
+                "(программы, распознавание текста и модель поиска по смыслу), файл проверяется по контрольной "
+                "сумме. Индекс хранится на этом компьютере вне OneDrive; в интернет компонент не обращается.\n\n"
+                "Скачать и установить?")
+            if ok != QMessageBox.Yes:
+                return
+            if not self._install_docsearch():
+                return
+        try:
+            docsearch.open_window(self.db)
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Поиск по документам", str(ex))
+
+    def _install_docsearch(self):
+        import threading
+        from PySide6.QtCore import QEventLoop, QTimer
+        from PySide6.QtWidgets import QProgressDialog
+        from . import docsearch
+        dlg = QProgressDialog("Загрузка компонента «Поиск по документам»…", None, 0, 100, self)
+        dlg.setWindowTitle("Поиск по документам"); dlg.setMinimumDuration(0); dlg.setAutoClose(False)
+        state = {"done": 0, "total": 0, "error": None, "finished": False}
+
+        def work():
+            try:
+                docsearch.install(lambda d, t: state.update(done=d, total=t))
+            except Exception as ex:  # noqa
+                state["error"] = ex
+            state["finished"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        loop = QEventLoop()
+        timer = QTimer(); timer.setInterval(200)
+
+        def tick():
+            if state["total"]:
+                dlg.setValue(int(state["done"] * 100 / state["total"]))
+                dlg.setLabelText(f"Загрузка компонента «Поиск по документам»: "
+                                 f"{state['done'] // 2**20} из {state['total'] // 2**20} МБ")
+            if state["finished"]:
+                timer.stop(); loop.quit()
+        timer.timeout.connect(tick); timer.start()
+        dlg.show(); loop.exec(); dlg.close()
+        if state["error"] is not None:
+            QMessageBox.warning(self, "Поиск по документам", f"Компонент не установлен: {state['error']}")
+            return False
+        try:
+            docsearch.start(self.db)              # папки дел и первый запуск индексатора
+        except Exception:  # noqa
+            pass
+        QMessageBox.information(self, "Поиск по документам",
+                                "Компонент установлен. Первичная индексация папок дел идёт в фоне: распознавание "
+                                "сканов может занять несколько часов, искать можно уже сейчас.")
+        return True
 
     def search_cases(self):
         d = SearchDialog(self.db, self)

@@ -339,6 +339,12 @@ class Service(QObject):
                 fileindex.refresh(db, time_budget=120)
             except Exception as ex:  # noqa
                 botmod.log(f"Индекс поиска по материалам дел: {ex}")
+        try:                                     # «Поиск по документам»: папки дел и запуск индексатора в трее
+            from . import docsearch
+            if docsearch.setting_on(db) and docsearch.available():
+                docsearch.start(db)
+        except Exception as ex:  # noqa
+            botmod.log(f"Поиск по документам: {ex}")
         self.sync_calendar(db)
         from .bot_views import SERVICE_KINDS
         real = [x for x in res.get("changes") or [] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]

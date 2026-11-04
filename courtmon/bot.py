@@ -42,6 +42,7 @@ COMMANDS = [
     ("search", "Поиск на сайтах судов (с капчей)"),
     ("saved", "Сохранённые запросы поиска"),
     ("kp", "Поиск в КонсультантПлюс: /kp ст. 236 ТК РФ"),
+    ("docs", "Поиск по документам дел: /docs приказ об увольнении"),
     ("add", "Добавить дело: /add ссылка | УИД | номер"),
     ("check", "Проверить все дела сейчас"),
     ("mute", "Отключить уведомления в этом чате"),
@@ -56,6 +57,7 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 
 <b>Сохранённые дела</b>
 /find <i>текст</i> — поиск по доверителю, номеру, УИД, суду, сторонам, примечаниям (в личном чате можно просто написать текст)
+/docs <i>текст</i> - поиск по содержимому документов в папках дел, включая распознанные сканы (до 10 результатов)
 /hearings — заседания на неделю; также: <i>сегодня, завтра, месяц, 01.10, 01.10-15.10</i>
 /cases — дела по состоянию (в производстве, приостановлено, рассмотрено, давно не проверялись, все)
 /changes <i>N</i> — изменения за N дней (по умолчанию 1)
@@ -282,7 +284,7 @@ class Bot:
             self.state.pop(cid, None)
             return self.api.send(cid, "Действие отменено.")
         text_modes = ("find", "add", "add_court", "add_client", "search_value", "search_period",
-                      "search_court", "captcha", "save_title", "kp")
+                      "search_court", "captcha", "save_title", "kp", "docs")
         if st and st.get("mode") in text_modes and (not cmd or cmd == "skip"):
             return self.on_state_reply(chat, frm, st, text if not cmd else "/skip")
         if cmd and st:
@@ -305,6 +307,7 @@ class Bot:
             "summary": lambda: self.api.send(cid, summary_text(self.db, with_plan=chat["type"] == "private")),
             "search": lambda: self.cmd_search(cid), "saved": lambda: self.cmd_saved(cid),
             "kp": lambda: self.cmd_kp(cid, arg),
+            "docs": lambda: self.cmd_docs(cid, arg),
             "add": lambda: self.cmd_add(chat, frm, arg), "check": lambda: self.cmd_check(cid),
             "mute": lambda: self.cmd_mute(cid, 1), "unmute": lambda: self.cmd_mute(cid, 0),
             "invite": lambda: self.cmd_invite(cid, frm), "users": lambda: self.cmd_users(cid, frm),
@@ -474,6 +477,14 @@ class Bot:
             self.state[cid] = {"mode": "kp"}
             return self.api.send(cid, bot_consultant.search_text(self.db, ""), force_reply=True)
         self.api.send(cid, bot_consultant.search_text(self.db, arg))
+
+    def cmd_docs(self, cid, arg):
+        """Поиск по содержимому документов в папках дел («Поиск по документам» и опись дел)."""
+        if not arg:
+            self.state[cid] = {"mode": "docs"}
+            return self.api.send(cid, "Что ищем в документах дел? Ответьте на это сообщение: слова или фраза "
+                                      "(например, «приказ об увольнении за прогул»).", force_reply=True)
+        self.api.send(cid, docs_text(self.db, arg))
 
     def cmd_web(self, chat, frm):
         """Адрес веб-версии — только владельцу и только в личном чате (по адресу открывается страница входа)."""
@@ -815,6 +826,8 @@ class Bot:
         mode = st["mode"]
         if mode == "kp":
             self.state.pop(cid, None); return self.cmd_kp(cid, "" if text == "/skip" else text)
+        if mode == "docs":
+            self.state.pop(cid, None); return self.cmd_docs(cid, "" if text == "/skip" else text)
         if mode == "find":
             self.state.pop(cid, None); return self.cmd_find(cid, text)
         if mode == "add":
@@ -1315,3 +1328,26 @@ def broadcast_summary(api, db):
             api.send(chat_id, text if int(chat_id) > 0 else group_text)
         except TgError as ex:
             log(f"Не удалось отправить сводку в {chat_id}: {ex}")
+
+
+def docs_text(db, query, limit=10):
+    """Результаты поиска по документам дел для Telegram (HTML): имя файла, папка дела, фрагмент."""
+    import html
+    from pathlib import Path
+    from . import docsearch
+    try:
+        hits, _engine, _ = docsearch.search_all(db, query, None, limit, time_budget=0)
+    except Exception as ex:  # noqa
+        return f"Поиск по документам недоступен: {html.escape(str(ex))}"
+    if not hits:
+        return f"По запросу «{html.escape(query)}» в документах дел ничего не найдено."
+    lines = [f"<b>Документы дел: «{html.escape(query)}»</b>"]
+    for i, h in enumerate(hits[:limit], 1):
+        p = Path(h["file"])
+        folder = p.parent.name
+        snip = (h.get("snippet") or "").strip()
+        if len(snip) > 220:
+            snip = snip[:219] + "…"
+        lines.append(f"{i}. <b>{html.escape(p.name)}</b> - {html.escape(folder)}"
+                     + (f"\n<i>{html.escape(snip)}</i>" if snip else ""))
+    return "\n\n".join(lines)

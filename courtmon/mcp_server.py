@@ -251,7 +251,8 @@ def t_read_act(db, a):
             r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
     if not r["saved_path"] or not Path(r["saved_path"]).exists():
         raise ValueError("файл акта не сохранён на компьютере: " + (r["url"] or ""))
-    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_of(Path(r["saved_path"])))}
+    path = Path(r["saved_path"])
+    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_or_index(db, path))}
 
 
 def t_case_files(db, a):
@@ -328,9 +329,39 @@ def t_search_files(db, a):
         if not own:
             raise ValueError("к делу не привязана папка материалов (папка в OneDrive); проверьте check_folders")
         folders, ids = own, [c["id"]]
-    upd = fileindex.refresh(db, case_ids=ids, time_budget=int(a.get("time_budget") or 60))
-    hits = fileindex.search(a["query"], folders, int(a.get("limit") or 20))
-    return {"query": a["query"], "results": hits, "index": upd}
+    from . import docsearch
+    budget = int(a.get("time_budget") or 60)
+    upd = fileindex.refresh(db, case_ids=ids, time_budget=budget)
+    hits, engine, _ = docsearch.search_all(db, a["query"], folders, int(a.get("limit") or 20), time_budget=0)
+    return {"query": a["query"], "results": hits, "engine": engine, "index": upd,
+            "hint": "полный текст найденного документа (включая распознанные сканы) - read_document"}
+
+
+def t_read_document(db, a):
+    """Полный текст документа из папок дел постранично: из индекса «Поиск по документам» (сканы уже распознаны),
+    а если документа там ещё нет - извлечением из файла."""
+    from . import docsearch
+    p = Path(a["path"])
+    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
+        raise ValueError("читать можно только файлы документов из папок дел")
+    offset = max(0, int(a.get("offset") or 0))
+    limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
+    if docsearch.setting_on(db) and docsearch.available():
+        try:
+            page = docsearch.read_document(p, offset, limit)
+            page["file"] = str(p)
+            page["note"] = ("текст сканов получен распознаванием (OCR) и может содержать ошибки - цитаты сверяйте "
+                            "с оригиналом")
+            return page
+        except Exception:
+            pass                                  # документа ещё нет в индексе - извлечь из файла
+    if not p.exists() or not p.is_file():
+        raise ValueError("файл не найден")
+    text = _text_of(p)
+    page = text[offset:offset + limit]
+    end = offset + len(page)
+    return {"file": str(p), "offset": offset, "total_chars": len(text), "source": "file",
+            "next_offset": end if end < len(text) else None, "truncated": end < len(text), "text": page}
 
 
 # Файлы, которые читать через инструменты нельзя даже внутри разрешённых папок: база программы и её копии
@@ -375,7 +406,28 @@ def t_read_file(db, a):
         raise ValueError("читать можно только файлы документов из папок дел")
     if not p.exists() or not p.is_file():
         raise ValueError("файл не найден")
-    return {"file": str(p), "text": _cut(_text_of(p))}
+    return {"file": str(p), "text": _cut(_text_or_index(db, p))}
+
+
+def _text_or_index(db, path: Path):
+    """Текст файла; для сканов и изображений, где текста нет, - распознанный текст из «Поиска по документам»."""
+    try:
+        text = _text_of(path)
+    except ValueError:
+        text = ""
+    if len((text or "").strip()) >= 40:
+        return text
+    from . import docsearch
+    if docsearch.setting_on(db) and docsearch.available():
+        try:
+            page = docsearch.read_document(path, 0, MAX_TEXT)
+            if (page.get("text") or "").strip():
+                return page["text"] + ("\n\n[распознанный текст скана (OCR) - цитаты сверяйте с оригиналом]")
+        except Exception:
+            pass
+    if not text:
+        raise ValueError(f"текст из файлов {path.suffix.lower() or 'без расширения'} не извлекается")
+    return text
 
 
 def t_list_gas_appeals(db, a):
@@ -1038,6 +1090,10 @@ TOOLS = [
                      "(case_id/number) или по всем привязанным папкам действующих дел. Перед поиском индекс "
                      "обновляется (time_budget, с).", _s(dict(CASE, query=S, limit=I, time_budget=I), ["query"]),
      t_search_files, True),
+    ("read_document", "Полный текст документа из папки дела постранично (offset, max_chars до 100000): для сканов - "
+                      "уже распознанный текст из индекса «Поиск по документам», без повторного распознавания. Для "
+                      "анализа дела найдите документы (search_files) и читайте их целиком; цитаты из сканов сверяйте "
+                      "с оригиналом.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
     ("list_gas_appeals", "Обращения, поданные через ГАС «Правосудие» (номер, суд, дело, вид, статус).",
      _s({"query": S, "status": S, "limit": I}), t_list_gas_appeals, True),
     ("list_mos_lk", "Личный кабинет mos-gorsud.ru: поданные документы (kind=docs) или ходатайства об ознакомлении "

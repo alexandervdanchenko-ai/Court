@@ -126,6 +126,8 @@ def main():
     previous_crash = actionlog.setup(app_dir())
     actionlog.install_qt(app)
     app.aboutToQuit.connect(actionlog.shutdown)
+    from courtmon import docsearch
+    app.aboutToQuit.connect(docsearch.stop)     # канал к индексу; сам индексатор продолжает работать в трее
     QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
     server = QLocalServer()
     server.listen(SERVER_NAME)
