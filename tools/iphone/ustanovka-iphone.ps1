@@ -139,7 +139,11 @@ if (-not $busid) {
     Fail "iPhone не найден среди USB-устройств. Проверьте кабель (лучше оригинальный) и что экран разблокирован."
 }
 Write-Host "iPhone на USB: $busid"
-& $Usbipd bind --busid $busid 2>$null | Out-Null
+# Уже переданное в WSL устройство (прошлая попытка, ручная передача) сначала возвращается Windows:
+# иначе attach отвечает «already attached to a client», а связь с телефоном может остаться зависшей.
+& $Usbipd detach --busid $busid 2>$null | Out-Null
+# «already shared» при повторном bind - не ошибка: вывод не показывается.
+& $Usbipd bind --busid $busid *>$null
 $attached = $false
 for ($i = 0; $i -lt 6 -and -not $attached; $i++) {
     & $Usbipd attach --wsl --busid $busid
