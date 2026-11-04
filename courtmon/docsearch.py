@@ -35,9 +35,9 @@ MCP_TIMEOUT = 60
 # Комплект - выпуск открытого репозитория index_osr, собранный GitHub Actions. Он скачивается программой по
 # согласию пользователя (кнопка «Поиск по документам») и проверяется по SHA-256, закреплённой здесь: файл с
 # другой суммой не устанавливается.
-BUNDLE_RELEASE = "osr-build-4"
+BUNDLE_RELEASE = "osr-build-5"
 BUNDLE_ASSET = "index_osr-windows-x64.zip"
-BUNDLE_SHA256 = "8297008d2cd2123d21b3a4e0c5d785d761341a3e94c0a55291a51d9786dbed32"
+BUNDLE_SHA256 = "0627b559499e0a4a098dede367f033f5487c697a8b127a0263e1edbc733ea1d8"
 BUNDLE_URL = (f"https://github.com/alexandervdanchenko-ai/index_osr/releases/download/{BUNDLE_RELEASE}/"
               f"{BUNDLE_ASSET}")
 BUNDLE_SIZE_MB = 520
