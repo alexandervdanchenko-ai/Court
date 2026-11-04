@@ -43,14 +43,95 @@ prepare() {
     fi
     xtool --help >/dev/null 2>&1 || die "xtool не запускается"
     echo "xtool готов."
+    build_usbmuxd
+}
+
+# Служба usbmuxd с исправлением для WSL. Передача USB через usbipd теряет пустые пакеты (ZLP),
+# которые обязательны после блока длиной, кратной 512 байтам; usbmuxd шлёт блоки по 49152 байта,
+# и телефон зависает на первом же файле больше ~48 КБ (установка встаёт на «Connecting 100%»).
+# Собирается из исходников libimobiledevice с правкой: такие блоки отправляются двумя частями.
+# Ставится в /usr/local, пакеты Ubuntu не трогаются. Собирается один раз (отметка - MARK).
+USBMUXD=/usr/local/sbin/usbmuxd
+MARK=/usr/local/share/courtmonitor-usbmuxd-nozlp
+build_usbmuxd() {
+    [ -x "$USBMUXD" ] && [ -f "$MARK" ] && return 0
+    say "Собираю службу usbmuxd с исправлением для WSL - один раз, 3-5 минут..."
+    apt-get install -y build-essential autoconf automake libtool-bin pkg-config git \
+        libusb-1.0-0-dev libssl-dev >/dev/null || die "не удалось установить инструменты сборки"
+    local src=/opt/libimobiledevice-src name log
+    mkdir -p "$src"
+    for name in libplist libimobiledevice-glue usbmuxd; do
+        log="/tmp/build-$name.log"
+        rm -rf "$src/$name"
+        git clone --depth 1 "https://github.com/libimobiledevice/$name" "$src/$name" >"$log" 2>&1 \
+            || { tail -20 "$log"; die "не удалось загрузить $name"; }
+        if [ "$name" = usbmuxd ]; then
+            python3 - "$src/usbmuxd/src/device.c" <<'PY' || die "не удалось внести исправление в usbmuxd"
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = """		res = send_tcp(conn, TH_ACK, conn->ob_buf, size);
+		if(res < 0) {
+			connection_teardown(conn);
+			return;
+		}
+		conn->tx_seq += size;
+	}"""
+new = """		/* CourtMonitor: no transfer whose length is a multiple of 512 (needs a ZLP, lost over usbip). */
+		int hdrlen = ((conn->dev->version < 2) ? 8 : (int)sizeof(struct mux_header)) + (int)sizeof(struct tcphdr);
+		int first = size;
+		if (size > 1 && ((hdrlen + size) % 512) == 0)
+			first = size - 1;
+		res = send_tcp(conn, TH_ACK, conn->ob_buf, first);
+		if(res < 0) {
+			connection_teardown(conn);
+			return;
+		}
+		conn->tx_seq += first;
+		if (first < size) {
+			res = send_tcp(conn, TH_ACK, conn->ob_buf + first, size - first);
+			if(res < 0) {
+				connection_teardown(conn);
+				return;
+			}
+			conn->tx_seq += size - first;
+		}
+	}"""
+if old not in s:
+    sys.exit("pattern not found")
+open(p, "w").write(s.replace(old, new))
+PY
+        fi
+        local opts=""
+        case "$name" in
+            libplist) opts="--without-cython" ;;
+            usbmuxd) opts="--without-preflight --without-systemd" ;;
+        esac
+        ( cd "$src/$name" && ./autogen.sh --prefix=/usr/local $opts && make -j"$(nproc)" && make install ) >>"$log" 2>&1 \
+            || { tail -30 "$log"; die "не удалось собрать $name"; }
+        ldconfig
+    done
+    [ -x "$USBMUXD" ] || die "после сборки нет $USBMUXD"
+    mkdir -p "$(dirname "$MARK")" && touch "$MARK"
+    echo "usbmuxd с исправлением готова: $("$USBMUXD" --version)"
+}
+
+start_usbmuxd() {
+    # Только исправленная служба: стандартная из Ubuntu зависает на передаче приложения.
+    if pgrep -x usbmuxd >/dev/null 2>&1; then
+        local exe; exe="$(readlink -f /proc/"$(pgrep -x usbmuxd | head -1)"/exe 2>/dev/null)"
+        [ "$exe" = "$USBMUXD" ] && return 0
+        pkill -x usbmuxd; sleep 2
+    fi
+    [ -x "$USBMUXD" ] || build_usbmuxd
+    "$USBMUXD" -U root || die "не запускается usbmuxd"
+    sleep 2
 }
 
 install_ipa() {
     local ipa="$arg" udid="" i
     [ -f "$ipa" ] || die "не найден файл приложения: $ipa"
 
-    pgrep -x usbmuxd >/dev/null 2>&1 || usbmuxd -U usbmux 2>/dev/null || usbmuxd -U root \
-        || die "не запускается usbmuxd"
+    start_usbmuxd
 
     say "Жду iPhone (кабель подключён, экран разблокирован)..."
     for i in $(seq 1 30); do
