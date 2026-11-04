@@ -245,7 +245,7 @@ def test_all_themes_build():
             left = set(re.findall(r"@(\w+)@", s)) - {"ARROW", "CHECK", "PART", "STARS",
                                                     "SWON", "SWONH", "SWOFF", "SWOFFH", "SWDIS", "SWONDIS"}
             assert not left, (k, left)
-    assert theme.normalize("seal") == "brand" and theme.normalize("нет такого") == theme.DEFAULT == "navy"
+    assert theme.normalize("seal") == "brand" and theme.normalize("нет такого") == theme.DEFAULT == "burgundy"
 
 
 def test_cm_icon_family():

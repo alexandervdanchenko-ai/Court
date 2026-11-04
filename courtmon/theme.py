@@ -899,8 +899,8 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["navy", "orange", "graphite_red", "tech_blue", "burgundy", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
-DEFAULT = "navy"       # основное оформление с версии 0.58.0
+ORDER = ["burgundy", "navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+DEFAULT = "burgundy"   # основное оформление с версии 0.65.0 («Бордо с графитом», палитра 4); до него - «navy»
 _current = "brand"
 _P = _palette(PALETTE)
 

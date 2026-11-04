@@ -142,11 +142,11 @@ def main():
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
-    # 0.58.0: основное оформление — «CourtMonitor» (синий с золотом); прежнее основное «Фирменное» один раз
-    # заменяется на новое (вернуть его можно в меню «Оформление» в строке состояния)
-    if not db.get_setting("theme_navy_switched", "") and db.get_setting("theme", "") in ("", "brand"):
-        db.set_setting("theme", "navy")
-    db.set_setting("theme_navy_switched", "1")
+    # 0.65.0: основное оформление — «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,
+    # «синий с золотом» до 0.65.0) один раз заменяются на новое (вернуть прежнее можно в меню «Оформление»)
+    if not db.get_setting("theme_burgundy_switched", "") and db.get_setting("theme", "") in ("", "brand", "navy"):
+        db.set_setting("theme", "burgundy")
+    db.set_setting("theme_burgundy_switched", "1")
     theme.apply(app, setting(db, "theme"))
     actionlog.set_theme(setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
