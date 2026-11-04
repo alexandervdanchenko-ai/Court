@@ -581,6 +581,40 @@ QPushButton.tpLink:hover { background: #DCEEFF; color: #123B73; }
 QProgressBar::chunk { background: #3BA7FF; }
 """),
 
+    # «Бордо с графитом» — палитра от 05.11.2026: Alice Blue #ECF4F7, Charcoal #39404B, Burgundy #910029.
+    # Графит — полоса, главное действие, текст; бордо — единственный акцент (черта под полосой и вкладкой,
+    # скорые заседания, «Анализ дела»); фон — холодный светлый Alice Blue, таблицы и карточки — белые.
+    # Удаление — белая кнопка с бордовым контуром, чтобы не совпасть с бордовой «Анализ дела».
+    "burgundy": dict(title="Бордо с графитом", dark=False, font=SEGOE, r1="8px", r2="12px", pal={
+        "accent": "#39404B", "accentHover": "#4A525F", "accentPress": "#262B33", "accentText": "#39404B",
+        "onAccent": "#FFFFFF", "canvas": "#ECF4F7", "surface": "#FFFFFF", "raised": "#F5F9FB", "pane": "#E1EBEF",
+        "paneHover": "#D3E0E6", "text": "#2A3039", "text2": "#39404B", "muted": "#5E6774", "subtle": "#97A0AB",
+        "line": "#CBD6DC", "line2": "#E3EBEF", "inputBorder": "#BFCBD2", "sel": "#D6E2E8", "selText": "#2A3039",
+        "focus": "#910029", "icon": "#39404B", "warning": "#910029", "warningText": "#910029",
+        "gold": "#910029", "onGold": "#FFFFFF", "danger": "#910029", "dangerText": "#910029",
+        "tooltipBg": "#39404B", "tooltipText": "#ECF4F7"},
+        extra="""
+QFrame#brandbar { background: #39404B; border: none; border-bottom: 3px solid #910029; }
+QLabel#brandTitle { color: #ECF4F7; }
+QPushButton#brandAuthor { color: #AEB6C0; background: transparent; border: none; }
+QPushButton#brandAuthor:hover { color: #ECF4F7; background: transparent; border: none; }
+QFrame#brandbar QPushButton.stat { background: #4A525F; color: #ECF4F7; }
+QFrame#brandbar QPushButton.statWarn { background: #910029; color: #FFFFFF; }
+QTabBar { background: #FFFFFF; }
+QTabBar::tab:hover { color: #910029; }
+QTabBar::tab:selected { color: #2A3039; border-bottom: 3px solid #910029; font-weight: 600; }
+QPushButton.danger { background: #FFFFFF; color: #910029; border: 1px solid #910029; }
+QPushButton.danger:hover { background: #F8E8EC; }
+QPushButton.danger:pressed { background: #F0D2DA; }
+QToolButton#dangerAction:hover { background: #F8E8EC; color: #910029; }
+QHeaderView, QHeaderView::section, QTableView QTableCornerButton::section { background: #F5F9FB; color: #39404B; }
+QGroupBox::title { color: #910029; }
+QLabel.tpHeader, QLabel.tpHeaderMain { color: #910029; }
+QFrame#taskpane { background: #E1EBEF; }
+QPushButton.tpLink:hover { background: #D3E0E6; }
+QProgressBar::chunk { background: #910029; }
+"""),
+
     # «Современное». Фиксация референса (методика design-reference-lock):
     # основное направление — Attio (карточка стиля Refero «Precision Digital Toolkit»): белый фон, монохром «чернил»,
     # разделение тонкими рамками, цвет только для взаимодействия и статусов, шрифт Inter;
@@ -865,7 +899,7 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+ORDER = ["navy", "orange", "graphite_red", "tech_blue", "burgundy", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
 DEFAULT = "navy"       # основное оформление с версии 0.58.0
 _current = "brand"
 _P = _palette(PALETTE)
