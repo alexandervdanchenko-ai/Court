@@ -61,13 +61,63 @@ def _analyze_acts(db, c, card, session, port):
         acts_with_analysis.append((act, analysis))
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
-        if db.arb_act_known(cid, act.ext_id) or not act.url:
+        known = db.arb_act_known(cid, act.ext_id)
+        if not act.url or (known and _arb_saved(db, cid, act.ext_id)):
             continue
         try:
             saved[act.ext_id] = str(kad.download_act(session, act, folder, port))
+            if known:                        # акт уже в реестре, но в прошлый раз не скачался - докачан
+                db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
+                                (saved[act.ext_id], cid, act.ext_id))
+                db.conn.commit()
         except kad.KadError as ex:
-            changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
+            if not known:                    # об ошибке - один раз; повторные попытки - молча при каждой проверке
+                changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
     return acts_with_analysis, appt_list, saved, changes
+
+
+def _arb_saved(db, cid, ext_id):
+    r = db.conn.execute("SELECT saved_path FROM arb_acts WHERE case_id = ? AND ext_id = ?", (cid, ext_id)).fetchone()
+    return bool(r and r["saved_path"])
+
+
+def _event_of(ev: kad.ArbEvent):
+    """Запись хронологии КАД -> событие дела (таблица events, как у судов общей юрисдикции)."""
+    from .sudrf import Event
+    name = f"{ev.kind}: {ev.text}" if (ev.kind and ev.text) else (ev.text or ev.kind)
+    res = [ev.who] if ev.who else []
+    if ev.hearing_date:
+        res.append(f"заседание {ev.hearing_date}" + (f" {ev.hearing_time}" if ev.hearing_time else ""))
+    return Event(name=name, date=ev.date, time="", place=ev.hearing_place, result="; ".join(res), basis=ev.instance)
+
+
+def _parties_text(card):
+    return "; ".join(f"{role}: {name}" for role, name, _inn in card.parties)
+
+
+def _apply_events(db, c, card, first_load):
+    """Хронология, судья и участники из карточки КАД. Возвращает изменения [(вид, текст)]."""
+    cid = c["id"]
+    out = []
+    for ev in reversed(card.events):            # от старых записей к новым - как на сайтах судов
+        if db.add_event(cid, _event_of(ev)) and not first_load:
+            if ev.hearing_date:
+                out.append((M.KIND_HEARING, f"{ev.instance}: заседание {ev.hearing_date} {ev.hearing_time}"
+                            f"{', ' + ev.hearing_place if ev.hearing_place else ''} ({ev.text or ev.kind})".strip()))
+            else:
+                out.append((M.KIND_EVENT_NEW, f"{ev.instance}: {ev.date} {ev.kind}: {ev.text}".strip()))
+    db.conn.commit()
+    keys = c.keys() if hasattr(c, "keys") else []
+    if card.judge and card.judge != ((c["judge"] if "judge" in keys else "") or ""):
+        db.update_case_fields(cid, judge=card.judge)
+        if not first_load and "judge" in keys and c["judge"]:
+            out.append((M.KIND_JUDGE, f"Судья: {c['judge']} -> {card.judge}"))
+    pt = _parties_text(card)
+    if pt and pt != (c["parties"] or ""):
+        db.update_case_fields(cid, parties=pt)
+        if not first_load and c["parties"]:
+            out.append((M.KIND_PARTIES, f"Участники дела изменились: {pt}"))
+    return out
 
 
 def _client_names(db, c):
@@ -92,7 +142,9 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     передать готовыми (для проверок без сети)."""
     cid = c["id"]
     changes = []
-    first_load = not db.arb_subcases(cid) and not db.arb_acts(cid)
+    first_events = not db.events(cid)
+    first_load = not db.arb_subcases(cid) and not db.arb_acts(cid) and first_events
+    changes += _apply_events(db, c, card, first_load or first_events)
 
     saved = {}
     if acts_with_analysis is None:
@@ -103,7 +155,6 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
 
     # сопоставление всех заседаний календаря с определениями
     kad.match_calendar_to_acts(card.calendar, appt_list)
-    unknown = [h for h in card.calendar if h.subject == "предмет не установлен"]
 
     # сборка обособленных споров (по банкротному делу - ВСЕ, не только с участием доверителя)
     groups = kad.group_acts_into_subcases(acts_with_analysis)
@@ -138,18 +189,21 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
             changes.append((M.KIND_ARB_ACT, f"Опубликован судебный акт «{act.name}»"
                             + (f" от {act.date}" if act.date else "") + " - сохранён в папку дела"))
 
-    # ближайшее заседание дела
+    # ближайшее заседание дела; в журнал - только когда оно изменилось (иначе запись при каждой проверке)
     future = sorted([h for h in card.calendar if _future(h)], key=lambda h: (_iso(h.date), h.time))
     if future:
         nf = future[0]
         subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
-        db.update_case_fields(cid, next_hearing=f"{_iso(nf.date)} {nf.time}".strip())
-        if not first_load:
-            changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {nf.time} ({subj})"))
-
-    if unknown and not first_load:
-        changes.append((M.KIND_ARB_UNKNOWN, f"Заседаний без найденного определения: {len(unknown)} "
-                        "(предмет не установлен - определение ещё не опубликовано)"))
+        nh = f"{_iso(nf.date)} {nf.time}".strip()
+        if nh != (c["next_hearing"] or ""):
+            db.update_case_fields(cid, next_hearing=nh)
+            if not first_load:
+                changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {nf.time}"
+                                f"{', ' + nf.place if nf.place else ''}"
+                                f"{' (' + nf.instance + ')' if nf.instance else ''}"))
+                if subj == "предмет не установлен":
+                    changes.append((M.KIND_ARB_UNKNOWN, f"Предмет заседания {nf.date} не установлен - "
+                                    "определение о назначении ещё не опубликовано или не разобрано"))
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
     if card.court:
@@ -163,8 +217,12 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     db.update_case_fields(cid, **fields)
 
     if first_load:
-        changes.append((M.KIND_FIRST, f"Сведения о деле загружены из КАД: обособленных споров - {len(groups)}, "
-                        f"заседаний в календаре - {len(card.calendar)}"))
+        changes.append((M.KIND_FIRST, f"Сведения о деле загружены из КАД: записей хронологии - {len(card.events)}, "
+                        f"судебных актов - {len(card.acts)}, заседаний - {len(card.calendar)}, "
+                        f"обособленных споров - {len(groups)}"))
+    elif first_events and card.events:
+        changes.append((M.KIND_INFO, f"Хронология дела загружена из КАД: записей - {len(card.events)}, "
+                        f"заседаний - {len(card.calendar)}"))
 
     for kind_, text in changes:
         db.add_change(cid, text, kind_)

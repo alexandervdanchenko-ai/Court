@@ -176,6 +176,10 @@ def t_get_case(db, a):
     d["acts"] = [_clean({"act_id": r["id"], "name": r["name"], "file": r["saved_path"], "url": r["url"],
                          "detected_at": r["detected_at"]})
                  for r in db.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (c["id"],))]
+    # арбитражные дела (КАД): акты хранятся в отдельном реестре arb_acts
+    d["acts"] += [_clean({"arb_act_id": r["id"], "name": r["name"], "date": r["act_date"], "file": r["saved_path"],
+                          "detected_at": r["detected_at"]})
+                  for r in db.conn.execute("SELECT * FROM arb_acts WHERE case_id = ? ORDER BY id", (c["id"],))]
     ga = db.conn.execute("SELECT * FROM gas_appeals WHERE case_id = ? ORDER BY id DESC", (c["id"],)).fetchall()
     if ga:
         d["gas_appeals"] = [_clean({"number": r["number"], "date": r["reg_date"], "kind": r["kind"], "status": r["status"]})

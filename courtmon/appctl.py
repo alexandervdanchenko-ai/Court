@@ -76,17 +76,32 @@ def processes():
     if os.name != "nt":
         return []
     try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CourtMonitor.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=15,
+        raw = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CourtMonitor.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, timeout=15,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except (OSError, subprocess.SubprocessError):
         return []
+    out = _console_text(raw)
     rows = []
     for line in out.splitlines():
         parts = [p.strip('"') for p in line.split('","')]
         if len(parts) >= 5 and parts[0].lower().startswith("courtmonitor"):
-            rows.append({"pid": int(parts[1]) if parts[1].isdigit() else parts[1], "memory": parts[4].strip('"')})
+            rows.append({"pid": int(parts[1]) if parts[1].isdigit() else parts[1],
+                         "memory": parts[4].strip('"').replace("\xa0", " ").replace(" ", " ")})
     return rows
+
+
+def _console_text(raw: bytes) -> str:
+    """Вывод консольной программы Windows (tasklist) — в кодировке OEM (cp866), а не ANSI (cp1251): при чтении
+    как ANSI «КБ» превращается в «ЉЃ», а неразрывный пробел-разделитель тысяч — в «я»."""
+    if isinstance(raw, str):
+        return raw
+    for enc in ("oem", "cp866"):
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", "replace")
 
 
 def _latest(db):

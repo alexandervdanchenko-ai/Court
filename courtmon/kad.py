@@ -28,6 +28,47 @@ CAPTCHA_JS = ("(function(){var m=document.querySelector('.b-pravocaptcha-modal_w
               "return !!(m && m.offsetParent !== null) && !document.querySelector('.js-case-header-case_num');})()")
 
 
+# Раскрытие хронологии в окне браузера: по умолчанию записи производств не загружены (заголовки свёрнуты),
+# а длинная хронология разбита на страницы. Сценарий раскрывает каждое производство, листает страницы
+# стрелкой «→» и возвращает HTML всех записей .b-chrono-item (сверено на сохранённых страницах КАД).
+EXPAND_JS = r"""(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const count = () => document.querySelectorAll('.b-chrono-item').length;
+  const heads = [...document.querySelectorAll('.js-chrono-item-header')]
+    .filter(h => !h.classList.contains('b-chrono-item-header--vks') && h.querySelector('.b-case-instance'));
+  for (const h of heads) {
+    if (h.classList.contains('b-chrono-item-header-expanded')) continue;
+    (h.querySelector('.js-collapse') || h).click();
+    for (let i = 0; i < 40 && !h.classList.contains('b-chrono-item-header-expanded'); i++) await sleep(250);
+  }
+  let last = -1;
+  for (let i = 0; i < 40; i++) { const n = count(); if (n === last && n > 0) break; last = n; await sleep(500); }
+  const keep = new Map();
+  const add = () => document.querySelectorAll('.b-chrono-item').forEach(e => keep.set(e.outerHTML, 1));
+  add();
+  const pagers = document.querySelectorAll('.js-chrono-pagination').length;
+  for (let p = 0; p < pagers; p++) {
+    for (let page = 0; page < 40; page++) {
+      const pg = document.querySelectorAll('.js-chrono-pagination')[p];
+      if (!pg) break;
+      const cont = pg.closest('.js-chrono-items-container') || document;
+      const first = () => { const f = cont.querySelector('.b-chrono-item'); return f ? f.outerHTML : ''; };
+      const arrows = pg.querySelectorAll('.js-chrono-pagination-pager-item--arrow');
+      const next = arrows[arrows.length - 1];
+      if (!next || next.classList.contains('disabled') || next.classList.contains('g-hidden')) break;
+      const before = first();
+      (next.querySelector('a') || next).click();
+      let changed = false;
+      for (let i = 0; i < 32; i++) { await sleep(250); if (first() !== before) { changed = true; break; } }
+      if (!changed) break;
+      await sleep(300);
+      add();
+    }
+  }
+  return [...keep.keys()].join('');
+})()"""
+
+
 class KadError(Exception):
     pass
 
@@ -110,6 +151,22 @@ class ArbHearing:
 
 
 @dataclass
+class ArbEvent:
+    """Запись хронологии карточки (.b-chrono-item): документ, событие или поступившее ходатайство."""
+    date: str = ""        # ДД.ММ.ГГГГ
+    kind: str = ""        # вид записи («Определение», «Ходатайства», «Информация о принятом судебном акте»)
+    text: str = ""        # содержание («Об отложении судебного разбирательства»)
+    who: str = ""         # судья (судьи) или подавшее документ лицо
+    instance: str = ""    # производство (суд и инстанция)
+    instance_id: str = ""
+    hearing_date: str = ""   # «Дата и время судебного заседания» в записи
+    hearing_time: str = ""
+    hearing_place: str = ""
+    url: str = ""         # ссылка на PDF, если документ опубликован
+    ext_id: str = ""      # идентификатор документа в КАД (data-id), если есть
+
+
+@dataclass
 class ArbCard:
     url: str = ""
     card_id: str = ""
@@ -119,7 +176,9 @@ class ArbCard:
     parties: list = field(default_factory=list)   # (роль, наименование, ИНН)
     acts: list = field(default_factory=list)       # [ArbAct]
     calendar: list = field(default_factory=list)   # [ArbHearing] - все заседания дела
-    instances: list = field(default_factory=list)  # перечень инстанций в одной карточке
+    instances: list = field(default_factory=list)  # перечень производств в одной карточке: {id, label, court, ...}
+    events: list = field(default_factory=list)     # [ArbEvent] - полная хронология (все страницы)
+    judge: str = ""                                # судья основного производства (суд по номеру дела)
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -149,15 +208,27 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
         ok = tab.wait(READY_JS, 30)
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
         if ok and "kad.arbitr.ru" in (html or "") and not tab.eval(CAPTCHA_JS):
-            return html
+            return _with_chrono(tab, html)
         captcha = tab.eval(CAPTCHA_JS)
     if not captcha:
         return html
     with ch.tab(url, url) as t:                 # проверку браузера/капчу проходит только человек
         t.call("Page.bringToFront")
         if t.wait(READY_JS, visible_wait):
-            return t.eval("document.documentElement.outerHTML", timeout=30) or ""
+            return _with_chrono(t, t.eval("document.documentElement.outerHTML", timeout=30) or "")
     raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы и повторите")
+
+
+def _with_chrono(tab, html):
+    """Дописывает к странице записи хронологии всех производств и всех страниц (EXPAND_JS)."""
+    try:
+        extra = tab.eval(EXPAND_JS, timeout=150) or ""
+    except Exception:  # noqa - без раскрытия остаются заголовки производств, проверка не прерывается
+        extra = ""
+    if not extra:
+        return html
+    block = '<div id="cm-chrono-all" style="display:none">' + extra + "</div>"
+    return html.replace("</body>", block + "</body>") if "</body>" in html else html + block
 
 
 def fetch(session, url, port=None):
@@ -199,14 +270,46 @@ def _doc_id(href: str) -> str:
     return m.group(1) if m else ""
 
 
+def _txt(el):
+    return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip() if el is not None else ""
+
+
+_HEARING_RE = re.compile(r"(\d{2}\.\d{2}\.\d{4})(?:\s*,\s*(\d{1,2}:\d{2}))?\s*,?\s*(.*)$")
+
+
+def _hearing_parts(text):
+    """«21.09.2026, 15:20, ЗАЛ 4» / «17.11.2026, 15:30 , Зал судебных заседаний № 11021» -> (дата, время, зал)."""
+    m = _HEARING_RE.search(text or "")
+    if not m:
+        return "", "", ""
+    t = m.group(2) or ""
+    if t:
+        h, mi = t.split(":")
+        t = f"{int(h):02d}:{mi}"
+    place = re.sub(r"^[\s,]+|[\s,]+$", "", m.group(3) or "")
+    return m.group(1), t, place
+
+
+def _short_judge(name):
+    """«Бубнова Н. Л.» -> «Бубнова Н.Л.» (как на сайтах судов общей юрисдикции)."""
+    return re.sub(r"([А-ЯЁA-Z])\.\s+(?=[А-ЯЁA-Z]\.)", r"\1.", (name or "").strip())
+
+
 def parse_card(html: str, url: str) -> ArbCard:
-    """Разбор HTML карточки дела КАД (kad.arbitr.ru/Card/<id>). Разметка сверена на сохранённых
-    страницах карточек: номер дела - в .js-case-header-case_num; признак банкротства - по тексту
-    шапки .b-case-header; стороны - в таблице участников (классы столбцов plaintiffs/defendants/
-    third/others; ИНН в КАД часто скрыт - «Данные скрыты»); опубликованные акты - в элементах
-    .b-chrono-item-header (инстанция в .l-col strong, дата публикации в .b-reg-date, результат и
-    ссылка на PDF в h2.b-case-result a). Даты будущих заседаний сайт в карточке не показывает - они
-    берутся из текста определений при их разборе."""
+    """Разбор HTML карточки дела КАД (kad.arbitr.ru/Card/<id>). Разметка сверена на сохранённых страницах
+    живой карточки (дело А40-366112/2025, ноябрь 2026):
+    - номер - .js-case-header-case_num; признак банкротства - текст шапки .b-case-header;
+    - стороны - таблица участников (столбцы plaintiffs/defendants/third/others; у банкротного дела это
+      «Кредиторы (заявители)» и «Должники»);
+    - производства - заголовки .b-chrono-item-header (data-id; инстанция в .l-col strong, суд в
+      .instantion-name, итоговый акт в h2.b-case-result a, «Следующее заседание: ...» в .b-instanceAdditional).
+      В одной карточке бывают разные производства одного номера (например, заявления о компенсации за
+      нарушение разумного срока в АС округа) - каждое помечается своим судом и датой итога;
+    - хронология - .b-chrono-item (data-instance_id, data-date, data-id документа): вид (.case-type), судья
+      или заявитель (.case-subject), содержание (.b-case-result-text, ссылка на PDF), «Дата и время
+      судебного заседания» (.additional-info). Хронология многостраничная: окно браузера программы
+      раскрывает все производства и все страницы (EXPAND_JS) и дописывает записи в конец страницы;
+    - «Электронное дело» - .b-case-chrono-ed-item: опубликованные акты со ссылками на PDF."""
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html or "", "html.parser")
     card = ArbCard(url=url, card_id=card_id_from_url(url))
@@ -233,37 +336,145 @@ def parse_card(html: str, url: str) -> ArbCard:
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
 
     # стороны (роль, наименование, ИНН); имя берём из ссылки участника, адрес/«Данные скрыты» отбрасываем
+    roles = dict(_PARTY_ROLES)
+    if card.is_bankruptcy:
+        roles.update({"plaintiffs": "Кредитор (заявитель)", "defendants": "Должник"})
     seen = set()
-    for role_cls, label in _PARTY_ROLES.items():
-        for td in soup.select(f"td.{role_cls}"):
+    for role_cls, label in roles.items():
+        for td in soup.select(f"tbody td.{role_cls}, tr td.{role_cls}"):
             for a in td.select("li a"):
                 name = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
-                if name and (label, name) not in seen:
-                    seen.add((label, name))
+                if name and name not in seen:
+                    seen.add(name)
                     card.parties.append((label, name, ""))
 
-    # опубликованные судебные акты (хронология)
+    # производства (заголовки хронологии); заголовок вкладки «Онлайн-заседания» (--vks) - не производство
+    inst_by_id = {}
     for item in soup.select(".b-chrono-item-header"):
+        if "b-chrono-item-header--vks" in (item.get("class") or []) or not item.select_one(".b-case-instance"):
+            continue
         inst_el = item.select_one(".l-col strong")
-        instance = inst_el.get_text(strip=True) if inst_el else ""
-        date = ""
+        instance = _txt(inst_el)
+        court_ = _txt(item.select_one(".instantion-name")) or card.court
         de = item.select_one(".b-reg-date")
-        if de:
-            md = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", de.get_text(" ", strip=True))
-            if md:
-                date = md.group(0)
+        md = re.search(r"\d{2}\.\d{2}\.\d{4}", _txt(de))
+        date = md.group(0) if md else ""
         link = item.select_one("h2.b-case-result a[href]")
         href = link["href"] if link and link.has_attr("href") else ""
         if href.startswith("/"):
             href = BASE + href
-        result = link.get_text(" ", strip=True) if link else ""
-        kind = _act_type_from_url(href)
-        name = f"{kind}: {result}" if (result and kind != "Судебный акт") else (result or kind)
-        ext = _doc_id(href) or (date + "|" + result)[:60]
+        result = _txt(link)
+        iid = item.get("data-id") or f"i{len(inst_by_id)}"
+        rec = {"id": iid, "instance": instance, "court": court_, "date": date, "result": result, "url": href,
+               "next": ""}
+        nxt = item.select_one(".b-instanceAdditional")
+        if nxt:
+            rec["next"] = re.sub(r"^\s*Следующее заседание:\s*", "", _txt(nxt))
+        inst_by_id[iid] = rec
+        card.instances.append(rec)
         if href or result:
-            card.acts.append(ArbAct(ext_id=ext, name=name, date=date, url=href, instance=instance))
+            kind = _act_type_from_url(href)
+            name = f"{kind}: {result}" if (result and kind != "Судебный акт") else (result or kind)
+            ext = _doc_id(href) or (date + "|" + result)[:60]
+            rec["act"] = ArbAct(ext_id=ext, name=name, date=date, url=href, instance=instance)
+            card.acts.append(rec["act"])
+    # подписи производств: суд + инстанция; одинаковые (два производства в АС округа) различаются датой итога
+    labels = {}
+    for rec in card.instances:
+        base = f"{rec['court']}, {rec['instance'].lower()}" if rec["instance"] else rec["court"]
+        labels.setdefault(base, []).append(rec)
+    for base, recs in labels.items():
+        for rec in recs:
+            if len(recs) > 1 and rec["date"]:
+                rec["label"] = f"{base} (итог {rec['date']})"
+            elif len(recs) > 1 and not rec["result"]:
+                rec["label"] = f"{base} (в производстве)"
+            else:
+                rec["label"] = base
+            if rec.get("act") is not None:
+                rec["act"].instance = rec["label"]
+
+    # хронология (все страницы, если окно браузера их раскрыло); дубли страниц отбрасываются
+    seen_ev = set()
+    known_acts = {a.ext_id for a in card.acts}
+    for it in soup.select(".b-chrono-item"):
+        iid = it.get("data-instance_id") or ""
+        date = (it.get("data-date") or "").strip() or _txt(it.select_one(".case-date"))
+        kind = _txt(it.select_one(".case-type"))
+        res = it.select_one(".b-case-result-text")
+        if res is not None:
+            for hidden in res.select(".g-valid_sign"):
+                hidden.decompose()
+        text = _txt(res)
+        who = ", ".join(_txt(s) for s in it.select(".case-subject span[title]")) or _txt(it.select_one(".case-subject"))
+        hd = ht = hp = ""
+        add = it.select_one(".additional-info")
+        addt = _txt(add)
+        if "заседани" in addt.lower():
+            hd, ht, hp = _hearing_parts(addt.split("заседания", 1)[-1])
+        elif addt and not text:
+            text = addt
+        link = it.select_one("a.js-case-result-text--doc_link[href], h2.b-case-result a[href]")
+        href = link["href"] if link is not None and link.has_attr("href") else ""
+        if href.startswith("/"):
+            href = BASE + href
+        doc = it.get("data-id") or _doc_id(href)
+        key = (iid, date, kind, text, who, hd, ht)
+        if key in seen_ev or not (date or text):
+            continue
+        seen_ev.add(key)
+        rec = inst_by_id.get(iid)
+        ev = ArbEvent(date=date, kind=kind, text=text, who=who, instance=(rec or {}).get("label", ""),
+                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "")
+        card.events.append(ev)
+        if href and (doc or _doc_id(href)) and (doc or _doc_id(href)) not in known_acts:
+            ext = doc or _doc_id(href)
+            known_acts.add(ext)
+            kind_ = kind or _act_type_from_url(href)
+            card.acts.append(ArbAct(ext_id=ext, name=f"{kind_}: {text}" if text else kind_, date=date, url=href,
+                                    instance=ev.instance))
+
+    # «Электронное дело»: все опубликованные акты со ссылками на PDF
+    for li in soup.select(".b-case-chrono-ed-item"):
+        a = li.select_one("a.b-case-chrono-ed-item-link[href]")
+        if a is None:
+            continue
+        href = a["href"]
+        if href.startswith("/"):
+            href = BASE + href
+        ext = _doc_id(href)
+        if not ext or ext in known_acts:
+            continue
+        known_acts.add(ext)
+        date = _txt(li.select_one(".b-case-chrono-ed-item-date"))
+        court_ = _txt(li.select_one(".b-case-chrono-ed-item-declarers b")).rstrip(",")
+        card.acts.append(ArbAct(ext_id=ext, name=f"{_act_type_from_url(href)}: {_txt(a)}", date=date, url=href,
+                                instance=court_))
+
+    # судья основного производства (суд по номеру дела): последний указанный в его хронологии
+    main_ids = [r["id"] for r in card.instances if card.court and r["court"] == card.court] or \
+               [r["id"] for r in card.instances[-1:]]
+    for ev in card.events:            # хронология идёт от новых записей к старым
+        if ev.instance_id in main_ids and ev.who and not re.search(r"[\"«]|ООО|АО |ИП |\bлиц", ev.who) \
+                and re.search(r"[А-ЯЁ][а-яё]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.$", ev.who.split(",")[0].strip()) \
+                and not re.search(r"Ходатайств|Заявлени|Отзыв|Дополнени|Жалоб", ev.kind):
+            card.judge = _short_judge(ev.who.split(",")[0])
+            break
 
     card.calendar = parse_calendar(soup)
+    # заседания: «Следующее заседание» производства и «Дата и время судебного заседания» в записях хронологии
+    have = {(h.date, h.time, h.instance) for h in card.calendar}
+    for rec in card.instances:
+        if rec["next"]:
+            d, t, p = _hearing_parts(rec["next"])
+            if d and (d, t, rec["label"]) not in have:
+                have.add((d, t, rec["label"]))
+                card.calendar.append(ArbHearing(date=d, time=t, place=p, instance=rec["label"]))
+    for ev in card.events:
+        if ev.hearing_date and (ev.hearing_date, ev.hearing_time, ev.instance) not in have:
+            have.add((ev.hearing_date, ev.hearing_time, ev.instance))
+            card.calendar.append(ArbHearing(date=ev.hearing_date, time=ev.hearing_time, place=ev.hearing_place,
+                                            instance=ev.instance))
     return card
 
 
@@ -303,30 +514,75 @@ def download_act(session, act: "ArbAct", folder, port=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     data, ext = None, ".pdf"
+    why = "нужно окно браузера программы"
     if port:
-        import base64
-        import json
         from .cdp import Chrome
         from .gas import profile_dir
         ch = Chrome(profile_dir(), port)
         if ch.running():
-            js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
-                  " const b = new Uint8Array(await r.arrayBuffer()); let s = '';"
-                  " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
-                  " return {data: btoa(s), type: r.headers.get('content-type') || ''}; })()") % json.dumps(act.url)
             with ch.background_tab(BASE + "/") as tab:
                 tab.wait("document.readyState === 'complete'", 20)
-                res = tab.eval(js, timeout=120) or {}
-            if res.get("data") and "text/html" not in res.get("type", ""):
-                data = base64.b64decode(res["data"])
-                if "pdf" not in res.get("type", "").lower() and act.url.lower().endswith(tuple(AX.MONTHS)):
-                    ext = ".pdf"
+                for u in pdf_candidates(act.url):
+                    data, why2 = _fetch_pdf(tab, u)
+                    if data:
+                        break
+                    why = why2 or why
+                    if why2 == "html" and u == act.url:      # страница-просмотрщик: ссылка на сам PDF в ней
+                        page = _fetch_text(tab, u)
+                        for inner in _pdf_links_in_html(page):
+                            data, why2 = _fetch_pdf(tab, inner)
+                            if data:
+                                break
+                        if data:
+                            break
     if data is None:
-        raise KadError(f"не удалось скачать акт «{act.name}» (нужно окно браузера программы)")
+        if why == "html":
+            why = "КАД вернул страницу вместо PDF - возможно, нужна проверка браузера в окне программы"
+        raise KadError(f"не удалось скачать акт «{act.name}» ({why})")
     path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {act.name} {act.date}") + ext)
     path.write_bytes(data)
     mark_downloaded(path, act.url)
     return path
+
+
+def pdf_candidates(url):
+    """Адреса PDF акта. Ссылка карточки /Kad/PdfDocument/<дело>/<документ>/<файл>.pdf открывает в браузере
+    страницу просмотра; сам файл отдаётся по /Document/Pdf/<дело>/<документ>/<файл>.pdf?isAddStamp=True."""
+    out = [url]
+    m = re.search(r"/Kad/PdfDocument/([0-9a-f-]+)/([0-9a-f-]+)/([^?#]+)", url or "", re.I)
+    if m:
+        out.append(f"{BASE}/Document/Pdf/{m.group(1)}/{m.group(2)}/{m.group(3)}?isAddStamp=True")
+    return out
+
+
+def _pdf_links_in_html(html):
+    links = re.findall(r"""(?:src|href|data)=["']([^"']*(?:/Document/Pdf/|\.pdf)[^"']*)""", html or "", re.I)
+    return [BASE + h if h.startswith("/") else h for h in links]
+
+
+def _fetch_text(tab, url):
+    import json
+    js = ("(async () => { try { const r = await fetch(%s, {credentials: 'include'}); return await r.text(); }"
+          " catch (e) { return ''; } })()") % json.dumps(url)
+    return tab.eval(js, timeout=60) or ""
+
+
+def _fetch_pdf(tab, url):
+    """(данные, причина неудачи) - файл через окно браузера (сессия и куки КАД). Принимается только PDF."""
+    import base64
+    import json
+    js = ("(async () => { try { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
+          " const b = new Uint8Array(await r.arrayBuffer()); let s = '';"
+          " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
+          " return {data: btoa(s), type: r.headers.get('content-type') || ''}; } catch (e) { return {error: String(e)}; } })()"
+          ) % json.dumps(url)
+    res = tab.eval(js, timeout=120) or {}
+    if res.get("error"):
+        return None, f"ответ сайта: {res['error']}"
+    raw = base64.b64decode(res.get("data") or "")
+    if raw[:5] == b"%PDF-":
+        return raw, ""
+    return None, "html" if raw[:200].lstrip().lower().startswith((b"<!doctype", b"<html")) or "html" in res.get("type", "") else "не PDF"
 
 
 # ---------------------------------------------------------------- сопоставление заседаний и актов

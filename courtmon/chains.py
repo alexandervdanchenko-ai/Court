@@ -52,6 +52,17 @@ def inst_num(c):
     return INSTANCE_NUM.get(c["instance"] or "", 1)
 
 
+_ARB_NUM = re.compile(r"^\s*[АA]\d{1,3}\s*-\s*\d+", re.I)
+
+
+def _is_arb(c):
+    """Арбитражное дело (номер А40-.../ГГГГ, категория АПК РФ или суд «Арбитражный суд ...»)."""
+    keys = c.keys() if hasattr(c, "keys") else []
+    def g(k):
+        return (c[k] or "") if k in keys else ""
+    return bool(_ARB_NUM.match(g("number")) or "АПК" in g("category") or g("court_name").lower().startswith("арбитражный"))
+
+
 def _date(s):
     for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
         try:
@@ -140,6 +151,8 @@ def build(db, cases=None):
                 continue
             if a["uid"] and b["uid"]:
                 continue   # оба УИД известны и различны — это разные дела
+            if _is_arb(a) != _is_arb(b):
+                continue   # арбитражное дело и дело суда общей юрисдикции не бывают одной цепочкой инстанций
             if dsu.find(a["id"]) == dsu.find(b["id"]):
                 continue
             lo, hi = (a, b) if inst_num(a) < inst_num(b) else (b, a)
