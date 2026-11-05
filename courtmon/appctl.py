@@ -96,12 +96,16 @@ def _console_text(raw: bytes) -> str:
     как ANSI «КБ» превращается в «ЉЃ», а неразрывный пробел-разделитель тысяч — в «я»."""
     if isinstance(raw, str):
         return raw
-    for enc in ("oem", "cp866"):
+    best, score = None, -1
+    for enc in ("oem", "cp866"):       # кодировка OEM системы; на русской Windows это cp866
         try:
-            return raw.decode(enc)
+            text = raw.decode(enc)
         except (LookupError, UnicodeDecodeError):
             continue
-    return raw.decode("utf-8", "replace")
+        n = sum(1 for ch in text if "Ѐ" <= ch <= "ӿ")
+        if n > score:
+            best, score = text, n
+    return best if best is not None else raw.decode("utf-8", "replace")
 
 
 def _latest(db):
