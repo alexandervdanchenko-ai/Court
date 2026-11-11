@@ -22,8 +22,12 @@ from bs4 import BeautifulSoup
 from .paths import app_dir
 
 EJ = "https://ej.sudrf.ru"
-APPEALS_URL = EJ + "/appeals/"
-LETTERS_URL = EJ + "/letters/"
+# С ноября 2026 года раздел «Обращения» (/appeals/) упразднён (ошибка 404): «История обращений» разделена на
+# процессуальные обращения и обращения граждан (59-ФЗ); разметка таблиц и запрос /api/appealsHistory/list прежние.
+APPEALS_URL = EJ + "/history/appeals/"
+LETTERS_HISTORY_URL = EJ + "/history/letters/"
+HISTORY_URLS = (APPEALS_URL, LETTERS_HISTORY_URL)
+LETTERS_URL = EJ + "/letters/"        # форма подачи обращения гражданина
 KIND = "ГАС «Правосудие»"
 
 REGIONS = ['Алтайский край', 'Амурская область', 'Архангельская область', 'Астраханская область', 'Белгородская область',
@@ -519,9 +523,9 @@ def snapshot(t, what):
         return None
 
 
-def _open_appeals(t, cfg=None, status=None):
-    """Страница «Обращения» с проверкой входа (при входе по паролю — повторный вход). Возвращает причину неудачи или None."""
-    t.navigate(APPEALS_URL)
+def _open_appeals(t, cfg=None, status=None, url=APPEALS_URL):
+    """Страница истории обращений с проверкой входа (при входе по паролю — повторный вход). Возвращает причину неудачи или None."""
+    t.navigate(url)
     t.wait(PAGE_LOADED_JS, 40)
     st = t.eval(LOGGED_JS) or {}
     if not st.get("loggedIn") and cfg and cfg.get("method") == "password" and cfg.get("password"):
@@ -529,7 +533,7 @@ def _open_appeals(t, cfg=None, status=None):
                              stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
         if not ok:
             return f"требуется вход в ГАС «Правосудие»: {msg}"
-        t.navigate(APPEALS_URL)
+        t.navigate(url)
         t.wait(PAGE_LOADED_JS, 40)
         st = t.eval(LOGGED_JS) or {}
     if not st.get("loggedIn"):
@@ -619,27 +623,35 @@ def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
     say = status or (lambda _m: None)
     with ch.tab(EJ, APPEALS_URL) as t:
         t.call("Network.enable")
-        problem = _open_appeals(t, cfg, status)
-        if problem:
-            snapshot(t, "обращения — " + problem.split(":")[0])
-            return [], problem
-        out, seen = [], set()
-        for i, per in enumerate(period_list or [None]):
-            if per is not None:
-                say(f"Обращения за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
-                if not _set_period(t, *per):
-                    snapshot(t, "период поиска не установлен")
-                    problem = f"не удалось установить период поиска {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y}; архив не загружен"
-                    if not out and i == 0:           # хотя бы последние шесть месяцев (период сайта по умолчанию)
-                        t.navigate(APPEALS_URL)
-                        t.wait(PAGE_LOADED_JS, 40)
-                        if _api_call(t, FIND_JS) != 0:
-                            _collect(t, pages, out, seen)
+        out, seen, problems = [], set(), []
+        for url in HISTORY_URLS:
+            part = "обращения граждан" if url == LETTERS_HISTORY_URL else "процессуальные обращения"
+            problem = _open_appeals(t, cfg, status, url)
+            if problem:
+                snapshot(t, f"{part} — " + problem.split(":")[0])
+                if problem.startswith("требуется вход"):
                     return out, problem
-            if _api_call(t, FIND_JS) == 0:
+                problems.append(f"{part}: {problem}")
                 continue
-            _collect(t, pages, out, seen)
-        return out, None
+            for i, per in enumerate(period_list or [None]):
+                if per is not None:
+                    say(f"{part.capitalize()} за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
+                    if not _set_period(t, *per):
+                        snapshot(t, "период поиска не установлен")
+                        problems.append(f"{part}: не удалось установить период поиска {per[0]:%d.%m.%Y} — "
+                                        f"{per[1]:%d.%m.%Y}; архив не загружен")
+                        if i == 0:                   # хотя бы последние шесть месяцев (период сайта по умолчанию)
+                            t.navigate(url)
+                            t.wait(PAGE_LOADED_JS, 40)
+                            if _api_call(t, FIND_JS) != 0:
+                                _collect(t, pages, out, seen)
+                        break
+                if _api_call(t, FIND_JS) == 0:
+                    continue
+                _collect(t, pages, out, seen)
+        if problems and not out:
+            return [], "; ".join(problems)
+        return out, ("; ".join(problems) or None)
 
 
 def download(db, url, target: Path):
