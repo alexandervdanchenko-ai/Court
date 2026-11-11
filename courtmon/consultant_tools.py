@@ -30,40 +30,46 @@ def _setting(db, key, default=""):
         return default
 
 
-def order(db, source=None) -> list:
-    """Порядок источников для запроса: явно указанный источник - только он; auto - по настройке."""
+def order(db, source=None, allowed=None) -> list:
+    """Порядок источников для запроса: явно указанный источник - только он; auto - по настройке.
+    allowed - источники коннектора (у «consultant-flash» только флешка, у «consultant» - онлайн и API)."""
+    allowed = list(allowed or SOURCES)
     if source in SOURCES:
+        if source not in allowed:
+            raise ValueError(f"источник {source} в этом коннекторе недоступен (доступны: {', '.join(allowed)})")
         return [source]
     from . import consultant as C
     m = C.mode(db)
-    if m in SOURCES:
+    if m in allowed and len(allowed) == len(SOURCES):
         return [m]
     raw = _setting(db, "cons_auto_order", ",".join(DEFAULT_ORDER))
     out = [x.strip() for x in raw.split(",") if x.strip() in SOURCES]
-    return out or list(DEFAULT_ORDER)
+    out = [x for x in (out or list(DEFAULT_ORDER)) if x in allowed]
+    return out or [x for x in DEFAULT_ORDER if x in allowed]
 
 
 # ---------------------------------------------------------------- последний список результатов
-def _last_file() -> Path:
+def _last_file(scope="") -> Path:
+    """Последний список результатов - у каждого коннектора свой (scope), чтобы номера index не путались."""
     from .paths import app_dir
     d = app_dir() / "consultant"
     d.mkdir(parents=True, exist_ok=True)
-    return d / "last_search.json"
+    return d / (f"last_search_{scope}.json" if scope else "last_search.json")
 
 
-def save_last(source, query, section, docs):
+def save_last(source, query, section, docs, scope=""):
     data = {"source": source, "query": query, "section": section,
             "items": [{"index": d.index, "bank": d.bank, "num": d.num, "label": d.label, "title": d.title}
                       for d in docs]}
     try:
-        _last_file().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        _last_file(scope).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
 
 
-def load_last() -> dict:
+def load_last(scope="") -> dict:
     try:
-        return json.loads(_last_file().read_text(encoding="utf-8"))
+        return json.loads(_last_file(scope).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -95,7 +101,7 @@ def t_search(db, a):
     section = a.get("section") or "all"
     limit = max(1, min(int(a.get("limit") or 10), 100))
     errors, docs, used, total = [], [], None, None
-    for src in order(db, a.get("source")):
+    for src in order(db, a.get("source"), a.get("_allowed")):
         try:
             if src == "local":
                 from . import kplus_local as KL
@@ -112,7 +118,7 @@ def t_search(db, a):
             errors.append(f"{SOURCE_NAMES[src]}: {ex}")
     if used is None:
         raise RuntimeError(" ".join(errors) or "КонсультантПлюс недоступен")
-    save_last(used, query, section, docs)
+    save_last(used, query, section, docs, a.get("_scope", ""))
     out = {"query": query, "source": used, "section": section, "found": len(docs),
            "documents": [d.as_dict(quotes=a.get("quotes", True) is not False) for d in docs]}
     if total is not None:
@@ -134,8 +140,10 @@ def t_search(db, a):
 def _target(a):
     """Что открыть: bank + doc_num явно, иначе index из последнего списка. -> (источник, bank, num, label, title)."""
     if a.get("bank") and a.get("doc_num"):
+        if "online" not in (a.get("_allowed") or SOURCES):
+            raise ValueError("документ по bank + doc_num открывается в онлайн-версии; на флешке - по index из поиска")
         return "online", a["bank"], int(a["doc_num"]), a.get("label"), ""
-    last = load_last()
+    last = load_last(a.get("_scope", ""))
     idx = int(a.get("index") or 1)
     it = next((x for x in last.get("items") or [] if x.get("index") == idx), None)
     src = last.get("source") or "local"
@@ -183,7 +191,10 @@ def t_open(db, a):
 
 def t_article(db, a):
     errors = []
-    for src in [s for s in order(db, a.get("source")) if s in ("local", "online")] or ["online"]:
+    srcs = [s for s in order(db, a.get("source"), a.get("_allowed")) if s in ("local", "online")]
+    if not srcs:
+        raise ValueError("статья кодекса берётся из КонсультантПлюс на флешке или онлайн")
+    for src in srcs:
         try:
             if src == "local":
                 from . import kplus_local as KL
@@ -210,14 +221,18 @@ def t_contents(db, a):
 
 def t_status(db, a):
     from . import consultant as C
-    from . import kplus_local as KL
-    st = {"local": KL.status(db)}
-    cfg = C.settings(db)
-    st["api"] = {"configured": cfg.configured, "proto": C.proto_state(cfg.proto_dir) if cfg.proto_dir else ""}
-    if a.get("online", True) is not False:
+    allowed = a.get("_allowed") or SOURCES
+    st = {}
+    if "local" in allowed:
+        from . import kplus_local as KL
+        st["local"] = KL.status(db)
+    if "api" in allowed:
+        cfg = C.settings(db)
+        st["api"] = {"configured": cfg.configured, "proto": C.proto_state(cfg.proto_dir) if cfg.proto_dir else ""}
+    if "online" in allowed and a.get("online", True) is not False:
         from . import kplus_online as KO
         st["online"] = KO.status()
-    st["auto_order"] = order(db)
+    st["auto_order"] = order(db, None, allowed)
     return st
 
 
@@ -295,3 +310,37 @@ TOOLS = [
                         "ConsultPb.ConsExt/QuickSearchExt, request - поля запроса (как в .proto).",
      _s({"method": S, "request": {"type": "object"}, "limit": I}, ["method"]), t_call, True),
 ]
+
+
+# ---------------------------------------------------------------- наборы инструментов для коннекторов
+def _bound(fn, scope, allowed):
+    def run(db, a):
+        return fn(db, dict(a or {}, _scope=scope, _allowed=list(allowed)))
+    run.__name__ = fn.__name__
+    return run
+
+
+def tools_for(scope, allowed):
+    """Инструменты для коннектора с ограниченным набором источников: схема без недоступных источников и
+    инструментов, обработчики получают свой список последних результатов (scope) и допустимые источники."""
+    allowed = [x for x in SOURCES if x in allowed]
+    out = []
+    for name, desc, schema, fn, ro in TOOLS:
+        if name in ("consultant_contents",) and "online" not in allowed:
+            continue
+        if name in ("consultant_methods", "consultant_call") and "api" not in allowed:
+            continue
+        sch = json.loads(json.dumps(schema))
+        props = sch.get("properties", {})
+        if "source" in props:
+            if len(allowed) == 1:
+                del props["source"]
+            else:
+                props["source"]["enum"] = ["auto"] + [x for x in props["source"]["enum"] if x in allowed]
+                props["source"]["description"] = ("auto - по порядку из настройки; " +
+                                                  "; ".join(f"{x} - {SOURCE_NAMES[x]}" for x in allowed))
+        if "online" not in allowed:
+            for k in ("bank", "doc_num", "label", "max_chars"):
+                props.pop(k, None)
+        out.append((name, desc, sch, _bound(fn, scope, allowed), ro))
+    return out

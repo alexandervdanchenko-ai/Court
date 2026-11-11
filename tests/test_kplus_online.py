@@ -238,7 +238,7 @@ def test_consultant_server_protocol():
     assert {"consultant_search", "consultant_open", "consultant_article", "consultant_contents"} <= names
     assert "list_cases" not in names
     src = next(t for t in tools if t["name"] == "consultant_search")["inputSchema"]["properties"]["source"]["enum"]
-    assert "online" in src
+    assert src == ["auto", "online", "api"]                    # флешка - в отдельном коннекторе
     court = M.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, lambda: None)["result"]["tools"]
     assert {"list_cases", "consultant_search", "consultant_contents"} <= {t["name"] for t in court}
 
@@ -251,5 +251,50 @@ def test_claude_desktop_two_connectors(tmp_path):
     CD.install([cfg], entry)
     data = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
     assert data["consultant"] == {"command": "C:/Программы/CourtMonitor.exe", "args": ["--mcp-consultant"]}
+    assert data["consultant-flash"] == {"command": "C:/Программы/CourtMonitor.exe", "args": ["--mcp-flash"]}
     CD.uninstall([cfg])
     assert json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"] == {}
+
+
+def test_flash_connector_only_local(monkeypatch, tmp_path):
+    """«consultant-flash»: только КонсультантПлюс на флешке - без онлайн-версии, API и выбора источника."""
+    from courtmon import mcp_server as M
+    from courtmon.mcp_consultant import FLASH
+    monkeypatch.setenv("COURTMON_HOME", str(tmp_path))
+    init = M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, lambda: None, FLASH)
+    assert init["result"]["serverInfo"]["name"] == "consultant-flash"
+    tools = {t["name"]: t for t in M.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, lambda: None,
+                                            FLASH)["result"]["tools"]}
+    assert set(tools) == {"consultant_search", "consultant_open", "consultant_article", "consultant_status"}
+    assert "source" not in tools["consultant_search"]["inputSchema"]["properties"]
+    assert "bank" not in tools["consultant_open"]["inputSchema"]["properties"]
+
+    calls = []
+
+    class Flash:
+        _last = {}
+
+        def __init__(self, db=None):
+            pass
+
+        def search(self, query, section, limit):
+            calls.append((query, section))
+            return [{"index": 1, "title": "Трудовой кодекс Российской Федерации", "source": "(ред. от 25.05.2026)"}]
+
+        def open_result(self, index, expect=None, keep_open=False):
+            return {"index": index, "title": "Трудовой кодекс", "text": "Статья 81. Расторжение\nтекст", "edition": ""}
+    import courtmon.kplus_local as KL
+    monkeypatch.setattr(KL, "KPlus", Flash)
+    monkeypatch.setattr(KO, "Online", lambda browser=None: (_ for _ in ()).throw(AssertionError("онлайн не нужен")))
+    db = DB(cons_auto_order="online,api,local", cons_mode="online")      # настройки не выводят из флешки
+    r = FLASH.handlers["consultant_search"](db, {"query": "ст 81 ТК", "section": "law"})
+    assert r["source"] == "local" and calls == [("ст 81 ТК", "law")]
+    o = FLASH.handlers["consultant_open"](db, {"index": 1, "find": "Расторжение"})
+    assert o["source"] == "local" and o["fragments"]
+    with pytest.raises(ValueError):
+        FLASH.handlers["consultant_search"](db, {"query": "x", "source": "online"})
+    with pytest.raises(ValueError):
+        FLASH.handlers["consultant_open"](db, {"bank": "LAW", "doc_num": 1})
+    assert (tmp_path / "consultant" / "last_search_flash.json").exists()
+    st = FLASH.handlers["consultant_status"](db, {})
+    assert set(st) == {"local", "auto_order"} and st["auto_order"] == ["local"]

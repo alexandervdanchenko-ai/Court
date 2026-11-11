@@ -1,8 +1,13 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+if "--mcp-flash" in sys.argv:
+    # отдельный коннектор Claude Desktop «consultant-flash» - КонсультантПлюс на флешке (офлайн)
+    from courtmon.mcp_consultant import main_flash as _flash_main
+    sys.exit(_flash_main())
+
 if "--mcp-consultant" in sys.argv:
-    # отдельный коннектор Claude Desktop «consultant» - СПС КонсультантПлюс (флешка, онлайн через ego, API)
+    # отдельный коннектор Claude Desktop «consultant» - СПС КонсультантПлюс онлайн через ego и API
     from courtmon.mcp_consultant import main as _cons_main
     sys.exit(_cons_main())
 

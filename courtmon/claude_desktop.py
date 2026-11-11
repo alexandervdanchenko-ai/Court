@@ -1,9 +1,10 @@
 """Регистрация программы в Claude Desktop как локального MCP-сервера.
 
-В файл настроек Claude Desktop (claude_desktop_config.json) добавляются две записи:
+В файл настроек Claude Desktop (claude_desktop_config.json) добавляются три записи:
     "mcpServers": {"court-monitor": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp"]},
-                   "consultant": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-consultant"]}}
-(«consultant» - отдельный коннектор СПС КонсультантПлюс, см. mcp_consultant.py).
+                   "consultant": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-consultant"]},
+                   "consultant-flash": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-flash"]}}
+(«consultant» - КонсультантПлюс онлайн и API, «consultant-flash» - КонсультантПлюс на флешке; см. mcp_consultant.py).
 Остальные настройки файла сохраняются. Claude Desktop нужно перезапустить (полностью — из значка в трее).
 Версия Claude Desktop из Microsoft Store хранит настройки в папке пакета — запись делается и туда.
 """
@@ -14,6 +15,8 @@ from pathlib import Path
 
 KEY = "court-monitor"
 CONSULTANT_KEY = "consultant"
+FLASH_KEY = "consultant-flash"
+KEYS = (KEY, CONSULTANT_KEY, FLASH_KEY)
 
 
 def config_paths():
@@ -46,10 +49,13 @@ def server_entry():
 
 
 def entries(entry=None):
-    """Записи обоих коннекторов: court-monitor (entry) и consultant (та же команда с ключом --mcp-consultant)."""
+    """Записи коннекторов: court-monitor (entry), consultant и consultant-flash (та же команда с ключами
+    --mcp-consultant и --mcp-flash)."""
     entry = entry or server_entry()
-    cons = dict(entry, args=["--mcp-consultant" if a == "--mcp" else a for a in entry.get("args") or []])
-    return {KEY: entry, CONSULTANT_KEY: cons}
+
+    def with_flag(flag):
+        return dict(entry, args=[flag if a == "--mcp" else a for a in entry.get("args") or []])
+    return {KEY: entry, CONSULTANT_KEY: with_flag("--mcp-consultant"), FLASH_KEY: with_flag("--mcp-flash")}
 
 
 def _load(path: Path):
@@ -86,8 +92,8 @@ def uninstall(paths=None):
     done = []
     for path in paths or config_paths():
         data = _load(path)
-        if any(k in (data.get("mcpServers") or {}) for k in (KEY, CONSULTANT_KEY)):
-            for k in (KEY, CONSULTANT_KEY):
+        if any(k in (data.get("mcpServers") or {}) for k in KEYS):
+            for k in KEYS:
                 data["mcpServers"].pop(k, None)
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             done.append(path)
