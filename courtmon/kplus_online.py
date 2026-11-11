@@ -1,7 +1,9 @@
 """КонсультантПлюс онлайн (online*.consultant.ru) через браузер ego lite.
 
-Вход выполняет пользователь один раз в ego (login.consultant.ru, «Запомнить меня»); вход хранится в профиле ego и
-общий для всех пространств задач, поэтому программа работает во вкладке своего пространства (мост ego.py) и окна на
+Вход: если сеанса нет, программа запускает КонсультантПлюс с флешки и нажимает в его стартовом окне «Перейти в
+онлайн-версию» - комплект открывает онлайн-версию в браузере по умолчанию (ego) с доступом по ключу флешки, без
+логина и пароля (kplus_local.launcher_choose). Запасной путь - вход пользователя в ego на login.consultant.ru с
+отметкой «Запомнить меня». Вход хранится в профиле ego и общий для всех пространств задач, поэтому программа работает во вкладке своего пространства (мост ego.py) и окна на
 экран не выводит. Страницы онлайн-версии получают данные от сервера в виде JSON - программа делает те же запросы
 из своей вкладки (с её cookie), а не разбирает отображаемую страницу:
 
@@ -191,7 +193,8 @@ def code_query(code: str) -> str:
 class Online:
     """КонсультантПлюс онлайн во вкладке программы в ego."""
 
-    def __init__(self, browser=None):
+    def __init__(self, browser=None, flash=True):
+        self.flash = flash              # при отсутствии сеанса - вход через флешку (кнопка «Перейти в онлайн-версию»)
         if browser is None:
             from .ego import Ego
             browser = Ego()
@@ -232,11 +235,42 @@ class Online:
             t0 = time.time()
             while time.time() - t0 < 20 and not self._session(tab):
                 time.sleep(0.5)
+        if not self._session(tab) and self.flash:
+            note = self._flash_login(tab)
+            if note:
+                raise LoginRequired(note)
         if not self._session(tab):
-            raise LoginRequired("КонсультантПлюс онлайн: нужен вход. Откройте браузер ego, войдите на login.consultant.ru "
-                                "своим логином и паролем с отметкой «Запомнить меня» и повторите.")
+            raise LoginRequired("КонсультантПлюс онлайн: нужен вход. Вставьте флешку КонсультантПлюс (программа сама "
+                                "откроет онлайн-версию через неё) или войдите в ego на login.consultant.ru с отметкой "
+                                "«Запомнить меня» и повторите.")
         self._tab = tab
         return tab
+
+    def _flash_login(self, tab, timeout=60):
+        """Вход через флешку: стартовое окно КонсультантПлюс → «Перейти в онлайн-версию». Онлайн-версия открывается в
+        браузере по умолчанию; сеанс общий для профиля ego, поэтому вкладка программы после этого входит сама.
+        Возвращает None при успехе или текст причины."""
+        from . import kplus_local as KL
+        try:
+            if not KL.launcher_choose("online"):
+                return ("КонсультантПлюс онлайн: стартовое окно КонсультантПлюс с флешки не появилось. "
+                        "Запустите CONS.exe с флешки и нажмите «Перейти в онлайн-версию».")
+        except KL.LocalError as ex:
+            return f"КонсультантПлюс онлайн: нужен вход - {ex}"
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            time.sleep(3)
+            try:
+                tab.navigate(START)
+                tab.wait("document.readyState === 'complete' && /consultant\\.ru/.test(location.host)", 20)
+                for _ in range(10):
+                    if self._session(tab):
+                        return None
+                    time.sleep(0.5)
+            except Exception:  # noqa — страница ещё грузится
+                pass
+        return ("КонсультантПлюс онлайн: после «Перейти в онлайн-версию» вход не появился в ego. Проверьте, что ego - "
+                "браузер по умолчанию в Windows (онлайн-версия с флешки открывается в браузере по умолчанию).")
 
     def _fetch(self, path, data=None, timeout=60):
         tab = self.tab()
@@ -381,7 +415,7 @@ def status(browser=None) -> dict:
         st["note"] = "браузер ego lite не найден"
         return st
     try:
-        o = Online(browser)
+        o = Online(browser, flash=False)          # проверка без запуска КонсультантПлюс и окон на экране
         o.tab()
         st.update(logged_in=True, host=o.origin)
     except LoginRequired as ex:

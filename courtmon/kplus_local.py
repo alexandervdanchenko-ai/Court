@@ -385,6 +385,74 @@ def _log(text):
         pass
 
 
+# ---------------------------------------------------------------- стартовое окно комплекта на флешке
+# При запуске CONS.exe комплект спрашивает, что открыть: «Перейти в онлайн-версию» (открывает онлайн-версию в
+# браузере по умолчанию с доступом по ключу флешки, без логина и пароля), «Перейти в локальную версию»,
+# «Обновить локальную версию через интернет». Кнопки нарисованы в окне; их центры - в долях размера окна
+# (проверено 11.11.2026: окно около 594 x 404 точек).
+LAUNCHER_BUTTONS = {"online": ("Перейти в онлайн-версию", 0.50, 0.38),
+                    "local": ("Перейти в локальную версию", 0.50, 0.58)}
+
+
+def _pid_exe(w, h):
+    pid = w.wt.DWORD(0)
+    w.u.GetWindowThreadProcessId(h, w.c.byref(pid))
+    try:
+        import psutil
+        return (psutil.Process(pid.value).exe() or "").lower()
+    except Exception:  # noqa
+        return ""
+
+
+def find_launcher(w, folder: Path):
+    """Видимое верхнее окно процесса CONS.exe с флешки (стартовое окно выбора версии) или None."""
+    want = str(Path(folder) / "CONS.exe").lower()
+    found = []
+
+    def cb(h, _p):
+        if w.visible(h) and _pid_exe(w, h) == want:
+            l, t, r, b = w.rect(h)
+            if r - l > 200 and b - t > 150:
+                found.append(h)
+        return True
+    w.u.EnumWindows(w.ENUM(cb), 0)
+    return found[0] if found else None
+
+
+def launcher_choose(which="online", db=None, timeout=40) -> bool:
+    """Запустить CONS.exe с флешки и нажать в стартовом окне кнопку версии (online | local).
+    Возвращает True, если кнопка нажата."""
+    if sys.platform != "win32":
+        raise LocalError("КонсультантПлюс на флешке доступен только в Windows.")
+    d = find_dir(db)
+    if not d:
+        raise LocalError("КонсультантПлюс не найден: вставьте флешку с папкой Consultant.")
+    text, fx, fy = LAUNCHER_BUTTONS[which]
+    w = _W()
+    h = find_launcher(w, d)
+    if not h:
+        _log(f"запуск {d}\\CONS.exe ({which})")
+        os.startfile(str(d / "CONS.exe"))            # noqa — Windows
+        t0 = time.time()
+        while time.time() - t0 < timeout and not h:
+            time.sleep(0.5)
+            h = find_launcher(w, d)
+        if not h:
+            return False
+        time.sleep(1.0)
+    w.front(h)
+    time.sleep(0.3)
+    for k in w.kids(h):                               # если кнопка - настоящий элемент окна, нажимаем её
+        if w.visible(k) and w.text(k).strip() == text:
+            w.post(k, w.BM_CLICK)
+            _log(f"стартовое окно: «{text}» (кнопка)")
+            return True
+    l, t, r, b = w.rect(h)
+    w.click(l + (r - l) * fx, t + (b - t) * fy)
+    _log(f"стартовое окно: «{text}»")
+    return True
+
+
 # ---------------------------------------------------------------- работа с окном
 class KPlus:
     """Сеанс работы с локальной версией КонсультантПлюс. Методы потокобезопасны между процессами программы."""
@@ -419,12 +487,15 @@ class KPlus:
             _log(f"запуск {d}\\CONS.exe")
             os.startfile(str(d / "CONS.exe"))         # noqa — Windows
         t0 = time.time()
+        chosen = False
         while time.time() - t0 < timeout:
             time.sleep(0.5)
             h = self.w.find_main()
             if h:
                 time.sleep(4)
                 return h
+            if not chosen and time.time() - t0 > 2 and find_launcher(self.w, d):
+                chosen = launcher_choose("local", self.db, timeout=5)
         raise LocalError("Окно КонсультантПлюс не открылось. Если КонсультантПлюс спрашивает, какую версию открыть, "
                          "выберите «Перейти в локальную версию» и повторите запрос.")
 
