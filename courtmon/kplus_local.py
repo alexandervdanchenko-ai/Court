@@ -415,6 +415,45 @@ def _pid_exe(w, h):
         return ""
 
 
+# Сообщения при запуске, которые ждут ответа и останавливают работу (проверено 11.11.2026):
+# «Доступ к рабочей директории … ограничен (код ошибки: 3331)» - ОК; «Поиск в системе теперь доступен из MS Word» -
+# снять «Добавить поиск в MS Word» (иначе КонсультантПлюс встраивает панель в Word) и ОК; «Панель Быстрого поиска
+# успешно установлена» - ОК.
+POPUPS = (("3331", None), ("доступен из MS Word", "Добавить поиск в MS Word"), ("Панель Быстрого поиска", None))
+
+
+def dismiss_popups(w, folder: Path) -> int:
+    """Закрыть известные сообщения КонсультантПлюс при запуске. Возвращает число закрытых."""
+    root = str(Path(folder)).lower().rstrip("\\") + "\\"
+    dialogs = []
+
+    def cb(h, _p):
+        if w.visible(h) and w.cls(h) == "#32770" and _pid_exe(w, h).startswith(root):
+            dialogs.append(h)
+        return True
+    w.u.EnumWindows(w.ENUM(cb), 0)
+    done = 0
+    for h in dialogs:
+        kids = w.kids(h)
+        text = " ".join([w.text(h)] + [w.text(k) for k in kids])
+        for marker, uncheck in POPUPS:
+            if marker not in text:
+                continue
+            if uncheck:
+                for k in kids:
+                    if w.cls(k) == "Button" and uncheck in w.text(k):
+                        w._send(k, 0x00F1, 0)                      # BM_SETCHECK: снять галочку
+            ok = next((k for k in kids if w.cls(k) == "Button" and w.text(k).strip().upper() in ("OK", "ОК")), None)
+            if ok:
+                w.post(ok, w.BM_CLICK)
+            else:
+                w.post(h, w.WM_CLOSE)
+            _log(f"закрыто сообщение КонсультантПлюс: {marker}")
+            done += 1
+            break
+    return done
+
+
 def find_launcher(w, folder: Path):
     """Видимое верхнее окно процесса CONS.exe с флешки (стартовое окно выбора версии) или None."""
     root = str(Path(folder)).lower().rstrip("\\") + "\\"
@@ -501,9 +540,12 @@ class KPlus:
         chosen = False
         while time.time() - t0 < timeout:
             time.sleep(0.5)
+            dismiss_popups(self.w, d)
             h = self.w.find_main()
             if h:
-                time.sleep(4)
+                for _ in range(8):                   # окна, всплывающие сразу после открытия
+                    time.sleep(0.5)
+                    dismiss_popups(self.w, d)
                 return h
             if not chosen and time.time() - t0 > 2 and find_launcher(self.w, d):
                 chosen = launcher_choose("local", self.db, timeout=5)
