@@ -114,3 +114,28 @@ def status(paths=None):
         if servers.get(KEY):
             best = "other"
     return best
+
+
+def check(repair=False):
+    """Где лежат файлы настроек Claude Desktop и какие коннекторы программы в них записаны (без переменных
+    окружения и других секретов). repair=True - дописать недостающие записи (нужен перезапуск Claude Desktop)."""
+    want = entries()
+    files = []
+    for path in config_paths():
+        item = {"path": str(path), "exists": path.exists()}
+        try:
+            servers = _load(path).get("mcpServers") or {}
+            item["servers"] = sorted(servers)
+            item["connectors"] = {k: ("ok" if servers.get(k) == want[k] else
+                                      "другая команда" if k in servers else "нет записи") for k in KEYS}
+            item["commands"] = {k: {"command": (servers.get(k) or {}).get("command"),
+                                    "args": (servers.get(k) or {}).get("args")} for k in KEYS if k in servers}
+        except Exception as ex:  # noqa
+            item["error"] = str(ex)
+        files.append(item)
+    res = {"expected_command": want[KEY]["command"], "files": files, "status": status()}
+    if repair:
+        res["repaired"] = [str(p) for p in install()]
+        res["status"] = status()
+        res["note"] = "записи обновлены; полностью перезапустите Claude Desktop (значок в трее → Выход)"
+    return res

@@ -940,6 +940,14 @@ def t_link_cases(db, a):
 
 
 # ---------------------------------------------------------------- управление программой (courtmon/appctl.py)
+def t_claude_desktop_check(db, a):
+    from . import claude_desktop as CD
+    res = CD.check(bool(a.get("repair")))
+    if a.get("repair"):
+        db.set_setting("claude_desktop", "1")
+    return res
+
+
 def t_app_status(db, a):
     from . import appctl
     return appctl.status(db, check_latest=a.get("check_latest", True) is not False)
@@ -1213,6 +1221,10 @@ TOOLS = [
                    "ход обновления (update_state), последний выпуск на GitHub и есть ли обновление; версия сервера "
                    "инструментов (он запущен Claude Desktop и обновляется после перезапуска Claude Desktop).",
      _s({"check_latest": {"type": "boolean", "description": "false — не обращаться к GitHub"}}), t_app_status, True),
+    ("claude_desktop_check", "Подключение коннекторов программы в Claude Desktop (court-monitor, consultant, "
+                             "consultant-flash): файлы настроек claude_desktop_config.json, какие записи в них есть и "
+                             "совпадают ли команды; repair=true - дописать недостающие (потом перезапуск Claude Desktop).",
+     _s({"repair": {"type": "boolean"}}), t_claude_desktop_check, False),
     ("app_update", "Проверить выпуски на GitHub и установить новую версию программы (проверка сборки GitHub Actions и "
                    "контрольной суммы, установка, перезапуск — как автоматическое обновление). Ход — app_status.",
      _s({}), t_app_update, False),

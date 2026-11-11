@@ -219,6 +219,30 @@ def t_contents(db, a):
     return {"bank": bank, "doc_num": num, "title": title, "count": len(items), "contents": items[:1000]}
 
 
+def t_launch(db, a):
+    """Запуск приложения КонсультантПлюс с флешки и выбор в его стартовом окне."""
+    from . import kplus_local as KL
+    mode = a.get("mode") or "online"
+    if mode not in KL.LAUNCHER_BUTTONS:
+        raise ValueError("mode: online, local или update")
+    if mode == "online":
+        from . import kplus_online as KO
+        st = KO.status()
+        if st.get("logged_in"):
+            return {"mode": mode, "done": True, "already": True, "host": st.get("host"),
+                    "note": "онлайн-версия уже открыта (вход по флешке действует)"}
+        o = KO.Online()
+        o.tab()                              # без сеанса нажимает «Перейти в онлайн-версию» и ждёт входа
+        return {"mode": mode, "done": True, "host": o.origin}
+    if mode == "local":
+        h = KL.KPlus(db).ensure()            # при стартовом окне выбирает «Перейти в локальную версию»
+        return {"mode": mode, "done": bool(h), "window": KL._W().text(h) if h else ""}
+    ok = KL.launcher_choose("update", db)
+    return {"mode": mode, "done": ok,
+            "note": "пополнение баз через интернет запущено в окне КонсультантПлюс; дата последнего пополнения - "
+                    "consultant_status (local.last_update)" if ok else "стартовое окно КонсультантПлюс не появилось"}
+
+
 def t_status(db, a):
     from . import consultant as C
     allowed = a.get("_allowed") or SOURCES
@@ -303,6 +327,11 @@ TOOLS = [
     ("consultant_status", "Состояние источников КонсультантПлюс: флешка (найдена ли, запущен ли, дата пополнения), "
                           "онлайн через ego (выполнен ли вход), API (настроен ли), порядок режима auto.",
      _s({"online": dict(B, description="проверять онлайн-версию (по умолчанию да)")}), t_status, True),
+    ("consultant_launch", "Приложение КонсультантПлюс с флешки (E:\\Consultant\\CONS.exe): запустить и выбрать в его "
+                          "стартовом окне mode=online - «Перейти в онлайн-версию» (вход в онлайн-версию по ключу флешки, "
+                          "без логина и пароля; открывается в ego), local - «Перейти в локальную версию», update - "
+                          "«Обновить локальную версию через интернет».",
+     _s({"mode": dict(S, enum=["online", "local", "update"])}), t_launch, False),
     ("consultant_methods", "Методы API КонсультантПлюс из файлов описания (.proto) и поля их запросов - чтобы вызвать "
                            "метод, кроме быстрого поиска, через consultant_call.",
      _s({"fields": B}), t_methods, True),
@@ -329,6 +358,8 @@ def tools_for(scope, allowed):
         if name in ("consultant_contents",) and "online" not in allowed:
             continue
         if name in ("consultant_methods", "consultant_call") and "api" not in allowed:
+            continue
+        if name == "consultant_launch" and "local" not in allowed:
             continue
         sch = json.loads(json.dumps(schema))
         props = sch.get("properties", {})
