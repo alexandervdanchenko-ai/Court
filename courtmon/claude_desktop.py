@@ -1,7 +1,9 @@
 """Регистрация программы в Claude Desktop как локального MCP-сервера.
 
-В файл настроек Claude Desktop (claude_desktop_config.json) добавляется запись
-    "mcpServers": {"court-monitor": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp"]}}
+В файл настроек Claude Desktop (claude_desktop_config.json) добавляются две записи:
+    "mcpServers": {"court-monitor": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp"]},
+                   "consultant": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-consultant"]}}
+(«consultant» - отдельный коннектор СПС КонсультантПлюс, см. mcp_consultant.py).
 Остальные настройки файла сохраняются. Claude Desktop нужно перезапустить (полностью — из значка в трее).
 Версия Claude Desktop из Microsoft Store хранит настройки в папке пакета — запись делается и туда.
 """
@@ -11,6 +13,7 @@ import sys
 from pathlib import Path
 
 KEY = "court-monitor"
+CONSULTANT_KEY = "consultant"
 
 
 def config_paths():
@@ -42,6 +45,13 @@ def server_entry():
     return {"command": sys.executable, "args": [str(main), "--mcp"]}
 
 
+def entries(entry=None):
+    """Записи обоих коннекторов: court-monitor (entry) и consultant (та же команда с ключом --mcp-consultant)."""
+    entry = entry or server_entry()
+    cons = dict(entry, args=["--mcp-consultant" if a == "--mcp" else a for a in entry.get("args") or []])
+    return {KEY: entry, CONSULTANT_KEY: cons}
+
+
 def _load(path: Path):
     if not path.exists():
         return {}
@@ -56,14 +66,14 @@ def _load(path: Path):
 
 def install(paths=None, entry=None):
     """Добавить (обновить) запись о программе. Возвращает список изменённых файлов."""
-    entry = entry or server_entry()
+    want = entries(entry)
     done = []
     for path in paths or config_paths():
         data = _load(path)
         servers = data.setdefault("mcpServers", {})
-        if servers.get(KEY) == entry:
+        if all(servers.get(k) == v for k, v in want.items()):
             done.append(path); continue
-        servers[KEY] = entry
+        servers.update(want)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             path.with_suffix(".json.bak").write_bytes(path.read_bytes())
@@ -76,8 +86,9 @@ def uninstall(paths=None):
     done = []
     for path in paths or config_paths():
         data = _load(path)
-        if KEY in (data.get("mcpServers") or {}):
-            del data["mcpServers"][KEY]
+        if any(k in (data.get("mcpServers") or {}) for k in (KEY, CONSULTANT_KEY)):
+            for k in (KEY, CONSULTANT_KEY):
+                data["mcpServers"].pop(k, None)
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             done.append(path)
     return done
@@ -85,15 +96,15 @@ def uninstall(paths=None):
 
 def status(paths=None):
     """'ok' — подключено к этой программе; 'other' — запись указывает на другой файл программы; 'none' — нет записи."""
-    entry = server_entry()
+    want = entries()
     best = "none"
     for path in paths or config_paths():
         try:
-            cur = (_load(path).get("mcpServers") or {}).get(KEY)
+            servers = _load(path).get("mcpServers") or {}
         except Exception:  # noqa
             continue
-        if cur == entry:
+        if all(servers.get(k) == v for k, v in want.items()):
             return "ok"
-        if cur:
+        if servers.get(KEY):
             best = "other"
     return best

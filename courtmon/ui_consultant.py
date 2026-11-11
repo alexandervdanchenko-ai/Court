@@ -14,7 +14,9 @@ from . import consultant as C
 COLS = ["№", "Вид", "Документ", "Источник / редакция", "Отметка"]
 SECTIONS = [("all", "Все разделы"), ("law", "Законодательство"), ("court", "Судебная практика"),
             ("admin", "Административная практика"), ("consult", "Консультации"), ("forms", "Формы документов")]
-SOURCES = [("", "Источник: по настройке"), ("api", "API (интернет)"), ("local", "Флешка (без интернета)")]
+SOURCES = [("", "Источник: по настройке"), ("local", "Флешка (без интернета)"), ("online", "Онлайн (браузер ego)"),
+           ("api", "API (интернет)")]
+SOURCE_TEXT = {"local": "флешка, без интернета", "online": "онлайн через ego", "api": "API"}
 
 
 class _Bridge(QObject):
@@ -51,7 +53,7 @@ class ConsultantWindow(QWidget):
         self.source = QComboBox()
         for k, t in SOURCES:
             self.source.addItem(t, k)
-        self.section.setToolTip("Раздел поиска — для КонсультантПлюс на флешке (в API разделы не выбираются)")
+        self.section.setToolTip("Раздел поиска — для КонсультантПлюс на флешке и онлайн (в API разделы не выбираются)")
         self.btn = QPushButton("Найти"); self.btn.clicked.connect(self.run)
         top = QHBoxLayout(); top.addWidget(self.query, 1); top.addWidget(self.section); top.addWidget(self.source)
         top.addWidget(self.limit); top.addWidget(self.btn)
@@ -135,9 +137,9 @@ class ConsultantWindow(QWidget):
             for c, v in enumerate([str(r + 1), d.kind, d.name, d.edition, d.status or (d.bank and f"{d.bank} № {d.num}")]):
                 it = QTableWidgetItem(v or ""); it.setToolTip(d.title if c in (2, 3) else (v or ""))
                 self.table.setItem(r, c, it)
-        src = "флешка, без интернета" if docs and docs[0].origin == "local" else "API"
+        src = SOURCE_TEXT.get(docs[0].origin, "API") if docs else ""
         self.state.setText(f"Найдено документов: {len(docs)} ({src})." + (" Двойной щелчок — текст документа."
-                           if docs and docs[0].origin == "local" else "") if docs else "Ничего не найдено.")
+                           if docs and docs[0].origin in ("local", "online") else "") if docs else "Ничего не найдено.")
         if docs:
             self.table.selectRow(0)
         else:
@@ -176,6 +178,21 @@ class ConsultantWindow(QWidget):
     def open_doc(self):
         d = self.current()
         if d is None:
+            return
+        if d.origin == "online":
+            self.state.setText("Загружаю документ из КонсультантПлюс онлайн…")
+            bank, num, label, name = d.bank, d.num, d.label, d.name
+
+            def work_online():
+                try:
+                    from .kplus_online import Online
+                    doc = Online().document(bank, num, label)
+                    self.bridge.opened.emit({"title": name, "text": doc["text"],
+                                             "warning": "загружено начало большого документа" if doc.get("truncated")
+                                             else ""}, "")
+                except Exception as ex:  # noqa
+                    self.bridge.opened.emit(None, f"{type(ex).__name__}: {ex}")
+            threading.Thread(target=work_online, daemon=True).start()
             return
         if d.origin != "local":
             if d.link:

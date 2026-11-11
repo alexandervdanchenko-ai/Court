@@ -463,9 +463,10 @@ def citation(doc: Doc) -> str:
 
 
 # ---------------------------------------------------------------- выбор источника: API или КонсультантПлюс на флешке
-MODES = {"auto": "Автоматически: API, а без интернета или без API — КонсультантПлюс на флешке",
+MODES = {"auto": "Автоматически: по очереди КонсультантПлюс на флешке, онлайн через ego, API",
          "api": "Только API КонсультантПлюс (нужен интернет)",
-         "local": "Только КонсультантПлюс на флешке (без интернета)"}
+         "local": "Только КонсультантПлюс на флешке (без интернета)",
+         "online": "Только КонсультантПлюс онлайн через браузер ego (нужен вход в ego)"}
 
 
 def mode(db) -> str:
@@ -481,29 +482,36 @@ def from_local(it: dict) -> Doc:
 
 
 def search_any(db, query, section="all", limit=10, source=None):
-    """Поиск через API или в КонсультантПлюс на флешке. Возвращает (документы, источник: api|local).
-    section (только для флешки): all, law, admin, court, consult, forms."""
-    src = source if source in MODES else mode(db)
+    """Поиск в КонсультантПлюс по очереди источников (consultant_tools.order: флешка, онлайн через ego, API или один
+    указанный). Возвращает (документы, источник: local|online|api). section: all, law, admin, court, consult, forms
+    (в API разделы не выбираются)."""
+    from .consultant_tools import SOURCE_NAMES, order
     try:
         cfg = settings(db)
     except AttributeError:                      # без базы (проверки) — API не настроен
         cfg = Settings()
+    srcs = order(db, source if source in SOURCE_NAMES else None)
     errors = []
-    if src in ("auto", "api"):
-        usable = cfg.configured and any(Path(cfg.proto_dir).glob("*.proto")) if cfg.proto_dir else False
-        if usable or src == "api":
-            try:
-                return search(cfg, query, limit=limit), "api"
-            except ConsultantError as ex:
-                if src == "api":
-                    raise
-                errors.append(f"API: {ex}")
-    if src in ("auto", "local"):
-        from . import kplus_local as KL
+    for src in srcs:
         try:
+            if src == "api":
+                usable = cfg.configured and any(Path(cfg.proto_dir).glob("*.proto")) if cfg.proto_dir else False
+                if not usable and len(srcs) > 1:
+                    continue
+                return search(cfg, query, limit=limit), "api"
+            if src == "online":
+                from . import kplus_online as KO
+                return KO.Online().search(query, section, limit)[0], "online"
+            from . import kplus_local as KL
             items = KL.KPlus(db).search(query, section, limit)
             return [from_local(it) for it in items], "local"
         except ConsultantError as ex:
-            errors.append(f"КонсультантПлюс на флешке: {ex}")
-    raise ConsultantError(" ".join(errors) or "Не подключены ни API КонсультантПлюс, ни КонсультантПлюс на флешке "
+            if len(srcs) == 1:
+                raise
+            errors.append(f"{SOURCE_NAMES[src]}: {ex}")
+        except Exception as ex:  # noqa — нет связи с ego и т.п.: следующий источник
+            if len(srcs) == 1:
+                raise ConsultantError(f"{SOURCE_NAMES[src]}: {ex}")
+            errors.append(f"{SOURCE_NAMES[src]}: {ex}")
+    raise ConsultantError(" ".join(errors) or "Не подключены ни КонсультантПлюс на флешке, ни онлайн-версия, ни API "
                                               "(Настройки → «КонсультантПлюс»).")

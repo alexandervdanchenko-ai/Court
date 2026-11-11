@@ -1,6 +1,11 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+if "--mcp-consultant" in sys.argv:
+    # отдельный коннектор Claude Desktop «consultant» - СПС КонсультантПлюс (флешка, онлайн через ego, API)
+    from courtmon.mcp_consultant import main as _cons_main
+    sys.exit(_cons_main())
+
 if "--mcp" in sys.argv:
     # запуск Claude Desktop как сервера инструментов (без окна программы)
     from courtmon.mcp_server import main as _mcp_main

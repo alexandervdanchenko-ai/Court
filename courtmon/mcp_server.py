@@ -25,8 +25,9 @@ INSTRUCTIONS = (
     "Инструменты программы «Мониторинг судебных дел» (CourtMonitor) юриста: реестр судебных дел и их движение, "
     "процессуальные сроки, судебные акты, обращения через ГАС «Правосудие», документы личного кабинета mos-gorsud.ru, "
     "телефоны судов, поиск в СПС КонсультантПлюс (consultant_search — проверка норм, редакций и реквизитов; "
-    "без интернета — КонсультантПлюс на флешке: разделы, consultant_open — текст документа, consultant_article — "
-    "статья кодекса в действующей редакции). "
+    "источники: КонсультантПлюс на флешке, онлайн через браузер ego, API; consultant_open — текст документа, "
+    "consultant_article — статья кодекса в действующей редакции; те же инструменты есть в отдельном коннекторе "
+    "«consultant»). "
     "Дело указывается идентификатором case_id (из list_cases) либо номером дела. "
     "Инструменты prepare_* только заполняют форму в окне браузера программы — отправляет пользователь сам; "
     "сообщайте ему об этом и о том, что нужно сделать вручную.")
@@ -1012,88 +1013,6 @@ def t_export_calendar(db, a):
                                        "(Настройки программы → «Календарь по ссылке»; ссылку присылает бот по /ics)"}
 
 
-def t_consultant_search(db, a):
-    from . import consultant as C
-    src = a.get("source") or C.mode(db)
-    section = a.get("section") or "all"
-    if src == "api":
-        docs, used = C.search(C.settings(db), a.get("query") or "", limit=a.get("limit") or 10,
-                              quotes=a.get("quotes", True) is not False, contents=bool(a.get("contents"))), "api"
-    else:
-        docs, used = C.search_any(db, a.get("query") or "", section=section, limit=a.get("limit") or 10, source=src)
-    out = {"query": a.get("query"), "source": used, "found": len(docs), "documents": [d.as_dict() for d in docs]}
-    if used == "local":
-        out["section"] = section
-        out["note"] = ("КонсультантПлюс на флешке (локальная версия, без интернета). index — номер документа для "
-                       "consultant_open; annotation — аннотация практики КонсультантПлюс (категория спора, требования, "
-                       "обстоятельства, решение); status — отметка «утратил силу» и т.п.; в title после перевода строки — "
-                       "источник и редакция.")
-    else:
-        out["note"] = ("API КонсультантПлюс: title содержит действующую редакцию документа; quotes — фрагменты текста с "
-                       "найденными словами (par — номер параграфа); link открывает документ в КонсультантПлюс. "
-                       "Разделы (section) в API не выбираются.")
-    return out
-
-
-def _fragments(text, needle, width=1500, limit=8):
-    out, low, n = [], text.lower(), (needle or "").lower().strip()
-    pos = 0
-    while n and len(out) < limit:
-        i = low.find(n, pos)
-        if i < 0:
-            break
-        a, b = max(0, i - width // 2), min(len(text), i + width // 2)
-        out.append(("…" if a else "") + text[a:b] + ("…" if b < len(text) else ""))
-        pos = b
-    return out
-
-
-def t_consultant_open(db, a):
-    from . import kplus_local as KL
-    doc = KL.KPlus(db).open_result(a.get("index") or 1, expect=a.get("expect"), keep_open=bool(a.get("keep_open")))
-    text = doc.pop("text", "")
-    res = dict(doc, length=len(text))
-    if a.get("article"):
-        res["article_text"] = KL.extract_article(text, a["article"]) or f"статья {a['article']} в документе не найдена"
-    if a.get("find"):
-        res["fragments"] = _fragments(text, a["find"])
-    if not a.get("article") and not a.get("find"):
-        res["text"] = _cut(text)
-    return res
-
-
-def t_consultant_article(db, a):
-    from . import kplus_local as KL
-    return KL.KPlus(db).article(a.get("code") or "", a.get("article") or "", keep_open=bool(a.get("keep_open")))
-
-
-def t_consultant_status(db, a):
-    from . import consultant as C
-    from . import kplus_local as KL
-    st = KL.status(db)
-    cfg = C.settings(db)
-    st.update({"mode": C.mode(db), "api_configured": cfg.configured,
-               "api_proto": C.proto_state(cfg.proto_dir) if cfg.proto_dir else ""})
-    return st
-
-
-def t_consultant_methods(db, a):
-    from . import consultant as C
-    return {"methods": C.methods(C.settings(db), with_fields=a.get("fields", True) is not False)}
-
-
-def t_consultant_call(db, a):
-    from . import consultant as C
-    req = a.get("request") or {}
-    if isinstance(req, str):
-        req = json.loads(req) if req.strip() else {}
-    res = C.call(C.settings(db), a.get("method") or "", req, limit=min(int(a.get("limit") or 20), 200))
-    text = json.dumps(res, ensure_ascii=False)
-    if len(text) > MAX_TEXT:
-        return {"method": a.get("method"), "truncated": True, "responses_json": _cut(text)}
-    return {"method": a.get("method"), "responses": res}
-
-
 def t_undo_changes(db, a):
     return {"reverted": _session().revert(db)}
 
@@ -1108,6 +1027,8 @@ I = {"type": "integer"}
 CASE = {"case_id": dict(I, description="идентификатор дела (из list_cases)"),
         "number": dict(S, description="номер дела или УИД, если case_id неизвестен")}
 FILES = {"type": "array", "items": S}
+
+from .consultant_tools import TOOLS as CONSULTANT_TOOLS  # noqa: E402 — общие с коннектором «consultant»
 
 TOOLS = [
     ("list_cases", "Реестр дел: поиск по доверителю, номеру, УИД, суду, сторонам, группе. Возвращает case_id для других "
@@ -1284,44 +1205,7 @@ TOOLS = [
      _s({"path": S, "name": S}), t_export_calendar, False),
     ("undo_changes", "Отменить все изменения карточек, групп, связей и сроков, внесённые через Claude с момента запуска "
                      "Claude Desktop.", _s({}), t_undo_changes, False),
-    ("consultant_search", "Поиск в СПС КонсультантПлюс (API, быстрый поиск): нормы, кодексы, постановления Пленумов, "
-                          "судебная практика, формы. Возвращает документы с действующей редакцией (title), банком и "
-                          "номером, фрагменты текста с найденными словами и ссылку. Используй для проверки норм, "
-                          "реквизитов и редакций перед подготовкой процессуальных документов.",
-     _s({"query": dict(S, description="текст запроса, например: ст. 236 ТК РФ компенсация за задержку"),
-         "section": dict(S, enum=["all", "law", "admin", "court", "consult", "forms"],
-                         description="раздел (для КонсультантПлюс на флешке): all — все, law — законодательство, admin — "
-                                     "административная практика, court — судебная практика, consult — консультации, "
-                                     "forms — формы документов"),
-         "source": dict(S, enum=["auto", "api", "local"],
-                        description="auto — по настройке программы (по умолчанию), api — через интернет, local — "
-                                    "КонсультантПлюс на флешке без интернета"),
-         "limit": dict(I, description="сколько документов вернуть (по умолчанию 10, не больше 100)"),
-         "quotes": {"type": "boolean", "description": "фрагменты текста (по умолчанию да)"},
-         "contents": {"type": "boolean", "description": "запросить элемент оглавления документа (API)"}}, ["query"]),
-     t_consultant_search, True),
-    ("consultant_open", "КонсультантПлюс на флешке: открыть документ № index из последнего списка consultant_search "
-                        "(source local) и получить его текст. Для больших документов (кодексы) укажи article — вернётся "
-                        "только эта статья, или find — фрагменты вокруг слов. На несколько секунд окно КонсультантПлюс "
-                        "выходит на передний план.",
-     _s({"index": dict(I, description="номер документа в списке (index из consultant_search)"),
-         "expect": dict(S, description="часть названия документа — для сверки, что открылся нужный"),
-         "article": dict(S, description="номер статьи, например 81 или 19.1"),
-         "find": dict(S, description="слова, вокруг которых вернуть фрагменты текста"),
-         "keep_open": {"type": "boolean", "description": "оставить документ открытым в КонсультантПлюс"}}, ["index"]),
-     t_consultant_open, True),
-    ("consultant_article", "КонсультантПлюс на флешке: текст статьи кодекса в действующей редакции (code — ТК, ГК, ГПК, "
-                           "АПК, КАС, КоАП, УК, УПК, СК, ЖК, НК …; article — номер статьи). Возвращает текст статьи с "
-                           "отметками об изменениях и примечаниями КонсультантПлюс и дату редакции кодекса.",
-     _s({"code": S, "article": S, "keep_open": {"type": "boolean"}}, ["code", "article"]), t_consultant_article, True),
-    ("consultant_status", "Состояние КонсультантПлюс: найдена ли флешка, запущен ли КонсультантПлюс, дата последнего "
-                          "пополнения баз, режим (API / флешка), настроен ли API.", _s({}), t_consultant_status, True),
-    ("consultant_methods", "Методы API КонсультантПлюс из файлов описания (.proto) и поля их запросов — чтобы вызвать "
-                           "метод, кроме быстрого поиска, через consultant_call.",
-     _s({"fields": {"type": "boolean"}}), t_consultant_methods, True),
-    ("consultant_call", "Вызов любого метода API КонсультантПлюс (из consultant_methods): method — например "
-                        "ConsultPb.ConsExt/QuickSearchExt, request — поля запроса (как в .proto).",
-     _s({"method": S, "request": {"type": "object"}, "limit": I}, ["method"]), t_consultant_call, True),
+    *CONSULTANT_TOOLS,
     ("program_overview", "Сводка состояния программы (дела без доверителя или ссылки, сбои проверки, просроченные сроки, "
                          "настройки) и описание возможностей программы — для рекомендаций по работе с ней.",
      _s({}), t_program_overview, True),
@@ -1363,8 +1247,25 @@ def tools_list():
 
 
 # ---------------------------------------------------------------- протокол
-def handle(msg, db_factory=_db):
+class Server:
+    """Описание сервера инструментов: имя, заголовок, пояснение для Claude и набор инструментов."""
+
+    def __init__(self, name, title, instructions, tools):
+        self.name, self.title, self.instructions, self.tools = name, title, instructions, tools
+        self.handlers = {n: fn for n, _d, _s2, fn, _ro in tools}
+
+    def tools_list(self):
+        return [{"name": n, "description": d, "inputSchema": sch,
+                 "annotations": {"readOnlyHint": ro, "destructiveHint": False, "openWorldHint": not ro}}
+                for n, d, sch, _fn, ro in self.tools]
+
+
+COURT = Server(SERVER_NAME, "Мониторинг судебных дел", INSTRUCTIONS, TOOLS)
+
+
+def handle(msg, db_factory=_db, srv=None):
     """Обработка одного сообщения JSON-RPC; возвращает ответ или None (для уведомлений)."""
+    srv = srv or COURT
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if mid is None:
         return None                      # уведомления (notifications/initialized и др.) ответа не требуют
@@ -1374,17 +1275,17 @@ def handle(msg, db_factory=_db):
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": params.get("protocolVersion") or PROTOCOL,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": SERVER_NAME, "title": "Мониторинг судебных дел", "version": __version__},
-                "instructions": INSTRUCTIONS}}
+                "serverInfo": {"name": srv.name, "title": srv.title, "version": __version__},
+                "instructions": srv.instructions}}
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools_list()}}
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": srv.tools_list()}}
         if method in ("resources/list", "prompts/list"):
             return {"jsonrpc": "2.0", "id": mid, "result": {method.split("/")[0]: []}}
         if method == "tools/call":
             name = params.get("name")
-            fn = HANDLERS.get(name)
+            fn = srv.handlers.get(name)
             if fn is None:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"неизвестный инструмент {name}"}}
             try:
@@ -1430,7 +1331,7 @@ def _streams():
     return sys.stdin.buffer, sys.stdout.buffer
 
 
-def serve(fin, fout, db_factory=_db, parallel=False):
+def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
     """Чтение запросов и запись ответов. parallel — запросы tools/call выполняются одновременно (Claude Desktop может
     прислать несколько вызовов сразу; заполнение формы на сайте не должно задерживать чтение реестра)."""
     import threading
@@ -1450,7 +1351,7 @@ def serve(fin, fout, db_factory=_db, parallel=False):
 
     def work(msg):
         t0 = time.time()
-        out = handle(msg, db_factory)
+        out = handle(msg, db_factory, srv)
         if msg.get("method") == "tools/call":
             _log(f"{(msg.get('params') or {}).get('name')}: {time.time() - t0:.1f} с"
                  + (" (ошибка)" if out and (out.get("error") or (out.get("result") or {}).get("isError")) else ""))
@@ -1466,7 +1367,7 @@ def serve(fin, fout, db_factory=_db, parallel=False):
             write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "неверный JSON"}})
             continue
         if isinstance(msg, list):
-            outs = [x for x in (handle(m, db_factory) for m in msg) if x is not None]
+            outs = [x for x in (handle(m, db_factory, srv) for m in msg) if x is not None]
             write(outs or None)
         elif pool is not None and msg.get("method") == "tools/call":
             pool.submit(work, msg)
@@ -1476,7 +1377,8 @@ def serve(fin, fout, db_factory=_db, parallel=False):
         pool.shutdown(wait=True)
 
 
-def main():
+def main(srv=None):
+    srv = srv or COURT
     fin, fout = _streams()
     try:                                     # весь код — сразу, пока файл программы не подменён обновлением
         from .preload import preload
@@ -1489,7 +1391,7 @@ def main():
         sys.stdout = sys.stderr = open(app_dir() / "mcp.log", "a", encoding="utf-8", buffering=1)
     except Exception:  # noqa
         sys.stdout = sys.stderr = open(os.devnull, "w")
-    _log("сервер запущен")
+    _log(f"сервер {srv.name} запущен")
     import threading
     local = threading.local()
 
@@ -1498,9 +1400,9 @@ def main():
             local.db = _db()
         return local.db
     try:
-        serve(fin, fout, factory, parallel=True)
+        serve(fin, fout, factory, parallel=True, srv=srv)
     except Exception:  # noqa
         _log(traceback.format_exc())
         return 1
-    _log("сервер остановлен")
+    _log(f"сервер {srv.name} остановлен")
     return 0
