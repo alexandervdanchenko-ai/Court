@@ -1,8 +1,12 @@
-"""Управление отдельным окном Google Chrome по протоколу Chrome DevTools (CDP).
+"""Управление браузером программы по протоколу Chrome DevTools (CDP).
 
-Используется для ГАС «Правосудие»: программа запускает Chrome с собственным профилем (ваш обычный профиль Chrome
-не затрагивается) и порт отладки, доступный только с этого компьютера (127.0.0.1). Основной профиль Chrome для этого
-использовать нельзя: начиная с версии 136 Chrome не допускает управление основным профилем (ключ --remote-debugging-port
+С 0.67.2 основной исполнитель - браузер ego lite (courtmon/ego.py): Chrome(...) возвращает объект ego с тем же
+интерфейсом. Отдельное окно Google Chrome (ChromeWindow ниже) осталось запасным путём: оно используется, если
+в настройках выбрано «Окно Chrome программы» или ego lite на компьютере не установлен.
+
+Окно Chrome: программа запускает Chrome с собственным профилем (ваш обычный профиль Chrome не затрагивается) и
+порт отладки, доступный только с этого компьютера (127.0.0.1). Основной профиль Chrome для этого использовать
+нельзя: начиная с версии 136 Chrome не допускает управление основным профилем (ключ --remote-debugging-port
 игнорируется), а его файлы cookie и пароли зашифрованы ключом, привязанным к этому профилю. Профиль программы
 постоянный: вход и файлы cookie сохраняются между запусками.
 """
@@ -22,7 +26,69 @@ class CdpError(Exception):
     pass
 
 
-class Chrome:
+ENGINES = {"ego": "Браузер ego lite (рекомендуется)", "chrome": "Отдельное окно Chrome программы"}
+_engine = None              # выбор, заданный программой явно (set_engine); иначе - из настроек
+_cache = (0.0, None)
+
+
+def set_engine(name):
+    """Задать исполнитель явно (окно настроек после сохранения). None - снова читать из настроек."""
+    global _engine, _cache
+    _engine = name if name in ENGINES else None
+    _cache = (0.0, None)
+
+
+def configured_engine():
+    """Выбор в настройках («browser_engine», по умолчанию ego). Читается не чаще раза в 30 секунд: сервер
+    инструментов Claude - отдельный процесс и узнаёт о смене выбора из базы."""
+    global _cache
+    if _engine:
+        return _engine
+    t, v = _cache
+    if v and time.time() - t < 30:
+        return v
+    v = "ego"
+    try:
+        import sqlite3
+        from .paths import db_path
+        p = db_path()
+        if Path(p).exists():
+            con = sqlite3.connect(f"file:{Path(p).as_posix()}?mode=ro", uri=True, timeout=5)
+            try:
+                row = con.execute("SELECT value FROM settings WHERE key = 'browser_engine'").fetchone()
+            finally:
+                con.close()
+            v = (row[0] if row else "") or "ego"
+    except Exception:  # noqa — база недоступна (проверки, первый запуск): исполнитель по умолчанию
+        pass
+    v = v if v in ENGINES else "ego"
+    _cache = (time.time(), v)
+    return v
+
+
+def engine():
+    """Фактический исполнитель: ego, если выбран и установлен; иначе окно Chrome."""
+    if configured_engine() == "ego":
+        from . import ego
+        if ego.available():
+            return "ego"
+    return "chrome"
+
+
+def Chrome(profile: Path = None, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
+    """Браузер программы. Явно указанный exe или ключи запуска (проверки) - всегда окно Chrome."""
+    if exe is None and not extra_args and engine() == "ego":
+        from .ego import Ego
+        return Ego()
+    if profile is None:
+        from .gas import profile_dir
+        profile = profile_dir()
+    return ChromeWindow(profile, port, exe, extra_args)
+
+
+class ChromeWindow:
+    kind = "chrome"
+
     def __init__(self, profile: Path, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
         self.profile = Path(profile)
         self.port = port

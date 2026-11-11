@@ -117,6 +117,22 @@ def _latest(db):
         return {"error": str(ex)}
 
 
+def browser_status():
+    """Исполнитель работы с сайтами: ego lite (основной) или окно Chrome программы, и отвечает ли он."""
+    from . import cdp, ego
+    eng = cdp.engine()
+    r = {"engine": eng, "configured": cdp.configured_engine(), "ego_cli": ego.cli_path() or ""}
+    try:
+        r["running"] = cdp.Chrome().running()
+        if eng == "ego" and r["running"]:
+            r["space"] = ego.SPACE
+    except Exception as ex:  # noqa
+        r["error"] = str(ex)
+    if r["configured"] == "ego" and eng != "ego":
+        r["note"] = "выбран ego lite, но команда ego-browser не найдена - работа идёт в окне Chrome"
+    return r
+
+
 def status(db=None, check_latest=True):
     from . import __version__, updater
     gui = _parse(send("status"))
@@ -137,6 +153,7 @@ def status(db=None, check_latest=True):
     if gui and gui.get("old_version"):
         out["note"] = ("Запущенная версия программы не поддерживает команды состояния и обновления (до 0.62.0) — "
                        "обновите её один раз вручную: Настройки → «Проверить обновления».")
+    out["browser"] = browser_status()
     return out
 
 

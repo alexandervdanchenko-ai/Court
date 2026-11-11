@@ -147,6 +147,15 @@ def main():
     if not db.get_setting("theme_burgundy_switched", "") and db.get_setting("theme", "") in ("", "brand", "navy"):
         db.set_setting("theme", "burgundy")
     db.set_setting("theme_burgundy_switched", "1")
+    # 0.67.2: основной браузер - ego lite (решение от 05.11.2026): один раз переключаются и работа с сайтами,
+    # и открытие ссылок; вернуть окно Chrome можно в настройках («Работа с сайтами»)
+    if not db.get_setting("ego_switched", ""):
+        from courtmon import ego
+        if ego.available():
+            db.set_setting("browser_engine", "ego")
+            if ego.exe_path():
+                db.set_setting("browser", "ego")
+            db.set_setting("ego_switched", "1")
     theme.apply(app, setting(db, "theme"))
     actionlog.set_theme(setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее

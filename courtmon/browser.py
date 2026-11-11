@@ -1,12 +1,12 @@
-"""Открытие ссылок в браузере. По умолчанию — Google Chrome (если установлен), иначе — браузер Windows
-по умолчанию. Выбор и путь к браузеру задаются в настройках."""
+"""Открытие ссылок в браузере. По умолчанию (с 0.67.2) - браузер ego lite, если установлен, затем Google Chrome,
+иначе - браузер Windows по умолчанию. Выбор и путь к браузеру задаются в настройках."""
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-CHOICES = {"chrome": "Google Chrome", "edge": "Microsoft Edge", "firefox": "Mozilla Firefox",
+CHOICES = {"ego": "ego lite", "chrome": "Google Chrome", "edge": "Microsoft Edge", "firefox": "Mozilla Firefox",
            "yandex": "Яндекс Браузер", "system": "Браузер Windows по умолчанию", "custom": "Другой (указать путь)"}
 
 
@@ -17,6 +17,7 @@ def _env(name):
 def _candidates(kind):
     pf, pf86, local = _env("ProgramFiles"), _env("ProgramFiles(x86)"), _env("LOCALAPPDATA")
     rel = {
+        "ego": [r"Citro Labs\ego lite\Application\ego.exe"],
         "chrome": [r"Google\Chrome\Application\chrome.exe"],
         "edge": [r"Microsoft\Edge\Application\msedge.exe"],
         "firefox": [r"Mozilla Firefox\firefox.exe"],
@@ -49,7 +50,7 @@ def _from_registry(exe):
 
 def find(kind):
     """Путь к исполняемому файлу браузера или None."""
-    exe = {"chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe", "yandex": "browser.exe"}.get(kind)
+    exe = {"ego": "ego.exe", "chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe", "yandex": "browser.exe"}.get(kind)
     if not exe:
         return None
     p = _from_registry(exe)
@@ -58,18 +59,23 @@ def find(kind):
     for c in _candidates(kind):
         if c.exists():
             return str(c)
+    if kind == "ego":
+        return None                         # ego.exe ищется только в папке установки (не путать с другими ego)
     return shutil.which({"chrome": "google-chrome"}.get(kind, exe))
 
 
 def resolve(db):
     """(путь к браузеру или None, описание) по настройкам."""
-    kind = db.get_setting("browser", "chrome") if db else "chrome"
+    kind = db.get_setting("browser", "ego") if db else "ego"
     if kind == "system":
         return None, CHOICES["system"]
     if kind == "custom":
         path = (db.get_setting("browser_path", "") or "").strip().strip('"')
         return (path if path and Path(path).exists() else None), path or "путь не указан"
     path = find(kind)
+    if not path and kind == "ego":          # ego не установлен - как раньше, Chrome
+        path = find("chrome")
+        return path, CHOICES["chrome"]
     return path, CHOICES.get(kind, kind)
 
 
@@ -110,8 +116,8 @@ def open_url(url, db=None):
 
 def _accepts_dashdash(path):
     """Браузеры на основе Chromium понимают «--» как конец ключей запуска (дополнительная защита)."""
-    name = Path(path).name.lower()
-    return name in ("chrome.exe", "msedge.exe", "browser.exe", "google-chrome", "chromium", "chrome")
+    name = str(path).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in ("chrome.exe", "msedge.exe", "browser.exe", "ego.exe", "google-chrome", "chromium", "chrome")
 
 
 def open_link(url, db=None, allow_local=True):

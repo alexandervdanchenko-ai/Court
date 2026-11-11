@@ -153,6 +153,23 @@ class SettingsTab(QWidget):
         self.browser_info = QLabel(""); v3.addWidget(self.browser_info)
         self.browser.currentIndexChanged.connect(self._browser_info)
         self._browser_info()
+        from . import cdp as _cdp
+        eh = QHBoxLayout()
+        self.browser_engine = QComboBox()
+        for k, t in _cdp.ENGINES.items():
+            self.browser_engine.addItem(t, k)
+        self.browser_engine.setCurrentIndex(max(0, self.browser_engine.findData(setting(db, "browser_engine"))))
+        self.browser_engine.setToolTip("Где программа работает с сайтами: проверка дел mos-gorsud.ru и КАД, личные "
+                                       "кабинеты, ГАС «Правосудие», справочник судов, заполнение форм. ego lite уже "
+                                       "открыт для других задач, поэтому отдельное окно Chrome (1,5-2 ГБ памяти) не "
+                                       "запускается; программа работает в своём пространстве «CourtMonitor» и не "
+                                       "трогает другие вкладки и задачи ego.")
+        et = QPushButton("Проверить"); et.clicked.connect(self.test_engine)
+        eh.addWidget(QLabel("Работа с сайтами:")); eh.addWidget(self.browser_engine, 1); eh.addWidget(et)
+        v3.addLayout(eh)
+        self.engine_info = QLabel(""); self.engine_info.setWordWrap(True); v3.addWidget(self.engine_info)
+        self.browser_engine.currentIndexChanged.connect(self._engine_info)
+        self._engine_info()
         self._pages["look"].addWidget(g3)
 
         # --- папка для дел ---
@@ -1087,6 +1104,30 @@ class SettingsTab(QWidget):
         self.browser_info.setText(f"Найден: {p}" if p else
                                   f"{browser.CHOICES[k]} на компьютере не найден — ссылки будут открываться браузером Windows по умолчанию.")
 
+    def _engine_info(self):
+        from . import ego
+        if self.browser_engine.currentData() != "ego":
+            self.engine_info.setText("Сайты открываются в отдельном окне Chrome программы (свой профиль, свои входы).")
+            return
+        cli = ego.cli_path()
+        self.engine_info.setText(f"ego lite найден: {cli}. Входы на сайты (Госуслуги, mos.ru) выполняются один раз "
+                                 "в ego и сохраняются в его профиле." if cli else
+                                 "ego lite не найден (нет команды ego-browser) - пока он не установлен и не настроен, "
+                                 "программа работает в окне Chrome.")
+
+    def test_engine(self):
+        from . import cdp
+        self.db.set_setting("browser_engine", self.browser_engine.currentData())
+        cdp.set_engine(self.browser_engine.currentData())
+        ch = cdp.Chrome()
+        try:
+            ch.launch("about:blank")
+            n = len(ch.pages())
+            QMessageBox.information(self, "Браузер", ("Браузер ego отвечает" if getattr(ch, "kind", "") == "ego"
+                                                      else "Окно Chrome программы отвечает") + f" (вкладок программы: {n}).")
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Браузер", f"Не удалось подключиться: {ex}")
+
     def browse_browser(self):
         from PySide6.QtWidgets import QFileDialog
         f, _ = QFileDialog.getOpenFileName(self, "Браузер", "", "Программы (*.exe)")
@@ -1344,6 +1385,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
         self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
         self.db.set_setting("browser", self.browser.currentData())
+        self.db.set_setting("browser_engine", self.browser_engine.currentData())
+        from . import cdp as _cdp
+        _cdp.set_engine(self.browser_engine.currentData())
         if self.backup_dir.text().strip():
             self.db.set_setting("backup_dir", self.backup_dir.text().strip())
         self._cal_save()

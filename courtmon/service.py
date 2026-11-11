@@ -25,7 +25,8 @@ DEFAULTS = {
     "theme": "burgundy",
     "auto_update": "1",
     "auto_install": "1",
-    "browser": "chrome",
+    "browser": "ego",
+    "browser_engine": "ego",
 }
 
 
