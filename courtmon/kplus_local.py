@@ -395,6 +395,16 @@ LAUNCHER_BUTTONS = {"online": ("Перейти в онлайн-версию", 0.
                     "update": ("Обновить локальную версию через интернет", 0.50, 0.79)}
 
 
+def start_cons(folder: Path):
+    """Запуск CONS.exe с рабочей папкой комплекта. Без неё (os.startfile из процесса, запущенного Claude Desktop,
+    рабочая папка - C:\\Windows\\system32) КонсультантПлюс сообщает «Невозможно создать директорию
+    C:\\WINDOWS\\system32\\CONS.CFG» и не открывает локальную версию."""
+    import subprocess
+    subprocess.Popen([str(Path(folder) / "CONS.exe")], cwd=str(folder), close_fds=True,
+                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) |
+                     getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+
 def _pid_exe(w, h):
     pid = w.wt.DWORD(0)
     w.u.GetWindowThreadProcessId(h, w.c.byref(pid))
@@ -407,11 +417,11 @@ def _pid_exe(w, h):
 
 def find_launcher(w, folder: Path):
     """Видимое верхнее окно процесса CONS.exe с флешки (стартовое окно выбора версии) или None."""
-    want = str(Path(folder) / "CONS.exe").lower()
+    root = str(Path(folder)).lower().rstrip("\\") + "\\"
     found = []
 
     def cb(h, _p):
-        if w.visible(h) and _pid_exe(w, h) == want:
+        if w.visible(h) and w.cls(h) != MAIN_CLASS and _pid_exe(w, h).startswith(root):
             l, t, r, b = w.rect(h)
             if r - l > 200 and b - t > 150:
                 found.append(h)
@@ -433,7 +443,7 @@ def launcher_choose(which="online", db=None, timeout=40) -> bool:
     h = find_launcher(w, d)
     if not h:
         _log(f"запуск {d}\\CONS.exe ({which})")
-        os.startfile(str(d / "CONS.exe"))            # noqa — Windows
+        start_cons(d)
         t0 = time.time()
         while time.time() - t0 < timeout and not h:
             time.sleep(0.5)
@@ -486,7 +496,7 @@ class KPlus:
             pass
         if not running:
             _log(f"запуск {d}\\CONS.exe")
-            os.startfile(str(d / "CONS.exe"))         # noqa — Windows
+            start_cons(d)
         t0 = time.time()
         chosen = False
         while time.time() - t0 < timeout:
