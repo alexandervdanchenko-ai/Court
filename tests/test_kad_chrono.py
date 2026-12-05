@@ -89,7 +89,8 @@ def test_apply_writes_events_judge_next_hearing(db, card):
     row = db.case(cid)
     assert len(db.events(cid)) == len(card.events)
     assert row["judge"] == "Бубнова Н.Л."
-    assert row["next_hearing"] in ("2026-11-17 15:30", "") or row["next_hearing"] > "2026-11-17"
+    # заседание 17.11.2026 к моменту запуска могло пройти: тогда ближайшего заседания нет
+    assert (row["next_hearing"] or "") in ("2026-11-17 15:30", "") or row["next_hearing"] > "2026-11-17"
     assert "Кредитор (заявитель): Ионова Ольга Владимировна" in row["parties"]
     assert any("записей хронологии" in line for line in out)
     # повторная проверка той же карточки не плодит ни событий, ни записей в журнале
