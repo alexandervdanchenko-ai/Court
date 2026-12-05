@@ -9,10 +9,12 @@ Claude Desktop запускает «CourtMonitor.exe --mcp» и обращает
 Протокол реализован без сторонних библиотек: JSON-RPC 2.0, одно сообщение — одна строка.
 """
 import base64
+import io
 import json
 import os
 import re
 import sys
+import threading
 import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1315,13 +1317,71 @@ def handle(msg, db_factory=_db, srv=None):
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(ex)}}
 
 
-def _log(text):
+# Журнал сервера: у каждого коннектора свой файл (их одновременно запускает Claude Desktop), файл не держится
+# открытым - открывается на время одной записи, поэтому его можно переименовать при ротации и на Windows. Ротация
+# только своего файла: больше _LOG_LIMIT - переименование в *.1 (хранится одна прежняя копия). В окне программы
+# (вызовы инструментов из web.py) журнал прежний - mcp.log.
+_LOG_FILES = {SERVER_NAME: "mcp.log", "consultant": "mcp-consultant.log", "consultant-flash": "mcp-flash.log"}
+_LOG_LIMIT = 2 * 1024 * 1024
+_log_state = {"name": "mcp.log"}
+_log_lock = threading.Lock()
+
+
+def _log_file_name(server_name):
+    return _LOG_FILES.get(server_name) or f"mcp-{re.sub(r'[^A-Za-z0-9_-]', '_', server_name)}.log"
+
+
+def _log_append(text):
+    """Дописать текст в журнал своего процесса; сбой записи журнала не прерывает работу сервера."""
     try:
         from .paths import app_dir
-        with (app_dir() / "mcp.log").open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+        with _log_lock:
+            path = app_dir() / _log_state["name"]
+            try:
+                if path.stat().st_size > _LOG_LIMIT:
+                    os.replace(path, path.with_name(path.name + ".1"))
+            except OSError:   # файла ещё нет или его в эту секунду пишет другой процесс - ротация в следующий раз
+                pass
+            with path.open("a", encoding="utf-8") as f:
+                f.write(text)
     except Exception:  # noqa
         pass
+
+
+def _log(text):
+    _log_append(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+
+
+class _LogStream(io.TextIOBase):
+    """Замена sys.stdout и sys.stderr сервера: всё напечатанное модулями уходит в журнал построчно, а не в канал
+    протокола MCP."""
+
+    def __init__(self):
+        super().__init__()
+        self._buf = ""
+        self._lock = threading.Lock()
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    def writable(self):
+        return True
+
+    def write(self, s):
+        with self._lock:
+            self._buf += s
+            if "\n" not in self._buf:
+                return len(s)
+            out, _, self._buf = self._buf.rpartition("\n")
+        _log_append(out + "\n")
+        return len(s)
+
+    def flush(self):
+        with self._lock:
+            out, self._buf = self._buf, ""
+        if out:
+            _log_append(out)
 
 
 def _streams():
@@ -1391,18 +1451,16 @@ def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
 
 def main(srv=None):
     srv = srv or COURT
+    _log_state["name"] = _log_file_name(srv.name)
     fin, fout = _streams()
+    # всё, что модули программы могут напечатать (в том числе при загрузке ниже), уходит в журнал этого сервера,
+    # а не в канал протокола
+    sys.stdout = sys.stderr = _LogStream()
     try:                                     # весь код — сразу, пока файл программы не подменён обновлением
         from .preload import preload
         preload(include_ui=False)
     except Exception:  # noqa
         pass
-    # всё, что модули программы могут напечатать, уходит в журнал, а не в канал протокола
-    try:
-        from .paths import app_dir
-        sys.stdout = sys.stderr = open(app_dir() / "mcp.log", "a", encoding="utf-8", buffering=1)
-    except Exception:  # noqa
-        sys.stdout = sys.stderr = open(os.devnull, "w")
     _log(f"сервер {srv.name} запущен")
     import threading
     local = threading.local()

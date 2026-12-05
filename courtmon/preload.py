@@ -10,9 +10,10 @@ import pkgutil
 
 import courtmon
 
-# модули, которые не нужны без окна программы (сервер для Claude Desktop) и загружают графическую библиотеку
+# модули, которые не нужны без окна программы (сервер для Claude Desktop) и загружают графическую библиотеку;
+# hotkeys - справочник горячих клавиш окна (QtGui), импортируется только из ui_* (проверяет tests/test_w2a_import_graph.py)
 UI_PREFIXES = ("ui_",)
-UI_MODULES = {"icons", "bp_icons", "cm_icons", "ph_icons", "theme", "actionlog"}
+UI_MODULES = {"icons", "bp_icons", "cm_icons", "ph_icons", "theme", "actionlog", "hotkeys"}
 
 
 def preload(include_ui=True):
