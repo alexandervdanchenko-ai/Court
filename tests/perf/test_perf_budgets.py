@@ -47,9 +47,9 @@ def test_mcp_import_without_qt(tmp_path):
     assert _qt_modules(tmp_path, preload=False) == set()
 
 
-@pytest.mark.xfail(strict=False, reason="до W2-A: hotkeys.py загружает QtGui в сервер MCP (находка Н3)")
 def test_mcp_preload_no_widgets(tmp_path):
-    """(а) С preload(include_ui=False) не загружаются QtWidgets и QtGui (QtCore допускается)."""
+    """(а) С preload(include_ui=False) не загружаются QtWidgets и QtGui (QtCore допускается). Проходит с W2-A,
+    отметка xfail снята: возврат QtGui в сервер MCP должен ронять проверку."""
     mods = _qt_modules(tmp_path, preload=True)
     assert not {"PySide6.QtWidgets", "PySide6.QtGui"} & mods, sorted(mods)
 
