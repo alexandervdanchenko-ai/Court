@@ -13,7 +13,7 @@
     python tools/packaging/smoke.py dist/CourtMonitor.exe
     python tools/packaging/smoke.py -- python main.py          (из исходников)
 
-Код возврата: 0 - все режимы прошли, 1 - есть ошибки (подробности в выводе, включая журнал mcp.log программы).
+Код возврата: 0 - все режимы прошли, 1 - есть ошибки (подробности в выводе, включая журнал сервера проверяемого режима: mcp.log, mcp-consultant.log или mcp-flash.log и их *.1).
 """
 import argparse
 import json
@@ -33,6 +33,8 @@ MODES = {                      # режим -> (ожидаемое имя сер
     "--mcp-consultant": ("consultant", "consultant_search", None),
     "--mcp-flash": ("consultant-flash", "consultant_search", None),
 }
+# журнал сервера каждого режима (courtmon/mcp_server.py, _LOG_FILES): при сбое выводится он и его прежняя копия *.1
+LOGS = {"--mcp": "mcp.log", "--mcp-consultant": "mcp-consultant.log", "--mcp-flash": "mcp-flash.log"}
 
 
 class Fail(Exception):
@@ -112,6 +114,15 @@ class Session:
         self._err.close()
 
 
+def failure_logs(home, mode):
+    """Журналы для вывода при сбое режима: сначала журнал этого режима (прежняя копия *.1, затем текущий), затем
+    остальные mcp*.log* рабочей папки (сервер мог записать в чужой журнал, например старой версией имён)."""
+    own = LOGS.get(mode, "mcp.log")
+    first = [home / (own + ".1"), home / own]
+    rest = sorted(p for p in Path(home).glob("mcp*.log*") if p not in first and not p.name.endswith(".lock"))
+    return first + rest
+
+
 def check_mode(base_cmd, mode, timeout, keep):
     name, must_tool, call = MODES[mode]
     home = Path(tempfile.mkdtemp(prefix="courtmon_smoke_"))
@@ -158,7 +169,7 @@ def check_mode(base_cmd, mode, timeout, keep):
     except Fail as ex:
         print(f"[ОШИБКА] {mode}: {ex}", flush=True)
         s.kill()                                 # закрыть журнал stderr перед чтением
-        for f in (home / "mcp.log", s.stderr_path):
+        for f in failure_logs(home, mode) + [s.stderr_path]:
             if f.exists() and f.stat().st_size:
                 print(f"--- {f.name} (последние 4000 знаков) ---")
                 print(f.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
