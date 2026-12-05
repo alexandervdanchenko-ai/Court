@@ -421,12 +421,72 @@ class _LocalWrite(Exception):
         self.err = err
 
 
+PART_PREFIX = ".cm-"           # временный файл скачивания: .cm-<случайное>.part (короткое имя: MAX_PATH)
+PART_SUFFIX = ".part"
+PART_STALE = 3600              # свой .part старше часа - остаток прерванного скачивания, удаляется
+REPLACE_TRIES = 5              # os.replace при PermissionError (OneDrive, антивирус, открытый просмотрщик)
+REPLACE_PAUSE = 0.3            # пауза между попытками, с (растёт: 0,3; 0,6; 0,9; 1,2)
+# Прежнее имя временного файла этой же программы (до исправлений рецензии): .<до 40 знаков имени>.<8 знаков>.part
+_OLD_PART = re.compile(r"^\..{1,40}\.[a-z0-9_]{8}\.part$")
+_FILE_ATTRIBUTE_HIDDEN = 0x2
+_FILE_ATTRIBUTE_NORMAL = 0x80
+_FILE_ATTRIBUTE_TEMPORARY = 0x100
+
+
+def _set_attrs(path: Path, attrs):
+    """Windows: атрибуты файла (скрытый и временный - чтобы .part не мелькал в Проводнике и OneDrive). Ошибка
+    безопасно игнорируется; на других системах ничего не делает."""
+    import sys
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs))
+    except Exception:  # noqa
+        return False
+
+
+def _is_own_part(name):
+    return (name.startswith(PART_PREFIX) and name.endswith(PART_SUFFIX)) or bool(_OLD_PART.match(name))
+
+
+def _cleanup_parts(folder: Path, now=None):
+    """Удалить собственные остатки прерванных скачиваний (программу закрыли или компьютер выключили во время
+    записи): только файлы по шаблону имени этой программы, только в этой папке, только старше PART_STALE.
+    Свежий .part может писать другой процесс программы прямо сейчас - он не трогается."""
+    import os
+    import time
+    now = time.time() if now is None else now
+    try:
+        it = os.scandir(folder)
+    except OSError:
+        return 0
+    n = 0
+    with it:
+        for e in it:
+            try:
+                if not _is_own_part(e.name) or not e.is_file(follow_symlinks=False):
+                    continue
+                if now - e.stat(follow_symlinks=False).st_mtime < PART_STALE:
+                    continue
+                _set_attrs(Path(e.path), _FILE_ATTRIBUTE_NORMAL)   # снять «только чтение», если стоит
+                os.unlink(e.path)
+                n += 1
+            except OSError:
+                continue
+    return n
+
+
 def _tmp_beside(path: Path):
-    """Временный файл в той же папке (os.replace атомарен только в пределах одного тома)."""
+    """Временный файл в той же папке (os.replace атомарен только в пределах одного тома). Перед созданием
+    удаляются собственные давние .part этой папки; на Windows файл скрытый и временный."""
     import os
     import tempfile
-    fd, tmp = tempfile.mkstemp(prefix="." + path.name[:40] + ".", suffix=".part", dir=str(path.parent))
-    return os.fdopen(fd, "wb"), Path(tmp)
+    _cleanup_parts(path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=PART_PREFIX, suffix=PART_SUFFIX, dir=str(path.parent))
+    tmp = Path(tmp)
+    _set_attrs(tmp, _FILE_ATTRIBUTE_HIDDEN | _FILE_ATTRIBUTE_TEMPORARY)
+    return os.fdopen(fd, "wb"), tmp
 
 
 def _unlink(p: Path):
@@ -436,14 +496,49 @@ def _unlink(p: Path):
         pass
 
 
-def _write_atomic(path: Path, data: bytes):
-    """Запись целиком во временный файл рядом и атомарная замена: частичного файла не остаётся."""
+def _busy_name(path: Path, n):
+    return path.with_name(f"{path.stem} ({n}){path.suffix}")
+
+
+def _replace(tmp: Path, path: Path, sleep=None) -> Path:
+    """os.replace временного файла в целевой с повторами при PermissionError: на Windows новый файл сразу после
+    записи может держать OneDrive или антивирус, а прежний файл с тем же именем - просмотрщик. Если целевой файл
+    так и остался занят, документ сохраняется под свободным именем «<имя> (2)» и т. д. (не теряется). Возвращает
+    путь, под которым файл сохранён. Атрибуты «скрытый, временный» снимаются до замены: переименование их
+    сохраняет."""
     import os
+    import time
+    sleep = sleep or time.sleep
+    _set_attrs(tmp, _FILE_ATTRIBUTE_NORMAL)
+    for i in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return path
+        except PermissionError:
+            if i + 1 < REPLACE_TRIES:
+                sleep(REPLACE_PAUSE * (i + 1))
+    if path.exists():                      # занят именно целевой файл: сохранить рядом под свободным именем
+        for n in range(2, 100):
+            alt = _busy_name(path, n)
+            if alt.exists():
+                continue
+            try:
+                os.replace(tmp, alt)
+                return alt
+            except PermissionError:
+                continue
+    os.replace(tmp, path)                  # последняя попытка: ошибка уходит вызывающему коду
+    return path
+
+
+def _write_atomic(path: Path, data: bytes) -> Path:
+    """Запись целиком во временный файл рядом и атомарная замена: частичного файла не остаётся. Возвращает путь
+    сохранённого файла (другой, если целевой занят, см. _replace)."""
     f, tmp = _tmp_beside(path)
     try:
         with f:
             f.write(data)
-        os.replace(tmp, path)
+        return _replace(tmp, path)
     except BaseException:
         _unlink(tmp)
         raise
@@ -462,12 +557,10 @@ def _expected_length(r):
     return n if n >= 0 else None
 
 
-def _save_stream(r, path: Path) -> int:
-    """Потоковое сохранение ответа: порциями CHUNK во временный файл рядом с path, затем os.replace.
-    Документ сохраняется полностью или не сохраняется вовсе. Ошибки сети пробрасываются как есть,
-    неполное или пустое тело - _Incomplete, ошибки диска - _LocalWrite. Возвращает число байт."""
-    import os
-    import requests
+def _save_stream(r, path: Path):
+    """Потоковое сохранение ответа: порциями CHUNK во временный файл рядом с path, затем os.replace (с повторами,
+    см. _replace). Документ сохраняется полностью или не сохраняется вовсе. Ошибки сети пробрасываются как есть,
+    неполное или пустое тело - _Incomplete, ошибки диска - _LocalWrite. Возвращает (число байт, путь файла)."""
     expected = _expected_length(r)
     try:
         f, tmp = _tmp_beside(path)
@@ -482,8 +575,6 @@ def _save_stream(r, path: Path) -> int:
                 try:
                     f.write(chunk)
                 except OSError as e:
-                    if isinstance(e, requests.RequestException):
-                        raise
                     raise _LocalWrite(e)
                 size += len(chunk)
         if size == 0:
@@ -491,13 +582,13 @@ def _save_stream(r, path: Path) -> int:
         if expected is not None and size != expected:
             raise _Incomplete(f"файл получен не полностью: {size} из {expected} байт")
         try:
-            os.replace(tmp, path)
+            final = _replace(tmp, path)
         except OSError as e:
             raise _LocalWrite(e)
     except BaseException:
         _unlink(tmp)
         raise
-    return size
+    return size, final
 
 
 def download_doc(session, url, folder: Path, name, port=None):
@@ -521,8 +612,7 @@ def download_doc(session, url, folder: Path, name, port=None):
                     folder.mkdir(parents=True, exist_ok=True)
                 except OSError as e:
                     raise _LocalWrite(e)
-                _save_stream(r, dest)
-                path = dest
+                _size, path = _save_stream(r, dest)
     except _LocalWrite as e:
         raise e.err                     # диск: как прежде, OSError вызывающему коду
     except _Incomplete as e:
@@ -556,7 +646,7 @@ def download_doc(session, url, folder: Path, name, port=None):
         raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (safe_name(stamp) + (ext or ".pdf"))
-    _write_atomic(path, data)           # путь через браузер: данные уже в памяти (base64 из вкладки)
+    path = _write_atomic(path, data)    # путь через браузер: данные уже в памяти (base64 из вкладки)
     del data
     from .monitor import mark_downloaded
     mark_downloaded(path, url)

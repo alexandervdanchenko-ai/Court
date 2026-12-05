@@ -207,3 +207,111 @@ def test_write_atomic(tmp_path):
     p = tmp_path / "a.pdf"
     MG._write_atomic(p, b"data")
     assert p.read_bytes() == b"data" and everything(tmp_path) == ["a.pdf"]
+
+
+# ---------- рецензия волн 1-2: D1 (повтор os.replace), D2 (остатки .part), D3 (короткое имя) ----------
+def test_part_name_short_and_attrs(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(MG, "_set_attrs", lambda p, a: calls.append((Path(p).name, a)))
+    seen = []
+    real = MG._replace
+
+    def spy(tmp, path, sleep=None):
+        seen.append(tmp.name)
+        return real(tmp, path, sleep)
+    monkeypatch.setattr(MG, "_replace", spy)
+    out = MG._write_atomic(tmp_path / ("я" * 100 + ".pdf"), b"x")
+    assert out.read_bytes() == b"x"
+    name = seen[0]
+    assert name.startswith(".cm-") and name.endswith(".part") and len(name) < 25
+    assert calls[0] == (name, MG._FILE_ATTRIBUTE_HIDDEN | MG._FILE_ATTRIBUTE_TEMPORARY)
+    assert calls[1] == (name, MG._FILE_ATTRIBUTE_NORMAL)       # до переименования: итоговый файл не скрытый
+
+
+def test_set_attrs_noop_off_windows(tmp_path):
+    import sys
+    p = tmp_path / "a"
+    p.write_bytes(b"")
+    if sys.platform != "win32":
+        assert MG._set_attrs(p, MG._FILE_ATTRIBUTE_HIDDEN) is False
+    assert MG._set_attrs(tmp_path / "нет", MG._FILE_ATTRIBUTE_HIDDEN) is False     # ошибка не исключение
+
+
+def test_cleanup_only_own_stale_parts(tmp_path):
+    import os
+    import time
+    old = time.time() - 2 * 3600
+    own_new = tmp_path / ".cm-abc123.part"
+    own_old = tmp_path / ".cm-zzz999.part"
+    prev_fmt = tmp_path / ".2026-01-01 Решение.docx.ab_12cd3.part"
+    foreign = [tmp_path / "фильм.part", tmp_path / ".другое.part", tmp_path / "Решение.pdf", tmp_path / ".cm-x.tmp"]
+    for p in [own_new, own_old, prev_fmt, *foreign]:
+        p.write_bytes(b"1")
+    for p in [own_old, prev_fmt, *foreign]:
+        os.utime(p, (old, old))
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    nested = sub / ".cm-nested.part"
+    nested.write_bytes(b"1")
+    os.utime(nested, (old, old))
+    assert MG._cleanup_parts(tmp_path) == 2
+    left = set(everything(tmp_path))
+    assert own_old.name not in left and prev_fmt.name not in left
+    assert own_new.name in left and all(p.name in left for p in foreign) and nested.exists()
+    assert MG._cleanup_parts(tmp_path / "нет такой") == 0
+
+
+def test_download_removes_stale_parts(tmp_path):
+    import os
+    import time
+    stale = tmp_path / ".cm-oldone1.part"
+    stale.write_bytes(b"obryv")
+    t = time.time() - 7200
+    os.utime(stale, (t, t))
+    r = FakeResp([b"%PDF"], {"Content-Type": "application/pdf"})
+    path = MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    assert everything(tmp_path) == [path.name]
+
+
+def _flaky_replace(monkeypatch, fails, target_busy=None):
+    import os
+    real = os.replace
+    state = {"n": 0}
+
+    def rep(src, dst):
+        if target_busy is not None and Path(dst) == target_busy:
+            raise PermissionError(13, "занят просмотрщиком")
+        if state["n"] < fails:
+            state["n"] += 1
+            raise PermissionError(13, "занят OneDrive")
+        return real(src, dst)
+    monkeypatch.setattr(os, "replace", rep)
+    monkeypatch.setattr(MG, "REPLACE_PAUSE", 0.001)
+    return state
+
+
+def test_replace_retries_on_permission_error(tmp_path, monkeypatch):
+    st = _flaky_replace(monkeypatch, fails=3)
+    r = FakeResp([b"%PDF-1"], {"Content-Type": "application/pdf"})
+    path = MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    assert st["n"] == 3 and path.read_bytes() == b"%PDF-1" and everything(tmp_path) == [path.name]
+
+
+def test_busy_target_saved_under_free_name(tmp_path, monkeypatch):
+    from datetime import datetime
+    from courtmon.monitor import safe_name
+    target = tmp_path / (safe_name(f"{datetime.now():%Y-%m-%d} Акт") + ".pdf")
+    target.write_bytes(b"old")
+    _flaky_replace(monkeypatch, fails=0, target_busy=target)
+    r = FakeResp([b"%PDF-new"], {"Content-Type": "application/pdf"})
+    path = MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    assert path.name == target.stem + " (2).pdf" and path.read_bytes() == b"%PDF-new"
+    assert target.read_bytes() == b"old" and sorted(everything(tmp_path)) == sorted([target.name, path.name])
+
+
+def test_replace_gives_up_as_oserror_without_leftovers(tmp_path, monkeypatch):
+    _flaky_replace(monkeypatch, fails=10 ** 6)
+    r = FakeResp([b"%PDF"], {"Content-Type": "application/pdf"})
+    with pytest.raises(PermissionError):
+        MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    assert everything(tmp_path) == []
