@@ -112,25 +112,64 @@ def _metrics(pid, uss=True):
     return {k: v for k, v in m.items() if v is not None}
 
 
+def _pump(stream, q):
+    """Поток чтения stdout подпроцесса: строки в очередь, None - конец вывода."""
+    try:
+        for line in stream:
+            q.put(line)
+    except (OSError, ValueError):
+        pass
+    finally:
+        q.put(None)
+
+
+def _tail(f, limit=3000):
+    """Хвост файла stderr подпроцесса для диагностики."""
+    try:
+        f.flush()
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - limit * 4))
+        return f.read().decode("utf-8", "replace")[-limit:]
+    except (OSError, ValueError):
+        return ""
+
+
 def run_child(script, args=(), checkpoints=("ready",), timeout=180, ack=False, uss=True):
     """Один запуск подпроцесса tools/perf/<script> c пустой рабочей папкой. Возвращает {метка: метрики} и
     служебные строки «INFO {...}» подпроцесса под ключом «info». ack - после замера отвечать подпроцессу строкой
-    (подпроцесс ждёт её, чтобы не работать во время замера)."""
+    (подпроцесс ждёт её, чтобы не работать во время замера).
+
+    stdout читается в отдельном потоке (срок timeout действует и при молчащем подпроцессе), stderr пишется во
+    временный файл (не канал: переполнение канала не блокирует подпроцесс); при ошибке в сообщение попадает хвост."""
+    import queue
+    import threading
     out = {"info": {}}
-    with tempfile.TemporaryDirectory(prefix="cmperf-") as home:
+    with tempfile.TemporaryDirectory(prefix="cmperf-") as home, \
+            tempfile.TemporaryFile(prefix="cmperf-err-") as errf:
         cmd = [sys.executable, str(HERE / script), *args]
         proc = subprocess.Popen(cmd, cwd=str(ROOT), env=child_env(home), stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                                stdout=subprocess.PIPE, stderr=errf, text=True, encoding="utf-8")
+        q = queue.Queue()
+        reader = threading.Thread(target=_pump, args=(proc.stdout, q), name="perfkit-stdout", daemon=True)
+        reader.start()
         want = list(checkpoints)
         deadline = time.monotonic() + timeout
+        failed = False
         try:
             while want:
-                if time.monotonic() > deadline:
-                    raise TimeoutError(f"{script}: нет точки замера {want[0]} за {timeout} с")
-                line = proc.stdout.readline()
-                if not line:
-                    err = proc.stderr.read()[-3000:]
-                    raise RuntimeError(f"{script} завершился до точки замера {want[0]}: {err}")
+                left = deadline - time.monotonic()
+                try:
+                    line = q.get(timeout=max(0.0, left)) if left > 0 else q.get_nowait()
+                except queue.Empty:
+                    raise TimeoutError(f"{script}: нет точки замера {want[0]} за {timeout} с; stderr: "
+                                       f"{_tail(errf)}") from None
+                if line is None:
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    raise RuntimeError(f"{script} завершился до точки замера {want[0]}: {_tail(errf)}")
                 line = line.strip()
                 if line.startswith("INFO "):
                     out["info"].update(json.loads(line[5:]))
@@ -142,7 +181,12 @@ def run_child(script, args=(), checkpoints=("ready",), timeout=180, ack=False, u
                         proc.stdin.flush()
                     if label in want:
                         want.remove(label)
+        except BaseException:
+            failed = True
+            raise
         finally:
+            if failed:                     # срок истёк или ошибка: подпроцесс не ждём
+                proc.kill()
             try:
                 proc.stdin.close()
             except OSError:
@@ -152,6 +196,11 @@ def run_child(script, args=(), checkpoints=("ready",), timeout=180, ack=False, u
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(10)
+            reader.join(5)
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
     return out
 
 

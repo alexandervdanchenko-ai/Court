@@ -61,7 +61,7 @@ def table(tmp_path):
         80: P(1, "cloudflared.exe", "C:/elsewhere/cloudflared.exe", ["cloudflared.exe"]),  # по cloudflared.json
     }
     ctx = {"profile": str(prof), "index_dirs": [str(idx)], "tunnel_exe": home / "cloudflared.exe",
-           "tunnel_pid": 80, "app_home": home}
+           "tunnel_pid": 80, "app_home": home, "frozen": True}
     return procs, ctx
 
 
@@ -77,6 +77,16 @@ def test_groups_disjoint_and_correct(table):
     assert g[R.G_EGO] == {50, 51, 52, 53}
     for foreign in (1, 30, 31, 42, 60, 61, 70):
         assert foreign not in who, f"чужой процесс {foreign} попал в группу {who.get(foreign)}"
+
+
+def test_loader_only_in_frozen_build(table):
+    """Из исходников родитель с тем же именем (python.exe IDE или запускающего скрипта) не загрузчик (A2)."""
+    procs, ctx = table
+    g = R.assign_groups(procs, 11, dict(ctx, frozen=False))
+    assert 10 not in g[R.G_APP] and 11 in g[R.G_APP]
+    late = dict(procs)
+    late[10] = dict(procs[10], create_time=T0 + 50)        # PID 10 занят позже окна: не родитель
+    assert 10 not in R.assign_groups(late, 11, ctx)[R.G_APP]
 
 
 def test_snapshot_reference_not_in_sums(monkeypatch):

@@ -273,13 +273,18 @@ def assign_groups(procs, root_pid, ctx):
     которого идёт замер. Группа процесса - по ближайшему признаку на пути от него вверх по родителям (включая его
     самого): дочерний Chrome окна программы - в «Окно браузера программы», kensaku сервера MCP - в «Поиск по
     документам». Связь с родителем не учитывается, если родитель запущен позже потомка (PID занят другим
-    процессом). Отсоединённые kensaku находятся по пути в папке index_osr, туннель - по пути и cloudflared.json."""
+    процессом). Отсоединённые kensaku находятся по пути в папке index_osr, туннель - по пути и cloudflared.json.
+    Родитель с тем же именем считается загрузчиком PyInstaller только в сборке (ctx["frozen"], по умолчанию
+    sys.frozen) и только при достоверной связи (_parent_ok)."""
     me = procs.get(root_pid) or {}
     me_name = _base(me.get("name"))
     roots = {root_pid}
     ppid = me.get("ppid")
     par = procs.get(ppid) if ppid else None
-    if par and me_name and _base(par.get("name")) == me_name:     # загрузчик собранной программы (PyInstaller)
+    frozen = ctx.get("frozen", getattr(sys, "frozen", False))
+    # загрузчик собранной программы (PyInstaller): только в сборке и только достоверный родитель; при запуске из
+    # исходников родитель python.exe (IDE, запускающий скрипт) в «Программу» не попадает
+    if frozen and par and me_name and _base(par.get("name")) == me_name and _parent_ok(me, par):
         roots.add(ppid)
     own = _descendants(roots, procs)
     anchors = {}
