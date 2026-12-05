@@ -447,3 +447,46 @@ def test_big_journal_peak_memory(tmp_path):
     assert _dump(new) == _dump(old)
     assert p_new < 32 * 2**20
     assert p_new * 5 < p_old
+
+
+# ---------------------------------------------------------------- рецензия волн 1-2: F1, F2, F3
+def test_chunk_size_per_review():
+    """F1: порция 10000 строк / 16 МБ (замер рецензии: время на уровне прежнего кода)."""
+    assert SY.CHUNK_LINES == 10000 and SY.CHUNK_BYTES == 16 << 20
+
+
+def test_unordered_journal_portion_sorted_like_old(tmp_path):
+    """F3: журнал не упорядочен по времени (телефон после перевода часов, восстановление из копии) - в пределах
+    порции порядок применения прежний (сортировка по времени и узлу), итог и конфликты как у прежней версии."""
+    shared = tmp_path / "shared"
+    a, b = _scenario(120)
+    b = list(reversed(b))                            # часы «назад»: журнал b идёт от поздних записей к ранним
+    a = a[::2] + a[1::2]
+    _write(shared, "a", a)
+    _write(shared, "b", b)
+    new, old = _db(tmp_path, "new"), _db(tmp_path, "old")
+    SY.import_peers(new, KEY, shared)
+    old_import_peers(old, KEY, shared)
+    assert _dump(new) == _dump(old)
+
+
+def test_pending_notice_for_summary(tmp_path, monkeypatch):
+    """F2: текст предупреждения отдаётся сводке и окну через status() и результат import_peers/run_once."""
+    shared = tmp_path / "shared"
+    (shared / "journal").mkdir(parents=True)
+    db = _db(tmp_path, "x")
+    assert SY.pending_notice(db.conn) == "" and SY.status(db)["pending_notice"] == ""
+    month = time.time() - 30 * 86400
+    db.conn.executemany("INSERT INTO sync_pending(entry, added, first) VALUES (?, ?, ?)",
+                        [(json.dumps(_orphan(i), ensure_ascii=False), month, month) for i in range(2)])
+    db.conn.execute("INSERT INTO sync_pending(entry, added, first) VALUES (?, ?, ?)",
+                    (json.dumps(_orphan(9), ensure_ascii=False), time.time(), time.time()))   # свежая - не в счёт
+    db.conn.commit()
+    from courtmon import bot
+    monkeypatch.setattr(bot, "log", lambda text: None)
+    r = SY.import_peers(db, KEY, shared)
+    text = r["pending_notice"]
+    assert "2 записей" in text and "дольше 7 дней" in text and "30 дн." in text
+    assert SY.status(db)["pending_notice"] == text
+    r2 = SY.import_peers(db, KEY, shared)            # журнал - раз в сутки, сводке - всегда, пока записи ждут
+    assert r2["pending_notice"] == text

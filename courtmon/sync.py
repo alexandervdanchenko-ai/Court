@@ -38,8 +38,10 @@ ALIVE = 600              # компьютер считается включён�
 GRACE = 150              # после запуска компьютер не забирает бота, пока не увидит отметки остальных
 SETTLE = 90              # ожидание заявок других компьютеров на плановую проверку или сводку, с
 PENDING_DAYS = 7         # отложенные записи старше этого срока не удаляются: о них предупреждает журнал и сводка
-CHUNK_LINES = 2000       # порция применения записей чужих журналов: не больше строк...
-CHUNK_BYTES = 4 << 20    # ...и байт; записи порции и смещения журналов фиксируются одной транзакцией
+CHUNK_LINES = 10000      # порция применения записей чужих журналов: не больше строк...
+CHUNK_BYTES = 16 << 20   # ...и байт; записи порции и смещения журналов фиксируются одной транзакцией. Размер по
+                         # замеру рецензии: при 2000 строк / 4 МБ запись на диск x5 и время +25-30% (повторная запись
+                         # страниц индексов в каждой транзакции), при 10000 / 16 МБ время на уровне прежнего кода
 READ_BLOCK = 1 << 20     # блок чтения файла журнала
 WARN_EVERY = 86400       # предупреждение о давно отложенных записях - не чаще раза в сутки
 
@@ -618,7 +620,12 @@ def _order(item):
 
 def _apply_portion(conn, entries, offsets):
     """Применить порцию записей и сохранить смещения журналов одной транзакцией. Записи без связанной записи
-    откладываются в sync_pending той же транзакцией. Возвращает (применено, {таблица: число})."""
+    откладываются в sync_pending той же транзакцией. Возвращает (применено, {таблица: число}).
+
+    Порция сортируется по (время, узел): heapq.merge сохраняет общий порядок только для журналов, упорядоченных
+    по времени, а журнал телефона после перезапуска при переводе часов назад (или журнал, восстановленный из
+    копии) может быть не упорядочен. В пределах порции порядок применения - ровно прежний (полная сортировка)."""
+    entries = sorted(entries, key=lambda e: _order((e,)))
     applied, stats = 0, {}
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
@@ -722,6 +729,23 @@ def _pending_old(conn, now=None):
     return n, oldest
 
 
+def pending_notice(conn, now=None):
+    """Текст предупреждения о давно отложенных записях для сводки и окна настроек или "" (нет таких записей).
+
+    Контракт для владельцев сводки (bot.summary_text) и окна настроек (ui_settings.py): тот же текст отдаётся в
+    status(db)["pending_notice"] и в результате run_once/import_peers (ключ "pending_notice", только если не
+    пустой); вывести его как есть, без собственного подсчёта. Записи не удаляются, предупреждение - только
+    сведения для пользователя."""
+    now = now or time.time()
+    n, oldest = _pending_old(conn, now)
+    if not n:
+        return ""
+    days = int((now - oldest) // 86400) if oldest else PENDING_DAYS
+    return (f"Синхронизация: {n} записей с других компьютеров ожидают связанных записей дольше {PENDING_DAYS} дней "
+            f"(самая давняя - {days} дн.). Записи сохранены и будут применены, когда придут связанные записи; "
+            f"проверьте, что все компьютеры подключены к общей папке.")
+
+
 def _warn_pending(conn, n, oldest):
     """Предупреждение в журнал программы о давно отложенных записях (не чаще раза в сутки)."""
     now = time.time()
@@ -729,16 +753,16 @@ def _warn_pending(conn, n, oldest):
         return
     _set_flag(conn, "pending_warned", now)
     conn.commit()
-    days = int((now - oldest) // 86400) if oldest else PENDING_DAYS
-    from . import bot as botmod
-    botmod.log(f"Синхронизация: {n} записей с других компьютеров ожидают связанных записей дольше {PENDING_DAYS} дней "
-               f"(самая давняя - {days} дн.). Записи сохранены и будут применены, когда придут связанные записи; "
-               f"проверьте, что все компьютеры подключены к общей папке.")
+    text = pending_notice(conn, now)
+    if text:
+        from . import bot as botmod
+        botmod.log(text)
 
 
 def import_peers(db, key, rootp=None):
     """Применить новые записи из журналов других компьютеров. Возвращает {'applied': n, 'tables': {...},
-    'pending': отложено, 'pending_old': из них ожидают дольше PENDING_DAYS}.
+    'pending': отложено, 'pending_old': из них ожидают дольше PENDING_DAYS, 'pending_notice': текст для сводки
+    (только если pending_old не 0)}.
 
     Журналы читаются порциями (CHUNK_LINES строк или CHUNK_BYTES байт); записи всех журналов идут в порядке
     (время, узел), как прежде. Записи порции и новые смещения журналов фиксируются одной транзакцией: после сбоя
@@ -786,9 +810,11 @@ def import_peers(db, key, rootp=None):
     add(_retry_pending(conn))
     pending = conn.execute("SELECT COUNT(*) FROM sync_pending").fetchone()[0]
     n_old, oldest = _pending_old(conn)
+    out = {"applied": applied, "tables": stats, "pending": pending, "pending_old": n_old}
     if n_old:
         _warn_pending(conn, n_old, oldest)
-    return {"applied": applied, "tables": stats, "pending": pending, "pending_old": n_old}
+        out["pending_notice"] = pending_notice(conn)
+    return out
 
 
 # ---------------------------------------------------------------- отметки компьютеров, бот, плановые задачи
@@ -946,7 +972,7 @@ def status(db):
     out = {"enabled": enabled(db), "node": node_id(db), "name": node_name(db), "last": db.get_setting("sync_last", ""),
            "outbox": db.conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0],
            "pending": db.conn.execute("SELECT COUNT(*) FROM sync_pending").fetchone()[0],
-           "pending_old": _pending_old(db.conn)[0],
+           "pending_old": _pending_old(db.conn)[0], "pending_notice": pending_notice(db.conn),
            "conflicts": db.conn.execute("SELECT COUNT(*) FROM sync_conflicts").fetchone()[0], "nodes": []}
     try:
         out["nodes"] = nodes(root(db))
