@@ -1,0 +1,62 @@
+name: Performance (бюджеты памяти)
+
+# План оптимизации, разделы 9.1 и 9.2: бюджеты памяти и граф импортов на Linux (offscreen).
+# Бюджеты откалиброваны в лаборатории на Ubuntu 24.04 и Python 3.12.3 (профиль linux-3.12 в tests/perf/budgets.json),
+# поэтому образ и версия Python здесь закреплены точно. Результаты Linux и Windows напрямую не сравниваются.
+on:
+  push:
+    branches: ["optimization/**"]
+  pull_request:
+    branches: ["optimization/**"]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"          # еженедельно: тест повторяемой нагрузки (наклон USS)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # Сторонние действия закреплены по полному хешу коммита (как в build.yml)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.3"
+
+      - name: Системные библиотеки для PySide6 (offscreen)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libopengl0 libxkbcommon0 \
+            libxkbcommon-x11-0 libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 fonts-dejavu-core
+
+      - name: Зависимости (зафиксированы с хешами)
+        run: |
+          pip install --require-hashes -r tools/perf/requirements-perf.lock
+
+      - name: Бюджеты памяти и граф импортов
+        env:
+          QT_QPA_PLATFORM: offscreen
+          COURTMON_PERF: "1"
+          # тест повторяемой нагрузки - только по расписанию и вручную, не на каждый запрос на слияние
+          COURTMON_PERF_SLOW: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+        run: |
+          set -o pipefail
+          python -m pytest -q tests/perf --timeout=600 -p no:cacheprovider -rxs 2>&1 | tee perf.log
+
+      - name: Лабораторный замер для протокола (раздел 2)
+        if: always()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python tools/perf/lab.py --out lab.json > /dev/null || true
+          { echo '### Лабораторный замер'; echo '```json'; cat lab.json 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
