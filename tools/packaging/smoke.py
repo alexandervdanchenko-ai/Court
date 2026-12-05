@@ -1,0 +1,210 @@
+"""Проверка собранной программы перед публикацией выпуска (задание Packaging, build.yml).
+
+Запускает программу в режиме сервера инструментов Claude Desktop (MCP, транспорт stdio: JSON-RPC 2.0, одно сообщение -
+одна строка) для каждого из режимов --mcp, --mcp-consultant, --mcp-flash и проверяет:
+  - ответ на initialize корректен (jsonrpc, id, protocolVersion, serverInfo.name ожидаемого коннектора);
+  - tools/list возвращает непустой список инструментов, у каждого есть name, description и inputSchema;
+  - для --mcp дополнительно вызывается list_cases (только чтение) на пустой рабочей папке: проверяется, что база
+    создаётся и инструмент отвечает без ошибки (в сборке есть sqlite3 и модули реестра);
+  - после закрытия stdin процесс сам завершается с кодом 0 за отведённое время.
+
+Рабочая папка программы (COURTMON_HOME) - новая временная папка для каждого режима: реальные данные не затрагиваются.
+
+    python tools/packaging/smoke.py dist/CourtMonitor.exe
+    python tools/packaging/smoke.py -- python main.py          (из исходников)
+
+Код возврата: 0 - все режимы прошли, 1 - есть ошибки (подробности в выводе, включая журнал сервера проверяемого режима: mcp.log, mcp-consultant.log или mcp-flash.log и их *.1).
+"""
+import argparse
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+PROTOCOL = "2025-06-18"
+MODES = {                      # режим -> (ожидаемое имя сервера, обязательный инструмент, вызов только для чтения)
+    "--mcp": ("court-monitor", "list_cases", ("list_cases", {"state": "all"})),
+    "--mcp-consultant": ("consultant", "consultant_search", None),
+    "--mcp-flash": ("consultant-flash", "consultant_search", None),
+}
+# журнал сервера каждого режима (courtmon/mcp_server.py, _LOG_FILES): при сбое выводится он и его прежняя копия *.1
+LOGS = {"--mcp": "mcp.log", "--mcp-consultant": "mcp-consultant.log", "--mcp-flash": "mcp-flash.log"}
+
+
+class Fail(Exception):
+    pass
+
+
+class Session:
+    """Запущенный сервер: запись запросов в stdin, чтение ответов из stdout в отдельном потоке (с таймаутом)."""
+
+    def __init__(self, cmd, home, timeout):
+        env = dict(os.environ, COURTMON_HOME=str(home), PYTHONIOENCODING="utf-8")
+        self.timeout = timeout
+        self.stderr_path = Path(home) / "_smoke_stderr.txt"
+        self._err = open(self.stderr_path, "wb")
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err,
+                                     cwd=str(home), env=env)
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in iter(self.proc.stdout.readline, b""):
+            self.lines.put(raw)
+        self.lines.put(None)                 # конец вывода
+
+    def send(self, msg):
+        self.proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+
+    def request(self, mid, method, params=None):
+        self.send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}})
+        deadline = time.monotonic() + self.timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Fail(f"{method}: нет ответа за {self.timeout:.0f} с")
+            try:
+                raw = self.lines.get(timeout=left)
+            except queue.Empty:
+                raise Fail(f"{method}: нет ответа за {self.timeout:.0f} с") from None
+            if raw is None:
+                raise Fail(f"{method}: сервер закрыл вывод, не ответив (код {self.proc.poll()})")
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                out = json.loads(line.decode("utf-8"))
+            except ValueError:
+                raise Fail(f"{method}: в канале протокола не JSON: {line[:300]!r}") from None
+            if not isinstance(out, dict) or out.get("jsonrpc") != "2.0":
+                raise Fail(f"{method}: ответ не JSON-RPC 2.0: {str(out)[:300]}")
+            if out.get("id") != mid:
+                raise Fail(f"{method}: ответ на чужой id {out.get('id')!r} (ожидался {mid})")
+            if "error" in out:
+                raise Fail(f"{method}: ошибка {out['error']}")
+            if not isinstance(out.get("result"), dict):
+                raise Fail(f"{method}: нет result: {str(out)[:300]}")
+            return out["result"]
+
+    def close(self):
+        """Закрыть stdin и дождаться самостоятельного завершения; возвращает код возврата."""
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            return self.proc.wait(self.timeout)
+        except subprocess.TimeoutExpired:
+            raise Fail(f"процесс не завершился за {self.timeout:.0f} с после закрытия stdin") from None
+
+    def kill(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+        self._err.close()
+
+
+def failure_logs(home, mode):
+    """Журналы для вывода при сбое режима: сначала журнал этого режима (прежняя копия *.1, затем текущий), затем
+    остальные mcp*.log* рабочей папки (сервер мог записать в чужой журнал, например старой версией имён)."""
+    own = LOGS.get(mode, "mcp.log")
+    first = [home / (own + ".1"), home / own]
+    rest = sorted(p for p in Path(home).glob("mcp*.log*") if p not in first and not p.name.endswith(".lock"))
+    return first + rest
+
+
+def check_mode(base_cmd, mode, timeout, keep):
+    name, must_tool, call = MODES[mode]
+    home = Path(tempfile.mkdtemp(prefix="courtmon_smoke_"))
+    t0 = time.monotonic()
+    s = Session(base_cmd + [mode], home, timeout)
+    try:
+        init = s.request(1, "initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                           "clientInfo": {"name": "packaging-smoke", "version": "1"}})
+        if not init.get("protocolVersion"):
+            raise Fail(f"initialize: нет protocolVersion: {init}")
+        info = init.get("serverInfo") or {}
+        if info.get("name") != name:
+            raise Fail(f"initialize: serverInfo.name={info.get('name')!r}, ожидалось {name!r}")
+        if "tools" not in (init.get("capabilities") or {}):
+            raise Fail(f"initialize: нет capabilities.tools: {init.get('capabilities')}")
+        s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools = s.request(2, "tools/list").get("tools")
+        if not isinstance(tools, list) or not tools:
+            raise Fail(f"tools/list: пустой список инструментов: {tools!r}")
+        bad = [t for t in tools if not (isinstance(t, dict) and t.get("name") and t.get("description")
+                                        and isinstance(t.get("inputSchema"), dict))]
+        if bad:
+            raise Fail(f"tools/list: неполное описание инструментов: {str(bad[:3])[:300]}")
+        names = {t["name"] for t in tools}
+        if must_tool not in names:
+            raise Fail(f"tools/list: нет инструмента {must_tool}")
+        extra = ""
+        if call:
+            res = s.request(3, "tools/call", {"name": call[0], "arguments": call[1]})
+            if res.get("isError"):
+                raise Fail(f"tools/call {call[0]}: ошибка инструмента: {str(res.get('content'))[:500]}")
+            text = ((res.get("content") or [{}])[0] or {}).get("text")
+            try:
+                json.loads(text)
+            except (TypeError, ValueError):
+                raise Fail(f"tools/call {call[0]}: ответ не JSON: {str(text)[:300]}") from None
+            extra = f", {call[0]} - ответ получен"
+        code = s.close()
+        if code != 0:
+            raise Fail(f"код завершения {code} (ожидался 0)")
+        print(f"[OK] {mode}: {info.get('name')} {info.get('version')}, инструментов {len(tools)}{extra}, "
+              f"{time.monotonic() - t0:.1f} с", flush=True)
+        return True
+    except Fail as ex:
+        print(f"[ОШИБКА] {mode}: {ex}", flush=True)
+        s.kill()                                 # закрыть журнал stderr перед чтением
+        for f in failure_logs(home, mode) + [s.stderr_path]:
+            if f.exists() and f.stat().st_size:
+                print(f"--- {f.name} (последние 4000 знаков) ---")
+                print(f.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+        return False
+    finally:
+        s.kill()
+        if not keep:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):      # вывод в канал (tee) на Windows: кодировка консоли не важна
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", nargs="+", help="команда запуска программы: путь к CourtMonitor.exe или python main.py")
+    ap.add_argument("--modes", default=",".join(MODES), help="режимы через запятую (по умолчанию все три)")
+    ap.add_argument("--timeout", type=float, default=120.0, help="таймаут ответа и завершения, с (по умолчанию 120)")
+    ap.add_argument("--keep", action="store_true", help="не удалять временные рабочие папки")
+    a = ap.parse_args(argv)
+    cmd = list(a.cmd)
+    if len(cmd) == 1 and Path(cmd[0]).exists():
+        cmd[0] = str(Path(cmd[0]).resolve())     # запуск идёт из временной папки
+    elif len(cmd) >= 2 and Path(cmd[-1]).suffix == ".py" and Path(cmd[-1]).exists():
+        cmd[-1] = str(Path(cmd[-1]).resolve())
+    modes = [m.strip() for m in a.modes.split(",") if m.strip()]
+    unknown = [m for m in modes if m not in MODES]
+    if unknown:
+        ap.error(f"неизвестные режимы: {unknown}")
+    ok = all([check_mode(cmd, m, a.timeout, a.keep) for m in modes])
+    print("Проверка MCP пройдена" if ok else "Проверка MCP НЕ пройдена", flush=True)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

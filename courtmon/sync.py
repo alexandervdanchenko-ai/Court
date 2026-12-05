@@ -21,6 +21,7 @@
 """
 import base64
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -36,7 +37,13 @@ DIR_NAME = "CourtMonitor-sync"
 ALIVE = 600              # компьютер считается включённым, если его отметка не старше 10 минут
 GRACE = 150              # после запуска компьютер не забирает бота, пока не увидит отметки остальных
 SETTLE = 90              # ожидание заявок других компьютеров на плановую проверку или сводку, с
-PENDING_DAYS = 7
+PENDING_DAYS = 7         # отложенные записи старше этого срока не удаляются: о них предупреждает журнал и сводка
+CHUNK_LINES = 10000      # порция применения записей чужих журналов: не больше строк...
+CHUNK_BYTES = 16 << 20   # ...и байт; записи порции и смещения журналов фиксируются одной транзакцией. Размер по
+                         # замеру рецензии: при 2000 строк / 4 МБ запись на диск x5 и время +25-30% (повторная запись
+                         # страниц индексов в каждой транзакции), при 10000 / 16 МБ время на уровне прежнего кода
+READ_BLOCK = 1 << 20     # блок чтения файла журнала
+WARN_EVERY = 86400       # предупреждение о давно отложенных записях - не чаще раза в сутки
 
 # Общие настройки (остальные — личные для компьютера: пароли, токены входа, пути, окна и т. п.)
 SHARED_SETTINGS = ("check_times", "summary_time", "summary_enabled", "tg_client_notify", "auto_chain", "tg_token",
@@ -83,7 +90,7 @@ CREATE TABLE IF NOT EXISTS sync_flags (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS sync_outbox (id INTEGER PRIMARY KEY, tbl TEXT, rid INTEGER, col TEXT, gid TEXT);
 CREATE TABLE IF NOT EXISTS sync_meta (tbl TEXT, gid TEXT, col TEXT, ts INTEGER, node TEXT, PRIMARY KEY (tbl, gid, col));
 CREATE TABLE IF NOT EXISTS sync_peers (node TEXT PRIMARY KEY, offset INTEGER NOT NULL DEFAULT 0, name TEXT, seen TEXT);
-CREATE TABLE IF NOT EXISTS sync_pending (id INTEGER PRIMARY KEY, entry TEXT, added REAL);
+CREATE TABLE IF NOT EXISTS sync_pending (id INTEGER PRIMARY KEY, entry TEXT, added REAL, first REAL);
 CREATE TABLE IF NOT EXISTS sync_conflicts (id INTEGER PRIMARY KEY, tbl TEXT, gid TEXT, col TEXT, lost TEXT, won TEXT,
                                            node TEXT, at TEXT);
 """
@@ -101,6 +108,7 @@ def _cols(conn, t):
 def install(conn):
     """Служебные таблицы, столбцы gid и триггеры (идемпотентно; триггеры пересоздаются при изменении состава полей)."""
     conn.executescript(LOCAL_SCHEMA)
+    _migrate_pending(conn)
     sig = []
     for t in TABLES:
         cols = _cols(conn, t)
@@ -136,6 +144,15 @@ def install(conn):
                      f"INSERT INTO sync_outbox(tbl, rid, col, gid) VALUES ('{t}', OLD.rowid, '-', OLD.gid); END")
     conn.execute("INSERT INTO sync_flags(k, v) VALUES ('sig', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", (sig,))
     conn.commit()
+
+
+def _migrate_pending(conn):
+    """Столбец first (время первого откладывания записи) в sync_pending у баз прежних версий. Столбец added
+    по-прежнему обновляется при каждой попытке применения - как в прежних версиях (их код его использует)."""
+    if "first" not in _cols(conn, "sync_pending"):
+        conn.execute("ALTER TABLE sync_pending ADD COLUMN first REAL")
+        conn.execute("UPDATE sync_pending SET first = added WHERE first IS NULL")
+        conn.commit()
 
 
 def _flag(conn, k, default=None):
@@ -552,81 +569,84 @@ def _has_required(conn, t, vals):
     return True
 
 
-def _read_new(path: Path, offset: int):
-    """Новые полные строки файла с позиции offset: (строки, новая позиция)."""
-    with path.open("rb") as f:
-        f.seek(offset)
-        data = f.read()
-    end = data.rfind(b"\n")
-    if end < 0:
-        return [], offset
-    return data[:end].decode("ascii", "ignore").splitlines(), offset + end + 1
+def _iter_lines(path: Path, offset: int, block=None):
+    """Полные строки файла с позиции offset: (строка без перевода строки, позиция сразу после неё).
+    Неполная последняя строка (файл ещё дописывается или синхронизируется) не выдаётся и не считается прочитанной.
+    Файл открывается только на время чтения одного блока - не мешает OneDrive его обновлять."""
+    block = block or READ_BLOCK
+    pos = base = offset
+    buf = b""
+    while True:
+        with path.open("rb") as f:
+            f.seek(pos)
+            data = f.read(block)
+        if not data:
+            return
+        pos += len(data)
+        buf += data
+        start = 0
+        while True:
+            nl = buf.find(b"\n", start)
+            if nl < 0:
+                break
+            yield buf[start:nl], base + nl + 1
+            start = nl + 1
+        buf = buf[start:]
+        base += start
 
 
-def import_peers(db, key, rootp=None):
-    """Применить новые записи из журналов других компьютеров. Возвращает {'applied': n, 'tables': {...}}."""
-    conn = db.conn
-    rootp = rootp or root(db)
-    me = node_id(db)
-    jdir = rootp / "journal"
-    if not jdir.exists():
-        return {"applied": 0, "tables": {}}
-    batch, offsets = [], {}
-    for f in sorted(jdir.glob("*.jsonl")):
-        peer = f.stem
-        if peer == me:
-            continue
-        row = conn.execute("SELECT offset FROM sync_peers WHERE node = ?", (peer,)).fetchone()
-        off = row[0] if row else 0
-        try:
-            if f.stat().st_size < off:
-                off = 0                                # файл заменён (например, восстановлен) — читаем заново
-            lines, new_off = _read_new(f, off)
-        except OSError:
-            continue
-        good = 0
-        for i, line in enumerate(lines):
-            if not line.strip():
+def _peer_entries(path: Path, offset: int, key, peer):
+    """Записи журнала компьютера с позиции offset: (запись, узел, позиция после строки, длина строки).
+    Пустые строки пропускаются; на строке, которую нельзя расшифровать (ещё не синхронизирована целиком или
+    чужой ключ), чтение журнала останавливается - она будет прочитана в следующий раз."""
+    try:
+        for raw, end in _iter_lines(path, offset):
+            line = raw.decode("ascii", "ignore").strip()
+            if not line:
                 continue
             try:
-                batch.append(unseal(key, line.strip()))
-            except Exception:  # noqa — строка ещё не синхронизирована целиком или чужой ключ: остановиться на ней
-                break
-            good = i + 1
-        if good == len(lines):
-            offsets[peer] = new_off
-        else:
-            offsets[peer] = off + sum(len(x) + 1 for x in lines[:good])
-    batch.sort(key=lambda e: (int(e.get("ts", 0)), e.get("n", "")))
-    stats = {}
-    applied = 0
+                e = unseal(key, line)
+            except Exception:  # noqa - остановиться на этой строке (смещение останется перед ней)
+                return
+            yield e, peer, end, len(raw) + 1
+    except OSError:
+        return                                     # журнал недоступен - уже применённое сохранено, остальное позже
+
+
+def _order(item):
+    e = item[0]
+    return int(e.get("ts", 0)), e.get("n", "")
+
+
+def _apply_portion(conn, entries, offsets):
+    """Применить порцию записей и сохранить смещения журналов одной транзакцией. Записи без связанной записи
+    откладываются в sync_pending той же транзакцией. Возвращает (применено, {таблица: число}).
+
+    Порция сортируется по (время, узел): heapq.merge сохраняет общий порядок только для журналов, упорядоченных
+    по времени, а журнал телефона после перезапуска при переводе часов назад (или журнал, восстановленный из
+    копии) может быть не упорядочен. В пределах порции порядок применения - ровно прежний (полная сортировка)."""
+    entries = sorted(entries, key=lambda e: _order((e,)))
+    applied, stats = 0, {}
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         _set_flag(conn, "applying", 1)
-        pend = [json.loads(r[0]) for r in conn.execute("SELECT entry FROM sync_pending WHERE added >= ? ORDER BY id",
-                                                         (time.time() - PENDING_DAYS * 86400,))]
-        conn.execute("DELETE FROM sync_pending")
-        for t in TABLES:                           # строки без gid (например, суды, добавленные обновлением справочника)
-            if _cols(conn, t):
-                for (rid,) in conn.execute(f"SELECT rowid FROM {t} WHERE gid IS NULL"
-                                           + (f" AND key IN ({', '.join('?' * len(SHARED_SETTINGS))})" if t == "settings" else ""),
-                                           SHARED_SETTINGS if t == "settings" else ()).fetchall():
-                    ensure_gid(conn, t, rid)
-        for rnd in range(3):
-            todo, pend_next = (batch + pend) if rnd == 0 else pend, []
+        todo = entries
+        for _rnd in range(3):
+            nxt = []
             for e in todo:
                 try:
                     if apply_entry(conn, e):
                         applied += 1
                         stats[e["t"]] = stats.get(e["t"], 0) + 1
                 except Unresolved:
-                    pend_next.append(e)
-            pend = pend_next
-            if not pend:
+                    nxt.append(e)
+            todo = nxt
+            if not todo:
                 break
-        conn.executemany("INSERT INTO sync_pending(entry, added) VALUES (?, ?)",
-                         [(json.dumps(e, ensure_ascii=False), time.time()) for e in pend])
+        now = time.time()
+        conn.executemany("INSERT INTO sync_pending(entry, added, first) VALUES (?, ?, ?)",
+                         [(json.dumps(e, ensure_ascii=False), now, now) for e in todo])
         for peer, off in offsets.items():
             conn.execute("INSERT INTO sync_peers(node, offset, seen) VALUES (?, ?, datetime('now','localtime')) "
                          "ON CONFLICT(node) DO UPDATE SET offset = excluded.offset, seen = excluded.seen", (peer, off))
@@ -635,7 +655,166 @@ def import_peers(db, key, rootp=None):
     except Exception:
         conn.rollback()
         raise
-    return {"applied": applied, "tables": stats, "pending": len(pend)}
+    return applied, stats
+
+
+def _prepare(conn):
+    """gid строк, у которых его ещё нет (например, суды, добавленные обновлением справочника)."""
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _set_flag(conn, "applying", 1)
+        for t in TABLES:
+            if _cols(conn, t):
+                for (rid,) in conn.execute(f"SELECT rowid FROM {t} WHERE gid IS NULL"
+                                           + (f" AND key IN ({', '.join('?' * len(SHARED_SETTINGS))})" if t == "settings" else ""),
+                                           SHARED_SETTINGS if t == "settings" else ()).fetchall():
+                    ensure_gid(conn, t, rid)
+        _set_flag(conn, "applying", None)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _retry_pending(conn):
+    """Повторить отложенные записи (до трёх проходов, порциями по id). Применённые удаляются из sync_pending в той же
+    транзакции; неприменённые остаются (по сроку не удаляются). Возвращает (применено, {таблица: число})."""
+    applied, stats = 0, {}
+    for _rnd in range(3):
+        progress, last = False, 0
+        while True:
+            rows = conn.execute("SELECT id, entry FROM sync_pending WHERE id > ? ORDER BY id LIMIT ?",
+                                (last, CHUNK_LINES)).fetchall()
+            if not rows:
+                break
+            last = rows[-1][0]
+            done, part, keep = [], {}, []
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                _set_flag(conn, "applying", 1)
+                for rid, raw in rows:
+                    e = json.loads(raw)
+                    try:
+                        if apply_entry(conn, e):
+                            part[e["t"]] = part.get(e["t"], 0) + 1
+                        done.append(rid)
+                    except Unresolved:
+                        keep.append(rid)
+                conn.executemany("DELETE FROM sync_pending WHERE id = ?", [(r,) for r in done])
+                now = time.time()                  # как в прежних версиях: added - время последней попытки
+                conn.executemany("UPDATE sync_pending SET added = ?, first = COALESCE(first, added) WHERE id = ?",
+                                 [(now, r) for r in keep])
+                _set_flag(conn, "applying", None)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            if done:
+                progress = True
+            for t, n in part.items():
+                stats[t] = stats.get(t, 0) + n
+                applied += n
+        if not progress:
+            break
+    return applied, stats
+
+
+def _pending_old(conn, now=None):
+    """(число, время самой давней) отложенных записей, ожидающих дольше PENDING_DAYS."""
+    lim = (now or time.time()) - PENDING_DAYS * 86400
+    since = "COALESCE(first, added)" if "first" in _cols(conn, "sync_pending") else "added"
+    n, oldest = conn.execute(f"SELECT COUNT(*), MIN({since}) FROM sync_pending WHERE {since} < ?", (lim,)).fetchone()
+    return n, oldest
+
+
+def pending_notice(conn, now=None):
+    """Текст предупреждения о давно отложенных записях для сводки и окна настроек или "" (нет таких записей).
+
+    Контракт для владельцев сводки (bot.summary_text) и окна настроек (ui_settings.py): тот же текст отдаётся в
+    status(db)["pending_notice"] и в результате run_once/import_peers (ключ "pending_notice", только если не
+    пустой); вывести его как есть, без собственного подсчёта. Записи не удаляются, предупреждение - только
+    сведения для пользователя."""
+    now = now or time.time()
+    n, oldest = _pending_old(conn, now)
+    if not n:
+        return ""
+    days = int((now - oldest) // 86400) if oldest else PENDING_DAYS
+    return (f"Синхронизация: {n} записей с других компьютеров ожидают связанных записей дольше {PENDING_DAYS} дней "
+            f"(самая давняя - {days} дн.). Записи сохранены и будут применены, когда придут связанные записи; "
+            f"проверьте, что все компьютеры подключены к общей папке.")
+
+
+def _warn_pending(conn, n, oldest):
+    """Предупреждение в журнал программы о давно отложенных записях (не чаще раза в сутки)."""
+    now = time.time()
+    if now - float(_flag(conn, "pending_warned", 0) or 0) < WARN_EVERY:
+        return
+    _set_flag(conn, "pending_warned", now)
+    conn.commit()
+    text = pending_notice(conn, now)
+    if text:
+        from . import bot as botmod
+        botmod.log(text)
+
+
+def import_peers(db, key, rootp=None):
+    """Применить новые записи из журналов других компьютеров. Возвращает {'applied': n, 'tables': {...},
+    'pending': отложено, 'pending_old': из них ожидают дольше PENDING_DAYS, 'pending_notice': текст для сводки
+    (только если pending_old не 0)}.
+
+    Журналы читаются порциями (CHUNK_LINES строк или CHUNK_BYTES байт); записи всех журналов идут в порядке
+    (время, узел), как прежде. Записи порции и новые смещения журналов фиксируются одной транзакцией: после сбоя
+    повторный запуск применяет незафиксированную порцию заново - без пропусков и без повторов."""
+    conn = db.conn
+    rootp = rootp or root(db)
+    me = node_id(db)
+    jdir = rootp / "journal"
+    if not jdir.exists():
+        return {"applied": 0, "tables": {}}
+    _migrate_pending(conn)
+    streams = []
+    for f in sorted(jdir.glob("*.jsonl")):
+        peer = f.stem
+        if peer == me:
+            continue
+        row = conn.execute("SELECT offset FROM sync_peers WHERE node = ?", (peer,)).fetchone()
+        off = row[0] if row else 0
+        try:
+            if f.stat().st_size < off:
+                off = 0                                # файл заменён (например, восстановлен) - читаем заново
+        except OSError:
+            continue
+        streams.append(_peer_entries(f, off, key, peer))
+    stats = {}
+    applied = 0
+
+    def add(res):
+        nonlocal applied
+        applied += res[0]
+        for t, n in res[1].items():
+            stats[t] = stats.get(t, 0) + n
+
+    _prepare(conn)
+    portion, offsets, size = [], {}, 0
+    for e, peer, end, ln in heapq.merge(*streams, key=_order):
+        portion.append(e)
+        offsets[peer] = end
+        size += ln
+        if len(portion) >= CHUNK_LINES or size >= CHUNK_BYTES:
+            add(_apply_portion(conn, portion, offsets))
+            portion, offsets, size = [], {}, 0
+    if portion:
+        add(_apply_portion(conn, portion, offsets))
+    add(_retry_pending(conn))
+    pending = conn.execute("SELECT COUNT(*) FROM sync_pending").fetchone()[0]
+    n_old, oldest = _pending_old(conn)
+    out = {"applied": applied, "tables": stats, "pending": pending, "pending_old": n_old}
+    if n_old:
+        _warn_pending(conn, n_old, oldest)
+        out["pending_notice"] = pending_notice(conn)
+    return out
 
 
 # ---------------------------------------------------------------- отметки компьютеров, бот, плановые задачи
@@ -793,6 +972,7 @@ def status(db):
     out = {"enabled": enabled(db), "node": node_id(db), "name": node_name(db), "last": db.get_setting("sync_last", ""),
            "outbox": db.conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0],
            "pending": db.conn.execute("SELECT COUNT(*) FROM sync_pending").fetchone()[0],
+           "pending_old": _pending_old(db.conn)[0], "pending_notice": pending_notice(db.conn),
            "conflicts": db.conn.execute("SELECT COUNT(*) FROM sync_conflicts").fetchone()[0], "nodes": []}
     try:
         out["nodes"] = nodes(root(db))

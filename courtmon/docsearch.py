@@ -14,6 +14,7 @@
 """
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -26,9 +27,21 @@ CLI_EXE = "kensaku-cli.exe" if os.name == "nt" else "kensaku-cli"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0                      # CREATE_NO_WINDOW
 DETACHED = (0x00000008 | 0x00000200) if os.name == "nt" else 0       # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 # Процесс MCP открывает индекс на чтение; новые файлы он видит сразу, но снимок имён и векторов обновляется
-# только при новом запуске - поэтому процесс периодически перезапускается.
+# только при новом запуске - поэтому процесс периодически перезапускается. Перезапуск по возрасту выполняется
+# только между запросами (под блокировкой канала, перед отправкой следующего запроса) и запрос не прерывает.
 MCP_MAX_AGE = 600
 MCP_TIMEOUT = 60
+# Закрытие по простою: процесс держит в памяти индекс и модель смысла; после MCP_IDLE секунд без запросов он
+# закрывается и запускается заново при следующем поиске. 10 минут - столько же, сколько MCP_MAX_AGE: снимок
+# индекса к этому времени всё равно устаревает, поэтому закрытие в простое не добавляет перезапусков по сравнению
+# с прежним поведением, а память в покое возвращается. Значение уточняется замером на Windows (раздел 7.4 плана).
+# Переменная COURTMON_DOCSEARCH_IDLE задаёт другое значение в секундах; 0 - не закрывать по простою (прежнее
+# поведение, откат).
+MCP_IDLE = 600
+# Завершение процесса: закрыть stdin (штатный порядок для MCP по stdio: отдельного метода завершения в протоколе
+# нет) и ждать выхода; затем terminate и ожидание; kill - только если и это не помогло.
+MCP_CLOSE_GRACE = 3
+MCP_TERM_GRACE = 2
 
 
 # ---------------------------------------------------------------- расположение
@@ -291,69 +304,188 @@ def open_window(db=None):
 
 
 # ---------------------------------------------------------------- MCP-клиент к kensaku-cli
+def _idle_limit():
+    try:
+        return max(0.0, float(os.environ.get("COURTMON_DOCSEARCH_IDLE", MCP_IDLE)))
+    except ValueError:
+        return float(MCP_IDLE)
+
+
+class _Proc:
+    """Один запущенный kensaku-cli: процесс, очередь его строк и постоянный поток чтения stdout.
+
+    Поток чтения один на процесс: читает строки в очередь и завершается сам, когда stdout дошёл до конца
+    (процесс вышел или был завершён); канал stdout закрывает он же, поэтому закрытие процесса не трогает канал,
+    из которого в этот момент читают. Очередь у каждого процесса своя - строки старого процесса не попадут в
+    ответы нового."""
+    EOF = object()
+
+    def __init__(self, popen):
+        self.popen = popen
+        self.lines = queue.Queue()
+        self.started = time.time()
+        self.reader = threading.Thread(target=self._read, name="kensaku-cli stdout", daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        out = self.popen.stdout
+        try:
+            while True:
+                line = out.readline()
+                if not line:
+                    break
+                self.lines.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.lines.put(self.EOF)
+            try:
+                out.close()
+            except Exception:
+                pass
+
+    def alive(self):
+        return self.popen.poll() is None
+
+    def stop(self):
+        """Закрыть stdin и дождаться выхода; terminate и kill - только по истечении ожидания."""
+        p = self.popen
+        try:
+            p.stdin.close()
+        except Exception:
+            pass
+        for action, grace in ((None, MCP_CLOSE_GRACE), (p.terminate, MCP_TERM_GRACE), (p.kill, MCP_TERM_GRACE)):
+            if action is not None:
+                try:
+                    action()
+                except Exception:
+                    pass
+            try:
+                p.wait(grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        # после выхода процесса stdout приходит к концу, и поток чтения завершается сам
+        if self.reader is not threading.current_thread():
+            self.reader.join(MCP_TERM_GRACE)
+
+
 class _Mcp:
     def __init__(self):
-        self.proc = None
+        self.proc = None                 # _Proc
         self.started = 0.0
         self.seq = 0
-        self.lock = threading.Lock()
+        self.last_used = 0.0
+        self.busy = False                # идёт запрос: закрывать по простою нельзя
+        self.lock = threading.RLock()    # запросы и смена процесса - только под ней
+        self._watch = None
+        self._watch_stop = None
 
     def _spawn(self):
         self.close()
-        self.proc = subprocess.Popen([str(_exe(CLI_EXE)), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                                     env=child_env(), creationflags=NO_WINDOW, bufsize=1)
-        self.started = time.time()
+        popen = subprocess.Popen([str(_exe(CLI_EXE)), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                 env=child_env(), creationflags=NO_WINDOW, bufsize=1)
+        self.proc = _Proc(popen)
+        self.started = self.proc.started
         self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                  "clientInfo": {"name": "CourtMonitor", "version": "1"}})
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self._start_watch()
+
+    # ---- простой
+    def _start_watch(self):
+        idle = _idle_limit()
+        if not idle:
+            return
+        stop = threading.Event()
+        self._watch_stop = stop
+        self._watch = threading.Thread(target=self._watch_idle, args=(self.proc, stop, idle),
+                                       name="kensaku-cli idle", daemon=True)
+        self._watch.start()
+
+    def _watch_idle(self, proc, stop, idle):
+        """Сторож простоя одного процесса: закрывает его после idle секунд без запросов. Во время запроса
+        блокировка занята - сторож её не ждёт и проверяет снова позже."""
+        while True:
+            left = idle - (time.time() - self.last_used)
+            if stop.wait(max(0.05, min(left, idle))):
+                return
+            if time.time() - self.last_used < idle:
+                continue
+            if not self.lock.acquire(blocking=False):
+                continue
+            try:
+                if stop.is_set() or self.proc is not proc:
+                    return
+                if self.busy or time.time() - self.last_used < idle:
+                    continue
+                self.close()
+                return
+            finally:
+                self.lock.release()
 
     def close(self):
-        if self.proc is not None:
+        """Закрыть процесс (штатно, с ограниченным ожиданием) и остановить его потоки."""
+        with self.lock:
+            proc, watch = self.proc, self._watch
+            self._watch = None
+            if self._watch_stop is not None:
+                self._watch_stop.set()
+                self._watch_stop = None
             try:
-                self.proc.kill()
-            except Exception:
-                pass
-        self.proc = None
+                if proc is not None:
+                    proc.stop()
+            finally:
+                self.proc = None
+            if watch is not None and watch is not threading.current_thread():
+                watch.join(MCP_TERM_GRACE)
 
+    # ---- обмен
     def _send(self, msg):
-        self.proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-        self.proc.stdin.flush()
+        self.proc.popen.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        self.proc.popen.stdin.flush()
 
-    def _readline(self):
-        box = {}
-        t = threading.Thread(target=lambda: box.setdefault("line", self.proc.stdout.readline()), daemon=True)
-        t.start()
-        t.join(MCP_TIMEOUT)
-        if "line" not in box:
+    def _readline(self, deadline):
+        try:
+            line = self.proc.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
             self.close()
-            raise TimeoutError("поиск по документам не ответил вовремя")
-        if not box["line"]:
+            raise TimeoutError("поиск по документам не ответил вовремя") from None
+        if line is _Proc.EOF:
             self.close()
             raise RuntimeError("служба поиска по документам завершилась")
-        return box["line"]
+        return line
 
     def _rpc(self, method, params):
         self.seq += 1
         rid = self.seq
+        deadline = time.monotonic() + MCP_TIMEOUT
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         while True:
-            msg = json.loads(self._readline())
+            msg = json.loads(self._readline(deadline))
             if msg.get("id") == rid:
                 return msg
 
     def call(self, tool, args):
         with self.lock:
-            for attempt in (1, 2):
-                try:
-                    if self.proc is None or self.proc.poll() is not None or time.time() - self.started > MCP_MAX_AGE:
-                        self._spawn()
-                    msg = self._rpc("tools/call", {"name": tool, "arguments": args})
-                    break
-                except (OSError, ValueError, RuntimeError, TimeoutError):
-                    self.close()
-                    if attempt == 2:
-                        raise
+            self.busy = True
+            self.last_used = time.time()
+            try:
+                for attempt in (1, 2):
+                    try:
+                        if (self.proc is None or not self.proc.alive()
+                                or time.time() - self.started > MCP_MAX_AGE):
+                            self._spawn()
+                        msg = self._rpc("tools/call", {"name": tool, "arguments": args})
+                        break
+                    except (OSError, ValueError, RuntimeError, TimeoutError):
+                        self.close()
+                        if attempt == 2:
+                            raise
+            finally:
+                self.busy = False
+                self.last_used = time.time()
             if "error" in msg:
                 raise ValueError(msg["error"].get("message") or "ошибка поиска по документам")
             res = msg.get("result") or {}
@@ -455,5 +587,4 @@ def setting_on(db):
 
 def stop():
     """Закрыть канал к индексу (при выходе из программы). Индексатор в трее продолжает работать."""
-    with _mcp.lock:
-        _mcp.close()
+    _mcp.close()
