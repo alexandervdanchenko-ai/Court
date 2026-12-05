@@ -137,7 +137,7 @@ MODES = {
 _last_uss = {}               # режим -> время последнего замера USS (time.monotonic)
 
 # метрики, которые складываются по группе; peak_wset (Working Set) разных процессов не суммируется - берётся наибольший
-SUM_KEYS = ("uss", "swap", "private", "rss", "cpu_user", "cpu_system", "cpu_percent", "read_bytes", "write_bytes",
+SUM_KEYS = ("uss", "pss", "swap", "private", "rss", "cpu_user", "cpu_system", "cpu_percent", "read_bytes", "write_bytes",
             "read_count", "write_count", "other_bytes", "threads", "handles", "gdi", "user")
 MAX_KEYS = ("peak_wset",)
 
@@ -402,11 +402,11 @@ def system_commit():
 
 def proc_metrics(proc, uss=True):
     """Метрики одного процесса (psutil.Process или PID): байты, секунды, штуки. Недоступное на этой ОС или без прав -
-    None: private, peak_wset, handles, gdi, user - только Windows; swap - только Linux; uss и swap - дорогой
-    замер, только при uss=True."""
+    None: private, peak_wset, handles, gdi, user - только Windows; pss, swap - только Linux; uss, pss и swap -
+    дорогой замер, только при uss=True."""
     import psutil
     pr = proc if isinstance(proc, psutil.Process) else psutil.Process(int(proc))
-    m = dict.fromkeys(("uss", "swap", "private", "rss", "peak_wset", "cpu_user", "cpu_system", "read_bytes", "write_bytes",
+    m = dict.fromkeys(("uss", "pss", "swap", "private", "rss", "peak_wset", "cpu_user", "cpu_system", "read_bytes", "write_bytes",
                        "read_count", "write_count", "other_bytes", "threads", "handles", "gdi", "user"))
     m["pid"] = pr.pid
     with pr.oneshot():
@@ -419,6 +419,7 @@ def proc_metrics(proc, uss=True):
                 full = pr.memory_full_info()
                 m["uss"] = full.uss
                 m["swap"] = getattr(full, "swap", None)      # Linux: выгруженное в подкачку в USS не входит
+                m["pss"] = getattr(full, "pss", None)        # Linux: общие страницы поровну между процессами
             except (psutil.AccessDenied, psutil.ZombieProcess, AttributeError, OSError):
                 pass
         try:

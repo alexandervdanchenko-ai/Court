@@ -1,0 +1,89 @@
+{
+  "_описание": "Бюджеты памяти (план оптимизации, раздел 9.2): медиана пяти запусков после прогрева плюс допуск 10%. Профиль выбирается по ключу <ос>-<версия Python>; для платформы без профиля проверки бюджетов пропускаются. Значения: *_uss - байты (USS, замер снаружи процесса), window_threads_10s - потоки окна через 10 с. Менять только решением разработчика; новые значения - tools/perf/calibrate.py --write.",
+  "tolerance": {
+    "memory": 0.1,
+    "memory_min_bytes": 8388608,
+    "threads": 0.1,
+    "slope": "max(2 x калиброванный наклон, 32 КБ на цикл)"
+  },
+  "profiles": {
+    "linux-3.13": {
+      "calibrated": {
+        "date": "2026-12-05",
+        "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+        "key": "linux-3.13",
+        "python": "3.13.18",
+        "python_build": "main Clang 23.1.3 ",
+        "qt_platform": "",
+        "PySide6": "6.8.1",
+        "psutil": "7.2.2",
+        "runs": 5,
+        "warmup": 1,
+        "bytecode_before": true,
+        "bytecode_measured": true,
+        "qt_sharing_processes": 0,
+        "theme": "burgundy",
+        "theme_applied": true,
+        "note": "отдельная копия окружения Python (PySide6 не разделялся с параллельными прогонами тестов)"
+      },
+      "median": {
+        "mcp_no_preload_uss": 6004736,
+        "window_no_preload_uss": 131317760,
+        "window_threads_10s": 3,
+        "window_preload_uss": 179224576,
+        "window_cycle_slope": 57119.58050420168
+      },
+      "budget": {
+        "mcp_no_preload_uss": 14680064,
+        "window_no_preload_uss": 144703488,
+        "window_threads_10s": 3.3,
+        "window_preload_uss": 198180864,
+        "window_cycle_slope": 114239
+      },
+      "median_mb": {
+        "mcp_no_preload_uss": 5.7,
+        "window_no_preload_uss": 125.2,
+        "window_preload_uss": 170.9
+      }
+    },
+    "linux-3.12": {
+      "calibrated": {
+        "date": "2026-12-05",
+        "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+        "key": "linux-3.12",
+        "python": "3.12.3",
+        "python_build": "main GCC 13.3.0",
+        "qt_platform": "",
+        "PySide6": "6.8.1",
+        "psutil": "7.2.2",
+        "runs": 5,
+        "warmup": 1,
+        "bytecode_before": true,
+        "bytecode_measured": true,
+        "theme": "burgundy",
+        "theme_applied": true,
+        "qt_sharing_processes": 0,
+        "note": "окружение /tmp/cmvenv312 (Python 3.12.3 Ubuntu 24.04), его PySide6 не использовался другими процессами; поле qt_sharing_processes записано вручную"
+      },
+      "median": {
+        "mcp_no_preload_uss": 6246400,
+        "window_no_preload_uss": 136220672,
+        "window_threads_10s": 3,
+        "window_preload_uss": 185679872,
+        "window_cycle_slope": 25935.10492196879
+      },
+      "budget": {
+        "mcp_no_preload_uss": 14680064,
+        "window_no_preload_uss": 149946368,
+        "window_threads_10s": 3.3,
+        "window_preload_uss": 204472320,
+        "window_cycle_slope": 51870
+      },
+      "median_mb": {
+        "mcp_no_preload_uss": 6.0,
+        "window_no_preload_uss": 129.9,
+        "window_preload_uss": 177.1
+      }
+    }
+  }
+}
