@@ -1,0 +1,96 @@
+name: Эксперимент W3-A1 (варианты сборки)
+
+# ЭКСПЕРИМЕНТ W3-A1 (план оптимизации, раздел 7.1, контрольная точка K1). Сборка и замеры вариантов А (один файл,
+# распаковка в локальную папку, запускатель), Б (папка на версию, запускатель), Г (один файл, архив модулей через
+# постоянный описатель) и исходного A0 (как сейчас); прототип постоянного запускателя на C (MSVC); проверка подмены
+# версии при трёх работающих серверах MCP. Выпуски не публикуются, build.yml не меняется. Результаты - в журнале
+# прогона (шаг «Результаты») и в docs/perf/w3a1-results.md.
+on:
+  push:
+    branches: ["perf/w3a1"]
+    paths: ["tools/build-experiments/**", ".github/workflows/build-experiments.yml"]
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: "части замера measure.py (set,timing,purge,launcher)"
+        default: "launcher,purge,set,timing"
+      reps:
+        description: "повторов сценария «окно и три сервера MCP»"
+        default: "3"
+      runs:
+        description: "запусков для медианы времени (холодный и тёплый)"
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-experiments-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  experiment:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      # Сторонние действия закреплены по тем же хешам, что в build.yml
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Установка зависимостей (как в build.yml)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.11.1
+
+      - name: Сведения о раннере и Microsoft Defender
+        shell: pwsh
+        run: |
+          python -c "import sys, platform; print(sys.version); print(platform.platform())"
+          Get-CimInstance Win32_ComputerSystem | Select-Object NumberOfLogicalProcessors, TotalPhysicalMemory | Format-List
+          Get-CimInstance Win32_PageFileUsage | Format-List
+          try { Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IsTamperProtected | Format-List } catch { "Get-MpComputerStatus: $_" }
+          try { (Get-MpPreference).ExclusionPath } catch { "Get-MpPreference: $_" }
+          query session 2>&1
+          whoami
+
+      - name: Прототип запускателя (C, MSVC, без CRT)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          mkdir exp\launcher
+          cl /nologo /O1 /GS- /W4 /Fe:exp\launcher\CourtMonitor-launcher.exe /Fo:exp\launcher\ tools\build-experiments\launcher\launcher.c /link /SUBSYSTEM:WINDOWS /ENTRY:entry /NODEFAULTLIB kernel32.lib
+          if errorlevel 1 exit /b 1
+          dir exp\launcher
+          dumpbin /dependents exp\launcher\CourtMonitor-launcher.exe
+
+      - name: Сборка вариантов A0, A, B, G, A0pad
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/build-experiments/build.py --out exp
+
+      - name: Проверка подмены версии при трёх серверах MCP
+        timeout-minutes: 30
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/build-experiments/swap_test.py --manifest exp/manifest.json --launcher exp/launcher/CourtMonitor-launcher.exe --out exp/swap.json --cases "A0:0,A0:1,G:0,A:0,B:0"
+
+      - name: Замеры (память, System Commit, время запуска, очистка TEMP, запускатель)
+        timeout-minutes: 180
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/build-experiments/measure.py --manifest exp/manifest.json --launcher exp/launcher/CourtMonitor-launcher.exe --out exp/results.json --parts "${{ github.event.inputs.parts || 'launcher,purge,set,timing' }}" --reps ${{ github.event.inputs.reps || '3' }} --runs ${{ github.event.inputs.runs || '5' }}
+
+      - name: Результаты (JSON в журнал)
+        if: always()
+        shell: bash
+        run: |
+          for f in exp/manifest.json exp/swap.json exp/results.json; do
+            echo "=== BEGIN $f"; cat "$f" 2>/dev/null || echo "(нет файла)"; echo; echo "=== END $f"
+          done
+          python tools/build-experiments/report.py exp >> "$GITHUB_STEP_SUMMARY" || true
