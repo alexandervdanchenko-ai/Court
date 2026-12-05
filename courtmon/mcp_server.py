@@ -1318,17 +1318,53 @@ def handle(msg, db_factory=_db, srv=None):
 
 
 # Журнал сервера: у каждого коннектора свой файл (их одновременно запускает Claude Desktop), файл не держится
-# открытым - открывается на время одной записи, поэтому его можно переименовать при ротации и на Windows. Ротация
-# только своего файла: больше _LOG_LIMIT - переименование в *.1 (хранится одна прежняя копия). В окне программы
-# (вызовы инструментов из web.py) журнал прежний - mcp.log.
+# открытым - открывается на время одной записи, поэтому его можно переименовать при ротации и на Windows. Больше
+# _LOG_LIMIT - переименование в *.1 (хранится одна прежняя копия). В окне программы (вызовы инструментов из
+# web.py) журнал прежний - mcp.log, поэтому mcp.log пишут два процесса: окно и сервер --mcp. Ротация безопасна
+# при нескольких писателях: переименование выполняет только тот, кто создал файл-замок <журнал>.lock
+# (O_CREAT|O_EXCL, атомарно на всех системах), и только если под замком размер всё ещё больше предела - второй
+# процесс, видевший большой файл, после первого уже не перезапишет свежий *.1. Сбой переименования (на Windows
+# файл в эту секунду открыт другим писателем, OneDrive, антивирус) записей не теряет: строка дописывается в
+# прежний файл, ротация - при следующей записи. Теряется только то, что теряется по замыслу: при очередной ротации
+# прежняя копия *.1 (уже ротированный хвост) заменяется новой. Замок старше _LOG_LOCK_STALE секунд (процесс
+# завершился между созданием и удалением замка) считается брошенным и снимается.
 _LOG_FILES = {SERVER_NAME: "mcp.log", "consultant": "mcp-consultant.log", "consultant-flash": "mcp-flash.log"}
 _LOG_LIMIT = 2 * 1024 * 1024
+_LOG_LOCK_STALE = 60
 _log_state = {"name": "mcp.log"}
 _log_lock = threading.Lock()
 
 
 def _log_file_name(server_name):
     return _LOG_FILES.get(server_name) or f"mcp-{re.sub(r'[^A-Za-z0-9_-]', '_', server_name)}.log"
+
+
+def _log_rotate(path):
+    """Ротация журнала под межпроцессным файлом-замком; любой сбой - ротация в следующий раз."""
+    lock = path.with_name(path.name + ".lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            import time as _t
+            if _t.time() - lock.stat().st_mtime > _LOG_LOCK_STALE:
+                lock.unlink()                  # брошенный замок; ротация - при следующей записи
+        except OSError:
+            pass
+        return
+    except OSError:
+        return
+    try:
+        os.close(fd)
+        if path.stat().st_size > _LOG_LIMIT:   # повторная проверка под замком: другой процесс мог уже ротировать
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
 
 
 def _log_append(text):
@@ -1338,10 +1374,11 @@ def _log_append(text):
         with _log_lock:
             path = app_dir() / _log_state["name"]
             try:
-                if path.stat().st_size > _LOG_LIMIT:
-                    os.replace(path, path.with_name(path.name + ".1"))
-            except OSError:   # файла ещё нет или его в эту секунду пишет другой процесс - ротация в следующий раз
-                pass
+                big = path.stat().st_size > _LOG_LIMIT
+            except OSError:                    # файла ещё нет
+                big = False
+            if big:
+                _log_rotate(path)
             with path.open("a", encoding="utf-8") as f:
                 f.write(text)
     except Exception:  # noqa
@@ -1352,23 +1389,82 @@ def _log(text):
     _log_append(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
 
 
+class _LogBuffer(io.RawIOBase):
+    """sys.stdout.buffer для _LogStream: байты декодируются (UTF-8, частичные последовательности ждут продолжения)
+    и уходят в тот же журнал."""
+
+    def __init__(self, stream):
+        super().__init__()
+        import codecs
+        self._stream = stream
+        self._dec = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def writable(self):
+        return True
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise io.UnsupportedOperation("журнал сервера MCP не имеет файлового дескриптора")
+
+    def write(self, b):
+        data = bytes(b)
+        self._stream.write(self._dec.decode(data))
+        return len(data)
+
+    def flush(self):
+        self._stream.flush()
+
+
 class _LogStream(io.TextIOBase):
     """Замена sys.stdout и sys.stderr сервера: всё напечатанное модулями уходит в журнал построчно, а не в канал
-    протокола MCP."""
+    протокола MCP.
+
+    Файлового дескриптора нет (fileno() - io.UnsupportedOperation, как у io.StringIO): код, которому нужен
+    настоящий дескриптор (faulthandler.enable() без file=, subprocess с stdout=sys.stdout), должен передавать свой
+    файл или DEVNULL. Байтовая запись - через .buffer."""
 
     def __init__(self):
         super().__init__()
         self._buf = ""
         self._lock = threading.Lock()
+        self._buffer = _LogBuffer(self)
 
     @property
     def encoding(self):
         return "utf-8"
 
+    @property
+    def errors(self):
+        return "replace"
+
+    @property
+    def line_buffering(self):
+        return True
+
+    @property
+    def buffer(self):
+        return self._buffer
+
     def writable(self):
         return True
 
+    def readable(self):
+        return False
+
+    def seekable(self):
+        return False
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise io.UnsupportedOperation("журнал сервера MCP не имеет файлового дескриптора")
+
     def write(self, s):
+        if not isinstance(s, str):
+            raise TypeError(f"write() argument must be str, not {type(s).__name__}")
         with self._lock:
             self._buf += s
             if "\n" not in self._buf:
@@ -1378,10 +1474,11 @@ class _LogStream(io.TextIOBase):
         return len(s)
 
     def flush(self):
+        """Неполная строка дописывается с переводом строки: следующая запись не приклеится к ней в журнале."""
         with self._lock:
             out, self._buf = self._buf, ""
         if out:
-            _log_append(out)
+            _log_append(out + "\n")
 
 
 def _streams():
