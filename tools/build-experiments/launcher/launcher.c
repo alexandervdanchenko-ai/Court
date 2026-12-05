@@ -31,11 +31,21 @@
 #define _UNICODE
 #include <windows.h>
 
+/* без CRT: компилятор сам может вставить вызовы memset и memcpy (обнуление структур, копирование в циклах) */
 #pragma function(memset)
 void *__cdecl memset(void *dst, int c, size_t n)
 {
     volatile unsigned char *p = (volatile unsigned char *)dst;
     while (n--) *p++ = (unsigned char)c;
+    return dst;
+}
+
+#pragma function(memcpy)
+void *__cdecl memcpy(void *dst, const void *src, size_t n)
+{
+    volatile unsigned char *d = (volatile unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n--) *d++ = *s++;
     return dst;
 }
 
@@ -51,7 +61,7 @@ static void *alloc(SIZE_T n) { return HeapAlloc(g_heap, HEAP_ZERO_MEMORY, n); }
 
 static SIZE_T wlen(const wchar_t *s) { SIZE_T n = 0; while (s[n]) n++; return n; }
 
-static void wcopy(wchar_t *dst, const wchar_t *src, SIZE_T n) { SIZE_T i; for (i = 0; i < n; i++) dst[i] = src[i]; }
+static void wcopy(wchar_t *dst, const wchar_t *src, SIZE_T n) { memcpy(dst, src, n * sizeof(wchar_t)); }
 
 /* Пропуск argv[0] по правилам CommandLineToArgvW для имени программы: в кавычках - до закрывающей кавычки,
  * иначе - до пробела или табуляции. Остаток передаётся дочернему процессу без изменений. */

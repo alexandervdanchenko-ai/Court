@@ -89,6 +89,8 @@ jobs:
       - name: Результаты (JSON в журнал)
         if: always()
         shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           for f in exp/manifest.json exp/swap.json exp/results.json; do
             echo "=== BEGIN $f"; cat "$f" 2>/dev/null || echo "(нет файла)"; echo; echo "=== END $f"
