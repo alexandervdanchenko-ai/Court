@@ -406,22 +406,135 @@ def fetch_card(session, url, port=None):
     return parse_card(fetch(session, url, port), url.split("?")[0] if "participant=" in url else url)
 
 
-def download_doc(session, url, folder: Path, name, port=None):
-    """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу."""
-    data, ext, why = None, "", ""
+CHUNK = 64 * 1024          # порция потокового скачивания документа
+
+
+class _Incomplete(Exception):
+    """Документ получен не полностью (длина не совпала с Content-Length или файл пуст)."""
+
+
+class _LocalWrite(Exception):
+    """Ошибка записи на диск (не сети): передаётся вызывающему коду как прежде, OSError."""
+
+    def __init__(self, err):
+        super().__init__(str(err))
+        self.err = err
+
+
+def _tmp_beside(path: Path):
+    """Временный файл в той же папке (os.replace атомарен только в пределах одного тома)."""
+    import os
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name[:40] + ".", suffix=".part", dir=str(path.parent))
+    return os.fdopen(fd, "wb"), Path(tmp)
+
+
+def _unlink(p: Path):
     try:
-        r = session.s.get(url, timeout=60)
-        ctype = r.headers.get("Content-Type", "")
-        if r.status_code != 200:
-            why = f"сайт суда ответил ошибкой {r.status_code}"
-        elif "text/html" in ctype:
-            why = "вместо файла сайт суда вернул страницу"
-        if r.status_code == 200 and "text/html" not in ctype:
-            data = r.content
-            ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
+        p.unlink()
+    except OSError:
+        pass
+
+
+def _write_atomic(path: Path, data: bytes):
+    """Запись целиком во временный файл рядом и атомарная замена: частичного файла не остаётся."""
+    import os
+    f, tmp = _tmp_beside(path)
+    try:
+        with f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
+def _expected_length(r):
+    """Content-Length, если по нему можно проверить полученное: при сжатии (Content-Encoding) requests отдаёт
+    распакованные байты, и заголовок их длину не описывает."""
+    enc = (r.headers.get("Content-Encoding") or "").strip().lower()
+    if enc not in ("", "identity"):
+        return None
+    try:
+        n = int((r.headers.get("Content-Length") or "").strip())
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+
+def _save_stream(r, path: Path) -> int:
+    """Потоковое сохранение ответа: порциями CHUNK во временный файл рядом с path, затем os.replace.
+    Документ сохраняется полностью или не сохраняется вовсе. Ошибки сети пробрасываются как есть,
+    неполное или пустое тело - _Incomplete, ошибки диска - _LocalWrite. Возвращает число байт."""
+    import os
+    import requests
+    expected = _expected_length(r)
+    try:
+        f, tmp = _tmp_beside(path)
+    except OSError as e:
+        raise _LocalWrite(e)
+    size = 0
+    try:
+        with f:
+            for chunk in r.iter_content(CHUNK):
+                if not chunk:
+                    continue
+                try:
+                    f.write(chunk)
+                except OSError as e:
+                    if isinstance(e, requests.RequestException):
+                        raise
+                    raise _LocalWrite(e)
+                size += len(chunk)
+        if size == 0:
+            raise _Incomplete("сайт суда вернул пустой файл")
+        if expected is not None and size != expected:
+            raise _Incomplete(f"файл получен не полностью: {size} из {expected} байт")
+        try:
+            os.replace(tmp, path)
+        except OSError as e:
+            raise _LocalWrite(e)
+    except BaseException:
+        _unlink(tmp)
+        raise
+    return size
+
+
+def download_doc(session, url, folder: Path, name, port=None):
+    """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу.
+    Ответ сайта пишется на диск потоком (без копии всего файла в памяти) во временный файл рядом с целевым;
+    целевой файл появляется только после полного успешного скачивания (os.replace)."""
+    from .monitor import safe_name
+    stamp = f"{datetime.now():%Y-%m-%d} {name}"
+    path, ext, why = None, "", ""
+    try:
+        with session.s.get(url, timeout=60, stream=True) as r:
+            ctype = r.headers.get("Content-Type", "")
+            if r.status_code != 200:
+                why = f"сайт суда ответил ошибкой {r.status_code}"
+            elif "text/html" in ctype:
+                why = "вместо файла сайт суда вернул страницу"
+            if r.status_code == 200 and "text/html" not in ctype:
+                ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
+                dest = folder / (safe_name(stamp) + (ext or ".pdf"))
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    raise _LocalWrite(e)
+                _save_stream(r, dest)
+                path = dest
+    except _LocalWrite as e:
+        raise e.err                     # диск: как прежде, OSError вызывающему коду
+    except _Incomplete as e:
+        path, why = None, str(e)
     except Exception:  # noqa
-        data = None
-    if data is None and port:
+        path = None
+    if path is not None:
+        from .monitor import mark_downloaded
+        mark_downloaded(path, url)
+        return path
+    data = None
+    if port:
         from .cdp import Chrome
         from .gas import profile_dir
         ch = Chrome(profile_dir(), port)
@@ -441,10 +554,10 @@ def download_doc(session, url, folder: Path, name, port=None):
                 ext = _ext(res.get("cd", ""), res.get("type", ""))
     if not data:
         raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
-    from .monitor import safe_name
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + (ext or ".pdf"))
-    path.write_bytes(data)
+    path = folder / (safe_name(stamp) + (ext or ".pdf"))
+    _write_atomic(path, data)           # путь через браузер: данные уже в памяти (base64 из вкладки)
+    del data
     from .monitor import mark_downloaded
     mark_downloaded(path, url)
     return path
