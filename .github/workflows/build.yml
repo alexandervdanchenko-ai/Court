@@ -68,6 +68,29 @@ jobs:
       - name: Сборка исполняемого файла
         run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
 
+      # Packaging: собранный exe запускается как три сервера инструментов Claude Desktop (--mcp, --mcp-consultant,
+      # --mcp-flash) по stdio - initialize, tools/list (список не пуст), для --mcp вызов list_cases на пустой базе,
+      # затем закрытие stdin и самостоятельное завершение. Рабочая папка - временная (COURTMON_HOME задаёт скрипт),
+      # реальные данные не затрагиваются. При ошибке выпуск не публикуется (шаги ниже не выполняются).
+      - name: Packaging - проверка собранной программы (серверы MCP) - при ошибке выпуск не публикуется
+        id: packaging
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -o pipefail
+          python tools/packaging/smoke.py dist/CourtMonitor.exe --timeout 180 2>&1 | tee smoke.log
+
+      - name: Отчёт о сбое Packaging (заявка в репозитории)
+        if: failure() && steps.packaging.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo "## Packaging (проверка собранной программы)"; tail -c 45000 smoke.log 2>/dev/null || echo "журнал отсутствует"; } > report.txt
+          gh issue create --title "Сбой Packaging: сборка ${{ github.run_number }}" --body-file report.txt || true
+
       - name: Сборка установщика (ярлык в меню Пуск)
         shell: pwsh
         run: |
@@ -76,6 +99,8 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=$ver installer\CourtMonitor.iss
 
       - name: Публикация выпуска
+        # только после успешной проверки Packaging (явно, а не только порядком шагов)
+        if: success() && steps.packaging.outcome == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
