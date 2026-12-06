@@ -443,3 +443,18 @@ def test_bridge_respects_program_marks(tmp_path, mark, stays):
         out, _ = p.communicate()
         exited = False
     assert exited != stays, out.decode(errors="replace")
+
+
+def test_mosforms_handoff_survives_step_change(state):
+    """Многошаговая форма mos-gorsud.ru: смена адреса после «Продолжить» отметку не снимает - только закрытие
+    вкладки или срок."""
+    from courtmon import mosforms
+
+    class T:
+        key, target_id = "chrome-7", "T1"
+
+        def eval(self, js, timeout=60):
+            return "https://mos-gorsud.ru/lk/documents/add"
+    mosforms._handoff(T())
+    assert cdp.handoffs("chrome-7", [{"id": "T1", "url": "https://mos-gorsud.ru/lk/documents/add/step2"}])
+    assert cdp.handoffs("chrome-7", [{"id": "T2", "url": "about:blank"}]) == []       # вкладку закрыли
