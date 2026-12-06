@@ -173,7 +173,9 @@ jobs:
           COURTMON_NONINTERACTIVE: "1"
         run: |
           try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop } catch { "Set-MpPreference: $_" }
-          Get-MpComputerStatus | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, IsTamperProtected | Format-List
+          $st = Get-MpComputerStatus
+          $st | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, IsTamperProtected | Format-List
+          if (-not $st.RealTimeProtectionEnabled) { "защиту в реальном времени на раннере включить не удалось - замер не выполняется"; exit 0 }
           python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "launcher-defender" -- "$env:RUNNER_TEMP\cm-install\CourtMonitor.exe"
           python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "onefile-defender" -- "$PWD\dist\CourtMonitor.exe"
 
