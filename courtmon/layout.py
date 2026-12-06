@@ -629,6 +629,16 @@ def startup_guard():
             action = "fallback"
         except (LayoutError, OSError) as ex:
             _log_rollback(root, f"откат с {bad} не подтверждён: {ex}")
+    elif read_pointer(root) == vid and _window_mode() and _damaged(root, vid):
+        # окно текущей версии, а файлы версии повреждены (антивирус, ручное вмешательство; рецензия W3-A2, Р3):
+        # переход на целую предыдущую версию; сбой загрузчика до запуска Python ловит запускатель (контракт 11.5)
+        try:
+            rollback(root, reason=f"автоматически: файлы версии {vid} повреждены")
+            action = "damaged"
+        except (LayoutError, OSError) as ex:
+            _log_rollback(root, f"версия {vid} повреждена, откат не выполнен: {ex}")
+        if action == "damaged":
+            _relaunch_window(root)
     elif read_pointer(root) == vid and failures(root, vid) >= AUTO_ROLLBACK_AFTER:
         try:
             rollback(root, reason=f"автоматически: {AUTO_ROLLBACK_AFTER} сбоя подряд при запуске {vid}")
@@ -636,10 +646,26 @@ def startup_guard():
         except (LayoutError, OSError) as ex:
             _log_rollback(root, f"автоматический откат с {vid} не выполнен: {ex}")
             clear_failures(root, vid)          # не повторять попытку при каждом запуске
-        if action == "rollback" and not any(a in _SERVICE_FLAGS for a in sys.argv[1:]):
+        if action == "rollback" and _window_mode():
             _relaunch_window(root)
     _watch_start(root, vid)
     return action
+
+
+def _window_mode() -> bool:
+    return not any(a in _SERVICE_FLAGS for a in sys.argv[1:])
+
+
+def _damaged(root, vid) -> bool:
+    """Быстрая проверка своей версии при запуске окна: файлы по манифесту на месте и нужного размера (без SHA256,
+    несколько миллисекунд). Нет манифеста - не проверяется (сборка вне раскладки)."""
+    vdir = Path(root) / VERSIONS / vid
+    if not (vdir / MANIFEST).is_file():
+        return False
+    bad = verify(vdir, hashes=False)
+    if bad:
+        _log_rollback(root, f"версия {vid} повреждена: " + "; ".join(bad[:5]))
+    return bool(bad)
 
 
 def _watch_start(root, vid):

@@ -376,6 +376,16 @@ def handover_exit(w, db, code):
     except Exception:  # noqa
         pass
     try:
+        # фоновые потоки (проверка дел, синхронизация, бот) пишут в базу своими соединениями: не дольше 2 с ждём
+        # конца их текущей записи (рецензия W3-A2, Р6; незавершённая транзакция при выходе откатится целиком)
+        from courtmon.db import wait_writes
+        left = wait_writes(2.0, exclude=db.conn)
+        if left:
+            from courtmon import actionlog
+            actionlog.record(f"Выход с передачей работы: {left} запись(ей) в базу не завершилась за 2 с - откатится")
+    except Exception:  # noqa
+        pass
+    try:
         db.conn.commit()
         db.conn.close()
     except Exception:  # noqa

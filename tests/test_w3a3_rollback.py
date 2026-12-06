@@ -200,3 +200,35 @@ def test_start_watch_clears_failures_after_healthy_start(two, monkeypatch):
     L.startup_guard()
     time.sleep(0.6)
     assert L.failures(two, "1.0-b2") == 0
+
+
+def test_damaged_current_version_window_rolls_back(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b2", argv=())
+    relaunched = []
+    monkeypatch.setattr(L, "_relaunch_window", lambda root: relaunched.append(root))
+    assert L.startup_guard() is None                               # цела - ничего
+    (two / "versions" / "1.0-b2" / "_internal" / "python312.dll").unlink()     # антивирус удалил файл
+    assert L.startup_guard() == "damaged"
+    assert L.read_pointer(two) == "1.0-b1" and relaunched == [two]
+    assert "повреждена" in (two / L.ROLLBACK_LOG).read_text(encoding="utf-8")
+
+
+def test_damaged_version_mcp_server_not_switched(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b2", argv=("--mcp",))
+    (two / "versions" / "1.0-b2" / "_internal" / "python312.dll").unlink()
+    assert L.startup_guard() is None and L.read_pointer(two) == "1.0-b2"   # проверяет только окно
+
+
+def test_wait_writes(tmp_path):
+    import threading
+    a = D.sqlite3.connect(str(tmp_path / "x.db"), factory=D._Connection)
+    a.execute("CREATE TABLE t(x)")
+    a.commit()
+    b = D.sqlite3.connect(str(tmp_path / "x.db"), factory=D._Connection, check_same_thread=False)
+    b.execute("INSERT INTO t VALUES (1)")                     # «фоновый поток» внутри записи
+    assert D.pending_writes(exclude=a) == 1
+    assert D.wait_writes(0.2, exclude=a) == 1                 # ожидание ограничено
+    threading.Timer(0.2, b.commit).start()
+    assert D.wait_writes(3.0, exclude=a) == 0
+    b.close()
+    assert D.pending_writes() == 0

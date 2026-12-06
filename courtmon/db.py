@@ -443,11 +443,44 @@ def _incompatible(found, min_reader):
     return SchemaTooNewError(text)
 
 
+_CONNS = weakref.WeakSet()       # открытые соединения процесса (ожидание записи перед выходом с передачей работы)
+
+
+def pending_writes(exclude=None) -> int:
+    """Сколько соединений этого процесса сейчас внутри незавершённой записи (открытая транзакция)."""
+    n = 0
+    for c in list(_CONNS):
+        if c is exclude:
+            continue
+        try:
+            n += bool(c.in_transaction)
+        except sqlite3.ProgrammingError:          # соединение закрыто
+            pass
+    return n
+
+
+def wait_writes(timeout=2.0, exclude=None) -> int:
+    """Ограниченное ожидание завершения записи фоновых потоков (рецензия W3-A2, Р6): до timeout секунд, пока ни одно
+    соединение (кроме exclude) не находится внутри транзакции. Возвращает число незавершённых записей (0 - все
+    завершены); незавершённая транзакция при выходе откатывается SQLite целиком (база не повреждается)."""
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        n = pending_writes(exclude)
+        if not n or time.monotonic() >= deadline:
+            return n
+        time.sleep(0.05)
+
+
 class _Connection(_Conn):
     """Соединение, которое раз в SCHEMA_RECHECK секунд сверяет версию схемы: долгоживущее соединение (сервер MCP
     держит его, пока работает) узнаёт о несовместимой миграции новой версии и не пишет в базу по старым правилам."""
     _schema_at = 0.0
     _schema_seen = 0
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        _CONNS.add(self)
 
     def _guard(self):
         import time
