@@ -50,6 +50,7 @@ def old(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")          # пути Claude Desktop - как в Windows (APPDATA)
     monkeypatch.setattr(U, "current_build", lambda: 412)
     monkeypatch.setattr(U, "retarget_shortcuts", lambda root: 0)
+    monkeypatch.setitem(sys.modules, "winreg", None)       # настоящий автозапуск компьютера не трогается
     cfg = roaming / "Claude" / "claude_desktop_config.json"
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"mcpServers": {

@@ -107,8 +107,9 @@ def test_mcp_process_exits_with_schema_code(home, tmp_path):
         time.sleep(30)
         print("not exited", flush=True)
     """), encoding="utf-8")
+    import os
     r = subprocess.run([sys.executable, str(script), "--mcp"], capture_output=True, timeout=60, text=True,
-                       encoding="utf-8")
+                       encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     assert r.returncode == D.SCHEMA_EXIT_CODE, (r.stdout, r.stderr)
     assert "refused" in r.stdout and "not exited" not in r.stdout
     assert "более новой версией" in r.stderr
