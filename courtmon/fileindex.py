@@ -13,7 +13,7 @@ import os
 import re
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 TEXT_EXT = {".docx", ".pdf", ".txt", ".md", ".html", ".htm", ".rtf", ".odt"}
@@ -23,6 +23,13 @@ MAX_FILE = 40 * 1024 * 1024
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, folder TEXT, size INTEGER, mtime REAL, note TEXT, indexed_at TEXT);
 """
+# Столбцы, добавленные W5-D (прежние версии их не знают и не трогают; INSERT OR REPLACE прежней версии обнуляет их,
+# и тогда действует прежний путь): docid - rowid записи в docs, чтобы удалять её без просмотра всей таблицы docs
+# (столбец path в FTS5 не индексирован: DELETE ... WHERE path = ? читает весь индекс); unread = 1 - текст файла
+# прочитать не удалось (файл занят, нет библиотеки разбора, сбой чтения), файл перечитывается не раньше чем через
+# UNREAD_RETRY_HOURS, а не запоминается пустым до изменения.
+EXTRA_COLUMNS = (("docid", "INTEGER"), ("unread", "INTEGER"))
+UNREAD_RETRY_HOURS = 6
 
 
 def index_path() -> Path:
@@ -34,6 +41,10 @@ def _connect(path=None):
     con = sqlite3.connect(str(path or index_path()), timeout=30)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(files)")}
+    for col, typ in EXTRA_COLUMNS:
+        if col not in have:
+            con.execute(f"ALTER TABLE files ADD COLUMN {col} {typ}")
     try:
         con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(path UNINDEXED, name, body, "
                     "tokenize='unicode61 remove_diacritics 2')")
@@ -62,13 +73,40 @@ def _opis_notes(folder: Path):
     return out
 
 
+def _drop_doc(con, key, docid):
+    """Удалить запись файла из docs: по rowid (быстро), а если rowid неизвестен (запись прежней версии) или не
+    совпал с путём - прежним способом, по пути."""
+    if docid is not None and con.execute("DELETE FROM docs WHERE rowid = ? AND path = ?", (docid, key)).rowcount:
+        return
+    con.execute("DELETE FROM docs WHERE path = ?", (key,))
+
+
+def _retry_due(row, now):
+    """Файл, текст которого прочитать не удалось, пора перечитать (UNREAD_RETRY_HOURS после последней попытки)."""
+    if not row["unread"]:
+        return False
+    try:
+        last = datetime.strptime(row["indexed_at"] or "", "%Y-%m-%d %H:%M")
+    except ValueError:
+        return True
+    return now - last >= timedelta(hours=UNREAD_RETRY_HOURS)
+
+
 def refresh(db, case_ids=None, time_budget=180, path=None):
     """Обновить индекс по привязанным папкам действующих дел. Возвращает сведения об обновлении."""
     from .casefiles import extract
     from .inbox import bound_folders, walk_files
     con, fts = _connect(path)
+    try:
+        return _refresh(con, db, case_ids, time_budget, extract, bound_folders, walk_files)
+    finally:
+        con.close()
+
+
+def _refresh(con, db, case_ids, time_budget, extract, bound_folders, walk_files):
     started = time.time()
-    stat = {"folders": 0, "indexed": 0, "removed": 0, "unchanged": 0, "stopped_by_time": False}
+    now = datetime.now()
+    stat = {"folders": 0, "indexed": 0, "removed": 0, "unchanged": 0, "unread": 0, "stopped_by_time": False}
     folders = bound_folders(db, case_ids)
     seen = set()
     for folder in folders:
@@ -81,24 +119,32 @@ def refresh(db, case_ids=None, time_budget=180, path=None):
                 st = p.stat()
             except OSError:
                 continue
-            row = con.execute("SELECT size, mtime, note FROM files WHERE path = ?", (key,)).fetchone()
+            row = con.execute("SELECT size, mtime, note, indexed_at, docid, unread FROM files WHERE path = ?",
+                              (key,)).fetchone()
             note = notes.get(os.path.normcase(key), "")
             if row and row["size"] == st.st_size and abs((row["mtime"] or 0) - st.st_mtime) < 1 \
-                    and (row["note"] or "") == note:
+                    and (row["note"] or "") == note and not _retry_due(row, now):
                 stat["unchanged"] += 1
                 continue
             if time.time() - started > time_budget:
                 stat["stopped_by_time"] = True
                 break
-            body = ""
+            body, unread = "", 0
             if p.suffix.lower() in TEXT_EXT and st.st_size <= MAX_FILE:
                 t = extract(p)
-                body = "" if t.startswith("[не удалось") else t[:MAX_TEXT]
-            con.execute("DELETE FROM docs WHERE path = ?", (key,))
-            con.execute("INSERT INTO docs(path, name, body) VALUES (?, ?, ?)",
-                        (key, p.name.replace("_", " "), (note + "\n" + body).strip()))
-            con.execute("INSERT OR REPLACE INTO files(path, folder, size, mtime, note, indexed_at) VALUES (?,?,?,?,?,?)",
-                        (key, str(folder), st.st_size, st.st_mtime, note, datetime.now().strftime("%Y-%m-%d %H:%M")))
+                if t.startswith("[не удалось"):
+                    unread = 1                 # имя и опись в индекс попадают, текст - при следующей попытке
+                    stat["unread"] += 1
+                else:
+                    body = t[:MAX_TEXT]
+            if row is not None:            # новый файл записи в docs не имеет (docs и files пишутся в одной транзакции)
+                _drop_doc(con, key, row["docid"])
+            docid = con.execute("INSERT INTO docs(path, name, body) VALUES (?, ?, ?)",
+                                (key, p.name.replace("_", " "), (note + "\n" + body).strip())).lastrowid
+            con.execute("INSERT OR REPLACE INTO files(path, folder, size, mtime, note, indexed_at, docid, unread) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (key, str(folder), st.st_size, st.st_mtime, note, datetime.now().strftime("%Y-%m-%d %H:%M"),
+                         docid, unread))
             stat["indexed"] += 1
             if stat["indexed"] % 50 == 0:
                 con.commit()
@@ -106,14 +152,13 @@ def refresh(db, case_ids=None, time_budget=180, path=None):
             break
     if not stat["stopped_by_time"] and case_ids is None:
         roots = [str(f) for f in folders]
-        for r in con.execute("SELECT path FROM files").fetchall():
-            if r["path"] not in seen:
-                con.execute("DELETE FROM files WHERE path = ?", (r["path"],))
-                con.execute("DELETE FROM docs WHERE path = ?", (r["path"],))
-                stat["removed"] += 1
+        gone = [(r["path"], r["docid"]) for r in con.execute("SELECT path, docid FROM files") if r["path"] not in seen]
+        for key, docid in gone:
+            con.execute("DELETE FROM files WHERE path = ?", (key,))
+            _drop_doc(con, key, docid)
+            stat["removed"] += 1
         stat["roots"] = len(roots)
     con.commit()
-    con.close()
     return stat
 
 
@@ -133,8 +178,15 @@ def _fts_query(q):
 def search(query, folders=None, limit=20, path=None):
     """Поиск по индексу: [{file, folder, snippet}]. folders — ограничить папками (список путей)."""
     con, fts = _connect(path)
+    try:
+        return _search(con, fts, query, folders, limit)
+    finally:
+        con.close()
+
+
+def _search(con, fts, query, folders, limit):
     pref = [str(Path(f)) for f in folders] if folders else None
-    out = []
+    out, seen = [], set()
     if fts:
         fq = _fts_query(query)
         if not fq:
@@ -147,12 +199,14 @@ def search(query, folders=None, limit=20, path=None):
         rows = con.execute("SELECT path, substr(body, 1, 200) AS snip, name AS nsnip FROM docs "
                            "WHERE name LIKE ? OR body LIKE ? LIMIT ?", (like, like, limit * 5)).fetchall()
     for r in rows:
+        if r["path"] in seen:
+            continue
         if pref and not any(os.path.normcase(r["path"]).startswith(os.path.normcase(p) + os.sep) for p in pref):
             continue
+        seen.add(r["path"])
         f = con.execute("SELECT folder FROM files WHERE path = ?", (r["path"],)).fetchone()
         out.append({"file": r["path"], "folder": f["folder"] if f else "",
                     "snippet": (r["snip"] or r["nsnip"] or "").replace("\n", " ").strip()})
         if len(out) >= limit:
             break
-    con.close()
     return out

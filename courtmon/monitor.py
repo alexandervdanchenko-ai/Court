@@ -1,18 +1,49 @@
 """Проверка дел на сайтах судов и выявление изменений."""
+import importlib
 import os
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import kartoteki as K
-from . import mosgorsud as MG
-from . import sudrf
+from .monitor_base import HEARING_RE, case_folder, safe_name  # noqa: F401 - реэкспорт (прежние импорты из monitor)
 from .paths import cases_root
 
-# заседания и беседы; записи описи документов и местонахождения дела (mos-gorsud.ru) заседаниями не являются
-HEARING_RE = re.compile(r"^(?!Документ:|Местонахождение).*?(?:заседани|собеседовани|подготовка дела|\bбеседа\b|"
-                        r"подготовка к судебному разбирательству)", re.I | re.S)
+
+class _LazyModule:
+    """Модуль, загружаемый при первом обращении к его атрибуту (OPT-W5D-01, предложение W4-C): импорт monitor ради
+    HEARING_RE, case_folder, KIND_* и т. п. не загружает sudrf, mosgorsud, kartoteki, а с ними requests, urllib3,
+    bs4 и lxml. Атрибуты не кешируются: подмены в тестах (monkeypatch.setattr(MG, ...)) видны сразу."""
+    __slots__ = ("_name", "_mod")
+
+    def __init__(self, name):
+        object.__setattr__(self, "_name", name)
+        object.__setattr__(self, "_mod", None)
+
+    def _load(self):
+        mod = self._mod
+        if mod is None:
+            mod = importlib.import_module(self._name)
+            object.__setattr__(self, "_mod", mod)
+        return mod
+
+    def __getattr__(self, attr):
+        return getattr(self._load(), attr)
+
+    def __setattr__(self, attr, value):
+        setattr(self._load(), attr, value)
+
+    def __delattr__(self, attr):
+        delattr(self._load(), attr)
+
+    def __repr__(self):
+        return f"<отложенный модуль {self._name}>"
+
+
+K = _LazyModule(__package__ + ".kartoteki")
+MG = _LazyModule(__package__ + ".mosgorsud")
+sudrf = _LazyModule(__package__ + ".sudrf")
+
 FINAL_RE = re.compile(r"удовлетвор|отказано|прекращено|оставлен без рассмотрения|возвращ|вынесено решение|рассмотрено", re.I)
 SUSPEND_RE = re.compile(r"приостановлен", re.I)
 TRANSFER_STATE = "Передано по подсудности"
@@ -34,11 +65,6 @@ def case_label(c):
 
 class NeedsCaptcha(Exception):
     """Для дела неизвестна ссылка на карточку; её нужно один раз найти поиском (с капчей)."""
-
-
-def safe_name(s: str) -> str:
-    s = re.sub(r'[<>:"/\\|?*\n\r\t]+', "-", s or "").strip(" .")
-    return (s or "без названия")[:120]
 
 
 # Расширения файлов, загружаемых с сайтов судов и порталов. Иное расширение из заголовка ответа (например, «.exe»
@@ -87,17 +113,6 @@ def clean_html(body: str) -> str:
                 del t.attrs[attr]
     root = soup.body or soup
     return "".join(str(x) for x in root.contents)
-
-
-def case_folder(c) -> Path:
-    """Папка дела: указанная в карточке (например, существующая папка в OneDrive), иначе —
-    «Папка для дел\Доверитель\Номер дела»."""
-    own = (c["folder"] if "folder" in c.keys() else "") or ""
-    if own and Path(own).exists():
-        return Path(own)
-    p = cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
-    p.mkdir(parents=True, exist_ok=True)
-    return p
 
 
 def suggest_folder(c):
@@ -651,7 +666,7 @@ def case_result(card):
     return res, date
 
 
-def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
+def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
     """Сохраняет сведения карточки; возвращает список описаний изменений вида «Вид: подробности».
     В журнал изменение записывается с видом (новое событие, дата заседания, судья, судебный акт и т. д.)."""
     import json
@@ -837,15 +852,27 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             folder = IB.acts_dir(db, db.case(cid))      # «_ВХОДЯЩИЕ» привязанной папки или папка дела
             path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + ".html")
             import html as _h
-            path.write_text("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
-                            + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>",
-                            encoding="utf-8")
+            data = ("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
+                    + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>").encode("utf-8")
+            # атомарно, как документы mos-gorsud.ru: временный скрытый .part рядом и os.replace с повторами; прерванная
+            # запись не оставляет обрезанного акта, свои давние .part в папке убираются (backlog №3)
+            path = MG._write_atomic(path, data)
             db.add_act(cid, name, key, str(path))
             new_acts.append(path)
             changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))
+
+        def save_failed(name, ex):
+            # ошибка диска по одному акту не прерывает проверку дела: остальные акты, события и журнал сохраняются,
+            # акт не отмечается известным и сохраняется при следующей проверке (backlog №2)
+            msg = _act_save_note(db, cid, name, ex)
+            if msg:
+                changes.append((KIND_ERROR, msg))
         for name, key, body in card.inline_acts:
             if not db.act_known(cid, key):
-                save_act(name, key, body, card.url)
+                try:
+                    save_act(name, key, body, card.url)
+                except OSError as ex:
+                    save_failed(name, ex)
         for name, url in card.acts:
             if db.act_known(cid, url):
                 continue
@@ -861,10 +888,12 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
                 else:
                     save_act(name, url, sudrf.act_text(session.get(url)), url)
                 _act_fail_clear(db, cid, url)
-            except sudrf.SudrfError as e:
+            except (sudrf.SudrfError, ConnectionError, TimeoutError) as e:   # сайт или вкладка браузера не ответили
                 msg = _act_fail_note(db, cid, url, name, e)
                 if msg:
                     changes.append((KIND_ERROR, msg))
+            except OSError as ex:       # запись на диск (папка недоступна, нет места, файл занят) - не сбой сайта
+                save_failed(name, ex)
         if new_acts and (db.get_setting("inbox_autosort", "1") or "1") == "1":
             own = IB.own_folder(db.case(cid))       # новые акты сразу раскладываются по разделам папки дела
             if own is not None and any(IB.inbox_name() in Path(p).parts for p in new_acts):
@@ -931,6 +960,25 @@ def _act_fail_note(db, cid, url, name, err, now=None):
                 f"на сайте суда; дальнейшие попытки — раз в {ACT_RETRY_DAYS} дней, без записи в журнал. "
                 "Копию акта можно запросить в суде")
     return None
+
+
+ACT_SAVE_REPEAT_HOURS = 24      # повтор записи о неудачной записи акта на диск в журнал - не чаще
+
+
+def _act_save_note(db, cid, name, err, now=None):
+    """Текст для журнала о том, что акт не удалось записать в папку дела, или None, если такая запись по этому акту
+    уже есть за последние ACT_SAVE_REPEAT_HOURS часов (проверка идёт несколько раз в день, журнал не засоряется)."""
+    head = f"Не удалось сохранить судебный акт «{name}» в папку дела"
+    since = ((now or datetime.now()) - timedelta(hours=ACT_SAVE_REPEAT_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    like = head.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    try:
+        if db.conn.execute("SELECT 1 FROM changes WHERE case_id = ? AND kind = ? AND detected_at >= ? "
+                           "AND description LIKE ? ESCAPE '\\'", (cid, KIND_ERROR, since, like)).fetchone():
+            return None
+    except Exception:  # noqa — при сбое проверки повтора лучше записать лишний раз, чем пропустить
+        pass
+    return (f"{head}: {err}. Сведения о деле обновлены; программа повторит запись акта при следующей проверке. "
+            "Проверьте доступ к папке дела и свободное место на диске")
 
 
 def _event_day(e):
