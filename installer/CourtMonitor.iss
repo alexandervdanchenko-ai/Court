@@ -85,8 +85,6 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserM
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelID}"; Tasks: desktopicon
 
 [Run]
-; записи Claude Desktop прежней установки - на запускатель (только существующие; см. courtmon/claude_desktop.retarget)
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--after-install"; Flags: runhidden waituntilterminated; StatusMsg: "Обновление записей Claude Desktop…"
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -242,6 +240,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Cur: AnsiString;
   CurText: String;
+  ResultCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -266,6 +265,11 @@ begin
              mbError, MB_OK);
     RetargetAutostart();
     RetargetDesktopIcon();
+    { записи Claude Desktop прежней установки - на запускатель (только существующие; courtmon/claude_desktop.retarget).
+      Здесь, а не в [Run]: записи [Run] выполняются до ssPostInstall, когда нового запускателя ещё нет на месте. }
+    if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--after-install', ExpandConstant('{app}'), SW_HIDE,
+                ewWaitUntilTerminated, ResultCode) then
+      Log('--after-install не запущен: код ' + IntToStr(ResultCode));
   end;
 end;
 
