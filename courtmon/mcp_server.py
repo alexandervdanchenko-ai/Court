@@ -1367,6 +1367,54 @@ def _log_rotate(path):
             pass
 
 
+# Дозапись одним вызовом ядра (OPT-W2A-02). Режим "a" CRT на Windows - это seek в конец и отдельный write: два
+# процесса (окно и сервер --mcp) затирали записи друг друга. Файл открывается с правом только FILE_APPEND_DATA:
+# ядро само ставит каждую запись в конец атомарно; запись целиком - один WriteFile. Совместный доступ
+# FILE_SHARE_READ|WRITE|DELETE: открытый на время записи журнал не мешает ротации в другом процессе (переименование
+# открытого файла разрешено). На POSIX - os.open(O_APPEND) и один os.write. Перевод строки - родной для системы,
+# как прежде в текстовом режиме.
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes as _wt
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateFileW.argtypes = [_wt.LPCWSTR, _wt.DWORD, _wt.DWORD, ctypes.c_void_p, _wt.DWORD, _wt.DWORD,
+                                 _wt.HANDLE]
+    _k32.CreateFileW.restype = _wt.HANDLE
+    _k32.WriteFile.argtypes = [_wt.HANDLE, ctypes.c_char_p, _wt.DWORD, ctypes.POINTER(_wt.DWORD), ctypes.c_void_p]
+    _k32.WriteFile.restype = _wt.BOOL
+    _k32.CloseHandle.argtypes = [_wt.HANDLE]
+    _k32.CloseHandle.restype = _wt.BOOL
+    _FILE_APPEND_DATA, _SHARE_ALL, _OPEN_ALWAYS, _ATTR_NORMAL = 0x0004, 0x0007, 4, 0x0080
+    _INVALID_HANDLE = _wt.HANDLE(-1).value
+
+    def _append_bytes(path, data):
+        h = _k32.CreateFileW(str(path), _FILE_APPEND_DATA, _SHARE_ALL, None, _OPEN_ALWAYS, _ATTR_NORMAL, None)
+        if h is None or h == _INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            done = _wt.DWORD(0)
+            while data:                        # для файла на диске WriteFile пишет всё сразу; цикл - на крайний случай
+                if not _k32.WriteFile(h, data, len(data), ctypes.byref(done), None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if not done.value:
+                    raise OSError("WriteFile: записано 0 байт")
+                data = data[done.value:]
+        finally:
+            _k32.CloseHandle(h)
+else:
+    def _append_bytes(path, data):
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            while data:                        # обычный файл: один os.write пишет всё
+                n = os.write(fd, data)
+                if n <= 0:
+                    raise OSError("os.write: записано 0 байт")
+                data = data[n:]
+        finally:
+            os.close(fd)
+
+
 def _log_append(text):
     """Дописать текст в журнал своего процесса; сбой записи журнала не прерывает работу сервера."""
     try:
@@ -1379,8 +1427,7 @@ def _log_append(text):
                 big = False
             if big:
                 _log_rotate(path)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(text)
+            _append_bytes(path, text.replace("\n", os.linesep).encode("utf-8", "replace"))
     except Exception:  # noqa
         pass
 
