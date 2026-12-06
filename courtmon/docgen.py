@@ -2,16 +2,16 @@
 интервал 1,5, красная строка 1,25 см, выравнивание по ширине, номер страницы вверху по центру со второй страницы."""
 import re
 
-from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Cm, Mm, Pt
+# python-docx (и lxml) загружается при первом сохранении документа (план 2.3, Н15, W4-B)
 
 TITLE_RE = re.compile(r"^[А-ЯЁ\s\-«»()]{5,60}$")
 
 
 def _page_number(section):
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
     section.different_first_page_header_footer = True
     p = section.header.paragraphs[0]
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -26,6 +26,10 @@ def _page_number(section):
 
 
 def save_docx(path, text):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Mm, Pt
     doc = Document()
     sec = doc.sections[0]
     sec.page_width, sec.page_height = Mm(210), Mm(297)

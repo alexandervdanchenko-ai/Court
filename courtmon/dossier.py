@@ -12,12 +12,11 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from bs4 import BeautifulSoup
-
 from . import chains as CH
 from . import deadlines as DL
 from .kartoteki import normalize_uid
-from .monitor import HEARING_RE
+
+# bs4, lxml, python-docx и monitor (а с ним requests) загружаются при первом использовании (план 2.3, Н15, W4-B)
 
 INST_ORDER = {"Первая инстанция": 1, "Апелляция": 2, "Кассация": 3, "Верховный Суд РФ": 4, "Конституционный Суд РФ": 5}
 
@@ -78,6 +77,7 @@ def collect(db, case_id):
 def last_hearing(events, now=None):
     """Последнее прошедшее заседание: (datetime, событие) или None."""
     now = now or datetime.now()
+    from .monitor import HEARING_RE
     best = None
     for ev in events:
         if not HEARING_RE.search(ev["name"] or ""):
@@ -94,6 +94,7 @@ def last_hearing(events, now=None):
 def last_hearings(db, now=None):
     """case_id -> дата и время последнего прошедшего заседания (для реестра), одним запросом."""
     now = now or datetime.now()
+    from .monitor import HEARING_RE
     out = {}
     for r in db.conn.execute("SELECT case_id, name, event_date, event_time FROM events WHERE COALESCE(removed, 0) = 0"):
         if not HEARING_RE.search(r["name"] or ""):
@@ -189,6 +190,7 @@ def act_text(path):
         raw = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    from bs4 import BeautifulSoup
     soup = BeautifulSoup(raw, "lxml")
     for t in soup(["script", "style"]):
         t.decompose()
