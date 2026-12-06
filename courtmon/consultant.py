@@ -112,7 +112,7 @@ def build_protoset(proto_dir: Path) -> bytes:
     try:
         if out.is_file() and stamp.is_file() and stamp.read_text().strip() == digest:
             return out.read_bytes()
-    except OSError:
+    except (OSError, ValueError):   # ValueError: испорченная отметка не в кодировке системы (UnicodeDecodeError)
         pass
     from grpc_tools import protoc
     args = ["protoc", f"-I{proto_dir}", f"-I{_well_known_include()}", "--include_imports",
