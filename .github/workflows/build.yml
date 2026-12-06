@@ -144,9 +144,9 @@ jobs:
             echo "=== раскладка, манифест, Claude Desktop, замок версии, Job Object"
             python tools/packaging/layout_check.py "$INST"
             echo "=== окно через запускатель: 25 запусков и выход с передачей работы"
-            python tools/packaging/window_exit_check.py --runs 25 --label launcher -- "$INST/CourtMonitor.exe"
+            python tools/packaging/window_exit_check.py --runs 25 --label launcher -- "$(cygpath -w "$INST/CourtMonitor.exe")"
             echo "=== окно, одиночный exe: 10 запусков и выход с передачей работы"
-            python tools/packaging/window_exit_check.py --runs 10 --label onefile -- "$(pwd)/dist/CourtMonitor.exe"
+            python tools/packaging/window_exit_check.py --runs 10 --label onefile -- "$(cygpath -w "$(pwd)/dist/CourtMonitor.exe")"
           } 2>&1 | tee smoke.log
 
       - name: Сведения о сбоях приложений Windows (журнал Application, событие 1000)
