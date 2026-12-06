@@ -224,6 +224,7 @@ def update_launcher(root, vdir) -> bool
 | `courtmon/appctl.py` | `processes` (`:79`), `status` (`:142`) | процессы `CourtMonitor*.exe` с именем образа; в `tools_server` добавлен `launcher` |
 | `courtmon/resources.py` | `assign_groups` | запускатель - родитель процесса программы - входит в группу «Программа» (8.2) |
 | `main.py` | начало, до выбора режима | режимы установщика `--after-install`, `--before-uninstall` (раздел 9а) |
+| `main.py` | `on_connect` | канал команд принимает все ожидающие соединения (окно не отвечало на status при ранних запросах) |
 | `courtmon/ui_main.py` | `_try_install` | установка в фоновом потоке (`ui_update.install_async`), `_auto_installed` |
 | `courtmon/ui_update.py` | `UpdateDialog._done` | то же |
 
