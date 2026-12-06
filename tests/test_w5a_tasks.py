@@ -173,7 +173,7 @@ def test_hung_long_task_does_not_delay_urgent(svc, monkeypatch):
     assert _wait(lambda: len(svc.long.stats()["running"]) == svc.long.workers)
     ran = threading.Event()
     from courtmon import bot as botmod
-    monkeypatch.setattr(botmod, "run_checks", lambda ids, workers=6: ran.set() or
+    monkeypatch.setattr(botmod, "run_checks", lambda ids, workers=6, cancel=None: ran.set() or
                         {"changes": [], "errors": [], "need_card": [], "checked": len(ids)})
     monkeypatch.setattr(svc, "after_check", lambda res: None)
     t0 = time.time()
@@ -182,33 +182,124 @@ def test_hung_long_task_does_not_delay_urgent(svc, monkeypatch):
     hang.set()
 
 
-def test_service_hung_check_allows_next_scheduled(svc, monkeypatch):
+def test_service_hung_check_cancelled_not_duplicated(svc, monkeypatch):
+    """Рецензия Б1: зависшая проверка не перезапускается параллельно; отмена доходит до run_checks явно;
+    владельцу сразу сообщение; после её завершения следующая проверка запускается."""
     clock = Clock()
-    svc.urgent.clock = clock
+    svc.checks.clock = clock
     from courtmon import bot as botmod
-    hang, calls = threading.Event(), []
+    calls, alerts = [], []
+    monkeypatch.setattr(svc, "_alert_owner", lambda text: alerts.append(text))
 
-    def run_checks(ids, workers=6):
-        calls.append(ids)
+    def run_checks(ids, workers=6, cancel=None):
+        calls.append(cancel)
         if len(calls) == 1:
-            hang.wait()
+            assert cancel.wait(5)                      # событие отмены передано явно
+            return {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": len(ids)}
         return {"changes": [], "errors": [], "need_card": [], "checked": len(ids)}
     monkeypatch.setattr(botmod, "run_checks", run_checks)
     monkeypatch.setattr(svc, "after_check", lambda res: None)
     assert svc.run_check([1])
     assert _wait(lambda: len(calls) == 1)
-    assert svc.busy() and not svc.run_check([2])
+    assert isinstance(calls[0], threading.Event) and not calls[0].is_set()
     for _ in range(int(S.TASK_LIMITS["check"][2] // 30) + 1):   # tick каждые 30 с до предельного времени
+        assert svc.busy()
+        assert not svc.run_check([2])                  # пока старая жива - новая не запускается
         clock.t += 30
         svc._watch()
-    assert not svc.busy()                              # сторож разрешил следующий запуск
-    assert any("зависшая" in x for x in svc._incidents)
+    assert alerts and "остановлена" in alerts[0]       # владельцу - сразу
+    assert _wait(lambda: not svc.busy())               # старая завершилась на ближайшем деле
+    assert any("остановлена сторожем" in x for x in svc._incidents_snapshot())
     assert svc.run_check([3])
     assert _wait(lambda: len(calls) == 2)
-    assert _wait(lambda: not svc.busy())
-    hang.set()                                         # поздно завершившаяся первая проверка не трогает признак
+
+
+def test_check_group_honours_cancel(tmp_path, monkeypatch):
+    """bot._check_group и run_checks (внутренний пул потоков): отмена между делами."""
+    monkeypatch.setenv("COURTMON_HOME", str(tmp_path))
+    from courtmon import bot as botmod, monitor
+    from courtmon.db import Database
+    from courtmon.paths import db_path
+    db = Database(db_path())
+    court = db.conn.execute("SELECT id FROM courts LIMIT 1").fetchone()[0]
+    ids = [db.save_case({"category": "Гражданское", "court_id": court, "number": f"2-{i}/2026",
+                         "url": f"https://a{i % 2}.sudrf.ru/x?case_id={i}", "monitored": 1}) for i in range(6)]
+    cancel, seen = threading.Event(), []
+
+    def check_case(session, db, c):
+        seen.append(c["id"])
+        cancel.set()                                   # сторож отменил во время первого дела
+        return []
+    monkeypatch.setattr(monitor, "check_case", check_case)
+    res = botmod.run_checks(ids, workers=2, cancel=cancel)
+    assert len(seen) <= 2 and res["checked"] == len(seen) and res["cancelled"] == len(ids) - len(seen)
+    seen.clear()
+    res = botmod.run_checks(ids, workers=2)            # без отмены - как раньше
+    assert res["checked"] == len(ids) and not res.get("cancelled")
+
+
+def test_check_lane_not_delayed_by_phone_commands(svc, monkeypatch):
+    """Рецензия С3: команды с телефона, занявшие все потоки срочного исполнителя, не задерживают проверку дел."""
+    hang = threading.Event()
+    for i in range(svc.urgent.workers + 2):
+        svc._submit(f"cmd_{i}", hang.wait, kind="cmd")
+    assert _wait(lambda: len(svc.urgent.stats()["running"]) == svc.urgent.workers)
+    ran = threading.Event()
+    from courtmon import bot as botmod
+    monkeypatch.setattr(botmod, "run_checks", lambda ids, workers=6, cancel=None: ran.set() or
+                        {"changes": [], "errors": [], "need_card": [], "checked": len(ids)})
+    monkeypatch.setattr(svc, "after_check", lambda res: None)
+    assert svc.run_check([1]) and ran.wait(2)
+    hang.set()
+
+
+def test_post_check_coalesced_not_skipped(svc, monkeypatch):
+    """Рецензия С1: запрос обработки после проверки во время её выполнения - ещё один проход, а не пропуск."""
+    gate, runs = threading.Event(), []
+
+    def long_part():
+        runs.append(1)
+        if len(runs) == 1:
+            gate.wait(5)
+    monkeypatch.setattr(svc, "_after_check_long", long_part)
+    assert svc._queue_post_check()
+    assert _wait(lambda: runs == [1])
+    assert svc._queue_post_check() and svc._queue_post_check()   # два запроса во время - один повтор
+    gate.set()
+    assert _wait(lambda: runs == [1, 1] and not svc._post_busy)
     time.sleep(0.05)
-    assert not svc.busy()
+    assert runs == [1, 1]
+
+
+def test_check_waits_for_post_check(svc, monkeypatch):
+    """Рецензия С2: новая проверка не начинается, пока разбираются папки после прошлой; busy() это учитывает."""
+    gate = threading.Event()
+    monkeypatch.setattr(svc, "_after_check_long", lambda: gate.wait(5))
+    from courtmon import bot as botmod
+    monkeypatch.setattr(botmod, "run_checks", lambda ids, workers=6, cancel=None:
+                        {"changes": [], "errors": [], "need_card": [], "checked": len(ids)})
+    svc._queue_post_check()
+    assert _wait(lambda: svc._post_busy)
+    assert svc.busy() and not svc.run_check([1])
+    gate.set()
+    assert _wait(lambda: not svc.busy())
+    monkeypatch.setattr(svc, "after_check", lambda res: None)
+    assert svc.run_check([1])
+
+
+def test_hung_post_check_does_not_block_checks(svc, monkeypatch):
+    clock = Clock()
+    svc.long.clock = clock
+    gate = threading.Event()
+    monkeypatch.setattr(svc, "_after_check_long", lambda: gate.wait(10))
+    svc._queue_post_check()
+    assert _wait(lambda: svc.long.stats()["running"])
+    assert svc._post_check_blocks()
+    for _ in range(int(S.TASK_LIMITS["post_check"][2] // 30) + 2):
+        clock.t += 30
+        svc._watch()
+    assert not svc._post_check_blocks()                # зависший разбор не останавливает мониторинг
+    gate.set()
 
 
 def test_missed_scheduled_check_runs_after_sleep(svc, monkeypatch):
@@ -240,6 +331,7 @@ def test_missed_scheduled_check_runs_after_sleep(svc, monkeypatch):
 
 def test_queue_limits_in_service(svc):
     assert svc.urgent.workers == 3 and svc.urgent.queue_max == 32
+    assert svc.checks.workers == 1 and S.TASK_LIMITS["check"][0] == "check" and S.TASK_LIMITS["check"][3] is False
     assert svc.long.workers == 4 and svc.long.queue_max == 32
 
 
@@ -275,13 +367,64 @@ def test_summary_sends_notes_and_clears(svc, monkeypatch):
     monkeypatch.setattr(sync, "pending_notice", lambda conn: "Синхронизация: 2 записей ожидают")
     sent, summaries = [], []
     monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db: summaries.append(1))
-    monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: sent.append(list(notes)))
+    monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: sent.append(list(notes)) or True)
     monkeypatch.setattr(svc, "_claim", lambda slot: "won")
     svc._task_report("задержка", "late")
     svc.tick()
     assert _wait(lambda: sent and summaries)
     assert sent[0][0].startswith("Синхронизация: 2") and "задержка" in sent[0][1]
-    assert list(svc._incidents) == []
+    assert _wait(lambda: svc._incidents_snapshot() == [])
+
+
+def test_summary_notes_kept_if_not_delivered(svc, monkeypatch):
+    """Рецензия С4: недоставленные предупреждения не стираются; сводка без постановки не отмечается отправленной."""
+    from courtmon import bot as botmod
+    monkeypatch.setattr(S, "msk_now", lambda: datetime(2026, 12, 7, 8, 5))
+    svc.db.set_setting("check_times", "")
+    svc.db.set_setting("tg_token", "1:x")
+    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db: None)
+    monkeypatch.setattr(svc, "_claim", lambda slot: "won")
+    tried = []
+    monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: tried.append(1) and False)
+    svc._task_report("задержка", "late")
+    svc.tick()
+    assert _wait(lambda: tried) and _wait(lambda: not svc.urgent.active("summary"))
+    assert any("задержка" in x for x in svc._incidents_snapshot())
+    assert svc.db.get_setting("done_summary") == "2026-12-07"
+    svc.db.set_setting("done_summary", "")
+    monkeypatch.setattr(svc, "_submit", lambda *a, **k: False)    # очередь заполнена
+    svc.tick()
+    assert svc.db.get_setting("done_summary") != "2026-12-07"     # повтор на следующем шаге
+
+
+def test_incidents_threadsafe(svc):
+    stop = threading.Event()
+
+    def writer():
+        while not stop.is_set():
+            svc._task_report("x", "late")
+    t = threading.Thread(target=writer)
+    t.start()
+    try:
+        for _ in range(2000):
+            svc.summary_notes()
+            svc.task_status()
+    finally:
+        stop.set()
+        t.join()
+
+
+def test_worker_survives_base_exception():
+    p = S.TaskPool("t", 1, 4)
+
+    def boom():
+        raise SystemExit(3)
+    p.submit("a", boom)
+    ok = threading.Event()
+    assert _wait(lambda: not p.stats()["running"] and not p.stats()["queued"])
+    p.submit("b", ok.set)
+    assert ok.wait(2)
+    assert p.stats()["threads"] <= 1
 
 
 def test_send_notes_private_chats_only(svc, monkeypatch):
@@ -303,7 +446,7 @@ def test_browser_idle_close_contract(svc, monkeypatch):
     monkeypatch.delitem(sys.modules, "courtmon.ego", raising=False)
     assert svc._browser_idle_check() is False          # браузер не загружался - нечего закрывать
     calls = []
-    fake = types.SimpleNamespace(close_idle=lambda db, busy, next_job_in: calls.append((busy, next_job_in)) or True)
+    fake = types.SimpleNamespace(close_idle=lambda db, busy, next_job_in: calls.append((busy(), next_job_in)) or True)
     monkeypatch.setitem(sys.modules, "courtmon.cdp", fake)
     monkeypatch.setattr(S, "msk_now", lambda: datetime(2026, 12, 7, 12, 0))
     svc.db.set_setting("check_times", "13:00")

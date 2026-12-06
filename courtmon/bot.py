@@ -1126,12 +1126,16 @@ class Bot:
 
 
 # ---------- общие функции для программы и бота ----------
-def _check_group(ids):
-    """Проверка дел одного сайта — последовательно, с паузой между обращениями (своя сессия и соединение с базой)."""
+def _check_group(ids, cancel=None):
+    """Проверка дел одного сайта — последовательно, с паузой между обращениями (своя сессия и соединение с базой).
+    cancel - threading.Event отмены (сторож фоновой службы, W5-A): проверяется перед каждым делом."""
     db = Database(db_path())
     session = sudrf.Session()
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0}
     for cid in ids:
+        if cancel is not None and cancel.is_set():
+            res["cancelled"] += 1
+            continue
         c = db.case(cid)
         if not c:
             continue
@@ -1172,7 +1176,7 @@ def _site_of(db, c):
     return urlparse(url).netloc.lower().replace("--", ".") or f"без-сайта-{c['id']}"
 
 
-def run_checks(ids, workers=6):
+def run_checks(ids, workers=6, cancel=None):
     """Параллельная проверка: разные сайты судов опрашиваются одновременно (до 6 сайтов),
     обращения к одному сайту идут по очереди с паузой — чтобы не перегружать сайт и не попасть под блокировку."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1186,10 +1190,12 @@ def run_checks(ids, workers=6):
     if not groups:
         return res
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
-        for part in ex.map(_check_group, groups.values()):
+        for part in ex.map(lambda g: _check_group(g, cancel), groups.values()):
             for k in ("changes", "errors", "need_card"):
                 res[k].extend(part[k])
             res["checked"] += part["checked"]
+            if part.get("cancelled"):
+                res["cancelled"] = res.get("cancelled", 0) + part["cancelled"]
     return res
 
 
