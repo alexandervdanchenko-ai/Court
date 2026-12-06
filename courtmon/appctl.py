@@ -86,7 +86,8 @@ def processes():
     rows = []
     for line in out.splitlines():
         parts = [p.strip('"') for p in line.split('","')]
-        if len(parts) >= 5 and parts[0].lower().startswith("courtmonitor"):
+        if len(parts) >= 5 and parts[0].lower().startswith("courtmonitor") and \
+                not parts[0].lower().startswith("courtmonitorsetup"):          # установщик - не процесс программы
             rows.append({"pid": int(parts[1]) if parts[1].isdigit() else parts[1], "image": parts[0],
                          "memory": parts[4].strip('"').replace("\xa0", " ").replace(" ", " ")})
     return rows

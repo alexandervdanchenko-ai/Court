@@ -80,6 +80,20 @@ def launcher_path() -> Path:
     return Path(sys.executable)
 
 
+def external_path() -> Path:
+    """Путь программы для ВНЕШНИХ записей (Claude Desktop, автозапуск). Как launcher_path, но и одиночный exe старой
+    схемы, если на компьютере уже есть новая раскладка (запускатель и указатель в %LOCALAPPDATA%\\CourtMonitor),
+    пишет запускатель: две установки рядом не переписывают записи друг у друга (рецензия W3-A2, С1). Перезапуск и
+    обновление старой копии по-прежнему идут через её собственный файл (launcher_path)."""
+    if versioned():
+        return launcher_path()
+    if getattr(sys, "frozen", False):
+        root = default_root()
+        if (root / LAUNCHER_NAME).is_file() and read_pointer(root):
+            return root / LAUNCHER_NAME
+    return Path(sys.executable)
+
+
 def _same(a, b) -> bool:
     try:
         return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
@@ -310,7 +324,12 @@ def in_use(vdir) -> bool:
     try:
         os.replace(probe, p)
     except OSError:
-        pass
+        # гонка с hold_version: процесс уже создал новый .inuse и держит его - проба не нужна
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+        return in_use(vdir) if p.exists() else False
     return False
 
 
@@ -349,7 +368,7 @@ def prune(root=None, keep=KEEP_VERSIONS, stale_after=3600):
             continue
         if d.name.startswith(".trash-"):
             shutil.rmtree(d, ignore_errors=True)
-        elif d.name.startswith(".partial-"):
+        elif d.name.startswith((".partial-", ".setup-")):     # распаковка обновления или прерванный установщик
             try:
                 if now - d.stat().st_mtime > stale_after:
                     _discard(d)

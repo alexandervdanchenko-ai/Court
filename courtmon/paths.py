@@ -27,6 +27,13 @@ def launcher_path() -> Path:
     return _lp()
 
 
+def external_path() -> Path:
+    """Путь программы для внешних записей (Claude Desktop, автозапуск): запускатель, если новая раскладка есть на
+    компьютере, даже когда работает одиночный exe старой схемы (переходный период). См. layout.external_path."""
+    from .layout import external_path as _ep
+    return _ep()
+
+
 def app_dir() -> Path:
     # COURTMON_HOME — другая рабочая папка (проверки, переносная установка); иначе — папка, выбранная в настройках
     # («Перенести рабочую папку…», см. datamove.py); иначе — «Документы\Мониторинг дел»

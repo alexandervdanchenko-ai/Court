@@ -7,6 +7,19 @@ from courtmon import layout as _layout
 # папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
 _layout.hold_version()
 
+if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
+    # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
+    # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается
+    from courtmon import claude_desktop as _cd
+    try:
+        if "--after-install" in sys.argv:
+            _cd.retarget()
+        else:
+            _cd.remove_pointing_to(_layout.launcher_path())
+    except Exception:  # noqa - установка и удаление не должны падать из-за файла настроек Claude Desktop
+        pass
+    sys.exit(0)
+
 if "--mcp-flash" in sys.argv:
     # отдельный коннектор Claude Desktop «consultant-flash» - КонсультантПлюс на флешке (офлайн)
     from courtmon.mcp_consultant import main_flash as _flash_main

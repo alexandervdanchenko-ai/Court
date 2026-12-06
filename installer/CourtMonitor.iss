@@ -8,8 +8,16 @@
 ;   current, previous         указатели активной и предыдущей версии (пишутся атомарно, MoveFileEx с заменой)
 ; Рабочая папка пользователя (база, дела, журналы) не затрагивается. Автозапуск установщик не трогает: им
 ; управляет сама программа (Настройки -> «Запускать вместе с Windows»).
-; Удаление снимает запускатель, указатели и папку versions; данные компонентов в той же папке (index_osr,
-; «Поиск по документам», updates, home.txt) остаются.
+; Удаление снимает запускатель, указатели и папку versions, свой ключ автозапуска и свои записи Claude Desktop;
+; данные компонентов в той же папке (index_osr, «Поиск по документам», updates, home.txt) остаются.
+;
+; Надёжность (рецензия W3-A2, С1, С2, Р4, Р5):
+;  - файлы версии ставятся в versions\.setup-<vid> и переименовываются в versions\<vid> в конце установки; если
+;    эта версия уже установлена и её манифест совпадает, установленная (возможно, работающая) папка не трогается;
+;  - запускатель ставится как CourtMonitor.exe.new и заменяет прежний только в конце установки: прерванная или
+;    отменённая установка не оставляет корень без запускателя и не меняет указатель;
+;  - прежняя установка (одиночный exe, 0.68.x и ранее): автозапуск, ярлык на рабочем столе и записи Claude Desktop
+;    переводятся на запускатель; сам прежний exe не удаляется (полный перевод установок - W3-A3).
 ;
 ; Параметры сборки: ISCC /DMyAppVersion=<версия> /DMyAppVid=<vid> /DMyAppVersionDir=<папка версии> installer\CourtMonitor.iss
 ; Папку версии и запускатель готовит tools/packaging/make_package.py (build.yml).
@@ -69,23 +77,31 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#MyAppVersionDir}\launcher\CourtMonitor.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
-Source: "{#MyAppVersionDir}\*"; DestDir: "{app}\versions\{#MyAppVid}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppVersionDir}\launcher\CourtMonitor.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}.new"; Flags: ignoreversion
+Source: "{#MyAppVersionDir}\*"; DestDir: "{app}\versions\.setup-{#MyAppVid}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelID}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelID}"; Tasks: desktopicon
 
 [Run]
+; записи Claude Desktop прежней установки - на запускатель (только существующие; см. courtmon/claude_desktop.retarget)
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--after-install"; Flags: runhidden waituntilterminated; StatusMsg: "Обновление записей Claude Desktop…"
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; свои записи Claude Desktop (команда - этот запускатель) снимаются; чужие и других установок остаются
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--before-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "CourtMonitorUnregister"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\versions"
 Type: files; Name: "{app}\current"
 Type: files; Name: "{app}\previous"
 Type: files; Name: "{app}\current.tmp-*"
+Type: files; Name: "{app}\previous.tmp-*"
 Type: files; Name: "{app}\launcher.log"
 Type: files; Name: "{app}\CourtMonitor.old-*.exe"
+Type: files; Name: "{app}\{#MyAppExeName}.new"
 
 [Code]
 function MoveFileEx(lpExistingFileName, lpNewFileName: String; dwFlags: Cardinal): Boolean;
@@ -94,14 +110,30 @@ function MoveFileEx(lpExistingFileName, lpNewFileName: String; dwFlags: Cardinal
 const
   MOVEFILE_REPLACE_EXISTING = $1;
   MOVEFILE_WRITE_THROUGH = $8;
+  RUN_KEY = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
-{ Указатель: одна строка UTF-8 - путь к exe версии относительно корня; запись атомарная (временный файл и
-  MoveFileEx с заменой), как в courtmon/layout.py write_pointer. }
 function PointerText(const Vid: String): String;
 begin
   Result := 'versions\' + Vid + '\CourtMonitor-' + Vid + '.exe';
 end;
 
+{ Указатель того же вида, что пишет программа (courtmon/layout.py parse_pointer): versions\<vid>\CourtMonitor-<vid>.exe }
+function PointerValid(const Text: String): Boolean;
+var
+  Rest, Vid: String;
+  P: Integer;
+begin
+  Result := False;
+  if (Pos('..', Text) > 0) or (Pos(':', Text) > 0) then Exit;
+  if CompareText(Copy(Text, 1, 9), 'versions\') <> 0 then Exit;
+  Rest := Copy(Text, 10, Length(Text));
+  P := Pos('\', Rest);
+  if P <= 1 then Exit;
+  Vid := Copy(Rest, 1, P - 1);
+  Result := CompareText(Copy(Rest, P + 1, Length(Rest)), 'CourtMonitor-' + Vid + '.exe') = 0;
+end;
+
+{ Запись указателя атомарно: временный файл и MoveFileEx с заменой (как layout.write_pointer). }
 function WritePointer(const Name, Text: String): Boolean;
 var
   Tmp: String;
@@ -113,32 +145,134 @@ begin
     DeleteFile(Tmp);
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function SameFileText(const A, B: String): Boolean;
 var
-  Launcher, Old, Cur: AnsiString;
+  SA, SB: AnsiString;
 begin
-  if CurStep = ssInstall then
+  Result := LoadStringFromFile(A, SA) and LoadStringFromFile(B, SB) and (SA = SB);
+end;
+
+{ Папка версии: versions\.setup-<vid> -> versions\<vid>. Та же версия с тем же манифестом уже есть - она остаётся
+  (её файлы могут быть заняты работающей программой), временная удаляется. }
+function PlaceVersion(): Boolean;
+var
+  Staged, Final, Trash: String;
+begin
+  Staged := ExpandConstant('{app}\versions\.setup-{#MyAppVid}');
+  Final := ExpandConstant('{app}\versions\{#MyAppVid}');
+  Result := True;
+  if DirExists(Final) then
   begin
-    { работающий запускатель (например, сервер Claude Desktop) нельзя перезаписать, но можно переименовать;
-      прежние запускатели удаляет программа при следующем запуске окна (layout.prune) }
-    Launcher := ExpandConstant('{app}\{#MyAppExeName}');
-    if FileExists(Launcher) then
+    if SameFileText(Staged + '\manifest.json', Final + '\manifest.json') and
+       FileExists(Final + '\CourtMonitor-{#MyAppVid}.exe') then
     begin
-      Old := ExpandConstant('{app}\CourtMonitor.old-setup-') + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.exe';
-      RenameFile(Launcher, Old);
+      DelTree(Staged, True, True, True);
+      Exit;
+    end;
+    Trash := ExpandConstant('{app}\versions\.trash-{#MyAppVid}-') + GetDateTimeString('yyyymmddhhnnss', #0, #0);
+    if not RenameFile(Final, Trash) then
+    begin
+      Result := False;
+      Exit;
+    end;
+    DelTree(Trash, True, True, True);
+  end;
+  Result := RenameFile(Staged, Final);
+end;
+
+{ Запускатель: CourtMonitor.exe.new -> CourtMonitor.exe. Работающий (сервер Claude Desktop) нельзя перезаписать, но
+  можно переименовать; если замена не удалась, прежний возвращается на место. }
+function PlaceLauncher(): Boolean;
+var
+  Launcher, NewFile, Old: String;
+begin
+  Launcher := ExpandConstant('{app}\{#MyAppExeName}');
+  NewFile := Launcher + '.new';
+  Result := True;
+  if not FileExists(NewFile) then Exit;
+  Old := '';
+  if FileExists(Launcher) then
+  begin
+    Old := ExpandConstant('{app}\CourtMonitor.old-setup-') + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.exe';
+    if not RenameFile(Launcher, Old) then
+    begin
+      Result := False;
+      Exit;
     end;
   end;
+  if not RenameFile(NewFile, Launcher) then
+  begin
+    if Old <> '' then RenameFile(Old, Launcher);
+    Result := False;
+  end;
+end;
+
+function InApp(const Value: String): Boolean;
+begin
+  Result := Pos(Lowercase(ExpandConstant('{app}\{#MyAppExeName}')), Lowercase(Value)) > 0;
+end;
+
+{ Автозапуск прежней установки (одиночный exe в другой папке) - на запускатель; если автозапуска нет, он не
+  добавляется (им управляет программа). }
+procedure RetargetAutostart();
+var
+  Value: String;
+begin
+  if RegQueryStringValue(HKCU, RUN_KEY, 'CourtMonitor', Value) and (not InApp(Value)) and
+     (Pos('courtmonitor', Lowercase(Value)) > 0) then
+    RegWriteStringValue(HKCU, RUN_KEY, 'CourtMonitor', '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" --minimized');
+end;
+
+{ Ярлык на рабочем столе от прежнего установщика (то же имя) - на запускатель. }
+procedure RetargetDesktopIcon();
+var
+  Lnk: String;
+begin
+  Lnk := ExpandConstant('{autodesktop}\{#MyAppName}.lnk');
+  if FileExists(Lnk) and not WizardIsTaskSelected('desktopicon') then
+  begin
+    DeleteFile(Lnk);
+    CreateShellLink(Lnk, '{#MyAppName}', ExpandConstant('{app}\{#MyAppExeName}'), '', ExpandConstant('{app}'),
+                    '', 0, SW_SHOWNORMAL);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Cur: AnsiString;
+  CurText: String;
+begin
   if CurStep = ssPostInstall then
   begin
-    { previous := прежний current (если это другая версия), затем current := новая версия }
+    { сначала папка версии и запускатель; указатель - последним: при сбое прежняя установка остаётся рабочей }
+    if not PlaceVersion() then
+    begin
+      MsgBox('Не удалось разместить папку версии {#MyAppVid}: она занята работающей программой. ' +
+             'Закройте программу и повторите установку.', mbError, MB_OK);
+      Exit;
+    end;
+    if not PlaceLauncher() then
+      MsgBox('Не удалось заменить запускатель (' + ExpandConstant('{app}\{#MyAppExeName}') + '); ' +
+             'прежний оставлен на месте.', mbError, MB_OK);
     if LoadStringFromFile(ExpandConstant('{app}\current'), Cur) then
     begin
-      Cur := Trim(Cur);
-      if (Cur <> '') and (CompareText(Cur, PointerText('{#MyAppVid}')) <> 0) then
-        WritePointer('previous', Cur);
+      CurText := Trim(String(Cur));
+      if PointerValid(CurText) and (CompareText(CurText, PointerText('{#MyAppVid}')) <> 0) then
+        WritePointer('previous', CurText);
     end;
     if not WritePointer('current', PointerText('{#MyAppVid}')) then
       MsgBox('Не удалось записать указатель активной версии (' + ExpandConstant('{app}\current') + ').',
              mbError, MB_OK);
+    RetargetAutostart();
+    RetargetDesktopIcon();
   end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Value: String;
+begin
+  { свой автозапуск (указывает на этот запускатель) снимается; чужой остаётся }
+  if (CurUninstallStep = usUninstall) and RegQueryStringValue(HKCU, RUN_KEY, 'CourtMonitor', Value) and InApp(Value) then
+    RegDeleteValue(HKCU, RUN_KEY, 'CourtMonitor');
 end;
