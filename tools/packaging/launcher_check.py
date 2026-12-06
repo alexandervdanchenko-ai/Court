@@ -12,7 +12,6 @@ launcher/probe.c, указатель current. Проверяется: перед
 """
 import argparse
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -97,6 +96,10 @@ def main(argv=None):
         check("нет указателя - код 90", r.returncode == 90, r.returncode)
         log = root / "launcher.log"
         check("ошибки записаны в launcher.log", log.exists() and log.stat().st_size > 0)
+        shutil.copyfile(a.probe, root / "evil.exe")
+        (root / "current").write_text("evil.exe", encoding="utf-8")
+        r = run(root, "exit 3")
+        check("указатель не вида versions\\<vid>\\CourtMonitor-<vid>.exe - код 91", r.returncode == 91, r.returncode)
         (root / "current").write_text("\ufeff" + POINTER + "\n", encoding="utf-8")
         r = run(root, "exit 4")
         check("указатель с BOM", r.returncode == 4, r.returncode)

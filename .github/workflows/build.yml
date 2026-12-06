@@ -47,12 +47,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -o pipefail
-          # На ветках оптимизации (не main) исключается test_two_processes_append_whole_lines: дефект W2-A, найденный
-          # первым прогоном на Windows (запись mcp.log двумя процессами теряет строки: дозапись в Windows не атомарна),
-          # к пакету W3-A2 не относится и передан интегратору; на main проверка идёт полностью и блокирует выпуск.
-          DESELECT=""
-          [ "${{ github.ref }}" = "refs/heads/main" ] || DESELECT="--deselect tests/test_w2a_mcp_logs.py::test_two_processes_append_whole_lines"
-          python -m pytest -q tests --timeout=300 --timeout-method=thread -p no:cacheprovider $DESELECT 2>&1 | tee pytest.log
+          python -m pytest -q tests --timeout=300 --timeout-method=thread -p no:cacheprovider 2>&1 | tee pytest.log
 
       - name: Отчёт о сбое проверок (заявка в репозитории)
         if: failure() && github.ref == 'refs/heads/main'
@@ -135,23 +130,27 @@ jobs:
           COURTMON_NONINTERACTIVE: "1"
         run: |
           set -o pipefail
-          INST="$RUNNER_TEMP/cm-install"
+          # установка в путь с кириллицей и пробелом, LOCALAPPDATA и APPDATA подменены (рецензия W3-A2, С4)
+          BASE="$(cygpath -w "$RUNNER_TEMP")\\Проверка Данченко"
+          INST="$BASE\\CourtMonitor"
+          echo "CM_BASE=$BASE" >> "$GITHUB_ENV"
           {
             echo "=== одиночный exe (старая схема)"
             python tools/packaging/smoke.py dist/CourtMonitor.exe --timeout 180
-            echo "=== запускатель (probe)"
+            echo "=== запускатель (probe, корень с кириллицей и пробелом)"
             python tools/packaging/launcher_check.py --launcher dist/launcher/CourtMonitor.exe --probe dist/launcher/probe.exe
-            echo "=== тихая установка в $INST"
-            ./installer_out/CourtMonitorSetup.exe //VERYSILENT //SUPPRESSMSGBOXES //NORESTART "//DIR=$(cygpath -w "$INST")" "//LOG=$(cygpath -w "$RUNNER_TEMP/setup.log")"
-            ls -la "$INST" && cat "$INST/current"
-            echo "=== три сервера MCP через запускатель установленной копии"
-            python tools/packaging/smoke.py "$INST/CourtMonitor.exe" --timeout 180
+            echo "=== установщик: прежняя установка, перевод записей, прерванная и повторная установка"
+            python tools/packaging/install_check.py install --setup installer_out/CourtMonitorSetup.exe --base "$BASE"
+            echo "=== три сервера MCP через запускатель установленной копии ($INST)"
+            python tools/packaging/smoke.py "$INST\\CourtMonitor.exe" --timeout 180
             echo "=== раскладка, манифест, Claude Desktop, замок версии, Job Object"
             python tools/packaging/layout_check.py "$INST"
             echo "=== окно через запускатель: 25 запусков и выход с передачей работы"
-            python tools/packaging/window_exit_check.py --runs 25 --label launcher -- "$(cygpath -w "$INST/CourtMonitor.exe")"
+            python tools/packaging/window_exit_check.py --runs 25 --label launcher -- "$INST\\CourtMonitor.exe"
             echo "=== окно, одиночный exe: 10 запусков и выход с передачей работы"
             python tools/packaging/window_exit_check.py --runs 10 --label onefile -- "$(cygpath -w "$(pwd)/dist/CourtMonitor.exe")"
+            echo "=== удаление: свой автозапуск и свои записи Claude Desktop снимаются"
+            python tools/packaging/install_check.py uninstall --base "$BASE"
           } 2>&1 | tee smoke.log
 
       - name: Сведения о сбоях приложений Windows (журнал Application, событие 1000)
@@ -159,7 +158,7 @@ jobs:
         shell: pwsh
         run: |
           try { Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 20 -ErrorAction Stop | Format-List TimeCreated, Message } catch { "событий 1000 нет" }
-          if (Test-Path "$env:RUNNER_TEMP\setup.log") { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40 }
+          Get-ChildItem -Path "$env:CM_BASE" -Filter "setup-*.log" -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 25 }
 
       # Справочно (рецензия W3-A1, п. 7): время до готовности окна при включённой защите Microsoft Defender в реальном
       # времени. На раннере это может быть запрещено; результат не влияет на публикацию.
@@ -176,7 +175,9 @@ jobs:
           $st = Get-MpComputerStatus
           $st | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, IsTamperProtected | Format-List
           if (-not $st.RealTimeProtectionEnabled) { "защиту в реальном времени на раннере включить не удалось - замер не выполняется"; exit 0 }
-          python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "launcher-defender" -- "$env:RUNNER_TEMP\cm-install\CourtMonitor.exe"
+          # установленная копия к этому шагу удалена проверкой удаления; ставится заново для замера
+          & installer_out\CourtMonitorSetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$env:CM_BASE\Defender\CourtMonitor" | Out-Null
+          python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "launcher-defender" -- "$env:CM_BASE\Defender\CourtMonitor\CourtMonitor.exe"
           python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "onefile-defender" -- "$PWD\dist\CourtMonitor.exe"
 
       - name: Отчёт о сбое Packaging (заявка в репозитории)

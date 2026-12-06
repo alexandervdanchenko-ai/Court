@@ -153,6 +153,27 @@ static wchar_t *self_path(void)
     return buf;
 }
 
+static wchar_t lower(wchar_t c) { return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + 32) : c; }
+
+static BOOL starts_ci(const wchar_t *s, int n, const wchar_t *p)
+{
+    int i;
+    for (i = 0; p[i]; i++) if (i >= n || lower(s[i]) != lower(p[i])) return FALSE;
+    return TRUE;
+}
+
+/* Форма указателя - как в courtmon/layout.py parse_pointer: versions\<vid>\CourtMonitor-<vid>.exe (три части,
+ * разделители \ или /, имя файла CourtMonitor-*.exe). Иное (например, evil.exe в корне) не запускается. */
+static BOOL pointer_shape(const wchar_t *rel, int n)
+{
+    int i, seps = 0, last = -1;
+    if (!starts_ci(rel, n, L"versions\\") && !starts_ci(rel, n, L"versions/")) return FALSE;
+    for (i = 0; i < n; i++) if (rel[i] == L'\\' || rel[i] == L'/') { seps++; last = i; }
+    if (seps != 2 || last <= 9 || last + 1 >= n) return FALSE;
+    if (!starts_ci(rel + last + 1, n - last - 1, L"CourtMonitor-")) return FALSE;
+    return n >= 4 && starts_ci(rel + n - 4, 4, L".exe");
+}
+
 /* Читает указатель name (UTF-8) и возвращает полный путь к exe версии: <папка запускателя>\<указатель>.
  * Правила - те же, что в courtmon/layout.py parse_pointer: относительный путь, без диска, корня и "..". */
 static int read_pointer(const wchar_t *name, wchar_t **target)
@@ -187,6 +208,7 @@ static int read_pointer(const wchar_t *name, wchar_t **target)
         if (i + 1 < wn && rel[i] == L'.' && rel[i + 1] == L'.') return EXIT_BAD_POINTER;
         if (rel[i] == L':' || rel[i] == L'"' || rel[i] < 32) return EXIT_BAD_POINTER;
     }
+    if (!pointer_shape(rel, wn)) return EXIT_BAD_POINTER;
     full = wjoin(g_dir, g_dir_len, rel);
     if (!full) return EXIT_NO_MEMORY;
     attr = GetFileAttributesW(full);
@@ -255,6 +277,17 @@ int run(void)
 
     memset(&si, 0, sizeof(si));
     si.StartupInfo.cb = sizeof(si);
+    {
+        /* режим показа окна от родителя (ярлык «Свёрнутое в значок» и т. п.; рецензия W3-A1, С6) */
+        STARTUPINFOW own;
+        memset(&own, 0, sizeof(own));
+        own.cb = sizeof(own);
+        GetStartupInfoW(&own);
+        if (own.dwFlags & STARTF_USESHOWWINDOW) {
+            si.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+            si.StartupInfo.wShowWindow = own.wShowWindow;
+        }
+    }
     std[0] = GetStdHandle(STD_INPUT_HANDLE);
     std[1] = GetStdHandle(STD_OUTPUT_HANDLE);
     std[2] = GetStdHandle(STD_ERROR_HANDLE);
@@ -301,6 +334,18 @@ int run(void)
         log_error("AssignProcessToJobObject failed", 0, GetLastError());
         CloseHandle(job);
         job = NULL;
+    }
+    /* право вывести окно на передний план, полученное запускателем от Проводника, передаётся процессу версии:
+     * иначе окно при запуске из меню или повторном щелчке открывается позади других или только мигает */
+    if (!n_inherit) {
+        /* только при запуске без каналов stdio (ярлык, Проводник, автозапуск); серверам MCP это не нужно, и
+         * USER32.dll им не загружается: функция берётся динамически, зависимость остаётся только от KERNEL32.dll */
+        HMODULE u32 = LoadLibraryW(L"user32.dll");
+        if (u32) {
+            typedef BOOL (WINAPI *AllowFg)(DWORD);
+            AllowFg fn = (AllowFg)GetProcAddress(u32, "AllowSetForegroundWindow");
+            if (fn) fn(pi.dwProcessId);
+        }
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
