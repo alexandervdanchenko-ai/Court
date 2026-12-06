@@ -154,7 +154,10 @@ def test_window_start_without_preload_loads_no_heavy_libraries(main_no_preload):
     res, out = main_no_preload
     assert out.returncode == 0, out.stderr[-3000:]
     assert res["heavy"] == [], f"при запуске окна без preload загружены {res['heavy']}"
-    assert res["lazy"] == [], f"при запуске окна загружены модули вкладок и диалогов {res['lazy']}"
+    # claude_desktop загружает сам режим --smoke-exit (main.smoke_guard запрещает переписывать записи); при обычном
+    # запуске его отсутствие проверяет test_window_itself_loads_no_network_stack
+    lazy = [m for m in res["lazy"] if m != "courtmon.claude_desktop"]
+    assert lazy == [], f"при запуске окна загружены модули вкладок и диалогов {lazy}"
     assert "Настройки" in res["tabs"] and "Дела" in res["tabs"]
 
 
@@ -270,3 +273,62 @@ def test_smoke_exit(tmp_path):
     assert info["visible"] is True and info["ready_s"] > 0
     log = (home / "Журнал действий.log").read_text(encoding="utf-8")
     assert "--smoke-exit" in log and "Выход из программы" in log
+
+
+def test_smoke_exit_refuses_without_temporary_home(tmp_path):
+    """Рецензия W4-A, С1: без COURTMON_HOME проверочный запуск не открывает рабочие данные - код 2 и сообщение."""
+    env = {k: v for k, v in os.environ.items() if k != "COURTMON_HOME"}
+    env.update(QT_QPA_PLATFORM="offscreen", HOME=str(tmp_path), APPDATA=str(tmp_path), LOCALAPPDATA=str(tmp_path))
+    out = subprocess.run([sys.executable, str(ROOT / "main.py"), "--smoke-exit"], cwd=str(ROOT), env=env,
+                         capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert out.returncode == 2, (out.returncode, out.stderr[-2000:])
+    assert "COURTMON_HOME" in out.stderr
+    assert not any(ln.startswith("SMOKE ") for ln in out.stdout.splitlines())
+
+
+SMOKE_GUARD_CHILD = r'''
+import json, os, sys, runpy
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+from courtmon.db import Database
+from courtmon.paths import db_path
+d = Database(db_path())
+for k, v in (("tg_token", "123456:TEST"), ("web_enabled", "1"), ("claude_desktop", "1"), ("ego_switched", "1")):
+    d.set_setting(k, v)
+d.conn.close()
+calls = []
+import courtmon.claude_desktop as CD
+real_write = CD.install
+sys.argv = ["main.py", "--smoke-exit"]
+g = runpy.run_path(os.path.join(ROOT, "main.py"), run_name="cm_main")
+real = g["smoke_exit"]
+def probe(app, w, db, ready):
+    from PySide6.QtCore import QTimer
+    def state():
+        svc = w.svc
+        print("RESULT " + json.dumps({"bot_wanted": bool(getattr(svc, "_bot_wanted", False)),
+                                      "bot_thread": bool(getattr(svc, "_bot_thread", None)),
+                                      "web_running": svc.web.httpd is not None,
+                                      "cd_install_patched": CD.install is not real_write}), flush=True)
+    QTimer.singleShot(4500, state)              # после запуска веб-версии по таймеру (3 с), до выхода (5 с)
+    return real(app, w, db, ready)
+g["main"].__globals__["smoke_exit"] = probe
+sys.exit(g["main"]())
+'''
+
+
+def test_smoke_exit_starts_nothing_outside(tmp_path):
+    """Рецензия W4-A, С1: в режиме --smoke-exit не запускаются бот и веб-версия, записи Claude Desktop и автозапуск
+    не переписываются, даже если настройки этого требуют."""
+    home = tmp_path / "home"
+    home.mkdir()
+    script = tmp_path / "child.py"
+    script.write_text(f"ROOT = {str(ROOT)!r}\n" + SMOKE_GUARD_CHILD, encoding="utf-8")
+    env = dict(os.environ, COURTMON_HOME=str(home), QT_QPA_PLATFORM="offscreen", HOME=str(tmp_path),
+               APPDATA=str(tmp_path), LOCALAPPDATA=str(tmp_path))
+    out = subprocess.run([sys.executable, str(script)], cwd=str(ROOT), env=env, capture_output=True, text=True,
+                         encoding="utf-8", timeout=120)
+    assert out.returncode == 0, out.stderr[-3000:]
+    res = json.loads([ln for ln in out.stdout.splitlines() if ln.startswith("RESULT ")][-1][7:])
+    assert res == {"bot_wanted": False, "bot_thread": False, "web_running": False, "cd_install_patched": True}, res
+    assert not list(tmp_path.rglob("claude_desktop_config.json"))

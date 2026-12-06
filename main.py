@@ -174,6 +174,15 @@ def main():
     # без проверки второго экземпляра, переноса рабочей папки, канала команд, очистки версий и модальных окон
     smoke = SMOKE_EXIT in sys.argv
     if smoke:
+        if not os.environ.get("COURTMON_HOME"):
+            # проверочный запуск - только на временной рабочей папке: на рабочих данных он был бы вторым экземпляром
+            # рядом с работающей программой (бот, веб-версия, база пользователя; рецензия W4-A, С1)
+            try:
+                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной COURTMON_HOME; "
+                                 "на рабочих данных проверочный запуск не выполняется\n")
+            except Exception:  # noqa - у собранной программы (--windowed) stderr может отсутствовать
+                pass
+            return 2
         os.environ["COURTMON_NONINTERACTIVE"] = "1"
     import time
     t_start = time.perf_counter()
@@ -207,7 +216,7 @@ def main():
     from courtmon.preload import preload
     preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
-    restored = backup.apply_pending_restore()     # восстановление из копии — до открытия базы
+    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
@@ -228,6 +237,8 @@ def main():
     theme.apply(app, setting(db, "theme"))
     actionlog.set_theme(setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
+    if smoke:
+        smoke_guard()
     w = MainWindow(db)
 
     def on_message(c, data):
@@ -300,6 +311,19 @@ def main():
         # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
         handover_exit(w, db, code)
     return code
+
+
+def smoke_guard():
+    """Проверочный запуск ничего не делает вовне (рецензия W4-A, С1): не запускает Telegram-бота и веб-версию, не
+    выполняет плановые задачи службы (проверка дел, порталы, синхронизация, обновления), не переписывает записи
+    Claude Desktop и автозапуск. Меняется только этот процесс, который через 5 с завершается."""
+    from courtmon import claude_desktop, service
+    noop = lambda *a, **k: None  # noqa: E731
+    for name in ("start_bot", "web_apply", "tick", "run_check", "check_update_background"):
+        setattr(service.Service, name, noop)
+    service.set_autostart = noop
+    for name in ("install", "retarget", "remove_pointing_to"):
+        setattr(claude_desktop, name, lambda *a, **k: [])
 
 
 def smoke_exit(app, w, db, ready):
