@@ -165,7 +165,7 @@ def _serve(tmp_path, mode, calls=(), idle=0.0):
         import psutil
         maps_pyside = any("pyside6" in (m.path or "").lower() or "qt6core" in (m.path or "").lower()
                           for m in psutil.Process(p.pid).memory_maps())
-    except Exception:  # noqa — memory_maps недоступен (права, платформа)
+    except Exception:  # noqa - memory_maps недоступен (права, платформа)
         pass
     p.stdin.close()
     assert p.wait(60) == 0, p.stderr.read().decode("utf-8", "replace")
