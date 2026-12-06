@@ -132,6 +132,7 @@ class TaskPool:
         self._idle = 0           # из них ждут задачу
         self._stuck = 0          # из них заняты зависшими задачами
         self._last_watch = None
+        self._closing = False
 
     # --- постановка ---
     def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None):  # noqa: C901
@@ -139,7 +140,7 @@ class TaskPool:
         self.watchdog()
         name = name or key
         with self._cv:
-            if key in self._keys:
+            if self._closing or key in self._keys:
                 return False
             full = len(self._queue) >= self.queue_max
             if not full:
@@ -168,6 +169,10 @@ class TaskPool:
         while True:
             with self._cv:
                 while not self._queue:
+                    if self._closing:
+                        self._threads -= 1
+                        self._cv.notify_all()
+                        return
                     self._idle += 1
                     woke = self._cv.wait(self.idle_exit)
                     self._idle -= 1
@@ -185,6 +190,8 @@ class TaskPool:
                             f"(допустимо {t.max_delay:.0f} с)", "late")
             _current.task = t
             th.name = t.name
+            from . import db as _dbmod
+            _dbmod.opened.conns = []
             try:
                 t.fn()
             except BaseException:  # noqa - необработанная ошибка задачи: как у отдельного потока (отчёт об ошибке);
@@ -195,9 +202,14 @@ class TaskPool:
                 except Exception:  # noqa
                     import traceback
                     traceback.print_exception(*exc)
+                finally:
+                    # трассировка держит кадры задачи, а с ними её подключение к базе с незавершённой транзакцией:
+                    # пока поток ждёт следующую задачу (до idle_exit), другие писатели получали бы «database is locked»
+                    exc = None
             finally:
                 th.name = base
                 _current.task = None
+                self._release_connections(t)
                 with self._cv:
                     self._running.remove(t)
                     if t.hung:
@@ -205,14 +217,57 @@ class TaskPool:
                     if self._keys.get(t.key) is t:
                         del self._keys[t.key]
                     hung, spent = t.hung, self.clock() - t.started
-                    leave = self._threads - self._stuck > self.workers   # был заменён, пока задача висела
+                    leave = self._threads - self._stuck > self.workers or self._closing   # был заменён / закрытие
                     if leave:
                         self._threads -= 1
+                        self._cv.notify_all()
             if hung:
                 self.report(f"Фоновые задачи ({self.name}): зависшая задача «{t.name}» завершилась через {spent:.0f} с",
                             "hung_done")
+            t = None                     # не держать задачу (и то, что держит она) до следующей
             if leave:
                 return
+
+    def _release_connections(self, t):
+        """После задачи: подключения к базе, открытые в ней и оставшиеся с незавершённой транзакцией, держат
+        блокировку записи до сборки мусора (цикл ссылок у sqlite3.Connection). Только в этом случае - сборка
+        мусора; если подключение и после неё живо с транзакцией (передано другому объекту) - запись в журнал."""
+        from . import db as _dbmod
+        refs, _dbmod.opened.conns = getattr(_dbmod.opened, "conns", None) or [], None
+
+        def open_tx():
+            out = []
+            for r in refs:
+                c = r()
+                try:
+                    if c is not None and c.in_transaction:
+                        out.append(c)
+                except Exception:  # noqa - подключение уже закрыто
+                    pass
+            return out
+        if not open_tx():
+            return
+        import gc
+        gc.collect()
+        left = len(open_tx())
+        if left:
+            self.report(f"Фоновые задачи ({self.name}): после задачи «{t.name}» осталось подключений к базе с "
+                        f"незавершённой транзакцией: {left}", "error")
+
+    def shutdown(self, timeout=5.0):
+        """Остановка исполнителя: очередь сбрасывается, новые задачи не принимаются, ожидание завершения потоков
+        (выполняющиеся задачи не прерываются). True - все потоки завершились. Для тестов и выхода из программы."""
+        with self._cv:
+            self._closing = True
+            for t in self._queue:
+                if self._keys.get(t.key) is t:
+                    del self._keys[t.key]
+            self._queue.clear()
+            self._cv.notify_all()
+            end = time.monotonic() + timeout
+            while self._threads and time.monotonic() < end:
+                self._cv.wait(0.05)
+            return self._threads == 0
 
     # --- сторож ---
     def watchdog(self):
@@ -429,6 +484,11 @@ class Service(QObject):
     def _watch(self):
         for pool in self._pools.values():
             pool.watchdog()
+
+    def shutdown_tasks(self, timeout=5.0):
+        """Остановить исполнители и дождаться их потоков (тесты; выход из программы - потоки фоновые, не ждём)."""
+        self.timer.stop()
+        return all([pool.shutdown(timeout) for pool in self._pools.values()])
 
     def task_status(self):
         """Состояние исполнителей (для диагностики): потоки, очередь, выполняющиеся и зависшие задачи."""

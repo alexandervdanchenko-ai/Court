@@ -162,6 +162,9 @@ def svc(tmp_path, monkeypatch):
     s._deadlines_day = datetime.now().strftime("%Y-%m-%d")
     s.db.set_setting("auto_update", "0")
     yield s
+    # потоки исполнителей не переживают тест: иначе они открывают базу следующего теста (COURTMON_HOME) во время
+    # её создания - гонка миграций и блокировки
+    assert s.shutdown_tasks(10), s.task_status()
     s.deleteLater()
 
 
@@ -346,6 +349,7 @@ def test_legacy_setting_restores_thread_per_task(tmp_path, monkeypatch):
     s = S.Service(db)
     s.timer.stop()
     assert s.urgent.workers == 64 and s.long.workers == 64
+    assert s.shutdown_tasks(5)
 
 
 def test_summary_notes_include_pending_notice_and_incidents(svc, monkeypatch):
@@ -571,3 +575,63 @@ def test_manual_check_refusal_text(svc, monkeypatch):
     svc._running_check = True
     assert svc.check_refusal_text() == "Проверка уже выполняется, дождитесь её окончания."
     svc._running_check = False
+
+
+def test_pool_shutdown_waits_for_threads():
+    p = S.TaskPool("t", 2, 8, idle_exit=60)
+    gate = threading.Event()
+    p.submit("a", lambda: gate.wait(0.2))
+    p.submit("b", lambda: None)
+    p.submit("c", lambda: None)
+    assert p.shutdown(5) and p.stats()["threads"] == 0
+    assert not p.submit("d", lambda: None)             # после остановки задачи не принимаются
+
+
+def test_failed_task_does_not_keep_db_locked(tmp_path):
+    """Ошибка задачи не оставляет её подключение к базе (с открытой транзакцией) жить в простаивающем потоке."""
+    import sqlite3
+    from courtmon.db import Database
+    path = tmp_path / "x.db"
+    Database(path).conn.close()
+
+    def task():
+        db = Database(path)
+        db.conn.execute("INSERT INTO settings(key, value) VALUES ('w5a', '1')")   # транзакция не зафиксирована
+        raise RuntimeError("сбой задачи")
+    seen = []
+    old = threading.excepthook
+    threading.excepthook = lambda args: seen.append(args.exc_type)
+    try:
+        p = S.TaskPool("t", 1, 4, idle_exit=60)
+        p.submit("a", task)
+        assert _wait(lambda: seen)
+        assert _wait(lambda: not p.stats()["running"])
+        con = sqlite3.connect(path, timeout=0.5)
+        con.execute("INSERT INTO settings(key, value) VALUES ('w5a2', '1')")   # запись не блокирована
+        con.commit()
+        assert p.stats()["threads"] == 1                   # поток жив и ждёт задачу
+        p.shutdown(2)
+    finally:
+        threading.excepthook = old
+
+
+def test_concurrent_database_init_is_idempotent(tmp_path):
+    """Несколько процессов/потоков открывают новую базу одновременно: нет duplicate column / trigger exists."""
+    from courtmon.db import Database
+    path = tmp_path / "c.db"
+    errors = []
+    start = threading.Barrier(6)
+
+    def open_db():
+        try:
+            start.wait()
+            Database(path).conn.close()
+        except Exception as ex:  # noqa
+            errors.append(repr(ex))
+    for _ in range(5):
+        path.unlink(missing_ok=True)
+        threads = [threading.Thread(target=open_db) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        start.reset()
+    assert errors == []
