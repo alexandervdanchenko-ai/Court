@@ -252,3 +252,77 @@ def test_no_external_string_contains_version_dir(versioned, tmp_path, monkeypatc
     strings = [json.dumps(CD.entries(), ensure_ascii=False), str(paths.launcher_path()),
                " ".join(selfproc.self_args(["--restart"]))]
     assert all(_no_version_dir(s, versioned) for s in strings), strings
+
+
+# ---------------------------------------------------------------- рецензия W3-A2: С1, С3, Р5
+def test_external_path_legacy_prefers_new_layout(tmp_path, monkeypatch):
+    """Одиночный exe старой схемы пишет во внешние записи запускатель, если новая раскладка уже установлена;
+    перезапуск старой копии по-прежнему идёт через её собственный файл."""
+    from courtmon import claude_desktop as CD, paths, selfproc
+    old = tmp_path / "Programs" / "CourtMonitor" / "CourtMonitor.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(old))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    assert paths.external_path() == old                              # новой раскладки нет
+    root = tmp_path / "Local" / "CourtMonitor"
+    (root / "versions" / VID).mkdir(parents=True)
+    (root / "versions" / VID / L.exe_name(VID)).write_bytes(b"MZ")
+    (root / "CourtMonitor.exe").write_bytes(b"MZ")
+    assert paths.external_path() == old                              # указателя нет - раскладка не готова
+    L.switch(root, VID)
+    assert paths.external_path() == root / "CourtMonitor.exe"
+    assert CD.server_entry()["command"] == str(root / "CourtMonitor.exe")
+    assert selfproc.self_args(["--restart"]) == [str(old), "--restart"]
+
+
+def test_retarget_and_remove_claude_entries(versioned, tmp_path):
+    from courtmon import claude_desktop as CD
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({"mcpServers": {"court-monitor": {"command": "C:/old/CourtMonitor.exe", "args": ["--mcp"]},
+                                            "x": {"command": "x"}}}), encoding="utf-8")
+    b.write_text(json.dumps({"mcpServers": {"x": {"command": "x"}}}), encoding="utf-8")
+    assert CD.retarget([a, b]) == [a]                                # без записей программы - не добавляется
+    sa = json.loads(a.read_text(encoding="utf-8"))["mcpServers"]
+    assert {sa[k]["command"] for k in CD.KEYS} == {str(versioned.launcher)} and sa["x"] == {"command": "x"}
+    assert "court-monitor" not in json.loads(b.read_text(encoding="utf-8"))["mcpServers"]
+    other = dict(sa, consultant={"command": "C:/другая/CourtMonitor.exe", "args": ["--mcp-consultant"]})
+    a.write_text(json.dumps({"mcpServers": other}), encoding="utf-8")
+    assert CD.remove_pointing_to(versioned.launcher, [a, b]) == [a]
+    left = json.loads(a.read_text(encoding="utf-8"))["mcpServers"]
+    assert set(left) == {"x", "consultant"}                          # чужая установка и чужой коннектор остались
+
+
+def test_install_package_bad_zip_is_update_error(versioned, tmp_path):
+    from courtmon import updater as U
+    z = tmp_path / "broken.zip"
+    z.write_bytes(b"PK\x03\x04 not a zip")
+    with pytest.raises(U.UpdateError, match="повреждён"):
+        U.install_and_restart(z, launch=False)
+    assert L.read_pointer(versioned.root) is None
+
+
+def test_install_async_runs_in_background(monkeypatch):
+    import os
+    import threading
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from courtmon import ui_update, updater as U
+    main_thread, seen, done = threading.get_ident(), [], []
+
+    def fake(path, launch=True):
+        seen.append(threading.get_ident())
+        if path == "bad":
+            raise ValueError("сбой")
+    monkeypatch.setattr(U, "install_and_restart", fake)
+    ui_update.install_async("ok", done.append)
+    ui_update.install_async("bad", done.append)
+    import time
+    for _ in range(200):
+        QCoreApplication.processEvents()
+        if len(done) == 2:
+            break
+        time.sleep(0.01)
+    assert sorted(done) == ["", "ValueError: сбой"] and main_thread not in seen
+    assert app is not None

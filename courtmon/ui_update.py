@@ -22,6 +22,37 @@ class _Loader(QObject):
         threading.Thread(target=work, daemon=True).start()
 
 
+class _Installer(QObject):
+    done = Signal(str)
+
+
+_running = []          # объекты установки, пока идёт работа (иначе сборщик мусора удалит сигнал)
+
+
+def install_async(path, on_done, launch=False):
+    """Установка загруженного обновления в фоновом потоке (W3-A2, рецензия С3): распаковка пакета и проверка
+    SHA256 сотен файлов не останавливают окно. on_done(ошибка или "") вызывается в потоке интерфейса."""
+    inst = _Installer()
+    _running.append(inst)
+
+    def finish(err):
+        if inst in _running:
+            _running.remove(inst)
+        on_done(err)
+    inst.done.connect(finish)
+
+    def work():
+        try:
+            updater.install_and_restart(path, launch=launch)
+            inst.done.emit("")
+        except updater.UpdateError as ex:
+            inst.done.emit(str(ex) or "ошибка установки")
+        except Exception as ex:  # noqa - любая иная ошибка: установка цела, окно сообщает и продолжает работу
+            inst.done.emit(f"{type(ex).__name__}: {ex}")
+    threading.Thread(target=work, daemon=True, name="Установка обновления").start()
+    return inst
+
+
 class UpdateDialog(QDialog):
     def __init__(self, info, token, parent=None):
         super().__init__(parent)
@@ -61,10 +92,15 @@ class UpdateDialog(QDialog):
             QMessageBox.warning(self, "Обновление", f"Не удалось загрузить обновление: {err}")
             return
         w = self.parent().window() if self.parent() else None
-        try:
-            updater.install_and_restart(path, launch=not hasattr(w, "handover"))
-        except updater.UpdateError as ex:
-            QMessageBox.warning(self, "Обновление", str(ex))
+        self.bar.setRange(0, 0)
+        self.setWindowTitle("Обновление программы - установка…")
+        install_async(path, lambda err: self._installed(w, err), launch=not hasattr(w, "handover"))
+
+    def _installed(self, w, err):
+        if err:
+            self.bar.setVisible(False)
+            self.setWindowTitle("Обновление программы")
+            QMessageBox.warning(self, "Обновление", err)
             self.go.setEnabled(True)
             return
         self.accept()

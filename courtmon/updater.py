@@ -259,14 +259,25 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
         spawn([str(cur), "--after-update", *extra_args])
 
 
+def _journal(text):
+    try:
+        from . import actionlog
+        actionlog.record(text)
+    except Exception:  # noqa - журнал не должен мешать
+        pass
+
+
 def _install_package(zip_path, extra_args=(), launch=True):
     """Новая раскладка: пакет -> versions\\<vid>, проверка манифеста и PRE_SWITCH_CHECKS, переключение указателя.
     При любой ошибке указатель не меняется и установка остаётся рабочей."""
     from . import layout
     try:
         vid = layout.install_package(zip_path, layout.version_root(), checks=PRE_SWITCH_CHECKS)
-    except (layout.LayoutError, OSError, ValueError) as ex:
-        raise UpdateError(f"Обновление не установлено: {ex}")
+    except Exception as ex:  # noqa - zipfile.BadZipFile («Bad CRC-32»), LayoutError, OSError и др.: установка цела
+        import zipfile
+        what = "пакет обновления повреждён (повторите загрузку)" if isinstance(ex, zipfile.BadZipFile) else str(ex)
+        _journal(f"Обновление не установлено: {type(ex).__name__}: {ex}")
+        raise UpdateError(f"Обновление не установлено: {what}")
     finally:
         try:
             Path(zip_path).unlink()

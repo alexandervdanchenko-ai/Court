@@ -2123,7 +2123,6 @@ class MainWindow(QMainWindow):
         иначе повтор через минуту — несохранённый ввод не теряется."""
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
-        from . import updater
         info, path = self._ready_update
         from .ui_windows import open_windows
         editing = [w for w in open_windows() if type(w).__name__ in ("CaseDialog", "MoneyItemDialog", "ReceiptDialog",
@@ -2137,11 +2136,16 @@ class MainWindow(QMainWindow):
                       "(не позднее чем через полчаса).")
             QTimer.singleShot(60_000, self._try_install)
             return
-        try:
-            updater.install_and_restart(path, launch=False)
-        except updater.UpdateError as ex:
+        # установка - в фоновом потоке (распаковка и проверка пакета новой схемы), окно продолжает работать
+        self._upd(f"Устанавливается обновление {info['version']}…", show=False)
+        from .ui_update import install_async
+        install_async(path, lambda err: self._auto_installed(info, err), launch=False)
+
+    def _auto_installed(self, info, err):
+        from . import updater
+        if err:
             self._auto_updating = False
-            self._upd(f"Обновление не установлено: {ex}")
+            self._upd(f"Обновление не установлено: {err}")
             self._notify_update(info)
             return
         self._upd(f"Обновление {info['version']} установлено — программа перезапускается…", show=False)
