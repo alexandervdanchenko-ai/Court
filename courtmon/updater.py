@@ -17,7 +17,14 @@ import re
 import sys
 from pathlib import Path
 
-import requests
+
+def __getattr__(name):
+    """requests загружается только сетевыми функциями (latest, download): cleanup_old при запуске окна не тянет
+    сетевой стек (контракт W4-A). updater.requests - для проверок, подменяющих requests.get."""
+    if name == "requests":
+        import requests
+        return requests
+    raise AttributeError(name)
 
 REPO = "alexandervdanchenko-ai/Court"
 # Файл программы в выпуске загружает только сборка GitHub Actions; файл, загруженный вручную (например, с
@@ -73,6 +80,7 @@ def _headers(token, binary=False):
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
     import time
+    import requests
     r = None
     for attempt in range(3):               # связь с GitHub бывает неустойчивой: три попытки с паузой
         try:
@@ -201,6 +209,7 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     target = _target(info, ".zip" if package else ".exe")
     url, headers = (info["asset_url"], _headers(token, binary=True)) if token else (info["download_url"], _headers("", True))
     import hashlib
+    import requests
     h = hashlib.sha256()
     try:
         with requests.get(url, headers=headers, stream=True, timeout=(10, 120)) as r:
@@ -645,9 +654,13 @@ def retarget_shortcuts(root):
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                             _SHORTCUTS_PS], capture_output=True, timeout=60, env=env,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return int((r.stdout or b"0").decode("ascii", "replace").strip().splitlines()[-1] or 0)
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        n = int((r.stdout or b"0").decode("ascii", "replace").strip().splitlines()[-1] or 0)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as ex:
+        _journal(f"Ярлыки прежней установки не переведены: {ex}")
         return 0
+    if r.returncode or r.stderr.strip():
+        _journal("Ярлыки прежней установки: " + r.stderr.decode("utf-8", "replace")[-500:])
+    return n
 
 
 def _handover_state(root):

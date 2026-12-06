@@ -561,11 +561,16 @@ def run_key(value=None, delete=False):
 
 def shortcut(path, target=None):
     """Создать ярлык (target) или прочитать его цель."""
-    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CM_LNK);"
+    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CM_LNK);"
           + ("$s.TargetPath=$env:CM_TARGET;$s.Save();" if target else "") + "Write-Output $s.TargetPath")
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=60,
-                       env=dict(os.environ, CM_LNK=str(path), CM_TARGET=str(target or "")))
-    return r.stdout.decode("utf-8", "replace").strip()
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                       timeout=60, env=dict(os.environ, CM_LNK=str(path), CM_TARGET=str(target or "")))
+    out = r.stdout.decode("utf-8", "replace").strip()
+    if r.returncode or not out:
+        print(f"  ярлык {path}: код {r.returncode}, вывод {out!r}, ошибки "
+              f"{r.stderr.decode('utf-8', 'replace')[-800:]!r}, файл есть: {Path(path).exists()}", flush=True)
+    return out
 
 
 def desktop():
@@ -635,6 +640,8 @@ def phase_transition(a, plan, env, v):
     pinned.mkdir(parents=True, exist_ok=True)
     pin = pinned / "Мониторинг судебных дел.lnk"            # закреплённый значок (APPDATA проверки)
     shortcut(pin, old)
+    check("проверочные ярлыки созданы на прежний файл",
+          shortcut(lnk).lower() == str(old).lower() and shortcut(pin).lower() == str(old).lower())
     sessions, window = {}, None
     try:
         for mode in MODES:
