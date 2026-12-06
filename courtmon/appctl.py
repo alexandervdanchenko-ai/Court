@@ -33,9 +33,41 @@ def _qt():
 
 
 def send(cmd: str, timeout_ms=4000):
-    """Отправить команду запущенной программе. Возвращает текст ответа или None, если программа не запущена."""
+    """Отправить команду запущенной программе. Возвращает текст ответа или None, если программа не запущена.
+
+    Клиент канала - на стандартной библиотеке (OPT-W4C-01): сервер инструментов не загружает Qt (около 20 МБ) ради
+    одной команды. Канал программы - QLocalServer (main.py): на Windows это именованный канал
+    \\\\.\\pipe\\<PIPE_NAME> в байтовом режиме, на других системах - сокет Unix <QDir::tempPath()>/<PIPE_NAME>.
+    Обмен прежний: команда ASCII без перевода строки; ответ - JSON (status, update, restart) или «ok»; программа
+    соединение не закрывает, конец ответа - 200 мс тишины после данных. COURTMON_APPCTL_QT=1 - прежний клиент
+    QLocalSocket (откат на два выпуска, план 12.3)."""
     if cmd not in COMMANDS:
         raise ValueError(f"Неизвестная команда: {cmd}")
+    if os.environ.get("COURTMON_APPCTL_QT") == "1":
+        return _send_qt(cmd, timeout_ms)
+    conn = _connect(min(timeout_ms, 1500))
+    if conn is None:
+        return None
+    try:
+        conn.write(cmd.encode("ascii"))
+        data = b""
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            chunk = conn.read(0.2)            # как waitForReadyRead(200): None - тишина, b"" - канал закрыт
+            if chunk:
+                data += chunk
+                continue
+            if data or chunk == b"":
+                break
+    except OSError:                           # канал оборвался: что успели получить, то и ответ
+        pass
+    finally:
+        conn.close()
+    return data.decode("utf-8", "replace")
+
+
+def _send_qt(cmd, timeout_ms):
+    """Прежний клиент на QLocalSocket (до OPT-W4C-01)."""
     _qt()
     from PySide6.QtNetwork import QLocalSocket
     sock = QLocalSocket()
@@ -57,6 +89,143 @@ def send(cmd: str, timeout_ms=4000):
             break
     sock.disconnectFromServer()
     return data.decode("utf-8", "replace")
+
+
+def pipe_path(name=None) -> str:
+    """Полное имя канала QLocalServer с этим именем: так его строит Qt (qlocalserver_win.cpp, qlocalserver_unix.cpp)."""
+    name = name or PIPE_NAME
+    if os.name == "nt":
+        prefix = "\\\\.\\pipe\\"
+        return name if name.startswith(prefix) else prefix + name
+    if name.startswith("/"):
+        return name
+    return os.path.normpath(os.environ.get("TMPDIR") or "/tmp") + "/" + name     # QDir::cleanPath(QDir::tempPath())
+
+
+def _connect(timeout_ms):
+    """Соединение с каналом программы или None (программа не запущена или не ответила за timeout_ms)."""
+    return _PipeConn.open(pipe_path(), timeout_ms) if os.name == "nt" else _UnixConn.open(pipe_path(), timeout_ms)
+
+
+class _UnixConn:
+    def __init__(self, sock):
+        self.sock = sock
+
+    @classmethod
+    def open(cls, path, timeout_ms):
+        import socket
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(max(timeout_ms, 1) / 1000)
+        try:
+            s.connect(path)
+        except OSError:                       # нет файла сокета, «мёртвый» сокет после сбоя, отказ
+            s.close()
+            return None
+        s.settimeout(None)
+        return cls(s)
+
+    def write(self, data):
+        self.sock.settimeout(1.0)
+        self.sock.sendall(data)
+        self.sock.settimeout(None)
+
+    def read(self, wait):
+        import select
+        r, _w, _x = select.select([self.sock], [], [], wait)
+        if not r:
+            return None
+        return self.sock.recv(65536)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class _PipeConn:
+    """Клиент именованного канала Windows (kernel32 через ctypes). Канал Qt создаётся с буферами по 8 КБ и в
+    байтовом режиме: запись короткой команды не ждёт сервер; чтение - PeekNamedPipe с опросом, без зависания на
+    ReadFile, если программа не отвечает."""
+    _k = None
+    GENERIC_RW, OPEN_EXISTING = 0x80000000 | 0x40000000, 3
+    ERROR_PIPE_BUSY, ERROR_BROKEN_PIPE = 231, 109
+
+    def __init__(self, h):
+        self.h = h
+
+    @classmethod
+    def _kernel(cls):
+        if cls._k is None:
+            import ctypes
+            from ctypes import wintypes as W
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
+            k.CreateFileW.restype = W.HANDLE
+            k.WaitNamedPipeW.argtypes = [W.LPCWSTR, W.DWORD]
+            k.WaitNamedPipeW.restype = W.BOOL
+            k.WriteFile.argtypes = [W.HANDLE, ctypes.c_char_p, W.DWORD, ctypes.POINTER(W.DWORD), ctypes.c_void_p]
+            k.WriteFile.restype = W.BOOL
+            k.ReadFile.argtypes = [W.HANDLE, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD), ctypes.c_void_p]
+            k.ReadFile.restype = W.BOOL
+            k.PeekNamedPipe.argtypes = [W.HANDLE, ctypes.c_void_p, W.DWORD, ctypes.c_void_p,
+                                        ctypes.POINTER(W.DWORD), ctypes.c_void_p]
+            k.PeekNamedPipe.restype = W.BOOL
+            k.CloseHandle.argtypes = [W.HANDLE]
+            k.CloseHandle.restype = W.BOOL
+            cls._k = (ctypes, W, k, W.HANDLE(-1).value)
+        return cls._k
+
+    @classmethod
+    def open(cls, path, timeout_ms):
+        ctypes, _W, k, invalid = cls._kernel()
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            h = k.CreateFileW(path, cls.GENERIC_RW, 0, None, cls.OPEN_EXISTING, 0, None)
+            if h not in (None, invalid):
+                return cls(h)
+            if ctypes.get_last_error() != cls.ERROR_PIPE_BUSY:   # нет канала - программа не запущена
+                return None
+            left = int((deadline - time.monotonic()) * 1000)     # все экземпляры канала заняты - ждать, как Qt
+            if left <= 0:
+                return None
+            k.WaitNamedPipeW(path, max(left, 1))
+
+    def write(self, data):
+        ctypes, W, k, _inv = self._kernel()
+        done = W.DWORD(0)
+        while data:
+            if not k.WriteFile(self.h, data, len(data), ctypes.byref(done), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            data = data[done.value:]
+
+    def _available(self):
+        ctypes, W, k, _inv = self._kernel()
+        n = W.DWORD(0)
+        if not k.PeekNamedPipe(self.h, None, 0, None, ctypes.byref(n), None):
+            return -1                          # ERROR_BROKEN_PIPE и др.: сервер закрыл канал
+        return n.value
+
+    def read(self, wait):
+        ctypes, W, k, _inv = self._kernel()
+        end = time.monotonic() + wait
+        while True:
+            n = self._available()
+            if n < 0:
+                return b""
+            if n > 0:
+                buf = ctypes.create_string_buffer(n)
+                got = W.DWORD(0)
+                if not k.ReadFile(self.h, buf, n, ctypes.byref(got), None):
+                    return b""
+                return buf.raw[:got.value]
+            if time.monotonic() >= end:
+                return None
+            time.sleep(0.01)
+
+    def close(self):
+        _c, _W, k, _inv = self._kernel()
+        k.CloseHandle(self.h)
 
 
 def _parse(reply):
