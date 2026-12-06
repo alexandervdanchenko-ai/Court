@@ -221,10 +221,21 @@ def close_browser_idle(svc, idle_s=FREE_IDLE_S):
     return "Окно браузера программы: оставлено" + (f" ({why})." if why else " (не открыто или используется).")
 
 
-def free_memory(svc, idle_s=FREE_IDLE_S):
-    """Завершить принадлежащие программе неактивные ресурсы (функция Ф3). Не из потока окна (до нескольких секунд)."""
+def portals_used(db) -> bool:
+    """Программа читает порталы со входом (ГАС «Правосудие», личный кабинет mos-gorsud.ru): в окне браузера
+    программы может быть выполнен вход, и его закрытие потребует нового входа (рецензия W5-C, Р1)."""
+    try:
+        return any(db.get_setting(k, "") for k in ("gas_last", "mos_lk_last", "esia_password"))
+    except Exception:  # noqa - не прочитали: считаем, что вход возможен (спросить)
+        return True
+
+
+def free_memory(svc, idle_s=FREE_IDLE_S, browser=True):
+    """Завершить принадлежащие программе неактивные ресурсы (функция Ф3). Не из потока окна (до нескольких секунд).
+    browser=False - окно браузера программы не трогать (пользователь не подтвердил закрытие окна со входом)."""
     import gc
-    out = [close_browser_idle(svc, idle_s), close_search_idle(idle_s)]
+    out = [close_browser_idle(svc, idle_s) if browser else
+           "Окно браузера программы: оставлено (вход на порталы сохраняется).", close_search_idle(idle_s)]
     gc.collect()
     return out
 
@@ -279,7 +290,8 @@ class PerfPanel(QObject):
         # --- нагрузка: замер при показе и раз в 15 с, пока панель видна; «Освободить память»
         self.b_free = QPushButton("Освободить память")
         self.b_free.setToolTip("Закрыть то, что программа запускала и что сейчас не используется: окно браузера "
-                               "программы (если в нём нет входа, капчи, заполненной формы и работы пользователя) и "
+                               "программы (если в нём нет капчи, заполненной формы и работы программы; если программа читает "
+                               "порталы со входом - только после подтверждения) и "
                                "поиск по документам (kensaku-cli) после 2 минут без запросов. Индексатор Kensaku в "
                                "трее, браузер ego lite и копии для Claude Desktop не затрагиваются.")
         self.b_free.clicked.connect(self.free)
@@ -368,8 +380,29 @@ class PerfPanel(QObject):
         self._measuring = False
         self.tab.load_label.setText(text)
 
+    def ask_browser(self):
+        """Подтверждение закрытия окна браузера, если в нём мог быть выполнен вход на порталы: True - закрывать,
+        False - только остальное, None - отмена. Фокус в момент нажатия кнопки - в окне программы, поэтому защита
+        «пользователь работает в браузере» здесь не срабатывает (рецензия W5-C, Р1)."""
+        if not portals_used(self.db):
+            return True
+        from PySide6.QtWidgets import QMessageBox
+        r = QMessageBox.question(
+            self.tab, "Освободить память",
+            "В окне браузера программы может быть выполнен вход в ГАС «Правосудие» или личный кабинет "
+            "mos-gorsud.ru. Если окно закроется, при следующем чтении потребуется новый вход (возможно, с кодом "
+            "из СМС).\n\nЗакрыть и окно браузера программы?\n\n«Да» - закрыть неиспользуемое, включая окно "
+            "браузера; «Нет» - оставить окно браузера, закрыть остальное.",
+            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.No)
+        if r == QMessageBox.Cancel:
+            return None
+        return r == QMessageBox.Yes
+
     def free(self):
         if self._freeing:
+            return
+        browser = self.ask_browser()
+        if browser is None:
             return
         self._freeing = True
         self.b_free.setEnabled(False)
@@ -378,7 +411,7 @@ class PerfPanel(QObject):
 
         def work():
             try:
-                text = "\n".join(free_memory(svc))
+                text = "\n".join(free_memory(svc, browser=browser))
             except Exception as ex:  # noqa
                 text = f"Не выполнено: {ex}"
             try:

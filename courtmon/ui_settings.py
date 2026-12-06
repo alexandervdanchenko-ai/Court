@@ -1013,7 +1013,7 @@ class SettingsTab(QWidget):
         dst = Path(d)
         if dst.exists() and any(dst.iterdir()):
             dst = dst / src.name                     # выбран непустой диск или папка — внутри неё «Мониторинг дел»
-        err = datamove.check_target(src, dst)
+        err = datamove.check_target(src, dst) or datamove.busy_text(datamove.other_processes())
         if err:
             QMessageBox.warning(self, "Перенос рабочей папки", err); return
         size = sum(f.stat().st_size for f in src.rglob("*") if f.is_file()) / 2**20

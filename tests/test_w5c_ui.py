@@ -321,7 +321,7 @@ def test_close_browser_idle_passes_service_busy(env, monkeypatch):
 
 def test_free_button(env, qtbot, qapp, monkeypatch):
     from courtmon import ui_perf
-    monkeypatch.setattr(ui_perf, "free_memory", lambda svc, idle_s=ui_perf.FREE_IDLE_S: ["браузер: оставлено", "поиск: не запущен"])
+    monkeypatch.setattr(ui_perf, "free_memory", lambda svc, idle_s=ui_perf.FREE_IDLE_S, browser=True: ["браузер: оставлено", "поиск: не запущен"])
     st, us = _settings(env, qtbot)
     monkeypatch.setattr(st.perf, "measure", lambda log=True: True)
     st.perf.b_free.click()
@@ -365,3 +365,136 @@ def test_window_start_does_not_import_perf_module(tmp_path):
     line = [x for x in r.stdout.splitlines() if x.startswith("LOADED")]
     assert line, r.stdout + r.stderr
     assert "courtmon.ui_perf" not in line[0] and "courtmon.ui_settings" not in line[0], line[0]
+
+
+# ---------------------------------------------------------------- рецензия W5-C, Р1: окно со входом - с подтверждением
+def test_free_asks_before_closing_logged_in_browser(env, qtbot, qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from courtmon import ui_perf
+    got = []
+    monkeypatch.setattr(ui_perf, "free_memory", lambda svc, idle_s=120, browser=True: got.append(browser) or ["ok"])
+    st, us = _settings(env, qtbot)
+    monkeypatch.setattr(st.perf, "measure", lambda log=True: True)
+    asked = []
+    answer = [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(1) or answer[0]))
+    done = lambda: not st.perf._freeing
+    st.perf.free(); qtbot.waitUntil(lambda: got == [True] and done(), timeout=3000)   # порталы не читаются - без вопроса
+    assert asked == []
+    st.db.set_setting("gas_last", "2026-12-06 08:00")
+    st.perf.free(); qtbot.waitUntil(lambda: got == [True, False] and done(), timeout=3000)   # «Нет» - окно браузера остаётся
+    answer[0] = QMessageBox.Cancel
+    st.perf.free(); qapp.processEvents()
+    assert got == [True, False] and len(asked) == 2                               # отмена - ничего
+    answer[0] = QMessageBox.Yes
+    st.perf.free(); qtbot.waitUntil(lambda: got == [True, False, True], timeout=3000)
+
+
+def test_free_memory_without_browser_does_not_touch_it(monkeypatch):
+    from courtmon import ui_perf
+    monkeypatch.setattr(ui_perf, "close_browser_idle", lambda *a, **k: pytest.fail("браузер трогать нельзя"))
+    monkeypatch.setattr(ui_perf, "close_search_idle", lambda idle_s: "поиск")
+    out = ui_perf.free_memory(object(), browser=False)
+    assert "оставлено" in out[0] and out[1] == "поиск"
+
+
+# ---------------------------------------------------------------- рецензия W5-C, С1: перенос рабочей папки
+def _plan(tmp_path, monkeypatch):
+    import sqlite3
+    from courtmon import datamove
+    monkeypatch.setattr(datamove, "config_dir", lambda: tmp_path / "cfg")
+    src, dst = tmp_path / "old", tmp_path / "new"
+    src.mkdir()
+    con = sqlite3.connect(str(src / "court_monitor.db"))
+    con.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("INSERT INTO settings VALUES ('x', '1')")
+    con.commit(); con.close()
+    datamove.schedule(src, dst)
+    return datamove, src, dst
+
+
+def test_move_refused_while_mcp_servers_run(tmp_path, monkeypatch):
+    datamove, src, dst = _plan(tmp_path, monkeypatch)
+    monkeypatch.setattr(datamove, "other_processes", lambda me=None: [(111, "mcp")])
+    msg = datamove.apply_pending()
+    assert "не выполнен" in msg and "Claude Desktop" in msg
+    assert (src / "court_monitor.db").exists() and not dst.exists()
+    assert not datamove.pointer_file().exists() and not datamove.plan_file().exists()
+    assert "Claude Desktop" in datamove.busy_text([(1, "mcp"), (2, "app")])
+    assert datamove.busy_text([]) == ""
+
+
+def test_move_waits_for_previous_window(tmp_path, monkeypatch):
+    datamove, src, dst = _plan(tmp_path, monkeypatch)
+    seq = iter([[(5, "app")], [(5, "app")], []])
+    monkeypatch.setattr(datamove, "other_processes", lambda me=None: next(seq, []))
+    monkeypatch.setattr(datamove.time, "sleep", lambda s: None)
+    msg = datamove.apply_pending()
+    assert "перенесена" in msg and (dst / "court_monitor.db").exists()
+
+
+def test_move_holds_exclusive_lock_while_copying(tmp_path, monkeypatch):
+    import shutil
+    import sqlite3
+    datamove, src, dst = _plan(tmp_path, monkeypatch)
+    monkeypatch.setattr(datamove, "other_processes", lambda me=None: [])
+    blocked = []
+    real = shutil.copytree
+
+    def copy(a, b, **kw):
+        con = sqlite3.connect(str(src / "court_monitor.db"), timeout=0.2)
+        try:
+            con.execute("INSERT INTO settings VALUES ('y', '2')"); con.commit()
+        except sqlite3.OperationalError as ex:
+            blocked.append(str(ex))
+        finally:
+            con.close()
+        return real(a, b, **kw)
+    monkeypatch.setattr(datamove.shutil, "copytree", copy)
+    msg = datamove.apply_pending()
+    assert blocked and "locked" in blocked[0]
+    assert "перенесена" in msg
+
+
+def test_move_postponed_when_db_locked(tmp_path, monkeypatch):
+    import sqlite3
+    datamove, src, dst = _plan(tmp_path, monkeypatch)
+    monkeypatch.setattr(datamove, "other_processes", lambda me=None: [])
+    monkeypatch.setattr(datamove, "LOCK_TIMEOUT_S", 0.2)
+    holder = sqlite3.connect(str(src / "court_monitor.db"), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        msg = datamove.apply_pending()
+    finally:
+        holder.execute("ROLLBACK"); holder.close()
+    assert "не выполнен" in msg and "занята" in msg
+    assert (src / "court_monitor.db").exists() and not datamove.pointer_file().exists()
+
+
+def test_settings_move_button_refuses_while_mcp_runs(env, qtbot, qapp, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from courtmon import datamove
+    st, us = _settings(env, qtbot)
+    target = tmp_path / "target"
+    target.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(target)))
+    monkeypatch.setattr(datamove, "other_processes", lambda me=None: [(7, "mcp")])
+    warned, scheduled = [], []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a[2])))
+    monkeypatch.setattr(datamove, "schedule", lambda *a: scheduled.append(a))
+    st.move_home()
+    assert warned and "Claude Desktop" in warned[0] and not scheduled
+
+
+def test_other_processes_classifies(monkeypatch):
+    import types
+    import psutil
+    from courtmon import datamove
+    procs = [{"pid": 10, "name": "CourtMonitor.exe", "cmdline": ["C:/x/CourtMonitor.exe", "--mcp"]},
+             {"pid": 11, "name": "CourtMonitor-0.70.exe", "cmdline": ["C:/x/CourtMonitor-0.70.exe"]},
+             {"pid": 12, "name": "python.exe", "cmdline": ["python", "C:/court/main.py", "--mcp-consultant"]},
+             {"pid": 13, "name": "CourtMonitorSetup.exe", "cmdline": ["CourtMonitorSetup.exe"]},
+             {"pid": 14, "name": "chrome.exe", "cmdline": ["chrome", "--mcp"]},
+             {"pid": os.getpid(), "name": "CourtMonitor.exe", "cmdline": ["CourtMonitor.exe"]}]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [types.SimpleNamespace(info=p) for p in procs])
+    assert sorted(datamove.other_processes()) == [(10, "mcp"), (11, "app"), (12, "mcp")]
