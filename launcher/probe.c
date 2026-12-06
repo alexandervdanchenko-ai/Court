@@ -25,7 +25,7 @@ void *__cdecl memset(void *dst, int c, size_t n)
 
 static void out(HANDLE h, const wchar_t *s, int n)
 {
-    char buf[8192];
+    static char buf[8192];      /* статические буферы: без CRT нет __chkstk для больших стековых массивов */
     DWORD w;
     int k = WideCharToMultiByte(CP_UTF8, 0, s, n, buf, sizeof(buf), NULL, NULL);
     if (k > 0) WriteFile(h, buf, (DWORD)k, &w, NULL);
@@ -54,12 +54,12 @@ static int run(void)
     HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE);
     if (starts(a, L"args")) { out(so, cl, wl(cl)); return 0; }
     if (starts(a, L"env")) {
-        wchar_t v[2048]; DWORD n = GetEnvironmentVariableW(L"COURTMON_LAUNCHER", v, 2048);
+        static wchar_t v[2048]; DWORD n = GetEnvironmentVariableW(L"COURTMON_LAUNCHER", v, 2048);
         out(so, v, (int)n); return 0;
     }
-    if (starts(a, L"cwd")) { wchar_t v[2048]; DWORD n = GetCurrentDirectoryW(2048, v); out(so, v, (int)n); return 0; }
+    if (starts(a, L"cwd")) { static wchar_t v[2048]; DWORD n = GetCurrentDirectoryW(2048, v); out(so, v, (int)n); return 0; }
     if (starts(a, L"echo")) {
-        HANDLE si = GetStdHandle(STD_INPUT_HANDLE); char b[4096]; DWORD r, w;
+        static char b[4096]; HANDLE si = GetStdHandle(STD_INPUT_HANDLE); DWORD r, w;
         while (ReadFile(si, b, sizeof(b), &r, NULL) && r) WriteFile(so, b, r, &w, NULL);
         return 0;
     }
@@ -71,7 +71,7 @@ static int run(void)
     }
     if (starts(a, L"sleep")) { Sleep(600000); return 0; }
     if (starts(a, L"spawn")) {
-        wchar_t me[1024], cmd[1100]; STARTUPINFOW s; PROCESS_INFORMATION pi; int i, n;
+        static wchar_t me[1024], cmd[1100]; STARTUPINFOW s; PROCESS_INFORMATION pi; int i, n;
         const wchar_t *tail = L"\" sleep";
         GetModuleFileNameW(NULL, me, 1024);
         n = wl(me); cmd[0] = L'"';
