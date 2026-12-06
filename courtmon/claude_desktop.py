@@ -41,9 +41,11 @@ def config_paths():
 
 
 def server_entry():
-    """Команда запуска сервера: собранная программа — CourtMonitor.exe --mcp; из исходников — python main.py --mcp."""
+    """Команда запуска сервера: собранная программа — CourtMonitor.exe --mcp (в новой раскладке - постоянный
+    запускатель, не exe версии: запись не должна меняться при обновлении); из исходников — python main.py --mcp."""
     if getattr(sys, "frozen", False):
-        return {"command": sys.executable, "args": ["--mcp"]}
+        from .paths import launcher_path
+        return {"command": str(launcher_path()), "args": ["--mcp"]}
     main = Path(__file__).resolve().parent.parent / "main.py"
     return {"command": sys.executable, "args": [str(main), "--mcp"]}
 

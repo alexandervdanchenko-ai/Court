@@ -1,8 +1,17 @@
-"""Проверка и установка обновлений из выпусков (Releases) репозитория на GitHub.
+r"""Проверка и установка обновлений из выпусков (Releases) репозитория на GitHub.
 
-Работающий файл .exe в Windows нельзя перезаписать, но можно переименовать: текущий файл переименовывается
-в CourtMonitor.old.exe, новый сохраняется под прежним именем, программа перезапускается, старый файл
-удаляется при следующем запуске. Данные (база, папки дел) при обновлении не затрагиваются."""
+Две схемы установки (план оптимизации, раздел 7.1; контракт docs/perf/wave-3-contracts.md):
+
+- новая раскладка (папка на версию, courtmon/layout.py): скачивается пакет CourtMonitor-win64.zip, распаковывается
+  в %LOCALAPPDATA%\CourtMonitor\versions\<vid>, проверяется по манифесту (SHA256 каждого файла), указатель
+  активной версии переключается атомарно; программа перезапускается через постоянный запускатель. Работающие
+  копии (серверы Claude Desktop) продолжают работать из своей папки версии, которую никто не меняет;
+- старая схема (одиночный CourtMonitor.exe): работающий файл .exe в Windows нельзя перезаписать, но можно
+  переименовать: текущий файл переименовывается в CourtMonitor.old.exe, новый сохраняется под прежним именем,
+  программа перезапускается, старый файл удаляется при следующем запуске.
+
+Выпуск содержит оба файла: CourtMonitor.exe нужен установкам прежних версий (их updater ищет файл ровно с этим
+именем). Данные (база, папки дел) при обновлении не затрагиваются."""
 import os
 import re
 import sys
@@ -15,7 +24,11 @@ REPO = "alexandervdanchenko-ai/Court"
 # украденным токеном), не устанавливается.
 PUBLISHER = "github-actions[bot]"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
-ASSET = "CourtMonitor.exe"
+ASSET = "CourtMonitor.exe"                  # одиночный exe: старая схема и установки прежних версий
+PACKAGE_ASSET = "CourtMonitor-win64.zip"   # пакет версии для новой раскладки
+# Точка расширения W3-A3: проверки новой версии до переключения указателя (схема базы, совместимость);
+# функция (папка версии, манифест) -> строка причины отказа или None.
+PRE_SWITCH_CHECKS = []
 
 
 class UpdateError(Exception):
@@ -32,6 +45,12 @@ def current_build() -> int:
 
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
+
+
+def versioned() -> bool:
+    """Программа работает в новой раскладке (exe в папке versions\\<vid>)."""
+    from . import layout
+    return layout.versioned()
 
 
 def _headers(token, binary=False):
@@ -77,7 +96,13 @@ def latest(token=""):
     if not digest.lower().startswith("sha256:"):
         raise UpdateError("GitHub не сообщил контрольную сумму файла программы — обновление не устанавливается; "
                           "повторите позже.")
-    return {"tag": tag, "build": int(m.group(1)) if m else 0,
+    package = None
+    pkg = next((a for a in d.get("assets", []) if a.get("name") == PACKAGE_ASSET), None)
+    if pkg and (pkg.get("uploader") or {}).get("login") == PUBLISHER and \
+            (pkg.get("digest") or "").lower().startswith("sha256:"):
+        package = {"asset_url": pkg["url"], "download_url": pkg.get("browser_download_url"),
+                   "size": pkg.get("size", 0), "sha256": pkg["digest"].split(":", 1)[1].lower()}
+    return {"tag": tag, "build": int(m.group(1)) if m else 0, "package": package,
             "sha256": digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else "",
             "version": re.sub(r"^v|-build\d+$", "", tag), "notes": d.get("body") or "",
             "asset_url": asset["url"], "download_url": asset.get("browser_download_url"), "size": asset.get("size", 0)}
@@ -95,16 +120,16 @@ def updates_dir() -> Path:
     return d
 
 
-def _target(info):
+def _target(info, ext=".exe"):
     """Свободное имя файла для загрузки (прежний файл может быть ещё занят)."""
     import time
     d = updates_dir()
-    for p in d.glob("CourtMonitor-*.exe"):          # остатки прошлых загрузок
+    for p in list(d.glob("CourtMonitor-*.exe")) + list(d.glob("CourtMonitor-*.zip")):   # остатки прошлых загрузок
         try:
             p.unlink()
         except OSError:
             pass
-    return d / f"CourtMonitor-{info.get('build', 'new')}-{int(time.time())}.exe"
+    return d / f"CourtMonitor-{info.get('build', 'new')}-{int(time.time())}{ext}"
 
 
 def check_writable():
@@ -112,7 +137,11 @@ def check_writable():
     заменить нельзя. Проверяется до загрузки, чтобы не скачивать обновление впустую."""
     if not is_frozen():
         return
-    here = Path(sys.executable).parent
+    if versioned():
+        from . import layout
+        here = layout.version_root() / layout.VERSIONS
+    else:
+        here = Path(sys.executable).parent
     probe = here / f".courtmon-write-test-{os.getpid()}"
     try:
         probe.write_bytes(b"")
@@ -126,10 +155,24 @@ def check_writable():
                                                          "например C:\\CourtMonitor."))
 
 
+def _head(path, n=2) -> bytes:
+    """Первые байты файла (сигнатура) - без чтения всего файла в память."""
+    with open(path, "rb") as f:
+        return f.read(n)
+
+
 def download(info, token="", progress=lambda done, total: None) -> Path:
-    """Загружает новую версию в локальную папку обновлений (не в папку программы)."""
+    """Загружает новую версию в локальную папку обновлений (не в папку программы): в новой раскладке - пакет
+    версии (zip), в старой схеме - CourtMonitor.exe. Контрольная сумма считается потоком при записи."""
     check_writable()
-    target = _target(info)
+    package = versioned()
+    if package:
+        src = info.get("package")
+        if not src:
+            raise UpdateError("В последнем выпуске нет пакета обновления для этой установки (CourtMonitor-win64.zip).")
+        info = dict(info, asset_url=src["asset_url"], download_url=src.get("download_url"), size=src.get("size", 0),
+                    sha256=src.get("sha256", ""))
+    target = _target(info, ".zip" if package else ".exe")
     url, headers = (info["asset_url"], _headers(token, binary=True)) if token else (info["download_url"], _headers("", True))
     import hashlib
     h = hashlib.sha256()
@@ -148,7 +191,7 @@ def download(info, token="", progress=lambda done, total: None) -> Path:
         raise UpdateError(f"Загрузка прервалась: {e}")
     except OSError as e:
         raise UpdateError(f"Не удалось сохранить загружаемый файл в {target.parent}: {e}")
-    if target.stat().st_size < 1_000_000 or target.read_bytes()[:2] != b"MZ":
+    if target.stat().st_size < 1_000_000 or _head(target) != (b"PK" if package else b"MZ"):
         target.unlink(missing_ok=True)
         raise UpdateError("Загруженный файл повреждён; попробуйте ещё раз.")
     want = (info.get("sha256") or "").lower()
@@ -171,9 +214,11 @@ def _retry(fn, attempts=8, pause=1.5):
 
 
 def launch_new(extra_args=()):
-    """Запустить установленную (новую) версию программы; она распаковывается в свою папку."""
+    """Запустить установленную (новую) версию программы: по постоянному пути (запускатель новой раскладки
+    выберет активную версию; в старой схеме на месте файла уже новая версия)."""
+    from .paths import launcher_path
     from .selfproc import spawn
-    spawn([sys.executable, "--after-update", *extra_args])   # путь прежний — на месте уже новая версия
+    spawn([str(launcher_path()), "--after-update", *extra_args])
 
 
 def install_and_restart(new_file: Path, extra_args=(), launch=True):
@@ -181,6 +226,8 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
+    if versioned():
+        return _install_package(Path(new_file), extra_args, launch)
     import shutil
     import time
     cur = Path(sys.executable)
@@ -212,8 +259,35 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
         spawn([str(cur), "--after-update", *extra_args])
 
 
+def _install_package(zip_path, extra_args=(), launch=True):
+    """Новая раскладка: пакет -> versions\\<vid>, проверка манифеста и PRE_SWITCH_CHECKS, переключение указателя.
+    При любой ошибке указатель не меняется и установка остаётся рабочей."""
+    from . import layout
+    try:
+        vid = layout.install_package(zip_path, layout.version_root(), checks=PRE_SWITCH_CHECKS)
+    except (layout.LayoutError, OSError, ValueError) as ex:
+        raise UpdateError(f"Обновление не установлено: {ex}")
+    finally:
+        try:
+            Path(zip_path).unlink()
+        except OSError:
+            pass
+    if launch:
+        launch_new(extra_args)
+    return vid
+
+
 def cleanup_old():
-    """При запуске: удалить файл предыдущей версии, оставшийся после обновления."""
+    """При запуске: удалить файл предыдущей версии, оставшийся после обновления (старая схема) или лишние
+    версии и брошенные распаковки (новая раскладка; занятые процессами версии не удаляются)."""
+    if versioned():
+        # W3-A3: здесь же (ветка старой схемы ниже) - перевод старых установок на новую раскладку
+        from . import layout
+        try:
+            layout.prune()
+        except OSError:
+            pass
+        return
     if is_frozen():
         here = Path(sys.executable).parent
         for p in [here / "CourtMonitor.new.exe"] + list(here.glob("CourtMonitor.old*.exe")) + list(here.glob("CourtMonitor.new*.exe")):

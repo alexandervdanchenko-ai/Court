@@ -72,7 +72,8 @@ def bundle_dir() -> Path:
         return Path(os.environ["COURTMON_INDEX_OSR"])
     candidates = []
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / BUNDLE_DIR)   # положен установщиком рядом с exe
+        from .paths import launcher_path    # рядом с постоянным путём программы, а не в папке версии
+        candidates.append(launcher_path().resolve().parent / BUNDLE_DIR)   # положен установщиком рядом с exe
     else:
         candidates.append(Path(__file__).resolve().parent.parent / BUNDLE_DIR)
     candidates.append(install_dir())

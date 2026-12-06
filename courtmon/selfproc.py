@@ -29,6 +29,7 @@ def child_env(env=None):
         if k.startswith("_PYI_") or k in ("_MEIPASS2", "_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL"):
             env.pop(k, None)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    env.pop("COURTMON_LAUNCHER", None)     # признак ставит только запускатель (courtmon/layout.py)
     return env
 
 
@@ -38,13 +39,26 @@ def spawn(args):
 
 
 def self_args(extra=()):
+    """Команда запуска новой копии: в сборке - постоянный путь (в новой раскладке - запускатель, он выберет
+    активную версию); из исходников - интерпретатор и main.py."""
     if frozen():
-        return [sys.executable, *extra]
+        from .paths import launcher_path
+        return [str(launcher_path()), *extra]
     return [sys.executable, os.path.abspath(sys.argv[0]), *extra]
 
 
 def unpack_dir():
-    return Path(getattr(sys, "_MEIPASS", "")) if frozen() and getattr(sys, "_MEIPASS", None) else None
+    """Временная папка распаковки сборки «один файл»; None - из исходников и в сборке --onedir (библиотеки лежат
+    в папке версии рядом с exe, временной распаковки нет)."""
+    if not frozen() or not getattr(sys, "_MEIPASS", None):
+        return None
+    d = Path(sys._MEIPASS)
+    try:
+        if d.resolve().parent == Path(sys.executable).resolve().parent or d.resolve() == Path(sys.executable).resolve().parent:
+            return None
+    except OSError:
+        pass
+    return d
 
 
 def unpack_ok():

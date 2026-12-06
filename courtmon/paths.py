@@ -19,6 +19,14 @@ def documents_dir() -> Path:
     return Path.home() / "Documents"
 
 
+def launcher_path() -> Path:
+    """Постоянный путь программы для всего, что записывается во внешнюю конфигурацию (Claude Desktop, автозапуск,
+    перезапуск, запуск после обновления). Новая раскладка: запускатель %LOCALAPPDATA%\\CourtMonitor\\CourtMonitor.exe,
+    а не exe версии (versions\\<vid>\\...); старая схема и исходники - sys.executable. См. courtmon/layout.py."""
+    from .layout import launcher_path as _lp
+    return _lp()
+
+
 def app_dir() -> Path:
     # COURTMON_HOME — другая рабочая папка (проверки, переносная установка); иначе — папка, выбранная в настройках
     # («Перенести рабочую папку…», см. datamove.py); иначе — «Документы\Мониторинг дел»

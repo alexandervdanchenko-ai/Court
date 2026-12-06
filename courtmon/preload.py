@@ -16,7 +16,22 @@ UI_PREFIXES = ("ui_",)
 UI_MODULES = {"icons", "bp_icons", "cm_icons", "ph_icons", "theme", "actionlog", "hotkeys"}
 
 
+def required() -> bool:
+    """Нужна ли принудительная загрузка. Отключается (экспериментальная настройка для K2: COURTMON_NO_PRELOAD=1
+    или файл no-preload в корне установки) ТОЛЬКО в процессе, запущенном постоянным запускателем из папки версии:
+    там обновление ставит новую версию в другую папку и файлы работающей версии не меняются. В старой схеме
+    (одиночный exe), из исходников и при прямом запуске exe версии загрузка включается всегда (план 7.1,
+    «Переходный выпуск», «Выключенный компьютер»). Контракт: docs/perf/wave-3-contracts.md, раздел 6."""
+    try:
+        from . import layout
+        return not (layout.launched_by_launcher() and layout.no_preload_requested())
+    except Exception:  # noqa - при любой неясности - прежнее поведение
+        return True
+
+
 def preload(include_ui=True):
+    if not required():
+        return [], []
     loaded, failed = [], []
     for m in pkgutil.iter_modules(courtmon.__path__):
         if not include_ui and (m.name.startswith(UI_PREFIXES) or m.name in UI_MODULES):
