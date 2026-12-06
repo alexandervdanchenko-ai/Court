@@ -192,3 +192,24 @@ def test_package_manifest_carries_schema(tmp_path):
     _vid, vdir, _z = mp.build(onedir, "", "1.2.3", 5, tmp_path / "out")
     m = layout.load_manifest(vdir)
     assert m["db_schema"] == D.SCHEMA_VERSION and m["db_min_reader"] == D.SCHEMA_MIN_READER
+
+
+def test_concurrent_first_open_stamps_schema(tmp_path):
+    """Окно и три сервера MCP открывают новую базу одновременно (рецензия W3-A3, Б1): нет ошибок, схема отмечена."""
+    import threading
+    path = tmp_path / "c.db"
+    for _ in range(3):
+        path.unlink(missing_ok=True)
+        errors, start = [], threading.Barrier(4)
+
+        def open_db():
+            try:
+                start.wait()
+                D.Database(path).conn.close()
+            except Exception as ex:  # noqa
+                errors.append(repr(ex))
+        th = [threading.Thread(target=open_db) for _ in range(4)]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        assert errors == []
+        assert D.schema_of_file(path) == (D.SCHEMA_VERSION, D.SCHEMA_MIN_READER)
