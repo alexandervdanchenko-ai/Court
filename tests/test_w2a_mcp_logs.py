@@ -158,9 +158,6 @@ def test_stale_lock_removed(tmp_path, monkeypatch):
     assert "первая" in old.read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(sys.platform == "win32", strict=False,
-                   reason="дефект W2-A: в Windows дозапись в mcp.log двумя процессами не атомарна, теряются строки "
-                          "(прогоны 47624001157, 47625470395); исправление - ветка perf/w2a-fix2, затем снять пометку")
 def test_two_processes_append_whole_lines(tmp_path):
     """Два процесса одновременно пишут в mcp.log: все строки на месте и не склеены."""
     code = ("import sys\nfrom courtmon import mcp_server as M, paths\n"

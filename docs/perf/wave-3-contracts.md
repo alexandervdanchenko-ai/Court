@@ -226,7 +226,6 @@ def update_launcher(root, vdir) -> bool
 | `main.py` | начало, до выбора режима | режимы установщика `--after-install`, `--before-uninstall` (раздел 9а) |
 | `courtmon/ui_main.py` | `_try_install` | установка в фоновом потоке (`ui_update.install_async`), `_auto_installed` |
 | `courtmon/ui_update.py` | `UpdateDialog._done` | то же |
-| `tests/test_w2a_mcp_logs.py` | `test_two_processes_append_whole_lines` | `xfail(strict=False)` только в Windows до исправления W2-A (ветка `perf/w2a-fix2`) |
 
 Не меняются (проверено по коду 06.12.2026): `ui_main.py:1827-1832` (запись Claude Desktop идёт через
 `claude_desktop.install()`, путь берётся из `server_entry`), `ui_main.py:2141-2148` и `ui_update.py:65-72`
