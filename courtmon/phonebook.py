@@ -836,7 +836,7 @@ def http_collect(db, cid, url, judges=(), fetcher=None, say=None):
         data = collect(f, url, say=say, judges=judges)
     except HttpRejected as ex:
         return None, str(ex)
-    except Exception as ex:  # noqa — ошибка разбора или адреса: браузер покажет то же самое или прочитает
+    except Exception as ex:  # noqa - ошибка разбора или адреса: браузер покажет то же самое или прочитает
         return None, f"ошибка чтения: {ex}"
     if f.rejected:
         return None, str(f.rejected[0][1])
@@ -880,10 +880,10 @@ def refresh(db, port, courts=None, say=None, launch=False, http=True, fetcher=No
                 continue
             say(f"{k + 1} из {len(courts)}: {name} (обычный запрос)…")
             data, why = http_collect(db, cid, url, judges_of(db, cid), f,
-                                     say=lambda m, n=name, i=k: say(f"{i + 1} из {len(courts)}: {n} — {m}"))
+                                     say=lambda m, n=name, i=k: say(f"{i + 1} из {len(courts)}: {n} - {m}"))
             if data is None:
                 rest.append((cid, name, url))
-                say(f"{name}: {why} — будет прочитан в окне браузера")
+                say(f"{name}: {why} - будет прочитан в окне браузера")
                 continue
             changed += len(save(db, cid, data))
             ok += 1
@@ -895,7 +895,7 @@ def refresh(db, port, courts=None, say=None, launch=False, http=True, fetcher=No
             if not ok:
                 raise RuntimeError("окно браузера программы не открыто")
             # прочитанное по HTTP сохранено; остальные суды остаются в очереди (сведения не трогаются)
-            say(f"окно браузера программы не открыто: не прочитано судов — {len(rest)}")
+            say(f"окно браузера программы не открыто: не прочитано судов - {len(rest)}")
             errors += len(rest)
         else:
             o, e, c = _browser_refresh(db, ch, rest, say)

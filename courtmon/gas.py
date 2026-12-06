@@ -173,7 +173,7 @@ def keep_browser_reason(db):
         from . import blocks
         if not blocks.block_enabled(db, "portals"):
             return ""
-    except Exception:  # noqa — блоков нет (старые версии): порталы включены
+    except Exception:  # noqa - блоков нет (старые версии): порталы включены
         pass
     if (db.get_setting("portals_mode", "daily") or "daily") == "daily":
         return ""

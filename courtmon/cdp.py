@@ -315,9 +315,9 @@ class Tab:
 # при чтении «по интервалу» окно используется не реже, и его закрытие отключило бы это чтение (service.py читает
 # порталы, только если окно открыто), поэтому в этом режиме служба передаёт busy; (2) больше простоя моста ego
 # (ego.IDLE_MINUTES = 20), то есть порядок прежний: сначала мост ego сам закрывает свои вкладки; (3) повторный
-# запуск окна стоит 1-3 с (замер в карточке OPT-W5B-01), а вход на порталы после закрытия окна может потребовать
-# одноразового кода от пользователя (сеансовые файлы cookie не переживают закрытие браузера) - поэтому порог не
-# короче получаса: проверка всех дел и чтение порталов, идущие подряд, выполняются в одном окне.
+# запуск окна дёшев (0,5 с без окна на Linux, карточка OPT-W5B-01; на Windows с окном - замер разработчика), а
+# вход на порталы после закрытия окна может потребовать одноразового кода от пользователя (сеансовые файлы cookie
+# не переживают закрытие браузера) - поэтому порог не короче получаса: проверка всех дел и чтение порталов, идущие подряд, выполняются в одном окне.
 IDLE_CLOSE_S = 30 * 60
 KEEP_BEFORE_WORK_S = 15 * 60     # плановая работа с браузером ближе этого срока - окно сохраняется
 HOLD_STALE_S = 6 * 3600          # признак «вход / капча / подача» старше этого - остаток аварийно завершённого процесса
@@ -394,7 +394,7 @@ def _pid_alive(pid):
     try:
         import psutil
         return psutil.pid_exists(int(pid))
-    except Exception:  # noqa — без psutil: считаем живым (осторожно - окно не закрывается)
+    except Exception:  # noqa - без psutil: считаем живым (осторожно - окно не закрывается)
         return True
 
 
@@ -511,7 +511,7 @@ def _verify_profile(port, profile):
 def _busy(busy):
     try:
         v = busy() if callable(busy) else busy
-    except Exception as ex:  # noqa — служба не смогла ответить: осторожно, не закрывать
+    except Exception as ex:  # noqa - служба не смогла ответить: осторожно, не закрывать
         return f"занятость не определена: {ex}"
     if not v:
         return ""
@@ -538,36 +538,47 @@ def idle_reason(key, *, idle_s=IDLE_CLOSE_S, busy=False, next_work_s=None, now=N
     return ""
 
 
-def close_idle(profile=None, port=DEFAULT_PORT, *, idle_s=IDLE_CLOSE_S, busy=False, next_work_s=None, log=None):
-    """Закрытие браузера программы после длительного простоя (план, раздел 7.5). Возвращает True, если что-то
-    закрыто (вкладки или окно). Вызывает фоновая служба (не из потока интерфейса: до нескольких секунд).
+def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, log=None, profile=None, port=None) -> bool:
+    """Закрытие браузера программы после длительного простоя (план, раздел 7.5; контракт W5-A, PR #25).
+    Возвращает True, если что-то закрыто (вкладки или окно). Вызывает фоновая служба не из потока интерфейса
+    (до нескольких секунд), db - база, открытая в вызывающем потоке.
 
-    busy - bool, строка-причина или функция без аргументов: у службы идёт работа с браузером (проверка дел,
-    ГАС, личный кабинет, справочник) или включено чтение порталов «по интервалу». next_work_s - через сколько
-    секунд плановая работа с браузером (None - неизвестно). log(текст) - причина решения для журнала.
+    busy - bool, строка-причина или функция без аргументов: у службы идёт работа с браузером (True - ничего не
+    закрывается). next_job_in - через сколько секунд плановая работа с браузером (None - нет); ближе
+    KEEP_BEFORE_WORK_S - браузер сохраняется. Кроме того, по настройкам базы браузер сохраняется при чтении порталов
+    «по интервалу» (gas.keep_browser_reason). log(текст) - причина решения для журнала (по умолчанию молча).
 
     Окно Chrome программы: закрываются только вкладки, открытые программой, затем окно (Browser.close по порту
     управления, только если по командной строке процесса подтверждено, что это окно с профилем программы). Не
     закрывается ничего, если пользователь работает в окне (фокус), если на любой вкладке вход, капча, заполненная
-    форма или выбранный файл, если идёт вход / капча / подача в любом процессе программы (hold). Если в окне есть
-    вкладки, открытые не программой, или владельца окна проверить нельзя - закрываются только вкладки программы.
-    ego: закрываются только вкладки и пространство задач CourtMonitor (ego.close_idle). Процессы браузеров по
-    имени не завершаются никогда."""
+    форма или выбранный файл, если идёт вход / капча / подача в любом процессе программы (hold), если простой меньше
+    idle_s. Если в окне есть вкладки, открытые не программой, или владельца окна проверить нельзя - закрываются
+    только вкладки программы. ego: закрываются только вкладки и пространство задач CourtMonitor (ego.close_idle).
+    Процессы браузеров по имени не завершаются никогда.
+
+    Ограничение: «пользователь работает» определяется по фокусу (document.hasFocus: окно браузера - активное окно
+    Windows и вкладка выбрана). Если пользователь ушёл, оставив окно браузера активным, оно не закрывается."""
     say = log or (lambda _m: None)
+    keep = ""
+    if db is not None:
+        try:
+            from .gas import keep_browser_reason
+            keep = keep_browser_reason(db)
+        except Exception as ex:  # noqa - настройки не прочитаны: осторожно, не закрывать
+            keep = f"настройки не прочитаны: {ex}"
+    reason = keep or busy
     done = False
     try:
         from . import ego
         if ego.available():
-            done = ego.close_idle(idle_s=idle_s, busy=busy, next_work_s=next_work_s, log=log) or done
-    except Exception as ex:  # noqa — ошибка ego не мешает окну Chrome
+            done = ego._close_idle(idle_s=idle_s, busy=reason, next_work_s=next_job_in, log=log) or done
+    except Exception as ex:  # noqa - ошибка ego не мешает окну Chrome
         say(f"ego: {ex}")
-    if profile is None:
-        from .gas import profile_dir
-        profile = profile_dir()
-    win = ChromeWindow(profile, port)
+    from .gas import port_of, profile_dir
+    win = ChromeWindow(profile if profile is not None else profile_dir(), port if port is not None else port_of(db))
     if not win.running():
         return done
-    return _close_window_idle(win, idle_s=idle_s, busy=busy, next_work_s=next_work_s, say=say) or done
+    return _close_window_idle(win, idle_s=idle_s, busy=reason, next_work_s=next_job_in, say=say) or done
 
 
 def _close_window_idle(win, *, idle_s, busy, next_work_s, say):

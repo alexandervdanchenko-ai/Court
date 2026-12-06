@@ -190,7 +190,7 @@ def actualize(db, port, region, say=None, launch=False, http=True, fetcher=None)
         say(f"Получаю перечень судов (обычный запрос): {region}…")
         try:
             items, source = fetch_list(f, region, db)
-        except Exception as ex:  # noqa — отказ или ошибка: прежний путь через браузер
+        except Exception as ex:  # noqa - отказ или ошибка: прежний путь через браузер
             items, source = None, str(ex)
         # перечень с портала sudrf.ru (основной источник); если портал по HTTP перечня не дал, порядок источников
         # проверяется в браузере, как прежде (портал мог сформировать страницу только в браузере)
@@ -199,7 +199,7 @@ def actualize(db, port, region, say=None, launch=False, http=True, fetcher=None)
             say(f"Сверяю адреса: найдено судов — {len(items)}…")
             return apply(db, region, items), source
         why = str(f.rejected[0][1]) if f.rejected else ("портал sudrf.ru не дал перечня" if items else source)
-        say(f"Обычный запрос не дал перечня ({why[:120]}) — читаю в окне браузера…")
+        say(f"Обычный запрос не дал перечня ({why[:120]}) - читаю в окне браузера…")
     ch = Chrome(profile_dir(), port)
     if not ch.running():
         if not launch:

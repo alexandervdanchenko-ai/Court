@@ -208,7 +208,7 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
         # (mosgorsud.fetch); проверку браузера и капчу по-прежнему проходит только человек
         try:
             ch.launch("about:blank")
-        except Exception:  # noqa — браузер не открылся: как прежде, «нужно окно браузера»
+        except Exception:  # noqa - браузер не открылся: как прежде, «нужно окно браузера»
             return None
     with ch.background_tab() as tab:
         tab.navigate(url, timeout=timeout)
@@ -561,7 +561,8 @@ def download_act(session, act: "ArbAct", folder, port=None):
         ch = Chrome(profile_dir(), port)
         if ch.running():
             with ch.background_tab(BASE + "/") as tab:
-                tab.wait("document.readyState === 'complete'", 20)
+                # fetch с куки КАД - только со страницы КАД (не с about:blank новой вкладки, пока адрес не открылся)
+                tab.wait(_ready_on(BASE), 20)
                 for u in pdf_candidates(act.url):
                     path, why2 = _fetch_pdf_to(tab, u, dest)
                     if path:
@@ -603,6 +604,11 @@ def _fetch_text(tab, url):
     js = ("(async () => { try { const r = await fetch(%s, {credentials: 'include'}); return await r.text(); }"
           " catch (e) { return ''; } })()") % json.dumps(url)
     return tab.eval(js, timeout=60) or ""
+
+
+def _ready_on(base):
+    import json
+    return f"location.origin === {json.dumps(base.rstrip('/'))} && document.readyState === 'complete'"
 
 
 def _not_pdf(head, ctype):
@@ -654,7 +660,7 @@ def _fetch_pdf_to(tab, url, dest):
         if res.get("size") is not None:
             try:
                 tab.eval(f"{DROP_JS}({json.dumps(k)})", timeout=20)
-            except Exception:  # noqa — вкладка закрывается после скачивания, память вкладки освободится
+            except Exception:  # noqa - вкладка закрывается после скачивания, память вкладки освободится
                 pass
 
 

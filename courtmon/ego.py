@@ -362,7 +362,20 @@ def ego_key(space=SPACE):
     return f"ego-{space}"
 
 
-def close_idle(*, idle_s=None, busy=False, next_work_s=None, log=None, bridge=None) -> bool:
+def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=None, log=None) -> bool:
+    """Контракт W5-A (как cdp.close_idle): только ego - вкладки и пространство задач CourtMonitor. Учитывает
+    настройку чтения порталов «по интервалу» (gas.keep_browser_reason)."""
+    keep = ""
+    if db is not None:
+        try:
+            from .gas import keep_browser_reason
+            keep = keep_browser_reason(db)
+        except Exception as ex:  # noqa
+            keep = f"настройки не прочитаны: {ex}"
+    return _close_idle(idle_s=idle_s, busy=keep or busy, next_work_s=next_job_in, log=log)
+
+
+def _close_idle(*, idle_s=None, busy=False, next_work_s=None, log=None, bridge=None) -> bool:
     """Закрытие по простою в ego (план 7.5): только вкладки и пространство задач CourtMonitor - команды мосту
     «finish» и «quit». Сам ego, другие пространства и вкладки пользователя не затрагиваются, процессы не
     завершаются. Не закрывается при работе программы (busy, признаки hold в любом процессе, простой меньше
