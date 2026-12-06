@@ -4,7 +4,6 @@ import io
 import re
 from datetime import datetime, timedelta, timezone
 
-from openpyxl import Workbook
 
 from .monitor import HEARING_RE
 from . import chains as CH
@@ -485,6 +484,7 @@ def events_text(db, c):
 
 def xlsx_cases(cases, title="Дела"):
     from .display import defendant, short_org
+    from openpyxl import Workbook     # только при выгрузке в Excel (Н15)
     wb = Workbook()
     ws = wb.active; ws.title = title[:31]
     ws.append(["Номер дела", "УИД", "Доверитель", "Ответчик", "Суд", "Категория", "Статус", "Состояние",
@@ -501,6 +501,7 @@ def xlsx_cases(cases, title="Дела"):
 
 
 def xlsx_rows(headers, rows, title="Результаты"):
+    from openpyxl import Workbook     # только при выгрузке в Excel (Н15)
     wb = Workbook()
     ws = wb.active; ws.title = title[:31]
     ws.append(headers)

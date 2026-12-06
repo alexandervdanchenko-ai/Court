@@ -165,7 +165,27 @@ def set_app_id():
         pass
 
 
+SMOKE_EXIT = "--smoke-exit"
+SMOKE_SECONDS = 5
+
+
 def main():
+    # --smoke-exit: проверочный запуск окна (задание Packaging, замеры): окно закрывается через 5 с после показа;
+    # без проверки второго экземпляра, переноса рабочей папки, канала команд, очистки версий и модальных окон
+    smoke = SMOKE_EXIT in sys.argv
+    if smoke:
+        if not os.environ.get("COURTMON_HOME"):
+            # проверочный запуск - только на временной рабочей папке: на рабочих данных он был бы вторым экземпляром
+            # рядом с работающей программой (бот, веб-версия, база пользователя; рецензия W4-A, С1)
+            try:
+                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной COURTMON_HOME; "
+                                 "на рабочих данных проверочный запуск не выполняется\n")
+            except Exception:  # noqa - у собранной программы (--windowed) stderr может отсутствовать
+                pass
+            return 2
+        os.environ["COURTMON_NONINTERACTIVE"] = "1"
+    import time
+    t_start = time.perf_counter()
     sys.excepthook = excepthook
     set_app_id()
     app = QApplication(sys.argv)
@@ -173,10 +193,10 @@ def main():
     app.setFont(QFont("Segoe UI", 10))
     from courtmon import icons
     app.setWindowIcon(icons.app_icon())
-    if already_running():
+    if not smoke and already_running():
         return 0
     from courtmon import datamove
-    moved = datamove.apply_pending() if not os.environ.get("COURTMON_HOME") else ""   # до открытия базы и журналов
+    moved = datamove.apply_pending() if not (smoke or os.environ.get("COURTMON_HOME")) else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
     report_exit_fault(app_dir())
@@ -184,18 +204,19 @@ def main():
     app.aboutToQuit.connect(actionlog.shutdown)
     from courtmon import docsearch
     app.aboutToQuit.connect(docsearch.stop)     # канал к индексу; сам индексатор продолжает работать в трее
-    QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
     server = QLocalServer()
-    server.listen(SERVER_NAME)
+    if not smoke:                            # проверочный запуск не занимает канал работающей копии
+        QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
+        server.listen(SERVER_NAME)
 
-    from courtmon import updater
-    updater.cleanup_old()
+        from courtmon import updater
+        updater.cleanup_old()
     from courtmon import selfproc
     selfproc.persist_certs()                     # сертификаты — не из временной папки (см. courtmon/selfproc.py)
     from courtmon.preload import preload
-    preload()                                    # весь код — сразу (см. courtmon/preload.py)
+    preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
-    restored = backup.apply_pending_restore()     # восстановление из копии — до открытия базы
+    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
@@ -216,6 +237,8 @@ def main():
     theme.apply(app, setting(db, "theme"))
     actionlog.set_theme(setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
+    if smoke:
+        smoke_guard()
     w = MainWindow(db)
 
     def on_message(c, data):
@@ -262,9 +285,11 @@ def main():
     server.newConnection.connect(on_connect)
     on_connect()
 
-    if "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
+    if smoke or "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
         # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
         w.show_normal()
+    if smoke:
+        return smoke_exit(app, w, db, time.perf_counter() - t_start)
     if restored:
         QMessageBox.information(w, "Восстановление базы", restored)
     if moved:
@@ -285,6 +310,42 @@ def main():
         # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
         # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
         handover_exit(w, db, code)
+    return code
+
+
+def smoke_guard():
+    """Проверочный запуск ничего не делает вовне (рецензия W4-A, С1): не запускает Telegram-бота и веб-версию, не
+    выполняет плановые задачи службы (проверка дел, порталы, синхронизация, обновления), не переписывает записи
+    Claude Desktop и автозапуск. Меняется только этот процесс, который через 5 с завершается."""
+    from courtmon import claude_desktop, service
+    noop = lambda *a, **k: None  # noqa: E731
+    for name in ("start_bot", "web_apply", "tick", "run_check", "check_update_background"):
+        setattr(service.Service, name, noop)
+    service.set_autostart = noop
+    for name in ("install", "retarget", "remove_pointing_to"):
+        setattr(claude_desktop, name, lambda *a, **k: [])
+
+
+def smoke_exit(app, w, db, ready):
+    """Проверочный запуск: через SMOKE_SECONDS после показа окна - запись в журнал действий и строка «SMOKE» в
+    stdout (если он есть), затем завершение с кодом 0 тем же путём, что и при передаче работы (handover_exit: без
+    ожидания фоновых потоков и без сбоев деструкторов Qt). Ошибка запуска до этого места - код не 0 (excepthook)."""
+    import json
+    from PySide6.QtCore import QTimer
+    from courtmon import __version__, actionlog
+    info = {"version": __version__, "ready_s": round(ready, 3), "visible": w.isVisible(), "modules": len(sys.modules)}
+
+    def done():
+        info["modules_at_exit"] = len(sys.modules)
+        actionlog.record(f"Проверочный запуск {SMOKE_EXIT}: окно показано за {info['ready_s']} с, завершение")
+        try:
+            print("SMOKE " + json.dumps(info, ensure_ascii=False), flush=True)
+        except Exception:  # noqa - у собранной программы (--windowed) stdout может отсутствовать
+            pass
+        app.exit(0)
+    QTimer.singleShot(SMOKE_SECONDS * 1000, done)
+    code = app.exec()                    # журнал действий закрыт по aboutToQuit (actionlog.shutdown)
+    handover_exit(w, db, code)
     return code
 
 
