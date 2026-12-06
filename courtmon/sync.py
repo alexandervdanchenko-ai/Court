@@ -109,7 +109,6 @@ def install(conn):
     """Служебные таблицы, столбцы gid и триггеры (идемпотентно; триггеры пересоздаются при изменении состава полей)."""
     conn.executescript(LOCAL_SCHEMA)
     _migrate_pending(conn)
-    sig = []
     for t in TABLES:
         cols = _cols(conn, t)
         if not cols:
@@ -120,9 +119,26 @@ def install(conn):
             except sqlite3.OperationalError as ex:   # другой процесс (окно, сервер MCP) успел добавить столбец
                 if "duplicate column" not in str(ex).lower():
                     raise
-            cols.append("gid")
         conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {t}_gid ON {t}(gid)")
-        sig.append(t + ":" + ",".join(cols))
+    conn.commit()
+    # Проверка подписи, удаление и создание триггеров, запись подписи - одна транзакция записи: процесс другой версии
+    # (окно обновлено, сервер MCP ещё старый) не может вклиниться между DROP и CREATE, поэтому не остаются триггеры
+    # с чужим составом полей при «нашей» подписи; при сбое на середине триггеры прежние, а не частично удалённые.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _install_triggers(conn)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _install_triggers(conn):
+    sig = []
+    for t in TABLES:
+        cols = _cols(conn, t)
+        if cols:
+            sig.append(t + ":" + ",".join(cols))
     sig.append("shared:" + ",".join(SHARED_SETTINGS))
     sig = hashlib.sha1("|".join(sig).encode()).hexdigest()
     row = conn.execute("SELECT v FROM sync_flags WHERE k = 'sig'").fetchone()
@@ -138,16 +154,15 @@ def install(conn):
             continue
         w_new = when + (f" AND NEW.key IN ({shared})" if t == "settings" else "")
         w_old = when + (f" AND OLD.key IN ({shared})" if t == "settings" else "")
-        conn.execute(f"CREATE TRIGGER IF NOT EXISTS sync_{t}_ins AFTER INSERT ON {t} WHEN {w_new} BEGIN "
+        conn.execute(f"CREATE TRIGGER sync_{t}_ins AFTER INSERT ON {t} WHEN {w_new} BEGIN "
                      f"INSERT INTO sync_outbox(tbl, rid, col) VALUES ('{t}', NEW.rowid, '*'); END")
         upd = [c for c in cols if c not in ("gid", *SURROGATE, *spec.get("skip_upd", ()))]
         body = " ".join(f"INSERT INTO sync_outbox(tbl, rid, col) SELECT '{t}', NEW.rowid, '{c}' WHERE OLD.{c} IS NOT NEW.{c};"
                         for c in upd)
-        conn.execute(f"CREATE TRIGGER IF NOT EXISTS sync_{t}_upd AFTER UPDATE ON {t} WHEN {w_new} BEGIN {body} END")
-        conn.execute(f"CREATE TRIGGER IF NOT EXISTS sync_{t}_del AFTER DELETE ON {t} WHEN {w_old} BEGIN "
+        conn.execute(f"CREATE TRIGGER sync_{t}_upd AFTER UPDATE ON {t} WHEN {w_new} BEGIN {body} END")
+        conn.execute(f"CREATE TRIGGER sync_{t}_del AFTER DELETE ON {t} WHEN {w_old} BEGIN "
                      f"INSERT INTO sync_outbox(tbl, rid, col, gid) VALUES ('{t}', OLD.rowid, '-', OLD.gid); END")
     conn.execute("INSERT INTO sync_flags(k, v) VALUES ('sig', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", (sig,))
-    conn.commit()
 
 
 def _migrate_pending(conn):
