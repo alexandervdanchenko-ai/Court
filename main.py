@@ -1,6 +1,12 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+from courtmon import layout as _layout
+
+# новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
+# папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
+_layout.hold_version()
+
 if "--mcp-flash" in sys.argv:
     # отдельный коннектор Claude Desktop «consultant-flash» - КонсультантПлюс на флешке (офлайн)
     from courtmon.mcp_consultant import main_flash as _flash_main
@@ -64,6 +70,10 @@ def excepthook(exc_type, exc, tb):
         where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
     except Exception:  # noqa
         pass
+    if os.environ.get("COURTMON_NONINTERACTIVE") == "1":
+        # проверки сборки (Packaging) и замеры: ошибка записана в error.log и отчёт; модальное окно не показывается,
+        # иначе процесс без человека у экрана ждёт нажатия кнопки бесконечно
+        return
     box = QMessageBox(QMessageBox.Critical, "Ошибка",
                       f"Произошла ошибка.\n\n{exc_type.__name__}: {scrub(exc)}{where}\n\n"
                       + (f"Отчёт об ошибке и действиях, которые ей предшествовали, сохранён в файл:\n{report}\n\n"
@@ -120,8 +130,24 @@ def already_running() -> bool:
     return False
 
 
+APP_USER_MODEL_ID = "Danchenko.CourtMonitor"      # тот же в ярлыках установщика (installer/CourtMonitor.iss)
+
+
+def set_app_id():
+    """Постоянный AppUserModelID окна: панель задач связывает окно с ярлыком (на запускатель), а не с exe версии,
+    путь которого меняется при каждом обновлении; закреплённый значок продолжает работать после обновления."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:  # noqa
+        pass
+
+
 def main():
     sys.excepthook = excepthook
+    set_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
@@ -133,6 +159,7 @@ def main():
     moved = datamove.apply_pending() if not os.environ.get("COURTMON_HOME") else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
+    report_exit_fault(app_dir())
     actionlog.install_qt(app)
     app.aboutToQuit.connect(actionlog.shutdown)
     from courtmon import docsearch
@@ -226,13 +253,78 @@ def main():
     code = app.exec()
     if getattr(w, "_hard_exit", False):
         # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
-        # ждёт завершения этой; база и журналы к этому моменту уже закрыты (aboutToQuit)
+        # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
+        handover_exit(w, db, code)
+    return code
+
+
+EXIT_FAULT_LOG = "сбой при выходе.log"
+
+
+def handover_exit(w, db, code):
+    """Завершение копии, уступающей место новой (обновление, перезапуск), без ожидания фоновых потоков.
+
+    Прежде здесь был os._exit: это ExitProcess при живых потоках Python и Qt, после которого выполняются
+    DLL_PROCESS_DETACH и деструкторы глобальных объектов Qt, обращающиеся к состоянию оборванных потоков; около 40%
+    таких выходов завершались сбоем 0xC0000005 (рецензия W3-A1, С2), запускали отчёт об ошибках Windows и
+    задерживали новую копию. Теперь: остановка таймеров окна, фиксация и закрытие базы, затем TerminateProcess
+    своего процесса (без DLL_PROCESS_DETACH); os._exit - только если TerminateProcess недоступен. На время
+    этих шагов faulthandler пишет в «сбой при выходе.log» рабочей папки (actionlog.shutdown его уже отключил);
+    при следующем запуске непустой файл попадает в журнал действий."""
+    import faulthandler
+    log = None
+    try:
+        log = open(app_dir() / EXIT_FAULT_LOG, "a", encoding="utf-8")
+        faulthandler.enable(log, all_threads=True)
+    except Exception:  # noqa
+        pass
+    try:
+        from PySide6.QtCore import QTimer
+        for t in w.findChildren(QTimer):
+            t.stop()
+    except Exception:  # noqa
+        pass
+    try:
+        db.conn.commit()
+        db.conn.close()
+    except Exception:  # noqa
+        pass
+    for s in (sys.stdout, sys.stderr):
         try:
-            db.conn.commit()
+            s.flush()
         except Exception:  # noqa
             pass
-        os._exit(code)
-    return code
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+            if log is not None:
+                faulthandler.disable()
+                log.close()
+            k32.TerminateProcess(k32.GetCurrentProcess(), int(code) & 0xFFFFFFFF)
+        except Exception:  # noqa
+            pass
+    os._exit(code)
+
+
+def report_exit_fault(folder):
+    """Сбой при прошлом завершении с передачей работы: запись в журнал действий; пустой файл удаляется."""
+    p = folder / EXIT_FAULT_LOG
+    try:
+        if not p.exists():
+            return ""
+        text = p.read_text(encoding="utf-8", errors="replace").strip()
+        if not text:
+            p.unlink()
+            return ""
+        os.replace(p, p.with_name(p.name + ".1"))
+    except OSError:
+        return ""
+    from courtmon import actionlog
+    actionlog.record("Сбой при прошлом завершении с передачей работы новой копии: " + text.splitlines()[0][:200])
+    return text
 
 
 if __name__ == "__main__":
