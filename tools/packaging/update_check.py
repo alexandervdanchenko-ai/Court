@@ -631,6 +631,10 @@ def phase_transition(a, plan, env, v):
     run_key(f'"{old}" --minimized')
     lnk = desktop() / "CourtMonitor K2 проверка.lnk"
     shortcut(lnk, old)
+    pinned = env.roaming / "Microsoft" / "Internet Explorer" / "Quick Launch" / "User Pinned" / "TaskBar"
+    pinned.mkdir(parents=True, exist_ok=True)
+    pin = pinned / "Мониторинг судебных дел.lnk"            # закреплённый значок (APPDATA проверки)
+    shortcut(pin, old)
     sessions, window = {}, None
     try:
         for mode in MODES:
@@ -693,6 +697,13 @@ def phase_transition(a, plan, env, v):
         st = window_status(180)
         check("прежний файл передал работу запускателю и завершился",
               code == 0 and st is not None and "\\versions\\" in str(st.get("file")), f"код {code}, {st}")
+        tgt = shortcut(pin)
+        check("закреплённый на панели задач значок переведён на запускатель", tgt.lower() == str(env.launcher).lower(),
+              tgt)
+        retired = old.with_name(old.name + ".отключён")
+        check("прежний файл отключён окном новой раскладки (переименован, рядом пояснение)",
+              wait_for(lambda: retired.exists() and not old.exists(), 60) and
+              (old.parent / "Программа перенесена.txt").exists(), journal(env))
         pipe_command("quit", 3)
         time.sleep(3)
         for mode in MODES:

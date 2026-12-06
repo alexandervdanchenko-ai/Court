@@ -204,3 +204,26 @@ def test_is_old_exe(tmp_path):
     assert not U._is_old_exe(f'"{root}\\CourtMonitor.exe" --minimized', root)
     assert not U._is_old_exe('"C:\\x\\CourtMonitorSetup.exe"', root)
     assert not U._is_old_exe('"C:\\x\\other.exe"', root)
+
+
+def test_retire_old_install_after_migration(old, tmp_path, monkeypatch):
+    root = old["root"]
+    U.migrate(root)
+    assert str(old["exe"]) in json.loads((root / U.OLD_INSTALLS).read_text(encoding="utf-8"))
+    prog = Path(tmp_path / "Local" / "Programs" / "CourtMonitor" / "CourtMonitor.exe")    # прежний установщик
+    prog.parent.mkdir(parents=True)
+    prog.write_bytes(b"MZ 0.68")
+    done = U.retire_old_installs(root)
+    assert str(prog) in done and not prog.exists()
+    assert (prog.parent / ("CourtMonitor.exe" + U.RETIRED_SUFFIX)).exists()
+    assert (prog.parent / U.RETIRED_NOTE).exists()
+    assert old["exe"].exists()                            # в OneDrive - не трогается (общий для компьютеров)
+    assert U.retire_old_installs(root) == []              # один раз на версию
+
+
+def test_retire_skips_files_inside_root(old):
+    root = old["root"]
+    U.migrate(root)
+    U.remember_old_install(root, root / L.LAUNCHER_NAME)
+    U.retire_old_installs(root)
+    assert (root / L.LAUNCHER_NAME).exists()

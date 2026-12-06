@@ -330,6 +330,10 @@ def cleanup_old():
         except OSError:
             pass
         _handover_done(layout.version_root())     # окно новой схемы запустилось - передача работы удалась
+        if os.name == "nt":
+            import threading
+            threading.Thread(target=retire_old_installs, args=(layout.version_root(),), daemon=True,
+                             name="Прежняя установка").start()
         return
     if is_frozen():
         here = Path(sys.executable).parent
@@ -542,6 +546,7 @@ def migrate(root):
             except OSError:
                 pass
         retarget_external(root)
+        remember_old_install(root)
         return vid
     finally:
         try:
@@ -687,6 +692,7 @@ def handover(root, terminate=True):
         (Path(root) / HANDOVER_STATE).write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
+    remember_old_install(root)
     args = [a for a in sys.argv[1:] if a not in ("--after-update", "--restart")]
     spawn([str(Path(root) / layout.LAUNCHER_NAME), "--restart", *args])
     _journal(f"Программа запущена через запускатель новой раскладки ({root}); прежний файл {sys.executable} "
@@ -717,3 +723,127 @@ def _terminate_self(code=0):
         except Exception:  # noqa
             pass
     os._exit(code)
+
+
+
+# ---------------------------------------------------------------- прежняя установка (рецензия W3-A2, условие (б))
+RETIRED = "retired.json"
+OLD_INSTALLS = "old-installs.json"      # прежние одиночные exe, с которых выполнен перевод или передача работы
+
+
+def remember_old_install(root, exe=None):
+    import json
+    p = Path(root) / OLD_INSTALLS
+    try:
+        have = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        have = []
+    exe = str(exe or sys.executable)
+    if exe not in have:
+        have.append(exe)
+        try:
+            p.write_text(json.dumps(have, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+RETIRED_SUFFIX = ".отключён"
+RETIRED_NOTE = "Программа перенесена.txt"
+
+
+def _old_candidates(root):
+    """Где мог остаться прежний одиночный CourtMonitor.exe: файл, передавший работу запускателю (handover.json),
+    папка прежнего установщика (%LOCALAPPDATA%\\Programs\\CourtMonitor), папки из записей удаления прежнего
+    установщика (HKCU и HKLM)."""
+    import json
+    out = []
+    try:
+        out += [Path(x) for x in json.loads((Path(root) / OLD_INSTALLS).read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        pass
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        out.append(Path(local) / "Programs" / "CourtMonitor" / "CourtMonitor.exe")
+    try:
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            base = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+            try:
+                with winreg.OpenKey(hive, base) as k:
+                    i = 0
+                    while True:
+                        try:
+                            name = winreg.EnumKey(k, i)
+                        except OSError:
+                            break
+                        i += 1
+                        if "COURTMON" not in name.upper():
+                            continue
+                        try:
+                            with winreg.OpenKey(k, name) as sub:
+                                loc = winreg.QueryValueEx(sub, "InstallLocation")[0]
+                            out.append(Path(loc) / "CourtMonitor.exe")
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    seen, res = set(), []
+    for p in out:
+        key = os.path.normcase(str(p))
+        if key not in seen:
+            seen.add(key)
+            res.append(p)
+    return res
+
+
+def retire_old_installs(root):
+    """Окно новой раскладки (один раз на версию): ярлыки и закреплённые значки прежней установки - на запускатель
+    (retarget_external), затем прежний одиночный CourtMonitor.exe вне корня переименовывается в
+    «CourtMonitor.exe.отключён» (файл не запускается двойным щелчком, его код 0.68.x больше не перепишет записи
+    Claude Desktop на себя); рядом - пояснение. Не трогаются: файл в OneDrive (переименование ушло бы на другие
+    компьютеры, ещё не переведённые), файл в папке без права записи (Program Files - пишется в журнал).
+    Возвращает список отключённых файлов."""
+    import json
+    from . import layout
+    if root is None:
+        return []
+    root = Path(root)
+    marker = root / RETIRED
+    vid = layout.read_pointer(root)
+    try:
+        if json.loads(marker.read_text(encoding="utf-8")).get("vid") == vid:
+            return []
+    except (OSError, ValueError):
+        pass
+    try:
+        retarget_external(root)
+    except Exception as ex:  # noqa
+        _journal(f"Перевод записей прежней установки: {ex}")
+    done = []
+    for exe in _old_candidates(root):
+        try:
+            if not exe.is_file() or (str(root).lower() + os.sep) in str(exe).lower():
+                continue
+        except OSError:
+            continue
+        if "onedrive" in str(exe).lower():
+            _journal(f"Прежний файл программы в OneDrive не отключается (он общий для компьютеров): {exe}")
+            continue
+        target = exe.with_name(exe.name + RETIRED_SUFFIX)
+        try:
+            if target.exists():
+                target.unlink()
+            exe.rename(target)
+            (exe.parent / RETIRED_NOTE).write_text(
+                "Программа «Мониторинг судебных дел» перенесена в папку %LOCALAPPDATA%\\CourtMonitor и запускается "
+                "ярлыком из меню «Пуск». Прежний файл переименован в «CourtMonitor.exe.отключён»; чтобы вернуть его, "
+                "уберите из имени «.отключён».\r\n", encoding="utf-8")
+            done.append(str(exe))
+            _journal(f"Прежний файл программы отключён (переименован): {exe} -> {target.name}")
+        except OSError as ex:
+            _journal(f"Прежний файл программы не отключён ({exe}): {ex}")
+    try:
+        marker.write_text(json.dumps({"vid": vid, "retired": done}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return done
