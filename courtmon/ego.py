@@ -22,9 +22,8 @@ import subprocess
 import time
 from pathlib import Path
 
-import requests
-
 from .cdp import PAGE_STATE_JS, CdpError
+from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 
 SPACE = "CourtMonitor"
 IDLE_MINUTES = 20            # после стольких минут без команд мост закрывает вкладки программы и завершается

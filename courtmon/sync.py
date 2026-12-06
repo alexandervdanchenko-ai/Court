@@ -595,8 +595,18 @@ def _iter_lines(path: Path, offset: int, block=None):
     block = block or READ_BLOCK
     pos = base = offset
     buf = b""
+    ident = None
     while True:
         with path.open("rb") as f:
+            # файл заменили между блоками (восстановление OneDrive, копия из облака): чтение прекращается на
+            # последней целой строке прежнего файла, остаток читается в следующий раз с проверкой размера
+            # (import_peers) - а не с середины нового файла (рецензия волн 1-2, F6)
+            st = os.fstat(f.fileno())
+            cur = (st.st_dev, st.st_ino)
+            if ident is None:
+                ident = cur
+            elif cur != ident or st.st_size < pos:
+                return
             f.seek(pos)
             data = f.read(block)
         if not data:

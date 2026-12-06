@@ -12,10 +12,15 @@
 import re
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
-
 from .courts_seed import CODE_LEVEL, REGION_CODES, court_level
 from .phonebook import EMAIL_RE, phones_in
+
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 SEARCH_URL = "https://sudrf.ru/index.php?id=300&act=go_search&searchtype=fs&court_subj={code}"
 CODE_RE = re.compile(r"\b\d{2}(?:RS|OS|GV|MS|KJ|AJ|OV|AV|KV)\d{4}\b")

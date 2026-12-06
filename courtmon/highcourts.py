@@ -13,9 +13,14 @@
 import re
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
-from bs4 import BeautifulSoup
-
 from .sudrf import CaseCard, Event, SudrfError
+
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 VSRF = "https://www.vsrf.ru"
 KSRF = "https://www.ksrf.ru"

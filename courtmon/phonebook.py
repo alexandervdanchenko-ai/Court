@@ -21,7 +21,12 @@ import re
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 PHONE_RE = re.compile(
     r"(?:(?:\+7|8)[\s\-‑–]*)?(?:\(\s*\d{3,5}\s*\)|\d{3,5})[\s\-‑–]*\d{1,3}[\s\-‑–]*\d{2}[\s\-‑–]*\d{2}"

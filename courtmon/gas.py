@@ -17,9 +17,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from bs4 import BeautifulSoup
-
 from .paths import app_dir
+
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 EJ = "https://ej.sudrf.ru"
 # С ноября 2026 года раздел «Обращения» (/appeals/) упразднён (ошибка 404): «История обращений» разделена на

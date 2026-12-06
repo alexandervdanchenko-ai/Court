@@ -634,7 +634,7 @@ def _fetch_pdf_to(tab, url, dest):
         size = int(res.get("size") or 0)
         if size <= 0 or size > ACT_MAX:
             return None, f"неверный размер файла: {size}"
-        f, tmp = MG._tmp_beside(dest)            # OSError (диск) - вызывающему коду, как прежде
+        f, tmp = MG.tmp_beside(dest)            # OSError (диск) - вызывающему коду, как прежде
         done = 0
         try:
             with f:
@@ -652,7 +652,7 @@ def _fetch_pdf_to(tab, url, dest):
             if done != size:
                 MG._unlink(tmp)
                 return None, f"файл получен из окна браузера не полностью: {done} из {size} байт"
-            return MG._replace(tmp, dest), ""
+            return MG.replace_file(tmp, dest), ""
         except BaseException:
             MG._unlink(tmp)
             raise

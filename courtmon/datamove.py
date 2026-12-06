@@ -17,7 +17,12 @@ from pathlib import Path
 
 MCP_FLAGS = ("--mcp", "--mcp-consultant", "--mcp-flash")
 WAIT_WINDOWS_S = 15        # прежнее окно после перезапуска завершается не мгновенно
-LOCK_TIMEOUT_S = 5         # BEGIN EXCLUSIVE на прежней базе на время копирования
+LOCK_TIMEOUT_S = 5         # запрет записи (BEGIN IMMEDIATE) на прежней базе на время копирования
+DB_NAME = "court_monitor.db"
+# база и её служебные файлы: копируются не как файлы, а через sqlite3 backup API (W6-A, переходящая задача №16)
+DB_FILES = (DB_NAME, DB_NAME + "-wal", DB_NAME + "-shm", DB_NAME + "-journal")
+BACKUP_PAGES = 4096        # страниц за шаг копирования базы (16 МБ при странице 4 КБ)
+BACKUP_TIMEOUT_S = 1800    # предел копирования базы: база в несколько ГБ на медленном диске
 
 
 def config_dir() -> Path:
@@ -138,8 +143,14 @@ def _wait_others(timeout=WAIT_WINDOWS_S, me=None):
 
 
 def _lock_exclusive(db_file: Path):
-    """Соединение с BEGIN EXCLUSIVE на прежней базе (запись другими процессами на время копирования невозможна)
-    или None (базы нет). Не удалось за LOCK_TIMEOUT_S - sqlite3.OperationalError."""
+    """Соединение с транзакцией записи на прежней базе (BEGIN IMMEDIATE: запись другими процессами на время
+    копирования невозможна, чтение - можно) или None (базы нет). Не удалось за LOCK_TIMEOUT_S -
+    sqlite3.OperationalError.
+
+    Прежде здесь был BEGIN EXCLUSIVE и копирование файла базы целиком. На Windows SQLite блокирует байты файла
+    за отметкой 1 ГБ (страница блокировок), и чтение файла базы больше 1 ГБ упиралось в эту блокировку - перенос
+    не выполнялся (W6-A, переходящая задача №16). Теперь база копируется через sqlite3 backup API отдельным
+    соединением для чтения (_copy_db), которое страницу блокировок не читает; EXCLUSIVE запретил бы и это чтение."""
     if not db_file.exists():
         return None
     con = sqlite3.connect(str(db_file), timeout=LOCK_TIMEOUT_S, isolation_level=None)
@@ -148,11 +159,52 @@ def _lock_exclusive(db_file: Path):
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")    # журнал WAL - в основной файл до копирования
         except sqlite3.Error:
             pass
-        con.execute("BEGIN EXCLUSIVE")
+        con.execute("BEGIN IMMEDIATE")
     except Exception:
         con.close()
         raise
     return con
+
+
+def _copy_db(src_db: Path, dst_db: Path, timeout=BACKUP_TIMEOUT_S):
+    """Копия базы через sqlite3 backup API (согласованный снимок, включая записи журнала WAL) и проверка копии:
+    то же число страниц и PRAGMA quick_check = ok. Ошибка - OSError (перенос не выполняется, программа работает
+    из прежней папки). Копируется порциями BACKUP_PAGES страниц; дольше timeout секунд - ошибка, а не ожидание
+    без конца (backup повторяет шаг при занятой базе)."""
+    deadline = time.monotonic() + timeout
+
+    def progress(_status, _remaining, _total):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"копирование базы не завершилось за {timeout} с")
+
+    src_con = sqlite3.connect(str(src_db), timeout=LOCK_TIMEOUT_S)
+    try:
+        dst_con = sqlite3.connect(str(dst_db))
+        try:
+            src_con.backup(dst_con, pages=BACKUP_PAGES, progress=progress)
+            want = src_con.execute("PRAGMA page_count").fetchone()[0]
+            got = dst_con.execute("PRAGMA page_count").fetchone()[0]
+            check = dst_con.execute("PRAGMA quick_check").fetchone()[0]
+        finally:
+            dst_con.close()
+    except (sqlite3.Error, TimeoutError) as ex:
+        raise OSError(f"не удалось скопировать базу: {ex}") from ex
+    finally:
+        src_con.close()
+    if got != want or check != "ok":
+        raise OSError(f"копия базы не совпала с прежней (страниц {got} из {want}, проверка: {check})")
+
+
+def _skip_db_files(src: Path):
+    """Для shutil.copytree: база и её служебные файлы в корне рабочей папки копируются отдельно (_copy_db)."""
+    root = os.path.normcase(os.path.abspath(str(src)))
+    names_db = {n.lower() for n in DB_FILES}
+
+    def ignore(folder, names):
+        if os.path.normcase(os.path.abspath(str(folder))) != root:
+            return []
+        return [n for n in names if n.lower() in names_db]
+    return ignore
 
 
 def schedule(src: Path, dst: Path):
@@ -223,18 +275,21 @@ def apply_pending():
     lock = None
     try:
         try:
-            lock = _lock_exclusive(src / "court_monitor.db")
+            lock = _lock_exclusive(src / DB_NAME)
         except sqlite3.Error as ex:
             raise OSError(f"база занята другим процессом ({ex}); закройте Claude Desktop и повторите перенос") from ex
         dst.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst, dirs_exist_ok=True)
+        shutil.copytree(src, dst, dirs_exist_ok=True, ignore=_skip_db_files(src))
+        if lock is not None:
+            _copy_db(src / DB_NAME, dst / DB_NAME)
         a, b = _inventory(src), _inventory(dst)
-        missing = [k for k, size in a.items() if b.get(k) != size and not k.endswith(".tmp")]
+        skip = {n.lower() for n in DB_FILES}             # база сверена в _copy_db (страницы и quick_check)
+        missing = [k for k, size in a.items() if b.get(k) != size and not k.endswith(".tmp") and k not in skip]
         if missing:
             raise OSError(f"не совпали файлы после копирования: {', '.join(missing[:5])}")
         if lock is not None:
             lock.execute("ROLLBACK"); lock.close(); lock = None
-        db_file = dst / "court_monitor.db"
+        db_file = dst / DB_NAME
         if db_file.exists():
             rewrite_paths(db_file, src, dst)
     except Exception as ex:  # noqa — при любой ошибке программа продолжает работать из прежней папки

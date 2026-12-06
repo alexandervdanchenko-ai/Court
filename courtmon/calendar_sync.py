@@ -12,9 +12,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 
-import requests
-
 from . import deadlines as DL
+from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 from .monitor import HEARING_RE
 
 MSK = timezone(timedelta(hours=3))
