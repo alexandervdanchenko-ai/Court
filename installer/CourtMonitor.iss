@@ -92,6 +92,8 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--before-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "CourtMonitorUnregister"
 
 [UninstallDelete]
+; запускатель ставится как CourtMonitor.exe.new и переименовывается в [Code]: в журнале удаления его нет
+Type: files; Name: "{app}\{#MyAppExeName}"
 Type: filesandordirs; Name: "{app}\versions"
 Type: files; Name: "{app}\current"
 Type: files; Name: "{app}\previous"
