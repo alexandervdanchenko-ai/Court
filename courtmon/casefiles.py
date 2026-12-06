@@ -4,7 +4,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from bs4 import BeautifulSoup
+# bs4, lxml и pypdf загружаются при первом чтении файла соответствующего вида (план 2.3, Н15, W4-B)
 
 SUPPORTED = {".docx", ".pdf", ".txt", ".md", ".html", ".htm", ".rtf", ".odt"}
 
@@ -58,6 +58,7 @@ def extract(path):
         elif ext == ".pdf":
             t = _pdf(path)
         elif ext in (".html", ".htm"):
+            from bs4 import BeautifulSoup
             t = BeautifulSoup(path.read_bytes(), "lxml").get_text("\n")
         elif ext == ".rtf":
             t = _rtf(path)
