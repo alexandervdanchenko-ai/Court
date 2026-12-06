@@ -709,7 +709,8 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
     проверка, без дублей."""
     done = []                           # изменения, сохранённые и записанные в журнал первой попыткой (повтор)
     for attempt in (1, 2):
-        changes, saved = [], [0, False]     # (вид, подробности); [сколько изменений уже отражено в базе, журнал записан]
+        # (вид, подробности); [сколько изменений уже отражено в базе, журнал записан, события зафиксированы]
+        changes, saved = [], [0, False, False]
         own = False
         try:
             own = _begin_write(db)
@@ -721,21 +722,30 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             locked = attempt == 1 and isinstance(ex, sqlite3.OperationalError) and "locked" in str(ex).lower()
             if locked:
                 db.conn.rollback()          # транзакция не удалась; сохранённое ранее (зафиксированное) остаётся
+            if not locked and own and db.conn.in_transaction and not saved[2]:
+                # сбой внутри записи событий до её фиксации: откат - следующая проверка найдёт события заново
+                # и разошлёт их (а не зафиксированные события без записей журнала)
+                db.conn.rollback()
             if not saved[1]:
                 for kind_, text in changes[:saved[0]]:
                     try:
                         db.add_change(c["id"], text, kind_)
                     except Exception:  # noqa — исходное исключение важнее; журнал - по возможности
                         break
+            # уже в базе и в журнале: в итог проверки (рассылка), без повторной записи; если журнал записан целиком
+            # (блокировка в record_check), в итог идут все изменения
+            done += [f"{k}: {t}" for k, t in (changes if saved[1] else changes[:saved[0]])]
             if not locked:
                 if own and db.conn.in_transaction:
                     try:                    # как прежде: начатое фиксируется (раньше - следующим commit вызывающего)
                         db.conn.commit()
                     except Exception:  # noqa - исходное исключение важнее
                         pass
+                try:                        # записанное в журнал - вызывающему для рассылки (bot._check_group)
+                    ex.saved_changes = list(done)
+                except Exception:  # noqa - исключение без атрибутов: только журнал, как прежде
+                    pass
                 raise
-            if not saved[1]:                # уже в базе и в журнале: в итог проверки (рассылка), без повторной записи
-                done += [f"{k}: {t}" for k, t in changes[:saved[0]]]
             _lock_note(f"Проверка дела {c['id']}: база занята другим процессом дольше ожидания ({ex}); "
                        f"повтор записи через {LOCK_RETRY_PAUSE} с")
             time.sleep(LOCK_RETRY_PAUSE)
@@ -806,6 +816,8 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         snap_new["acts"] += [a for a in old_snap.get("acts", []) if a not in snap_new["acts"]]
     added = _sync_events(db, cid, card, first_load, changes, partial)
     saved[0] = len(changes)             # события записаны в базу (_sync_events фиксирует транзакцию)
+    if len(saved) > 2:
+        saved[2] = True
     if first_load and added:
         changes.append((KIND_FIRST, f"Сведения о деле загружены с сайта суда: событий в движении — {added}"
                                     + (f", участников — {len(card.parties)}" if card.parties else "")))

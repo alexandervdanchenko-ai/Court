@@ -1147,16 +1147,26 @@ def _check_group(ids, cancel=None):
             for ch in changes:
                 res["changes"].append((label, c["client"], ch, c["url"], cid))
             res["checked"] += 1
-        except monitor.NeedsCaptcha:
+        except monitor.NeedsCaptcha as ex:
+            _saved_before_fail(res, ex, label, c, cid)
             res["need_card"].append(cid)
             _fail(db, res, cid, label, c, monitor.NO_CARD_TEXT)
         except sudrf.SudrfError as ex:
+            _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: {ex}")
             _fail(db, res, cid, label, c, str(ex))
         except Exception as ex:  # noqa
+            _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
             _fail(db, res, cid, label, c, f"непредвиденная ошибка — {ex}")
     return res
+
+
+def _saved_before_fail(res, ex, label, c, cid):
+    """Изменения, которые apply_card успел сохранить и записать в журнал до сбоя (ex.saved_changes, W5-A), -
+    в итог проверки для рассылки."""
+    for ch in getattr(ex, "saved_changes", None) or []:
+        res["changes"].append((label, c["client"], ch, c["url"], cid))
 
 
 def _fail(db, res, cid, label, c, message):
