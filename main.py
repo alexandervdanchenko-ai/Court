@@ -1,6 +1,32 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+from courtmon import layout as _layout
+
+# новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
+# папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
+_layout.hold_version()
+
+if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
+    # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
+    # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается
+    from courtmon import claude_desktop as _cd
+    _mode = "--after-install" if "--after-install" in sys.argv else "--before-uninstall"
+    try:
+        _cfg = [str(p) for p in _cd.config_paths()]
+        _done = _cd.retarget() if _mode == "--after-install" else _cd.remove_pointing_to(_layout.launcher_path())
+        _msg = f"файлы настроек {_cfg}; изменены {[str(p) for p in _done]}"
+    except Exception as _ex:  # noqa - установка и удаление не должны падать из-за файла настроек Claude Desktop
+        _msg = f"ошибка {type(_ex).__name__}: {_ex}"
+    try:                                     # журнал шагов установщика рядом с запускателем
+        import datetime as _dt
+        _root = _layout.version_root() or _layout.default_root()
+        with open(_root / "install.log", "a", encoding="utf-8") as _f:
+            _f.write(f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S} {_mode} запускатель {_layout.launcher_path()}: {_msg}\n")
+    except Exception:  # noqa
+        pass
+    sys.exit(0)
+
 if "--mcp-flash" in sys.argv:
     # отдельный коннектор Claude Desktop «consultant-flash» - КонсультантПлюс на флешке (офлайн)
     from courtmon.mcp_consultant import main_flash as _flash_main
@@ -64,6 +90,10 @@ def excepthook(exc_type, exc, tb):
         where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
     except Exception:  # noqa
         pass
+    if os.environ.get("COURTMON_NONINTERACTIVE") == "1":
+        # проверки сборки (Packaging) и замеры: ошибка записана в error.log и отчёт; модальное окно не показывается,
+        # иначе процесс без человека у экрана ждёт нажатия кнопки бесконечно
+        return
     box = QMessageBox(QMessageBox.Critical, "Ошибка",
                       f"Произошла ошибка.\n\n{exc_type.__name__}: {scrub(exc)}{where}\n\n"
                       + (f"Отчёт об ошибке и действиях, которые ей предшествовали, сохранён в файл:\n{report}\n\n"
@@ -120,8 +150,24 @@ def already_running() -> bool:
     return False
 
 
+APP_USER_MODEL_ID = "Danchenko.CourtMonitor"      # тот же в ярлыках установщика (installer/CourtMonitor.iss)
+
+
+def set_app_id():
+    """Постоянный AppUserModelID окна: панель задач связывает окно с ярлыком (на запускатель), а не с exe версии,
+    путь которого меняется при каждом обновлении; закреплённый значок продолжает работать после обновления."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:  # noqa
+        pass
+
+
 def main():
     sys.excepthook = excepthook
+    set_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
@@ -133,6 +179,7 @@ def main():
     moved = datamove.apply_pending() if not os.environ.get("COURTMON_HOME") else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
+    report_exit_fault(app_dir())
     actionlog.install_qt(app)
     app.aboutToQuit.connect(actionlog.shutdown)
     from courtmon import docsearch
@@ -197,13 +244,23 @@ def main():
         else:                        # повторный запуск программы — показать окно
             w.show_normal()
 
+    def attach(c):
+        c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
+        # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
+        c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
+        if c.bytesAvailable():                   # команда пришла раньше, чем подключён обработчик
+            on_message(c, bytes(c.readAll()))
+
     def on_connect():
-        c = server.nextPendingConnection()
-        if c:
-            c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
-            # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
-            c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
+        # все ожидающие соединения, а не одно: канал слушается с начала запуска, а обработчик подключается после
+        # создания окна - соединения, пришедшие в этот промежуток, иначе оставались в очереди, и каждый следующий
+        # запрос получал ответ, предназначенный прежнему (окно «не отвечало» на status; Packaging W3-A2)
+        while server.hasPendingConnections():
+            c = server.nextPendingConnection()
+            if c:
+                attach(c)
     server.newConnection.connect(on_connect)
+    on_connect()
 
     if "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
         # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
@@ -226,13 +283,78 @@ def main():
     code = app.exec()
     if getattr(w, "_hard_exit", False):
         # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
-        # ждёт завершения этой; база и журналы к этому моменту уже закрыты (aboutToQuit)
+        # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
+        handover_exit(w, db, code)
+    return code
+
+
+EXIT_FAULT_LOG = "сбой при выходе.log"
+
+
+def handover_exit(w, db, code):
+    """Завершение копии, уступающей место новой (обновление, перезапуск), без ожидания фоновых потоков.
+
+    Прежде здесь был os._exit: это ExitProcess при живых потоках Python и Qt, после которого выполняются
+    DLL_PROCESS_DETACH и деструкторы глобальных объектов Qt, обращающиеся к состоянию оборванных потоков; около 40%
+    таких выходов завершались сбоем 0xC0000005 (рецензия W3-A1, С2), запускали отчёт об ошибках Windows и
+    задерживали новую копию. Теперь: остановка таймеров окна, фиксация и закрытие базы, затем TerminateProcess
+    своего процесса (без DLL_PROCESS_DETACH); os._exit - только если TerminateProcess недоступен. На время
+    этих шагов faulthandler пишет в «сбой при выходе.log» рабочей папки (actionlog.shutdown его уже отключил);
+    при следующем запуске непустой файл попадает в журнал действий."""
+    import faulthandler
+    log = None
+    try:
+        log = open(app_dir() / EXIT_FAULT_LOG, "a", encoding="utf-8")
+        faulthandler.enable(log, all_threads=True)
+    except Exception:  # noqa
+        pass
+    try:
+        from PySide6.QtCore import QTimer
+        for t in w.findChildren(QTimer):
+            t.stop()
+    except Exception:  # noqa
+        pass
+    try:
+        db.conn.commit()
+        db.conn.close()
+    except Exception:  # noqa
+        pass
+    for s in (sys.stdout, sys.stderr):
         try:
-            db.conn.commit()
+            s.flush()
         except Exception:  # noqa
             pass
-        os._exit(code)
-    return code
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+            if log is not None:
+                faulthandler.disable()
+                log.close()
+            k32.TerminateProcess(k32.GetCurrentProcess(), int(code) & 0xFFFFFFFF)
+        except Exception:  # noqa
+            pass
+    os._exit(code)
+
+
+def report_exit_fault(folder):
+    """Сбой при прошлом завершении с передачей работы: запись в журнал действий; пустой файл удаляется."""
+    p = folder / EXIT_FAULT_LOG
+    try:
+        if not p.exists():
+            return ""
+        text = p.read_text(encoding="utf-8", errors="replace").strip()
+        if not text:
+            p.unlink()
+            return ""
+        os.replace(p, p.with_name(p.name + ".1"))
+    except OSError:
+        return ""
+    from courtmon import actionlog
+    actionlog.record("Сбой при прошлом завершении с передачей работы новой копии: " + text.splitlines()[0][:200])
+    return text
 
 
 if __name__ == "__main__":

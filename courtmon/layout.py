@@ -1,0 +1,473 @@
+"""Раскладка установки «папка на версию» и постоянный запускатель (план оптимизации, раздел 7.1, вариант Б).
+
+    %LOCALAPPDATA%\\CourtMonitor\\
+        CourtMonitor.exe              постоянный запускатель (launcher/launcher.c)
+        current, previous             указатели активной и предыдущей версии
+        versions\\<vid>\\              сборка PyInstaller --onedir: CourtMonitor-<vid>.exe, _internal\\,
+                                      launcher\\CourtMonitor.exe, manifest.json, .inuse
+
+Указатель - одна строка UTF-8: путь к exe версии относительно корня (versions\\<vid>\\CourtMonitor-<vid>.exe).
+Переключается атомарно и только на версию, прошедшую проверку манифеста (verify). Процесс версии держит открытым
+файл .inuse своей папки (hold_version), пока работает: такую версию очистка (prune) не удаляет.
+Контракт: docs/perf/wave-3-contracts.md. Модуль лёгкий (только стандартная библиотека): импортируется первой
+строкой main.py во всех режимах.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path, PurePath, PureWindowsPath
+
+LAUNCHER_NAME = "CourtMonitor.exe"
+POINTER = "current"
+PREVIOUS = "previous"
+VERSIONS = "versions"
+MANIFEST = "manifest.json"
+INUSE = ".inuse"
+NO_PRELOAD_FLAG = "no-preload"
+LAUNCHER_ENV = "COURTMON_LAUNCHER"
+KEEP_VERSIONS = 3
+LAUNCHER_IN_VERSION = "launcher/" + LAUNCHER_NAME
+_VID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
+_held = []                      # открытый замок .inuse текущего процесса (держится до завершения)
+
+
+class LayoutError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- пути
+def default_root() -> Path:
+    """Корень установки: %LOCALAPPDATA%\\CourtMonitor (вне OneDrive; требование 11)."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "CourtMonitor"
+
+
+def _exe(exe=None):
+    return Path(exe if exe is not None else sys.executable)
+
+
+def version_root(exe=None):
+    """Корень установки, если exe лежит в <корень>\\versions\\<vid>\\; иначе None. Только по пути, без диска."""
+    p = _exe(exe)
+    try:
+        vdir = p.parent
+        if vdir.parent.name.lower() == VERSIONS and valid_vid(vdir.name):
+            return vdir.parent.parent
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def version_dir(exe=None):
+    root = version_root(exe)
+    return _exe(exe).parent if root is not None else None
+
+
+def versioned(exe=None) -> bool:
+    """Собранная программа запущена из папки версии новой раскладки."""
+    return bool(getattr(sys, "frozen", False)) and version_root(exe) is not None
+
+
+def launcher_path() -> Path:
+    """Постоянный путь программы для внешней конфигурации (Claude Desktop, автозапуск, перезапуск): в новой
+    раскладке - запускатель в корне установки, а не exe версии; в старой схеме и из исходников - sys.executable."""
+    if versioned():
+        return version_root() / LAUNCHER_NAME
+    return Path(sys.executable)
+
+
+def external_path() -> Path:
+    """Путь программы для ВНЕШНИХ записей (Claude Desktop, автозапуск). Как launcher_path, но и одиночный exe старой
+    схемы, если на компьютере уже есть новая раскладка (запускатель и указатель в %LOCALAPPDATA%\\CourtMonitor),
+    пишет запускатель: две установки рядом не переписывают записи друг у друга (рецензия W3-A2, С1). Перезапуск и
+    обновление старой копии по-прежнему идут через её собственный файл (launcher_path)."""
+    if versioned():
+        return launcher_path()
+    if getattr(sys, "frozen", False):
+        root = default_root()
+        if (root / LAUNCHER_NAME).is_file() and read_pointer(root):
+            return root / LAUNCHER_NAME
+    return Path(sys.executable)
+
+
+def _same(a, b) -> bool:
+    try:
+        return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+    except (TypeError, ValueError):
+        return False
+
+
+def launched_by_launcher() -> bool:
+    """Процесс запущен постоянным запускателем из versions\\<vid> (признак COURTMON_LAUNCHER ставит запускатель)."""
+    env = os.environ.get(LAUNCHER_ENV)
+    if not env or not versioned():
+        return False
+    return _same(Path(env).parent, version_root())
+
+
+def no_preload_requested() -> bool:
+    """Экспериментальная настройка K2: отключить принудительную загрузку кода. Действует только вместе с
+    launched_by_launcher() (см. preload.required)."""
+    if os.environ.get("COURTMON_NO_PRELOAD") == "1":
+        return True
+    root = version_root() if versioned() else None
+    return bool(root and (root / NO_PRELOAD_FLAG).exists())
+
+
+# ---------------------------------------------------------------- имена версии
+def valid_vid(vid) -> bool:
+    return bool(vid) and bool(_VID_RE.match(str(vid))) and ".." not in str(vid)
+
+
+def vid_for(version: str, build) -> str:
+    vid = f"{version}-b{int(build)}"
+    if not valid_vid(vid):
+        raise LayoutError(f"недопустимый идентификатор версии: {vid!r}")
+    return vid
+
+
+def exe_name(vid: str) -> str:
+    return f"CourtMonitor-{vid}.exe"
+
+
+def pointer_text(vid: str) -> str:
+    return f"{VERSIONS}\\{vid}\\{exe_name(vid)}"
+
+
+# ---------------------------------------------------------------- указатель
+def parse_pointer(text):
+    """Текст указателя -> vid или None (те же правила, что у запускателя: относительный путь без диска и '..')."""
+    if text is None:
+        return None
+    t = text.lstrip("﻿").strip()
+    if not t or ".." in t:
+        return None
+    w = PureWindowsPath(t)
+    if w.drive or w.root or t.startswith(("/", "\\")):
+        return None
+    parts = w.parts
+    if len(parts) != 3 or parts[0].lower() != VERSIONS or not valid_vid(parts[1]):
+        return None
+    if parts[2].lower() != exe_name(parts[1]).lower():
+        return None
+    return parts[1]
+
+
+def read_pointer(root, name=POINTER):
+    try:
+        raw = (Path(root) / name).read_bytes()[:4096]
+        return parse_pointer(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _retry(fn, attempts=6, pause=0.5):
+    for i in range(attempts):
+        try:
+            return fn()
+        except OSError:
+            if i == attempts - 1:
+                raise
+            time.sleep(pause)
+
+
+def write_pointer(root, vid, name=POINTER):
+    """Атомарная запись указателя: временный файл (fsync) и os.replace (MoveFileEx с заменой)."""
+    if not valid_vid(vid):
+        raise LayoutError(f"недопустимый идентификатор версии: {vid!r}")
+    root = Path(root)
+    tmp = root / f"{name}.tmp-{os.getpid()}"
+    with open(tmp, "wb") as f:
+        f.write((pointer_text(vid) + "\r\n").encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        _retry(lambda: os.replace(tmp, root / name))
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def switch(root, vid):
+    """Сделать версию активной: previous := current, current := vid. Возвращает прежний vid (или None).
+    Проверка целостности - до вызова (install_package)."""
+    root = Path(root)
+    vdir = root / VERSIONS / vid
+    if not (vdir / exe_name(vid)).is_file():
+        raise LayoutError(f"нет исполняемого файла версии {vid}")
+    old = read_pointer(root)
+    if old and old != vid:
+        write_pointer(root, old, PREVIOUS)
+    write_pointer(root, vid, POINTER)
+    return old
+
+
+# ---------------------------------------------------------------- манифест
+def _sha256(path, chunk=1024 * 1024):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def _files(vdir):
+    vdir = Path(vdir)
+    for p in sorted(vdir.rglob("*")):
+        if p.is_file():
+            rel = p.relative_to(vdir).as_posix()
+            if rel in (MANIFEST, INUSE) or rel.startswith(INUSE):
+                continue
+            yield rel, p
+
+
+def make_manifest(vdir, version, build, exe, db_schema=None) -> dict:
+    """Манифест папки версии (пишется в manifest.json сборкой; см. tools/packaging/make_package.py)."""
+    vdir = Path(vdir)
+    vid = vdir.name
+    files = {rel: [p.stat().st_size, _sha256(p)] for rel, p in _files(vdir)}
+    if exe not in files:
+        raise LayoutError(f"в папке версии нет {exe}")
+    m = {"schema": 1, "app": "CourtMonitor", "version": version, "build": int(build), "vid": vid, "exe": exe,
+         "launcher": LAUNCHER_IN_VERSION if LAUNCHER_IN_VERSION in files else None, "db_schema": db_schema,
+         "files": files}
+    (vdir / MANIFEST).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+    return m
+
+
+def load_manifest(vdir):
+    try:
+        m = json.loads((Path(vdir) / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as ex:
+        raise LayoutError(f"манифест версии не читается: {ex}") from None
+    if not isinstance(m, dict) or m.get("schema") != 1 or not isinstance(m.get("files"), dict):
+        raise LayoutError("неизвестный формат манифеста версии")
+    return m
+
+
+def _safe_rel(rel) -> bool:
+    if not isinstance(rel, str) or not rel or "\\" in rel or ".." in PurePath(rel).parts:
+        return False
+    return not (rel.startswith("/") or PureWindowsPath(rel).drive)
+
+
+def verify(vdir, hashes=True, vid=None):
+    """Проверка целостности папки версии по манифесту: пустой список - цела; иначе перечень расхождений.
+    Файлы читаются потоком (1 МБ), без загрузки целиком в память. vid - если папка ещё временная (распаковка)."""
+    vdir = Path(vdir)
+    vid = vid or vdir.name
+    try:
+        m = load_manifest(vdir)
+    except LayoutError as ex:
+        return [str(ex)]
+    bad = []
+    if m.get("vid") != vid:
+        bad.append(f"манифест другой версии: {m.get('vid')!r}")
+    if m.get("exe") != exe_name(vid) or m.get("exe") not in m["files"]:
+        bad.append(f"исполняемый файл версии не описан: {m.get('exe')!r}")
+    for rel, meta in m["files"].items():
+        if not _safe_rel(rel):
+            bad.append(f"недопустимый путь в манифесте: {rel!r}")
+            continue
+        p = vdir / rel
+        try:
+            size, digest = int(meta[0]), str(meta[1]).lower()
+        except (TypeError, ValueError, IndexError):
+            bad.append(f"{rel}: неверная запись манифеста")
+            continue
+        if not p.is_file():
+            bad.append(f"{rel}: нет файла")
+        elif p.stat().st_size != size:
+            bad.append(f"{rel}: размер {p.stat().st_size}, ожидался {size}")
+        elif hashes and _sha256(p) != digest:
+            bad.append(f"{rel}: контрольная сумма не совпадает")
+        if len(bad) > 20:
+            bad.append("...")
+            break
+    return bad
+
+
+# ---------------------------------------------------------------- использование версии
+def hold_version():
+    """Замок использования: открыть versions\\<vid>\\.inuse на всё время работы процесса (требование 5).
+    Вне новой раскладки ничего не делает. Ошибки не мешают запуску."""
+    if _held or not versioned():
+        return None
+    p = version_dir() / INUSE
+    try:
+        _held.append(open(p, "ab"))        # noqa: SIM115 - держится открытым до завершения процесса
+        return p
+    except OSError:
+        return None
+
+
+def in_use(vdir) -> bool:
+    """Версией пользуется хотя бы один процесс. В Windows открытый процессом .inuse (без FILE_SHARE_DELETE) не
+    переименовывается: проба - переименование туда и обратно."""
+    p = Path(vdir) / INUSE
+    if not p.exists():
+        return False
+    probe = p.with_name(INUSE + ".probe")
+    try:
+        os.replace(p, probe)
+    except OSError:
+        return True
+    try:
+        os.replace(probe, p)
+    except OSError:
+        # гонка с hold_version: процесс уже создал новый .inuse и держит его - проба не нужна
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+        return in_use(vdir) if p.exists() else False
+    return False
+
+
+def _build_of(vdir):
+    try:
+        return int(load_manifest(vdir).get("build") or 0)
+    except (LayoutError, TypeError, ValueError):
+        return 0
+
+
+def _discard(path) -> bool:
+    """Снять папку с учёта переименованием (не удаётся, если в ней открыт файл) и удалить."""
+    path = Path(path)
+    trash = path.parent / f".trash-{path.name.lstrip('.')}-{int(time.time() * 1000)}"
+    try:
+        os.replace(path, trash)
+    except OSError:
+        return False
+    shutil.rmtree(trash, ignore_errors=True)
+    return True
+
+
+def prune(root=None, keep=KEEP_VERSIONS, stale_after=3600):
+    """Удалить лишние версии: остаются текущая, предыдущая и самые новые до keep; занятые не трогаются.
+    Заодно - брошенные распаковки (.partial-*, старше stale_after с), .trash-* и прежние запускатели."""
+    root = Path(root) if root is not None else (version_root() if versioned() else None)
+    if root is None or not (root / VERSIONS).is_dir():
+        return []
+    protect = {v for v in (read_pointer(root), read_pointer(root, PREVIOUS)) if v}
+    if versioned() and version_root() is not None and _same(version_root(), root):
+        protect.add(version_dir().name)
+    removed, now = [], time.time()
+    others = []
+    for d in (root / VERSIONS).iterdir():
+        if not d.is_dir():
+            continue
+        if d.name.startswith(".trash-"):
+            shutil.rmtree(d, ignore_errors=True)
+        elif d.name.startswith((".partial-", ".setup-")):     # распаковка обновления или прерванный установщик
+            try:
+                if now - d.stat().st_mtime > stale_after:
+                    _discard(d)
+            except OSError:
+                pass
+        elif valid_vid(d.name) and d.name not in protect:
+            others.append(d)
+    others.sort(key=lambda d: (_build_of(d), d.name), reverse=True)
+    room = max(0, keep - len(protect))
+    for d in others[room:]:
+        if in_use(d):
+            continue
+        if _discard(d):
+            removed.append(d.name)
+    for p in root.glob("CourtMonitor.old-*.exe"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return removed
+
+
+# ---------------------------------------------------------------- установка пакета
+def update_launcher(root, vdir) -> bool:
+    """Заменить корневой запускатель версией из пакета, если он отличается. Работающий exe в Windows нельзя
+    перезаписать, но можно переименовать: новый файл рядом, прежний - в CourtMonitor.old-*.exe, новый на место."""
+    root, src = Path(root), Path(vdir) / LAUNCHER_IN_VERSION
+    dst = root / LAUNCHER_NAME
+    if not src.is_file():
+        return False
+    if dst.is_file() and dst.stat().st_size == src.stat().st_size and _sha256(dst) == _sha256(src):
+        return False
+    tmp = root / (LAUNCHER_NAME + ".new")
+    shutil.copyfile(src, tmp)
+    if dst.exists():
+        _retry(lambda: os.replace(dst, root / f"CourtMonitor.old-{int(time.time() * 1000)}.exe"))
+    _retry(lambda: os.replace(tmp, dst))
+    return True
+
+
+def _members(zf):
+    """Члены архива пакета: все внутри одной папки <vid>/, без абсолютных путей и '..'. Возвращает (vid, список)."""
+    names = [i for i in zf.infolist() if not i.is_dir()]
+    if not names:
+        raise LayoutError("пакет обновления пуст")
+    tops = {i.filename.replace("\\", "/").split("/", 1)[0] for i in names}
+    if len(tops) != 1:
+        raise LayoutError("в пакете обновления больше одной папки")
+    vid = tops.pop()
+    if not valid_vid(vid):
+        raise LayoutError(f"недопустимое имя папки версии в пакете: {vid!r}")
+    for i in names:
+        rel = i.filename.replace("\\", "/").split("/", 1)[1] if "/" in i.filename.replace("\\", "/") else ""
+        if not _safe_rel(rel):
+            raise LayoutError(f"недопустимый путь в пакете: {i.filename!r}")
+    return vid, names
+
+
+def install_package(zip_path, root=None, checks=()):
+    """Установить пакет версии (CourtMonitor-win64.zip) и сделать её активной.
+
+    Порядок (прерывание на любом шаге не ломает установку - указатель меняется последним и атомарно):
+    распаковка в versions\\.partial-<vid>-<pid>, проверка манифеста (verify), проверки checks (W3-A3: схема базы
+    и совместимость; функция (vdir, manifest) -> строка причины отказа или None), переименование в
+    versions\\<vid>, обновление запускателя, переключение указателя. Возвращает vid."""
+    import zipfile
+    root = Path(root) if root is not None else default_root()
+    versions = root / VERSIONS
+    versions.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as zf:
+        vid, members = _members(zf)
+        final = versions / vid
+        if final.is_dir() and not verify(final):
+            pass                                     # та же версия уже установлена и цела
+        else:
+            part = versions / f".partial-{vid}-{os.getpid()}"
+            if part.exists():
+                shutil.rmtree(part, ignore_errors=True)
+            part.mkdir(parents=True)
+            for i in members:
+                rel = i.filename.replace("\\", "/").split("/", 1)[1]
+                out = part / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(i) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+            bad = verify(part, vid=vid)
+            if bad:
+                shutil.rmtree(part, ignore_errors=True)
+                raise LayoutError("пакет обновления не прошёл проверку целостности: " + "; ".join(bad[:5]))
+            if final.exists() and not _discard(final):
+                shutil.rmtree(part, ignore_errors=True)
+                raise LayoutError(f"папка версии {vid} занята и повреждена; закройте программу и повторите")
+            _retry(lambda: os.replace(part, final))
+    manifest = load_manifest(final)
+    for check in checks:
+        why = check(final, manifest)
+        if why:
+            raise LayoutError(f"версия {vid} не установлена: {why}")
+    update_launcher(root, final)
+    switch(root, vid)
+    return vid
+

@@ -245,7 +245,8 @@ def processes():
     if os.name != "nt":
         return []
     try:
-        raw = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CourtMonitor.exe", "/FO", "CSV", "/NH"],
+        # CourtMonitor.exe - запускатель или одиночный exe старой схемы; CourtMonitor-<vid>.exe - процесс версии
+        raw = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CourtMonitor*", "/FO", "CSV", "/NH"],
                              capture_output=True, timeout=15,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except (OSError, subprocess.SubprocessError):
@@ -254,8 +255,9 @@ def processes():
     rows = []
     for line in out.splitlines():
         parts = [p.strip('"') for p in line.split('","')]
-        if len(parts) >= 5 and parts[0].lower().startswith("courtmonitor"):
-            rows.append({"pid": int(parts[1]) if parts[1].isdigit() else parts[1],
+        if len(parts) >= 5 and parts[0].lower().startswith("courtmonitor") and \
+                not parts[0].lower().startswith("courtmonitorsetup"):          # установщик - не процесс программы
+            rows.append({"pid": int(parts[1]) if parts[1].isdigit() else parts[1], "image": parts[0],
                          "memory": parts[4].strip('"').replace("\xa0", " ").replace(" ", " ")})
     return rows
 
@@ -302,13 +304,18 @@ def browser_status():
     return r
 
 
+def _launcher():
+    from .paths import launcher_path
+    return str(launcher_path())
+
+
 def status(db=None, check_latest=True):
     from . import __version__, updater
     gui = _parse(send("status"))
     out = {"running": gui is not None,
            "program": gui,
            "tools_server": {"version": __version__, "build": updater.current_build(), "pid": os.getpid(),
-                            "file": sys.executable},
+                            "file": sys.executable, "launcher": _launcher()},
            "processes": processes()}
     if check_latest:
         out["latest_release"] = _latest(db)

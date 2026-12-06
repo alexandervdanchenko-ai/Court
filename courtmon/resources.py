@@ -286,6 +286,12 @@ def assign_groups(procs, root_pid, ctx):
     # исходников родитель python.exe (IDE, запускающий скрипт) в «Программу» не попадает
     if frozen and par and me_name and _base(par.get("name")) == me_name and _parent_ok(me, par):
         roots.add(ppid)
+    # постоянный запускатель новой раскладки (CourtMonitor.exe в корне установки) - родитель процесса версии:
+    # его память входит в группу программы (план 7.1 п. 9, раздел 8.2); признак - путь из COURTMON_LAUNCHER
+    launcher = ctx.get("launcher", os.environ.get("COURTMON_LAUNCHER") if frozen else None)
+    if par and launcher and _parent_ok(me, par) and (_norm(par.get("exe")) == _norm(launcher) or (
+            not par.get("exe") and _base(par.get("name")) == _base(os.path.basename(launcher)))):
+        roots.add(ppid)
     own = _descendants(roots, procs)
     anchors = {}
     for pid, info in procs.items():

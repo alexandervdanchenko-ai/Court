@@ -2,7 +2,8 @@ name: Сборка CourtMonitor.exe
 
 on:
   push:
-    branches: [main]
+    # выпуск публикуется только с main; на ветках оптимизации сборка и все проверки идут без публикации
+    branches: [main, "optimization/v2", "optimization/v2-wave-*", "perf/w3a2", "perf/w3a3"]
     paths-ignore: ["README.md", "ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
@@ -49,7 +50,7 @@ jobs:
           python -m pytest -q tests --timeout=300 --timeout-method=thread -p no:cacheprovider 2>&1 | tee pytest.log
 
       - name: Отчёт о сбое проверок (заявка в репозитории)
-        if: failure()
+        if: failure() && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,31 +60,128 @@ jobs:
           [ -s report.txt ] || echo "журнал проверок отсутствует" > report.txt
           gh issue create --title "Сбой проверок: сборка ${{ github.run_number }}" --body-file report.txt || true
 
-      - name: Номер сборки
+      - name: Номер сборки и идентификатор версии
+        id: ver
         shell: bash
         run: |
           echo "BUILD = ${{ github.run_number }}" > courtmon/_build.py
           python -m courtmon.author ${{ github.run_number }}
+          VER=$(python -c "import courtmon; print(courtmon.__version__)")
+          VID=$(python -c "from courtmon import layout; print(layout.vid_for('$VER', ${{ github.run_number }}))")
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "vid=$VID" >> "$GITHUB_OUTPUT"
+          echo "Версия $VER, папка версии $VID"
 
-      - name: Сборка исполняемого файла
+      # Постоянный запускатель (launcher/launcher.c): C без CRT, MSVC, только KERNEL32.dll; probe.exe - тестовая
+      # программа для проверки запускателя (в выпуск не входит)
+      - name: Сборка запускателя (C, MSVC, без CRT)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          mkdir dist\launcher
+          cd launcher
+          rc /nologo /fo ..\dist\launcher\launcher.res launcher.rc || exit /b 1
+          cl /nologo /O1 /GS- /W4 /WX /Fe:..\dist\launcher\CourtMonitor.exe /Fo:..\dist\launcher\ launcher.c ..\dist\launcher\launcher.res /link /SUBSYSTEM:WINDOWS /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
+          cl /nologo /O1 /GS- /Fe:..\dist\launcher\probe.exe /Fo:..\dist\launcher\ probe.c /link /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
+          cd ..
+          dir dist\launcher
+          dumpbin /dependents dist\launcher\CourtMonitor.exe > dist\launcher\deps.txt
+          type dist\launcher\deps.txt
+          findstr /i /c:".dll" dist\launcher\deps.txt | findstr /v /i "kernel32.dll" && (echo запускатель зависит не только от KERNEL32.dll & exit /b 1)
+          exit /b 0
+
+      # Одиночный exe (старая схема): нужен установкам прежних версий - их updater ищет в выпуске файл ровно с именем
+      # CourtMonitor.exe (updater.py до 0.69: ASSET, latest, download). Публикуется, пока переход не завершён.
+      - name: Сборка одиночного exe (старая схема, --onefile)
         run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
+
+      # Папка версии (новая раскладка, --onedir): те же данные и скрытые импорты; имя exe - CourtMonitor-<vid>.exe
+      - name: Сборка папки версии (--onedir) и пакета обновления
+        shell: bash
+        run: |
+          set -e
+          VID="${{ steps.ver.outputs.vid }}"
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          python tools/packaging/make_package.py --onedir "dist/onedir/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --out dist/package
+
+      - name: Сборка установщика (новая раскладка в %LOCALAPPDATA%\CourtMonitor)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $vid = "${{ steps.ver.outputs.vid }}"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=${{ steps.ver.outputs.ver }} /DMyAppVid=$vid "/DMyAppVersionDir=..\dist\package\$vid" installer\CourtMonitor.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       # Packaging: собранный exe запускается как три сервера инструментов Claude Desktop (--mcp, --mcp-consultant,
       # --mcp-flash) по stdio - initialize, tools/list (список не пуст), для --mcp вызов list_cases на пустой базе,
       # затем закрытие stdin и самостоятельное завершение. Рабочая папка - временная (COURTMON_HOME задаёт скрипт),
       # реальные данные не затрагиваются. При ошибке выпуск не публикуется (шаги ниже не выполняются).
-      - name: Packaging - проверка собранной программы (серверы MCP) - при ошибке выпуск не публикуется
+      # Новая раскладка: установщик ставится тихо во временную папку раннера; три сервера MCP запускаются ЧЕРЕЗ
+      # запускатель установленной копии; проверяются запускатель (probe), раскладка и манифест, запись Claude
+      # Desktop (только запускатель, без каталога версии), замок версии, Job Object и многократный выход окна с
+      # передачей работы (сбой 0xC0000005, рецензия W3-A1 С2).
+      - name: Packaging - проверка собранной программы (серверы MCP, установщик, запускатель) - при ошибке выпуск не публикуется
         id: packaging
         shell: bash
+        timeout-minutes: 45
+        env:
+          PYTHONIOENCODING: utf-8
+          COURTMON_NONINTERACTIVE: "1"
+        run: |
+          set -o pipefail
+          # установка в путь с кириллицей и пробелом, LOCALAPPDATA и APPDATA подменены (рецензия W3-A2, С4)
+          BASE="$(cygpath -w "$RUNNER_TEMP")\\Проверка Данченко"
+          INST="$BASE\\CourtMonitor"
+          echo "CM_BASE=$BASE" >> "$GITHUB_ENV"
+          {
+            echo "=== одиночный exe (старая схема)"
+            python tools/packaging/smoke.py dist/CourtMonitor.exe --timeout 180
+            echo "=== запускатель (probe, корень с кириллицей и пробелом)"
+            python tools/packaging/launcher_check.py --launcher dist/launcher/CourtMonitor.exe --probe dist/launcher/probe.exe
+            echo "=== установщик: прежняя установка, перевод записей, прерванная и повторная установка"
+            python tools/packaging/install_check.py install --setup installer_out/CourtMonitorSetup.exe --base "$BASE"
+            echo "=== три сервера MCP через запускатель установленной копии ($INST)"
+            python tools/packaging/smoke.py "$INST\\CourtMonitor.exe" --timeout 180
+            echo "=== раскладка, манифест, Claude Desktop, замок версии, Job Object"
+            python tools/packaging/layout_check.py "$INST"
+            echo "=== окно через запускатель: 25 запусков и выход с передачей работы"
+            python tools/packaging/window_exit_check.py --runs 25 --label launcher -- "$INST\\CourtMonitor.exe"
+            echo "=== окно, одиночный exe: 10 запусков и выход с передачей работы"
+            python tools/packaging/window_exit_check.py --runs 10 --label onefile -- "$(cygpath -w "$(pwd)/dist/CourtMonitor.exe")"
+            echo "=== удаление: свой автозапуск и свои записи Claude Desktop снимаются"
+            python tools/packaging/install_check.py uninstall --base "$BASE"
+          } 2>&1 | tee smoke.log
+
+      - name: Сведения о сбоях приложений Windows (журнал Application, событие 1000)
+        if: always()
+        shell: pwsh
+        run: |
+          try { Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 20 -ErrorAction Stop | Format-List TimeCreated, Message } catch { "событий 1000 нет" }
+          Get-ChildItem -Path "$env:CM_BASE" -Filter "setup-*.log" -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 25 }
+
+      # Справочно (рецензия W3-A1, п. 7): время до готовности окна при включённой защите Microsoft Defender в реальном
+      # времени. На раннере это может быть запрещено; результат не влияет на публикацию.
+      - name: Справочно - окно при включённом Defender
+        if: success()
+        continue-on-error: true
+        shell: pwsh
         timeout-minutes: 15
         env:
           PYTHONIOENCODING: utf-8
+          COURTMON_NONINTERACTIVE: "1"
         run: |
-          set -o pipefail
-          python tools/packaging/smoke.py dist/CourtMonitor.exe --timeout 180 2>&1 | tee smoke.log
+          try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop } catch { "Set-MpPreference: $_" }
+          $st = Get-MpComputerStatus
+          $st | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, IsTamperProtected | Format-List
+          if (-not $st.RealTimeProtectionEnabled) { "защиту в реальном времени на раннере включить не удалось - замер не выполняется"; exit 0 }
+          # установленная копия к этому шагу удалена проверкой удаления; ставится заново для замера
+          & installer_out\CourtMonitorSetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$env:CM_BASE\Defender\CourtMonitor" | Out-Null
+          python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "launcher-defender" -- "$env:CM_BASE\Defender\CourtMonitor\CourtMonitor.exe"
+          python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "onefile-defender" -- "$PWD\dist\CourtMonitor.exe"
 
       - name: Отчёт о сбое Packaging (заявка в репозитории)
-        if: failure() && steps.packaging.outcome == 'failure'
+        if: failure() && steps.packaging.outcome == 'failure' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,22 +189,15 @@ jobs:
           { echo "## Packaging (проверка собранной программы)"; tail -c 45000 smoke.log 2>/dev/null || echo "журнал отсутствует"; } > report.txt
           gh issue create --title "Сбой Packaging: сборка ${{ github.run_number }}" --body-file report.txt || true
 
-      - name: Сборка установщика (ярлык в меню Пуск)
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
-          $ver = python -c "import courtmon; print(courtmon.__version__)"
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=$ver installer\CourtMonitor.iss
-
       - name: Публикация выпуска
-        # только после успешной проверки Packaging (явно, а не только порядком шагов)
-        if: success() && steps.packaging.outcome == 'success'
+        # только после успешной проверки Packaging (явно, а не только порядком шагов) и только с main
+        if: success() && steps.packaging.outcome == 'success' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(python -c "import courtmon; print(courtmon.__version__)")
           TAG="v${VER}-build${{ github.run_number }}"
-          gh release create "$TAG" dist/CourtMonitor.exe installer_out/CourtMonitorSetup.exe \
+          gh release create "$TAG" dist/CourtMonitor.exe installer_out/CourtMonitorSetup.exe dist/package/CourtMonitor-win64.zip \
             --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
-            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}. Установщик CourtMonitorSetup.exe создаёт ярлык в меню Пуск; CourtMonitor.exe - переносимый вариант."
+            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}. Установщик CourtMonitorSetup.exe ставит программу в %LOCALAPPDATA%\CourtMonitor (папка на версию, постоянный запускатель); CourtMonitor-win64.zip - пакет обновления этой установки; CourtMonitor.exe - одиночный файл для обновления установок прежних версий и переносимого запуска."
