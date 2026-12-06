@@ -83,6 +83,25 @@ def _find_case(db, args):
     return hits[0]
 
 
+def _safe_name(s: str) -> str:
+    """Копия monitor.safe_name (сверяет tests/test_w4c_mcp_lazy.py)."""
+    s = re.sub(r'[<>:"/\\|?*\n\r\t]+', "-", s or "").strip(" .")
+    return (s or "без названия")[:120]
+
+
+def _case_folder(c) -> Path:
+    """Папка дела - копия monitor.case_folder (сверяет tests/test_w4c_mcp_lazy.py). monitor.py при импорте загружает
+    sudrf и mosgorsud, а с ними requests, urllib3, bs4 и lxml (около 15 МБ), хотя карточке дела сеть не нужна
+    (OPT-W4C-01). Когда импорт monitor станет лёгким (предложение контракта для W5-D), вернуть monitor.case_folder."""
+    own = (c["folder"] if "folder" in c.keys() else "") or ""
+    if own and Path(own).exists():
+        return Path(own)
+    from .paths import cases_root
+    p = cases_root() / _safe_name(c["client"] or "Без доверителя") / _safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def _text_of(path: Path):
     """Текст сохранённого документа (txt, html, pdf, docx)."""
     ext = path.suffix.lower()
@@ -156,7 +175,6 @@ def t_list_cases(db, a):
 
 def t_get_case(db, a):
     from . import chains as CH
-    from .monitor import case_folder
     c = _find_case(db, a)
     gm = db.groups_by_case()
     d = _case_brief(c, [n for _i, n in gm.get(c["id"], [])])
@@ -164,7 +182,7 @@ def t_get_case(db, a):
                      "first_instance_number": c["fi_number"], "first_instance_court": c["fi_court"],
                      "last_checked": c["last_checked"], "check_error": c["check_error"]}))
     try:
-        d["folder"] = str(case_folder(c))
+        d["folder"] = str(_case_folder(c))
     except Exception:  # noqa
         pass
     ev = db.events(c["id"])
@@ -263,9 +281,8 @@ def t_read_act(db, a):
 
 
 def t_case_files(db, a):
-    from .monitor import case_folder
     c = _find_case(db, a)
-    root = case_folder(c)
+    root = _case_folder(c)
     files = []
     for p in sorted(root.rglob("*")):
         if p.is_file() and len(files) < 500:
@@ -393,8 +410,7 @@ def _inside_case_folders(db, path: Path):
     """Файл лежит в «Папке для дел» или в папке одного из дел (проверка по полному пути, а не по началу строки:
     папка «Дела-2» не считается вложенной в «Дела»). Папка программы целиком не входит: там база с настройками
     и профиль браузера со входом в Госуслуги; из неё доступна только папка файлов ГАС «Правосудие»."""
-    from .monitor import cases_root
-    from .paths import app_dir
+    from .paths import app_dir, cases_root
     roots = [cases_root(), app_dir() / "ГАС Правосудие"]     # ответы и файлы обращений ГАС «Правосудие»
     for c in db.cases():
         for fp in db.case_folder_paths(c["id"]):     # все папки дела (к делу можно привязать несколько)
@@ -765,10 +781,9 @@ SAVE_FORMATS = {"docx", "txt", "md", "pdf", "rtf", "html", "htm", "xlsx", "csv",
 
 def t_save_document(db, a):
     """Сохранение подготовленного документа в папку дела."""
-    from .monitor import case_folder, safe_name
     c = _find_case(db, a)
-    folder = case_folder(c)
-    name = safe_name(a.get("filename") or "Документ")
+    folder = _case_folder(c)
+    name = _safe_name(a.get("filename") or "Документ")
     fmt = (a.get("format") or Path(name).suffix.lstrip(".") or "docx").lower()
     if fmt not in SAVE_FORMATS:          # исполняемые и иные опасные файлы в папку дела не записываются
         raise ValueError("сохранить можно только документ: " + ", ".join(sorted(SAVE_FORMATS)))
@@ -1600,12 +1615,18 @@ def main(srv=None):
     # всё, что модули программы могут напечатать (в том числе при загрузке ниже), уходит в журнал этого сервера,
     # а не в канал протокола
     sys.stdout = sys.stderr = _LogStream()
+    mode = ""
     try:                                     # весь код — сразу, пока файл программы не подменён обновлением
-        from .preload import preload
-        preload(include_ui=False)
+        from . import preload as PL
+        # без принудительной загрузки (контракт W3-A2, раздел 6: запуск через запускатель и настройка «no-preload»)
+        # модули загружаются по мере вызова инструментов; import courtmon.mcp_server сам по себе лёгкий (OPT-W4C-01)
+        if getattr(PL, "required", lambda: True)():
+            PL.preload(include_ui=False)
+        else:
+            mode = " (без предзагрузки кода)"
     except Exception:  # noqa
         pass
-    _log(f"сервер {srv.name} запущен")
+    _log(f"сервер {srv.name} запущен{mode}")
     import threading
     local = threading.local()
 
