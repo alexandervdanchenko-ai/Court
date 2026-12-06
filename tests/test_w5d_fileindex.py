@@ -128,3 +128,12 @@ def test_search_empty_query_and_connection_closed(env, monkeypatch):
     for con in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             con.execute("SELECT 1")
+
+
+def test_concurrent_first_open_duplicate_column(env, monkeypatch):
+    """Рецензия Р1: окно и сервер MCP впервые открыли индекс одновременно - второй ALTER получает duplicate column."""
+    db, case, idx = env
+    monkeypatch.setattr(fileindex, "EXTRA_COLUMNS", fileindex.EXTRA_COLUMNS + (("docid", "INTEGER"),))
+    con, _fts = fileindex._connect(idx)
+    con.close()
+    assert fileindex.refresh(db, path=idx)["folders"] == 1

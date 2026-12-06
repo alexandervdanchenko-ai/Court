@@ -44,7 +44,11 @@ def _connect(path=None):
     have = {r[1] for r in con.execute("PRAGMA table_info(files)")}
     for col, typ in EXTRA_COLUMNS:
         if col not in have:
-            con.execute(f"ALTER TABLE files ADD COLUMN {col} {typ}")
+            try:
+                con.execute(f"ALTER TABLE files ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError as ex:   # окно и сервер MCP впервые открыли индекс одновременно
+                if "duplicate column" not in str(ex).lower():
+                    raise
     try:
         con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(path UNINDEXED, name, body, "
                     "tokenize='unicode61 remove_diacritics 2')")

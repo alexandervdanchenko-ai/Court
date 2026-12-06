@@ -211,3 +211,54 @@ def test_card_digest_saved_mos_pages(name):
     assert monitor.card_digest(a) == monitor.card_digest(MG.parse_card(html, url))
     a.events[-1].result = (a.events[-1].result or "") + " изменено"
     assert monitor.card_digest(a) != monitor.card_digest(MG.parse_card(html, url))
+
+
+# ---------------------------------------------------------------- рецензия С1: журнал не отстаёт от базы
+def test_act_parse_error_does_not_lose_changes(db, monkeypatch):
+    """Исключение разбора текста акта (не OSError): проверка дела продолжается, изменения в журнале и в результате,
+    ошибка по акту - в журнале, без дублей при повторной проверке."""
+    cid = _case(db)
+    card = _card_with_acts(0)
+    card.acts = [("Решение суда", "https://test--mo.sudrf.ru/modules.php?name=sud_delo&name_op=doc&number=1")]
+
+    class Sess:
+        def get(self, url, encoding="cp1251"):
+            return "<html>акт</html>"
+
+    def broken(html):
+        raise ValueError("неожиданная разметка акта")
+    monkeypatch.setattr(sudrf, "act_text", broken)
+    out = monitor.apply_card(db, db.case(cid), card, Sess())
+    assert any(x.startswith(monitor.KIND_FIRST) for x in out)
+    errs = [x for x in out if x.startswith(monitor.KIND_ERROR)]
+    assert len(errs) == 1 and "Не удалось обработать судебный акт «Решение суда»" in errs[0] and "ValueError" in errs[0]
+    assert not db.act_known(cid, card.acts[0][1]) and db.case(cid)["check_status"] == monitor.CHECK_OK
+    n = db.conn.execute("SELECT COUNT(*) FROM changes WHERE case_id = ?", (cid,)).fetchone()[0]
+    out2 = monitor.apply_card(db, db.case(cid), card, Sess())        # повтор в тот же день: ни дублей, ни новых записей
+    assert not [x for x in out2 if not x.startswith("Проверка")]
+    assert db.conn.execute("SELECT COUNT(*) FROM changes WHERE case_id = ?", (cid,)).fetchone()[0] == n
+
+
+def test_unexpected_error_after_events_still_journals_saved_changes(db, monkeypatch):
+    """Исключение вне цикла актов после записи событий: сохранённые в базе изменения попадают в журнал до выхода
+    исключения; следующая проверка их не повторяет."""
+    html, TC = _page()
+    cid = _case(db)
+    monitor.apply_card(db, db.case(cid), sudrf.parse_card(html, URL), None, download_acts=False)
+    move = (TC.TAB_MOVE[0], TC.TAB_MOVE[1] + TC.rows(("Судебное заседание", "20.04.2099", "10:00", "зал 5", "", "", "", "")))
+    newer = sudrf.parse_card(TC.page(tabs=[TC.TAB_CASE, move, TC.TAB_SIDES]), URL)
+
+    def boom(*a, **k):
+        raise RuntimeError("сбой разбора заголовка")
+    from courtmon import kartoteki
+    monkeypatch.setattr(kartoteki, "learn", boom)
+    with pytest.raises(RuntimeError):
+        monitor.apply_card(db, db.case(cid), newer, None, download_acts=False)
+    rows = [r["kind"] for r in db.conn.execute("SELECT kind FROM changes WHERE case_id = ? AND kind = ?",
+                                                (cid, monitor.KIND_HEARING))]
+    assert rows == [monitor.KIND_HEARING]                     # новое заседание - в журнале (и в уведомлениях журнала)
+    monkeypatch.undo()
+    out = monitor.apply_card(db, db.case(cid), newer, None, download_acts=False)
+    assert not [x for x in out if x.startswith(monitor.KIND_HEARING + ":")]
+    assert db.conn.execute("SELECT COUNT(*) FROM changes WHERE case_id = ? AND kind = ?",
+                           (cid, monitor.KIND_HEARING)).fetchone()[0] == 1

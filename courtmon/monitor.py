@@ -1,5 +1,6 @@
 """Проверка дел на сайтах судов и выявление изменений."""
 import importlib
+import logging
 import os
 import re
 from datetime import datetime, timedelta
@@ -40,6 +41,7 @@ class _LazyModule:
         return f"<отложенный модуль {self._name}>"
 
 
+_log = logging.getLogger(__name__)
 K = _LazyModule(__package__ + ".kartoteki")
 MG = _LazyModule(__package__ + ".mosgorsud")
 sudrf = _LazyModule(__package__ + ".sudrf")
@@ -697,12 +699,30 @@ def case_result(card):
 
 def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
     """Сохраняет сведения карточки; возвращает список описаний изменений вида «Вид: подробности».
-    В журнал изменение записывается с видом (новое событие, дата заседания, судья, судебный акт и т. д.)."""
+    В журнал изменение записывается с видом (новое событие, дата заседания, судья, судебный акт и т. д.).
+
+    Журнал изменений не отстаёт от базы (OPT-W5D-01, рецензия С1): если после записи событий или сведений дела
+    возникло исключение, изменения, которые уже сохранены в базе (и поэтому не будут найдены повторной проверкой),
+    записываются в журнал до выхода исключения. Несохранённые изменения не записываются: их найдёт следующая
+    проверка, без дублей."""
+    changes, saved = [], [0, False]     # (вид, подробности); [сколько изменений уже отражено в базе, журнал записан]
+    try:
+        return _apply_card(db, c, card, session, download_acts, changes, saved)
+    except BaseException:
+        if not saved[1]:
+            for kind_, text in changes[:saved[0]]:
+                try:
+                    db.add_change(c["id"], text, kind_)
+                except Exception:  # noqa — исходное исключение важнее; журнал - по возможности
+                    break
+        raise
+
+
+def _apply_card(db, c, card, session, download_acts, changes, saved):
     import json
     cid = c["id"]
     # первая загрузка — ещё нет ни событий, ни сохранённых сведений (у обращений в КС РФ движения нет вовсе)
     first_load = db.events_count(cid) == 0 and not (c["site_snapshot"] if "site_snapshot" in c.keys() else None)
-    changes = []       # (вид, подробности)
 
     snap_new = {"info": dict(card.info), "parties": [list(p) for p in card.parties],
                 "acts": [n for n, _k, _b in card.inline_acts] + [n for n, _u in card.acts], "number": card.number,
@@ -739,6 +759,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
         snap_new["parties"] += [p for p in old_snap.get("parties", []) if tuple(p) not in known]
         snap_new["acts"] += [a for a in old_snap.get("acts", []) if a not in snap_new["acts"]]
     added = _sync_events(db, cid, card, first_load, changes, partial)
+    saved[0] = len(changes)             # события записаны в базу (_sync_events фиксирует транзакцию)
     if first_load and added:
         changes.append((KIND_FIRST, f"Сведения о деле загружены с сайта суда: событий в движении — {added}"
                                     + (f", участников — {len(card.parties)}" if card.parties else "")))
@@ -865,6 +886,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
         if not first_load:
             changes.append((KIND_STATE, f"Было «{c['state'] or 'не указано'}», стало «{new_state}»"))
     db.update_case_fields(cid, **fields)
+    saved[0] = len(changes)             # сведения дела и снимок карточки записаны
     if not first_load:
         try:
             note = no_hearing_note(db, db.case(cid), card.events, bool(future))
@@ -890,18 +912,25 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             new_acts.append(path)
             changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))
 
-        def save_failed(name, ex):
-            # ошибка диска по одному акту не прерывает проверку дела: остальные акты, события и журнал сохраняются,
-            # акт не отмечается известным и сохраняется при следующей проверке (backlog №2)
-            msg = _act_save_note(db, cid, name, ex)
+        def save_failed(name, ex, disk=True):
+            # ошибка по одному акту (диск, разбор текста акта и др.) не прерывает проверку дела: остальные акты,
+            # события и журнал сохраняются, акт не отмечается известным и обрабатывается при следующей проверке
+            # (backlog №2, рецензия С1)
+            if not disk:
+                _log.error("Акт «%s» дела %s не обработан", name, cid, exc_info=ex)
+            msg = _act_save_note(db, cid, name, ex, disk=disk)
             if msg:
                 changes.append((KIND_ERROR, msg))
+            saved[0] = len(changes)
         for name, key, body in card.inline_acts:
             if not db.act_known(cid, key):
                 try:
                     save_act(name, key, body, card.url)
                 except OSError as ex:
                     save_failed(name, ex)
+                except Exception as ex:  # noqa — записано в журнал дела и в журнал программы
+                    save_failed(name, ex, disk=False)
+                saved[0] = len(changes)
         for name, url in card.acts:
             if db.act_known(cid, url):
                 continue
@@ -921,8 +950,16 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
                 msg = _act_fail_note(db, cid, url, name, e)
                 if msg:
                     changes.append((KIND_ERROR, msg))
-            except OSError as ex:       # запись на диск (папка недоступна, нет места, файл занят) - не сбой сайта
-                save_failed(name, ex)
+            except OSError as ex:
+                if type(ex).__module__.split(".")[0] in ("requests", "urllib3"):   # необёрнутая ошибка сети
+                    msg = _act_fail_note(db, cid, url, name, ex)
+                    if msg:
+                        changes.append((KIND_ERROR, msg))
+                else:                   # запись на диск (папка недоступна, нет места, файл занят) - не сбой сайта
+                    save_failed(name, ex)
+            except Exception as ex:  # noqa — разбор текста акта и т. п.: записано в журнал дела и программы
+                save_failed(name, ex, disk=False)
+            saved[0] = len(changes)
         if new_acts and (db.get_setting("inbox_autosort", "1") or "1") == "1":
             own = IB.own_folder(db.case(cid))       # новые акты сразу раскладываются по разделам папки дела
             if own is not None and any(IB.inbox_name() in Path(p).parts for p in new_acts):
@@ -940,6 +977,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
         changes.append((KIND_ERROR, f"Не удалось рассчитать процессуальные сроки: {ex}"))
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
+    saved[1] = True
     try:     # стороны, доверитель и ответчик — по делам с тем же УИД (в отдельных производствах сведения скрыты)
         from . import parties as PT
         PT.share(db, [cid])
@@ -994,10 +1032,12 @@ def _act_fail_note(db, cid, url, name, err, now=None):
 ACT_SAVE_REPEAT_HOURS = 24      # повтор записи о неудачной записи акта на диск в журнал - не чаще
 
 
-def _act_save_note(db, cid, name, err, now=None):
-    """Текст для журнала о том, что акт не удалось записать в папку дела, или None, если такая запись по этому акту
-    уже есть за последние ACT_SAVE_REPEAT_HOURS часов (проверка идёт несколько раз в день, журнал не засоряется)."""
-    head = f"Не удалось сохранить судебный акт «{name}» в папку дела"
+def _act_save_note(db, cid, name, err, now=None, disk=True):
+    """Текст для журнала о том, что акт не удалось записать в папку дела (disk) или обработать, или None, если такая
+    запись по этому акту уже есть за последние ACT_SAVE_REPEAT_HOURS часов (проверка идёт несколько раз в день,
+    журнал не засоряется)."""
+    head = f"Не удалось сохранить судебный акт «{name}» в папку дела" if disk else \
+        f"Не удалось обработать судебный акт «{name}»"
     since = ((now or datetime.now()) - timedelta(hours=ACT_SAVE_REPEAT_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     like = head.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     try:
@@ -1006,6 +1046,9 @@ def _act_save_note(db, cid, name, err, now=None):
             return None
     except Exception:  # noqa — при сбое проверки повтора лучше записать лишний раз, чем пропустить
         pass
+    if not disk:
+        return (f"{head}: {type(err).__name__}: {err}. Сведения о деле обновлены; программа повторит попытку при "
+                "следующей проверке")
     return (f"{head}: {err}. Сведения о деле обновлены; программа повторит запись акта при следующей проверке. "
             "Проверьте доступ к папке дела и свободное место на диске")
 
