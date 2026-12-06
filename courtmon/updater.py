@@ -622,20 +622,26 @@ def _cd_commands(claude_desktop):
     return out
 
 
+# Shell.Application (ShellLinkObject) работает с путями в Юникоде; WScript.Shell не сохраняет ярлык с не-ASCII путём
+# (профиль «Данченко»: «Value does not fall within the expected range», проверено заданием Update)
 _SHORTCUTS_PS = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 $launcher = $env:CM_LAUNCHER; $root = $env:CM_ROOT.TrimEnd('\') + '\'; $n = 0
-$sh = New-Object -ComObject WScript.Shell
+$sh = New-Object -ComObject Shell.Application
 $dirs = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'),
           (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'))
 foreach ($d in $dirs) {
   if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
   foreach ($f in Get-ChildItem -LiteralPath $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue) {
-    $sc = $sh.CreateShortcut($f.FullName); $t = [string]$sc.TargetPath
+    $item = $sh.Namespace($f.DirectoryName).ParseName($f.Name)
+    if (-not $item) { continue }
+    $link = $item.GetLink
+    if (-not $link) { continue }
+    $t = [string]$link.Path
     $name = [IO.Path]::GetFileName($t)
     if ($t -and ($name -like 'CourtMonitor*.exe') -and -not ($name -like 'CourtMonitorSetup*') -and
         -not $t.ToLower().StartsWith($root.ToLower())) {
-      $sc.TargetPath = $launcher; $sc.WorkingDirectory = $root.TrimEnd('\'); $sc.Save(); $n++
+      $link.Path = $launcher; $link.WorkingDirectory = $root.TrimEnd('\'); $link.Save(); $n++
     }
   }
 }
@@ -644,7 +650,7 @@ Write-Output $n
 
 
 def retarget_shortcuts(root):
-    """Ярлыки пользователя на прежний exe -> запускатель (Windows, через WScript.Shell). Возвращает число ярлыков."""
+    """Ярлыки пользователя на прежний exe -> запускатель (Windows, через Shell.Application). Возвращает число ярлыков."""
     if sys.platform != "win32":
         return 0
     import subprocess

@@ -560,16 +560,28 @@ def run_key(value=None, delete=False):
 
 
 def shortcut(path, target=None):
-    """Создать ярлык (target) или прочитать его цель."""
-    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CM_LNK);"
-          + ("$s.TargetPath=$env:CM_TARGET;$s.Save();" if target else "") + "Write-Output $s.TargetPath")
+    """Создать ярлык (target) или прочитать его цель. Пути - в Юникоде: файл создаётся WScript.Shell под временным
+    ASCII-именем с ASCII-целью и переносится на место, цель ставится и читается через Shell.Application
+    (WScript.Shell не сохраняет пути с кириллицей - так же, как у пользователя «Данченко»)."""
+    path = Path(path)
+    if target:
+        tmp = Path(tempfile.mkdtemp(prefix="cmlnk"))
+        ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CM_TMP);"
+              "$s.TargetPath=$env:WINDIR+'\\notepad.exe';$s.Save()")
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, timeout=60,
+                       env=dict(os.environ, CM_TMP=str(tmp / "k2.lnk")))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp / "k2.lnk"), str(path))
+    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$sh=New-Object -ComObject Shell.Application;"
+          "$l=$sh.Namespace($env:CM_DIR).ParseName($env:CM_NAME).GetLink;"
+          + ("$l.Path=$env:CM_TARGET;$l.Save();" if target else "") + "Write-Output $l.Path")
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
-                       timeout=60, env=dict(os.environ, CM_LNK=str(path), CM_TARGET=str(target or "")))
+                       timeout=60, env=dict(os.environ, CM_DIR=str(path.parent), CM_NAME=path.name,
+                                            CM_TARGET=str(target or "")))
     out = r.stdout.decode("utf-8", "replace").strip()
     if r.returncode or not out:
         print(f"  ярлык {path}: код {r.returncode}, вывод {out!r}, ошибки "
-              f"{r.stderr.decode('utf-8', 'replace')[-800:]!r}, файл есть: {Path(path).exists()}", flush=True)
+              f"{r.stderr.decode('utf-8', 'replace')[-800:]!r}, файл есть: {path.exists()}", flush=True)
     return out
 
 

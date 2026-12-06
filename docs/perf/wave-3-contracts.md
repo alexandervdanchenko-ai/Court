@@ -356,7 +356,7 @@ W3-A2 (сделано):
 - `retarget_external`: ключ `HKCU\...\Run\CourtMonitor`, если указывает на `CourtMonitor*.exe` вне `ROOT`
   (`"<запускатель>" --minimized`); записи Claude Desktop - только если они указывают на прежний exe
   (`claude_desktop.retarget`, чужие коннекторы не трогаются); ярлыки пользователя (рабочий стол, меню «Пуск»,
-  закреплённые на панели задач) с целью `CourtMonitor*.exe` вне `ROOT` - через WScript.Shell. Повтор ничего не меняет.
+  закреплённые на панели задач) с целью `CourtMonitor*.exe` вне `ROOT` - через Shell.Application (пути в Юникоде; WScript.Shell не сохраняет ярлык с кириллицей в пути). Повтор ничего не меняет.
 - Прежний exe (рецензия W3-A2, повторная проверка, условие (б)): окно новой раскладки один раз на версию
   (`ROOT\retired.json`) в фоне вызывает `retire_old_installs`: `retarget_external` (в том числе закреплённые значки),
   затем прежний `CourtMonitor.exe` вне `ROOT` переименовывается в `CourtMonitor.exe.отключён`, рядом - «Программа
