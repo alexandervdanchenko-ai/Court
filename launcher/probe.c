@@ -23,6 +23,15 @@ void *__cdecl memset(void *dst, int c, size_t n)
     return dst;
 }
 
+#pragma function(memcpy)
+void *__cdecl memcpy(void *dst, const void *src, size_t n)
+{
+    volatile unsigned char *d = (volatile unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
 static void out(HANDLE h, const wchar_t *s, int n)
 {
     static char buf[8192];      /* статические буферы: без CRT нет __chkstk для больших стековых массивов */
