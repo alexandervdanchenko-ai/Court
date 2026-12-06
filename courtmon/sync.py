@@ -115,7 +115,11 @@ def install(conn):
         if not cols:
             continue
         if "gid" not in cols:
-            conn.execute(f"ALTER TABLE {t} ADD COLUMN gid TEXT")
+            try:
+                conn.execute(f"ALTER TABLE {t} ADD COLUMN gid TEXT")
+            except sqlite3.OperationalError as ex:   # другой процесс (окно, сервер MCP) успел добавить столбец
+                if "duplicate column" not in str(ex).lower():
+                    raise
             cols.append("gid")
         conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {t}_gid ON {t}(gid)")
         sig.append(t + ":" + ",".join(cols))
@@ -134,13 +138,13 @@ def install(conn):
             continue
         w_new = when + (f" AND NEW.key IN ({shared})" if t == "settings" else "")
         w_old = when + (f" AND OLD.key IN ({shared})" if t == "settings" else "")
-        conn.execute(f"CREATE TRIGGER sync_{t}_ins AFTER INSERT ON {t} WHEN {w_new} BEGIN "
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS sync_{t}_ins AFTER INSERT ON {t} WHEN {w_new} BEGIN "
                      f"INSERT INTO sync_outbox(tbl, rid, col) VALUES ('{t}', NEW.rowid, '*'); END")
         upd = [c for c in cols if c not in ("gid", *SURROGATE, *spec.get("skip_upd", ()))]
         body = " ".join(f"INSERT INTO sync_outbox(tbl, rid, col) SELECT '{t}', NEW.rowid, '{c}' WHERE OLD.{c} IS NOT NEW.{c};"
                         for c in upd)
-        conn.execute(f"CREATE TRIGGER sync_{t}_upd AFTER UPDATE ON {t} WHEN {w_new} BEGIN {body} END")
-        conn.execute(f"CREATE TRIGGER sync_{t}_del AFTER DELETE ON {t} WHEN {w_old} BEGIN "
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS sync_{t}_upd AFTER UPDATE ON {t} WHEN {w_new} BEGIN {body} END")
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS sync_{t}_del AFTER DELETE ON {t} WHEN {w_old} BEGIN "
                      f"INSERT INTO sync_outbox(tbl, rid, col, gid) VALUES ('{t}', OLD.rowid, '-', OLD.gid); END")
     conn.execute("INSERT INTO sync_flags(k, v) VALUES ('sig', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", (sig,))
     conn.commit()

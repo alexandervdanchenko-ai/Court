@@ -1,5 +1,8 @@
 """Локальная база данных SQLite."""
 import sqlite3
+import threading
+import time
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -339,11 +342,25 @@ def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+# Учёт подключений, открытых в задаче исполнителя фоновой службы (service.TaskPool): в Python 3.12 подключение
+# sqlite3 после execute входит в цикл ссылок и закрывается только сборщиком мусора; если задача оставила
+# незафиксированную транзакцию, блокировка записи держалась бы до сборки. Исполнитель по этому списку проверяет
+# после задачи, не осталось ли таких подключений (contract W5-A, OPT-W5A-02).
+opened = threading.local()
+
+
+class _Conn(sqlite3.Connection):
+    """Подключение программы; подкласс - только ради слабых ссылок (у sqlite3.Connection их нет)."""
+
+
 class Database:
     def __init__(self, path: Path):
         # программа, бот и фоновые проверки работают с базой одновременно — ждём освобождения до 30 с
         self.path = Path(path)
-        self.conn = sqlite3.connect(str(path), timeout=30)
+        self.conn = sqlite3.connect(str(path), timeout=30, factory=_Conn)
+        track = getattr(opened, "conns", None)
+        if track is not None:
+            track.append(weakref.ref(self.conn))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA busy_timeout = 30000")
@@ -355,21 +372,39 @@ class Database:
                 self.conn.execute("PRAGMA journal_mode = WAL")
             except sqlite3.OperationalError:
                 pass
-        self.conn.executescript(SCHEMA)
-        if self.conn.execute("SELECT COUNT(*) FROM courts").fetchone()[0] == 0:
-            self.conn.executemany(
-                "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
-            )
-        self._migrate()
-        self._migrate_mos()
-        from . import sync
-        sync.install(self.conn)        # служебные таблицы и триггеры синхронизации (работают, только если она включена)
+        self._migrate_all()
         from . import secretstore
         try:
             secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
         except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
             pass
         self.conn.commit()
+
+    RACE_ERRORS = ("duplicate column", "already exists", "unique constraint failed: courts.name", "database is locked")
+
+    def _migrate_all(self):
+        """Схема, начальный справочник судов, миграции и служебные таблицы синхронизации. Окно и три сервера MCP
+        (после обновления или при первом запуске) могут открыть базу одновременно: каждый шаг проверяет наличие
+        таблицы, столбца, записей перед изменением, а гонку (другой процесс успел между проверкой и изменением;
+        взаимная блокировка двух писателей новой базы) разрешает повтор всего прохода - он идемпотентен."""
+        from . import sync
+        for attempt in range(5):
+            try:
+                self.conn.executescript(SCHEMA)
+                if self.conn.execute("SELECT COUNT(*) FROM courts").fetchone()[0] == 0:
+                    self.conn.executemany(
+                        "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
+                    )
+                self._migrate()
+                self._migrate_mos()
+                sync.install(self.conn)   # служебные таблицы и триггеры синхронизации (работают, только если она включена)
+                return
+            except (sqlite3.OperationalError, sqlite3.IntegrityError) as ex:
+                text = str(ex).lower()
+                if attempt == 4 or not any(e in text for e in self.RACE_ERRORS):
+                    raise
+                self.conn.rollback()
+                time.sleep(0.2 * (attempt + 1))
 
     MOS_PORTAL = ("(name LIKE '%районный суд%' AND name NOT LIKE '%военн%') OR name = 'Московский городской суд'")
 
