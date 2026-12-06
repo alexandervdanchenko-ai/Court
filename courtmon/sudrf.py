@@ -10,8 +10,6 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
-import requests
-from bs4 import BeautifulSoup
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/128.0 Safari/537.36")
@@ -87,8 +85,15 @@ class SearchRow:
     acts: list
 
 
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (план 7.2 п. 1, Н15)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
+
 class Session:
     def __init__(self):
+        import requests             # сетевой стек - при первом сеансе (план 7.2 п. 1, Н15)
         self.s = requests.Session()
         self.s.headers.update({"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"})
         self._last = {}
@@ -103,6 +108,7 @@ class Session:
         return None
 
     def get(self, url, encoding="cp1251") -> str:
+        import requests
         host = urlparse(url).netloc
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:

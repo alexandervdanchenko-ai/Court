@@ -1,7 +1,6 @@
 """Минимальный клиент Telegram Bot API (длинный опрос getUpdates)."""
 import json
 
-import requests
 
 import re as _re
 
@@ -41,11 +40,13 @@ class TgApi:
             t = t[3:]
         self.token = t
         self.base = (api_base or API_BASE).strip().rstrip("/")
+        import requests             # сетевой стек - при первом обращении к Telegram (план 7.2 п. 1, Н15)
         self.s = requests.Session()
         if proxy:
             self.s.proxies = {"http": proxy.strip(), "https": proxy.strip()}
 
     def call(self, method, files=None, timeout=40, **params):
+        import requests
         data = {}
         for k, v in params.items():
             if v is None:
@@ -82,6 +83,7 @@ class TgApi:
 
     def updates(self, offset=None, timeout=25):
         # параметр timeout метода и таймаут HTTP-запроса различаются: HTTP ждёт дольше
+        import requests
         data = {"offset": offset, "timeout": timeout,
                 "allowed_updates": json.dumps(["message", "callback_query", "my_chat_member"])}
         try:

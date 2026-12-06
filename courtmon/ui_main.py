@@ -16,14 +16,13 @@ from PySide6.QtWidgets import (
 from . import __version__
 from . import blocks
 from .constants import CATEGORIES, PLATFORMS
-from .export import export
 from .paths import app_dir
 from .ui_windows import show_window
-from .ui_case_dialog import CaseDialog, DT_FMT
-from .monitor import case_folder, add_linked_case
-from .ui_check import EventsDialog, SearchDialog, find_card_interactive
-from .ui_settings import SettingsTab
 from .service import Service, setting
+# диалоги (карточка дела, поиск, события), выгрузка, вкладки «Настройки», «ГАС», «Мосгорсуд», «Суды» и их библиотеки
+# загружаются при первом открытии (план 7.2 п. 1, Н1, Н15; список запретов при запуске - tests/test_w4a_window_imports.py)
+
+DT_FMT = "yyyy-MM-dd HH:mm"      # формат даты заседания в базе; тот же, что ui_case_dialog.DT_FMT (проверяет тест W4-A)
 
 # (ключ, заголовок, показывать по умолчанию, ширина)
 COLUMNS = [
@@ -956,6 +955,7 @@ class CasesTab(QWidget):
             self.refresh()
             if d.result_data["monitored"]:
                 self._check([cid])
+        from .ui_case_dialog import CaseDialog
         show_window(CaseDialog(self.db, parent=self), on_accept=save)
 
     def calculators(self):
@@ -996,6 +996,7 @@ class CasesTab(QWidget):
         def save(d):
             self.db.save_case(d.result_data, cid)
             self.refresh()
+        from .ui_case_dialog import CaseDialog
         dlg = CaseDialog(self.db, self.db.case(cid), parent=self)
         w = show_window(dlg, on_accept=save, key=("case", cid))
         if form:
@@ -1082,6 +1083,7 @@ class CasesTab(QWidget):
         cid = self.current_id()
         if cid is None:
             return
+        from .monitor import case_folder
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(case_folder(self.db.case(cid)))))
 
     # --- проверка на сайтах судов ---
@@ -1144,12 +1146,14 @@ class CasesTab(QWidget):
     def show_events(self):
         cid = self.current_id()
         if cid is not None:
+            from .ui_check import EventsDialog
             show_window(EventsDialog(self.db, cid, self), key=("events", cid))
 
     def find_card(self):
         cid = self.current_id()
         if cid is None:
             return
+        from .ui_check import find_card_interactive
         if find_card_interactive(self, self.db, cid):
             self._check([cid])
 
@@ -1177,7 +1181,7 @@ class CasesTab(QWidget):
         if QMessageBox.question(self, "Найдено в других инстанциях",
                                 f"Найдено:\n{text}{note}\n\nДобавить в мониторинг (в ту же цепочку)?") != QMessageBox.Yes:
             return
-        ids = [add_linked_case(self.db, c, court, url, card) for court, url, card in found]
+        ids = [monitor.add_linked_case(self.db, c, court, url, card) for court, url, card in found]
         self.refresh()
         self._check(ids)
 
@@ -1374,6 +1378,7 @@ class CasesTab(QWidget):
         return True
 
     def search_cases(self):
+        from .ui_check import SearchDialog
         d = SearchDialog(self.db, self)
         d.add_requested.connect(self._add_from_search)
         show_window(d, key="search")
@@ -1383,6 +1388,7 @@ class CasesTab(QWidget):
             cid = self.db.save_case(d.result_data)
             self.refresh()
             self._check([cid])
+        from .ui_case_dialog import CaseDialog
         show_window(CaseDialog(self.db, parent=self, prefill=pre), on_accept=save)
 
     def export_ics(self):
@@ -1407,6 +1413,7 @@ class CasesTab(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Выгрузка в Excel", default, "Excel (*.xlsx)")
         if not path:
             return
+        from .export import export
         try:
             export(self.db, path)
         except PermissionError:
@@ -1757,12 +1764,95 @@ class ChangesTab(QWidget):
         self.table.sortItems(0, Qt.DescendingOrder)
 
 
+class LazyTab(QWidget):
+    """Вкладка главного окна, содержимое которой создаётся при первом открытии (или при первом обращении из кода
+    через build): модуль вкладки и его библиотеки не загружаются при запуске окна (план 7.2 п. 1, Н1, Н15)."""
+
+    def __init__(self, factory, parent=None):
+        super().__init__(parent)
+        self._factory = factory
+        self.inner = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+    def build(self):
+        if self.inner is None:
+            factory, self._factory = self._factory, None
+            self.inner = factory()
+            self.layout().addWidget(self.inner)
+        return self.inner
+
+    def refresh(self):
+        """Переход на вкладку (MainWindow._tab_changed): создать содержимое и обновить, как обычную вкладку."""
+        w = self.build()
+        if hasattr(w, "refresh"):
+            w.refresh()
+
+    def showEvent(self, e):
+        self.build()
+        super().showEvent(e)
+
+
 class MainWindow(QMainWindow):
+    # вкладки «Настройки», «ГАС», «Мосгорсуд», «Суды» создаются при первом открытии (LazyTab); свойства - для кода,
+    # которому нужна сама вкладка (создают её при первом обращении)
+    @property
+    def settings_tab(self):
+        return self._lazy_tab("settings")
+
+    @property
+    def gas_tab(self):
+        return self._lazy_tab("gas")
+
+    @property
+    def mos_tab(self):
+        return self._lazy_tab("mos")
+
+    def _lazy_tab(self, key):
+        lt = self._lazy_tabs.get(key)
+        return lt.build() if lt is not None else None
+
+    def _lazy_built(self, key):
+        lt = self._lazy_tabs.get(key)
+        return lt.inner if lt is not None else None
+
+    def _remember(self, key, text):
+        """Последний текст состояния (бот, ГАС, Мосгорсуд): вкладка, созданная позже, покажет его, как показала бы
+        вкладка, созданная при запуске."""
+        self._last_text[key] = text
+
+    def _make_gas_tab(self):
+        from .ui_gas import GasTab
+        t = GasTab(self.db, self.svc)
+        t.open_case = self.open_case_from_journal
+        if self._last_text.get("gas"):
+            t._status(self._last_text["gas"])
+        return t
+
+    def _make_mos_tab(self):
+        from .ui_mos import MosTab
+        t = MosTab(self.db, self.svc)
+        t.open_case = self.open_case_from_journal
+        if self._last_text.get("mos"):
+            t.state.setText(self._last_text["mos"])
+        return t
+
+    def _make_settings_tab(self):
+        from .ui_settings import SettingsTab
+        t = SettingsTab(self.db, self.svc)
+        if self._last_text.get("status"):
+            t.status.setText(self._last_text["status"])
+        return t
+
     def __init__(self, db):
         super().__init__()
         self.db = db
         self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
         self.svc = Service(db)
+        self._lazy_tabs, self._last_text = {}, {}
+        self.svc.status.connect(lambda t: self._remember("status", t))
+        self.svc.gas_status.connect(lambda t: self._remember("gas", t))
+        self.svc.mos_status.connect(lambda t: self._remember("mos", t))
         self.tabs = QTabWidget()
         self.cases_tab = CasesTab(db, self.svc)
         self.changes_tab = ChangesTab(db)
@@ -1775,20 +1865,16 @@ class MainWindow(QMainWindow):
         self.svc.deadlines_done.connect(self.deadlines_tab.refresh)
         self.svc.deadlines_done.connect(self.cases_tab.refresh)
         self.tabs.addTab(self.deadlines_tab, "Сроки")
-        self.gas_tab = self.mos_tab = None
         if blocks.block_enabled(db, "portals"):   # блок «Личные кабинеты» отключён — вкладки скрыты
-            from .ui_gas import GasTab
-            self.gas_tab = GasTab(db, self.svc)
-            self.gas_tab.open_case = self.open_case_from_journal
-            self.tabs.addTab(self.gas_tab, "ГАС «Правосудие»")
-            from .ui_mos import MosTab
-            self.mos_tab = MosTab(db, self.svc)
-            self.mos_tab.open_case = self.open_case_from_journal
-            self.tabs.addTab(self.mos_tab, "Мосгорсуд")
+            self._lazy_tabs["gas"] = LazyTab(self._make_gas_tab)
+            self.tabs.addTab(self._lazy_tabs["gas"], "ГАС «Правосудие»")
+            self._lazy_tabs["mos"] = LazyTab(self._make_mos_tab)
+            self.tabs.addTab(self._lazy_tabs["mos"], "Мосгорсуд")
         if blocks.block_enabled(db, "phonebook"):  # блок «Телефонные справочники» отключён — вкладка «Суды» скрыта
-            self.tabs.addTab(CourtsTab(db, service=self.svc), "Суды")
-        self.settings_tab = SettingsTab(db, self.svc)
-        self.tabs.addTab(self.settings_tab, "Настройки")
+            self._lazy_tabs["courts"] = LazyTab(lambda: CourtsTab(db, service=self.svc))
+            self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
+        self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
+        self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
         self.tabs.currentChanged.connect(self._tab_changed)
         from . import hotkeys as HK
         for i in range(min(self.tabs.count(), 9)):       # Alt+1 … Alt+9 — вкладки главного окна
@@ -2010,8 +2096,9 @@ class MainWindow(QMainWindow):
     def _toggle_tray_notify(self, on):
         self.db.set_setting("tray_notify", "1" if on else "0")
         self.statusBar().showMessage("Уведомления в трее " + ("включены" if on else "выключены"), 5000)
-        if getattr(self, "settings_tab", None) is not None and hasattr(self.settings_tab, "win_notify"):
-            self.settings_tab.win_notify.setChecked(on)
+        st = self._lazy_built("settings")     # ещё не открытая вкладка прочитает настройку при создании
+        if st is not None and hasattr(st, "win_notify"):
+            st.win_notify.setChecked(on)
 
     def check_updates(self):
         from .ui_update import check_now

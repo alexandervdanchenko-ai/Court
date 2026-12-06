@@ -22,9 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
-from bs4 import BeautifulSoup
-
-from .sudrf import CaseCard, Event, SudrfError
+from .sudrf import BeautifulSoup, CaseCard, Event, SudrfError   # bs4 - при первом разборе страницы (Н15)
 
 HOST = "mos-gorsud.ru"
 BASE = "https://www.mos-gorsud.ru"
