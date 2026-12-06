@@ -1098,7 +1098,7 @@ class CasesTab(QWidget):
         if not ids:
             QMessageBox.information(self, "Проверка", "Нет дел, отмеченных для отслеживания."); return
         if not self.svc.run_check(ids):
-            QMessageBox.information(self, "Проверка", "Проверка уже выполняется, дождитесь её окончания."); return
+            QMessageBox.information(self, "Проверка", self.svc.check_refusal_text()); return   # причина - от службы (W5-A)
         self.window().statusBar().showMessage(f"Выполняется проверка дел: {len(ids)}…")
 
     def _status(self, text, ms=0):
