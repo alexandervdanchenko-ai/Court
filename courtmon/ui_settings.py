@@ -19,6 +19,7 @@ SETTINGS_PAGES = [
     ("portals", "Личные кабинеты"),
     ("notify", "Уведомления"),
     ("sync", "Синхронизация"),
+    ("perf", "Производительность"),
     ("look", "Внешний вид"),
     ("blocks", "Блоки функций"),
     ("license", "Лицензия"),
@@ -382,8 +383,9 @@ class SettingsTab(QWidget):
         whint.setWordWrap(True)
         fw.addRow("", whint)
         self._pages["sync"].addWidget(gw)
-        from PySide6.QtCore import QTimer
-        self._web_timer = QTimer(self); self._web_timer.timeout.connect(self._web_status); self._web_timer.start(3000)
+        from .ui_perf import VisibleTimer
+        # состояние веб-версии - раз в 3 с, только пока раздел «Синхронизация» открыт (W5-C, блок 24)
+        self._web_timer = VisibleTimer(gw, 3000, self._web_status)
         self._web_status()
 
         # --- календарь по ссылке (без Apple ID) ---
@@ -460,7 +462,10 @@ class SettingsTab(QWidget):
         lh = QHBoxLayout(); lh.addWidget(b_load); lh.addWidget(b_log); lh.addStretch()
         fl_.addRow("", lh)
         fl_.addRow("Сейчас:", self.load_label)
-        lay.addWidget(gl)
+        # раздел «Производительность»: нагрузка (замер, пока раздел открыт; «Освободить память»), фоновые задачи,
+        # рабочая папка в OneDrive, откат «загружать весь код при запуске» (W5-C, Ф3)
+        from .ui_perf import PerfPanel
+        self.perf = PerfPanel(self, self._pages["perf"], gl, fl_)
 
         # --- рабочая папка программы ---
         from .paths import app_dir
@@ -475,6 +480,11 @@ class SettingsTab(QWidget):
                       "при каждом изменении базы — её лучше держать вне OneDrive (например, на диске D). Совместная "
                       "работа компьютеров идёт через отдельную общую папку и от этого не зависит.")
         note.setWordWrap(True); note.setStyleSheet("color:#667085"); fh.addRow("", note)
+        from .ui_perf import onedrive_notice, warn_label
+        od = onedrive_notice()
+        self.home_warning = warn_label(od) if od else None
+        if od:
+            fh.addRow("", self.home_warning)
         lay.addWidget(gh)
 
         # --- резервные копии ---
@@ -744,6 +754,11 @@ class SettingsTab(QWidget):
             rows.append(f"{mark} {n.get('name', '')}" + (" (этот компьютер)" if n.get("node") == st["node"] else "")
                         + f" — {seen}" + (" · ведёт Telegram-бота" if n.get("bot_since") and n.get("alive") else "")
                         + (f" · версия {n['version']}" if n.get("version") else ""))
+        if st.get("pending_notice"):      # давние отложенные записи (sync.pending_notice): текст как есть
+            from html import escape
+            from . import theme
+            rows.append(f"<span style='color:{theme.color('warningText', '#8A4B00')}'>⚠ "
+                        f"{escape(st['pending_notice'])}</span>")
         self.sync_info.setText("<br>".join(rows))
 
     def sync_enable(self):
@@ -981,34 +996,8 @@ class SettingsTab(QWidget):
 
     def measure_load(self):
         """Замер в фоне (1 секунда): память и процессор программы, окна браузера, копии для Claude Desktop;
-        самые долгие фоновые операции за время работы программы."""
-        import threading
-        from PySide6.QtCore import QObject, Signal
-        from . import gas
-        from . import resources as R
-        self.load_label.setText("Замер…")
-
-        class _S(QObject):
-            done = Signal(str)
-        self._load_sig = _S()
-        self._load_sig.done.connect(self.load_label.setText)
-        prof = gas.profile_dir()
-
-        def work():
-            snap = R.log_snapshot(prof)
-            text = R.describe(snap)
-            if snap and snap.get("_total_mb"):
-                used = sum(v[1] for k, v in snap.items() if not k.startswith("_"))
-                text += f"\nВсего: {used:.0f} МБ из {snap['_total_mb'] / 1024:.0f} ГБ памяти компьютера"
-            ops = sorted(R.op_summary().items(), key=lambda kv: -kv[1][1])[:6]
-            if ops:
-                text += "\n\nФоновые операции с запуска программы (раз · всего · дольше всего):\n" + "\n".join(
-                    f"{name}: {n} · {tot:.1f} с · {mx:.1f} с" for name, (n, tot, mx) in ops)
-            try:
-                self._load_sig.done.emit(text)
-            except RuntimeError:
-                pass
-        threading.Thread(target=work, daemon=True, name="Замер нагрузки").start()
+        самые долгие фоновые операции за время работы программы (строка - в журнал нагрузки)."""
+        self.perf.measure(log=True)
 
     def move_home(self):
         """Перенос рабочей папки: выбор новой папки → проверка → перенос при перезапуске программы."""
