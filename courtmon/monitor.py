@@ -652,6 +652,35 @@ def _diff_snapshot(old, new, changes, partial=False):
         changes.append((KIND_NUMBER, f"Изменился номер дела: было «{old['number']}», стало «{new['number']}»"))
 
 
+def card_digest(card):
+    """Н18, план 7.7 - ПОДГОТОВКА, в проверке дел не используется (OPT-W5D-01). Контрольная сумма канонических данных
+    карточки, уже извлечённых разбором: реквизиты, сведения всех вкладок, участники, всё движение дела, акты (для
+    актов на вкладке - и сумма их текста), состав вкладок и ссылки на другие инстанции. Не по сырому HTML: вёрстка,
+    счётчики и реклама сайта на сумму не влияют. None - «без изменений» утверждать нельзя: страница неполная
+    (пустые или недоступные вкладки), нет ни вкладок, ни движения, ни сведений.
+
+    Порядок внедрения (раздел 7.7 и рецензия плана С10): только после функции Ф1 (контроль полноты мониторинга);
+    совпадение суммы с сохранённой разрешает пропустить сравнение и запись, но не разбор; полный путь apply_card -
+    не реже раза в сутки и после любой ошибки или неполной проверки; сумма хранится в отдельном столбце, исключённом
+    из синхронизации (W3-A3, W2-E)."""
+    import hashlib
+    import json
+    if card is None or card.empty_tabs or not (card.tabs or card.events or card.info):
+        return None
+    canon = {
+        "number": card.number or "", "uid": card.uid or "", "title": card.title or "",
+        "instance": card.instance or "", "court": card.court_name or "",
+        "info": sorted([str(k), str(v)] for k, v in card.info.items()),
+        "parties": [list(map(str, x)) for x in card.parties],
+        "events": [[e.name, e.date, e.time, e.place, e.result, e.basis, e.note, e.posted] for e in card.events],
+        "acts": [list(map(str, x)) for x in card.acts],
+        "inline": [[n, k, hashlib.sha256((b or "").encode("utf-8")).hexdigest()] for n, k, b in card.inline_acts],
+        "tabs": list(card.tabs), "links": [list(map(str, x)) for x in card.links],
+    }
+    raw = json.dumps(canon, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 MISSING_TAB_LIMIT = 6   # столько проверок подряд вкладка может отсутствовать, прежде чем считаться снятой с сайта
 
 
