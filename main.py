@@ -11,12 +11,19 @@ if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
     # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
     # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается
     from courtmon import claude_desktop as _cd
+    _mode = "--after-install" if "--after-install" in sys.argv else "--before-uninstall"
     try:
-        if "--after-install" in sys.argv:
-            _cd.retarget()
-        else:
-            _cd.remove_pointing_to(_layout.launcher_path())
-    except Exception:  # noqa - установка и удаление не должны падать из-за файла настроек Claude Desktop
+        _cfg = [str(p) for p in _cd.config_paths()]
+        _done = _cd.retarget() if _mode == "--after-install" else _cd.remove_pointing_to(_layout.launcher_path())
+        _msg = f"файлы настроек {_cfg}; изменены {[str(p) for p in _done]}"
+    except Exception as _ex:  # noqa - установка и удаление не должны падать из-за файла настроек Claude Desktop
+        _msg = f"ошибка {type(_ex).__name__}: {_ex}"
+    try:                                     # журнал шагов установщика рядом с запускателем
+        import datetime as _dt
+        _root = _layout.version_root() or _layout.default_root()
+        with open(_root / "install.log", "a", encoding="utf-8") as _f:
+            _f.write(f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S} {_mode} запускатель {_layout.launcher_path()}: {_msg}\n")
+    except Exception:  # noqa
         pass
     sys.exit(0)
 

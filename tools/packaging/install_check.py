@@ -112,6 +112,10 @@ def phase_install(setup, base):
     check("Claude Desktop: запись прежней установки переведена на запускатель",
           (servers.get("court-monitor") or {}).get("command") == str(launcher) and
           (servers.get("consultant") or {}).get("command") == str(launcher), servers)
+    if (servers.get("court-monitor") or {}).get("command") != str(launcher):
+        log = inst / "install.log"
+        print("--- install.log\n" + (log.read_text(encoding="utf-8", errors="replace") if log.exists() else "(нет)"),
+              flush=True)
     check("Claude Desktop: чужой коннектор не тронут", servers.get("other-tool", {}).get("command") == "C:\\other\\tool.exe")
     longest = max(len(r) for r in layout.load_manifest(vdir)["files"])
     user_root = len(r"C:\Users\\") + 32 + len(r"\AppData\Local\CourtMonitor\versions\\") + len(vid) + 1

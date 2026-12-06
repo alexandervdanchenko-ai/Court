@@ -100,6 +100,7 @@ Type: files; Name: "{app}\previous"
 Type: files; Name: "{app}\current.tmp-*"
 Type: files; Name: "{app}\previous.tmp-*"
 Type: files; Name: "{app}\launcher.log"
+Type: files; Name: "{app}\install.log"
 Type: files; Name: "{app}\CourtMonitor.old-*.exe"
 Type: files; Name: "{app}\{#MyAppExeName}.new"
 
