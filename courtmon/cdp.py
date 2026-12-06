@@ -13,6 +13,7 @@
 import contextlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -88,6 +89,14 @@ def Chrome(profile: Path = None, port: int = DEFAULT_PORT, exe: str = None, extr
     return ChromeWindow(profile, port, exe, extra_args)
 
 
+_launch_locks = {}
+
+
+def _launch_lock(port):
+    import threading
+    return _launch_locks.setdefault(int(port), threading.Lock())
+
+
 class ChromeWindow:
     kind = "chrome"
 
@@ -111,9 +120,33 @@ class ChromeWindow:
         except requests.RequestException:
             return False
 
-    def launch(self, url="about:blank", wait=15):
-        if self.running():
+    def launch(self, url="about:blank", wait=15, minimized=False):
+        """Запуск окна. Одновременные вызовы в одном процессе (проверка КАД и mos-gorsud.ru в разных потоках) не
+        запускают второе окно с тем же профилем. minimized - окно открывается свёрнутым (фоновая проверка: окно
+        не появляется поверх работы пользователя и не забирает фокус)."""
+        with _launch_lock(self.port):
+            if self.running():
+                return True
+            ok = self._launch(url, wait)
+        if minimized:
+            self.minimize()
+        return ok
+
+    def minimize(self):
+        """Свернуть окно браузера программы (Browser.setWindowBounds). Ошибка не мешает работе."""
+        try:
+            pages = self.pages()
+            if not pages:
+                return False
+            ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+            with Tab(ws, timeout=10, activity=False) as b:
+                wid = b.call("Browser.getWindowForTarget", targetId=pages[0]["id"], timeout=10)["windowId"]
+                b.call("Browser.setWindowBounds", windowId=wid, bounds={"windowState": "minimized"}, timeout=10)
             return True
+        except Exception:  # noqa - без окна (headless) или старый Chrome: окно остаётся как есть
+            return False
+
+    def _launch(self, url, wait):
         exe = self.exe
         if not exe:
             from .browser import find
@@ -220,9 +253,12 @@ class Tab:
         self._id = 0
         self.events = []
         try:
-            self._key = chrome_key(urlparse(ws_url).port) if activity else None
-        except ValueError:
-            self._key = None
+            self.key = chrome_key(urlparse(ws_url).port)
+        except (ValueError, TypeError):
+            self.key = None
+        self._key = self.key if activity else None          # отметка активности (close_idle)
+        m = re.search(r"/devtools/page/([^/?#]+)", ws_url or "")
+        self.target_id = m.group(1) if m else None
 
     def close(self):
         try:
@@ -320,7 +356,9 @@ class Tab:
 # не переживают закрытие браузера) - поэтому порог не короче получаса: проверка всех дел и чтение порталов, идущие подряд, выполняются в одном окне.
 IDLE_CLOSE_S = 30 * 60
 KEEP_BEFORE_WORK_S = 15 * 60     # плановая работа с браузером ближе этого срока - окно сохраняется
+HANDOFF_TTL_S = 4 * 3600         # форма, переданная человеку: отметка действует не дольше 4 часов
 HOLD_STALE_S = 6 * 3600          # признак «вход / капча / подача» старше этого - остаток аварийно завершённого процесса
+INSPECT_TIMEOUT_S = 20          # осмотр одной вкладки; не ответила - окно не закрывается
 _TOUCH_EVERY = 10.0              # отметка активности на диске не чаще раза в 10 с на процесс
 _touched = {}
 _BLANK = ("about:blank", "chrome://newtab", "chrome://new-tab-page", "chrome-search://", "edge://newtab")
@@ -440,11 +478,83 @@ def holds(key, now=None):
     return out
 
 
+# ---- форма, переданная человеку (план 7.5: «подача документов - автоматическое закрытие запрещено»)
+def _tab_ident(tab):
+    """(ключ браузера, вкладка) для cdp.Tab и ego.EgoTab."""
+    eg = getattr(tab, "ego", None)
+    if eg is not None:
+        return getattr(eg, "key", None), getattr(tab, "label", None)
+    return getattr(tab, "key", None), getattr(tab, "target_id", None)
+
+
+def handoff(tab, reason, url=None):
+    """Отметка «программа заполнила форму (или открыла вход) и передала её человеку». Пока отметка действует,
+    браузер программы не закрывается по простою - независимо от фокуса. Снимается, когда вкладку закрыли, когда
+    вкладка ушла с адреса формы (отправка, переход) или через HANDOFF_TTL_S. Ошибка диска не мешает работе."""
+    key, target = _tab_ident(tab)
+    if not key or not target:
+        return False
+    if url is None:
+        try:
+            url = tab.eval("location.href", timeout=10) or ""
+        except Exception:  # noqa
+            url = ""
+    if _is_blank(url) or (url or "").startswith("data:"):
+        url = ""                           # адрес ещё не открылся - отметка снимается по закрытию вкладки или сроку
+    try:
+        p = state_dir() / f"handoff-{key}-{_safe(target)}"
+        p.write_text(json.dumps({"reason": reason, "target": target, "url": url, "at": time.time()},
+                                ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        return False
+    touch(key, force=True)
+    return True
+
+
+def _safe(s):
+    return re.sub(r"[^0-9A-Za-z_.-]", "_", str(s))[:80]
+
+
+def _same_place(a, b):
+    pa, pb = urlparse(a or ""), urlparse(b or "")
+    return (pa.netloc.lower(), pa.path.rstrip("/")) == (pb.netloc.lower(), pb.path.rstrip("/"))
+
+
+def handoffs(key, pages=None, now=None):
+    """Действующие отметки «форма у человека»: [причина]. pages - [{'id', 'url'}] текущих вкладок: отметки
+    закрытых вкладок и вкладок, ушедших с адреса формы, снимаются; без pages снимаются только просроченные."""
+    now = time.time() if now is None else now
+    out = []
+    try:
+        files = list(state_dir().glob(f"handoff-{key}-*"))
+    except OSError:
+        return out
+    by_id = {str(p.get("id")): p.get("url", "") for p in pages} if pages is not None else None
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        gone = now - float(d.get("at") or 0) > HANDOFF_TTL_S
+        if by_id is not None and not gone:
+            t = str(d.get("target"))
+            gone = t not in by_id or bool(d.get("url") and by_id[t] and not _same_place(d["url"], by_id[t]))
+        if gone:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+            continue
+        out.append(str(d.get("reason") or "форма передана пользователю"))
+    return out
+
+
 # Состояние вкладки: фокус (пользователь в этой вкладке), вход, капча, заполненная форма или выбранный файл.
 PAGE_STATE_JS = r"""(() => {
   const vis = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
   const any = (sel, f) => Array.from(document.querySelectorAll(sel)).some(f || vis);
   const u = location.href;
+  const own = document.documentElement.hasAttribute('data-cm-own-fields');
   return {
     url: u, focus: document.hasFocus(), visible: document.visibilityState === 'visible',
     login: /(^|\.)esia\.gosuslugi\.ru|login\.mos\.ru|\/auth|\/login/i.test(location.host + location.pathname)
@@ -453,6 +563,14 @@ PAGE_STATE_JS = r"""(() => {
     form: any('textarea', e => (e.value || '').trim().length > 0)
           || any('input[type=file]', e => e.files && e.files.length > 0)
           || any('[contenteditable=true]', e => vis(e) && (e.innerText || '').trim().length > 0)
+          // изменённые поля (заполнил человек или программа перед передачей формы человеку); поля, которые программа
+          // меняет при чтении (период поиска в ГАС), помечены data-cm-own-fields и не считаются
+          || (!own && (any('input:not([type]), input[type=text], input[type=email], input[type=tel], input[type=number], '
+                          + 'input[type=date], input[type=search], input[type=url]',
+                          e => vis(e) && (e.value || '') !== (e.defaultValue || '') && (e.value || '').trim().length > 0)
+                    || any('select', e => vis(e) && Array.from(e.options).some(o => o.selected !== o.defaultSelected)
+                                        && !(e.selectedIndex === 0 && !Array.from(e.options).some(o => o.defaultSelected)))
+                    || any('input[type=checkbox], input[type=radio]', e => vis(e) && e.checked !== e.defaultChecked)))
   };
 })()"""
 
@@ -595,10 +713,14 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
     own = own_ids(key)
     for d in own - {p.get("id") for p in pages}:     # вкладки, которых уже нет
         own_remove(key, d)
+    ho = handoffs(key, pages)
+    if ho:
+        say(f"Окно браузера программы не закрыто: форма передана пользователю ({', '.join(sorted(set(ho)))})")
+        return False
     for p in pages:
         try:
-            with Tab(p["webSocketDebuggerUrl"], timeout=10, activity=False) as t:
-                st = t.eval(PAGE_STATE_JS, timeout=10)
+            with Tab(p["webSocketDebuggerUrl"], timeout=INSPECT_TIMEOUT_S, activity=False) as t:
+                st = t.eval(PAGE_STATE_JS, timeout=INSPECT_TIMEOUT_S)
         except (CdpError, KeyError) as ex:
             st = None
             if _is_blank(p.get("url")):

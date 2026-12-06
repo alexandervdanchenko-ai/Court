@@ -70,6 +70,10 @@ const SPACE = __SPACE__;
 const IDLE_MS = __IDLE_MS__;
 const STATE = __STATE__;
 const STATE_JS = __STATE_JS__;
+const KEEP_DIR = __KEEP_DIR__;
+const KEEP_KEY = __KEEP_KEY__;
+const HANDOFF_MS = __HANDOFF_MS__;
+const HOLD_MS = __HOLD_MS__;
 
 const task = await taskSpace(SPACE);
 let last = Date.now();
@@ -161,7 +165,29 @@ await fs.writeFile(STATE, JSON.stringify({ port: PORT, space: task.spaceId, star
 // Простой: вкладки программы не закрываются, пока пользователь работает в пространстве (фокус) или на вкладке
 // вход, капча, заполненная форма или выбранный файл (план оптимизации, раздел 7.5). Состояние не определилось -
 // как прежде, мост завершается по простою.
+// Отметки программы (общая папка состояния браузера): «форма передана человеку» и «вход / капча / подача».
+async function marked(labels) {
+  if (!KEEP_DIR) return false;
+  try {
+    for (const n of await fs.readdir(KEEP_DIR)) {
+      const ho = n.startsWith("handoff-" + KEEP_KEY + "-"), hd = n.startsWith("hold-" + KEEP_KEY + "-");
+      if (!ho && !hd) continue;
+      try {
+        const d = JSON.parse(await fs.readFile(KEEP_DIR + "/" + n, "utf8"));
+        if (Date.now() - Number(d.at || 0) * 1000 > (ho ? HANDOFF_MS : HOLD_MS)) continue;
+        if (ho && d.target && !labels.includes(String(d.target))) continue;
+        return true;
+      } catch {}
+    }
+  } catch {}
+  return false;
+}
+
 async function keepOpen() {
+  try {
+    const labels = (await task.pages()).map((p) => String(p.label));
+    if (await marked(labels)) return true;
+  } catch {}
   try {
     for (const p of await task.pages()) {
       let st = null;
@@ -205,11 +231,21 @@ def _free_port():
         s.close()
 
 
-def render_bridge(port, token, space=SPACE, idle_ms=IDLE_MINUTES * 60000, state=""):
-    """Текст сценария-моста с подставленными значениями (значения - литералы JSON, без кода)."""
+def render_bridge(port, token, space=SPACE, idle_ms=IDLE_MINUTES * 60000, state="", keep_dir=None):
+    """Текст сценария-моста с подставленными значениями (значения - литералы JSON, без кода). keep_dir - папка
+    отметок программы (cdp.state_dir); по умолчанию - текущая."""
+    from . import cdp
+    if keep_dir is None:
+        try:
+            keep_dir = cdp.state_dir()
+        except OSError:
+            keep_dir = ""
     vals = {"__PORT__": str(int(port)), "__TOKEN__": json.dumps(token), "__SPACE__": json.dumps(space, ensure_ascii=False),
             "__IDLE_MS__": str(int(idle_ms)), "__STATE__": json.dumps(str(state).replace("\\", "/"), ensure_ascii=False),
-            "__STATE_JS__": json.dumps(PAGE_STATE_JS, ensure_ascii=False)}
+            "__STATE_JS__": json.dumps(PAGE_STATE_JS, ensure_ascii=False),
+            "__KEEP_DIR__": json.dumps(str(keep_dir).replace("\\", "/") if keep_dir else "", ensure_ascii=False),
+            "__KEEP_KEY__": json.dumps(ego_key(space), ensure_ascii=False),
+            "__HANDOFF_MS__": str(int(cdp.HANDOFF_TTL_S * 1000)), "__HOLD_MS__": str(int(cdp.HOLD_STALE_S * 1000))}
     js = BRIDGE_JS
     for k, v in vals.items():
         js = js.replace(k, v)
@@ -272,7 +308,8 @@ class Ego:
         except CdpError:
             return False
 
-    def launch(self, url="about:blank", wait=40):
+    def launch(self, url="about:blank", wait=40, minimized=False):
+        """minimized - для совместимости с cdp.ChromeWindow: мост ego своего окна не открывает."""
         if self.running():
             if url and url != "about:blank":
                 self.rpc("open", url=url, fresh=True, timeout=60)
@@ -393,6 +430,10 @@ def _close_idle(*, idle_s=None, busy=False, next_work_s=None, log=None, bridge=N
         return False
     try:
         pages = b.rpc("pages", timeout=20, _activity=False) or []
+        ho = cdp.handoffs(b.key, [{"id": p.get("label"), "url": p.get("url", "")} for p in pages])
+        if ho:
+            say(f"ego: вкладки программы не закрыты: форма передана пользователю ({', '.join(sorted(set(ho)))})")
+            return False
         for p in pages:
             r = b.rpc("cdp", timeout=20, _activity=False, label=p.get("label"), method="Runtime.evaluate",
                       params={"expression": PAGE_STATE_JS, "returnByValue": True}, timeout_ms=10000) or {}

@@ -123,10 +123,68 @@ def test_empty_body_and_short_body_rejected():
     assert e.value.kind == "incomplete"
 
 
-def test_foreign_redirect_rejected():
+@pytest.mark.parametrize("final", ["https://stub.example.com/", "https://balashihinsky.mo.sudrf.ru/",
+                                   "https://sudrf.ru/", "https://evilsudrf.ru/", "https://mitishy.mo.sudrf.ru.evil.ru/"])
+def test_foreign_redirect_rejected(final):
+    """Перенаправление на другой сайт, в том числе на сайт другого суда или главную портала, - не тот суд."""
     with pytest.raises(PB.HttpRejected) as e:
-        PB.check_response(200, {}, cp(SAMPLE), BASE, "https://stub.example.com/")
+        PB.check_response(200, {}, cp(SAMPLE), BASE, final)
     assert e.value.kind == "redirect"
+
+
+@pytest.mark.parametrize("final", ["https://mitishy.mo.sudrf.ru/index.php", "http://mitishy.mo.sudrf.ru/",
+                                   "https://www.mitishy.mo.sudrf.ru/", "https://mitishy--mo.sudrf.ru/"])
+def test_same_court_redirect_allowed(final):
+    assert "Колонцова" in PB.check_response(200, {}, cp(SAMPLE), BASE, final)
+
+
+def test_redirect_to_other_court_never_saved(tmp_path, monkeypatch):
+    """Сайт суда перенаправил на сайт другого суда: в справочник этого суда ничего не записывается."""
+    db, cid = _db(tmp_path)
+    other = SAMPLE.replace("Мытищинского", "Балашихинского").replace("mitishy", "balashiha")
+    site = {BASE: Resp(200, cp(other), {}, "https://balashihinsky.mo.sudrf.ru/")}
+
+    class Closed:
+        def __init__(self, *a, **k):
+            pass
+
+        def running(self):
+            return False
+    import courtmon.cdp as cdp
+    monkeypatch.setattr(cdp, "Chrome", Closed)
+    with pytest.raises(RuntimeError, match="не открыто"):
+        PB.refresh(db, 9, [(cid, "Мытищинский", BASE)], fetcher=fetcher(site))
+    assert PB.load(db, cid) is None
+
+
+def test_stub_page_of_other_body_rejected(tmp_path):
+    """Заглушка «сайт на реконструкции» с телефоном другого органа на том же адресе: не тот суд."""
+    db, cid = _db(tmp_path)
+    stub = ("<html><body><h1>Сайт находится на реконструкции</h1><p>Справки по телефону приёмной Управления: "
+            "8 (495) 111-22-33</p>" + FILLER + "</body></html>")
+    data, why = PB.http_collect(db, cid, BASE, fetcher=fetcher({BASE: page(stub)}))
+    assert data is None and ("не относится" in why or "телефон" in why)
+
+
+def test_small_saved_record_absolute_protection(tmp_path):
+    """Сохранено меньше 4 записей: ответ без единого совпадения ключевых реквизитов не принимается."""
+    db, cid = _db(tmp_path)
+    PB.save(db, cid, {"site": BASE, "header": {"phones": ["8 (499) 777-77-77"], "email": "old@sudrf.ru",
+                                               "address": "999999, где-то"}, "pages": [], "files": []})
+    data, why = PB.http_collect(db, cid, BASE, fetcher=fetcher(_site_ok()))
+    assert data is None and "ключевой" in why
+    # совпал хотя бы один реквизит (почта) - ответ принимается
+    PB.save(db, cid, {"site": BASE, "header": {"phones": ["8 (499) 777-77-77"], "email": "mitishy.mo@sudrf.ru"},
+                      "pages": [], "files": []})
+    data, why = PB.http_collect(db, cid, BASE, fetcher=fetcher(_site_ok()))
+    assert data is not None, why
+
+
+def test_same_court_by_name_or_code():
+    assert PB.same_court(SAMPLE, "Мытищинский городской суд Московской области")
+    assert not PB.same_court(SAMPLE, "Балашихинский городской суд Московской области")
+    assert PB.same_court("<p>50RS0028 суд</p>", "Иной", "50RS0028")
+    assert not PB.same_court(SAMPLE, "")
 
 
 # ------------------------------------------------------------------ fetcher: паузы и отказ без повторов
@@ -160,7 +218,7 @@ def _site_ok():
 def _db(tmp_path):
     from courtmon.db import Database
     db = Database(tmp_path / "t.db")
-    cid = db.conn.execute("SELECT id FROM courts WHERE platform = 'sudrf' LIMIT 1").fetchone()["id"]
+    cid = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Мытищинский%'").fetchone()["id"]
     return db, cid
 
 

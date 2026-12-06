@@ -207,7 +207,7 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
         # окно могло быть закрыто по простою (cdp.close_idle): открывается снова, как для mos-gorsud.ru
         # (mosgorsud.fetch); проверку браузера и капчу по-прежнему проходит только человек
         try:
-            ch.launch("about:blank")
+            ch.launch("about:blank", minimized=True)      # фоновая проверка: окно не поверх работы пользователя
         except Exception:  # noqa - браузер не открылся: как прежде, «нужно окно браузера»
             return None
     with ch.background_tab() as tab:

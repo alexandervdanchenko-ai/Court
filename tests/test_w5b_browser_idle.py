@@ -32,11 +32,16 @@ def _age(key, seconds):
 
 
 def _close(ch, **kw):
-    log = []
+    """Решение о закрытии. Под нагрузкой (параллельные прогоны с Chrome) осмотр вкладки может не уложиться в срок -
+    это законный отказ «вкладка не ответила»; для проверки самого правила - одна повторная попытка."""
     kw.setdefault("idle_s", 1800)
     kw.setdefault("busy", False)
     kw.setdefault("next_work_s", None)
-    done = cdp._close_window_idle(ch, say=log.append, **kw)
+    for _ in range(2):
+        log = []
+        done = cdp._close_window_idle(ch, say=log.append, **kw)
+        if done or not log or "не ответила" not in log[-1]:
+            break
     return done, log
 
 
@@ -119,6 +124,17 @@ def test_program_work_resets_idle(browser):
     assert not done and "меньше порога" in log[0] and browser.running()
 
 
+def _bg_tab(ch, url, own=True):
+    """Вкладка в фоне, которая остаётся открытой (как вкладка ГАС программы или вкладка пользователя). /json/new в
+    Chrome без окна иногда отдаёт новой вкладке фокус - для проверок правил фокус не нужен."""
+    ws = requests.get(ch.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+    with cdp.Tab(ws, activity=False) as b:
+        tid = b.call("Target.createTarget", url=url, background=True)["targetId"]
+    if own:
+        cdp.own_add(ch.key, tid)
+    return tid
+
+
 def _first_page(ch):
     p = next(p for p in ch.pages() if p["id"] in cdp.own_ids(ch.key))
     return cdp.Tab(p["webSocketDebuggerUrl"], activity=False)
@@ -126,6 +142,10 @@ def _first_page(ch):
 
 @pytest.mark.parametrize("html,setup,word", [
     ("<textarea id=t></textarea>", "document.getElementById('t').value = 'Жалоба на волокиту'", "форма"),
+    ("<input id=i type=text>", "document.getElementById('i').value = '02-1234/2026'", "форма"),
+    ("<select id=s><option>-</option><option>Ходатайство</option></select>",
+     "document.getElementById('s').selectedIndex = 1", "форма"),
+    ("<input id=c type=checkbox>", "document.getElementById('c').checked = true", "форма"),
     ("<form><input type=password name=p></form>", "", "вход"),
     ("<div class='smart-captcha' style='width:300px;height:100px'>капча</div>", "", "капча"),
 ])
@@ -149,10 +169,9 @@ def test_not_closed_when_user_works_in_window(browser):
 
 
 def test_user_tab_keeps_window_only_program_tabs_closed(browser):
-    with browser.tab("data:text/html,", "data:text/html,<p>program</p>"):
-        pass                                           # вкладка программы осталась открытой (как вкладка ГАС)
+    _bg_tab(browser, "data:text/html,<p>program</p>")    # вкладка программы осталась открытой (как вкладка ГАС)
     own_before = set(cdp.own_ids(browser.key))
-    r = requests.put(browser.base + "/json/new?data:text/html,<p>user</p>", timeout=5).json()   # открыл пользователь
+    r = {"id": _bg_tab(browser, "data:text/html,<p>user</p>", own=False)}   # открыл пользователь
     _age(browser.key, 4000)
     done, log = _close(browser)
     assert done and "вкладки пользователя" in log[-1]
@@ -163,8 +182,7 @@ def test_user_tab_keeps_window_only_program_tabs_closed(browser):
 
 def test_window_not_closed_when_owner_unverified(browser, monkeypatch):
     monkeypatch.setattr(cdp, "_verify_profile", lambda port, profile: None)
-    with browser.tab("data:text/html,", "data:text/html,<p>program</p>"):
-        pass
+    _bg_tab(browser, "data:text/html,<p>program</p>")
     _age(browser.key, 4000)
     done, log = _close(browser)
     assert "не удалось подтвердить" in log[-1] and browser.running()
@@ -289,3 +307,139 @@ def _free_port():
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+
+def test_program_reading_fields_not_a_form(browser):
+    """Поля, которые программа меняет при чтении (период поиска ГАС, data-cm-own-fields), формой не считаются."""
+    with _first_page(browser) as t:
+        t.navigate("data:text/html;charset=utf-8,<input id=d type=text value='01.01.2026'>", timeout=20)
+        t.eval("document.getElementById('d').value = '01.06.2026';"
+               "document.documentElement.setAttribute('data-cm-own-fields', '1')")
+    _age(browser.key, 4000)
+    assert _close(browser)[0]
+
+
+def test_untouched_form_is_not_a_form(browser):
+    with _first_page(browser) as t:
+        t.navigate("data:text/html;charset=utf-8,<input type=text value='по умолчанию'><select><option>а</option>"
+                   "<option selected>б</option></select><input type=checkbox checked>", timeout=20)
+    _age(browser.key, 4000)
+    assert _close(browser)[0]
+
+
+def test_handoff_holds_window_until_tab_closed(browser):
+    """Форма передана человеку (mos-gorsud.ru): окно не закрывается без фокуса и без признаков формы, пока вкладку
+    не закрыли."""
+    tid = _bg_tab(browser, "data:text/html,<p>форма передана</p>")
+    with cdp.Tab(f"ws://127.0.0.1:{browser.port}/devtools/page/{tid}") as t:
+        assert t.target_id == tid
+        assert cdp.handoff(t, "подача документа в mos-gorsud.ru")
+    _age(browser.key, 4000)
+    done, log = _close(browser)
+    assert not done and "форма передана пользователю" in log[-1] and "mos-gorsud" in log[-1]
+    requests.get(f"{browser.base}/json/close/{tid}", timeout=5)          # пользователь закрыл вкладку
+    time.sleep(0.5)
+    _age(browser.key, 4000)
+    assert _close(browser)[0]
+    assert not list(cdp.state_dir().glob("handoff-*"))
+
+
+def test_handoff_removed_when_tab_left_form_and_by_ttl(browser, monkeypatch):
+    tid = _bg_tab(browser, "data:text/html,<p>форма</p>")
+    t = cdp.Tab(f"ws://127.0.0.1:{browser.port}/devtools/page/{tid}")
+    cdp.handoff(t, "подача документа в mos-gorsud.ru", url="https://mos-gorsud.ru/lk/documents/add")
+    t.close()
+    pages = [{"id": t.target_id, "url": "https://mos-gorsud.ru/lk/documents/add#x"}]
+    assert cdp.handoffs(browser.key, pages)                              # та же страница формы
+    assert cdp.handoffs(browser.key, [{"id": t.target_id, "url": "https://mos-gorsud.ru/lk/documents"}]) == []
+    cdp.handoff(t, "подача", url="u")
+    assert cdp.handoffs(browser.key, now=time.time() + cdp.HANDOFF_TTL_S + 1) == []
+
+
+def test_handoff_for_ego_tab(tmp_path):
+    fb = StateBridge()
+    try:
+        b = _ego(tmp_path, fb)
+        r = b.rpc("open", url="https://mos-gorsud.ru/lk/documents/add", fresh=True)
+        tab = ego.EgoTab(b, r["label"])
+        assert cdp.handoff(tab, "подача документа в mos-gorsud.ru", url="https://mos-gorsud.ru/lk/documents/add")
+        _age(b.key, 4000)
+        log = []
+        assert not ego._close_idle(bridge=b, log=log.append) and "передана" in log[-1]
+        fb.pages = [p for p in fb.pages if p["label"] != r["label"]]          # вкладку закрыли
+        assert ego._close_idle(bridge=b, log=log.append)
+    finally:
+        fb.srv.shutdown()
+
+
+def test_parallel_launch_starts_one_window(tmp_path, monkeypatch):
+    """Две группы проверки (КАД и mos-gorsud.ru) одновременно открывают окно: запускается одно."""
+    import threading
+    started = []
+    up = threading.Event()
+    w = cdp.ChromeWindow(tmp_path / "p", 65001, exe="x")
+    monkeypatch.setattr(cdp.ChromeWindow, "running", lambda self: up.is_set())
+
+    def fake_launch(self, url, wait):
+        started.append(url)
+        time.sleep(0.3)
+        up.set()
+        return True
+    monkeypatch.setattr(cdp.ChromeWindow, "_launch", fake_launch)
+    ths = [threading.Thread(target=w.launch) for _ in range(4)]
+    [x.start() for x in ths]
+    [x.join() for x in ths]
+    assert len(started) == 1
+
+
+def test_kad_launches_minimized(monkeypatch):
+    from courtmon import kad
+    calls = []
+
+    class W:
+        key = "chrome-1"
+
+        def __init__(self, *a, **k):
+            pass
+
+        def running(self):
+            return False
+
+        def launch(self, url="about:blank", wait=15, minimized=False):
+            calls.append(minimized)
+            raise cdp.CdpError("нет Chrome")
+    monkeypatch.setattr(cdp, "Chrome", W)
+    assert kad._browser_html(9, "https://kad.arbitr.ru/Card/x") is None
+    assert calls == [True]
+
+
+def test_minimize_on_headless_is_harmless(browser):
+    browser.minimize()                       # без окна - без ошибки
+    assert browser.running()
+
+
+@pytest.mark.parametrize("mark,stays", [("handoff", True), ("hold", True), ("old", False), ("other-tab", False)])
+def test_bridge_respects_program_marks(tmp_path, mark, stays):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node не установлен")
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    key = ego.ego_key()
+    at = time.time() - (cdp.HANDOFF_TTL_S + 10 if mark == "old" else 0)
+    target = "p9" if mark == "other-tab" else "p1"
+    name = f"hold-{key}-1-1" if mark == "hold" else f"handoff-{key}-{target}"
+    (keep / name).write_text(json.dumps({"reason": "подача", "target": target, "at": at}), encoding="utf-8")
+    js = ego.render_bridge(_free_port(), "tok", idle_ms=300, state=tmp_path / "live.json", keep_dir=keep)
+    script = tmp_path / "bridge.mjs"
+    script.write_text(HARNESS % json.dumps({"focus": False}) + js, encoding="utf-8")
+    p = subprocess.Popen([node, str(script)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        out, _ = p.communicate(timeout=4)
+        exited = True
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, _ = p.communicate()
+        exited = False
+    assert exited != stays, out.decode(errors="replace")

@@ -508,6 +508,7 @@ SET_DATE_JS = """((idx, text) => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, text);
   e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true}));
   e.dispatchEvent(new Event('blur', {bubbles: true}));
+  document.documentElement.setAttribute('data-cm-own-fields', '1');   // поле периода меняет программа (cdp.close_idle)
   return true;
 })"""
 
@@ -1009,6 +1010,8 @@ def _fill_letter(ch, data, cfg, status):
         if files:
             report += _attach(t, files)
         t.call("Page.bringToFront")
+        from .cdp import handoff
+        handoff(t, "обращение в ГАС «Правосудие» ждёт отправки")     # до отправки или закрытия вкладки
         return report
 
 

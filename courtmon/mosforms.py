@@ -279,6 +279,7 @@ def fill_access(port, data, url=ACCESS_ADD):
             set_checkbox(t, "confidential"); set_checkbox(t, "materialOverview")
             rep.append("согласия отмечены")
         t.call("Page.bringToFront")
+        _handoff(t)
     rep.append("!проверьте форму и нажмите «Подать ходатайство»")
     return rep
 
@@ -318,6 +319,7 @@ def fill_document_step1(port, data, url=DOCS_ADD):
                 if data.get(key):
                     _step(rep, label.lower(), fill_text(t, label, data[key], heading="Заявители"), data[key])
         t.call("Page.bringToFront")
+        _handoff(t)
     rep.append("!дополните сведения о заявителе (дата и место рождения, документ, телефон, адреса), затем нажмите "
                "«Продолжить» и на шаге «Электронный документ» — «Заполнить: документ и файлы»")
     return rep
@@ -368,6 +370,7 @@ def fill_applicant(port, data, url=DOCS_ADD):
             else:
                 rep.append(f"!{labels[0].lower()}: поле не найдено — внесите вручную ({v})")
         t.call("Page.bringToFront")
+        _handoff(t)
     rep.append("!проверьте сведения о заявителе на странице")
     return rep
 
@@ -400,8 +403,19 @@ def fill_document_step2(port, data, url=DOCS_ADD):
         elif data.get("doc_type") in FEE_TYPES:
             rep.append("!приложите квитанцию об оплате госпошлины или отметьте освобождение от её уплаты")
         t.call("Page.bringToFront")
+        _handoff(t)
     rep.append("!заполните «Другие участники процесса» (если требуется) и нажмите «Подать документ»")
     return rep
+
+
+def _handoff(t):
+    """Форма заполнена и передана человеку: браузер программы не закрывается по простою, пока форму не отправили,
+    вкладку не закрыли или не прошло 4 часа (cdp.handoff, пакет W5-B)."""
+    try:
+        from .cdp import handoff
+        handoff(t, "подача документа в mos-gorsud.ru")
+    except Exception:  # noqa - отметка не ставится: закрытие удержит распознавание заполненной формы
+        pass
 
 
 def _step(rep, name, ok, value):

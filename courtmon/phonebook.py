@@ -683,6 +683,18 @@ MIN_TEXT = 200                  # как в browser_fetcher: страница с
 CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([\w-]+)""", re.I)
 
 
+def _site_key(url):
+    h = _host(url)                       # нижний регистр, «--» как «.» (прежний вид адресов sudrf.ru)
+    return h[4:] if h.startswith("www.") else h
+
+
+def same_site(a, b):
+    """Тот же сайт суда: совпадает имя сайта (с точностью до www. и прежнего вида «--» вместо «.»); схема и путь
+    могут отличаться. Любое другое перенаправление - не тот же суд."""
+    ka, kb = _site_key(a), _site_key(b)
+    return bool(ka) and ka == kb
+
+
 class HttpRejected(Exception):
     """Ответ сайта по HTTP не прошёл проверку: причина в .kind (captcha, http_401, http_403, http_429, http_5xx,
     browser_check, empty, incomplete, encoding, network, redirect)."""
@@ -751,10 +763,9 @@ def check_response(status, headers, body, url="", final_url=""):
         raise HttpRejected("incomplete", f"получено {len(body)} из {expected} байт")
     if not body or not body.strip():
         raise HttpRejected("empty", "пустой ответ")
-    host = _host(url)
-    fhost = _host(final_url) if final_url else host
-    if fhost and host and fhost != host and not fhost.endswith("sudrf.ru"):
-        raise HttpRejected("redirect", f"перенаправление на {fhost}")
+    if final_url and not same_site(url, final_url):
+        # другой сайт (в том числе сайт другого суда, главная портала, заглушка хостинга): только через браузер
+        raise HttpRejected("redirect", f"перенаправление на {_host(final_url) or final_url}")
     text = decode_page(body, headers)
     visible = _visible_text(text)
     low = text[:20000].lower()
@@ -790,9 +801,11 @@ class HttpFetcher:
         self._last = {}
         self.rejected = []           # [(адрес, HttpRejected)]
         self.count = 0
+        self.first = None            # (адрес, текст) первой принятой страницы после reset - главная сайта суда
 
     def reset(self):
         self.rejected = []
+        self.first = None
 
     def __call__(self, url):
         import requests
@@ -816,6 +829,8 @@ class HttpFetcher:
             raise err
         finally:
             self._last[host] = self.clock()
+        if self.first is None and text:
+            self.first = (url, text)
         return text, (getattr(r, "url", "") or url)
 
 
@@ -842,11 +857,64 @@ def http_collect(db, cid, url, judges=(), fetcher=None, say=None):
         return None, str(f.rejected[0][1])
     if not data["pages"] and not data["header"].get("phones"):
         return None, "по HTTP не найдено страниц с телефонами"
+    court = db.conn.execute("SELECT name, vnkod FROM courts WHERE id = ?", (cid,)).fetchone()
+    name, vnkod = (court["name"], court["vnkod"]) if court is not None else ("", "")
+    if not f.first or not same_court(f.first[1], name, vnkod):
+        return None, "главная страница по HTTP не относится к этому суду (нет наименования или кода суда)"
     old = load(db, cid)
-    n_old, n_new = _entries_count((old or {}).get("data")), _entries_count(data)
+    old_data = (old or {}).get("data") or {}
+    n_old, n_new = _entries_count(old_data), _entries_count(data)
     if n_old >= 4 and n_new < n_old // 2:
         return None, f"по HTTP записей {n_new} вместо {n_old}"
+    if n_old < 4 and _has_key_fields(old_data) and not key_fields_match(old_data, data):
+        # мало сохранённых записей - «половина» не защищает: нужны совпадения телефона, почты, индекса или ФИО
+        return None, "по HTTP ни один ключевой реквизит не совпал с сохранёнными сведениями"
     return data, ""
+
+
+def _stem(word):
+    w = word.lower().replace("ё", "е")
+    return w[:max(4, len(w) - 2)]
+
+
+def same_court(html, name, vnkod=""):
+    """Страница относится к суду: на ней есть код суда (vnkod) или основа первого слова наименования вместе со
+    словом «суд» («Мытищинский городской суд» - «мытищинск…»). Без наименования - не проверить, False."""
+    text = _visible_text(html).lower().replace("ё", "е")
+    if vnkod and vnkod.lower() in (html or "").lower():
+        return True
+    words = re.findall(r"[а-яёa-z]+", (name or "").lower())
+    if not words or "суд" not in text:
+        return False
+    return _stem(words[0]) in text
+
+
+def _digits_tail(ph):
+    d = re.sub(r"\D", "", ph or "")
+    return d[-7:] if len(d) >= 7 else ""
+
+
+def _key_fields(data):
+    h = (data or {}).get("header") or {}
+    phones = {_digits_tail(p) for p in h.get("phones") or []} - {""}
+    for e in all_entries(data or {}):
+        phones |= {_digits_tail(x) for x in phones_in(e.get("phone", ""))} - {""}
+    m = re.search(r"\b\d{6}\b", h.get("address") or "")
+    names = {judge_key(e.get("name", "")) for e in all_entries(data or {})} - {""}
+    return {"phones": phones, "email": (h.get("email") or "").lower(), "index": m.group(0) if m else "", "names": names}
+
+
+def _has_key_fields(data):
+    k = _key_fields(data)
+    return bool(k["phones"] or k["email"] or k["index"] or k["names"])
+
+
+def key_fields_match(old, new):
+    """Совпадает хотя бы один ключевой реквизит суда: телефон (последние 7 цифр), почта, почтовый индекс или
+    сотрудник (фамилия и инициал)."""
+    a, b = _key_fields(old), _key_fields(new)
+    return bool(a["phones"] & b["phones"] or (a["email"] and a["email"] == b["email"])
+                or (a["index"] and a["index"] == b["index"]) or a["names"] & b["names"])
 
 
 # ---------- чтение через окно браузера ----------
