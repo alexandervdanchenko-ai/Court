@@ -521,6 +521,8 @@ def phase_rollback(a, env, v):
         check("запускатель: запись сбоев и запуск previous", True, "нет probe.exe", skip=True)
         return
     layout.switch(env.root, v["vid1"])
+    for f in (layout.REJECTED, layout.AUTO_STATE, layout.FAILURES):      # исходное состояние для этой проверки
+        (env.root / f).unlink(missing_ok=True)
     bad = layout.vid_for(v["version"], v["build"] + 1)
     bdir = env.root / "versions" / bad
     bdir.mkdir(parents=True, exist_ok=True)
@@ -529,11 +531,10 @@ def phase_rollback(a, env, v):
     layout.switch(env.root, bad)
     codes = [subprocess.run([str(env.launcher), "exit", "3"], timeout=60).returncode for _ in range(3)]
     check("сбойная версия завершается с кодом 3 при каждом запуске", codes == [3, 3, 3], codes)
-    if layout.failures(env.root, bad) < 3:
-        check("запускатель: запись сбоев при запуске и запуск previous", True,
-              "в запускателе ещё не реализован контракт раздела 11 (launch-failures, COURTMON_FALLBACK) - "
-              "автоматический откат при сбое загрузчика проверяется после доработки launcher.c", skip=True)
-    else:
+    check("запускатель записал три быстрых сбоя версии (launch-failures)", layout.failures(env.root, bad) >= 3,
+          (env.root / layout.FAILURES).read_text(encoding="ascii", errors="replace")[-500:]
+          if (env.root / layout.FAILURES).exists() else "файла нет")
+    if layout.failures(env.root, bad) >= 3:
         mcp_answers(env, "запускатель после трёх сбоев запускает previous", v["vid1"])
         check("откат после сбоев загрузчика подтверждён", layout.read_pointer(env.root) == v["vid1"] and
               bad in layout.read_rejected(env.root))

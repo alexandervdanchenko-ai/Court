@@ -213,6 +213,7 @@ def test_retire_old_install_after_migration(old, tmp_path, monkeypatch):
     prog = Path(tmp_path / "Local" / "Programs" / "CourtMonitor" / "CourtMonitor.exe")    # прежний установщик
     prog.parent.mkdir(parents=True)
     prog.write_bytes(b"MZ 0.68")
+    monkeypatch.setattr(sys, "platform", "linux")         # атрибуты и тип диска Windows здесь не проверяются
     done = U.retire_old_installs(root)
     assert str(prog) in done and not prog.exists()
     assert (prog.parent / ("CourtMonitor.exe" + U.RETIRED_SUFFIX)).exists()
@@ -221,9 +222,107 @@ def test_retire_old_install_after_migration(old, tmp_path, monkeypatch):
     assert U.retire_old_installs(root) == []              # один раз на версию
 
 
-def test_retire_skips_files_inside_root(old):
+def test_retire_skips_files_inside_root(old, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     root = old["root"]
     U.migrate(root)
     U.remember_old_install(root, root / L.LAUNCHER_NAME)
     U.retire_old_installs(root)
     assert (root / L.LAUNCHER_NAME).exists()
+
+
+# ---------------------------------------------------------------- рецензия W3-A3: С3, С4, Р4
+@pytest.mark.parametrize("path,unsafe", [
+    ("C:/Users/Д/AppData/Local/Programs/CourtMonitor/CourtMonitor.exe", False),
+    ("C:/Users/Д/OneDrive/Программы/CourtMonitor.exe", True),
+    ("C:/Users/Д/OneDrive - Фирма/CourtMonitor.exe", True),
+    ("C:/Users/Д/YandexDisk/CourtMonitor.exe", True),
+    ("C:/Users/Д/Яндекс.Диск/CourtMonitor.exe", True),
+    ("G:/Мой диск/CourtMonitor.exe", True),
+    ("C:/Users/Д/Dropbox/CourtMonitor.exe", True),
+    ("C:/Users/Д/iCloudDrive/CourtMonitor.exe", False),
+    ("C:/Users/Д/iCloud Drive/CourtMonitor.exe", True),
+])
+def test_unsafe_to_retire_names(path, unsafe, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert bool(U.unsafe_to_retire(path)) == unsafe
+
+
+def test_unsafe_to_retire_env_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("OneDriveCommercial", str(tmp_path / "Рабочее облако"))
+    assert U.unsafe_to_retire(tmp_path / "Рабочее облако" / "x" / "CourtMonitor.exe")
+    assert not U.unsafe_to_retire(tmp_path / "Локально" / "CourtMonitor.exe")
+
+
+def test_retire_skips_cloud_folder(old, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    root = old["root"]
+    U.migrate(root)
+    ya = tmp_path / "YandexDisk" / "CourtMonitor.exe"
+    ya.parent.mkdir()
+    ya.write_bytes(b"MZ")
+    U.remember_old_install(root, ya)
+    U.retire_old_installs(root)
+    assert ya.exists()                                    # на других компьютерах этот файл ещё используется
+
+
+def test_claude_retarget_keeps_user_fields(old):
+    cfg = old["cfg"]
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    data["mcpServers"]["court-monitor"]["env"] = {"COURTMON_HOME": "D:\\Дела"}
+    data["mcpServers"]["court-monitor"]["args"] = ["--mcp", "--extra"]
+    del data["mcpServers"]["consultant"]
+    cfg.write_text(json.dumps(data), encoding="utf-8")
+    U.migrate(old["root"])
+    s = servers(cfg)
+    launcher = str(old["root"] / L.LAUNCHER_NAME)
+    assert s["court-monitor"] == {"command": launcher, "args": ["--mcp", "--extra"], "env": {"COURTMON_HOME": "D:\\Дела"}}
+    assert "consultant" not in s and "consultant-flash" not in s      # не добавляются
+    assert s["other"]["command"] == "C:\\other.exe"
+
+
+def _layout_with_launcher(tmp_path):
+    root = tmp_path / "CourtMonitor"
+    vid = "1.0-b1"
+    vdir = root / "versions" / vid
+    (vdir / "launcher").mkdir(parents=True)
+    (vdir / L.exe_name(vid)).write_bytes(b"MZ")
+    (vdir / "launcher" / "CourtMonitor.exe").write_bytes(b"MZ" + b"N" * 4000)
+    L.make_manifest(vdir, "1.0", 1, L.exe_name(vid))
+    L.switch(root, vid)
+    (root / L.LAUNCHER_NAME).write_bytes(b"MZ" + b"O" * 4000)
+    return root, vdir
+
+
+def test_launcher_restored_when_second_replace_fails(tmp_path, monkeypatch):
+    root, vdir = _layout_with_launcher(tmp_path)
+    real = L.os.replace
+    monkeypatch.setattr(L, "_retry", lambda fn, attempts=6, pause=0.5: fn())
+
+    def flaky(src, dst):
+        if str(src).endswith(".new"):
+            raise PermissionError("новый файл проверяет антивирус")
+        return real(src, dst)
+    monkeypatch.setattr(L.os, "replace", flaky)
+    with pytest.raises(OSError):
+        L.update_launcher(root, vdir)
+    assert (root / L.LAUNCHER_NAME).read_bytes() == b"MZ" + b"O" * 4000      # прежний на месте
+
+
+def test_repair_launcher_from_version(tmp_path):
+    root, vdir = _layout_with_launcher(tmp_path)
+    (root / L.LAUNCHER_NAME).unlink()
+    assert L.repair_launcher(root)
+    assert (root / L.LAUNCHER_NAME).read_bytes() == b"MZ" + b"N" * 4000
+    assert not L.repair_launcher(root)                                       # на месте - ничего
+
+
+def test_rejected_onefile_hands_over(old, monkeypatch):
+    root = old["root"]
+    U.migrate(root)
+    monkeypatch.setattr(U, "current_build", lambda: 500)                    # exe новее раскладки...
+    from courtmon import __version__
+    L.add_rejected(root, L.vid_for(__version__, 500))                       # ...но на компьютере отменён откатом
+    monkeypatch.setattr(U, "handover", lambda r: "handover")
+    assert U.migrate_or_handover(root) == "handover"

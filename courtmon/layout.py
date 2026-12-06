@@ -410,10 +410,50 @@ def update_launcher(root, vdir) -> bool:
         return False
     tmp = root / (LAUNCHER_NAME + ".new")
     shutil.copyfile(src, tmp)
+    old = None
     if dst.exists():
-        _retry(lambda: os.replace(dst, root / f"CourtMonitor.old-{int(time.time() * 1000)}.exe"))
-    _retry(lambda: os.replace(tmp, dst))
+        old = root / f"CourtMonitor.old-{int(time.time() * 1000)}.exe"
+        _retry(lambda: os.replace(dst, old))
+    try:
+        _retry(lambda: os.replace(tmp, dst))
+    except OSError:
+        # новый файл занят (проверка антивирусом и т. п.): прежний запускатель возвращается на место - корень
+        # без CourtMonitor.exe оставлять нельзя (рецензия W3-A3, С4)
+        if old is not None and not dst.exists():
+            try:
+                _retry(lambda: os.replace(old, dst))
+            except OSError:
+                pass
+        raise
     return True
+
+
+def repair_launcher(root=None):
+    """Самовосстановление: в корне нет CourtMonitor.exe (прерванная замена, антивирус) - восстановить из
+    CourtMonitor.exe.new, прежнего CourtMonitor.old-*.exe или из папки текущей версии (launcher\\). Возвращает
+    True, если восстановлен. Вызывается при каждом запуске процесса версии (startup_guard)."""
+    root = Path(root) if root is not None else (version_root() if versioned() else None)
+    if root is None:
+        return False
+    dst = root / LAUNCHER_NAME
+    if dst.exists():
+        return False
+    vid = read_pointer(root) or read_pointer(root, PREVIOUS)
+    sources = [root / VERSIONS / vid / LAUNCHER_IN_VERSION] if vid else []      # проверен манифестом версии
+    sources += sorted(root.glob("CourtMonitor.old-*.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
+    sources.append(root / (LAUNCHER_NAME + ".new"))                             # мог остаться недописанным
+    for src in sources:
+        if not src.is_file() or src.stat().st_size < 1024:
+            continue
+        try:
+            tmp = root / (LAUNCHER_NAME + f".repair-{os.getpid()}")
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+            _log_rollback(root, f"запускатель восстановлен из {src.name}")
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def _members(zf):
@@ -626,6 +666,11 @@ def startup_guard():
         return None
     root, vid = version_root(), version_dir().name
     action = None
+    try:
+        if repair_launcher(root):
+            _notice(root, "Постоянный запускатель CourtMonitor.exe отсутствовал и восстановлен.")
+    except OSError:
+        pass
     bad = os.environ.pop(FALLBACK_ENV, "")
     if bad and valid_vid(bad) and bad != vid and read_pointer(root) == bad and read_pointer(root, PREVIOUS) == vid:
         action = _auto_rollback(root, bad, vid, "fallback", hashes=False,

@@ -110,7 +110,7 @@ def build_protoset(proto_dir: Path) -> bytes:
     out = proto_dir / "consultpb.protoset"
     stamp = proto_dir / "consultpb.protoset.sha256"
     try:
-        if out.is_file() and stamp.is_file() and stamp.read_text().strip() == digest:
+        if out.is_file() and stamp.is_file() and stamp.read_text(encoding="ascii", errors="replace").strip() == digest:
             return out.read_bytes()
     except (OSError, ValueError):   # ValueError: испорченная отметка не в кодировке системы (UnicodeDecodeError)
         pass
@@ -132,7 +132,7 @@ def build_protoset(proto_dir: Path) -> bytes:
         raise ConsultantError(f"Не удалось разобрать файлы .proto ({', '.join(f.name for f in files)}): "
                               f"{err.getvalue().strip() or f'код {code}'}")
     try:
-        stamp.write_text(digest)
+        stamp.write_text(digest, encoding="ascii")
     except OSError:
         pass
     return out.read_bytes()

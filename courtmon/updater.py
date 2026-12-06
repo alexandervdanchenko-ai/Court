@@ -465,7 +465,9 @@ def migrate_or_handover(root=None, delay=None, wait=False):
     from . import layout
     root = Path(root) if root is not None else layout.default_root()
     ready = layout_ready(root)
-    if ready and ready[1] >= current_build():
+    if ready and (ready[1] >= current_build() or _self_rejected(root)):
+        # раскладка не старше этой версии; или эта версия на компьютере отменена откатом (рецензия W3-A3, раздел 4
+        # п. 5) - работать из неё нельзя, передать работу раскладке
         retarget_external(root)
         if handover_allowed(root):
             return handover(root)
@@ -478,6 +480,14 @@ def migrate_or_handover(root=None, delay=None, wait=False):
     if wait:
         t.join()
     return "migrating"
+
+
+def _self_rejected(root):
+    from . import __version__, layout
+    try:
+        return layout.vid_for(__version__, current_build()) in layout.read_rejected(root)
+    except (layout.LayoutError, ValueError):
+        return False
 
 
 def _migrate_worker(root, delay):
@@ -599,9 +609,7 @@ def retarget_external(root):
         except OSError as ex:
             _journal(f"Автозапуск не переведён на запускатель: {ex}")
     try:
-        from . import claude_desktop
-        if any(_is_old_exe((e or {}).get("command"), root) for e in _cd_commands(claude_desktop)):
-            claude_desktop.retarget()
+        if retarget_claude(root):
             done.append("Claude Desktop")
     except Exception as ex:  # noqa - чужой или повреждённый файл настроек Claude Desktop
         _journal(f"Записи Claude Desktop не переведены на запускатель: {ex}")
@@ -613,15 +621,33 @@ def retarget_external(root):
     return done
 
 
-def _cd_commands(claude_desktop):
-    out = []
-    for path in claude_desktop.config_paths():
+def retarget_claude(root):
+    """Записи коннекторов программы в Claude Desktop, указывающие на прежний exe, - на запускатель. Меняется только
+    command; args, env и прочие поля записи сохраняются, отсутствующие коннекторы не добавляются, чужие не
+    трогаются (рецензия W3-A3, Р4). Возвращает список изменённых файлов."""
+    import json
+    from . import claude_desktop as CD, layout
+    launcher = str(Path(root) / layout.LAUNCHER_NAME)
+    changed = []
+    for path in CD.config_paths():
         try:
-            servers = claude_desktop._load(path).get("mcpServers") or {}
-        except Exception:  # noqa
+            data = CD._load(path)
+        except Exception:  # noqa - повреждённый файл не трогается
             continue
-        out += [servers.get(k) for k in claude_desktop.KEYS if isinstance(servers.get(k), dict)]
-    return out
+        servers = data.get("mcpServers") or {}
+        hit = False
+        for k in CD.KEYS:
+            e = servers.get(k)
+            if isinstance(e, dict) and _is_old_exe(e.get("command"), root):
+                e["command"] = launcher
+                hit = True
+        if hit:
+            path.with_suffix(".json.bak").write_bytes(path.read_bytes())
+            tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+            changed.append(path)
+    return changed
 
 
 # Shell.Application (ShellLinkObject) работает с путями в Юникоде; WScript.Shell не сохраняет ярлык с не-ASCII путём
@@ -817,12 +843,59 @@ def _old_candidates(root):
     return res
 
 
+# Папки облачных хранилищ: файл в них общий для нескольких компьютеров - его переименование ушло бы на остальные
+# (рецензия W3-A3, С3). Сверяются части пути (без учёта регистра).
+SYNC_DIR_NAMES = ("onedrive", "yandexdisk", "yandex.disk", "яндекс.диск", "яндексдиск", "google drive", "googledrive",
+                  "мой диск", "my drive", "dropbox", "icloud", "icloud drive", "icloudrive", "box", "box sync",
+                  "mega", "megasync", "nextcloud", "owncloud", "pcloud", "pcloud drive", "sync", "tresorit",
+                  "seafile", "synology drive", "mail.ru cloud", "облако mail.ru")
+SYNC_ENV = ("OneDrive", "OneDriveCommercial", "OneDriveConsumer", "YANDEX_DISK", "DROPBOX")
+# атрибуты файлов облачных поставщиков (файл заменителя, закреплён/откреплён, выгружен)
+_CLOUD_ATTRS = 0x00001000 | 0x00040000 | 0x00080000 | 0x00100000 | 0x00400000
+
+
+def unsafe_to_retire(exe):
+    """Причина не трогать прежний exe или None (безопасно: локальный диск, вне облачных папок). Белый список:
+    при любом сомнении (сетевой путь, облачная папка, атрибуты облачного файла, не удаётся проверить) - не трогать."""
+    try:
+        p = Path(os.path.abspath(str(exe)))
+    except (TypeError, ValueError):
+        return "путь не распознан"
+    text = str(p)
+    if text.startswith(("\\\\", "//")):
+        return "сетевая папка"
+    low_parts = [x.lower() for x in p.parts]
+    for name in SYNC_DIR_NAMES:
+        if any(part == name or part.startswith(name + " ") or part.startswith(name + "-") for part in low_parts):
+            return f"папка облачного хранилища ({name})"
+    for var in SYNC_ENV:
+        root = os.environ.get(var)
+        if root and os.path.normcase(text).startswith(os.path.normcase(os.path.abspath(root)) + os.sep):
+            return f"папка облачного хранилища ({var})"
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            attrs = k.GetFileAttributesW(text)
+            if attrs == 0xFFFFFFFF:
+                return "не удаётся прочитать атрибуты файла"
+            if attrs & _CLOUD_ATTRS:
+                return "файл облачного хранилища"
+            drive = p.drive + "\\"
+            if k.GetDriveTypeW(drive) != 3:          # DRIVE_FIXED
+                return "не локальный жёсткий диск"
+        except Exception:  # noqa - проверить не удалось: не трогать
+            return "проверка расположения не удалась"
+    return None
+
+
 def retire_old_installs(root):
     """Окно новой раскладки (один раз на версию): ярлыки и закреплённые значки прежней установки - на запускатель
     (retarget_external), затем прежний одиночный CourtMonitor.exe вне корня переименовывается в
     «CourtMonitor.exe.отключён» (файл не запускается двойным щелчком, его код 0.68.x больше не перепишет записи
-    Claude Desktop на себя); рядом - пояснение. Не трогаются: файл в OneDrive (переименование ушло бы на другие
-    компьютеры, ещё не переведённые), файл в папке без права записи (Program Files - пишется в журнал).
+    Claude Desktop на себя); рядом - пояснение. Только в безопасных местах (unsafe_to_retire: локальный диск, вне
+    облачных папок - иначе переименование ушло бы на другие компьютеры); в папке без права записи (Program Files) -
+    запись в журнал.
     Возвращает список отключённых файлов."""
     import json
     from . import layout
@@ -847,8 +920,10 @@ def retire_old_installs(root):
                 continue
         except OSError:
             continue
-        if "onedrive" in str(exe).lower():
-            _journal(f"Прежний файл программы в OneDrive не отключается (он общий для компьютеров): {exe}")
+        why = unsafe_to_retire(exe)
+        if why:
+            _journal(f"Прежний файл программы не отключается ({why}): {exe}. Он больше не используется: ярлыки, "
+                     "автозапуск и Claude Desktop переведены на новый запуск.")
             continue
         target = exe.with_name(exe.name + RETIRED_SUFFIX)
         try:
