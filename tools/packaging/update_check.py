@@ -296,6 +296,7 @@ def phase_update(a, plan, env, v):
     shutil.rmtree(env.root, ignore_errors=True)
     layout.install_package(copy_zip(v["zip0"], a.work), env.root)
     check(f"установлена версия N={v['vid0']}", layout.read_pointer(env.root) == v["vid0"] and env.launcher.is_file())
+    mcp_answers(env, "версия N: база создана", v["vid0"])
     sessions = {}
     try:
         for mode in MODES:
@@ -316,8 +317,6 @@ def phase_update(a, plan, env, v):
         env.apply()
         check(f"принудительная загрузка отключена в сервере под запускателем (файлов _internal: {lazy} против "
               f"{full} с preload)", lazy >= 0 and full >= 0 and lazy < full, f"{lazy} / {full}")
-        db = env.home / "court_monitor.db"
-        check("база создана серверами версии N", db.exists())
         z1 = copy_zip(v["zip1"], a.work)
         t0 = time.monotonic()
         updater._install_package(z1, launch=False)
@@ -365,13 +364,13 @@ def _step(mode, zip_path, root, step, fake_exe=""):
     """Подпроцесс: установка (update) или перевод (migrate), остановка на шаге step до снятия процесса."""
     import shutil as sh
     from courtmon import backup, updater
-    real_copyobj, real_copy, real_verify, real_load = sh.copyfileobj, sh.copyfile, layout.verify, layout.load_manifest
+    real_copyobj, real_copy = sh.copyfileobj, sh.copyfile
     real_wp = layout.write_pointer
     n = {"i": 0}
 
     def copyobj(src, dst, *a):
         n["i"] += 1
-        if step == "распаковка" and n["i"] == 25:
+        if step == "распаковка" and n["i"] == 5:
             _stop(step)
         return real_copyobj(src, dst, *a)
     sh.copyfileobj = copyobj
@@ -379,8 +378,8 @@ def _step(mode, zip_path, root, step, fake_exe=""):
         layout.verify = lambda *a, **k: _stop(step)
     if step == "резервная копия":
         backup.make_backup = lambda *a, **k: _stop(step)
-    if step == "после переименования папки версии":
-        layout.load_manifest = lambda *a, **k: _stop(step)
+    if step == "после переименования папки версии":      # первая проверка PRE_SWITCH_CHECKS - после переименования
+        updater.PRE_SWITCH_CHECKS.insert(0, lambda *a, **k: _stop(step))
     if step == "замена запускателя":
         def cp(src, dst, *a, **k):
             r = real_copy(src, dst, *a, **k)
@@ -405,7 +404,6 @@ def _step(mode, zip_path, root, step, fake_exe=""):
         sys.executable = fake_exe
         updater.migrate(Path(root))
     print("FINISHED", flush=True)
-    del real_verify, real_load
 
 
 def run_step(a, mode, zip_path, root, step, fake_exe=""):
@@ -434,6 +432,9 @@ def run_step(a, mode, zip_path, root, step, fake_exe=""):
 def phase_interrupt(a, env, v):
     print("=== K2.2: прерванное обновление и прерванный перевод - снятие процесса на каждом шаге", flush=True)
     env.apply()
+    shutil.rmtree(env.root, ignore_errors=True)
+    layout.install_package(copy_zip(v["zip0"], a.work), env.root)
+    mcp_answers(env, "версия N: база создана", v["vid0"])     # резервная копия делается, только если база есть
     for step in UPDATE_STEPS:
         # исходное состояние: работает версия N, N+1 не установлена
         shutil.rmtree(env.root, ignore_errors=True)
@@ -497,6 +498,7 @@ def phase_rollback(a, env, v):
     shutil.rmtree(env.root, ignore_errors=True)
     from courtmon import updater
     layout.install_package(copy_zip(v["zip0"], a.work), env.root)
+    mcp_answers(env, "версия N: база создана", v["vid0"])
     updater._install_package(copy_zip(v["zip1"], a.work), launch=False)
     r = appctl.rollback(restart=False)
     check("appctl.rollback: N+1 -> N", r.get("ok") and layout.read_pointer(env.root) == v["vid0"], r)
