@@ -1251,7 +1251,8 @@ class CasesTab(QWidget):
         if cid is not None:
             r = self.db.conn.execute("SELECT court_id FROM cases WHERE id = ?", (cid,)).fetchone()
             court = r["court_id"] if r else None
-        open_window(self.db, self.svc, self, court)
+        w = open_window(self.db, self.svc, self, court)
+        _show_last_phonebook(w, getattr(self.window(), "_last_text", {}).get("phonebook", ""))
 
     def uid_report(self):
         """Сводный отчёт (Word) по делу во всех инстанциях — с общей хронологией и текстами судебных актов."""
@@ -1478,12 +1479,22 @@ class CourtDialog(QDialog):
         b.accepted.connect(self.accept); b.rejected.connect(self.reject); f.addRow(b)
 
 
+def _show_last_phonebook(w, text):
+    """Окно справочника, созданное после фонового обновления, показывает его последнее состояние (рецензия W4-A, Р1)."""
+    try:
+        if text and w is not None and not w.state.text():
+            w.state.setText(text)
+    except (AttributeError, RuntimeError):
+        pass
+
+
 class CourtsTab(QWidget):
-    def __init__(self, db, parent=None, service=None):
+    def __init__(self, db, parent=None, service=None, last_phonebook=""):
         super().__init__(parent)
         from .ui_common import CourtTree
         self.db = db
         self.svc = service
+        self._last_phonebook = last_phonebook or ""
         info = QLabel("Галочки определяют, в каких судах по умолчанию ведётся поиск (галочка группы отмечает или снимает "
                       "все суды группы). Наименование и адрес сайта можно исправить двойным щелчком.")
         info.setWordWrap(True)
@@ -1511,7 +1522,20 @@ class CourtsTab(QWidget):
         if self.svc is not None:
             self.svc.sites_status.connect(self.sites_state.setText)
             self.svc.sites_done.connect(self._sites_done)
-        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addLayout(sites); lay.addWidget(self.tree)
+        # телефонный справочник: последнее состояние фонового обновления, в том числе пришедшее до создания вкладки
+        # (вкладка создаётся при первом открытии - рецензия W4-A, Р1)
+        self.phonebook_state = QLabel(("Телефонный справочник: " + self._last_phonebook) if self._last_phonebook else "")
+        self.phonebook_state.setWordWrap(True)
+        self.phonebook_state.setVisible(bool(self._last_phonebook))
+        if self.svc is not None:
+            self.svc.phonebook_status.connect(self._phonebook_status)
+        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addLayout(sites)
+        lay.addWidget(self.phonebook_state); lay.addWidget(self.tree)
+
+    def _phonebook_status(self, text):
+        self._last_phonebook = text or ""
+        self.phonebook_state.setText(("Телефонный справочник: " + text) if text else "")
+        self.phonebook_state.setVisible(bool(text))
 
     def refresh(self):
         self.tree.reload()
@@ -1542,7 +1566,8 @@ class CourtsTab(QWidget):
     def phonebook(self):
         from .ui_phonebook import open_window
         it = self.tree.currentItem()
-        open_window(self.db, self.svc, self, it.data(0, Qt.UserRole) if it else None)
+        w = open_window(self.db, self.svc, self, it.data(0, Qt.UserRole) if it else None)
+        _show_last_phonebook(w, self._last_phonebook)
 
     def add(self):
         def save(d):
@@ -1853,6 +1878,7 @@ class MainWindow(QMainWindow):
         self.svc.status.connect(lambda t: self._remember("status", t))
         self.svc.gas_status.connect(lambda t: self._remember("gas", t))
         self.svc.mos_status.connect(lambda t: self._remember("mos", t))
+        self.svc.phonebook_status.connect(lambda t: self._remember("phonebook", t))
         self.tabs = QTabWidget()
         self.cases_tab = CasesTab(db, self.svc)
         self.changes_tab = ChangesTab(db)
@@ -1871,7 +1897,8 @@ class MainWindow(QMainWindow):
             self._lazy_tabs["mos"] = LazyTab(self._make_mos_tab)
             self.tabs.addTab(self._lazy_tabs["mos"], "Мосгорсуд")
         if blocks.block_enabled(db, "phonebook"):  # блок «Телефонные справочники» отключён — вкладка «Суды» скрыта
-            self._lazy_tabs["courts"] = LazyTab(lambda: CourtsTab(db, service=self.svc))
+            self._lazy_tabs["courts"] = LazyTab(lambda: CourtsTab(db, service=self.svc,
+                                                                  last_phonebook=self._last_text.get("phonebook", "")))
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")

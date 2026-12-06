@@ -586,6 +586,28 @@ def setting_on(db):
         return True
 
 
+def close_idle(idle_s):
+    """Закрыть kensaku-cli этого процесса, если он запущен, запроса нет и без запросов не меньше idle_s секунд
+    (кнопка «Освободить память», W5-C). Блокировка берётся без ожидания. Возвращает "closed", "idle" (простой
+    меньше idle_s), "busy" (идёт запрос) или "none" (не запущен). Индексатор в трее не затрагивается."""
+    m = _mcp
+    if m.proc is None:
+        return "none"
+    if not m.lock.acquire(blocking=False):
+        return "busy"
+    try:
+        if m.proc is None:
+            return "none"
+        if m.busy:
+            return "busy"
+        if time.time() - (m.last_used or 0) < idle_s:
+            return "idle"
+        m.close()
+        return "closed"
+    finally:
+        m.lock.release()
+
+
 def stop():
     """Закрыть канал к индексу (при выходе из программы). Индексатор в трее продолжает работать."""
     _mcp.close()
