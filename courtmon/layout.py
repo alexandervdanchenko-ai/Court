@@ -230,7 +230,7 @@ def _files(vdir):
             yield rel, p
 
 
-def make_manifest(vdir, version, build, exe, db_schema=None) -> dict:
+def make_manifest(vdir, version, build, exe, db_schema=None, db_min_reader=None) -> dict:
     """Манифест папки версии (пишется в manifest.json сборкой; см. tools/packaging/make_package.py)."""
     vdir = Path(vdir)
     vid = vdir.name
@@ -240,6 +240,8 @@ def make_manifest(vdir, version, build, exe, db_schema=None) -> dict:
     m = {"schema": 1, "app": "CourtMonitor", "version": version, "build": int(build), "vid": vid, "exe": exe,
          "launcher": LAUNCHER_IN_VERSION if LAUNCHER_IN_VERSION in files else None, "db_schema": db_schema,
          "files": files}
+    if db_min_reader is not None:
+        m["db_min_reader"] = int(db_min_reader)      # W3-A3: наименьшая версия кода, совместимая со схемой версии
     (vdir / MANIFEST).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
     return m
 
@@ -299,15 +301,20 @@ def verify(vdir, hashes=True, vid=None):
 # ---------------------------------------------------------------- использование версии
 def hold_version():
     """Замок использования: открыть versions\\<vid>\\.inuse на всё время работы процесса (требование 5).
-    Вне новой раскладки ничего не делает. Ошибки не мешают запуску."""
+    Вне новой раскладки ничего не делает. Ошибки не мешают запуску. Затем - сторож запуска (откат после
+    повторяющихся сбоев при запуске, W3-A3; startup_guard)."""
     if _held or not versioned():
         return None
     p = version_dir() / INUSE
     try:
         _held.append(open(p, "ab"))        # noqa: SIM115 - держится открытым до завершения процесса
-        return p
     except OSError:
-        return None
+        p = None
+    try:
+        startup_guard()
+    except Exception:  # noqa - сторож запуска не должен мешать запуску
+        pass
+    return p
 
 
 def in_use(vdir) -> bool:
@@ -471,3 +478,179 @@ def install_package(zip_path, root=None, checks=()):
     switch(root, vid)
     return vid
 
+
+
+# ---------------------------------------------------------------- откат (W3-A3)
+# Файлы корня установки (контракт docs/perf/wave-3-contracts.md, раздел 11):
+#   rejected         - версии, с которых выполнен откат (вручную или автоматически): обновление не ставит их снова
+#                      (следующий выпуск ставится как обычно); одна строка - один vid;
+#   launch-failures  - сбои при запуске: строки «<vid>\t<pid>\t<код>\t<время unix>» (ASCII). Пишут запускатель
+#                      (процесс версии завершился с кодом не 0 и не SCHEMA_EXIT_CODE раньше FAST_FAIL_SECONDS) и сам
+#                      процесс версии (необработанное исключение Python в первые FAST_FAIL_SECONDS, код «py»).
+#                      Процесс, проработавший FAST_FAIL_SECONDS, снимает записи своей версии;
+#   rollback.log     - журнал откатов (UTF-8).
+REJECTED = "rejected"
+FAILURES = "launch-failures"
+ROLLBACK_LOG = "rollback.log"
+FALLBACK_ENV = "COURTMON_FALLBACK"   # запускатель запустил previous вместо current=<vid> после сбоев (контракт)
+FAST_FAIL_SECONDS = 20
+AUTO_ROLLBACK_AFTER = 3              # столько сбоев подряд при запуске одной версии - переход на предыдущую
+NOT_A_CRASH = (0, 75)                # 75 - db.SCHEMA_EXIT_CODE: контролируемый выход, не сбой версии
+_started = time.monotonic()
+_SERVICE_FLAGS = ("--mcp", "--mcp-consultant", "--mcp-flash", "--after-install", "--before-uninstall", "--demo")
+
+
+def _log_rollback(root, text):
+    try:
+        with open(Path(root) / ROLLBACK_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except OSError:
+        pass
+
+
+def read_rejected(root):
+    try:
+        text = (Path(root) / REJECTED).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return set()
+    return {v.strip() for v in text.splitlines() if valid_vid(v.strip())}
+
+
+def add_rejected(root, vid):
+    if not valid_vid(vid) or vid in read_rejected(root):
+        return
+    try:
+        with open(Path(root) / REJECTED, "a", encoding="utf-8") as f:
+            f.write(vid + "\n")
+    except OSError:
+        pass
+
+
+def record_failure(root, vid, pid=None, code="py"):
+    try:
+        with open(Path(root) / FAILURES, "a", encoding="ascii", errors="replace") as f:
+            f.write(f"{vid}\t{pid if pid is not None else os.getpid()}\t{code}\t{int(time.time())}\n")
+    except OSError:
+        pass
+
+
+def failures(root, vid) -> int:
+    """Сколько процессов версии vid подряд (последние записи журнала сбоев) упали при запуске."""
+    try:
+        lines = (Path(root) / FAILURES).read_text(encoding="ascii", errors="replace").splitlines()[-200:]
+    except OSError:
+        return 0
+    pids = set()
+    for line in reversed(lines):
+        parts = line.strip().split("\t")
+        if len(parts) < 3 or not valid_vid(parts[0]):
+            continue
+        if parts[0] != vid:
+            break
+        if parts[2].strip().lstrip("-").isdigit() and int(parts[2]) in NOT_A_CRASH:
+            continue
+        pids.add(parts[1])
+    return len(pids)
+
+
+def clear_failures(root, vid):
+    p = Path(root) / FAILURES
+    try:
+        lines = p.read_text(encoding="ascii", errors="replace").splitlines()
+    except OSError:
+        return
+    keep = [ln for ln in lines if ln.split("\t", 1)[0] != vid]
+    if len(keep) == len(lines):
+        return
+    try:
+        if keep:
+            tmp = p.with_name(p.name + f".tmp-{os.getpid()}")
+            tmp.write_text("\n".join(keep[-200:]) + "\n", encoding="ascii", errors="replace")
+            os.replace(tmp, p)
+        else:
+            p.unlink()
+    except OSError:
+        pass
+
+
+def rollback(root=None, checks=(), hashes=True, reason="вручную"):
+    """Откат: current := previous (с проверкой манифеста предыдущей версии и checks), previous := прежний current;
+    версия, с которой выполнен откат, записывается в rejected. Возвращает (с какой vid, на какую vid).
+    checks - функции (папка версии, манифест) -> причина отказа или None (например, совместимость схемы базы)."""
+    root = Path(root) if root is not None else (version_root() if versioned() else default_root())
+    cur, prev = read_pointer(root), read_pointer(root, PREVIOUS)
+    if not prev or prev == cur:
+        raise LayoutError("предыдущей версии нет: откатываться некуда")
+    vdir = root / VERSIONS / prev
+    bad = verify(vdir, hashes=hashes)
+    if bad:
+        raise LayoutError(f"предыдущая версия {prev} повреждена, откат не выполнен: " + "; ".join(bad[:3]))
+    manifest = load_manifest(vdir)
+    for check in checks:
+        why = check(vdir, manifest)
+        if why:
+            raise LayoutError(f"откат на {prev} не выполнен: {why}")
+    switch(root, prev)
+    if cur:
+        add_rejected(root, cur)
+        clear_failures(root, cur)
+    _log_rollback(root, f"откат {cur} -> {prev} ({reason})")
+    return cur, prev
+
+
+def _relaunch_window(root):
+    """Окно после автоматического отката: запустить программу заново через запускатель (уже предыдущая версия) и
+    завершиться. Серверы MCP не перезапускаются (их каналы stdio у Claude Desktop): следующий запуск - предыдущая."""
+    import subprocess
+    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0    # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    env = {k: v for k, v in os.environ.items() if k != LAUNCHER_ENV}
+    subprocess.Popen([str(Path(root) / LAUNCHER_NAME), *sys.argv[1:]], env=env, creationflags=flags,
+                     close_fds=True)
+    os._exit(0)
+
+
+def startup_guard():
+    """Сторож запуска процесса версии (вызывается из hold_version, только в новой раскладке):
+    1) запускатель запустил эту (предыдущую) версию вместо current после повторяющихся сбоев (COURTMON_FALLBACK) -
+       подтвердить откат: current := эта версия, сбойная - в rejected;
+    2) эта версия - current и уже AUTO_ROLLBACK_AFTER раз подряд падала при запуске - откат на previous; окно
+       перезапускается через запускатель;
+    3) запомнить сбой, если процесс упадёт с необработанным исключением в первые FAST_FAIL_SECONDS; если проработает
+       дольше - снять записи о сбоях своей версии."""
+    if not versioned():
+        return None
+    root, vid = version_root(), version_dir().name
+    action = None
+    bad = os.environ.pop(FALLBACK_ENV, "")
+    if bad and valid_vid(bad) and bad != vid and read_pointer(root) == bad and read_pointer(root, PREVIOUS) == vid:
+        try:
+            rollback(root, hashes=False, reason=f"автоматически: запускатель запустил предыдущую версию после "
+                                                f"{AUTO_ROLLBACK_AFTER} сбоев {bad} при запуске")
+            action = "fallback"
+        except (LayoutError, OSError) as ex:
+            _log_rollback(root, f"откат с {bad} не подтверждён: {ex}")
+    elif read_pointer(root) == vid and failures(root, vid) >= AUTO_ROLLBACK_AFTER:
+        try:
+            rollback(root, reason=f"автоматически: {AUTO_ROLLBACK_AFTER} сбоя подряд при запуске {vid}")
+            action = "rollback"
+        except (LayoutError, OSError) as ex:
+            _log_rollback(root, f"автоматический откат с {vid} не выполнен: {ex}")
+            clear_failures(root, vid)          # не повторять попытку при каждом запуске
+        if action == "rollback" and not any(a in _SERVICE_FLAGS for a in sys.argv[1:]):
+            _relaunch_window(root)
+    _watch_start(root, vid)
+    return action
+
+
+def _watch_start(root, vid):
+    import threading
+    prev_hook = sys.excepthook
+
+    def hook(tp, val, tb):
+        if time.monotonic() - _started < FAST_FAIL_SECONDS:
+            record_failure(root, vid)
+        prev_hook(tp, val, tb)
+    sys.excepthook = hook
+    t = threading.Timer(FAST_FAIL_SECONDS, clear_failures, (root, vid))
+    t.daemon = True
+    t.start()

@@ -33,7 +33,9 @@ def build(onedir, launcher, version, build_no, out):
     if launcher:
         (vdir / "launcher").mkdir(exist_ok=True)
         shutil.copyfile(launcher, vdir / "launcher" / layout.LAUNCHER_NAME)
-    m = layout.make_manifest(vdir, version, build_no, exe)
+    from courtmon import db as dbmod      # версия схемы базы этой сборки (W3-A3: проверка до переключения версии)
+    m = layout.make_manifest(vdir, version, build_no, exe, db_schema=dbmod.SCHEMA_VERSION,
+                             db_min_reader=dbmod.SCHEMA_MIN_READER)
     bad = layout.verify(vdir)
     if bad:
         raise SystemExit("манифест не сходится: " + "; ".join(bad[:5]))
