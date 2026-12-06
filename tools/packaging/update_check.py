@@ -508,11 +508,12 @@ def phase_rollback(a, env, v):
     r = appctl.rollback(restart=False)
     check("appctl.rollback обратно: N -> N+1", r.get("ok") and layout.read_pointer(env.root) == v["vid1"], r)
     (env.root / layout.REJECTED).unlink(missing_ok=True)
-    # автоматический откат (Python): три сбоя N+1 при запуске записаны - следующий запуск переключает на N
+    # автоматический откат: три сбоя N+1 при запуске записаны (как их пишет процесс версии, код py) - запускатель
+    # запускает N с COURTMON_FALLBACK, сторож запуска N проверяет схему и подтверждает откат
     for pid in (101, 102, 103):
-        layout.record_failure(env.root, v["vid1"], pid=pid, code=1)
-    mcp_answers(env, "запуск после трёх сбоев", v["vid1"])
-    check("автоматический откат после трёх сбоев при запуске (сторож запуска)",
+        layout.record_failure(env.root, v["vid1"], pid=pid, code="py")
+    mcp_answers(env, "запуск после трёх сбоев (запускатель - previous)", v["vid0"])
+    check("автоматический откат после трёх сбоев при запуске (запускатель и сторож запуска)",
           layout.read_pointer(env.root) == v["vid0"] and v["vid1"] in layout.read_rejected(env.root),
           (env.root / layout.ROLLBACK_LOG).read_text(encoding="utf-8")[-500:] if (env.root / layout.ROLLBACK_LOG).exists() else "")
     mcp_answers(env, "следующий запуск после автоматического отката", v["vid0"])
