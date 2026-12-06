@@ -497,7 +497,8 @@ FAST_FAIL_SECONDS = 20
 AUTO_ROLLBACK_AFTER = 3              # столько сбоев подряд при запуске одной версии - переход на предыдущую
 NOT_A_CRASH = (0, 75)                # 75 - db.SCHEMA_EXIT_CODE: контролируемый выход, не сбой версии
 _started = time.monotonic()
-_SERVICE_FLAGS = ("--mcp", "--mcp-consultant", "--mcp-flash", "--after-install", "--before-uninstall", "--demo")
+_SERVICE_FLAGS = ("--mcp", "--mcp-consultant", "--mcp-flash", "--after-install", "--before-uninstall", "--demo",
+                  "--smoke-exit")
 
 
 def _log_rollback(root, text):
@@ -613,43 +614,133 @@ def startup_guard():
     """Сторож запуска процесса версии (вызывается из hold_version, только в новой раскладке):
     1) запускатель запустил эту (предыдущую) версию вместо current после повторяющихся сбоев (COURTMON_FALLBACK) -
        подтвердить откат: current := эта версия, сбойная - в rejected;
-    2) эта версия - current и уже AUTO_ROLLBACK_AFTER раз подряд падала при запуске - откат на previous; окно
+    2) окно текущей версии с повреждёнными файлами (проверка по манифесту без SHA256) - откат на previous;
+    3) эта версия - current и уже AUTO_ROLLBACK_AFTER раз подряд падала при запуске - откат на previous; окно
        перезапускается через запускатель;
-    3) запомнить сбой, если процесс упадёт с необработанным исключением в первые FAST_FAIL_SECONDS; если проработает
-       дольше - снять записи о сбоях своей версии."""
+    4) запомнить сбой версии, если процесс упадёт с ошибкой кода (ImportError и т. п.) в первые FAST_FAIL_SECONDS;
+       проработав дольше, версия считается проверенной на этом компьютере и снимает записи о своих сбоях.
+    Каждый автоматический откат проходит auto_rollback_allowed (рецензия W3-A3, С1): совместимость схемы базы,
+    rejected, без повторного автоматического отката, без отката проверенной версии; при сомнении - не откатывать,
+    а сообщить (rollback.log и журнал действий окна)."""
     if not versioned():
         return None
     root, vid = version_root(), version_dir().name
     action = None
     bad = os.environ.pop(FALLBACK_ENV, "")
     if bad and valid_vid(bad) and bad != vid and read_pointer(root) == bad and read_pointer(root, PREVIOUS) == vid:
-        try:
-            rollback(root, hashes=False, reason=f"автоматически: запускатель запустил предыдущую версию после "
-                                                f"{AUTO_ROLLBACK_AFTER} сбоев {bad} при запуске")
-            action = "fallback"
-        except (LayoutError, OSError) as ex:
-            _log_rollback(root, f"откат с {bad} не подтверждён: {ex}")
+        action = _auto_rollback(root, bad, vid, "fallback", hashes=False,
+                                why=f"запускатель запустил предыдущую версию после {AUTO_ROLLBACK_AFTER} сбоев {bad} "
+                                    "при запуске")
     elif read_pointer(root) == vid and _window_mode() and _damaged(root, vid):
-        # окно текущей версии, а файлы версии повреждены (антивирус, ручное вмешательство; рецензия W3-A2, Р3):
-        # переход на целую предыдущую версию; сбой загрузчика до запуска Python ловит запускатель (контракт 11.5)
-        try:
-            rollback(root, reason=f"автоматически: файлы версии {vid} повреждены")
-            action = "damaged"
-        except (LayoutError, OSError) as ex:
-            _log_rollback(root, f"версия {vid} повреждена, откат не выполнен: {ex}")
-        if action == "damaged":
+        action = _auto_rollback(root, vid, read_pointer(root, PREVIOUS), "damaged", why=f"файлы версии {vid} повреждены")
+        if action:
             _relaunch_window(root)
     elif read_pointer(root) == vid and failures(root, vid) >= AUTO_ROLLBACK_AFTER:
-        try:
-            rollback(root, reason=f"автоматически: {AUTO_ROLLBACK_AFTER} сбоя подряд при запуске {vid}")
-            action = "rollback"
-        except (LayoutError, OSError) as ex:
-            _log_rollback(root, f"автоматический откат с {vid} не выполнен: {ex}")
-            clear_failures(root, vid)          # не повторять попытку при каждом запуске
-        if action == "rollback" and _window_mode():
+        action = _auto_rollback(root, vid, read_pointer(root, PREVIOUS), "rollback",
+                                why=f"{AUTO_ROLLBACK_AFTER} сбоя подряд при запуске {vid}")
+        if action and _window_mode():
             _relaunch_window(root)
     _watch_start(root, vid)
     return action
+
+
+AUTO_STATE = "auto-rollback.json"      # последний автоматический откат: {"from", "to", "at"}
+PROVEN = "proven"                       # версии, проработавшие на этом компьютере дольше FAST_FAIL_SECONDS
+NOTICES = "notices.txt"                 # сообщения для журнала действий окна (переносит updater.cleanup_old)
+AUTO_ROLLBACK_CHECKS = []               # проверки целевой версии (updater: совместимость схемы базы); пусто - ленивый импорт
+
+
+def _notice(root, text):
+    _log_rollback(root, text)
+    try:
+        with open(Path(root) / NOTICES, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except OSError:
+        pass
+
+
+def pop_notices(root):
+    """Сообщения сторожа запуска для журнала действий (читаются и удаляются)."""
+    p = Path(root) / NOTICES
+    try:
+        text = p.read_text(encoding="utf-8")
+        p.unlink()
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [ln for ln in text.splitlines() if ln.strip()]
+
+
+def read_proven(root):
+    try:
+        return {v.strip() for v in (Path(root) / PROVEN).read_text(encoding="utf-8").splitlines() if v.strip()}
+    except (OSError, UnicodeDecodeError):
+        return set()
+
+
+def _mark_proven(root, vid):
+    clear_failures(root, vid)
+    if vid in read_proven(root):
+        return
+    try:
+        with open(Path(root) / PROVEN, "a", encoding="utf-8") as f:
+            f.write(vid + "\n")
+    except OSError:
+        pass
+
+
+def _auto_checks():
+    if AUTO_ROLLBACK_CHECKS:
+        return list(AUTO_ROLLBACK_CHECKS)
+    try:
+        from . import updater                 # лёгкий импорт (requests загружается только сетевыми функциями)
+        return [updater.db_schema_check]
+    except Exception:  # noqa - без проверки схемы автоматический откат не выполняется
+        return None
+
+
+def auto_rollback_allowed(root, bad, target, kind):
+    """Можно ли автоматически перейти с bad на target. Возвращает None или причину отказа (для сообщения)."""
+    if not target or target == bad:
+        return "предыдущей версии нет"
+    if target in read_rejected(root):
+        return f"предыдущая версия {target} отменена ранее (откат с неё уже выполнялся)"
+    try:
+        st = json.loads((Path(root) / AUTO_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    if st.get("to") == bad:
+        return (f"версия {bad} сама установлена автоматическим откатом; второй автоматический откат подряд не "
+                "выполняется - вероятен сбой окружения (рабочая папка, база, сеть), а не версии")
+    if kind != "damaged" and bad in read_proven(root):
+        return (f"версия {bad} уже работала на этом компьютере - сбои при запуске, вероятно, из-за окружения "
+                "(рабочая папка, база, сеть), а не версии")
+    return None
+
+
+def _auto_rollback(root, bad, target, kind, why, hashes=True):
+    """Автоматический откат с проверками (С1); при отказе - сообщение, серия сбоев снимается (без повторов)."""
+    why_not = auto_rollback_allowed(root, bad, target, kind)
+    checks = None if why_not else _auto_checks()
+    if not why_not and checks is None:
+        why_not = "не удалось проверить совместимость схемы базы"
+    if why_not:
+        _notice(root, f"Автоматический откат не выполнен ({why}): {why_not}. Если программа не запускается - "
+                      "сообщите разработчику и пришлите rollback.log.")
+        clear_failures(root, bad)
+        return None
+    try:
+        rollback(root, checks=checks, hashes=hashes, reason=f"автоматически: {why}")
+    except (LayoutError, OSError) as ex:
+        _notice(root, f"Автоматический откат с {bad} не выполнен ({why}): {ex}")
+        clear_failures(root, bad)
+        return None
+    try:
+        (Path(root) / AUTO_STATE).write_text(json.dumps({"from": bad, "to": target, "at": int(time.time())}),
+                                             encoding="utf-8")
+    except OSError:
+        pass
+    _notice(root, f"Выполнен автоматический откат с версии {bad} на {target}: {why}.")
+    return kind
 
 
 def _window_mode() -> bool:
@@ -668,15 +759,24 @@ def _damaged(root, vid) -> bool:
     return bool(bad)
 
 
+# Исключения, которые говорят об ошибке самой версии (код, сборка); остальные (OSError, ошибки базы, сети,
+# SchemaTooNewError) - вероятно, окружение: сбоем версии не считаются, только сообщение
+VERSION_ERRORS = (ImportError, SyntaxError, NameError, AttributeError)
+
+
 def _watch_start(root, vid):
     import threading
     prev_hook = sys.excepthook
 
     def hook(tp, val, tb):
         if time.monotonic() - _started < FAST_FAIL_SECONDS:
-            record_failure(root, vid)
+            if isinstance(tp, type) and issubclass(tp, VERSION_ERRORS):
+                record_failure(root, vid)
+            else:
+                _notice(root, f"Сбой при запуске версии {vid} (вероятно, окружение - сбоем версии не считается): "
+                              f"{getattr(tp, '__name__', tp)}: {str(val)[:300]}")
         prev_hook(tp, val, tb)
     sys.excepthook = hook
-    t = threading.Timer(FAST_FAIL_SECONDS, clear_failures, (root, vid))
+    t = threading.Timer(FAST_FAIL_SECONDS, _mark_proven, (root, vid))
     t.daemon = True
     t.start()

@@ -339,6 +339,8 @@ def cleanup_old():
         except OSError:
             pass
         _handover_done(layout.version_root())     # окно новой схемы запустилось - передача работы удалась
+        for line in layout.pop_notices(layout.version_root()):     # сообщения сторожа запуска (откат, сбои)
+            _journal(line)
         if os.name == "nt":
             import threading
             threading.Thread(target=retire_old_installs, args=(layout.version_root(),), daemon=True,

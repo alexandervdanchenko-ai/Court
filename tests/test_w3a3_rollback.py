@@ -232,3 +232,92 @@ def test_wait_writes(tmp_path):
     assert D.wait_writes(3.0, exclude=a) == 0
     b.close()
     assert D.pending_writes() == 0
+
+
+# ---------------------------------------------------------------- рецензия W3-A3, С1: осторожный автоматический откат
+def _fail3(root, vid, start=1):
+    for pid in range(start, start + 3):
+        L.record_failure(root, vid, pid=pid, code=1)
+
+
+def test_no_ping_pong_between_versions(two, monkeypatch):
+    monkeypatch.setattr(L, "_relaunch_window", lambda root: None)
+    run_as(monkeypatch, two, "1.0-b2")
+    _fail3(two, "1.0-b2")
+    assert L.startup_guard() == "rollback" and L.read_pointer(two) == "1.0-b1"
+    run_as(monkeypatch, two, "1.0-b1")                  # и предыдущая падает - значит, дело не в версии
+    _fail3(two, "1.0-b1", 10)
+    assert L.startup_guard() is None
+    assert L.read_pointer(two) == "1.0-b1"              # второго автоматического отката нет
+    assert L.read_rejected(two) == {"1.0-b2"}           # обе версии не запрещены
+    assert L.failures(two, "1.0-b1") == 0               # серия снята: не повторять при каждом запуске
+    assert any("Автоматический откат не выполнен" in n for n in L.pop_notices(two))
+
+
+def test_no_auto_rollback_to_rejected(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b2")
+    L.add_rejected(two, "1.0-b1")
+    _fail3(two, "1.0-b2")
+    assert L.startup_guard() is None and L.read_pointer(two) == "1.0-b2"
+
+
+def test_no_auto_rollback_to_version_that_cannot_open_database(two, monkeypatch):
+    import sqlite3
+    from courtmon.paths import db_path
+    D.Database(db_path()).conn.close()
+    c = sqlite3.connect(str(db_path()))
+    c.execute("UPDATE settings SET value = '2' WHERE key = ?", (D.MIN_READER_KEY,))
+    c.execute("PRAGMA user_version = 2")
+    c.commit()
+    c.close()
+    run_as(monkeypatch, two, "1.0-b2")
+    _fail3(two, "1.0-b2")
+    assert L.startup_guard() is None and L.read_pointer(two) == "1.0-b2"
+    assert any("схему базы" in n for n in L.pop_notices(two))
+
+
+def test_proven_version_not_rolled_back(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b2")
+    L._mark_proven(two, "1.0-b2")                       # версия уже работала на этом компьютере
+    _fail3(two, "1.0-b2")
+    assert L.startup_guard() is None and L.read_pointer(two) == "1.0-b2"
+
+
+def test_environment_error_not_counted(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b2")
+    monkeypatch.setattr(sys, "excepthook", lambda *a: None)
+    monkeypatch.setattr(L, "_started", time.monotonic())
+    L.startup_guard()
+    try:
+        raise PermissionError("рабочая папка недоступна (OneDrive ещё не запущен)")
+    except PermissionError:
+        sys.excepthook(*sys.exc_info())
+    assert L.failures(two, "1.0-b2") == 0
+    assert any("окружение" in n for n in L.pop_notices(two))
+
+
+def test_fallback_refused_when_target_rejected(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b1")
+    L.add_rejected(two, "1.0-b1")
+    _fail3(two, "1.0-b2")
+    monkeypatch.setenv(L.FALLBACK_ENV, "1.0-b2")
+    assert L.startup_guard() is None and L.read_pointer(two) == "1.0-b2"
+    assert L.failures(two, "1.0-b2") == 0                # следующий запуск - снова current
+
+
+def test_smoke_exit_is_not_window_mode(two, monkeypatch):
+    run_as(monkeypatch, two, "1.0-b2", argv=("--smoke-exit",))
+    (two / "versions" / "1.0-b2" / "_internal" / "python312.dll").unlink()
+    assert L.startup_guard() is None
+
+
+def test_no_second_auto_rollback_even_if_rejected_cleared(two, monkeypatch):
+    monkeypatch.setattr(L, "_relaunch_window", lambda root: None)
+    run_as(monkeypatch, two, "1.0-b2")
+    _fail3(two, "1.0-b2")
+    assert L.startup_guard() == "rollback"
+    (two / L.REJECTED).unlink()                         # отмену сняли вручную
+    run_as(monkeypatch, two, "1.0-b1")
+    _fail3(two, "1.0-b1", 10)
+    assert L.startup_guard() is None and L.read_pointer(two) == "1.0-b1"
+    assert any("второй автоматический откат" in n for n in L.pop_notices(two))
