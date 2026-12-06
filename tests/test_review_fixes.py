@@ -137,7 +137,7 @@ def test_refresh_reconnects_after_browser_link_loss(tmp_path, monkeypatch):
             raise ConnectionAbortedError(10053, "Программа на вашем хост-компьютере разорвала установленное подключение")
         return {"site": url, "header": {"phones": ["1"]}, "pages": [{"title": "x", "url": url, "entries": [], "files": []}]}
     monkeypatch.setattr(PB, "collect", collect)
-    ok, errors, _ch = PB.refresh(db, 9222, courts)
+    ok, errors, _ch = PB.refresh(db, 9222, courts, http=False)      # путь через браузер (после отказа HTTP, W5-B)
     assert (ok, errors) == (3, 0) and len(tabs) == 2 and len(calls) == 4
     # ошибка — повтор через 6 часов, а не через неделю
     PB.save(db, courts[0][0], None, "сайт недоступен")
