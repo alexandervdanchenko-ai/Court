@@ -244,13 +244,23 @@ def main():
         else:                        # повторный запуск программы — показать окно
             w.show_normal()
 
+    def attach(c):
+        c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
+        # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
+        c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
+        if c.bytesAvailable():                   # команда пришла раньше, чем подключён обработчик
+            on_message(c, bytes(c.readAll()))
+
     def on_connect():
-        c = server.nextPendingConnection()
-        if c:
-            c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
-            # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
-            c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
+        # все ожидающие соединения, а не одно: канал слушается с начала запуска, а обработчик подключается после
+        # создания окна - соединения, пришедшие в этот промежуток, иначе оставались в очереди, и каждый следующий
+        # запрос получал ответ, предназначенный прежнему (окно «не отвечало» на status; Packaging W3-A2)
+        while server.hasPendingConnections():
+            c = server.nextPendingConnection()
+            if c:
+                attach(c)
     server.newConnection.connect(on_connect)
+    on_connect()
 
     if "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
         # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
