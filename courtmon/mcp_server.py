@@ -83,23 +83,9 @@ def _find_case(db, args):
     return hits[0]
 
 
-def _safe_name(s: str) -> str:
-    """Копия monitor.safe_name (сверяет tests/test_w4c_mcp_lazy.py)."""
-    s = re.sub(r'[<>:"/\\|?*\n\r\t]+', "-", s or "").strip(" .")
-    return (s or "без названия")[:120]
-
-
-def _case_folder(c) -> Path:
-    """Папка дела - копия monitor.case_folder (сверяет tests/test_w4c_mcp_lazy.py). monitor.py при импорте загружает
-    sudrf и mosgorsud, а с ними requests, urllib3, bs4 и lxml (около 15 МБ), хотя карточке дела сеть не нужна
-    (OPT-W4C-01). Когда импорт monitor станет лёгким (предложение контракта для W5-D), вернуть monitor.case_folder."""
-    own = (c["folder"] if "folder" in c.keys() else "") or ""
-    if own and Path(own).exists():
-        return Path(own)
-    from .paths import cases_root
-    p = cases_root() / _safe_name(c["client"] or "Без доверителя") / _safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+# Папка дела и безопасное имя - из лёгкого модуля без сетевого стека (OPT-W5D-01, backlog №9); прежде здесь была копия
+# monitor.case_folder (OPT-W4C-01), потому что monitor.py при импорте загружал requests, bs4 и lxml.
+from .monitor_base import case_folder as _case_folder, safe_name as _safe_name  # noqa: E402
 
 
 def _text_of(path: Path):

@@ -1,18 +1,51 @@
 """Проверка дел на сайтах судов и выявление изменений."""
+import importlib
+import logging
 import os
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import kartoteki as K
-from . import mosgorsud as MG
-from . import sudrf
+from .monitor_base import HEARING_RE, case_folder, safe_name  # noqa: F401 - реэкспорт (прежние импорты из monitor)
 from .paths import cases_root
 
-# заседания и беседы; записи описи документов и местонахождения дела (mos-gorsud.ru) заседаниями не являются
-HEARING_RE = re.compile(r"^(?!Документ:|Местонахождение).*?(?:заседани|собеседовани|подготовка дела|\bбеседа\b|"
-                        r"подготовка к судебному разбирательству)", re.I | re.S)
+
+class _LazyModule:
+    """Модуль, загружаемый при первом обращении к его атрибуту (OPT-W5D-01, предложение W4-C): импорт monitor ради
+    HEARING_RE, case_folder, KIND_* и т. п. не загружает sudrf, mosgorsud, kartoteki, а с ними requests, urllib3,
+    bs4 и lxml. Атрибуты не кешируются: подмены в тестах (monkeypatch.setattr(MG, ...)) видны сразу."""
+    __slots__ = ("_name", "_mod")
+
+    def __init__(self, name):
+        object.__setattr__(self, "_name", name)
+        object.__setattr__(self, "_mod", None)
+
+    def _load(self):
+        mod = self._mod
+        if mod is None:
+            mod = importlib.import_module(self._name)
+            object.__setattr__(self, "_mod", mod)
+        return mod
+
+    def __getattr__(self, attr):
+        return getattr(self._load(), attr)
+
+    def __setattr__(self, attr, value):
+        setattr(self._load(), attr, value)
+
+    def __delattr__(self, attr):
+        delattr(self._load(), attr)
+
+    def __repr__(self):
+        return f"<отложенный модуль {self._name}>"
+
+
+_log = logging.getLogger(__name__)
+K = _LazyModule(__package__ + ".kartoteki")
+MG = _LazyModule(__package__ + ".mosgorsud")
+sudrf = _LazyModule(__package__ + ".sudrf")
+
 FINAL_RE = re.compile(r"удовлетвор|отказано|прекращено|оставлен без рассмотрения|возвращ|вынесено решение|рассмотрено", re.I)
 SUSPEND_RE = re.compile(r"приостановлен", re.I)
 TRANSFER_STATE = "Передано по подсудности"
@@ -34,11 +67,6 @@ def case_label(c):
 
 class NeedsCaptcha(Exception):
     """Для дела неизвестна ссылка на карточку; её нужно один раз найти поиском (с капчей)."""
-
-
-def safe_name(s: str) -> str:
-    s = re.sub(r'[<>:"/\\|?*\n\r\t]+', "-", s or "").strip(" .")
-    return (s or "без названия")[:120]
 
 
 # Расширения файлов, загружаемых с сайтов судов и порталов. Иное расширение из заголовка ответа (например, «.exe»
@@ -87,17 +115,6 @@ def clean_html(body: str) -> str:
                 del t.attrs[attr]
     root = soup.body or soup
     return "".join(str(x) for x in root.contents)
-
-
-def case_folder(c) -> Path:
-    """Папка дела: указанная в карточке (например, существующая папка в OneDrive), иначе —
-    «Папка для дел\Доверитель\Номер дела»."""
-    own = (c["folder"] if "folder" in c.keys() else "") or ""
-    if own and Path(own).exists():
-        return Path(own)
-    p = cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
-    p.mkdir(parents=True, exist_ok=True)
-    return p
 
 
 def suggest_folder(c):
@@ -637,6 +654,35 @@ def _diff_snapshot(old, new, changes, partial=False):
         changes.append((KIND_NUMBER, f"Изменился номер дела: было «{old['number']}», стало «{new['number']}»"))
 
 
+def card_digest(card):
+    """Н18, план 7.7 - ПОДГОТОВКА, в проверке дел не используется (OPT-W5D-01). Контрольная сумма канонических данных
+    карточки, уже извлечённых разбором: реквизиты, сведения всех вкладок, участники, всё движение дела, акты (для
+    актов на вкладке - и сумма их текста), состав вкладок и ссылки на другие инстанции. Не по сырому HTML: вёрстка,
+    счётчики и реклама сайта на сумму не влияют. None - «без изменений» утверждать нельзя: страница неполная
+    (пустые или недоступные вкладки), нет ни вкладок, ни движения, ни сведений.
+
+    Порядок внедрения (раздел 7.7 и рецензия плана С10): только после функции Ф1 (контроль полноты мониторинга);
+    совпадение суммы с сохранённой разрешает пропустить сравнение и запись, но не разбор; полный путь apply_card -
+    не реже раза в сутки и после любой ошибки или неполной проверки; сумма хранится в отдельном столбце, исключённом
+    из синхронизации (W3-A3, W2-E)."""
+    import hashlib
+    import json
+    if card is None or card.empty_tabs or not (card.tabs or card.events or card.info):
+        return None
+    canon = {
+        "number": card.number or "", "uid": card.uid or "", "title": card.title or "",
+        "instance": card.instance or "", "court": card.court_name or "",
+        "info": sorted([str(k), str(v)] for k, v in card.info.items()),
+        "parties": [list(map(str, x)) for x in card.parties],
+        "events": [[e.name, e.date, e.time, e.place, e.result, e.basis, e.note, e.posted] for e in card.events],
+        "acts": [list(map(str, x)) for x in card.acts],
+        "inline": [[n, k, hashlib.sha256((b or "").encode("utf-8")).hexdigest()] for n, k, b in card.inline_acts],
+        "tabs": list(card.tabs), "links": [list(map(str, x)) for x in card.links],
+    }
+    raw = json.dumps(canon, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 MISSING_TAB_LIMIT = 6   # столько проверок подряд вкладка может отсутствовать, прежде чем считаться снятой с сайта
 
 
@@ -651,14 +697,32 @@ def case_result(card):
     return res, date
 
 
-def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
+def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
     """Сохраняет сведения карточки; возвращает список описаний изменений вида «Вид: подробности».
-    В журнал изменение записывается с видом (новое событие, дата заседания, судья, судебный акт и т. д.)."""
+    В журнал изменение записывается с видом (новое событие, дата заседания, судья, судебный акт и т. д.).
+
+    Журнал изменений не отстаёт от базы (OPT-W5D-01, рецензия С1): если после записи событий или сведений дела
+    возникло исключение, изменения, которые уже сохранены в базе (и поэтому не будут найдены повторной проверкой),
+    записываются в журнал до выхода исключения. Несохранённые изменения не записываются: их найдёт следующая
+    проверка, без дублей."""
+    changes, saved = [], [0, False]     # (вид, подробности); [сколько изменений уже отражено в базе, журнал записан]
+    try:
+        return _apply_card(db, c, card, session, download_acts, changes, saved)
+    except BaseException:
+        if not saved[1]:
+            for kind_, text in changes[:saved[0]]:
+                try:
+                    db.add_change(c["id"], text, kind_)
+                except Exception:  # noqa — исходное исключение важнее; журнал - по возможности
+                    break
+        raise
+
+
+def _apply_card(db, c, card, session, download_acts, changes, saved):
     import json
     cid = c["id"]
     # первая загрузка — ещё нет ни событий, ни сохранённых сведений (у обращений в КС РФ движения нет вовсе)
     first_load = db.events_count(cid) == 0 and not (c["site_snapshot"] if "site_snapshot" in c.keys() else None)
-    changes = []       # (вид, подробности)
 
     snap_new = {"info": dict(card.info), "parties": [list(p) for p in card.parties],
                 "acts": [n for n, _k, _b in card.inline_acts] + [n for n, _u in card.acts], "number": card.number,
@@ -695,6 +759,7 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         snap_new["parties"] += [p for p in old_snap.get("parties", []) if tuple(p) not in known]
         snap_new["acts"] += [a for a in old_snap.get("acts", []) if a not in snap_new["acts"]]
     added = _sync_events(db, cid, card, first_load, changes, partial)
+    saved[0] = len(changes)             # события записаны в базу (_sync_events фиксирует транзакцию)
     if first_load and added:
         changes.append((KIND_FIRST, f"Сведения о деле загружены с сайта суда: событий в движении — {added}"
                                     + (f", участников — {len(card.parties)}" if card.parties else "")))
@@ -821,6 +886,7 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         if not first_load:
             changes.append((KIND_STATE, f"Было «{c['state'] or 'не указано'}», стало «{new_state}»"))
     db.update_case_fields(cid, **fields)
+    saved[0] = len(changes)             # сведения дела и снимок карточки записаны
     if not first_load:
         try:
             note = no_hearing_note(db, db.case(cid), card.events, bool(future))
@@ -837,15 +903,34 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
             folder = IB.acts_dir(db, db.case(cid))      # «_ВХОДЯЩИЕ» привязанной папки или папка дела
             path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + ".html")
             import html as _h
-            path.write_text("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
-                            + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>",
-                            encoding="utf-8")
+            data = ("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
+                    + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>").encode("utf-8")
+            # атомарно, как документы mos-gorsud.ru: временный скрытый .part рядом и os.replace с повторами; прерванная
+            # запись не оставляет обрезанного акта, свои давние .part в папке убираются (backlog №3)
+            path = MG._write_atomic(path, data)
             db.add_act(cid, name, key, str(path))
             new_acts.append(path)
             changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))
+
+        def save_failed(name, ex, disk=True):
+            # ошибка по одному акту (диск, разбор текста акта и др.) не прерывает проверку дела: остальные акты,
+            # события и журнал сохраняются, акт не отмечается известным и обрабатывается при следующей проверке
+            # (backlog №2, рецензия С1)
+            if not disk:
+                _log.error("Акт «%s» дела %s не обработан", name, cid, exc_info=ex)
+            msg = _act_save_note(db, cid, name, ex, disk=disk)
+            if msg:
+                changes.append((KIND_ERROR, msg))
+            saved[0] = len(changes)
         for name, key, body in card.inline_acts:
             if not db.act_known(cid, key):
-                save_act(name, key, body, card.url)
+                try:
+                    save_act(name, key, body, card.url)
+                except OSError as ex:
+                    save_failed(name, ex)
+                except Exception as ex:  # noqa — записано в журнал дела и в журнал программы
+                    save_failed(name, ex, disk=False)
+                saved[0] = len(changes)
         for name, url in card.acts:
             if db.act_known(cid, url):
                 continue
@@ -861,10 +946,20 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
                 else:
                     save_act(name, url, sudrf.act_text(session.get(url)), url)
                 _act_fail_clear(db, cid, url)
-            except sudrf.SudrfError as e:
+            except (sudrf.SudrfError, ConnectionError, TimeoutError) as e:   # сайт или вкладка браузера не ответили
                 msg = _act_fail_note(db, cid, url, name, e)
                 if msg:
                     changes.append((KIND_ERROR, msg))
+            except OSError as ex:
+                if type(ex).__module__.split(".")[0] in ("requests", "urllib3"):   # необёрнутая ошибка сети
+                    msg = _act_fail_note(db, cid, url, name, ex)
+                    if msg:
+                        changes.append((KIND_ERROR, msg))
+                else:                   # запись на диск (папка недоступна, нет места, файл занят) - не сбой сайта
+                    save_failed(name, ex)
+            except Exception as ex:  # noqa — разбор текста акта и т. п.: записано в журнал дела и программы
+                save_failed(name, ex, disk=False)
+            saved[0] = len(changes)
         if new_acts and (db.get_setting("inbox_autosort", "1") or "1") == "1":
             own = IB.own_folder(db.case(cid))       # новые акты сразу раскладываются по разделам папки дела
             if own is not None and any(IB.inbox_name() in Path(p).parts for p in new_acts):
@@ -882,6 +977,7 @@ def apply_card(db, c, card: sudrf.CaseCard, session, download_acts=True):
         changes.append((KIND_ERROR, f"Не удалось рассчитать процессуальные сроки: {ex}"))
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
+    saved[1] = True
     try:     # стороны, доверитель и ответчик — по делам с тем же УИД (в отдельных производствах сведения скрыты)
         from . import parties as PT
         PT.share(db, [cid])
@@ -931,6 +1027,30 @@ def _act_fail_note(db, cid, url, name, err, now=None):
                 f"на сайте суда; дальнейшие попытки — раз в {ACT_RETRY_DAYS} дней, без записи в журнал. "
                 "Копию акта можно запросить в суде")
     return None
+
+
+ACT_SAVE_REPEAT_HOURS = 24      # повтор записи о неудачной записи акта на диск в журнал - не чаще
+
+
+def _act_save_note(db, cid, name, err, now=None, disk=True):
+    """Текст для журнала о том, что акт не удалось записать в папку дела (disk) или обработать, или None, если такая
+    запись по этому акту уже есть за последние ACT_SAVE_REPEAT_HOURS часов (проверка идёт несколько раз в день,
+    журнал не засоряется)."""
+    head = f"Не удалось сохранить судебный акт «{name}» в папку дела" if disk else \
+        f"Не удалось обработать судебный акт «{name}»"
+    since = ((now or datetime.now()) - timedelta(hours=ACT_SAVE_REPEAT_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    like = head.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    try:
+        if db.conn.execute("SELECT 1 FROM changes WHERE case_id = ? AND kind = ? AND detected_at >= ? "
+                           "AND description LIKE ? ESCAPE '\\'", (cid, KIND_ERROR, since, like)).fetchone():
+            return None
+    except Exception:  # noqa — при сбое проверки повтора лучше записать лишний раз, чем пропустить
+        pass
+    if not disk:
+        return (f"{head}: {type(err).__name__}: {err}. Сведения о деле обновлены; программа повторит попытку при "
+                "следующей проверке")
+    return (f"{head}: {err}. Сведения о деле обновлены; программа повторит запись акта при следующей проверке. "
+            "Проверьте доступ к папке дела и свободное место на диске")
 
 
 def _event_day(e):
