@@ -667,7 +667,7 @@ def phase_transition(a, plan, env, v):
                         json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["court-monitor"]["command"]
                         == str(env.launcher), 300)
         check("установка переведена на новую раскладку", done and not layout.verify(versions / v["vid1"]),
-              ([p.name for p in env.root.iterdir()] if env.root.exists() else "") + journal(env))
+              str([p.name for p in env.root.iterdir()] if env.root.exists() else "") + "\n" + journal(env))
         servers = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
         check("Claude Desktop: три записи на запускатель, чужая не тронута",
               all(servers[k]["command"] == str(env.launcher) for k in MODES.values())
