@@ -254,19 +254,45 @@ class _FakeMcp:
         self.proc = None
 
 
-def test_close_search_idle(monkeypatch):
-    from courtmon import ui_perf
-    import types
-    mod = types.SimpleNamespace(_mcp=_FakeMcp(idle=5))
-    monkeypatch.setitem(sys.modules, "courtmon.docsearch", mod)
-    assert "оставлен" in ui_perf.close_search_idle(120) and not mod._mcp.closed
-    mod._mcp = _FakeMcp(idle=300, busy=True)
-    assert "идёт запрос" in ui_perf.close_search_idle(120) and not mod._mcp.closed
-    m = mod._mcp = _FakeMcp(idle=300)
+def test_docsearch_close_idle_and_ui_text(monkeypatch):
+    from courtmon import docsearch, ui_perf
+    monkeypatch.setitem(sys.modules, "courtmon.docsearch", docsearch)
+    monkeypatch.setattr(docsearch, "_mcp", _FakeMcp(idle=5))
+    assert docsearch.close_idle(120) == "idle" and not docsearch._mcp.closed
+    assert "оставлен" in ui_perf.close_search_idle(120)
+    monkeypatch.setattr(docsearch, "_mcp", _FakeMcp(idle=300, busy=True))
+    assert docsearch.close_idle(120) == "busy" and not docsearch._mcp.closed
+    m = _FakeMcp(idle=300)
+    monkeypatch.setattr(docsearch, "_mcp", m)
     assert "закрыт" in ui_perf.close_search_idle(120) and m.closed
-    assert "не запущен" in ui_perf.close_search_idle(120)
+    assert docsearch.close_idle(120) == "none"
+    # запрос держит блокировку в другом потоке - не ждём и не закрываем
+    import threading
+    m2 = _FakeMcp(idle=300)
+    monkeypatch.setattr(docsearch, "_mcp", m2)
+    got, release = threading.Event(), threading.Event()
+    th = threading.Thread(target=lambda: (m2.lock.acquire(), got.set(), release.wait(), m2.lock.release()))
+    th.start(); got.wait(2)
+    assert docsearch.close_idle(120) == "busy" and not m2.closed
+    release.set(); th.join(2)
     monkeypatch.delitem(sys.modules, "courtmon.docsearch")
     assert "не запущен" in ui_perf.close_search_idle(120)
+
+
+def test_service_browser_busy_and_next_check(env):
+    from courtmon import service
+    from courtmon.db import Database
+    from courtmon.paths import db_path
+    svc = service.Service(Database(db_path())); svc.timer.stop()
+    assert svc.browser_busy() == ""
+    svc._flags["phonebook"] = True
+    assert svc.browser_busy() == "идёт обновление справочника"
+    svc._flags.clear()
+    svc._portals_chain = ["gas"]
+    assert "личных кабинетов" in svc.browser_busy()
+    svc._portals_chain = []
+    n = svc.seconds_to_next_check()
+    assert n is None or n >= 0
 
 
 def test_close_browser_idle_passes_service_busy(env, monkeypatch):
@@ -285,14 +311,9 @@ def test_close_browser_idle_passes_service_busy(env, monkeypatch):
     t = ui_perf.close_browser_idle(svc)
     assert seen["busy"] == "" and seen["idle_s"] == ui_perf.FREE_IDLE_S
     assert "оставлено" in t and "меньше порога" in t
-    svc._flags["gas"] = True if isinstance(svc._flags, dict) else None
-    if isinstance(svc._flags, dict):
-        ui_perf.close_browser_idle(svc)
-        assert seen["busy"] == "идёт чтение ГАС"
-    else:
-        svc._flags.add("gas")
-        ui_perf.close_browser_idle(svc)
-        assert seen["busy"] == "идёт чтение ГАС"
+    svc._flags["gas"] = True
+    ui_perf.close_browser_idle(svc)
+    assert seen["busy"] == "идёт чтение ГАС"
     monkeypatch.setattr(svc, "busy", lambda: (_ for _ in ()).throw(RuntimeError("x")))
     ui_perf.close_browser_idle(svc)
     assert "не определена" in seen["busy"]

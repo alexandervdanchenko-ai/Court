@@ -1563,6 +1563,21 @@ class Service(QObject):
             target += timedelta(days=1)
         return (target - now).total_seconds()
 
+    def seconds_to_next_check(self):
+        """Секунд до следующей плановой проверки дел или None (для cdp.close_idle(next_job_in=...))."""
+        return self._seconds_to_next_check()
+
+    def browser_busy(self):
+        """Занят ли браузер задачами службы (для cdp.close_idle(busy=...)): причина-строка или "".
+        Вызывается в момент решения; безопасно из любого потока (только чтение флагов)."""
+        if self._portals_chain:
+            return "идёт чтение личных кабинетов"
+        for k, why in (("check", "проверка дел"), ("gas", "чтение ГАС"), ("mos", "чтение личного кабинета"),
+                       ("phonebook", "обновление справочника"), ("sites", "актуализация адресов судов")):
+            if k in self._flags:
+                return "идёт " + why
+        return ""
+
     def _browser_idle_check(self):
         """Раз в 5 минут: передать функции закрытия по простою (контракт W5-B: close_idle(db, busy=..., next_job_in=...)
         в courtmon/cdp.py или courtmon/ego.py), заняты ли браузер задачи программы и когда следующая плановая работа.
@@ -1577,7 +1592,7 @@ class Service(QObject):
         if not callable(fn):
             return False
         def busy():                      # занятость - в момент решения, а не при постановке (задача может ждать)
-            return bool(self._portals_chain) or any(k in self._flags for k in ("check", "gas", "mos", "phonebook", "sites"))
+            return bool(self.browser_busy())
         nxt = self._seconds_to_next_check()
 
         def work():

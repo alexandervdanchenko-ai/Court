@@ -168,48 +168,34 @@ def tasks_text(st) -> str:
 
 # ---------------------------------------------------------------- «Освободить память»
 def service_busy(svc):
-    """Функция занятости браузера задачами службы (как у плановой проверки простоя в service.py): строка-причина
-    или "". При любой неясности - причина (ничего не закрывать)."""
+    """Функция занятости браузера задачами службы для cdp.close_idle: строка-причина или "" (Service.busy и
+    Service.browser_busy). При любой неясности - причина (ничего не закрывать)."""
     def busy():
         try:
             if svc.busy():
                 return "идёт проверка дел или разбор её результатов"
-            if getattr(svc, "_portals_chain", None):
-                return "идёт чтение личных кабинетов"
-            flags = getattr(svc, "_flags", None)
-            if flags is None:
-                return "занятость службы не определена"
-            for k, why in (("check", "проверка дел"), ("gas", "чтение ГАС"), ("mos", "чтение личного кабинета"),
-                           ("phonebook", "обновление справочника"), ("sites", "актуализация адресов судов")):
-                if k in flags:
-                    return "идёт " + why
-            return ""
+            return svc.browser_busy()
         except Exception as ex:  # noqa
             return f"занятость службы не определена: {ex}"
     return busy
 
 
+SEARCH_TEXT = {"none": "Поиск по документам (kensaku-cli): не запущен.",
+               "busy": "Поиск по документам: идёт запрос - оставлен.",
+               "idle": "Поиск по документам: запросы были недавно - оставлен.",
+               "closed": "Поиск по документам: kensaku-cli закрыт (запустится снова при следующем поиске)."}
+
+
 def close_search_idle(idle_s=FREE_IDLE_S):
-    """kensaku-cli окна программы (docsearch): закрыть, если он запущен и без запросов не меньше idle_s. Индексатор
-    Kensaku в трее и kensaku-cli серверов MCP не затрагиваются. Возвращает текст для окна."""
+    """kensaku-cli окна программы: docsearch.close_idle, если модуль поиска уже загружен (иначе kensaku-cli в этом
+    процессе не запускался). Индексатор Kensaku в трее и kensaku-cli серверов MCP не затрагиваются."""
     ds = sys.modules.get("courtmon.docsearch")
-    m = getattr(ds, "_mcp", None) if ds is not None else None
-    if m is None or getattr(m, "proc", None) is None:
-        return "Поиск по документам (kensaku-cli): не запущен."
-    if not m.lock.acquire(blocking=False):
-        return "Поиск по документам: идёт запрос - оставлен."
+    if ds is None:
+        return SEARCH_TEXT["none"]
     try:
-        if m.busy or m.proc is None:
-            return "Поиск по документам: идёт запрос - оставлен."
-        idle = time.time() - (m.last_used or 0)
-        if idle < idle_s:
-            return f"Поиск по документам: последний запрос {int(idle)} с назад - оставлен."
-        m.close()
-        return "Поиск по документам: kensaku-cli закрыт (запустится снова при следующем поиске)."
+        return SEARCH_TEXT.get(ds.close_idle(idle_s), SEARCH_TEXT["none"])
     except Exception as ex:  # noqa
         return f"Поиск по документам: не закрыт ({ex})."
-    finally:
-        m.lock.release()
 
 
 def close_browser_idle(svc, idle_s=FREE_IDLE_S):
@@ -222,7 +208,7 @@ def close_browser_idle(svc, idle_s=FREE_IDLE_S):
         from .db import Database
         from .paths import db_path
         try:
-            nxt = svc._seconds_to_next_check()
+            nxt = svc.seconds_to_next_check()
         except Exception:  # noqa
             nxt = None
         done = cdp.close_idle(Database(db_path()), busy=service_busy(svc), next_job_in=nxt, idle_s=idle_s,
