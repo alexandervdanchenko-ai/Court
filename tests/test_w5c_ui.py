@@ -323,3 +323,24 @@ def test_courts_tab_shows_phonebook_status_before_creation(env, qtbot, qapp):
     qapp.processEvents()
     assert "Справочник обновлён" in t.phonebook_state.text()
     _close(w, qapp)
+
+
+def test_window_start_does_not_import_perf_module(tmp_path):
+    """Раздел «Производительность» (ui_perf, psutil) загружается только с вкладкой «Настройки» (ленивые вкладки W4-A)."""
+    import subprocess
+    code = ("import os, sys\n"
+            "from PySide6.QtWidgets import QApplication\n"
+            "app = QApplication([])\n"
+            "from courtmon.db import Database\n"
+            "from courtmon.paths import db_path\n"
+            "from courtmon.ui_main import MainWindow\n"
+            "w = MainWindow(Database(db_path())); w.svc.timer.stop(); w.show(); app.processEvents()\n"
+            "print('LOADED', sorted(m for m in ('courtmon.ui_perf', 'courtmon.ui_settings', 'psutil') if m in sys.modules))\n"
+            "w.tray.hide()\n"
+            "os._exit(0)\n")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", COURTMON_HOME=str(tmp_path / "home"))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    line = [x for x in r.stdout.splitlines() if x.startswith("LOADED")]
+    assert line, r.stdout + r.stderr
+    assert "courtmon.ui_perf" not in line[0] and "courtmon.ui_settings" not in line[0], line[0]
