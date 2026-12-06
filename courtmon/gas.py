@@ -157,6 +157,31 @@ def chrome(db_or_port=None):
     return Chrome(profile_dir(), port)
 
 
+def _hold(ch, reason):
+    """Признак «вход / подача документов» на время операции: закрытие браузера по простою запрещено."""
+    import contextlib
+    from .cdp import hold
+    key = getattr(ch, "key", None)
+    return hold(key, reason) if key else contextlib.nullcontext()
+
+
+def keep_browser_reason(db):
+    """Причина держать браузер программы открытым по настройкам (для cdp.close_idle(busy=...)) или пустая строка:
+    при чтении ГАС «Правосудие» и личного кабинета «по интервалу» фоновая служба читает порталы, только если окно
+    открыто, - закрытие по простою отключило бы это чтение."""
+    try:
+        from . import blocks
+        if not blocks.block_enabled(db, "portals"):
+            return ""
+    except Exception:  # noqa — блоков нет (старые версии): порталы включены
+        pass
+    if (db.get_setting("portals_mode", "daily") or "daily") == "daily":
+        return ""
+    if db.get_setting("gas_enabled", "1") == "1" or db.get_setting("mos_lk_enabled", "1") == "1":
+        return "чтение ГАС «Правосудие» и личного кабинета по интервалу"
+    return ""
+
+
 def open_site(db=None, cfg=None, status=None):
     """Открыть окно ГАС «Правосудие». При входе по логину и паролю Госуслуг (cfg — см. login_config)
     программа сама заполняет форму входа; одноразовый код вводит пользователь (или программа — если в настройках
@@ -398,10 +423,11 @@ def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
     from .cdp import CdpError
     ch = chrome(port)
     try:
-        if not ch.running():
-            ch.launch(APPEALS_URL)
-        with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
-            return login_loop(t, cfg, status, timeout, stop_at_otp)
+        with _hold(ch, "вход в ГАС «Правосудие»"):
+            if not ch.running():
+                ch.launch(APPEALS_URL)
+            with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
+                return login_loop(t, cfg, status, timeout, stop_at_otp)
     except CdpError as ex:
         return False, f"Нет связи с окном браузера: {ex}"
 
@@ -945,6 +971,11 @@ def fill_letter(db, data, cfg=None, status=None):
     """Заполнение формы «Обращения граждан» в окне ГАС «Правосудие». data: region, court, subject, text,
     response ('email'|'post'), files [пути]. Возвращает перечень выполненного; «!» — что сделать вручную."""
     ch = chrome(db)
+    with _hold(ch, "подача обращения в ГАС «Правосудие»"):
+        return _fill_letter(ch, data, cfg, status)
+
+
+def _fill_letter(ch, data, cfg, status):
     if not ch.running():
         if cfg and cfg.get("method") == "password" and cfg.get("password"):
             ch.launch(APPEALS_URL)
@@ -1038,7 +1069,7 @@ def send_letter(db):
     ch = chrome(db)
     if not ch.running():
         raise RuntimeError("Окно ГАС «Правосудие» закрыто — заполните форму заново.")
-    with ch.tab(LETTERS_URL) as t:
+    with _hold(ch, "подача обращения в ГАС «Правосудие»"), ch.tab(LETTERS_URL) as t:
         if not t.eval("!!document.getElementById('subject') && !!document.getElementById('text').value"):
             raise RuntimeError("Заполненная форма обращения не найдена — заполните её заново.")
         res = t.eval(SEND_JS, timeout=90) or {}

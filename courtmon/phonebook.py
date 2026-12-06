@@ -666,6 +666,189 @@ def due(db, days=None):
     return out
 
 
+# ---------- чтение обычным HTTP-запросом (план оптимизации, раздел 7.5 «Сначала HTTP») ----------
+# Сайты судов sudrf.ru - статические страницы (windows-1251), их не нужно открывать в браузере. Ответ принимается,
+# только если прошёл проверку; при любом признаке отказа (капча, 401/403/429, страница проверки браузера, пустая
+# или неполная страница, неверная кодировка, сбой связи) суд читается прежним путём - во вкладке браузера
+# программы. Непроверенный ответ сохранённые сведения не перезаписывает.
+CAPTCHA_RE = re.compile(r"captcha|капч|я не робот|не робот|введите (?:код|символы|цифры) с (?:картинки|изображения)", re.I)
+BROWSER_CHECK_RE = re.compile(
+    r"проверка браузера|checking (?:your|if the site connection is secure)|just a moment|ddos-guard|ddos_guard|"
+    r"cf-browser-verification|challenge-platform|cf_chl_|__qrator|qrator|servicepipe|enable javascript|"
+    r"включите javascript|включите поддержку javascript|antibot|anti-bot|access denied|доступ (?:запрещ|огранич)", re.I)
+# UTF-8 прочитан как windows-1251 («РџСЂРё…») или как latin-1 («ÐŸÑ€Ð¸…»): три таких пары подряд
+_TRAIL = re.escape(bytes(range(0x80, 0xC0)).decode("cp1251", errors="ignore"))
+MOJIBAKE_RE = re.compile(f"(?:[РС][{_TRAIL}]){{3,}}|(?:[ÐÑ][\x80-\xbf]){{3,}}")
+MIN_TEXT = 200                  # как в browser_fetcher: страница с текстом короче - пустая или неполная
+CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([\w-]+)""", re.I)
+
+
+class HttpRejected(Exception):
+    """Ответ сайта по HTTP не прошёл проверку: причина в .kind (captcha, http_401, http_403, http_429, http_5xx,
+    browser_check, empty, incomplete, encoding, network, redirect)."""
+
+    def __init__(self, kind, detail=""):
+        super().__init__(f"{kind}: {detail}" if detail else kind)
+        self.kind = kind
+
+
+def _charset(headers, body):
+    ct = (headers or {}).get("Content-Type") or (headers or {}).get("content-type") or ""
+    m = re.search(r"charset\s*=\s*[\"']?([\w-]+)", ct, re.I)
+    if m:
+        return m.group(1).lower()
+    m = CHARSET_RE.search(body[:4096] or b"")
+    return m.group(1).decode("ascii", "replace").lower() if m else ""
+
+
+def decode_page(body, headers=None):
+    """Текст страницы по объявленной кодировке (заголовок, meta); без объявления - UTF-8, если файл в ней
+    корректен, иначе windows-1251 (обычная кодировка сайтов sudrf.ru). Неверная кодировка - HttpRejected."""
+    cs = _charset(headers, body)
+    if cs in ("windows-1251", "cp1251", "win-1251", "1251"):
+        cs = "cp1251"
+    text = None
+    if cs:
+        try:
+            text = body.decode(cs)
+        except (LookupError, UnicodeDecodeError):
+            text = None
+    if text is None:
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            text = body.decode("cp1251", errors="replace")
+    bad = text.count("�")
+    if bad > 20 or (bad and bad > len(text) // 200) or MOJIBAKE_RE.search(text):
+        raise HttpRejected("encoding", f"кодировка страницы не распознана ({cs or 'не указана'})")
+    return text
+
+
+def _visible_text(html):
+    t = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", html or "")
+    t = re.sub(r"(?s)<[^>]+>", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def check_response(status, headers, body, url="", final_url=""):
+    """Проверка ответа: текст страницы или HttpRejected. 404/410 - законный ответ «страницы нет» (как в окне
+    браузера: раздел сайта может отсутствовать) - возвращается как есть."""
+    headers = headers or {}
+    if status in (401, 403, 429):
+        raise HttpRejected(f"http_{status}", f"сайт ответил кодом {status}")
+    if status >= 500:
+        raise HttpRejected("http_5xx", f"сайт ответил кодом {status}")
+    if status in (404, 410):
+        return ""
+    if status != 200:
+        raise HttpRejected(f"http_{status}", f"сайт ответил кодом {status}")
+    enc = (headers.get("Content-Encoding") or "").strip().lower()
+    try:
+        expected = int((headers.get("Content-Length") or "").strip()) if enc in ("", "identity") else None
+    except ValueError:
+        expected = None
+    if expected is not None and len(body) < expected:
+        raise HttpRejected("incomplete", f"получено {len(body)} из {expected} байт")
+    if not body or not body.strip():
+        raise HttpRejected("empty", "пустой ответ")
+    host = _host(url)
+    fhost = _host(final_url) if final_url else host
+    if fhost and host and fhost != host and not fhost.endswith("sudrf.ru"):
+        raise HttpRejected("redirect", f"перенаправление на {fhost}")
+    text = decode_page(body, headers)
+    visible = _visible_text(text)
+    low = text[:20000].lower()
+    if BROWSER_CHECK_RE.search(low) and len(visible) < 3000:
+        raise HttpRejected("browser_check", "страница проверки браузера")
+    if CAPTCHA_RE.search(visible) and len(visible) < 3000 and not phones_in(visible):
+        raise HttpRejected("captcha", "сайт запросил капчу")
+    if len(visible) < MIN_TEXT:
+        raise HttpRejected("empty", "страница без текста")
+    if "<body" in low and "</html" not in text[-4000:].lower() and "</body" not in text[-4000:].lower():
+        raise HttpRejected("incomplete", "страница обрывается")
+    return text
+
+
+class HttpFetcher:
+    """fetch(url) -> (html, итоговый адрес) обычным HTTP-запросом с проверкой ответа и прежними паузами между
+    обращениями к одному сайту (sudrf.PAUSE). После первого отказа следующие обращения сразу отказывают (сайт не
+    нагружается, суд читается в браузере). Повторов при 429/503 нет: суд откладывается на чтение в браузере после
+    остальных судов."""
+
+    def __init__(self, session=None, sleep=None, clock=None):
+        import time
+        import requests
+        from .sudrf import PAUSE, TIMEOUT, UA
+        if session is None:
+            session = requests.Session()
+            session.headers.update({"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"})
+        self.s = session
+        self.pause = PAUSE
+        self.timeout = TIMEOUT
+        self.sleep = sleep or time.sleep
+        self.clock = clock or time.time
+        self._last = {}
+        self.rejected = []           # [(адрес, HttpRejected)]
+        self.count = 0
+
+    def reset(self):
+        self.rejected = []
+
+    def __call__(self, url):
+        import requests
+        if self.rejected:
+            raise HttpRejected("skipped", "предыдущий ответ не прошёл проверку")
+        host = _host(url)
+        wait = self.pause - (self.clock() - self._last.get(host, 0))
+        if wait > 0:
+            self.sleep(wait)
+        try:
+            self.count += 1
+            r = self.s.get(url, timeout=self.timeout)
+            body = r.content
+            text = check_response(r.status_code, r.headers, body, url, getattr(r, "url", "") or url)
+        except HttpRejected as ex:
+            self.rejected.append((url, ex))
+            raise
+        except requests.RequestException as ex:
+            err = HttpRejected("network", str(ex)[:200])
+            self.rejected.append((url, err))
+            raise err
+        finally:
+            self._last[host] = self.clock()
+        return text, (getattr(r, "url", "") or url)
+
+
+def _entries_count(data):
+    return len(all_entries(data or {})) if data else 0
+
+
+def http_collect(db, cid, url, judges=(), fetcher=None, say=None):
+    """Сведения о суде по HTTP или None (ответ не прошёл проверку - читать в браузере). Суды г. Москвы (портал
+    mos-gorsud.ru, страницы формируются в браузере) - всегда None. Результат со значительно меньшим числом записей,
+    чем сохранено, тоже не принимается: возможна неполная страница (проверяется в браузере)."""
+    from .mosgorsud import is_mos
+    if not url or is_mos(url):
+        return None, "портал mos-gorsud.ru"
+    f = fetcher or HttpFetcher()
+    f.reset()
+    try:
+        data = collect(f, url, say=say, judges=judges)
+    except HttpRejected as ex:
+        return None, str(ex)
+    except Exception as ex:  # noqa — ошибка разбора или адреса: браузер покажет то же самое или прочитает
+        return None, f"ошибка чтения: {ex}"
+    if f.rejected:
+        return None, str(f.rejected[0][1])
+    if not data["pages"] and not data["header"].get("phones"):
+        return None, "по HTTP не найдено страниц с телефонами"
+    old = load(db, cid)
+    n_old, n_new = _entries_count((old or {}).get("data")), _entries_count(data)
+    if n_old >= 4 and n_new < n_old // 2:
+        return None, f"по HTTP записей {n_new} вместо {n_old}"
+    return data, ""
+
+
 # ---------- чтение через окно браузера ----------
 def browser_fetcher(tab, wait=25):
     import time
@@ -679,17 +862,56 @@ def browser_fetcher(tab, wait=25):
     return fetch
 
 
-def refresh(db, port, courts=None, say=None, launch=False):
+def refresh(db, port, courts=None, say=None, launch=False, http=True, fetcher=None):
     """Обновление справочника для судов [(id, наименование, адрес сайта)] (по умолчанию — все суды с делами).
-    Возвращает (обновлено, ошибок, изменений)."""
-    from .cdp import Chrome
-    from .gas import profile_dir
+    Сначала каждый суд читается обычным HTTP-запросом (http_collect); суды, ответ которых не прошёл проверку, и суды
+    г. Москвы - во вкладке браузера программы, как прежде. Если все суды прочитаны по HTTP, браузер не открывается.
+    http=False - только браузер (прежний порядок). Возвращает (обновлено, ошибок, изменений)."""
     say = say or (lambda _m: None)
-    courts = courts if courts is not None else [(c, n, u) for c, n, u, _ in courts_with_cases(db)]
-    ch = Chrome(profile_dir(), port)
+    courts = list(courts) if courts is not None else [(c, n, u) for c, n, u, _ in courts_with_cases(db)]
+    ok = errors = changed = 0
+    rest = courts
+    if http:
+        rest = []
+        f = fetcher or HttpFetcher()
+        for k, (cid, name, url) in enumerate(courts):
+            if not url or _is_mos_url(url):
+                rest.append((cid, name, url))
+                continue
+            say(f"{k + 1} из {len(courts)}: {name} (обычный запрос)…")
+            data, why = http_collect(db, cid, url, judges_of(db, cid), f,
+                                     say=lambda m, n=name, i=k: say(f"{i + 1} из {len(courts)}: {n} — {m}"))
+            if data is None:
+                rest.append((cid, name, url))
+                say(f"{name}: {why} — будет прочитан в окне браузера")
+                continue
+            changed += len(save(db, cid, data))
+            ok += 1
+    if rest:
+        from .cdp import Chrome
+        from .gas import profile_dir
+        ch = Chrome(profile_dir(), port)
+        if not ch.running() and not launch:
+            if not ok:
+                raise RuntimeError("окно браузера программы не открыто")
+            # прочитанное по HTTP сохранено; остальные суды остаются в очереди (сведения не трогаются)
+            say(f"окно браузера программы не открыто: не прочитано судов — {len(rest)}")
+            errors += len(rest)
+        else:
+            o, e, c = _browser_refresh(db, ch, rest, say)
+            ok, errors, changed = ok + o, errors + e, changed + c
+    db.set_setting("phonebook_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    return ok, errors, changed
+
+
+def _is_mos_url(url):
+    from .mosgorsud import is_mos
+    return is_mos(url)
+
+
+def _browser_refresh(db, ch, courts, say):
+    """Прежний путь: суды во вкладке браузера программы. Возвращает (обновлено, ошибок, изменений)."""
     if not ch.running():
-        if not launch:
-            raise RuntimeError("окно браузера программы не открыто")
         ch.launch("about:blank")
     ok = errors = changed = 0
     found = None
@@ -734,7 +956,6 @@ def refresh(db, port, courts=None, say=None, launch=False):
                         i = len(courts)
                         break
                 i += 1
-    db.set_setting("phonebook_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
     return ok, errors, changed
 
 

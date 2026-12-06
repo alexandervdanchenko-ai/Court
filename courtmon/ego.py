@@ -24,7 +24,7 @@ from pathlib import Path
 
 import requests
 
-from .cdp import CdpError
+from .cdp import PAGE_STATE_JS, CdpError
 
 SPACE = "CourtMonitor"
 IDLE_MINUTES = 20            # после стольких минут без команд мост закрывает вкладки программы и завершается
@@ -69,6 +69,7 @@ const TOKEN = __TOKEN__;
 const SPACE = __SPACE__;
 const IDLE_MS = __IDLE_MS__;
 const STATE = __STATE__;
+const STATE_JS = __STATE_JS__;
 
 const task = await taskSpace(SPACE);
 let last = Date.now();
@@ -157,7 +158,30 @@ const srv = http.createServer(async (req, res) => {
 await new Promise((resolve, reject) => { srv.once("error", reject); srv.listen(PORT, "127.0.0.1", resolve); });
 await fs.writeFile(STATE, JSON.stringify({ port: PORT, space: task.spaceId, started: new Date().toISOString() }), "utf8");
 
-while (!quitting && Date.now() - last < IDLE_MS) await new Promise((r) => setTimeout(r, 1000));
+// Простой: вкладки программы не закрываются, пока пользователь работает в пространстве (фокус) или на вкладке
+// вход, капча, заполненная форма или выбранный файл (план оптимизации, раздел 7.5). Состояние не определилось -
+// как прежде, мост завершается по простою.
+async function keepOpen() {
+  try {
+    for (const p of await task.pages()) {
+      let st = null;
+      try {
+        const r = await p.cdp("Runtime.evaluate", { expression: STATE_JS, returnByValue: true }, { timeout: 10000 });
+        st = r && r.result ? r.result.value : null;
+      } catch {}
+      if (st && (st.focus || st.captcha || st.login || st.form)) return true;
+    }
+  } catch {}
+  return false;
+}
+
+while (!quitting) {
+  if (Date.now() - last >= IDLE_MS) {
+    if (await keepOpen()) last = Date.now();
+    else break;
+  }
+  await new Promise((r) => setTimeout(r, 1000));
+}
 srv.close();
 try { await task.finish({ keep: [] }); } catch {}
 try { await fs.unlink(STATE); } catch {}
@@ -184,7 +208,8 @@ def _free_port():
 def render_bridge(port, token, space=SPACE, idle_ms=IDLE_MINUTES * 60000, state=""):
     """Текст сценария-моста с подставленными значениями (значения - литералы JSON, без кода)."""
     vals = {"__PORT__": str(int(port)), "__TOKEN__": json.dumps(token), "__SPACE__": json.dumps(space, ensure_ascii=False),
-            "__IDLE_MS__": str(int(idle_ms)), "__STATE__": json.dumps(str(state).replace("\\", "/"), ensure_ascii=False)}
+            "__IDLE_MS__": str(int(idle_ms)), "__STATE__": json.dumps(str(state).replace("\\", "/"), ensure_ascii=False),
+            "__STATE_JS__": json.dumps(PAGE_STATE_JS, ensure_ascii=False)}
     js = BRIDGE_JS
     for k, v in vals.items():
         js = js.replace(k, v)
@@ -212,9 +237,17 @@ class Ego:
         except (OSError, ValueError, KeyError, TypeError):
             self.port, self._token = None, None
 
-    def rpc(self, op, timeout=70, **kw):
+    @property
+    def key(self):
+        return ego_key(self.space)
+
+    def rpc(self, op, timeout=70, _activity=True, **kw):
+        """Команда мосту. _activity=False - не отмечать работу программы (проверка связи, осмотр в close_idle)."""
         if not self.port:
             raise CdpError("Браузер ego не подключён.")
+        if _activity and op != "ping":
+            from .cdp import touch
+            touch(self.key)
         try:
             r = requests.post(f"http://127.0.0.1:{self.port}/", json={"token": self._token, "op": op, **kw},
                               timeout=timeout, proxies={"http": None, "https": None})
@@ -285,7 +318,7 @@ class Ego:
         if not self.running():
             return False
         try:
-            self.rpc("quit", timeout=10)
+            self.rpc("quit", timeout=10, _activity=False)
         except CdpError:
             pass
         return True
@@ -323,6 +356,55 @@ class Ego:
                 except CdpError:
                     pass
         return ctx()
+
+
+def ego_key(space=SPACE):
+    return f"ego-{space}"
+
+
+def close_idle(*, idle_s=None, busy=False, next_work_s=None, log=None, bridge=None) -> bool:
+    """Закрытие по простою в ego (план 7.5): только вкладки и пространство задач CourtMonitor - команды мосту
+    «finish» и «quit». Сам ego, другие пространства и вкладки пользователя не затрагиваются, процессы не
+    завершаются. Не закрывается при работе программы (busy, признаки hold в любом процессе, простой меньше
+    порога) и если на любой вкладке пространства фокус, вход, капча, заполненная форма или выбранный файл.
+    Возвращает True, если вкладки закрыты и мост остановлен."""
+    from . import cdp
+    say = log or (lambda _m: None)
+    idle_s = cdp.IDLE_CLOSE_S if idle_s is None else idle_s
+    b = bridge or Ego()
+    if not b.running():
+        return False
+    why = cdp.idle_reason(b.key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
+    if why:
+        say(f"ego: вкладки программы не закрыты: {why}")
+        return False
+    try:
+        pages = b.rpc("pages", timeout=20, _activity=False) or []
+        for p in pages:
+            r = b.rpc("cdp", timeout=20, _activity=False, label=p.get("label"), method="Runtime.evaluate",
+                      params={"expression": PAGE_STATE_JS, "returnByValue": True}, timeout_ms=10000) or {}
+            st = (r.get("result") or {}).get("value")
+            if st is None and cdp._is_blank(p.get("url")):
+                continue
+            why = cdp.page_reason(st)
+            if why:
+                say(f"ego: вкладки программы не закрыты: {why} ({p.get('url', '')[:80]})")
+                return False
+    except CdpError as ex:
+        say(f"ego: вкладки программы не закрыты: {ex}")
+        return False
+    why = cdp.idle_reason(b.key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
+    if why:
+        say(f"ego: вкладки программы не закрыты: {why}")
+        return False
+    try:
+        b.rpc("finish", timeout=30, _activity=False)
+        b.rpc("quit", timeout=10, _activity=False)
+    except CdpError as ex:
+        say(f"ego: {ex}")
+        return False
+    say(f"ego: вкладки и пространство задач {b.space} закрыты после простоя")
+    return True
 
 
 class EgoTab:
