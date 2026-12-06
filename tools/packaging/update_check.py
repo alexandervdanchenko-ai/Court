@@ -61,7 +61,7 @@ results = []
 
 def check(name, ok, detail="", skip=False):
     tag = "ПРОПУСК" if skip else ("OK" if ok else "ОШИБКА")
-    results.append({"check": name, "ok": bool(ok) or skip, "skip": skip, "detail": str(detail)[:1500]})
+    results.append({"check": name, "ok": bool(ok) or skip, "skip": skip, "detail": str(detail)[:4000]})
     print(f"[{tag}] {name}" + (f": {detail}" if detail and (not ok or skip) else ""), flush=True)
     return ok
 
@@ -158,7 +158,7 @@ def sha256(p):
 def make_versions(pkgdir, work):
     """N+1 - собранный пакет; N - та же сборка под номером build-1 (другое имя exe, запускатель отличается
     несколькими байтами в конце файла, чтобы обновление заменяло и запускатель)."""
-    pkgdir, work = Path(pkgdir), Path(work)
+    pkgdir, work = Path(pkgdir).resolve(), Path(work).resolve()   # окно перевода работает в другой папке
     vdirs = [d for d in pkgdir.iterdir() if d.is_dir() and layout.valid_vid(d.name)]
     src = vdirs[0]
     m = layout.load_manifest(src)
@@ -597,6 +597,17 @@ def wait_for(cond, timeout):
     return False
 
 
+def journal(env):
+    """Хвост журнала действий окна (причина, если перевод не выполнен)."""
+    out = []
+    for f in sorted(env.home.glob("Журнал действий*.log")) + sorted(env.home.glob("error.log")):
+        try:
+            out.append(f"--- {f.name}\n" + f.read_text(encoding="utf-8", errors="replace")[-2500:])
+        except OSError:
+            pass
+    return "\n".join(out)
+
+
 def phase_transition(a, plan, env, v):
     from window_exit_check import kill_tree, pipe_command
     print("=== K2.4: переход с 0.68.x при работающих старых серверах", flush=True)
@@ -656,7 +667,7 @@ def phase_transition(a, plan, env, v):
                         json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["court-monitor"]["command"]
                         == str(env.launcher), 300)
         check("установка переведена на новую раскладку", done and not layout.verify(versions / v["vid1"]),
-              [p.name for p in env.root.iterdir()] if env.root.exists() else "")
+              ([p.name for p in env.root.iterdir()] if env.root.exists() else "") + journal(env))
         servers = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
         check("Claude Desktop: три записи на запускатель, чужая не тронута",
               all(servers[k]["command"] == str(env.launcher) for k in MODES.values())
