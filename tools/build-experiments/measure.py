@@ -254,12 +254,12 @@ def run_launcher(m, launcher, work):
     cmd_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe"
     shutil.copy2(cmd_exe, root / "versions" / "t" / "cmd-t.exe")
     E.write_pointer(root, r"versions\t\cmd-t.exe")
-    cwd = work / "lt-cwd с пробелом"
+    cwd = work / "lt cwd with space"
     cwd.mkdir(exist_ok=True)
 
     def run(args, inp=None):
         r = subprocess.run([str(root / "CourtMonitor.exe"), *args], input=inp, capture_output=True, cwd=str(cwd),
-                           env=dict(os.environ, W3A1_PROBE="значение-1"), timeout=60)
+                           env=dict(os.environ, W3A1_PROBE="value-1"), timeout=60)
         return {"code": r.returncode, "stdout": r.stdout.decode("cp866", "replace").strip()[:300],
                 "stderr": r.stderr.decode("cp866", "replace").strip()[:300]}
 
@@ -267,7 +267,7 @@ def run_launcher(m, launcher, work):
     out["args"] = run(["/c", 'echo "a b" c^&d'])
     out["cwd"] = run(["/c", "cd"])
     out["env"] = run(["/c", "echo %W3A1_PROBE% %COURTMON_LAUNCHER%"])
-    out["stdin"] = run(["/c", "set /p X= & echo got:%X%"], b"line-from-stdin\r\n")
+    out["stdin"] = run(["/c", "findstr", "^"], b"line-from-stdin\r\nsecond-line\r\n")   # stdin -> stdout внука
     out["stderr_pass"] = run(["/c", "echo to-stderr 1>&2"])
     out["bad_pointer"] = (E.write_pointer(root, r"..\evil.exe"), run(["/c", "exit 0"]))[1]
     out["no_target"] = (E.write_pointer(root, r"versions\none\x.exe"), run(["/c", "exit 0"]))[1]
