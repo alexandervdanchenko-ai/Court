@@ -483,3 +483,91 @@ def test_flags_are_tokens(svc):
     assert svc._gas_running
     svc._end("gas", tok)
     assert not svc._gas_running
+
+
+def _hang_check(svc, monkeypatch):
+    """Запустить проверку дел и довести её до отметки «зависла» (время исполнителя подменено)."""
+    clock = Clock()
+    svc.checks.clock = clock
+    from courtmon import bot as botmod
+    gate = threading.Event()
+    monkeypatch.setattr(botmod, "run_checks", lambda ids, workers=6, cancel=None: gate.wait(10) and
+                        {"changes": [], "errors": [], "need_card": [], "checked": 0})
+    monkeypatch.setattr(svc, "after_check", lambda res: None)
+    assert svc.run_check([1])
+    assert _wait(lambda: svc.checks.stats()["running"])
+    for _ in range(int(S.TASK_LIMITS["check"][2] // 30) + 1):
+        clock.t += 30
+        svc._watch()
+    assert svc._check_hung()
+    return gate
+
+
+def test_hung_check_alert_repeats_every_3h(svc, monkeypatch):
+    """П1: пока проверка зависла - пропущенные плановые проверки в журнал, оповещение владельцу раз в 3 ч."""
+    alerts, logs = [], []
+    monkeypatch.setattr(svc, "_alert_owner", lambda text: alerts.append(text))
+    from courtmon import bot as botmod
+    monkeypatch.setattr(botmod, "log", lambda text: logs.append(text))
+    gate = _hang_check(svc, monkeypatch)
+    assert len(alerts) == 1                             # первое - от сторожа
+    monkeypatch.setattr(S, "msk_now", lambda: datetime(2026, 12, 7, 13, 5))
+    svc._hung_check_watch(["13:00"])
+    svc._hung_check_watch(["13:00"])
+    assert len(alerts) == 1 and sum("13:00 не выполнена" in x for x in logs) == 1
+    svc._hung_alert_at -= timedelta(hours=3, seconds=1)
+    svc._hung_check_watch(["13:00"])
+    assert len(alerts) == 2 and "13:00" in alerts[1] and "Перезапустите" in alerts[1]
+    gate.set()
+    assert _wait(lambda: not svc._running_check)
+    svc._hung_check_watch([])
+    assert svc._hung_alert_at is None
+
+
+def test_summary_sent_while_check_hung(svc, monkeypatch):
+    """П2: утренняя сводка уходит и при зависшей проверке, с пометкой о зависании."""
+    from courtmon import bot as botmod
+    monkeypatch.setattr(svc, "_alert_owner", lambda text: None)
+    gate = _hang_check(svc, monkeypatch)
+    monkeypatch.setattr(S, "msk_now", lambda: datetime(2026, 12, 7, 8, 5))
+    svc.db.set_setting("check_times", "")
+    svc.db.set_setting("tg_token", "1:x")
+    summaries, sent = [], []
+    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db: summaries.append(1))
+    monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: sent.append(list(notes)) or True)
+    monkeypatch.setattr(svc, "_claim", lambda slot: "won")
+    svc.tick()
+    assert _wait(lambda: summaries and sent)
+    assert sent[0][0].startswith("Проверка дел зависла")
+    gate.set()
+
+
+def test_site_retry_deferred_not_lost(svc, monkeypatch):
+    """П3: повтор после сбоя сайта при занятой обработке прошлой проверки откладывается на 2 минуты."""
+    svc.db.set_setting("check_times", "")
+    svc.db.set_setting("summary_enabled", "0")
+    svc._retry_ids, svc._retry_at = [5, 6], datetime.now() - timedelta(seconds=1)
+    answers = [False, True]
+    got = []
+    monkeypatch.setattr(svc, "run_check", lambda ids, source="": got.append(ids) or answers.pop(0))
+    svc.tick()
+    assert got == [[5, 6]] and svc._retry_ids == [5, 6]
+    assert datetime.now() + timedelta(seconds=90) < svc._retry_at < datetime.now() + timedelta(minutes=3)
+    svc._retry_at = datetime.now() - timedelta(seconds=1)
+    svc.tick()
+    assert got == [[5, 6], [5, 6]] and svc._retry_ids == []
+
+
+def test_manual_check_refusal_text(svc, monkeypatch):
+    """П4: точная причина отказа ручной проверки."""
+    gate = threading.Event()
+    monkeypatch.setattr(svc, "_after_check_long", lambda: gate.wait(5))
+    svc._queue_post_check()
+    assert _wait(lambda: svc._post_busy)
+    assert not svc.run_check([1])
+    assert svc.check_refusal_text().startswith("Идёт разбор результатов прошлой проверки")
+    gate.set()
+    assert _wait(lambda: not svc._post_busy)
+    svc._running_check = True
+    assert svc.check_refusal_text() == "Проверка уже выполняется, дождитесь её окончания."
+    svc._running_check = False

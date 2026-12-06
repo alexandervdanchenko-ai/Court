@@ -318,6 +318,7 @@ class Service(QObject):
         self._incidents_lock = threading.Lock()            # пополняется из потоков исполнителей, читается в окне
         self._post_lock = threading.Lock()                 # обработка после проверки: выполняется / повторить
         self._post_busy = self._post_again = False
+        self._hung_alert_at, self._hung_missed = None, set()
         # откат на два выпуска (план 12.3): task_pools = 0 - каждой задаче свой поток, как раньше (лимиты и сторож
         # остаются); настройка читается при запуске программы
         legacy = db.get_setting("task_pools", "1") == "0"
@@ -447,6 +448,9 @@ class Service(QObject):
         except Exception as ex:  # noqa - таблиц синхронизации нет или база занята: предупреждение не главное
             botmod.log(f"Сводка: предупреждение синхронизации: {ex}")
         notes += self._incidents_snapshot()
+        if self._check_hung():               # сводка уходит и при зависшей проверке - с пометкой (рецензия W5-A, П2)
+            notes.insert(0, "Проверка дел зависла и не завершилась: изменения по делам с её начала не проверены; "
+                            "перезапустите программу на компьютере.")
         return notes
 
     # ---------- бот ----------
@@ -619,6 +623,7 @@ class Service(QObject):
                     "в bot.log).")
             self.status.emit(text)
             self._alert_owner(text)
+            self._hung_alert_at = datetime.now()     # повтор раз в HUNG_ALERT_EVERY, пока проверка не завершится
         limit = TASK_LIMITS["check"][2] + 30 * max(0, len(ids) - 200)     # большой реестр - больше времени
         if not self._submit("check", work, "Проверка дел", on_hung=hung, timeout=limit):
             self._end("check", tok)
@@ -703,6 +708,43 @@ class Service(QObject):
         with self._post_lock:
             busy = self._post_busy
         return busy and not self.long.is_hung("post_check")
+
+    HUNG_ALERT_EVERY = timedelta(hours=3)
+
+    def _check_hung(self):
+        return self._running_check and self.checks.is_hung("check")
+
+    def _hung_check_watch(self, pending=()):
+        """Пока проверка дел отмечена зависшей: каждая пропущенная плановая проверка - в журнал (один раз),
+        владельцу - повтор оповещения раз в 3 часа (рецензия W5-A, П1)."""
+        if not self._check_hung():
+            self._hung_alert_at = None
+            return
+        for t in pending:
+            key = f"{msk_now():%Y-%m-%d} {t}"
+            if key not in self._hung_missed:
+                self._hung_missed.add(key)
+                botmod.log(f"Плановая проверка {t} не выполнена: предыдущая проверка дел зависла и не завершилась")
+        last = getattr(self, "_hung_alert_at", None)
+        if last is None or datetime.now() - last >= self.HUNG_ALERT_EVERY:
+            self._hung_alert_at = datetime.now()
+            missed = sorted(self._hung_missed)
+            self._alert_owner("Проверка дел по-прежнему не завершилась (отмечена как зависшая); плановые проверки не "
+                              "выполняются" + (f" (пропущены: {', '.join(m[-5:] for m in missed[-5:])})" if missed else "")
+                              + ". Перезапустите программу на компьютере.")
+
+    def check_refusal_text(self):
+        """Текст ответа на ручную проверку, которую run_check не запустил (для окна и веб-версии)."""
+        if self._check_hung():
+            return ("Предыдущая проверка дел зависла и ещё не завершилась; новая начнётся после неё. "
+                    "Если это продолжается долго, перезапустите программу.")
+        if self._running_check:
+            return "Проверка уже выполняется, дождитесь её окончания."
+        if self._post_check_blocks():
+            return "Идёт разбор результатов прошлой проверки (папки дел, «Входящие», индекс), повторите через минуту."
+        if lic.is_blocked(self.db):
+            return "Нет действующей подписки: проверка дел недоступна."
+        return "Проверка не запущена: очередь фоновых задач заполнена, повторите через минуту."
 
     def busy(self):
         """Идёт проверка дел или разбор её результатов - перезапускать программу нельзя."""
@@ -1378,11 +1420,14 @@ class Service(QObject):
             self.sync_now()
         if self._retry_ids and self._retry_at and datetime.now() >= self._retry_at and not self._running_check:
             ids, self._retry_ids, self._retry_at = self._retry_ids, [], None
-            self.run_check(ids, source="повтор после сбоя сайта суда")
+            if not self.run_check(ids, source="повтор после сбоя сайта суда"):
+                # идёт разбор результатов прошлой проверки или очередь занята - повтор откладывается, а не теряется
+                self._retry_ids, self._retry_at = ids, datetime.now() + timedelta(minutes=2)
         now = msk_now()
         hm, today = now.strftime("%H:%M"), now.strftime("%Y-%m-%d")
         pending = [t for t in parse_times(setting(self.db, "check_times"))
                    if hm >= t and self.db.get_setting(f"done_check_{t}") != today]
+        self._hung_check_watch(pending)
         if pending and not self._running_check:
             verdict = self._claim(f"check_{today}_{pending[-1].replace(':', '')}")
             if verdict == "lost":            # проверку выполняет другой компьютер
@@ -1406,7 +1451,7 @@ class Service(QObject):
                     self.db.set_setting(f"done_check_{t}", today)
         st = parse_times(setting(self.db, "summary_time"))
         if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
-                and self.db.get_setting("done_summary") != today and not self._running_check \
+                and self.db.get_setting("done_summary") != today and not (self._running_check and not self._check_hung()) \
                 and self._claim(f"summary_{today}") != "wait":
             token = self.token() if self._claim(f"summary_{today}") == "won" else ""
             api = self.tg_api()
