@@ -7,6 +7,9 @@
   - для --mcp дополнительно вызывается list_cases (только чтение) на пустой рабочей папке: проверяется, что база
     создаётся и инструмент отвечает без ошибки (в сборке есть sqlite3 и модули реестра);
   - после закрытия stdin процесс сам завершается с кодом 0 за отведённое время.
+С ключом --window дополнительно запускается окно программы в режиме --smoke-exit (main.py, W4-A): окно
+показывается и программа сама завершается с кодом 0; при сбое выводится error.log (рецензия волн 1-2, G3).
+Включение в задании Packaging - строка в build.yml (контракт для владельца build.yml).
 
 Рабочая папка программы (COURTMON_HOME) - новая временная папка для каждого режима: реальные данные не затрагиваются.
 
@@ -105,13 +108,31 @@ class Session:
             raise Fail(f"процесс не завершился за {self.timeout:.0f} с после закрытия stdin") from None
 
     def kill(self):
-        if self.proc.poll() is None:
-            self.proc.kill()
-            try:
-                self.proc.wait(10)
-            except subprocess.TimeoutExpired:
-                pass
+        kill_tree(self.proc)
         self._err.close()
+
+
+def kill_tree(proc, wait=10):
+    """Завершить процесс и все его дочерние процессы (рецензия волн 1-2, G2): загрузчик PyInstaller или запускатель
+    запускает программу дочерним процессом, и kill одного загрузчика оставил бы её работать (держит файлы временной
+    папки). Без psutil - только сам процесс, как прежде."""
+    if proc.poll() is None:
+        kids = []
+        try:
+            import psutil
+            kids = psutil.Process(proc.pid).children(recursive=True)
+        except Exception:  # noqa - psutil нет или процесс уже завершился
+            pass
+        for k in kids:
+            try:
+                k.kill()
+            except Exception:  # noqa
+                pass
+        proc.kill()
+        try:
+            proc.wait(wait)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def failure_logs(home, mode):
@@ -180,6 +201,38 @@ def check_mode(base_cmd, mode, timeout, keep):
             shutil.rmtree(home, ignore_errors=True)
 
 
+def check_window(base_cmd, timeout, keep):
+    """Окно программы: запуск с --smoke-exit на пустой рабочей папке, ожидание самостоятельного выхода с кодом 0."""
+    home = Path(tempfile.mkdtemp(prefix="courtmon_smoke_window_"))
+    env = dict(os.environ, COURTMON_HOME=str(home), PYTHONIOENCODING="utf-8")
+    err_path = home / "_smoke_window_stderr.txt"
+    t0 = time.monotonic()
+    with open(err_path, "wb") as err:
+        proc = subprocess.Popen(base_cmd + ["--smoke-exit"], stdin=subprocess.DEVNULL, stdout=err, stderr=err,
+                                cwd=str(home), env=env)
+        try:
+            try:
+                code = proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                code = None
+        finally:
+            kill_tree(proc)
+    try:
+        if code == 0:
+            print(f"[OK] окно: --smoke-exit, код 0, {time.monotonic() - t0:.1f} с", flush=True)
+            return True
+        why = f"не завершилось за {timeout:.0f} с" if code is None else f"код завершения {code} (ожидался 0)"
+        print(f"[ОШИБКА] окно: {why}", flush=True)
+        for f in (home / "error.log", err_path):
+            if f.exists() and f.stat().st_size:
+                print(f"--- {f.name} (последние 4000 знаков) ---")
+                print(f.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+        return False
+    finally:
+        if not keep:
+            shutil.rmtree(home, ignore_errors=True)
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):      # вывод в канал (tee) на Windows: кодировка консоли не важна
         try:
@@ -191,6 +244,7 @@ def main(argv=None):
     ap.add_argument("--modes", default=",".join(MODES), help="режимы через запятую (по умолчанию все три)")
     ap.add_argument("--timeout", type=float, default=120.0, help="таймаут ответа и завершения, с (по умолчанию 120)")
     ap.add_argument("--keep", action="store_true", help="не удалять временные рабочие папки")
+    ap.add_argument("--window", action="store_true", help="проверить и запуск окна (--smoke-exit)")
     a = ap.parse_args(argv)
     cmd = list(a.cmd)
     if len(cmd) == 1 and Path(cmd[0]).exists():
@@ -203,6 +257,10 @@ def main(argv=None):
         ap.error(f"неизвестные режимы: {unknown}")
     ok = all([check_mode(cmd, m, a.timeout, a.keep) for m in modes])
     print("Проверка MCP пройдена" if ok else "Проверка MCP НЕ пройдена", flush=True)
+    if a.window:
+        win = check_window(cmd, a.timeout, a.keep)
+        print("Проверка окна пройдена" if win else "Проверка окна НЕ пройдена", flush=True)
+        ok = ok and win
     return 0 if ok else 1
 
 

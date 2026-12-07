@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-import requests
+from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 
 DEFAULT_PORT = 9223
 

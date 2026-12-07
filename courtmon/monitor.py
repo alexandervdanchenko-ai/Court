@@ -965,7 +965,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                     + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>").encode("utf-8")
             # атомарно, как документы mos-gorsud.ru: временный скрытый .part рядом и os.replace с повторами; прерванная
             # запись не оставляет обрезанного акта, свои давние .part в папке убираются (backlog №3)
-            path = MG._write_atomic(path, data)
+            path = MG.write_atomic(path, data)
             db.add_act(cid, name, key, str(path))
             new_acts.append(path)
             changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))

@@ -223,9 +223,11 @@ def _anchor(pid, info, roots, me_name, ctx):
     prof = ctx.get("profile") or ""
     if prof:
         lp = prof.lower()
+        if "profile_norm" not in ctx:          # realpath профиля - один раз на распределение (рецензия волн 1-2, A3)
+            ctx["profile_norm"] = _norm(prof)
         for a in cmd:
             al = a.lower().strip('"')
-            if al.startswith("--user-data-dir=") and (al[16:].strip('"') == lp or _norm(al[16:].strip('"')) == _norm(prof)):
+            if al.startswith("--user-data-dir=") and (al[16:].strip('"') == lp or _norm(al[16:].strip('"')) == ctx["profile_norm"]):
                 return G_BROWSER, True
     if _is_ego(name):
         return G_EGO, True
@@ -411,10 +413,11 @@ def system_commit():
         return None
 
 
-def proc_metrics(proc, uss=True):
+def proc_metrics(proc, uss=True, light=False):
     """Метрики одного процесса (psutil.Process или PID): байты, секунды, штуки. Недоступное на этой ОС или без прав -
     None: private, peak_wset, handles, gdi, user - только Windows; pss, swap - только Linux; uss, pss и swap -
-    дорогой замер, только при uss=True."""
+    дорогой замер, только при uss=True. light=True - только память и процессор (для snapshot окна «Нагрузка»:
+    без ввода-вывода, описателей и GetGuiResources; рецензия волн 1-2, A4)."""
     import psutil
     pr = proc if isinstance(proc, psutil.Process) else psutil.Process(int(proc))
     m = dict.fromkeys(("uss", "pss", "swap", "private", "rss", "peak_wset", "cpu_user", "cpu_system", "read_bytes", "write_bytes",
@@ -438,6 +441,8 @@ def proc_metrics(proc, uss=True):
             m["cpu_user"], m["cpu_system"] = ct.user, ct.system
         except (psutil.AccessDenied, OSError):
             pass
+        if light:
+            return m
         try:
             io = pr.io_counters()
             m["read_bytes"], m["write_bytes"] = io.read_bytes, io.write_bytes
@@ -481,7 +486,7 @@ def _aggregate(items):
     return agg
 
 
-def measure(profile_dir=None, interval=None, mode="normal", uss=None, groups=None):
+def measure(profile_dir=None, interval=None, mode="normal", uss=None, groups=None, light=False):
     """Подробный замер по группам (разделы 8.1-8.3 плана оптимизации).
 
     mode - режим частоты из MODES: определяет окно замера процессора (если interval не задан) и как часто снимается
@@ -489,7 +494,7 @@ def measure(profile_dir=None, interval=None, mode="normal", uss=None, groups=Non
     Результат: {"time", "mode", "uss_measured", "groups": {группа: метрики}, "reference": {G_EGO: метрики},
     "total": сумма по GROUPS (без справочных), "system": {"memory_total", commit_*}}. Метрики группы: count, pids
     и суммы SUM_KEYS (байты, секунды, штуки, cpu_percent - % всей мощности компьютера), peak_wset - наибольший;
-    None - метрика недоступна на этой ОС."""
+    None - метрика недоступна на этой ОС. light=True - только память и процессор (см. proc_metrics)."""
     import psutil
     if mode not in MODES:
         raise ValueError(f"неизвестный режим замера: {mode}")
@@ -512,7 +517,7 @@ def measure(profile_dir=None, interval=None, mode="normal", uss=None, groups=Non
     for pid, (name, pr) in procs.items():
         try:
             cpu = pr.cpu_percent(None) / ncpu
-            m = proc_metrics(pr, uss=full)
+            m = proc_metrics(pr, uss=full, light=light)
         except psutil.Error:
             continue
         m["cpu_percent"] = cpu
@@ -578,7 +583,7 @@ def snapshot(profile_dir=None, interval=1.0, mode=None):
         import psutil  # noqa: F401
     except ImportError:
         return None
-    m = measure(profile_dir, interval=interval, mode=mode or "normal", uss=False)
+    m = measure(profile_dir, interval=interval, mode=mode or "normal", uss=False, light=True)
 
     def tup(a):
         return (a["count"], (a["rss"] or 0) / 2**20, a["cpu_percent"] or 0.0)

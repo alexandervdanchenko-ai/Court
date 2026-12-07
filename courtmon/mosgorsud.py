@@ -542,6 +542,28 @@ def _write_atomic(path: Path, data: bytes) -> Path:
         raise
 
 
+# ---- общая атомарная запись файлов (W6-A, переходящая задача №13): публичные имена для monitor, kad и других модулей.
+# Реализация остаётся в закрытых функциях выше: их подменяют тесты (повторы os.replace, атрибуты Windows), и
+# публичные имена всегда вызывают текущие закрытые - поведение одно для всех вызывающих.
+
+def write_atomic(path: Path, data: bytes) -> Path:
+    """Записать файл целиком атомарно: временный скрытый .part рядом и os.replace с повторами при PermissionError
+    (OneDrive, антивирус, просмотрщик). Частичного файла не остаётся. Возвращает путь сохранённого файла: если
+    целевой файл так и остался занят - «<имя> (2)» и т. д. Ошибка диска - OSError."""
+    return _write_atomic(Path(path), data)
+
+
+def tmp_beside(path: Path):
+    """(открытый на запись файл, путь) временного .part рядом с path для потоковой записи; затем replace_file.
+    При ошибке до замены временный файл удаляет вызывающий код (см. kad.download_doc)."""
+    return _tmp_beside(Path(path))
+
+
+def replace_file(tmp: Path, path: Path) -> Path:
+    """Атомарная замена path временным файлом tmp с повторами; возвращает итоговый путь (см. write_atomic)."""
+    return _replace(Path(tmp), Path(path))
+
+
 def _expected_length(r):
     """Content-Length, если по нему можно проверить полученное: при сжатии (Content-Encoding) requests отдаёт
     распакованные байты, и заголовок их длину не описывает."""
@@ -644,7 +666,7 @@ def download_doc(session, url, folder: Path, name, port=None):
         raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (safe_name(stamp) + (ext or ".pdf"))
-    path = _write_atomic(path, data)    # путь через браузер: данные уже в памяти (base64 из вкладки)
+    path = write_atomic(path, data)     # путь через браузер: данные уже в памяти (base64 из вкладки)
     del data
     from .monitor import mark_downloaded
     mark_downloaded(path, url)

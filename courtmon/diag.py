@@ -9,6 +9,7 @@
 место в коде, обезличенный текст.
 """
 import re
+from pathlib import Path
 
 from .tg_api import scrub as _scrub_token
 
@@ -76,6 +77,53 @@ def send_error_log(db):
     except OSError as ex:
         return False, str(ex)
     return report(db, "error.log", tail)
+
+
+# Журналы серверов MCP (W2-A, PR #18): у каждого сервера свой файл, при 2 МБ прежний переименовывается в *.1;
+# mcp.log пишут и окно (инструменты из веб-версии), и сервер --mcp. Файлы-замки ротации (*.lock) - не журналы.
+MCP_LOGS = ("mcp.log", "mcp-consultant.log", "mcp-flash.log")
+
+
+def mcp_log_files(folder=None):
+    """Все журналы серверов MCP в рабочей папке: известные имена (MCP_LOGS) и любые другие mcp*.log (журналы
+    будущих или прежних версий), каждый - прежняя копия *.1 перед текущим файлом. Только существующие файлы."""
+    if folder is None:
+        from .paths import app_dir
+        folder = app_dir()
+    folder = Path(folder)
+    names = list(MCP_LOGS)
+    try:
+        names += sorted(p.name for p in folder.glob("mcp*.log") if p.name not in MCP_LOGS)
+    except OSError:
+        pass
+    out = []
+    for n in names:
+        for p in (folder / (n + ".1"), folder / n):
+            try:
+                if p.is_file():
+                    out.append(p)
+            except OSError:
+                continue
+    return out
+
+
+def send_mcp_logs(db):
+    """Отправить обезличенные хвосты журналов всех серверов MCP (mcp*.log и *.1), если отправка разрешена.
+    Предел сообщения (8000 знаков) делится между файлами поровну."""
+    if not send_enabled(db):
+        return False, "выключено"
+    files = mcp_log_files()
+    tail = 8000 // max(1, len(files)) - 40
+    parts = []
+    for p in files:
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")[-tail:]
+        except OSError as ex:
+            text = f"(не прочитан: {ex})"
+        parts.append(f"--- {p.name} ---\n{text}")
+    if not parts:
+        return False, "журналов серверов MCP нет"
+    return report(db, "mcp.log", "\n".join(parts))
 
 
 def _version() -> str:

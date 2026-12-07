@@ -8,6 +8,9 @@ from courtmon import datamove as M
 def _setup(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.delenv("COURTMON_HOME", raising=False)
+    # процессы программы на этой машине (сервер MCP, окно из другой рабочей копии) не должны влиять на тест:
+    # проверку процессов тестируют отдельно (tests/test_w5c_ui.py); W6-A, переходящая задача №17
+    monkeypatch.setattr(M, "other_processes", lambda me=None: [])
     src = tmp_path / "OneDrive" / "Документы" / "Мониторинг дел"
     (src / "Дела" / "Иванов").mkdir(parents=True)
     (src / "Резервные копии").mkdir()

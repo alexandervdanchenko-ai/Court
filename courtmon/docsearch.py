@@ -408,18 +408,22 @@ class _Mcp:
     def _watch_idle(self, proc, stop, idle):
         """Сторож простоя одного процесса: закрывает его после idle секунд без запросов. Во время запроса
         блокировка занята - сторож её не ждёт и проверяет снова позже."""
+        floor = 0.05
         while True:
             left = idle - (time.time() - self.last_used)
-            if stop.wait(max(0.05, min(left, idle))):
+            if stop.wait(max(floor, min(left, idle))):
                 return
+            floor = 0.05
             if time.time() - self.last_used < idle:
                 continue
             if not self.lock.acquire(blocking=False):
+                floor = 1.0              # идёт запрос: не опрашивать каждые 50 мс до его конца (рецензия волн 1-2, C2)
                 continue
             try:
                 if stop.is_set() or self.proc is not proc:
                     return
                 if self.busy or time.time() - self.last_used < idle:
+                    floor = 1.0 if self.busy else 0.05
                     continue
                 self.close()
                 return
@@ -608,6 +612,24 @@ def close_idle(idle_s):
         m.lock.release()
 
 
+EXIT_LOCK_WAIT = 5          # при выходе программы: ждать конца текущего поиска не дольше, с (рецензия волн 1-2, C1)
+
+
 def stop():
-    """Закрыть канал к индексу (при выходе из программы). Индексатор в трее продолжает работать."""
-    _mcp.close()
+    """Закрыть канал к индексу (при выходе из программы). Индексатор в трее продолжает работать.
+    Если идёт поиск, его конец ждём не дольше EXIT_LOCK_WAIT секунд (прежде - до конца запроса, до 2 x 60 с), затем
+    процесс kensaku-cli этой программы завершается без ожидания запроса; запрос получает ошибку «служба поиска
+    по документам завершилась». Обычное закрытие (stdin, ожидание выхода) - как прежде."""
+    m = _mcp
+    if m.lock.acquire(timeout=EXIT_LOCK_WAIT):
+        try:
+            m.close()
+        finally:
+            m.lock.release()
+        return
+    proc = m.proc
+    if proc is not None:
+        try:
+            proc.popen.kill()            # только свой дочерний kensaku-cli; поток чтения завершится по концу вывода
+        except Exception:  # noqa - процесс уже завершился
+            pass
