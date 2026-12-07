@@ -76,6 +76,7 @@ def _date(s):
 # Кеш разбора строк для build (вызывается на каждом деле проверки по всему реестру): значения неизменяемые
 # (frozenset), публичные numbers/court_stem/party_tokens возвращают новые объекты, как прежде. Размер кеша ограничен
 # (около 1-2 МБ в худшем случае; на 100-300 делах - сотни записей).
+# Если numbers/court_stem/party_tokens/normalize_uid начнут зависеть от настроек, кеш нужно сбрасывать (рецензия W6-A, Р1).
 @lru_cache(maxsize=2048)
 def _numbers_c(n):
     return frozenset(numbers(n))

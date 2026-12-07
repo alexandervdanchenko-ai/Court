@@ -287,11 +287,17 @@ def apply_pending():
         missing = [k for k, size in a.items() if b.get(k) != size and not k.endswith(".tmp") and k not in skip]
         if missing:
             raise OSError(f"не совпали файлы после копирования: {', '.join(missing[:5])}")
-        if lock is not None:
-            lock.execute("ROLLBACK"); lock.close(); lock = None
         db_file = dst / DB_NAME
         if db_file.exists():
-            rewrite_paths(db_file, src, dst)
+            rewrite_paths(db_file, src, dst)               # новая база: блокировка прежней не мешает
+        # Блокировка прежней базы держится до записи указателя (рецензия W6-A, С2): сервер MCP, запущенный во время
+        # переноса, не может записать в прежнюю базу то, что потом потеряется. Перед записью указателя - повторная
+        # проверка процессов программы: если появились, перенос отменяется, указатель не меняется.
+        others = other_processes()
+        if others:
+            raise OSError("во время переноса запустились другие процессы программы. " + busy_text(others))
+        config_dir().mkdir(parents=True, exist_ok=True)
+        pointer_file().write_text(str(dst), encoding="utf-8")
     except Exception as ex:  # noqa — при любой ошибке программа продолжает работать из прежней папки
         return f"Перенос рабочей папки в {dst} не выполнен: {ex}. Программа работает из прежней папки {src}."
     finally:
@@ -301,8 +307,6 @@ def apply_pending():
             except sqlite3.Error:
                 pass
             lock.close()
-    config_dir().mkdir(parents=True, exist_ok=True)
-    pointer_file().write_text(str(dst), encoding="utf-8")
     left = ""
     try:
         shutil.rmtree(src)

@@ -128,3 +128,38 @@ def test_move_without_db(home):
     M.schedule(src, dst)
     assert "перенесена" in M.apply_pending()
     assert (dst / "Дела" / "Иванов" / "акт.pdf").exists() and not (dst / M.DB_NAME).exists()
+
+
+def test_process_appeared_during_move_cancels(home, monkeypatch):
+    """Рецензия W6-A, С2: перед записью указателя процессы программы проверяются повторно; появился сервер MCP -
+    перенос отменяется, указатель не меняется, прежняя папка остаётся."""
+    src, dst = home
+    seq = iter([[], [(4242, "mcp")]])
+    monkeypatch.setattr(M, "other_processes", lambda me=None: next(seq, [(4242, "mcp")]))
+    M.schedule(src, dst)
+    msg = M.apply_pending()
+    assert "не выполнен" in msg and "серверы для Claude Desktop" in msg, msg
+    assert not M.pointer_file().exists() and (src / M.DB_NAME).exists()
+
+
+def test_old_db_locked_until_pointer_written(home, monkeypatch):
+    """Запись в прежнюю базу невозможна и после копирования - до записи указателя включительно."""
+    src, dst = home
+    seen = []
+    real = M.pointer_file
+
+    def pointer():
+        w = sqlite3.connect(src / M.DB_NAME, timeout=0.2)
+        try:
+            w.execute("INSERT INTO settings VALUES ('late2', '1')")
+            w.commit()
+            seen.append("записано")
+        except sqlite3.OperationalError:
+            seen.append("заблокировано")
+        finally:
+            w.close()
+        return real()
+    M.schedule(src, dst)
+    monkeypatch.setattr(M, "pointer_file", pointer)
+    assert "перенесена" in M.apply_pending()
+    assert seen and set(seen) == {"заблокировано"}
