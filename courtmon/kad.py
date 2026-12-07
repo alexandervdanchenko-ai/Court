@@ -198,11 +198,18 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
 
     TODO(сверка на живом сайте): селекторы READY_JS/CAPTCHA_JS и момент готовности карточки и календаря
     нужно проверить на kad.arbitr.ru в будний день - разметка здесь предполагаемая."""
-    from .cdp import Chrome
+    from .cdp import Chrome, hold
     from .gas import profile_dir
-    ch = Chrome(profile_dir(), port)
-    if not port or not ch.running():
+    if not port:
         return None
+    ch = Chrome(profile_dir(), port)
+    if not ch.running():
+        # окно могло быть закрыто по простою (cdp.close_idle): открывается снова, как для mos-gorsud.ru
+        # (mosgorsud.fetch); проверку браузера и капчу по-прежнему проходит только человек
+        try:
+            ch.launch("about:blank", minimized=True)      # фоновая проверка: окно не поверх работы пользователя
+        except Exception:  # noqa - браузер не открылся: как прежде, «нужно окно браузера»
+            return None
     with ch.background_tab() as tab:
         tab.navigate(url, timeout=timeout)
         ok = tab.wait(READY_JS, 30)
@@ -212,7 +219,8 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
         captcha = tab.eval(CAPTCHA_JS)
     if not captcha:
         return html
-    with ch.tab(url, url) as t:                 # проверку браузера/капчу проходит только человек
+    # проверку браузера/капчу проходит только человек; пока она идёт, браузер не закрывается по простою
+    with hold(ch.key, "проверка браузера КАД"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
         if t.wait(READY_JS, visible_wait):
             return _with_chrono(t, t.eval("document.documentElement.outerHTML", timeout=30) or "")
@@ -502,18 +510,50 @@ class _Empty:
 
 
 # ---------------------------------------------------------------- скачивание акта
+# Акт КАД отдаётся только сеансу окна браузера (проверка браузера и капча КАД проходятся человеком, их обход не
+# допускается), поэтому файл читается запросом fetch внутри вкладки. Чтобы программа не держала в памяти весь файл
+# и его base64 (прежде: строка base64 в JSON ответа протокола, её разбор и раскодированная копия - около четырёх
+# размеров файла сразу), файл остаётся в памяти вкладки и передаётся порциями ACT_CHUNK во временный файл рядом с
+# целевым (скрытый .part, как mosgorsud.download_doc); целевой файл появляется только после полного получения
+# (os.replace с повторами). Свои давние .part в папке убираются.
+ACT_CHUNK = 1024 * 1024            # порция передачи из вкладки, байт (base64 - около 1,4 МБ на одно обращение)
+ACT_MAX = 512 * 1024 * 1024        # больше - не акт; защита от бесконечной передачи
+
+FETCH_KEEP_JS = r"""(async (u, k) => {
+  try {
+    const r = await fetch(u, {credentials: 'include'});
+    if (!r.ok) return {error: r.status};
+    const b = new Uint8Array(await r.arrayBuffer());
+    (window.__cmActs = window.__cmActs || {})[k] = b;
+    const h = b.subarray(0, 256); let s = '';
+    for (let i = 0; i < h.length; i++) s += String.fromCharCode(h[i]);
+    return {size: b.length, type: r.headers.get('content-type') || '', head: btoa(s)};
+  } catch (e) { return {error: String(e)}; }
+})"""
+CHUNK_JS = r"""((k, o, n) => {
+  const b = (window.__cmActs || {})[k]; if (!b) return null;
+  const c = b.subarray(o, o + n); let s = '';
+  for (let i = 0; i < c.length; i += 32768) s += String.fromCharCode.apply(null, c.subarray(i, i + 32768));
+  return btoa(s);
+})"""
+DROP_JS = "((k) => { if (window.__cmActs) delete window.__cmActs[k]; return true; })"
+
+
 def download_act(session, act: "ArbAct", folder, port=None):
-    """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ»). Повторяет приём mosgorsud.download_doc: сначала
-    обычный запрос, затем - загрузка через окно браузера программы (fetch с credentials).
+    """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ») через окно браузера программы (fetch с credentials внутри
+    вкладки КАД). Файл передаётся из вкладки порциями во временный файл и появляется под своим именем только
+    целиком (см. выше). Ошибка записи на диск - OSError, как прежде. Возвращает путь сохранённого файла (если
+    целевой файл занят другой программой - «<имя> (2)», см. mosgorsud._replace).
 
     TODO(сверка на живом сайте): ссылки на PDF в КАД отдаются только с валидной сессией браузера -
     проверить, что загрузка через окно браузера работает на живых документах."""
     from pathlib import Path
     from datetime import datetime
-    from .monitor import safe_name, mark_downloaded, safe_ext
+    from .monitor import safe_name, mark_downloaded
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    data, ext = None, ".pdf"
+    dest = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {act.name} {act.date}") + ".pdf")
+    path = None
     why = "нужно окно браузера программы"
     if port:
         from .cdp import Chrome
@@ -521,26 +561,25 @@ def download_act(session, act: "ArbAct", folder, port=None):
         ch = Chrome(profile_dir(), port)
         if ch.running():
             with ch.background_tab(BASE + "/") as tab:
-                tab.wait("document.readyState === 'complete'", 20)
+                # fetch с куки КАД - только со страницы КАД (не с about:blank новой вкладки, пока адрес не открылся)
+                tab.wait(_ready_on(BASE), 20)
                 for u in pdf_candidates(act.url):
-                    data, why2 = _fetch_pdf(tab, u)
-                    if data:
+                    path, why2 = _fetch_pdf_to(tab, u, dest)
+                    if path:
                         break
                     why = why2 or why
                     if why2 == "html" and u == act.url:      # страница-просмотрщик: ссылка на сам PDF в ней
                         page = _fetch_text(tab, u)
                         for inner in _pdf_links_in_html(page):
-                            data, why2 = _fetch_pdf(tab, inner)
-                            if data:
+                            path, why2 = _fetch_pdf_to(tab, inner, dest)
+                            if path:
                                 break
-                        if data:
+                        if path:
                             break
-    if data is None:
+    if path is None:
         if why == "html":
             why = "КАД вернул страницу вместо PDF - возможно, нужна проверка браузера в окне программы"
         raise KadError(f"не удалось скачать акт «{act.name}» ({why})")
-    path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {act.name} {act.date}") + ext)
-    path.write_bytes(data)
     mark_downloaded(path, act.url)
     return path
 
@@ -567,22 +606,62 @@ def _fetch_text(tab, url):
     return tab.eval(js, timeout=60) or ""
 
 
-def _fetch_pdf(tab, url):
-    """(данные, причина неудачи) - файл через окно браузера (сессия и куки КАД). Принимается только PDF."""
+def _ready_on(base):
+    import json
+    return f"location.origin === {json.dumps(base.rstrip('/'))} && document.readyState === 'complete'"
+
+
+def _not_pdf(head, ctype):
+    return "html" if head[:200].lstrip().lower().startswith((b"<!doctype", b"<html")) or "html" in (ctype or "") \
+        else "не PDF"
+
+
+def _fetch_pdf_to(tab, url, dest):
+    """(путь, причина неудачи): файл через окно браузера (сессия и куки КАД) порциями во временный файл рядом с
+    dest и os.replace. Принимается только PDF полной заявленной длины. Ошибки диска - OSError."""
     import base64
     import json
-    js = ("(async () => { try { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
-          " const b = new Uint8Array(await r.arrayBuffer()); let s = '';"
-          " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
-          " return {data: btoa(s), type: r.headers.get('content-type') || ''}; } catch (e) { return {error: String(e)}; } })()"
-          ) % json.dumps(url)
-    res = tab.eval(js, timeout=120) or {}
-    if res.get("error"):
-        return None, f"ответ сайта: {res['error']}"
-    raw = base64.b64decode(res.get("data") or "")
-    if raw[:5] == b"%PDF-":
-        return raw, ""
-    return None, "html" if raw[:200].lstrip().lower().startswith((b"<!doctype", b"<html")) or "html" in res.get("type", "") else "не PDF"
+    import secrets
+    from . import mosgorsud as MG
+    k = secrets.token_hex(8)
+    res = tab.eval(f"{FETCH_KEEP_JS}({json.dumps(url)}, {json.dumps(k)})", timeout=120) or {}
+    try:
+        if res.get("error"):
+            return None, f"ответ сайта: {res['error']}"
+        head = base64.b64decode(res.get("head") or "")
+        if head[:5] != b"%PDF-":
+            return None, _not_pdf(head, res.get("type", ""))
+        size = int(res.get("size") or 0)
+        if size <= 0 or size > ACT_MAX:
+            return None, f"неверный размер файла: {size}"
+        f, tmp = MG.tmp_beside(dest)            # OSError (диск) - вызывающему коду, как прежде
+        done = 0
+        try:
+            with f:
+                while done < size:
+                    b64 = tab.eval(f"{CHUNK_JS}({json.dumps(k)}, {done}, {ACT_CHUNK})", timeout=60)
+                    if not b64:
+                        break
+                    chunk = base64.b64decode(b64)
+                    del b64
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    del chunk
+            if done != size:
+                MG._unlink(tmp)
+                return None, f"файл получен из окна браузера не полностью: {done} из {size} байт"
+            return MG.replace_file(tmp, dest), ""
+        except BaseException:
+            MG._unlink(tmp)
+            raise
+    finally:
+        if res.get("size") is not None:
+            try:
+                tab.eval(f"{DROP_JS}({json.dumps(k)})", timeout=20)
+            except Exception:  # noqa - вкладка закрывается после скачивания, память вкладки освободится
+                pass
 
 
 # ---------------------------------------------------------------- сопоставление заседаний и актов

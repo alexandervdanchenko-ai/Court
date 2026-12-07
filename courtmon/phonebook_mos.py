@@ -20,10 +20,15 @@
 import re
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
-
 from . import phonebook as PB
 from .mosgorsud import BASE, court_path, is_mos
+
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 SECTIONS = ["info/contacts", "contacts", "info", "info/structure", "info/structure/judges",
             "info/structure/judges-assistant", "structure", "structure/judges", "structure/judges-assistant"]

@@ -1,16 +1,16 @@
 """Выгрузка реестра дел и журнала изменений в Excel."""
 from pathlib import Path
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
+# openpyxl загружается при первой выгрузке (план 2.3, Н15, W4-B)
 
 FONT = "Times New Roman"
-THIN = Side(style="thin", color="999999")
-BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
 
 def _sheet(wb, title, headers, rows, widths):
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    thin = Side(style="thin", color="999999")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
     ws = wb.create_sheet(title)
     ws.append(headers)
     for r in rows:
@@ -23,7 +23,7 @@ def _sheet(wb, title, headers, rows, widths):
         ws.column_dimensions[get_column_letter(c)].width = widths[c - 1]
     for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=len(headers)):
         for cell in row:
-            cell.border = BORDER
+            cell.border = border
             if cell.row > 1:
                 cell.font = Font(name=FONT, size=11)
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
@@ -33,6 +33,7 @@ def _sheet(wb, title, headers, rows, widths):
 
 
 def export(db, path: Path):
+    from openpyxl import Workbook
     wb = Workbook()
     wb.remove(wb.active)
     cases = db.cases()

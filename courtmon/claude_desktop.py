@@ -41,9 +41,11 @@ def config_paths():
 
 
 def server_entry():
-    """Команда запуска сервера: собранная программа — CourtMonitor.exe --mcp; из исходников — python main.py --mcp."""
+    """Команда запуска сервера: собранная программа — CourtMonitor.exe --mcp (в новой раскладке - постоянный
+    запускатель, не exe версии: запись не должна меняться при обновлении); из исходников — python main.py --mcp."""
     if getattr(sys, "frozen", False):
-        return {"command": sys.executable, "args": ["--mcp"]}
+        from .paths import external_path
+        return {"command": str(external_path()), "args": ["--mcp"]}
     main = Path(__file__).resolve().parent.parent / "main.py"
     return {"command": sys.executable, "args": [str(main), "--mcp"]}
 
@@ -85,6 +87,41 @@ def install(paths=None, entry=None):
             path.with_suffix(".json.bak").write_bytes(path.read_bytes())
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         done.append(path)
+    return done
+
+
+def retarget(paths=None):
+    """После установки новой раскладки: записи программы, которые уже есть (на прежний exe), переводятся на
+    запускатель. Если записей нет (коннекторы не подключались), ничего не добавляется. Возвращает изменённые файлы."""
+    out = []
+    for path in paths or config_paths():
+        try:
+            servers = _load(path).get("mcpServers") or {}
+        except Exception:  # noqa - чужой или повреждённый файл не трогается
+            continue
+        if any(k in servers for k in KEYS):
+            out += install([path])
+    return out
+
+
+def remove_pointing_to(command, paths=None):
+    """При удалении программы: снять только свои записи, команда которых - этот файл (другие установки и чужие
+    коннекторы не трогаются). Возвращает изменённые файлы."""
+    done = []
+    target = os.path.normcase(os.path.abspath(str(command)))
+    for path in paths or config_paths():
+        try:
+            data = _load(path)
+        except Exception:  # noqa
+            continue
+        servers = data.get("mcpServers") or {}
+        mine = [k for k in KEYS if isinstance(servers.get(k), dict) and
+                os.path.normcase(os.path.abspath(str(servers[k].get("command") or ""))) == target]
+        if mine:
+            for k in mine:
+                servers.pop(k, None)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            done.append(path)
     return done
 
 

@@ -1,5 +1,8 @@
 """Локальная база данных SQLite."""
 import sqlite3
+import threading
+import time
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -339,12 +342,191 @@ def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+# Учёт подключений, открытых в задаче исполнителя фоновой службы (service.TaskPool): в Python 3.12 подключение
+# sqlite3 после execute входит в цикл ссылок и закрывается только сборщиком мусора; если задача оставила
+# незафиксированную транзакцию, блокировка записи держалась бы до сборки. Исполнитель по этому списку проверяет
+# после задачи, не осталось ли таких подключений (contract W5-A, OPT-W5A-02).
+opened = threading.local()
+
+
+class _Conn(sqlite3.Connection):
+    """Подключение программы; подкласс - только ради слабых ссылок (у sqlite3.Connection их нет)."""
+
+
+# ---------------------------------------------------------------- версия схемы (план 7.1 «Совместимость», W3-A3)
+# Номер схемы базы - PRAGMA user_version (заголовок файла, читается без обращения к таблицам). Миграции в пределах
+# одного цикла обновления только расширяющие (новые таблицы и столбцы): процесс прежней версии (сервер Claude
+# Desktop, запущенный до обновления) продолжает работать с базой, которую уже изменила новая версия. Если миграция
+# всё же несовместима со старым кодом, новая версия поднимает «наименьшую совместимую версию кода»
+# (settings.db_schema_min_reader): прежний процесс, встретив такую базу, не пишет в неё, а завершается с записью
+# в журнал (сервер MCP - код SCHEMA_EXIT_CODE; Claude Desktop затем запускает его заново через запускатель - уже
+# новую версию). Версии кода без проверки (0.68.x и ранее) соответствует схема 1.
+SCHEMA_VERSION = 1           # схема, которую создаёт и понимает этот код
+SCHEMA_MIN_READER = 1        # наименьшая версия кода (схемы), которой можно работать с базой этой схемы
+MIN_READER_KEY = "db_schema_min_reader"
+SCHEMA_EXIT_CODE = 75        # контролируемый выход процесса из-за более новой несовместимой базы (не сбой запуска)
+SCHEMA_RECHECK = 5.0         # с: как часто долгоживущее соединение сверяет версию схемы
+ON_INCOMPATIBLE = []         # дополнительные обработчики: fn(found, min_reader) (по умолчанию - журнал и выход MCP)
+_incompatible_seen = []
+
+
+class SchemaTooNewError(RuntimeError):
+    """База изменена более новой версией программы несовместимо с этим кодом: работа с ней прекращается."""
+
+
+def read_schema(conn):
+    """(версия схемы, наименьшая совместимая версия кода) базы; (0, 0) - база без отметки (до W3-A3 или новая)."""
+    version = sqlite3.Connection.execute(conn, "PRAGMA user_version").fetchone()[0]
+    if not version:
+        return 0, 0
+    try:
+        row = sqlite3.Connection.execute(conn, "SELECT value FROM settings WHERE key = ?", (MIN_READER_KEY,)).fetchone()
+        min_reader = int(row[0]) if row and row[0] else 1
+    except (sqlite3.Error, ValueError, TypeError):
+        min_reader = 1
+    return int(version), min_reader
+
+
+def schema_compatible(version, min_reader, code=SCHEMA_VERSION) -> bool:
+    """Может ли код схемы code работать с базой (version, min_reader)."""
+    return version <= code or min_reader <= code
+
+
+def schema_of_file(path):
+    """Версия схемы файла базы без миграций и без изменения файла: (version, min_reader) или None (файла нет)."""
+    path = Path(path)
+    if not path.exists():
+        return None
+    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=30)
+    try:
+        return read_schema(con)
+    finally:
+        con.close()
+
+
+def _mcp_mode() -> bool:
+    import sys
+    return any(a in ("--mcp", "--mcp-consultant", "--mcp-flash") for a in sys.argv[1:])
+
+
+def _incompatible(found, min_reader):
+    """Более новая несовместимая база: запись в журнал (один раз на процесс) и контролируемое завершение сервера
+    MCP. Возвращает исключение для вызывающего (операция с базой не выполняется)."""
+    text = (f"База данных изменена более новой версией программы (схема {found}, нужна версия кода не ниже "
+            f"{min_reader}); эта версия понимает схему до {SCHEMA_VERSION}. Работа с базой прекращена, чтобы не "
+            "повредить данные. Перезапустите программу (будет запущена новая версия) или восстановите базу из копии "
+            "«перед обновлением».")
+    if not _incompatible_seen:
+        _incompatible_seen.append(found)
+        try:
+            from . import actionlog
+            actionlog.record(text)
+        except Exception:  # noqa - журнал не должен мешать
+            pass
+        import sys
+        try:
+            print(text, file=sys.stderr, flush=True)     # сервер MCP: stderr уходит в его журнал (mcp*.log)
+        except Exception:  # noqa
+            pass
+        for fn in list(ON_INCOMPATIBLE):
+            try:
+                fn(found, min_reader)
+            except Exception:  # noqa
+                pass
+        if _mcp_mode() and not ON_INCOMPATIBLE:
+            # ответ на текущий вызов успевает уйти в канал; затем процесс завершается (данные не пишутся)
+            import os
+            import threading
+            t = threading.Timer(1.0, os._exit, (SCHEMA_EXIT_CODE,))
+            t.daemon = True
+            t.start()
+    return SchemaTooNewError(text)
+
+
+_CONNS = weakref.WeakSet()       # открытые соединения процесса (ожидание записи перед выходом с передачей работы)
+
+
+def pending_writes(exclude=None) -> int:
+    """Сколько соединений этого процесса сейчас внутри незавершённой записи (открытая транзакция)."""
+    n = 0
+    for c in list(_CONNS):
+        if c is exclude:
+            continue
+        try:
+            n += bool(c.in_transaction)
+        except sqlite3.ProgrammingError:          # соединение закрыто
+            pass
+    return n
+
+
+def wait_writes(timeout=2.0, exclude=None) -> int:
+    """Ограниченное ожидание завершения записи фоновых потоков (рецензия W3-A2, Р6): до timeout секунд, пока ни одно
+    соединение (кроме exclude) не находится внутри транзакции. Возвращает число незавершённых записей (0 - все
+    завершены); незавершённая транзакция при выходе откатывается SQLite целиком (база не повреждается)."""
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        n = pending_writes(exclude)
+        if not n or time.monotonic() >= deadline:
+            return n
+        time.sleep(0.05)
+
+
+class _Connection(_Conn):
+    """Соединение, которое раз в SCHEMA_RECHECK секунд сверяет версию схемы: долгоживущее соединение (сервер MCP
+    держит его, пока работает) узнаёт о несовместимой миграции новой версии и не пишет в базу по старым правилам."""
+    _schema_at = 0.0
+    _schema_seen = 0
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        _CONNS.add(self)
+
+    def _guard(self):
+        import time
+        t = time.monotonic()
+        if t - self._schema_at < SCHEMA_RECHECK:
+            return
+        self._schema_at = t
+        try:
+            version = sqlite3.Connection.execute(self, "PRAGMA user_version").fetchone()[0]
+        except sqlite3.Error:
+            return
+        if version <= SCHEMA_VERSION or version == self._schema_seen:
+            return
+        found, min_reader = read_schema(self)
+        if schema_compatible(found, min_reader):
+            self._schema_seen = version
+            return
+        self._schema_at = 0.0                       # и все следующие операции - отказ
+        raise _incompatible(found, min_reader)
+
+    def execute(self, *a, **kw):
+        self._guard()
+        return super().execute(*a, **kw)
+
+    def executemany(self, *a, **kw):
+        self._guard()
+        return super().executemany(*a, **kw)
+
+    def executescript(self, *a, **kw):
+        self._guard()
+        return super().executescript(*a, **kw)
+
+
 class Database:
     def __init__(self, path: Path):
         # программа, бот и фоновые проверки работают с базой одновременно — ждём освобождения до 30 с
         self.path = Path(path)
-        self.conn = sqlite3.connect(str(path), timeout=30)
+        self.conn = sqlite3.connect(str(path), timeout=30, factory=_Connection)
+        track = getattr(opened, "conns", None)
+        if track is not None:
+            track.append(weakref.ref(self.conn))
         self.conn.row_factory = sqlite3.Row
+        found, min_reader = read_schema(self.conn)     # до любых изменений: более новая несовместимая база - отказ
+        if not schema_compatible(found, min_reader):
+            self.conn.close()
+            raise _incompatible(found, min_reader)
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA busy_timeout = 30000")
         # журнал WAL: чтение (окно программы, бот) не ждёт завершения записи (проверка дел).
@@ -355,21 +537,55 @@ class Database:
                 self.conn.execute("PRAGMA journal_mode = WAL")
             except sqlite3.OperationalError:
                 pass
-        self.conn.executescript(SCHEMA)
-        if self.conn.execute("SELECT COUNT(*) FROM courts").fetchone()[0] == 0:
-            self.conn.executemany(
-                "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
-            )
-        self._migrate()
-        self._migrate_mos()
-        from . import sync
-        sync.install(self.conn)        # служебные таблицы и триггеры синхронизации (работают, только если она включена)
+        self._migrate_all()
         from . import secretstore
         try:
             secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
         except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
             pass
+        self._stamp_schema(found)
         self.conn.commit()
+
+    RACE_ERRORS = ("duplicate column", "already exists", "unique constraint failed: courts.name", "database is locked")
+
+    def _migrate_all(self):
+        """Схема, начальный справочник судов, миграции и служебные таблицы синхронизации. Окно и три сервера MCP
+        (после обновления или при первом запуске) могут открыть базу одновременно: каждый шаг проверяет наличие
+        таблицы, столбца, записей перед изменением, а гонку (другой процесс успел между проверкой и изменением;
+        взаимная блокировка двух писателей новой базы) разрешает повтор всего прохода - он идемпотентен."""
+        from . import sync
+        for attempt in range(5):
+            try:
+                self.conn.executescript(SCHEMA)
+                if self.conn.execute("SELECT COUNT(*) FROM courts").fetchone()[0] == 0:
+                    self.conn.executemany(
+                        "INSERT INTO courts(name, region, platform, url) VALUES (?,?,?,?)", seed()
+                    )
+                self._migrate()
+                self._migrate_mos()
+                sync.install(self.conn)   # служебные таблицы и триггеры синхронизации (работают, только если она включена)
+                return
+            except (sqlite3.OperationalError, sqlite3.IntegrityError) as ex:
+                text = str(ex).lower()
+                if attempt == 4 or not any(e in text for e in self.RACE_ERRORS):
+                    raise
+                self.conn.rollback()
+                time.sleep(0.2 * (attempt + 1))
+
+    def _stamp_schema(self, found):
+        """Отметка версии схемы после миграций (в той же транзакции): номер только растёт, наименьшая совместимая
+        версия кода - тоже; более новая совместимая база не понижается."""
+        if found >= SCHEMA_VERSION:
+            return
+        row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (MIN_READER_KEY,)).fetchone()
+        try:
+            have = int(row[0]) if row and row[0] else 0
+        except ValueError:
+            have = 0
+        if SCHEMA_MIN_READER > have:
+            self.conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
+                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (MIN_READER_KEY, str(SCHEMA_MIN_READER)))
+        self.conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
 
     MOS_PORTAL = ("(name LIKE '%районный суд%' AND name NOT LIKE '%военн%') OR name = 'Московский городской суд'")
 

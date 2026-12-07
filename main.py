@@ -1,6 +1,32 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+from courtmon import layout as _layout
+
+# новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
+# папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
+_layout.hold_version()
+
+if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
+    # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
+    # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается
+    from courtmon import claude_desktop as _cd
+    _mode = "--after-install" if "--after-install" in sys.argv else "--before-uninstall"
+    try:
+        _cfg = [str(p) for p in _cd.config_paths()]
+        _done = _cd.retarget() if _mode == "--after-install" else _cd.remove_pointing_to(_layout.launcher_path())
+        _msg = f"файлы настроек {_cfg}; изменены {[str(p) for p in _done]}"
+    except Exception as _ex:  # noqa - установка и удаление не должны падать из-за файла настроек Claude Desktop
+        _msg = f"ошибка {type(_ex).__name__}: {_ex}"
+    try:                                     # журнал шагов установщика рядом с запускателем
+        import datetime as _dt
+        _root = _layout.version_root() or _layout.default_root()
+        with open(_root / "install.log", "a", encoding="utf-8") as _f:
+            _f.write(f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S} {_mode} запускатель {_layout.launcher_path()}: {_msg}\n")
+    except Exception:  # noqa
+        pass
+    sys.exit(0)
+
 if "--mcp-flash" in sys.argv:
     # отдельный коннектор Claude Desktop «consultant-flash» - КонсультантПлюс на флешке (офлайн)
     from courtmon.mcp_consultant import main_flash as _flash_main
@@ -64,6 +90,10 @@ def excepthook(exc_type, exc, tb):
         where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
     except Exception:  # noqa
         pass
+    if os.environ.get("COURTMON_NONINTERACTIVE") == "1":
+        # проверки сборки (Packaging) и замеры: ошибка записана в error.log и отчёт; модальное окно не показывается,
+        # иначе процесс без человека у экрана ждёт нажатия кнопки бесконечно
+        return
     box = QMessageBox(QMessageBox.Critical, "Ошибка",
                       f"Произошла ошибка.\n\n{exc_type.__name__}: {scrub(exc)}{where}\n\n"
                       + (f"Отчёт об ошибке и действиях, которые ей предшествовали, сохранён в файл:\n{report}\n\n"
@@ -120,35 +150,73 @@ def already_running() -> bool:
     return False
 
 
+APP_USER_MODEL_ID = "Danchenko.CourtMonitor"      # тот же в ярлыках установщика (installer/CourtMonitor.iss)
+
+
+def set_app_id():
+    """Постоянный AppUserModelID окна: панель задач связывает окно с ярлыком (на запускатель), а не с exe версии,
+    путь которого меняется при каждом обновлении; закреплённый значок продолжает работать после обновления."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:  # noqa
+        pass
+
+
+SMOKE_EXIT = "--smoke-exit"
+SMOKE_SECONDS = 5
+
+
 def main():
+    # --smoke-exit: проверочный запуск окна (задание Packaging, замеры): окно закрывается через 5 с после показа;
+    # без проверки второго экземпляра, переноса рабочей папки, канала команд, очистки версий и модальных окон
+    smoke = SMOKE_EXIT in sys.argv
+    if smoke:
+        if not os.environ.get("COURTMON_HOME"):
+            # проверочный запуск - только на временной рабочей папке: на рабочих данных он был бы вторым экземпляром
+            # рядом с работающей программой (бот, веб-версия, база пользователя; рецензия W4-A, С1)
+            try:
+                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной COURTMON_HOME; "
+                                 "на рабочих данных проверочный запуск не выполняется\n")
+            except Exception:  # noqa - у собранной программы (--windowed) stderr может отсутствовать
+                pass
+            return 2
+        os.environ["COURTMON_NONINTERACTIVE"] = "1"
+    import time
+    t_start = time.perf_counter()
     sys.excepthook = excepthook
+    set_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
     from courtmon import icons
     app.setWindowIcon(icons.app_icon())
-    if already_running():
+    if not smoke and already_running():
         return 0
     from courtmon import datamove
-    moved = datamove.apply_pending() if not os.environ.get("COURTMON_HOME") else ""   # до открытия базы и журналов
+    moved = datamove.apply_pending() if not (smoke or os.environ.get("COURTMON_HOME")) else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
+    report_exit_fault(app_dir())
     actionlog.install_qt(app)
     app.aboutToQuit.connect(actionlog.shutdown)
     from courtmon import docsearch
     app.aboutToQuit.connect(docsearch.stop)     # канал к индексу; сам индексатор продолжает работать в трее
-    QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
     server = QLocalServer()
-    server.listen(SERVER_NAME)
+    if not smoke:                            # проверочный запуск не занимает канал работающей копии
+        QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
+        server.listen(SERVER_NAME)
 
-    from courtmon import updater
-    updater.cleanup_old()
+        from courtmon import updater
+        updater.cleanup_old()
     from courtmon import selfproc
     selfproc.persist_certs()                     # сертификаты — не из временной папки (см. courtmon/selfproc.py)
     from courtmon.preload import preload
-    preload()                                    # весь код — сразу (см. courtmon/preload.py)
+    preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
-    restored = backup.apply_pending_restore()     # восстановление из копии — до открытия базы
+    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
@@ -169,6 +237,8 @@ def main():
     theme.apply(app, setting(db, "theme"))
     actionlog.set_theme(setting(db, "theme"))
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
+    if smoke:
+        smoke_guard()
     w = MainWindow(db)
 
     def on_message(c, data):
@@ -197,17 +267,29 @@ def main():
         else:                        # повторный запуск программы — показать окно
             w.show_normal()
 
-    def on_connect():
-        c = server.nextPendingConnection()
-        if c:
-            c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
-            # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
-            c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
-    server.newConnection.connect(on_connect)
+    def attach(c):
+        c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
+        # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
+        c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
+        if c.bytesAvailable():                   # команда пришла раньше, чем подключён обработчик
+            on_message(c, bytes(c.readAll()))
 
-    if "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
+    def on_connect():
+        # все ожидающие соединения, а не одно: канал слушается с начала запуска, а обработчик подключается после
+        # создания окна - соединения, пришедшие в этот промежуток, иначе оставались в очереди, и каждый следующий
+        # запрос получал ответ, предназначенный прежнему (окно «не отвечало» на status; Packaging W3-A2)
+        while server.hasPendingConnections():
+            c = server.nextPendingConnection()
+            if c:
+                attach(c)
+    server.newConnection.connect(on_connect)
+    on_connect()
+
+    if smoke or "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
         # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
         w.show_normal()
+    if smoke:
+        return smoke_exit(app, w, db, time.perf_counter() - t_start)
     if restored:
         QMessageBox.information(w, "Восстановление базы", restored)
     if moved:
@@ -226,13 +308,124 @@ def main():
     code = app.exec()
     if getattr(w, "_hard_exit", False):
         # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
-        # ждёт завершения этой; база и журналы к этому моменту уже закрыты (aboutToQuit)
+        # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
+        handover_exit(w, db, code)
+    return code
+
+
+def smoke_guard():
+    """Проверочный запуск ничего не делает вовне (рецензия W4-A, С1): не запускает Telegram-бота и веб-версию, не
+    выполняет плановые задачи службы (проверка дел, порталы, синхронизация, обновления), не переписывает записи
+    Claude Desktop и автозапуск. Меняется только этот процесс, который через 5 с завершается."""
+    from courtmon import claude_desktop, service
+    noop = lambda *a, **k: None  # noqa: E731
+    for name in ("start_bot", "web_apply", "tick", "run_check", "check_update_background"):
+        setattr(service.Service, name, noop)
+    service.set_autostart = noop
+    for name in ("install", "retarget", "remove_pointing_to"):
+        setattr(claude_desktop, name, lambda *a, **k: [])
+
+
+def smoke_exit(app, w, db, ready):
+    """Проверочный запуск: через SMOKE_SECONDS после показа окна - запись в журнал действий и строка «SMOKE» в
+    stdout (если он есть), затем завершение с кодом 0 тем же путём, что и при передаче работы (handover_exit: без
+    ожидания фоновых потоков и без сбоев деструкторов Qt). Ошибка запуска до этого места - код не 0 (excepthook)."""
+    import json
+    from PySide6.QtCore import QTimer
+    from courtmon import __version__, actionlog
+    info = {"version": __version__, "ready_s": round(ready, 3), "visible": w.isVisible(), "modules": len(sys.modules)}
+
+    def done():
+        info["modules_at_exit"] = len(sys.modules)
+        actionlog.record(f"Проверочный запуск {SMOKE_EXIT}: окно показано за {info['ready_s']} с, завершение")
         try:
-            db.conn.commit()
+            print("SMOKE " + json.dumps(info, ensure_ascii=False), flush=True)
+        except Exception:  # noqa - у собранной программы (--windowed) stdout может отсутствовать
+            pass
+        app.exit(0)
+    QTimer.singleShot(SMOKE_SECONDS * 1000, done)
+    code = app.exec()                    # журнал действий закрыт по aboutToQuit (actionlog.shutdown)
+    handover_exit(w, db, code)
+    return code
+
+
+EXIT_FAULT_LOG = "сбой при выходе.log"
+
+
+def handover_exit(w, db, code):
+    """Завершение копии, уступающей место новой (обновление, перезапуск), без ожидания фоновых потоков.
+
+    Прежде здесь был os._exit: это ExitProcess при живых потоках Python и Qt, после которого выполняются
+    DLL_PROCESS_DETACH и деструкторы глобальных объектов Qt, обращающиеся к состоянию оборванных потоков; около 40%
+    таких выходов завершались сбоем 0xC0000005 (рецензия W3-A1, С2), запускали отчёт об ошибках Windows и
+    задерживали новую копию. Теперь: остановка таймеров окна, фиксация и закрытие базы, затем TerminateProcess
+    своего процесса (без DLL_PROCESS_DETACH); os._exit - только если TerminateProcess недоступен. На время
+    этих шагов faulthandler пишет в «сбой при выходе.log» рабочей папки (actionlog.shutdown его уже отключил);
+    при следующем запуске непустой файл попадает в журнал действий."""
+    import faulthandler
+    log = None
+    try:
+        log = open(app_dir() / EXIT_FAULT_LOG, "a", encoding="utf-8")
+        faulthandler.enable(log, all_threads=True)
+    except Exception:  # noqa
+        pass
+    try:
+        from PySide6.QtCore import QTimer
+        for t in w.findChildren(QTimer):
+            t.stop()
+    except Exception:  # noqa
+        pass
+    try:
+        # фоновые потоки (проверка дел, синхронизация, бот) пишут в базу своими соединениями: не дольше 2 с ждём
+        # конца их текущей записи (рецензия W3-A2, Р6; незавершённая транзакция при выходе откатится целиком)
+        from courtmon.db import wait_writes
+        left = wait_writes(2.0, exclude=db.conn)
+        if left:
+            from courtmon import actionlog
+            actionlog.record(f"Выход с передачей работы: {left} запись(ей) в базу не завершилась за 2 с - откатится")
+    except Exception:  # noqa
+        pass
+    try:
+        db.conn.commit()
+        db.conn.close()
+    except Exception:  # noqa
+        pass
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.flush()
         except Exception:  # noqa
             pass
-        os._exit(code)
-    return code
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+            if log is not None:
+                faulthandler.disable()
+                log.close()
+            k32.TerminateProcess(k32.GetCurrentProcess(), int(code) & 0xFFFFFFFF)
+        except Exception:  # noqa
+            pass
+    os._exit(code)
+
+
+def report_exit_fault(folder):
+    """Сбой при прошлом завершении с передачей работы: запись в журнал действий; пустой файл удаляется."""
+    p = folder / EXIT_FAULT_LOG
+    try:
+        if not p.exists():
+            return ""
+        text = p.read_text(encoding="utf-8", errors="replace").strip()
+        if not text:
+            p.unlink()
+            return ""
+        os.replace(p, p.with_name(p.name + ".1"))
+    except OSError:
+        return ""
+    from courtmon import actionlog
+    actionlog.record("Сбой при прошлом завершении с передачей работы новой копии: " + text.splitlines()[0][:200])
+    return text
 
 
 if __name__ == "__main__":

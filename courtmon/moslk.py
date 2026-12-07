@@ -155,9 +155,21 @@ def open_and_login(port, cfg=None, status=None):
         if t.eval(f"(() => {{ try {{ return !!({LOGGED_JS}); }} catch (e) {{ return false; }} }})()"):
             return "Личный кабинет открыт, вход выполнен."
         if not cfg or cfg.get("method") != "password" or not cfg.get("password"):
+            _handoff_login(t)
             return "Войдите в личный кабинет через Госуслуги в окне браузера программы."
         ok, msg = login(t, cfg, status)
+        if not ok:
+            _handoff_login(t)
         return msg
+
+
+def _handoff_login(t):
+    """Вход передан человеку: браузер программы не закрывается по простою (cdp.handoff, пакет W5-B)."""
+    try:
+        from .cdp import handoff
+        handoff(t, "вход в личный кабинет mos-gorsud.ru")
+    except Exception:  # noqa
+        pass
 
 
 def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, totals_out=None):

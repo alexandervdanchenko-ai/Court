@@ -1,6 +1,7 @@
 """Актуализация адресов сайтов судов выбранного субъекта РФ.
 
-Перечень судов субъекта берётся в окне браузера программы (том же, что и для ГАС «Правосудие»):
+Перечень судов субъекта берётся обычным HTTP-запросом с проверкой ответа, а если ответ не прошёл проверку - в окне
+браузера программы (том же, что и для ГАС «Правосудие»):
 1) со страницы поиска судов портала ГАС «Правосудие» sudrf.ru (полные наименования, коды судов, адреса сайтов);
 2) если портал недоступен — со страницы «Суды субъекта РФ» (modules.php?name=sud) сайта любого суда этого субъекта,
    который уже есть в справочнике программы.
@@ -11,10 +12,15 @@
 import re
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
-
 from .courts_seed import CODE_LEVEL, REGION_CODES, court_level
 from .phonebook import EMAIL_RE, phones_in
+
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 SEARCH_URL = "https://sudrf.ru/index.php?id=300&act=go_search&searchtype=fs&court_subj={code}"
 CODE_RE = re.compile(r"\b\d{2}(?:RS|OS|GV|MS|KJ|AJ|OV|AV|KV)\d{4}\b")
@@ -175,12 +181,30 @@ def apply(db, region, items, add_missing=True):
     return rep
 
 
-def actualize(db, port, region, say=None, launch=False):
-    """Полный цикл в окне браузера программы. Возвращает (отчёт, источник)."""
+def actualize(db, port, region, say=None, launch=False, http=True, fetcher=None):
+    """Полный цикл. Сначала перечень судов читается обычным HTTP-запросом (план оптимизации, раздел 7.5): ответ
+    принимается, только если ни одна страница не получила отказа (капча, 401/403/429, проверка браузера, пустая
+    или неполная страница, неверная кодировка) и перечень не пуст; иначе - прежний путь в окне браузера
+    программы. Сведения справочника меняются только по проверенному перечню. Возвращает (отчёт, источник)."""
     from .cdp import Chrome
     from .gas import profile_dir
-    from .phonebook import browser_fetcher
+    from .phonebook import HttpFetcher, browser_fetcher
     say = say or (lambda _m: None)
+    if http:
+        f = fetcher or HttpFetcher()
+        say(f"Получаю перечень судов (обычный запрос): {region}…")
+        try:
+            items, source = fetch_list(f, region, db)
+        except Exception as ex:  # noqa - отказ или ошибка: прежний путь через браузер
+            items, source = None, str(ex)
+        # перечень с портала sudrf.ru (основной источник); если портал по HTTP перечня не дал, порядок источников
+        # проверяется в браузере, как прежде (портал мог сформировать страницу только в браузере)
+        portal = source == SEARCH_URL.format(code=region_code(region)) or not region_code(region)
+        if items and not f.rejected and portal:
+            say(f"Сверяю адреса: найдено судов — {len(items)}…")
+            return apply(db, region, items), source
+        why = str(f.rejected[0][1]) if f.rejected else ("портал sudrf.ru не дал перечня" if items else source)
+        say(f"Обычный запрос не дал перечня ({why[:120]}) - читаю в окне браузера…")
     ch = Chrome(profile_dir(), port)
     if not ch.running():
         if not launch:

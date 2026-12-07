@@ -4,8 +4,7 @@
 Delete и Esc. Сочетания показываются во всплывающих подсказках кнопок (при наведении указателя), в контекстном
 меню дела и в окне «Горячие клавиши» (Ctrl+/).
 """
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+# Qt загружается в функциях: модуль-справочник (таблицы сочетаний) не тянет графическую библиотеку при импорте
 
 # Вкладка «Дела»: (сочетание, метод вкладки, подписи кнопок и пунктов меню с этим действием, описание)
 CASES = [
@@ -70,6 +69,7 @@ TABLE = [("Enter", "Открыть карточку выбранного дел�
 
 
 def native(key):
+    from PySide6.QtGui import QKeySequence
     return QKeySequence(key).toString(QKeySequence.NativeText) if "…" not in key and " " not in key else key
 
 
@@ -84,7 +84,11 @@ def with_key(tip, key):
     return f"{tip} ({k})"
 
 
-def bind(owner, key, slot, context=Qt.WindowShortcut):
+def bind(owner, key, slot, context=None):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeySequence, QShortcut
+    if context is None:
+        context = Qt.WindowShortcut
     sc = QShortcut(QKeySequence(key), owner)
     sc.setContext(context)
     sc.activated.connect(slot)
@@ -132,6 +136,7 @@ def hint_tree(root, mapping):
 
 def menu_keys(menu, mapping=None):
     """Сочетания справа от пунктов контекстного меню (только показ: клавиши работают и без меню)."""
+    from PySide6.QtGui import QKeySequence
     mapping = mapping or label_map()
     for a in menu.actions():
         key = mapping.get(a.text().replace("&", "").strip())

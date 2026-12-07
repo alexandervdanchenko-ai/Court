@@ -21,7 +21,12 @@ import re
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
+
+def BeautifulSoup(*args, **kwargs):
+    """bs4 и lxml загружаются при первом разборе страницы, а не при импорте модуля (W6-A, backlog №8; как sudrf)."""
+    from bs4 import BeautifulSoup as _BS
+    return _BS(*args, **kwargs)
+
 
 PHONE_RE = re.compile(
     r"(?:(?:\+7|8)[\s\-‑–]*)?(?:\(\s*\d{3,5}\s*\)|\d{3,5})[\s\-‑–]*\d{1,3}[\s\-‑–]*\d{2}[\s\-‑–]*\d{2}"
@@ -666,6 +671,273 @@ def due(db, days=None):
     return out
 
 
+# ---------- чтение обычным HTTP-запросом (план оптимизации, раздел 7.5 «Сначала HTTP») ----------
+# Сайты судов sudrf.ru - статические страницы (windows-1251), их не нужно открывать в браузере. Ответ принимается,
+# только если прошёл проверку; при любом признаке отказа (капча, 401/403/429, страница проверки браузера, пустая
+# или неполная страница, неверная кодировка, сбой связи) суд читается прежним путём - во вкладке браузера
+# программы. Непроверенный ответ сохранённые сведения не перезаписывает.
+CAPTCHA_RE = re.compile(r"captcha|капч|я не робот|не робот|введите (?:код|символы|цифры) с (?:картинки|изображения)", re.I)
+BROWSER_CHECK_RE = re.compile(
+    r"проверка браузера|checking (?:your|if the site connection is secure)|just a moment|ddos-guard|ddos_guard|"
+    r"cf-browser-verification|challenge-platform|cf_chl_|__qrator|qrator|servicepipe|enable javascript|"
+    r"включите javascript|включите поддержку javascript|antibot|anti-bot|access denied|доступ (?:запрещ|огранич)", re.I)
+# UTF-8 прочитан как windows-1251 («РџСЂРё…») или как latin-1 («ÐŸÑ€Ð¸…»): три таких пары подряд
+_TRAIL = re.escape(bytes(range(0x80, 0xC0)).decode("cp1251", errors="ignore"))
+MOJIBAKE_RE = re.compile(f"(?:[РС][{_TRAIL}]){{3,}}|(?:[ÐÑ][\x80-\xbf]){{3,}}")
+MIN_TEXT = 200                  # как в browser_fetcher: страница с текстом короче - пустая или неполная
+CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([\w-]+)""", re.I)
+
+
+def _site_key(url):
+    h = _host(url)                       # нижний регистр, «--» как «.» (прежний вид адресов sudrf.ru)
+    return h[4:] if h.startswith("www.") else h
+
+
+def same_site(a, b):
+    """Тот же сайт суда: совпадает имя сайта (с точностью до www. и прежнего вида «--» вместо «.»); схема и путь
+    могут отличаться. Любое другое перенаправление - не тот же суд."""
+    ka, kb = _site_key(a), _site_key(b)
+    return bool(ka) and ka == kb
+
+
+class HttpRejected(Exception):
+    """Ответ сайта по HTTP не прошёл проверку: причина в .kind (captcha, http_401, http_403, http_429, http_5xx,
+    browser_check, empty, incomplete, encoding, network, redirect)."""
+
+    def __init__(self, kind, detail=""):
+        super().__init__(f"{kind}: {detail}" if detail else kind)
+        self.kind = kind
+
+
+def _charset(headers, body):
+    ct = (headers or {}).get("Content-Type") or (headers or {}).get("content-type") or ""
+    m = re.search(r"charset\s*=\s*[\"']?([\w-]+)", ct, re.I)
+    if m:
+        return m.group(1).lower()
+    m = CHARSET_RE.search(body[:4096] or b"")
+    return m.group(1).decode("ascii", "replace").lower() if m else ""
+
+
+def decode_page(body, headers=None):
+    """Текст страницы по объявленной кодировке (заголовок, meta); без объявления - UTF-8, если файл в ней
+    корректен, иначе windows-1251 (обычная кодировка сайтов sudrf.ru). Неверная кодировка - HttpRejected."""
+    cs = _charset(headers, body)
+    if cs in ("windows-1251", "cp1251", "win-1251", "1251"):
+        cs = "cp1251"
+    text = None
+    if cs:
+        try:
+            text = body.decode(cs)
+        except (LookupError, UnicodeDecodeError):
+            text = None
+    if text is None:
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            text = body.decode("cp1251", errors="replace")
+    bad = text.count("�")
+    if bad > 20 or (bad and bad > len(text) // 200) or MOJIBAKE_RE.search(text):
+        raise HttpRejected("encoding", f"кодировка страницы не распознана ({cs or 'не указана'})")
+    return text
+
+
+def _visible_text(html):
+    t = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", html or "")
+    t = re.sub(r"(?s)<[^>]+>", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def check_response(status, headers, body, url="", final_url=""):
+    """Проверка ответа: текст страницы или HttpRejected. 404/410 - законный ответ «страницы нет» (как в окне
+    браузера: раздел сайта может отсутствовать) - возвращается как есть."""
+    headers = headers or {}
+    if status in (401, 403, 429):
+        raise HttpRejected(f"http_{status}", f"сайт ответил кодом {status}")
+    if status >= 500:
+        raise HttpRejected("http_5xx", f"сайт ответил кодом {status}")
+    if status in (404, 410):
+        return ""
+    if status != 200:
+        raise HttpRejected(f"http_{status}", f"сайт ответил кодом {status}")
+    enc = (headers.get("Content-Encoding") or "").strip().lower()
+    try:
+        expected = int((headers.get("Content-Length") or "").strip()) if enc in ("", "identity") else None
+    except ValueError:
+        expected = None
+    if expected is not None and len(body) < expected:
+        raise HttpRejected("incomplete", f"получено {len(body)} из {expected} байт")
+    if not body or not body.strip():
+        raise HttpRejected("empty", "пустой ответ")
+    if final_url and not same_site(url, final_url):
+        # другой сайт (в том числе сайт другого суда, главная портала, заглушка хостинга): только через браузер
+        raise HttpRejected("redirect", f"перенаправление на {_host(final_url) or final_url}")
+    text = decode_page(body, headers)
+    visible = _visible_text(text)
+    low = text[:20000].lower()
+    if BROWSER_CHECK_RE.search(low) and len(visible) < 3000:
+        raise HttpRejected("browser_check", "страница проверки браузера")
+    if CAPTCHA_RE.search(visible) and len(visible) < 3000 and not phones_in(visible):
+        raise HttpRejected("captcha", "сайт запросил капчу")
+    if len(visible) < MIN_TEXT:
+        raise HttpRejected("empty", "страница без текста")
+    if "<body" in low and "</html" not in text[-4000:].lower() and "</body" not in text[-4000:].lower():
+        raise HttpRejected("incomplete", "страница обрывается")
+    return text
+
+
+class HttpFetcher:
+    """fetch(url) -> (html, итоговый адрес) обычным HTTP-запросом с проверкой ответа и прежними паузами между
+    обращениями к одному сайту (sudrf.PAUSE). После первого отказа следующие обращения сразу отказывают (сайт не
+    нагружается, суд читается в браузере). Повторов при 429/503 нет: суд откладывается на чтение в браузере после
+    остальных судов."""
+
+    def __init__(self, session=None, sleep=None, clock=None):
+        import time
+        import requests
+        from .sudrf import PAUSE, TIMEOUT, UA
+        if session is None:
+            session = requests.Session()
+            session.headers.update({"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"})
+        self.s = session
+        self.pause = PAUSE
+        self.timeout = TIMEOUT
+        self.sleep = sleep or time.sleep
+        self.clock = clock or time.time
+        self._last = {}
+        self.rejected = []           # [(адрес, HttpRejected)]
+        self.count = 0
+        self.first = None            # (адрес, текст) первой принятой страницы после reset - главная сайта суда
+
+    def reset(self):
+        self.rejected = []
+        self.first = None
+
+    def __call__(self, url):
+        import requests
+        if self.rejected:
+            raise HttpRejected("skipped", "предыдущий ответ не прошёл проверку")
+        host = _host(url)
+        wait = self.pause - (self.clock() - self._last.get(host, 0))
+        if wait > 0:
+            self.sleep(wait)
+        try:
+            self.count += 1
+            r = self.s.get(url, timeout=self.timeout)
+            body = r.content
+            text = check_response(r.status_code, r.headers, body, url, getattr(r, "url", "") or url)
+        except HttpRejected as ex:
+            self.rejected.append((url, ex))
+            raise
+        except requests.RequestException as ex:
+            err = HttpRejected("network", str(ex)[:200])
+            self.rejected.append((url, err))
+            raise err
+        finally:
+            self._last[host] = self.clock()
+        if self.first is None and text:
+            self.first = (url, text)
+        return text, (getattr(r, "url", "") or url)
+
+
+def _entries_count(data):
+    return len(all_entries(data or {})) if data else 0
+
+
+def http_collect(db, cid, url, judges=(), fetcher=None, say=None):
+    """Сведения о суде по HTTP или None (ответ не прошёл проверку - читать в браузере). Суды г. Москвы (портал
+    mos-gorsud.ru, страницы формируются в браузере) - всегда None. Результат со значительно меньшим числом записей,
+    чем сохранено, тоже не принимается: возможна неполная страница (проверяется в браузере)."""
+    from .mosgorsud import is_mos
+    if not url or is_mos(url):
+        return None, "портал mos-gorsud.ru"
+    f = fetcher or HttpFetcher()
+    f.reset()
+    try:
+        data = collect(f, url, say=say, judges=judges)
+    except HttpRejected as ex:
+        return None, str(ex)
+    except Exception as ex:  # noqa - ошибка разбора или адреса: браузер покажет то же самое или прочитает
+        return None, f"ошибка чтения: {ex}"
+    if f.rejected:
+        return None, str(f.rejected[0][1])
+    if not data["pages"] and not data["header"].get("phones"):
+        return None, "по HTTP не найдено страниц с телефонами"
+    court = db.conn.execute("SELECT name, vnkod FROM courts WHERE id = ?", (cid,)).fetchone()
+    name, vnkod = (court["name"], court["vnkod"]) if court is not None else ("", "")
+    if not f.first or not same_court(f.first[1], name, vnkod):
+        return None, "главная страница по HTTP не относится к этому суду (нет наименования или кода суда)"
+    old = load(db, cid)
+    old_data = (old or {}).get("data") or {}
+    n_old, n_new = _entries_count(old_data), _entries_count(data)
+    if n_old >= 4 and n_new < n_old // 2:
+        return None, f"по HTTP записей {n_new} вместо {n_old}"
+    if n_old < 4 and _has_key_fields(old_data) and not key_fields_match(old_data, data):
+        # мало сохранённых записей - «половина» не защищает: нужны совпадения телефона, почты, индекса или ФИО
+        return None, "по HTTP ни один ключевой реквизит не совпал с сохранёнными сведениями"
+    return data, ""
+
+
+def _stem(word):
+    w = word.lower().replace("ё", "е")
+    return w[:max(4, len(w) - 2)]
+
+
+# первые слова, общие для многих судов: по ним одним суд не определяется
+GENERIC_WORDS = re.compile(r"^(арбитраж|верховн|военн|областн|краев|городск|районн|межрайонн|кассационн|апелляционн|"
+                           r"окружн|гарнизонн|флотск|республиканск|конституционн|уставн|московск|санкт|петербург|"
+                           r"перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят|одиннадцат|двенадцат|"
+                           r"тринадцат|четырнадцат|пятнадцат|шестнадцат|семнадцат|восемнадцат|девятнадцат|двадцат|"
+                           r"суд|по|интеллектуальн|прав|общ|юрисдикц)")
+
+
+def _seq_re(words):
+    return re.compile(r"(?<![а-я0-9])" + r"\S*\s+".join(re.escape(_stem(w)) for w in words))
+
+
+def same_court(html, name, vnkod=""):
+    """Страница относится к суду: на ней есть код суда (vnkod) или наименование суда - основы слов подряд, в любом
+    падеже. Если в части наименования до слова «суд» есть отличительное слово («Мытищинский городской суд»),
+    достаточно этой части; если все слова общие («Арбитражный суд …», «Верховный суд …», «Второй кассационный
+    суд …», «… гарнизонный военный суд») - нужно полное наименование. Без наименования - не проверить, False."""
+    if vnkod and vnkod.lower() in (html or "").lower():
+        return True
+    text = re.sub(r"\s+", " ", _visible_text(html).lower().replace("ё", "е"))
+    words = re.findall(r"[а-яa-z0-9]+", (name or "").lower().replace("ё", "е"))
+    if not words or "суд" not in words:
+        return False
+    head = words[:words.index("суд") + 1]
+    distinctive = any(not GENERIC_WORDS.match(w) for w in head)
+    return bool(_seq_re(head if distinctive else words).search(text))
+
+
+def _digits_tail(ph):
+    d = re.sub(r"\D", "", ph or "")
+    return d[-7:] if len(d) >= 7 else ""
+
+
+def _key_fields(data):
+    h = (data or {}).get("header") or {}
+    phones = {_digits_tail(p) for p in h.get("phones") or []} - {""}
+    for e in all_entries(data or {}):
+        phones |= {_digits_tail(x) for x in phones_in(e.get("phone", ""))} - {""}
+    m = re.search(r"\b\d{6}\b", h.get("address") or "")
+    names = {judge_key(e.get("name", "")) for e in all_entries(data or {})} - {""}
+    return {"phones": phones, "email": (h.get("email") or "").lower(), "index": m.group(0) if m else "", "names": names}
+
+
+def _has_key_fields(data):
+    k = _key_fields(data)
+    return bool(k["phones"] or k["email"] or k["index"] or k["names"])
+
+
+def key_fields_match(old, new):
+    """Совпадает хотя бы один ключевой реквизит суда: телефон (последние 7 цифр), почта, почтовый индекс или
+    сотрудник (фамилия и инициал)."""
+    a, b = _key_fields(old), _key_fields(new)
+    return bool(a["phones"] & b["phones"] or (a["email"] and a["email"] == b["email"])
+                or (a["index"] and a["index"] == b["index"]) or a["names"] & b["names"])
+
+
 # ---------- чтение через окно браузера ----------
 def browser_fetcher(tab, wait=25):
     import time
@@ -679,17 +951,56 @@ def browser_fetcher(tab, wait=25):
     return fetch
 
 
-def refresh(db, port, courts=None, say=None, launch=False):
+def refresh(db, port, courts=None, say=None, launch=False, http=True, fetcher=None):
     """Обновление справочника для судов [(id, наименование, адрес сайта)] (по умолчанию — все суды с делами).
-    Возвращает (обновлено, ошибок, изменений)."""
-    from .cdp import Chrome
-    from .gas import profile_dir
+    Сначала каждый суд читается обычным HTTP-запросом (http_collect); суды, ответ которых не прошёл проверку, и суды
+    г. Москвы - во вкладке браузера программы, как прежде. Если все суды прочитаны по HTTP, браузер не открывается.
+    http=False - только браузер (прежний порядок). Возвращает (обновлено, ошибок, изменений)."""
     say = say or (lambda _m: None)
-    courts = courts if courts is not None else [(c, n, u) for c, n, u, _ in courts_with_cases(db)]
-    ch = Chrome(profile_dir(), port)
+    courts = list(courts) if courts is not None else [(c, n, u) for c, n, u, _ in courts_with_cases(db)]
+    ok = errors = changed = 0
+    rest = courts
+    if http:
+        rest = []
+        f = fetcher or HttpFetcher()
+        for k, (cid, name, url) in enumerate(courts):
+            if not url or _is_mos_url(url):
+                rest.append((cid, name, url))
+                continue
+            say(f"{k + 1} из {len(courts)}: {name} (обычный запрос)…")
+            data, why = http_collect(db, cid, url, judges_of(db, cid), f,
+                                     say=lambda m, n=name, i=k: say(f"{i + 1} из {len(courts)}: {n} - {m}"))
+            if data is None:
+                rest.append((cid, name, url))
+                say(f"{name}: {why} - будет прочитан в окне браузера")
+                continue
+            changed += len(save(db, cid, data))
+            ok += 1
+    if rest:
+        from .cdp import Chrome
+        from .gas import profile_dir
+        ch = Chrome(profile_dir(), port)
+        if not ch.running() and not launch:
+            if not ok:
+                raise RuntimeError("окно браузера программы не открыто")
+            # прочитанное по HTTP сохранено; остальные суды остаются в очереди (сведения не трогаются)
+            say(f"окно браузера программы не открыто: не прочитано судов - {len(rest)}")
+            errors += len(rest)
+        else:
+            o, e, c = _browser_refresh(db, ch, rest, say)
+            ok, errors, changed = ok + o, errors + e, changed + c
+    db.set_setting("phonebook_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    return ok, errors, changed
+
+
+def _is_mos_url(url):
+    from .mosgorsud import is_mos
+    return is_mos(url)
+
+
+def _browser_refresh(db, ch, courts, say):
+    """Прежний путь: суды во вкладке браузера программы. Возвращает (обновлено, ошибок, изменений)."""
     if not ch.running():
-        if not launch:
-            raise RuntimeError("окно браузера программы не открыто")
         ch.launch("about:blank")
     ok = errors = changed = 0
     found = None
@@ -734,7 +1045,6 @@ def refresh(db, port, courts=None, say=None, launch=False):
                         i = len(courts)
                         break
                 i += 1
-    db.set_setting("phonebook_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
     return ok, errors, changed
 
 

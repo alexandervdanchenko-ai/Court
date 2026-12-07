@@ -9,6 +9,8 @@ Blueprint Icons (Palantir, Apache-2.0), одно семейство на всю 
 в каждом оформлении действует одно семейство значков.
 
 Эмблема: «Da» на графитовой плитке с бордовой полосой (с версии 0.66.0; до неё - монограмма «М» с галочкой)."""
+from collections import OrderedDict
+
 from .bp_icons import ICONS
 from .cm_icons import ICONS as CM, svg as cm_svg
 
@@ -74,7 +76,28 @@ def logo_svg(badge=None, tile=LOGO_TILE, mark=LOGO_MARK, band=LOGO_BAND, small=F
 
 
 # ---------------------------------------------------------------- отрисовка в Qt
-_cache = {}
+# Кеш готовых QIcon с ограничением по числу записей (вытесняется давно не запрошенная). Обычная работа окна -
+# около 35 записей (замер OPT-W2D-01); без ограничения кеш рос бы при каждой смене цвета или оформления.
+# Вытеснение не меняет вид: значок, уже отданный виджету, остаётся у виджета (QIcon - общий объект с подсчётом
+# ссылок), а при повторном запросе рисуется заново тем же способом.
+CACHE_MAX = 160
+_cache = OrderedDict()
+
+
+def _cached(key, make):
+    """Значок из кеша или make(); давно не запрошенные записи сверх CACHE_MAX удаляются.
+
+    Только поток окна (как и всё рисование Qt): кеш без блокировки, move_to_end и popitem из разных потоков
+    одновременно не безопасны (рецензия волн 1-2, E1). Фоновые потоки значки не создают."""
+    ic = _cache.get(key)
+    if ic is not None:
+        _cache.move_to_end(key)
+        return ic
+    ic = make()
+    _cache[key] = ic
+    while len(_cache) > CACHE_MAX:
+        _cache.popitem(last=False)
+    return ic
 
 
 def _pixmap(svg, size):
@@ -103,37 +126,37 @@ def icon(name, color=None, *_ignored):
         color = theme.color("icon", ICON)
     from . import theme
     icon_set = theme.icon_set()
-    key = ("i", name, color, icon_set)
-    if key not in _cache:
-        from PySide6.QtGui import QIcon
-        if icon_set == "cm" and name in CM:
-            _cache[key] = _icon_from(cm_svg(name, color), sizes=(16, 20, 24, 32, 40))
-        elif icon_set == "phosphor":
-            from .ph_icons import ICONS as PH
-            if name in PH:
-                svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="{color}">{PH[name][1]}</svg>'
-                _cache[key] = _icon_from(svg, sizes=(16, 20, 24, 32, 40))
-            else:
-                _cache[key] = QIcon()
-        elif name in ICONS:
-            ic = QIcon()
-            for sz in (16, 20, 24, 32, 40):
-                ic.addPixmap(_pixmap(icon_svg(name, color, 16 if sz < 20 else 20), sz))
-            _cache[key] = ic
-        else:
-            _cache[key] = QIcon()
-    return _cache[key]
+    return _cached(("i", name, color, icon_set), lambda: _make_icon(name, color, icon_set))
+
+
+def _make_icon(name, color, icon_set):
+    from PySide6.QtGui import QIcon
+    if icon_set == "cm" and name in CM:
+        return _icon_from(cm_svg(name, color), sizes=(16, 20, 24, 32, 40))
+    if icon_set == "phosphor":
+        from .ph_icons import ICONS as PH
+        if name in PH:
+            svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="{color}">{PH[name][1]}</svg>'
+            return _icon_from(svg, sizes=(16, 20, 24, 32, 40))
+        return QIcon()
+    if name in ICONS:
+        ic = QIcon()
+        for sz in (16, 20, 24, 32, 40):
+            ic.addPixmap(_pixmap(icon_svg(name, color, 16 if sz < 20 else 20), sz))
+        return ic
+    return QIcon()
 
 
 def app_icon(badge=None):
-    key = ("logo", badge)
-    if key not in _cache:
-        from PySide6.QtGui import QIcon
-        ic = QIcon()
-        for sz in (16, 20, 24, 32, 48, 64, 128, 256):
-            ic.addPixmap(_pixmap(logo_svg(badge=badge, small=sz <= 32), sz))
-        _cache[key] = ic
-    return _cache[key]
+    return _cached(("logo", badge), lambda: _make_app_icon(badge))
+
+
+def _make_app_icon(badge):
+    from PySide6.QtGui import QIcon
+    ic = QIcon()
+    for sz in (16, 20, 24, 32, 48, 64, 128, 256):
+        ic.addPixmap(_pixmap(logo_svg(badge=badge, small=sz <= 32), sz))
+    return ic
 
 
 def logo_pixmap(size=32):

@@ -1,7 +1,9 @@
 """Фоновая служба внутри программы: Telegram-бот, расписание проверок, утренняя сводка, уведомления Windows."""
+import collections
 import secrets
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -45,6 +47,290 @@ def parse_times(s):
     return out
 
 
+# ---------- фоновые задачи: два ограниченных исполнителя (план 7.6) ----------
+# Срочный исполнитель: проверка дел, уведомления, команды с телефона и запуск бота. Длительный: справочник, индексирование,
+# синхронизация, резервная копия, порталы в браузере и прочие фоновые обновления. Срочные задачи не ждут длительных.
+# У каждой задачи: наибольшая допустимая задержка в очереди (превышение - в журнал и сводку) и предельное время
+# выполнения. Сторож (watchdog, вызывается из tick каждые 30 секунд и при каждой постановке задачи) отмечает задачу,
+# превысившую предел, как зависшую: запись в журнал и сводку, признак отмены, замена занятого ею потока и - если
+# задача это допускает - разрешение следующего запуска. Поток зависшей задачи не прерывается (Python этого не умеет):
+# он продолжает работу и возвращается в исполнитель, когда задача завершится.
+
+SLEEP_GAP = 120.0      # перерыв между вызовами сторожа больше этого - сон компьютера или долгая занятость окна:
+TICK_SECONDS = 30.0    # сроки задач сдвигаются на длительность перерыва (минус обычный шаг), ложных «зависаний» нет
+
+# ключ задачи -> (исполнитель, наибольшая задержка в очереди, с; предельное время выполнения, с;
+#                 разрешить следующий запуск, не дожидаясь завершения зависшей задачи)
+TASK_LIMITS = {
+    # проверка дел - свой исполнитель (команды с телефона её не задерживают); при зависании новая проверка НЕ
+    # запускается параллельно старой (дубли изменений и уведомлений): отмена между делами, сразу сообщение владельцу
+    "check": ("check", 60, 2 * 3600, False),
+    "alert": ("urgent", 60, 300, True),               # срочное сообщение владельцу в Telegram (зависла проверка)
+    "cmd": ("urgent", 60, 900, True),                 # команда с телефона (добавление дела)
+    "summary": ("urgent", 120, 600, True),            # утренняя сводка в Telegram
+    "greeting": ("urgent", 60, 600, True),            # суммы в Telegram по команде из программы
+    "bot_start": ("urgent", 60, 600, True),           # подключение Telegram-бота
+    "sync": ("long", 120, 1800, False),               # синхронизация: две одновременно не запускаются никогда
+    "post_check": ("long", 900, 1800, False),         # после проверки: папки, «Входящие», индекс, календарь
+    "deadlines": ("long", 900, 1800, False),
+    "backup": ("long", 1800, 1800, False),
+    "rates": ("long", 3600, 900, True),
+    "update_check": ("long", 3600, 600, True),
+    "license": ("long", 3600, 600, True),
+    "load_log": ("long", 3600, 600, True),
+    "feed": ("long", 600, 900, True),
+    "gas": ("long", 900, 2 * 3600, False),
+    "mos": ("long", 900, 2 * 3600, False),
+    "phonebook": ("long", 1800, 4 * 3600, False),
+    "sites": ("long", 1800, 4 * 3600, False),
+    "browser_idle": ("long", 600, 300, True),
+}
+
+_current = threading.local()
+
+
+def current_cancel_event():
+    """Событие отмены текущей задачи исполнителя (threading.Event) или None вне исполнителя. Передаётся в функции,
+    работающие во внутренних пулах потоков, явно: bot.run_checks(ids, cancel=...) - threading.local там не виден."""
+    t = getattr(_current, "task", None)
+    return t.cancel if t is not None else None
+
+
+def task_cancelled():
+    """Признак отмены текущей фоновой задачи: сторож выставляет его задаче, превысившей предельное время.
+    Контракт для длительных функций (bot.run_checks, phonebook.refresh и др.): проверять между шагами и завершаться."""
+    t = getattr(_current, "task", None)
+    return bool(t is not None and t.cancel.is_set())
+
+
+class _Task:
+    __slots__ = ("key", "name", "fn", "max_delay", "timeout", "restart", "on_hung", "submitted", "started",
+                 "deadline", "cancel", "hung", "late")
+
+    def __init__(self, key, name, fn, max_delay, timeout, restart, on_hung):
+        self.key, self.name, self.fn = key, name, fn
+        self.max_delay, self.timeout, self.restart, self.on_hung = max_delay, timeout, restart, on_hung
+        self.submitted = self.started = self.deadline = None
+        self.cancel = threading.Event()
+        self.hung = self.late = False
+
+
+class TaskPool:
+    """Ограниченный исполнитель: не больше workers потоков на обычные задачи (плюс до spare замен потоков, занятых
+    зависшими задачами), очередь не длиннее queue_max, повторная постановка незавершённой задачи (тот же ключ)
+    отклоняется. Потоки создаются по требованию и завершаются после idle_exit секунд простоя."""
+
+    def __init__(self, name, workers, queue_max, *, spare=2, idle_exit=60.0, clock=time.monotonic, report=None):
+        self.name, self.workers, self.queue_max, self.spare, self.idle_exit = name, workers, queue_max, spare, idle_exit
+        self.clock = clock
+        self.report = report or (lambda text, kind="": None)
+        self._cv = threading.Condition()
+        self._queue = collections.deque()
+        self._keys = {}          # ключ -> задача (в очереди или выполняется; зависшая с restart - уже не здесь)
+        self._running = []       # выполняющиеся задачи, включая зависшие
+        self._threads = 0        # живые потоки исполнителя
+        self._idle = 0           # из них ждут задачу
+        self._stuck = 0          # из них заняты зависшими задачами
+        self._last_watch = None
+        self._closing = False
+
+    # --- постановка ---
+    def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None):  # noqa: C901
+        """True - задача принята; False - такая задача уже стоит в очереди или выполняется, либо очередь заполнена."""
+        self.watchdog()
+        name = name or key
+        with self._cv:
+            if self._closing or key in self._keys:
+                return False
+            full = len(self._queue) >= self.queue_max
+            if not full:
+                t = _Task(key, name, fn, max_delay, timeout, restart, on_hung)
+                t.submitted = self.clock()
+                self._queue.append(t)
+                self._keys[key] = t
+                self._spawn_locked()
+                self._cv.notify()
+                return True
+        self.report(f"Фоновые задачи ({self.name}): очередь заполнена ({self.queue_max}), задача «{name}» не принята",
+                    "full")
+        return False
+
+    def _spawn_locked(self):
+        need = len(self._queue) - self._idle
+        while need > 0 and self._threads - self._stuck < self.workers and self._threads < self.workers + self.spare:
+            self._threads += 1
+            need -= 1
+            threading.Thread(target=self._worker, daemon=True, name=f"Исполнитель: {self.name}").start()
+
+    # --- поток ---
+    def _worker(self):
+        th = threading.current_thread()
+        base = th.name
+        while True:
+            with self._cv:
+                while not self._queue:
+                    if self._closing:
+                        self._threads -= 1
+                        self._cv.notify_all()
+                        return
+                    self._idle += 1
+                    woke = self._cv.wait(self.idle_exit)
+                    self._idle -= 1
+                    if not self._queue and not woke:
+                        self._threads -= 1
+                        return
+                t = self._queue.popleft()
+                now = self.clock()
+                t.started, t.deadline = now, now + t.timeout
+                self._running.append(t)
+                late = not t.late and now - t.submitted > t.max_delay
+                t.late = t.late or late
+            if late:
+                self.report(f"Фоновые задачи ({self.name}): «{t.name}» начата с задержкой {now - t.submitted:.0f} с "
+                            f"(допустимо {t.max_delay:.0f} с)", "late")
+            _current.task = t
+            th.name = t.name
+            from . import db as _dbmod
+            _dbmod.opened.conns = []
+            try:
+                t.fn()
+            except BaseException:  # noqa - необработанная ошибка задачи: как у отдельного потока (отчёт об ошибке);
+                # BaseException - чтобы SystemExit из сторонней библиотеки не уносил поток без учёта
+                exc = sys.exc_info()
+                try:
+                    threading.excepthook(threading.ExceptHookArgs((exc[0], exc[1], exc[2], th)))
+                except Exception:  # noqa
+                    import traceback
+                    traceback.print_exception(*exc)
+                finally:
+                    # трассировка держит кадры задачи, а с ними её подключение к базе с незавершённой транзакцией:
+                    # пока поток ждёт следующую задачу (до idle_exit), другие писатели получали бы «database is locked»
+                    exc = None
+            finally:
+                th.name = base
+                _current.task = None
+                self._release_connections(t)
+                with self._cv:
+                    self._running.remove(t)
+                    if t.hung:
+                        self._stuck -= 1
+                    if self._keys.get(t.key) is t:
+                        del self._keys[t.key]
+                    hung, spent = t.hung, self.clock() - t.started
+                    leave = self._threads - self._stuck > self.workers or self._closing   # был заменён / закрытие
+                    if leave:
+                        self._threads -= 1
+                        self._cv.notify_all()
+            if hung:
+                self.report(f"Фоновые задачи ({self.name}): зависшая задача «{t.name}» завершилась через {spent:.0f} с",
+                            "hung_done")
+            t = None                     # не держать задачу (и то, что держит она) до следующей
+            if leave:
+                return
+
+    def _release_connections(self, t):
+        """После задачи: подключения к базе, открытые в ней и оставшиеся с незавершённой транзакцией, держат
+        блокировку записи до сборки мусора (цикл ссылок у sqlite3.Connection). Только в этом случае - сборка
+        мусора; если подключение и после неё живо с транзакцией (передано другому объекту) - запись в журнал."""
+        from . import db as _dbmod
+        refs, _dbmod.opened.conns = getattr(_dbmod.opened, "conns", None) or [], None
+
+        def open_tx():
+            out = []
+            for r in refs:
+                c = r()
+                try:
+                    if c is not None and c.in_transaction:
+                        out.append(c)
+                except Exception:  # noqa - подключение уже закрыто
+                    pass
+            return out
+        if not open_tx():
+            return
+        import gc
+        gc.collect()
+        left = len(open_tx())
+        if left:
+            self.report(f"Фоновые задачи ({self.name}): после задачи «{t.name}» осталось подключений к базе с "
+                        f"незавершённой транзакцией: {left}", "error")
+
+    def shutdown(self, timeout=5.0):
+        """Остановка исполнителя: очередь сбрасывается, новые задачи не принимаются, ожидание завершения потоков
+        (выполняющиеся задачи не прерываются). True - все потоки завершились. Для тестов и выхода из программы."""
+        with self._cv:
+            self._closing = True
+            for t in self._queue:
+                if self._keys.get(t.key) is t:
+                    del self._keys[t.key]
+            self._queue.clear()
+            self._cv.notify_all()
+            end = time.monotonic() + timeout
+            while self._threads and time.monotonic() < end:
+                self._cv.wait(0.05)
+            return self._threads == 0
+
+    # --- сторож ---
+    def watchdog(self):
+        now = self.clock()
+        hung, late = [], []
+        with self._cv:
+            last, self._last_watch = self._last_watch, now
+            if last is not None and now - last > SLEEP_GAP:      # сон компьютера: время сна не считается работой
+                shift = now - last - TICK_SECONDS
+                for t in self._running:
+                    if not t.hung:
+                        t.deadline += shift
+                for t in self._queue:
+                    t.submitted += shift
+            for t in self._running:
+                if not t.hung and now > t.deadline:
+                    t.hung = True
+                    t.cancel.set()
+                    self._stuck += 1
+                    if t.restart and self._keys.get(t.key) is t:
+                        del self._keys[t.key]                    # следующий запуск разрешён
+                    hung.append((t, now - t.started))
+            for t in self._queue:
+                if not t.late and now - t.submitted > t.max_delay:
+                    t.late = True
+                    late.append((t, now - t.submitted))
+            if hung:
+                self._spawn_locked()
+                spare_out = self._threads - self._stuck < self.workers and bool(self._queue)
+        for t, spent in hung:
+            self.report(f"Фоновые задачи ({self.name}): «{t.name}» выполняется {spent:.0f} с - дольше предельного "
+                        f"времени ({t.timeout:.0f} с), отмечена как зависшая"
+                        + ("; следующий запуск разрешён" if t.restart else "; следующий запуск - после её завершения"),
+                        "hung")
+            if t.on_hung:
+                try:
+                    t.on_hung()
+                except Exception as ex:  # noqa
+                    self.report(f"Фоновые задачи ({self.name}): обработка зависания «{t.name}»: {ex}", "error")
+        if hung and spare_out:
+            self.report(f"Фоновые задачи ({self.name}): резерв потоков исчерпан ({self.spare}), задачи ждут "
+                        f"завершения зависших", "full")
+        for t, d in late:
+            self.report(f"Фоновые задачи ({self.name}): «{t.name}» ждёт в очереди {d:.0f} с "
+                        f"(допустимо {t.max_delay:.0f} с)", "late")
+
+    # --- сведения ---
+    def stats(self):
+        with self._cv:
+            return {"name": self.name, "threads": self._threads, "idle": self._idle, "stuck": self._stuck,
+                    "queued": [t.name for t in self._queue],
+                    "running": [t.name + (" (зависла)" if t.hung else "") for t in self._running]}
+
+    def active(self, key):
+        with self._cv:
+            return key in self._keys
+
+    def is_hung(self, key):
+        """Задача с этим ключом выполняется и отмечена сторожем как зависшая."""
+        with self._cv:
+            return any(t.key == key and t.hung for t in self._running)
+
+
 class Service(QObject):
     update_available = Signal(dict)   # найдена новая версия программы
     status = Signal(str)          # состояние бота
@@ -64,17 +350,41 @@ class Service(QObject):
     _sync_result = Signal(dict)   # внутреннее: результат цикла синхронизации (из фонового потока)
     web_check = Signal(list, str)  # веб-версия: запустить проверку дел (из потока веб-сервера)
 
+    # признаки «задача выполняется»: метка запуска, а не True/False - завершение зависшей задачи, после которой уже
+    # разрешён следующий запуск, не снимает признак нового запуска
+    def _flag(kind):  # noqa: N805 - фабрика свойств уровня класса
+        return property(lambda self: kind in self._flags,
+                        lambda self, on: self._flags.__setitem__(kind, object()) if on else self._flags.pop(kind, None))
+    _running_check = _flag("check")
+    _gas_running = _flag("gas")
+    _pb_running = _flag("phonebook")
+    _mos_running = _flag("mos")
+    _sync_running = _flag("sync")
+    _sites_running = _flag("sites")
+    del _flag
+
     def __init__(self, db):
         super().__init__()
         self.db = db
         self.bot = None
+        self._flags = {}
+        self._flags_lock = threading.Lock()
+        self._incidents = collections.deque(maxlen=30)     # для сводки: задержки и зависания фоновых задач
+        self._incidents_lock = threading.Lock()            # пополняется из потоков исполнителей, читается в окне
+        self._post_lock = threading.Lock()                 # обработка после проверки: выполняется / повторить
+        self._post_busy = self._post_again = False
+        self._hung_alert_at, self._hung_missed = None, set()
+        # откат на два выпуска (план 12.3): task_pools = 0 - каждой задаче свой поток, как раньше (лимиты и сторож
+        # остаются); настройка читается при запуске программы
+        legacy = db.get_setting("task_pools", "1") == "0"
+        self.urgent = TaskPool("срочные", 64 if legacy else 3, 64 if legacy else 32, report=self._task_report)
+        self.long = TaskPool("длительные", 64 if legacy else 4, 64 if legacy else 32, report=self._task_report)
+        self.checks = TaskPool("проверка дел", 1, 4, spare=0, report=self._task_report)
+        self._pools = {"urgent": self.urgent, "long": self.long, "check": self.checks}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
-        self._running_check = False
-        self._gas_running = False
-        self._pb_running = False
-        self._mos_running = False
+        self._next_idle_close = datetime.now() + timedelta(minutes=10)
         self._next_mos = datetime.now() + timedelta(minutes=3)
         self._next_pb = datetime.now() + timedelta(minutes=5)
         self._feed_lock = threading.Lock()
@@ -91,7 +401,6 @@ class Service(QObject):
         self._next_update_check = datetime.now() + timedelta(minutes=1)
         # совместная работа
         import time as _t
-        self._sync_running = False
         self._sync_started = _t.time()
         self._bot_since = None
         self._next_sync = datetime.now() + timedelta(seconds=5)
@@ -132,6 +441,77 @@ class Service(QObject):
             self.web.stop(keep_tunnel=getattr(self, "web_keep_tunnel", False))
         except Exception:  # noqa
             pass
+
+    # ---------- фоновые задачи ----------
+    def _begin(self, kind):
+        """Метка запуска задачи вида kind или None, если такая задача уже выполняется."""
+        with self._flags_lock:
+            if kind in self._flags:
+                return None
+            tok = self._flags[kind] = object()
+            return tok
+
+    def _end(self, kind, tok):
+        with self._flags_lock:
+            if self._flags.get(kind) is tok:
+                del self._flags[kind]
+
+    def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
+        """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
+        pool, delay, limit, restart = TASK_LIMITS[kind or key]
+        timeout = timeout or limit
+        return self._pools[pool].submit(
+            key, fn, name=name, max_delay=delay, timeout=timeout, restart=restart, on_hung=on_hung)
+
+    def _task_report(self, text, kind=""):
+        """Задержка, зависание, переполнение очереди: в журнал (bot.log и журнал действий) и в сводку."""
+        botmod.log(text)
+        if kind != "hung_done":
+            with self._incidents_lock:
+                self._incidents.append(f"{datetime.now():%d.%m %H:%M} {text}")
+
+    def _incidents_snapshot(self):
+        with self._incidents_lock:
+            return list(self._incidents)
+
+    def _incidents_drop(self, sent):
+        """Убрать из предупреждений только отправленные (новые, пришедшие во время отправки, остаются)."""
+        with self._incidents_lock:
+            keep = [x for x in self._incidents if x not in sent]
+            self._incidents.clear()
+            self._incidents.extend(keep)
+
+    def _watch(self):
+        for pool in self._pools.values():
+            pool.watchdog()
+
+    def shutdown_tasks(self, timeout=5.0):
+        """Остановить исполнители и дождаться их потоков (тесты; выход из программы - потоки фоновые, не ждём)."""
+        self.timer.stop()
+        return all([pool.shutdown(timeout) for pool in self._pools.values()])
+
+    def task_status(self):
+        """Состояние исполнителей (для диагностики): потоки, очередь, выполняющиеся и зависшие задачи."""
+        return {"urgent": self.urgent.stats(), "long": self.long.stats(), "check": self.checks.stats(),
+                "incidents": self._incidents_snapshot()}
+
+    def summary_notes(self, db=None):
+        """Служебные предупреждения для сводки этого компьютера: давние отложенные записи синхронизации
+        (sync.pending_notice, переходящая задача № 1) и задержки и зависания фоновых задач с прошлой сводки."""
+        db = db or self.db
+        notes = []
+        try:
+            from . import sync
+            text = sync.pending_notice(db.conn) if sync.enabled(db) else ""
+            if text:
+                notes.append(text)
+        except Exception as ex:  # noqa - таблиц синхронизации нет или база занята: предупреждение не главное
+            botmod.log(f"Сводка: предупреждение синхронизации: {ex}")
+        notes += self._incidents_snapshot()
+        if self._check_hung():               # сводка уходит и при зависшей проверке - с пометкой (рецензия W5-A, П2)
+            notes.insert(0, "Проверка дел зависла и не завершилась: изменения по делам с её начала не проверены; "
+                            "перезапустите программу на компьютере.")
+        return notes
 
     # ---------- бот ----------
     def token(self):
@@ -188,7 +568,14 @@ class Service(QObject):
                         self._connecting = False
                 if bot is not None:      # подключение устарело (бот остановлен или перезапущен) — завершаем его
                     bot.stop()
-        threading.Thread(target=work, daemon=True).start()
+
+        def hung():                      # подключение зависло: tick повторит запуск через 5 минут
+            with self._bot_lock:
+                if gen == self._bot_gen:
+                    self._connecting = False
+        if not self._submit(f"bot_start_{gen}", work, "Подключение Telegram-бота", kind="bot_start", on_hung=hung):
+            hung()
+            return False
         return True
 
     def stop_bot(self):
@@ -219,9 +606,6 @@ class Service(QObject):
         self.db.tg_new_invite(code, role, client)
         return code
 
-    def busy(self):
-        """Идёт проверка дел — перезапускать программу нельзя."""
-        return self._running_check
 
     def check_update_background(self):
         """Фоновая проверка новой версии; о найденной сообщается один раз (всплывающее сообщение в трее)."""
@@ -238,7 +622,7 @@ class Service(QObject):
                 return
             if info["build"] > updater.current_build() and (silent or info["build"] > notified):
                 self.update_available.emit(info)
-        threading.Thread(target=work, daemon=True).start()
+        self._submit("update_check", work, "Проверка обновлений")
 
     def test_connection(self, token, proxy="", api_base=""):
         """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
@@ -252,9 +636,11 @@ class Service(QObject):
     def run_check(self, ids, source="программа"):
         if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
             return False
-        if self._running_check:
+        if self._post_check_blocks():
+            return False             # папки дел ещё разбираются после прошлой проверки (рецензия W5-A, С2)
+        tok = self._begin("check")
+        if tok is None:
             return False
-        self._running_check = True
         from . import actionlog
         actionlog.record(f"Проверка дел начата ({source}): дел {len(ids)}")
         chain = setting(self.db, "auto_chain") == "1"
@@ -263,12 +649,16 @@ class Service(QObject):
             try:
                 from . import resources as R
                 with R.timed("Проверка дел", slow=0):
-                    res = botmod.run_checks(ids, workers=3 if R.economy(Database(db_path())) else 6)
+                    res = botmod.run_checks(ids, workers=3 if R.economy(Database(db_path())) else 6,
+                                            cancel=current_cancel_event())
                 res["source"] = source
                 from . import actionlog
                 actionlog.record(f"Проверка дел завершена: проверено {res['checked']}, изменений {len(res['changes'])}, "
                                  f"ошибок {len(res['errors'])}" + ("; " + "; ".join(res["errors"][:5]) if res["errors"] else ""))
-                if source.startswith("по расписанию") and chain:
+                if res.get("cancelled"):
+                    self._task_report(f"Проверка дел остановлена сторожем: не проверено дел {res['cancelled']}; "
+                                      f"найденные изменения разосланы, остальные дела - при следующей проверке", "hung")
+                if source.startswith("по расписанию") and chain and not res.get("cancelled"):
                     try:
                         botmod.auto_chain(res)
                     except Exception as ex:  # noqa
@@ -283,8 +673,21 @@ class Service(QObject):
                 botmod.log("Проверка дел: " + traceback.format_exc())
                 self.status.emit("Проверка дел прервана из-за ошибки (подробности в bot.log)")
             finally:
-                self._running_check = False
-        threading.Thread(target=work, daemon=True).start()
+                self._end("check", tok)
+
+        def hung():
+            # предельное время превышено: проверка получает отмену (между делами) и завершается сама; новая проверка
+            # параллельно НЕ запускается (дубли изменений, уведомлений, файлов). Владельцу - сразу, не только в сводке.
+            text = ("Проверка дел выполняется дольше предельного времени и остановлена между делами; новая проверка "
+                    "начнётся после её завершения. Если сообщение повторяется, перезапустите программу (подробности "
+                    "в bot.log).")
+            self.status.emit(text)
+            self._alert_owner(text)
+            self._hung_alert_at = datetime.now()     # повтор раз в HUNG_ALERT_EVERY, пока проверка не завершится
+        limit = TASK_LIMITS["check"][2] + 30 * max(0, len(ids) - 200)     # большой реестр - больше времени
+        if not self._submit("check", work, "Проверка дел", on_hung=hung, timeout=limit):
+            self._end("check", tok)
+            return False
         return True
 
     def after_check(self, res):
@@ -317,6 +720,108 @@ class Service(QObject):
             judges.fill_missing(db)
         except Exception as ex:  # noqa
             botmod.log(f"Судья по актам: {ex}")
+        # папки, «Входящие», индекс поиска и календарь - длительный исполнитель; новая проверка дел начнётся после них
+        self._queue_post_check()
+        from .bot_views import SERVICE_KINDS
+        real = [x for x in res.get("changes") or [] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
+        if real and setting(db, "notify_windows") == "1":
+            n = len(real)
+            first = real[0]
+            self.toast.emit(f"Изменения по делам: {n}", f"{first[0]}: {first[2]}"[:240])
+        self.checked.emit(res)
+
+    def _queue_post_check(self):
+        """Поставить обработку после проверки; если она уже идёт - выполнить ещё раз по её окончании (не пропускать)."""
+        with self._post_lock:
+            if self._post_busy:
+                self._post_again = True
+                return True
+            self._post_busy = True
+        if self._submit("post_check", self._post_check_task, "После проверки: папки, индекс, календарь"):
+            return True
+        with self._post_lock:
+            self._post_busy = False
+        self._task_report("Обработка после проверки (папки, «Входящие», индекс, календарь) не поставлена в очередь; "
+                          "будет выполнена после следующей проверки", "full")
+        return False
+
+    def _post_check_task(self):
+        try:
+            while True:
+                try:
+                    self._after_check_long()
+                except Exception:  # noqa - каждая часть ловит свои ошибки; сюда - непредвиденное
+                    import traceback
+                    botmod.log("Обработка после проверки: " + traceback.format_exc())
+                with self._post_lock:
+                    if not self._post_again:
+                        self._post_busy = False
+                        return
+                    self._post_again = False
+        finally:
+            with self._post_lock:
+                self._post_busy = False
+
+    def _post_check_blocks(self):
+        """Обработка после проверки ещё идёт (и не зависла) - новая проверка дел ждёт, чтобы перенос папок и разбор
+        «Входящих» не шли одновременно с записью новых актов в те же папки."""
+        with self._post_lock:
+            busy = self._post_busy
+        return busy and not self.long.is_hung("post_check")
+
+    HUNG_ALERT_EVERY = timedelta(hours=3)
+
+    def _check_hung(self):
+        return self._running_check and self.checks.is_hung("check")
+
+    def _hung_check_watch(self, pending=()):
+        """Пока проверка дел отмечена зависшей: каждая пропущенная плановая проверка - в журнал (один раз),
+        владельцу - повтор оповещения раз в 3 часа (рецензия W5-A, П1)."""
+        if not self._check_hung():
+            self._hung_alert_at = None
+            return
+        for t in pending:
+            key = f"{msk_now():%Y-%m-%d} {t}"
+            if key not in self._hung_missed:
+                self._hung_missed.add(key)
+                botmod.log(f"Плановая проверка {t} не выполнена: предыдущая проверка дел зависла и не завершилась")
+        last = getattr(self, "_hung_alert_at", None)
+        if last is None or datetime.now() - last >= self.HUNG_ALERT_EVERY:
+            self._hung_alert_at = datetime.now()
+            missed = sorted(self._hung_missed)
+            self._alert_owner("Проверка дел по-прежнему не завершилась (отмечена как зависшая); плановые проверки не "
+                              "выполняются" + (f" (пропущены: {', '.join(m[-5:] for m in missed[-5:])})" if missed else "")
+                              + ". Перезапустите программу на компьютере.")
+
+    def check_refusal_text(self):
+        """Текст ответа на ручную проверку, которую run_check не запустил (для окна и веб-версии)."""
+        if self._check_hung():
+            return ("Предыдущая проверка дел зависла и ещё не завершилась; новая начнётся после неё. "
+                    "Если это продолжается долго, перезапустите программу.")
+        if self._running_check:
+            return "Проверка уже выполняется, дождитесь её окончания."
+        if self._post_check_blocks():
+            return "Идёт разбор результатов прошлой проверки (папки дел, «Входящие», индекс), повторите через минуту."
+        if lic.is_blocked(self.db):
+            return "Нет действующей подписки: проверка дел недоступна."
+        return "Проверка не запущена: очередь фоновых задач заполнена, повторите через минуту."
+
+    def busy(self):
+        """Идёт проверка дел или разбор её результатов - перезапускать программу нельзя."""
+        return self._running_check or self._post_busy
+
+    def _alert_owner(self, text):
+        """Срочное служебное сообщение: журнал, сводка и сразу в личные чаты Telegram."""
+        self._task_report(text, "alert")
+        if not self.token():
+            return
+        api = self.tg_api()
+        self._submit(f"alert_{time.time()}", lambda: self._send_notes(api, Database(db_path()), [text]),
+                     "Срочное сообщение", kind="alert")
+
+    def _after_check_long(self):
+        """Длительная часть обработки после проверки дел (длительный исполнитель)."""
+        db = Database(db_path())
         try:                                     # папки дел, перенесённые пользователем, — привязать заново
             from . import folders as FD
             for cid, _old, new in FD.relocate(db):
@@ -347,13 +852,6 @@ class Service(QObject):
         except Exception as ex:  # noqa
             botmod.log(f"Поиск по документам: {ex}")
         self.sync_calendar(db)
-        from .bot_views import SERVICE_KINDS
-        real = [x for x in res.get("changes") or [] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
-        if real and setting(db, "notify_windows") == "1":
-            n = len(real)
-            first = real[0]
-            self.toast.emit(f"Изменения по делам: {n}", f"{first[0]}: {first[2]}"[:240])
-        self.checked.emit(res)
 
     def refresh_deadlines(self):
         """Пересчёт процессуальных сроков по всем делам (при запуске и раз в сутки) — в фоне,
@@ -392,7 +890,7 @@ class Service(QObject):
                 self.deadlines_done.emit()
             except Exception as ex:  # noqa
                 botmod.log(f"Расчёт сроков: {ex}")
-        threading.Thread(target=work, daemon=True).start()
+        self._submit("deadlines", work, "Расчёт сроков")
 
     def backup_now(self, note=""):
         """Резервная копия базы в фоне; результат — в строке состояния."""
@@ -406,7 +904,7 @@ class Service(QObject):
             except Exception as ex:  # noqa
                 botmod.log(f"Резервная копия: {ex}")
                 self.status.emit(f"Не удалось сохранить резервную копию базы: {ex}")
-        threading.Thread(target=work, daemon=True).start()
+        self._submit("backup", work, "Резервная копия базы")
 
     def _publish_feed(self, db, raise_errors=False):
         """Календарь по ссылке (gist): файл выкладывается, только если его содержимое изменилось."""
@@ -443,7 +941,11 @@ class Service(QObject):
             self.greeting_status.emit(msg)
             if done:
                 done(msg)
-        threading.Thread(target=work, daemon=True, name="Суммы в Telegram").start()
+        if not self._submit("greeting", work, "Суммы в Telegram"):
+            msg = "Отправка сумм в Telegram уже выполняется."
+            self.greeting_status.emit(msg)
+            if done:
+                done(msg)
 
     def _update_rates(self):
         """Раз в день: ключевая ставка с сайта Банка России, производственный календарь на текущий и следующий год."""
@@ -471,7 +973,7 @@ class Service(QObject):
                     self._publish_feed(Database(db_path()))
             except Exception as ex:  # noqa
                 botmod.log(f"Календарь по ссылке: {ex}")
-        threading.Thread(target=work, daemon=True, name="Календарь по ссылке").start()
+        self._submit("feed", work, "Календарь по ссылке")
 
     def sync_calendar(self, db=None, raise_errors=False):
         """Синхронизация заседаний и сроков с календарём iPhone (iCloud), если она включена в настройках."""
@@ -498,9 +1000,9 @@ class Service(QObject):
         """ГАС «Правосудие»: поиск в разделе «Обращения» в окне браузера (в фоне) — за последние шесть месяцев,
         а при первом обновлении и по кнопке «Загрузить архив» — за несколько лет по шестимесячным периодам.
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
-        if self._gas_running:
+        tok = self._begin("gas")
+        if tok is None:
             return False
-        self._gas_running = True
         from . import gas
 
         def work():
@@ -564,9 +1066,11 @@ class Service(QObject):
                 botmod.log("ГАС «Правосудие»: " + traceback.format_exc())
                 self.gas_status.emit(f"Ошибка при чтении обращений: {ex}")
             finally:
-                self._gas_running = False
+                self._end("gas", tok)
                 self.gas_done.emit()
-        threading.Thread(target=work, daemon=True).start()
+        if not self._submit("gas", work, "ГАС «Правосудие»"):
+            self._end("gas", tok)
+            return False
         return True
 
     def portals_daily(self, interactive=False):
@@ -623,9 +1127,9 @@ class Service(QObject):
         """Телефонный справочник судов: чтение сайтов судов в окне браузера программы (в фоне).
         courts — [(id, наименование, адрес сайта)] или None (суды, которым пора обновиться; вручную — все суды с делами).
         В Telegram ничего не отправляется."""
-        if self._pb_running:
+        tok = self._begin("phonebook")
+        if tok is None:
             return False
-        self._pb_running = True
         from . import gas
         from . import phonebook as PB
 
@@ -645,17 +1149,19 @@ class Service(QObject):
             except Exception as ex:  # noqa
                 self.phonebook_status.emit(f"Справочник не обновлён: {ex}")
             finally:
-                self._pb_running = False
+                self._end("phonebook", tok)
                 self.phonebook_done.emit()
-        threading.Thread(target=work, daemon=True, name="Телефонный справочник").start()
+        if not self._submit("phonebook", work, "Телефонный справочник"):
+            self._end("phonebook", tok)
+            return False
         return True
 
     def mos_refresh(self, manual=False):
         """Личный кабинет mos-gorsud.ru: чтение «Мои документы» и «Мои ходатайства» в окне браузера программы (в фоне).
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
-        if self._mos_running:
+        tok = self._begin("mos")
+        if tok is None:
             return False
-        self._mos_running = True
         from . import gas
         from . import moslk
 
@@ -702,16 +1208,18 @@ class Service(QObject):
                 botmod.log("Личный кабинет mos-gorsud.ru: " + traceback.format_exc())
                 self.mos_status.emit(f"Ошибка при чтении личного кабинета: {ex}")
             finally:
-                self._mos_running = False
+                self._end("mos", tok)
                 self.mos_done.emit()
-        threading.Thread(target=work, daemon=True, name="Личный кабинет mos-gorsud.ru").start()
+        if not self._submit("mos", work, "Личный кабинет mos-gorsud.ru"):
+            self._end("mos", tok)
+            return False
         return True
 
     def actualize_sites(self, region):
         """Актуализация адресов сайтов судов субъекта РФ через окно браузера программы (в фоне)."""
-        if getattr(self, "_sites_running", False):
+        tok = self._begin("sites")
+        if tok is None:
             return False
-        self._sites_running = True
         from . import court_sites as CS
         from . import gas
 
@@ -723,8 +1231,10 @@ class Service(QObject):
             except Exception as ex:  # noqa
                 self.sites_done.emit("", str(ex))
             finally:
-                self._sites_running = False
-        threading.Thread(target=work, daemon=True, name="Адреса сайтов судов").start()
+                self._end("sites", tok)
+        if not self._submit("sites", work, "Адреса сайтов судов"):
+            self._end("sites", tok)
+            return False
         return True
 
     def _notify_text(self, db, text):
@@ -748,9 +1258,9 @@ class Service(QObject):
 
     def sync_now(self):
         """Цикл синхронизации в фоне: выгрузка своих изменений, применение чужих, отметка компьютера."""
-        if self._sync_running:
+        tok = self._begin("sync")
+        if tok is None:
             return False
-        self._sync_running = True
         able, since, started = bool(self.token()), self._bot_since, self._sync_started
 
         import time as _time
@@ -790,9 +1300,11 @@ class Service(QObject):
                 res = {"error": str(ex)}
                 botmod.log(f"Синхронизация: {ex}")
             finally:
-                self._sync_running = False
+                self._end("sync", tok)
             self._sync_result.emit(res)
-        threading.Thread(target=work, daemon=True, name="Синхронизация").start()
+        if not self._submit("sync", work, "Синхронизация"):
+            self._end("sync", tok)
+            return False
         return True
 
     def _on_sync(self, res):
@@ -836,7 +1348,8 @@ class Service(QObject):
                         st, text = "error", str(ex)
                     mobile.set_status(db, cid, st, text)
                 mobile.set_status(self.db, cmd["id"], "running", "выполняется")
-                threading.Thread(target=work, daemon=True, name="Команда с телефона").start()
+                if not self._submit(f"cmd_{cmd['id']}", work, "Команда с телефона", kind="cmd"):
+                    mobile.set_status(self.db, cmd["id"], "new", "")     # очередь заполнена: повтор при следующем цикле
                 continue
             try:
                 st, text = mobile.run_command(self.db, cmd, self)
@@ -868,12 +1381,12 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
         # Коммерческая версия: периодическая проверка лицензии на сервере. Пока лицензирование выключено,
         # lic.enabled() == False и этот блок ничего не делает - поведение не меняется.
         if lic.enabled(self.db) and datetime.now() >= getattr(self, "_next_license", datetime.min):
             self._next_license = datetime.now() + timedelta(hours=6)
-            threading.Thread(target=lambda: lic.refresh(Database(db_path())),
-                             daemon=True, name="Проверка лицензии").start()
+            self._submit("license", lambda: lic.refresh(Database(db_path())), "Проверка лицензии")
         if lic.is_blocked(self.db):
             # Нет действующей подписки: фоновые функции (мониторинг, бот, веб, портал, синхронизация) остановлены.
             # Резервные копии своих данных продолжают делаться, просмотр и выгрузка дел доступны.
@@ -928,17 +1441,28 @@ class Service(QObject):
             self._next_load_log = datetime.now() + timedelta(hours=1)
             from . import gas
             prof = gas.profile_dir()
-            threading.Thread(target=lambda: R.log_snapshot(prof), daemon=True, name="Замер нагрузки").start()
+            self._submit("load_log", lambda: R.log_snapshot(prof), "Замер нагрузки")
         if blocks.block_enabled(self.db, "phonebook") and self.db.get_setting("phonebook_enabled", "1") == "1" \
                 and datetime.now() >= self._next_pb:
             self._next_pb = datetime.now() + timedelta(hours=6)
             from . import gas
             if gas.chrome(self.db).running() and not self._gas_running:
-                self.phonebook_refresh()          # только суды, сведения о которых старше заданного срока
+                # совместная работа: справочник (court_phonebook синхронизируется) обновляет один компьютер за
+                # шестичасовой период; после сбоя победителя суды остаются «пора обновить» (PB.due) и берутся в
+                # следующем периоде
+                m = msk_now()               # период по московскому времени - одинаковый на всех компьютерах
+                verdict = self._claim(f"phonebook_{m:%Y-%m-%d}_{m.hour // 6}")
+                if verdict == "wait":
+                    self._next_pb = datetime.now() + timedelta(minutes=2)     # заявки других компьютеров ещё собираются
+                elif verdict == "won":
+                    self.phonebook_refresh()          # только суды, сведения о которых старше заданного срока
+        if datetime.now() >= self._next_idle_close:
+            self._next_idle_close = datetime.now() + timedelta(minutes=5)
+            self._browser_idle_check()
         day = datetime.now().strftime("%Y-%m-%d")
         if self.db.get_setting("rates_day") != day:
             self.db.set_setting("rates_day", day)
-            threading.Thread(target=self._update_rates, daemon=True, name="Ставки и календарь").start()
+            self._submit("rates", self._update_rates, "Ставки и календарь")
         if self.db.get_setting("last_backup_day") != day:
             self.db.set_setting("last_backup_day", day)
             self.backup_now()
@@ -956,11 +1480,14 @@ class Service(QObject):
             self.sync_now()
         if self._retry_ids and self._retry_at and datetime.now() >= self._retry_at and not self._running_check:
             ids, self._retry_ids, self._retry_at = self._retry_ids, [], None
-            self.run_check(ids, source="повтор после сбоя сайта суда")
+            if not self.run_check(ids, source="повтор после сбоя сайта суда"):
+                # идёт разбор результатов прошлой проверки или очередь занята - повтор откладывается, а не теряется
+                self._retry_ids, self._retry_at = ids, datetime.now() + timedelta(minutes=2)
         now = msk_now()
         hm, today = now.strftime("%H:%M"), now.strftime("%Y-%m-%d")
         pending = [t for t in parse_times(setting(self.db, "check_times"))
                    if hm >= t and self.db.get_setting(f"done_check_{t}") != today]
+        self._hung_check_watch(pending)
         if pending and not self._running_check:
             verdict = self._claim(f"check_{today}_{pending[-1].replace(':', '')}")
             if verdict == "lost":            # проверку выполняет другой компьютер
@@ -984,18 +1511,97 @@ class Service(QObject):
                     self.db.set_setting(f"done_check_{t}", today)
         st = parse_times(setting(self.db, "summary_time"))
         if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
-                and self.db.get_setting("done_summary") != today and not self._running_check \
+                and self.db.get_setting("done_summary") != today and not (self._running_check and not self._check_hung()) \
                 and self._claim(f"summary_{today}") != "wait":
             token = self.token() if self._claim(f"summary_{today}") == "won" else ""
             api = self.tg_api()
-            if token:
+            # служебные предупреждения этого компьютера (синхронизация, фоновые задачи) - отдельным сообщением
+            # после сводки, и на компьютере, который сводку не отправляет
+            notes = self.summary_notes() if self.token() else []
+            queued = True
+            if token or notes:
                 def send():
-                    try:
-                        botmod.broadcast_summary(api, Database(db_path()))
-                    except Exception as ex:  # noqa
-                        botmod.log(f"Ошибка сводки: {ex}")
-                threading.Thread(target=send, daemon=True).start()
-            self.db.set_setting("done_summary", today)
+                    db = Database(db_path())
+                    if token:
+                        try:
+                            botmod.broadcast_summary(api, db)
+                        except Exception as ex:  # noqa
+                            botmod.log(f"Ошибка сводки: {ex}")
+                    if notes and self._send_notes(api, db, notes):
+                        self._incidents_drop(notes)      # стираются только доставленные
+                queued = self._submit("summary", send, "Утренняя сводка")
+            if queued:                                   # не поставлена - повтор на следующем шаге tick
+                self.db.set_setting("done_summary", today)
+
+    def _send_notes(self, api, db, notes):
+        """Служебные предупреждения - в личные чаты получателей сводки. True - доставлено хотя бы в один чат."""
+        import html
+        import platform
+        text = "\n".join([f"<b>Служебные предупреждения ({html.escape(platform.node() or 'этот компьютер')})</b>"]
+                         + [f"- {html.escape(n)}" for n in notes[-15:]])
+        ok = False
+        for chat_id in db.tg_recipients():
+            try:
+                if int(chat_id) > 0:
+                    api.send(chat_id, text)
+                    ok = True
+            except Exception as ex:  # noqa
+                botmod.log(f"Не удалось отправить служебные предупреждения в {chat_id}: {ex}")
+        return ok
+
+    # ---------- браузер: закрытие по простою (план 7.5, Н8; функция - пакет W5-B) ----------
+    def _seconds_to_next_check(self):
+        now = msk_now()
+        hm = now.strftime("%H:%M")
+        times = parse_times(setting(self.db, "check_times"))
+        if not times:
+            return None
+        later = [t for t in times if t > hm]
+        t = later[0] if later else times[0]
+        target = now.replace(hour=int(t[:2]), minute=int(t[3:]), second=0, microsecond=0)
+        if not later:
+            target += timedelta(days=1)
+        return (target - now).total_seconds()
+
+    def seconds_to_next_check(self):
+        """Секунд до следующей плановой проверки дел или None (для cdp.close_idle(next_job_in=...))."""
+        return self._seconds_to_next_check()
+
+    def browser_busy(self):
+        """Занят ли браузер задачами службы (для cdp.close_idle(busy=...)): причина-строка или "".
+        Вызывается в момент решения; безопасно из любого потока (только чтение флагов)."""
+        if self._portals_chain:
+            return "идёт чтение личных кабинетов"
+        for k, why in (("check", "проверка дел"), ("gas", "чтение ГАС"), ("mos", "чтение личного кабинета"),
+                       ("phonebook", "обновление справочника"), ("sites", "актуализация адресов судов")):
+            if k in self._flags:
+                return "идёт " + why
+        return ""
+
+    def _browser_idle_check(self):
+        """Раз в 5 минут: передать функции закрытия по простою (контракт W5-B: close_idle(db, busy=..., next_job_in=...)
+        в courtmon/cdp.py или courtmon/ego.py), заняты ли браузер задачи программы и когда следующая плановая работа.
+        Пороги, вход, капча, окно пользователя - решает сама функция. Пока функции нет - ничего не делается;
+        модуль браузера не загружается ради этой проверки (браузер программа не открывала)."""
+        fn = None
+        for name in ("courtmon.cdp", "courtmon.ego"):
+            mod = sys.modules.get(name)
+            fn = getattr(mod, "close_idle", None) if mod is not None else None
+            if callable(fn):
+                break
+        if not callable(fn):
+            return False
+        def busy():                      # занятость - в момент решения, а не при постановке (задача может ждать)
+            return bool(self.browser_busy())
+        nxt = self._seconds_to_next_check()
+
+        def work():
+            try:
+                if fn(Database(db_path()), busy=busy, next_job_in=nxt):
+                    botmod.log("Окно браузера программы закрыто по простою")
+            except Exception as ex:  # noqa
+                botmod.log(f"Закрытие браузера по простою: {ex}")
+        return self._submit("browser_idle", work, "Закрытие браузера по простою")
 
 
 # ---------- автозапуск Windows ----------
@@ -1020,7 +1626,8 @@ def set_autostart(on: bool):
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
-            winreg.SetValueEx(k, "CourtMonitor", 0, winreg.REG_SZ, f'"{sys.executable}" --minimized')
+            from .paths import external_path       # постоянный путь, не папка версии (план 7.1; рецензия W3-A2 С1)
+            winreg.SetValueEx(k, "CourtMonitor", 0, winreg.REG_SZ, f'"{external_path()}" --minimized')
         else:
             try:
                 winreg.DeleteValue(k, "CourtMonitor")

@@ -9,10 +9,12 @@ Claude Desktop запускает «CourtMonitor.exe --mcp» и обращает
 Протокол реализован без сторонних библиотек: JSON-RPC 2.0, одно сообщение — одна строка.
 """
 import base64
+import io
 import json
 import os
 import re
 import sys
+import threading
 import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -79,6 +81,11 @@ def _find_case(db, args):
         raise ValueError("найдено несколько дел, уточните case_id: " +
                          "; ".join(f"{c['id']}: {c['number']} ({c['court_name']})" for c in hits[:10]))
     return hits[0]
+
+
+# Папка дела и безопасное имя - из лёгкого модуля без сетевого стека (OPT-W5D-01, backlog №9); прежде здесь была копия
+# monitor.case_folder (OPT-W4C-01), потому что monitor.py при импорте загружал requests, bs4 и lxml.
+from .monitor_base import case_folder as _case_folder, safe_name as _safe_name  # noqa: E402
 
 
 def _text_of(path: Path):
@@ -154,7 +161,6 @@ def t_list_cases(db, a):
 
 def t_get_case(db, a):
     from . import chains as CH
-    from .monitor import case_folder
     c = _find_case(db, a)
     gm = db.groups_by_case()
     d = _case_brief(c, [n for _i, n in gm.get(c["id"], [])])
@@ -162,7 +168,7 @@ def t_get_case(db, a):
                      "first_instance_number": c["fi_number"], "first_instance_court": c["fi_court"],
                      "last_checked": c["last_checked"], "check_error": c["check_error"]}))
     try:
-        d["folder"] = str(case_folder(c))
+        d["folder"] = str(_case_folder(c))
     except Exception:  # noqa
         pass
     ev = db.events(c["id"])
@@ -261,9 +267,8 @@ def t_read_act(db, a):
 
 
 def t_case_files(db, a):
-    from .monitor import case_folder
     c = _find_case(db, a)
-    root = case_folder(c)
+    root = _case_folder(c)
     files = []
     for p in sorted(root.rglob("*")):
         if p.is_file() and len(files) < 500:
@@ -391,8 +396,7 @@ def _inside_case_folders(db, path: Path):
     """Файл лежит в «Папке для дел» или в папке одного из дел (проверка по полному пути, а не по началу строки:
     папка «Дела-2» не считается вложенной в «Дела»). Папка программы целиком не входит: там база с настройками
     и профиль браузера со входом в Госуслуги; из неё доступна только папка файлов ГАС «Правосудие»."""
-    from .monitor import cases_root
-    from .paths import app_dir
+    from .paths import app_dir, cases_root
     roots = [cases_root(), app_dir() / "ГАС Правосудие"]     # ответы и файлы обращений ГАС «Правосудие»
     for c in db.cases():
         for fp in db.case_folder_paths(c["id"]):     # все папки дела (к делу можно привязать несколько)
@@ -763,10 +767,9 @@ SAVE_FORMATS = {"docx", "txt", "md", "pdf", "rtf", "html", "htm", "xlsx", "csv",
 
 def t_save_document(db, a):
     """Сохранение подготовленного документа в папку дела."""
-    from .monitor import case_folder, safe_name
     c = _find_case(db, a)
-    folder = case_folder(c)
-    name = safe_name(a.get("filename") or "Документ")
+    folder = _case_folder(c)
+    name = _safe_name(a.get("filename") or "Документ")
     fmt = (a.get("format") or Path(name).suffix.lstrip(".") or "docx").lower()
     if fmt not in SAVE_FORMATS:          # исполняемые и иные опасные файлы в папку дела не записываются
         raise ValueError("сохранить можно только документ: " + ", ".join(sorted(SAVE_FORMATS)))
@@ -1315,13 +1318,215 @@ def handle(msg, db_factory=_db, srv=None):
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(ex)}}
 
 
-def _log(text):
+# Журнал сервера: у каждого коннектора свой файл (их одновременно запускает Claude Desktop), файл не держится
+# открытым - открывается на время одной записи, поэтому его можно переименовать при ротации и на Windows. Больше
+# _LOG_LIMIT - переименование в *.1 (хранится одна прежняя копия). В окне программы (вызовы инструментов из
+# web.py) журнал прежний - mcp.log, поэтому mcp.log пишут два процесса: окно и сервер --mcp. Ротация безопасна
+# при нескольких писателях: переименование выполняет только тот, кто создал файл-замок <журнал>.lock
+# (O_CREAT|O_EXCL, атомарно на всех системах), и только если под замком размер всё ещё больше предела - второй
+# процесс, видевший большой файл, после первого уже не перезапишет свежий *.1. Сбой переименования (на Windows
+# файл в эту секунду открыт другим писателем, OneDrive, антивирус) записей не теряет: строка дописывается в
+# прежний файл, ротация - при следующей записи. Теряется только то, что теряется по замыслу: при очередной ротации
+# прежняя копия *.1 (уже ротированный хвост) заменяется новой. Замок старше _LOG_LOCK_STALE секунд (процесс
+# завершился между созданием и удалением замка) считается брошенным и снимается.
+_LOG_FILES = {SERVER_NAME: "mcp.log", "consultant": "mcp-consultant.log", "consultant-flash": "mcp-flash.log"}
+_LOG_LIMIT = 2 * 1024 * 1024
+_LOG_LOCK_STALE = 60
+_log_state = {"name": "mcp.log"}
+_log_lock = threading.Lock()
+
+
+def _log_file_name(server_name):
+    return _LOG_FILES.get(server_name) or f"mcp-{re.sub(r'[^A-Za-z0-9_-]', '_', server_name)}.log"
+
+
+def _log_rotate(path):
+    """Ротация журнала под межпроцессным файлом-замком; любой сбой - ротация в следующий раз."""
+    lock = path.with_name(path.name + ".lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            import time as _t
+            if _t.time() - lock.stat().st_mtime > _LOG_LOCK_STALE:
+                lock.unlink()                  # брошенный замок; ротация - при следующей записи
+        except OSError:
+            pass
+        return
+    except OSError:
+        return
+    try:
+        os.close(fd)
+        if path.stat().st_size > _LOG_LIMIT:   # повторная проверка под замком: другой процесс мог уже ротировать
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+# Дозапись одним вызовом ядра (OPT-W2A-02). Режим "a" CRT на Windows - это seek в конец и отдельный write: два
+# процесса (окно и сервер --mcp) затирали записи друг друга. Файл открывается с правом только FILE_APPEND_DATA:
+# ядро само ставит каждую запись в конец атомарно; запись целиком - один WriteFile. Совместный доступ
+# FILE_SHARE_READ|WRITE|DELETE: открытый на время записи журнал не мешает ротации в другом процессе (переименование
+# открытого файла разрешено). На POSIX - os.open(O_APPEND) и один os.write. Перевод строки - родной для системы,
+# как прежде в текстовом режиме.
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes as _wt
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateFileW.argtypes = [_wt.LPCWSTR, _wt.DWORD, _wt.DWORD, ctypes.c_void_p, _wt.DWORD, _wt.DWORD,
+                                 _wt.HANDLE]
+    _k32.CreateFileW.restype = _wt.HANDLE
+    _k32.WriteFile.argtypes = [_wt.HANDLE, ctypes.c_char_p, _wt.DWORD, ctypes.POINTER(_wt.DWORD), ctypes.c_void_p]
+    _k32.WriteFile.restype = _wt.BOOL
+    _k32.CloseHandle.argtypes = [_wt.HANDLE]
+    _k32.CloseHandle.restype = _wt.BOOL
+    _FILE_APPEND_DATA, _SHARE_ALL, _OPEN_ALWAYS, _ATTR_NORMAL = 0x0004, 0x0007, 4, 0x0080
+    _INVALID_HANDLE = _wt.HANDLE(-1).value
+
+    def _append_bytes(path, data):
+        h = _k32.CreateFileW(str(path), _FILE_APPEND_DATA, _SHARE_ALL, None, _OPEN_ALWAYS, _ATTR_NORMAL, None)
+        if h is None or h == _INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            done = _wt.DWORD(0)
+            while data:                        # для файла на диске WriteFile пишет всё сразу; цикл - на крайний случай
+                if not _k32.WriteFile(h, data, len(data), ctypes.byref(done), None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if not done.value:
+                    raise OSError("WriteFile: записано 0 байт")
+                data = data[done.value:]
+        finally:
+            _k32.CloseHandle(h)
+else:
+    def _append_bytes(path, data):
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            while data:                        # обычный файл: один os.write пишет всё
+                n = os.write(fd, data)
+                if n <= 0:
+                    raise OSError("os.write: записано 0 байт")
+                data = data[n:]
+        finally:
+            os.close(fd)
+
+
+def _log_append(text):
+    """Дописать текст в журнал своего процесса; сбой записи журнала не прерывает работу сервера."""
     try:
         from .paths import app_dir
-        with (app_dir() / "mcp.log").open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+        with _log_lock:
+            path = app_dir() / _log_state["name"]
+            try:
+                big = path.stat().st_size > _LOG_LIMIT
+            except OSError:                    # файла ещё нет
+                big = False
+            if big:
+                _log_rotate(path)
+            _append_bytes(path, text.replace("\n", os.linesep).encode("utf-8", "replace"))
     except Exception:  # noqa
         pass
+
+
+def _log(text):
+    _log_append(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+
+
+class _LogBuffer(io.RawIOBase):
+    """sys.stdout.buffer для _LogStream: байты декодируются (UTF-8, частичные последовательности ждут продолжения)
+    и уходят в тот же журнал."""
+
+    def __init__(self, stream):
+        super().__init__()
+        import codecs
+        self._stream = stream
+        self._dec = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def writable(self):
+        return True
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise io.UnsupportedOperation("журнал сервера MCP не имеет файлового дескриптора")
+
+    def write(self, b):
+        data = bytes(b)
+        self._stream.write(self._dec.decode(data))
+        return len(data)
+
+    def flush(self):
+        self._stream.flush()
+
+
+class _LogStream(io.TextIOBase):
+    """Замена sys.stdout и sys.stderr сервера: всё напечатанное модулями уходит в журнал построчно, а не в канал
+    протокола MCP.
+
+    Файлового дескриптора нет (fileno() - io.UnsupportedOperation, как у io.StringIO): код, которому нужен
+    настоящий дескриптор (faulthandler.enable() без file=, subprocess с stdout=sys.stdout), должен передавать свой
+    файл или DEVNULL. Байтовая запись - через .buffer."""
+
+    def __init__(self):
+        super().__init__()
+        self._buf = ""
+        self._lock = threading.Lock()
+        self._buffer = _LogBuffer(self)
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    @property
+    def errors(self):
+        return "replace"
+
+    @property
+    def line_buffering(self):
+        return True
+
+    @property
+    def buffer(self):
+        return self._buffer
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+    def seekable(self):
+        return False
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise io.UnsupportedOperation("журнал сервера MCP не имеет файлового дескриптора")
+
+    def write(self, s):
+        if not isinstance(s, str):
+            raise TypeError(f"write() argument must be str, not {type(s).__name__}")
+        with self._lock:
+            self._buf += s
+            if "\n" not in self._buf:
+                return len(s)
+            out, _, self._buf = self._buf.rpartition("\n")
+        _log_append(out + "\n")
+        return len(s)
+
+    def flush(self):
+        """Неполная строка дописывается с переводом строки: следующая запись не приклеится к ней в журнале."""
+        with self._lock:
+            out, self._buf = self._buf, ""
+        if out:
+            _log_append(out + "\n")
 
 
 def _streams():
@@ -1391,19 +1596,23 @@ def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
 
 def main(srv=None):
     srv = srv or COURT
+    _log_state["name"] = _log_file_name(srv.name)
     fin, fout = _streams()
+    # всё, что модули программы могут напечатать (в том числе при загрузке ниже), уходит в журнал этого сервера,
+    # а не в канал протокола
+    sys.stdout = sys.stderr = _LogStream()
+    mode = ""
     try:                                     # весь код — сразу, пока файл программы не подменён обновлением
-        from .preload import preload
-        preload(include_ui=False)
+        from . import preload as PL
+        # без принудительной загрузки (контракт W3-A2, раздел 6: запуск через запускатель и настройка «no-preload»)
+        # модули загружаются по мере вызова инструментов; import courtmon.mcp_server сам по себе лёгкий (OPT-W4C-01)
+        if getattr(PL, "required", lambda: True)():
+            PL.preload(include_ui=False)
+        else:
+            mode = " (без предзагрузки кода)"
     except Exception:  # noqa
         pass
-    # всё, что модули программы могут напечатать, уходит в журнал, а не в канал протокола
-    try:
-        from .paths import app_dir
-        sys.stdout = sys.stderr = open(app_dir() / "mcp.log", "a", encoding="utf-8", buffering=1)
-    except Exception:  # noqa
-        sys.stdout = sys.stderr = open(os.devnull, "w")
-    _log(f"сервер {srv.name} запущен")
+    _log(f"сервер {srv.name} запущен{mode}")
     import threading
     local = threading.local()
 

@@ -10,6 +10,7 @@
 """
 import re
 from datetime import datetime
+from functools import lru_cache
 
 from .kartoteki import INSTANCE_NUM, normalize_uid
 
@@ -72,6 +73,38 @@ def _date(s):
     return None
 
 
+# Кеш разбора строк для build (вызывается на каждом деле проверки по всему реестру): значения неизменяемые
+# (frozenset), публичные numbers/court_stem/party_tokens возвращают новые объекты, как прежде. Размер кеша ограничен
+# (около 1-2 МБ в худшем случае; на 100-300 делах - сотни записей).
+# Если numbers/court_stem/party_tokens/normalize_uid начнут зависеть от настроек, кеш нужно сбрасывать (рецензия W6-A, Р1).
+@lru_cache(maxsize=2048)
+def _numbers_c(n):
+    return frozenset(numbers(n))
+
+
+@lru_cache(maxsize=2048)
+def _uid_c(uid):
+    return normalize_uid(uid)
+
+
+@lru_cache(maxsize=2048)
+def _stem_c(name):
+    return court_stem(name)
+
+
+@lru_cache(maxsize=1024)
+def _tokens_c(text):
+    return frozenset(party_tokens(text))
+
+
+def _client_key(c):
+    """Доверитель для отбора пар шага 4 (то же сравнение, что в самом условии: без пробелов по краям, без регистра)."""
+    try:
+        return (c["client"] or "").strip().lower()
+    except (KeyError, IndexError):
+        return ""
+
+
 class _DSU:
     def __init__(self):
         self.p = {}
@@ -111,7 +144,7 @@ def build(db, cases=None):
     # 2. УИД
     by_uid = {}
     for c in auto:
-        u = normalize_uid(c["uid"] or "")
+        u = _uid_c(c["uid"] or "")
         if u:
             by_uid.setdefault(u, []).append(c["id"])
     for ids in by_uid.values():
@@ -120,15 +153,40 @@ def build(db, cases=None):
         if len(ids) > 1:
             for i in ids:
                 basis.setdefault(i, "uid")
+    # Сведения каждого дела вычисляются один раз на построение (W6-A, переходящая задача №15): раньше шаги 3 и 4
+    # перебирали все пары дел и для каждой пары заново разбирали номера и стороны - время проверки росло с числом
+    # дел квадратично на каждое дело. Пары перебираются в прежнем порядке (a, затем b - по порядку реестра), из
+    # перебора исключаются только пары, которые прежнее условие заведомо отбрасывало (номер, доверитель), поэтому
+    # связи и основания связей те же.
+    pos = {c["id"]: i for i, c in enumerate(auto)}
+    # инстанция нужна шагам 3 и 4 для каждого дела, как только дел два и больше (прежний перебор пар её вычислял)
+    inst_of = {c["id"]: inst_num(c) for c in auto} if len(auto) > 1 else {}
+
+    def inst(c):
+        v = inst_of.get(c["id"])
+        return inst_num(c) if v is None else v
+
+    arb_of = {}
+
     # 3. номер дела нижестоящего суда из карточки вышестоящего
+    by_number = None
     for a in auto:
-        fi = numbers(a["fi_number"])
+        fi = _numbers_c(a["fi_number"])
         if not fi:
             continue
-        for b in auto:
-            if b["id"] == a["id"] or inst_num(b) >= inst_num(a):
+        if by_number is None:
+            by_number = {}
+            for b in auto:
+                for n in _numbers_c(b["number"]):
+                    by_number.setdefault(n, []).append(b)
+        cand = {}
+        for n in fi:
+            for b in by_number.get(n, ()):
+                cand[b["id"]] = b
+        for b in sorted(cand.values(), key=lambda x: pos[x["id"]]):
+            if b["id"] == a["id"] or inst(b) >= inst(a):
                 continue
-            if fi & numbers(b["number"]) and (not a["fi_court"] or court_stem(a["fi_court"]) == court_stem(b["court_name"])):
+            if not a["fi_court"] or _stem_c(a["fi_court"]) == _stem_c(b["court_name"]):
                 if dsu.find(a["id"]) != dsu.find(b["id"]):
                     dsu.union(a["id"], b["id"])
                     basis.setdefault(a["id"], "lower"); basis.setdefault(b["id"], "lower")
@@ -144,21 +202,30 @@ def build(db, cases=None):
             if dsu.find(ids[0]) != dsu.find(i):
                 dsu.union(ids[0], i)
                 basis.setdefault(ids[0], "lower"); basis.setdefault(i, "lower")
-    # 4. эвристика при отсутствии УИД
+    # 4. эвристика при отсутствии УИД: пара возможна только при одном доверителе (прежнее условие ниже), поэтому
+    #    вторая сторона пары ищется среди дел с тем же доверителем
+    by_client, key_of = {}, {}
+    for b in auto:
+        key_of[b["id"]] = k = _client_key(b)
+        by_client.setdefault(k, []).append(b)
     for a in auto:
-        for b in auto:
-            if a["id"] >= b["id"] or inst_num(a) == inst_num(b):
+        ia = inst_of[a["id"]] if len(auto) > 1 else None
+        for b in by_client[key_of[a["id"]]]:
+            if a["id"] >= b["id"] or ia == inst_of[b["id"]]:
                 continue
             if a["uid"] and b["uid"]:
                 continue   # оба УИД известны и различны — это разные дела
-            if _is_arb(a) != _is_arb(b):
+            for x in (a, b):
+                if x["id"] not in arb_of:
+                    arb_of[x["id"]] = _is_arb(x)
+            if arb_of[a["id"]] != arb_of[b["id"]]:
                 continue   # арбитражное дело и дело суда общей юрисдикции не бывают одной цепочкой инстанций
             if dsu.find(a["id"]) == dsu.find(b["id"]):
                 continue
-            lo, hi = (a, b) if inst_num(a) < inst_num(b) else (b, a)
+            lo, hi = (a, b) if ia < inst_of[b["id"]] else (b, a)
             if not lo["client"] or (lo["client"] or "").strip().lower() != (hi["client"] or "").strip().lower():
                 continue
-            common = party_tokens(lo["parties"]) & party_tokens(hi["parties"])
+            common = _tokens_c(lo["parties"]) & _tokens_c(hi["parties"])
             if len(common) < 2:
                 continue
             dl, dh = _date(lo["entry_date"]), _date(hi["entry_date"])

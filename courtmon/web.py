@@ -576,7 +576,7 @@ class WebServer:
         """Запуск проверки через службу программы (в основном потоке); без службы — в фоне здесь."""
         svc = self.svc
         if svc is not None and hasattr(svc, "web_check"):
-            if getattr(svc, "_running_check", False):
+            if self.check_running():
                 return False
             svc.web_check.emit(list(ids), source)
             return True
@@ -591,7 +591,22 @@ class WebServer:
         return True
 
     def check_running(self):
-        return bool(getattr(self.svc, "_running_check", False))
+        """Идёт проверка дел или разбор её результатов (папки дел, «Входящие», индекс): новая проверка сейчас не
+        начнётся. Публичный Service.busy() (W5-A); без него (прежняя служба, проверки) - прежний признак."""
+        svc = self.svc
+        if svc is not None and callable(getattr(svc, "busy", None)):
+            return bool(svc.busy())
+        return bool(getattr(svc, "_running_check", False))
+
+    def check_refusal(self):
+        """Почему проверка не запущена - текст службы (Service.check_refusal_text) или прежний."""
+        fn = getattr(self.svc, "check_refusal_text", None)
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:  # noqa - текст ответа не должен ронять запрос
+                pass
+        return "уже идёт проверка дел — повторите через несколько минут"
 
 
 # ====================================================================== обработчик запросов
@@ -1116,7 +1131,7 @@ def a_check(server, db, a):
     if not ids:
         raise ValueError("нет дел для проверки")
     if not server.run_check(ids):
-        raise ValueError("уже идёт проверка дел — повторите через несколько минут")
+        raise ValueError(server.check_refusal())
     return {"ok": True, "note": f"Запущена проверка {what}. Изменения появятся в журнале."}
 
 

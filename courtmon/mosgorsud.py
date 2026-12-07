@@ -22,9 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
-from bs4 import BeautifulSoup
-
-from .sudrf import CaseCard, Event, SudrfError
+from .sudrf import BeautifulSoup, CaseCard, Event, SudrfError   # bs4 - при первом разборе страницы (Н15)
 
 HOST = "mos-gorsud.ru"
 BASE = "https://www.mos-gorsud.ru"
@@ -406,22 +404,247 @@ def fetch_card(session, url, port=None):
     return parse_card(fetch(session, url, port), url.split("?")[0] if "participant=" in url else url)
 
 
-def download_doc(session, url, folder: Path, name, port=None):
-    """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу."""
-    data, ext, why = None, "", ""
+CHUNK = 64 * 1024          # порция потокового скачивания документа
+
+
+class _Incomplete(Exception):
+    """Документ получен не полностью (длина не совпала с Content-Length или файл пуст)."""
+
+
+class _LocalWrite(Exception):
+    """Ошибка записи на диск (не сети): передаётся вызывающему коду как прежде, OSError."""
+
+    def __init__(self, err):
+        super().__init__(str(err))
+        self.err = err
+
+
+PART_PREFIX = ".cm-"           # временный файл скачивания: .cm-<случайное>.part (короткое имя: MAX_PATH)
+PART_SUFFIX = ".part"
+PART_STALE = 3600              # свой .part старше часа - остаток прерванного скачивания, удаляется
+REPLACE_TRIES = 5              # os.replace при PermissionError (OneDrive, антивирус, открытый просмотрщик)
+REPLACE_PAUSE = 0.3            # пауза между попытками, с (растёт: 0,3; 0,6; 0,9; 1,2)
+# Прежнее имя временного файла этой же программы (до исправлений рецензии): .<до 40 знаков имени>.<8 знаков>.part
+_OLD_PART = re.compile(r"^\..{1,40}\.[a-z0-9_]{8}\.part$")
+_FILE_ATTRIBUTE_HIDDEN = 0x2
+_FILE_ATTRIBUTE_NORMAL = 0x80
+_FILE_ATTRIBUTE_TEMPORARY = 0x100
+
+
+def _set_attrs(path: Path, attrs):
+    """Windows: атрибуты файла (скрытый и временный - чтобы .part не мелькал в Проводнике и OneDrive). Ошибка
+    безопасно игнорируется; на других системах ничего не делает."""
+    import sys
+    if sys.platform != "win32":
+        return False
     try:
-        r = session.s.get(url, timeout=60)
-        ctype = r.headers.get("Content-Type", "")
-        if r.status_code != 200:
-            why = f"сайт суда ответил ошибкой {r.status_code}"
-        elif "text/html" in ctype:
-            why = "вместо файла сайт суда вернул страницу"
-        if r.status_code == 200 and "text/html" not in ctype:
-            data = r.content
-            ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
+        import ctypes
+        return bool(ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs))
     except Exception:  # noqa
-        data = None
-    if data is None and port:
+        return False
+
+
+def _is_own_part(name):
+    return (name.startswith(PART_PREFIX) and name.endswith(PART_SUFFIX)) or bool(_OLD_PART.match(name))
+
+
+def _cleanup_parts(folder: Path, now=None):
+    """Удалить собственные остатки прерванных скачиваний (программу закрыли или компьютер выключили во время
+    записи): только файлы по шаблону имени этой программы, только в этой папке, только старше PART_STALE.
+    Свежий .part может писать другой процесс программы прямо сейчас - он не трогается."""
+    import os
+    import time
+    now = time.time() if now is None else now
+    try:
+        it = os.scandir(folder)
+    except OSError:
+        return 0
+    n = 0
+    with it:
+        for e in it:
+            try:
+                if not _is_own_part(e.name) or not e.is_file(follow_symlinks=False):
+                    continue
+                if now - e.stat(follow_symlinks=False).st_mtime < PART_STALE:
+                    continue
+                _set_attrs(Path(e.path), _FILE_ATTRIBUTE_NORMAL)   # снять «только чтение», если стоит
+                os.unlink(e.path)
+                n += 1
+            except OSError:
+                continue
+    return n
+
+
+def _tmp_beside(path: Path):
+    """Временный файл в той же папке (os.replace атомарен только в пределах одного тома). Перед созданием
+    удаляются собственные давние .part этой папки; на Windows файл скрытый и временный."""
+    import os
+    import tempfile
+    _cleanup_parts(path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=PART_PREFIX, suffix=PART_SUFFIX, dir=str(path.parent))
+    tmp = Path(tmp)
+    _set_attrs(tmp, _FILE_ATTRIBUTE_HIDDEN | _FILE_ATTRIBUTE_TEMPORARY)
+    return os.fdopen(fd, "wb"), tmp
+
+
+def _unlink(p: Path):
+    try:
+        p.unlink()
+    except OSError:
+        pass
+
+
+def _busy_name(path: Path, n):
+    return path.with_name(f"{path.stem} ({n}){path.suffix}")
+
+
+def _replace(tmp: Path, path: Path, sleep=None) -> Path:
+    """os.replace временного файла в целевой с повторами при PermissionError: на Windows новый файл сразу после
+    записи может держать OneDrive или антивирус, а прежний файл с тем же именем - просмотрщик. Если целевой файл
+    так и остался занят, документ сохраняется под свободным именем «<имя> (2)» и т. д. (не теряется). Возвращает
+    путь, под которым файл сохранён. Атрибуты «скрытый, временный» снимаются до замены: переименование их
+    сохраняет."""
+    import os
+    import time
+    sleep = sleep or time.sleep
+    _set_attrs(tmp, _FILE_ATTRIBUTE_NORMAL)
+    for i in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return path
+        except PermissionError:
+            if i + 1 < REPLACE_TRIES:
+                sleep(REPLACE_PAUSE * (i + 1))
+    if path.exists():                      # занят именно целевой файл: сохранить рядом под свободным именем
+        for n in range(2, 100):
+            alt = _busy_name(path, n)
+            if alt.exists():
+                continue
+            try:
+                os.replace(tmp, alt)
+                return alt
+            except PermissionError:
+                continue
+    os.replace(tmp, path)                  # последняя попытка: ошибка уходит вызывающему коду
+    return path
+
+
+def _write_atomic(path: Path, data: bytes) -> Path:
+    """Запись целиком во временный файл рядом и атомарная замена: частичного файла не остаётся. Возвращает путь
+    сохранённого файла (другой, если целевой занят, см. _replace)."""
+    f, tmp = _tmp_beside(path)
+    try:
+        with f:
+            f.write(data)
+        return _replace(tmp, path)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
+# ---- общая атомарная запись файлов (W6-A, переходящая задача №13): публичные имена для monitor, kad и других модулей.
+# Реализация остаётся в закрытых функциях выше: их подменяют тесты (повторы os.replace, атрибуты Windows), и
+# публичные имена всегда вызывают текущие закрытые - поведение одно для всех вызывающих.
+
+def write_atomic(path: Path, data: bytes) -> Path:
+    """Записать файл целиком атомарно: временный скрытый .part рядом и os.replace с повторами при PermissionError
+    (OneDrive, антивирус, просмотрщик). Частичного файла не остаётся. Возвращает путь сохранённого файла: если
+    целевой файл так и остался занят - «<имя> (2)» и т. д. Ошибка диска - OSError."""
+    return _write_atomic(Path(path), data)
+
+
+def tmp_beside(path: Path):
+    """(открытый на запись файл, путь) временного .part рядом с path для потоковой записи; затем replace_file.
+    При ошибке до замены временный файл удаляет вызывающий код (см. kad.download_doc)."""
+    return _tmp_beside(Path(path))
+
+
+def replace_file(tmp: Path, path: Path) -> Path:
+    """Атомарная замена path временным файлом tmp с повторами; возвращает итоговый путь (см. write_atomic)."""
+    return _replace(Path(tmp), Path(path))
+
+
+def _expected_length(r):
+    """Content-Length, если по нему можно проверить полученное: при сжатии (Content-Encoding) requests отдаёт
+    распакованные байты, и заголовок их длину не описывает."""
+    enc = (r.headers.get("Content-Encoding") or "").strip().lower()
+    if enc not in ("", "identity"):
+        return None
+    try:
+        n = int((r.headers.get("Content-Length") or "").strip())
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+
+def _save_stream(r, path: Path):
+    """Потоковое сохранение ответа: порциями CHUNK во временный файл рядом с path, затем os.replace (с повторами,
+    см. _replace). Документ сохраняется полностью или не сохраняется вовсе. Ошибки сети пробрасываются как есть,
+    неполное или пустое тело - _Incomplete, ошибки диска - _LocalWrite. Возвращает (число байт, путь файла)."""
+    expected = _expected_length(r)
+    try:
+        f, tmp = _tmp_beside(path)
+    except OSError as e:
+        raise _LocalWrite(e)
+    size = 0
+    try:
+        with f:
+            for chunk in r.iter_content(CHUNK):
+                if not chunk:
+                    continue
+                try:
+                    f.write(chunk)
+                except OSError as e:
+                    raise _LocalWrite(e)
+                size += len(chunk)
+        if size == 0:
+            raise _Incomplete("сайт суда вернул пустой файл")
+        if expected is not None and size != expected:
+            raise _Incomplete(f"файл получен не полностью: {size} из {expected} байт")
+        try:
+            final = _replace(tmp, path)
+        except OSError as e:
+            raise _LocalWrite(e)
+    except BaseException:
+        _unlink(tmp)
+        raise
+    return size, final
+
+
+def download_doc(session, url, folder: Path, name, port=None):
+    """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу.
+    Ответ сайта пишется на диск потоком (без копии всего файла в памяти) во временный файл рядом с целевым;
+    целевой файл появляется только после полного успешного скачивания (os.replace)."""
+    from .monitor import safe_name
+    stamp = f"{datetime.now():%Y-%m-%d} {name}"
+    path, ext, why = None, "", ""
+    try:
+        with session.s.get(url, timeout=60, stream=True) as r:
+            ctype = r.headers.get("Content-Type", "")
+            if r.status_code != 200:
+                why = f"сайт суда ответил ошибкой {r.status_code}"
+            elif "text/html" in ctype:
+                why = "вместо файла сайт суда вернул страницу"
+            if r.status_code == 200 and "text/html" not in ctype:
+                ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
+                dest = folder / (safe_name(stamp) + (ext or ".pdf"))
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    raise _LocalWrite(e)
+                _size, path = _save_stream(r, dest)
+    except _LocalWrite as e:
+        raise e.err                     # диск: как прежде, OSError вызывающему коду
+    except _Incomplete as e:
+        path, why = None, str(e)
+    except Exception:  # noqa
+        path = None
+    if path is not None:
+        from .monitor import mark_downloaded
+        mark_downloaded(path, url)
+        return path
+    data = None
+    if port:
         from .cdp import Chrome
         from .gas import profile_dir
         ch = Chrome(profile_dir(), port)
@@ -441,10 +664,10 @@ def download_doc(session, url, folder: Path, name, port=None):
                 ext = _ext(res.get("cd", ""), res.get("type", ""))
     if not data:
         raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
-    from .monitor import safe_name
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + (ext or ".pdf"))
-    path.write_bytes(data)
+    path = folder / (safe_name(stamp) + (ext or ".pdf"))
+    path = write_atomic(path, data)     # путь через браузер: данные уже в памяти (base64 из вкладки)
+    del data
     from .monitor import mark_downloaded
     mark_downloaded(path, url)
     return path
