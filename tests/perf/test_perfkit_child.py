@@ -28,8 +28,10 @@ def test_silent_child_times_out(tmp_path):
 
 def test_large_stderr_does_not_block(tmp_path):
     s = _script(tmp_path, "import sys\nsys.stderr.write('x' * 400000)\nsys.stderr.flush()\n"
-                          "print('INFO {\"a\": 1}'); print('CHECK ready', flush=True)\n")
-    r = K.run_child(s, timeout=60, uss=False)
+                          "print('INFO {\"a\": 1}'); print('CHECK ready', flush=True)\n"
+                          "sys.stdin.readline()\n")
+    # подпроцесс ждёт ответа после точки замера: иначе он может завершиться раньше замера (гонка на Windows)
+    r = K.run_child(s, timeout=60, uss=False, ack=True)
     assert r["info"] == {"a": 1} and "ready" in r
 
 
