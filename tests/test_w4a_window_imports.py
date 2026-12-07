@@ -134,7 +134,7 @@ def _child(tmp_path, mode, extra_env=None, timeout=240):
                       encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    env = dict(os.environ, COURTMON_HOME=str(home), QT_QPA_PLATFORM="offscreen")
+    env = dict(os.environ, COURTMON_HOME=str(home), QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
     for k in ("COURTMON_NO_PRELOAD", "COURTMON_PRELOAD_ALL", "COURTMON_LAUNCHER"):
         env.pop(k, None)
     env.update(extra_env or {})

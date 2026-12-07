@@ -153,6 +153,32 @@ jobs:
             python tools/packaging/install_check.py uninstall --base "$BASE"
           } 2>&1 | tee smoke.log
 
+      # Update (K2, автоматическая часть; план 7.1, 9.1; W3-A3): обновление N -> N+1 при работающих трёх серверах MCP
+      # через запускатель с COURTMON_NO_PRELOAD=1 и вызовы инструментов с ещё не загруженными модулями (перечень по
+      # графу импортов), снятие процесса на каждом шаге обновления и перевода, откат (ручной и автоматический),
+      # переход с последнего выпуска 0.68.x при работающих старых серверах. При ошибке выпуск не публикуется.
+      - name: Update - обновление, прерывания, откат, переход с 0.68.x (K2) - при ошибке выпуск не публикуется
+        id: update
+        if: success()
+        shell: bash
+        timeout-minutes: 60
+        env:
+          PYTHONIOENCODING: utf-8
+          COURTMON_NONINTERACTIVE: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.tag_name | test("^v0[.]68[.]"))][0].tag_name')
+          echo "последний выпуск 0.68.x: $TAG"
+          mkdir -p old068
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p CourtMonitor.exe -D old068 --clobber
+          {
+            python tools/packaging/update_check.py plan --out plan.json
+            python tools/packaging/update_check.py all --plan plan.json --package dist/package \
+              --onefile dist/CourtMonitor.exe --probe dist/launcher/probe.exe --old-exe old068/CourtMonitor.exe \
+              --base "$(cygpath -w "$RUNNER_TEMP")"
+          } 2>&1 | tee update.log
+
       - name: Сведения о сбоях приложений Windows (журнал Application, событие 1000)
         if: always()
         shell: pwsh
@@ -181,17 +207,18 @@ jobs:
           python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "onefile-defender" -- "$PWD\dist\CourtMonitor.exe"
 
       - name: Отчёт о сбое Packaging (заявка в репозитории)
-        if: failure() && steps.packaging.outcome == 'failure' && github.ref == 'refs/heads/main'
+        if: failure() && (steps.packaging.outcome == 'failure' || steps.update.outcome == 'failure') && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          { echo "## Packaging (проверка собранной программы)"; tail -c 45000 smoke.log 2>/dev/null || echo "журнал отсутствует"; } > report.txt
+          { echo "## Packaging (проверка собранной программы)"; tail -c 30000 smoke.log 2>/dev/null || echo "журнал отсутствует"; \
+            echo "## Update (K2)"; tail -c 15000 update.log 2>/dev/null || echo "журнал отсутствует"; } > report.txt
           gh issue create --title "Сбой Packaging: сборка ${{ github.run_number }}" --body-file report.txt || true
 
       - name: Публикация выпуска
         # только после успешной проверки Packaging (явно, а не только порядком шагов) и только с main
-        if: success() && steps.packaging.outcome == 'success' && github.ref == 'refs/heads/main'
+        if: success() && steps.packaging.outcome == 'success' && steps.update.outcome == 'success' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

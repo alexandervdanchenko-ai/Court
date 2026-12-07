@@ -217,6 +217,132 @@ static int read_pointer(const wchar_t *name, wchar_t **target)
     return 0;
 }
 
+/* ---- сбои при запуске и запасной запуск previous (контракт docs/perf/wave-3-contracts.md, раздел 11.5) ----
+ * launch-failures рядом с запускателем: строки ASCII "<vid>\t<pid>\t<код>\t<время unix>\r\n". Запускатель пишет
+ * строку, если процесс версии, запущенный по current, завершился быстрее FAST_FAIL_MS с кодом не 0, 1, 2 и не 75
+ * (1 и 2 - обычный выход Python с ошибкой: его разбирает сам процесс версии, отличая сбой версии от сбоя окружения;
+ * 75 - контролируемый выход при более новой базе). Это сбои загрузчика PyInstaller, исключения Windows, отсутствие
+ * DLL - до запуска Python. Если последние строки - FAIL_LIMIT разных pid подряд с vid текущего current, запускается
+ * previous с COURTMON_FALLBACK=<vid>; указатель меняет (или оставляет) уже процесс версии (layout.startup_guard). */
+#define FAST_FAIL_MS 20000
+#define FAIL_LIMIT 3
+#define VID_MAX 64
+
+/* vid из полного пути exe версии: ...\versions\<vid>\CourtMonitor-<vid>.exe; ASCII, иначе пусто */
+static void vid_of(const wchar_t *target, char *vid)
+{
+    SIZE_T n = wlen(target), end, beg, i;
+    vid[0] = 0;
+    end = n;
+    while (end > 0 && target[end - 1] != L'\\' && target[end - 1] != L'/') end--;
+    if (end == 0) return;
+    end--;                                   /* разделитель перед именем файла */
+    beg = end;
+    while (beg > 0 && target[beg - 1] != L'\\' && target[beg - 1] != L'/') beg--;
+    if (end - beg == 0 || end - beg >= VID_MAX) return;
+    for (i = beg; i < end; i++) {
+        wchar_t c = target[i];
+        if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c == L'.' ||
+              c == L'_' || c == L'-')) { vid[0] = 0; return; }
+        vid[i - beg] = (char)c;
+    }
+    vid[end - beg] = 0;
+}
+
+static BOOL field_eq(const char *a, int an, const char *b)
+{
+    int i;
+    for (i = 0; i < an; i++) if (!b[i] || a[i] != b[i]) return FALSE;
+    return b[an] == 0;
+}
+
+/* Сколько разных pid подряд (с конца файла) упали при запуске версии vid. */
+static int count_failures(const char *vid)
+{
+    wchar_t *path = wjoin(g_dir, g_dir_len, L"launch-failures");
+    static char buf[8192];
+    char pids[8][16];
+    int npids = 0, got_n, pos, k;
+    HANDLE f;
+    DWORD got = 0;
+    LARGE_INTEGER size, off;
+    if (!path || !vid[0]) return 0;
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    if (GetFileSizeEx(f, &size) && size.QuadPart > (LONGLONG)(sizeof(buf) - 1)) {
+        off.QuadPart = size.QuadPart - (LONGLONG)(sizeof(buf) - 1);
+        SetFilePointerEx(f, off, NULL, FILE_BEGIN);
+    }
+    if (!ReadFile(f, buf, sizeof(buf) - 1, &got, NULL)) got = 0;
+    CloseHandle(f);
+    got_n = (int)got;
+    pos = got_n;
+    while (pos > 0) {
+        int end = pos, beg, t1, t2, t3, i, dup = 0;
+        while (end > 0 && (buf[end - 1] == '\r' || buf[end - 1] == '\n')) end--;
+        if (end == 0) break;
+        beg = end;
+        while (beg > 0 && buf[beg - 1] != '\n') beg--;
+        pos = beg;
+        t1 = beg; while (t1 < end && buf[t1] != '\t') t1++;
+        t2 = t1 + 1; while (t2 < end && buf[t2] != '\t') t2++;
+        t3 = t2 + 1; while (t3 < end && buf[t3] != '\t') t3++;
+        if (t1 >= end || t2 >= end) continue;            /* испорченная строка пропускается */
+        if (!field_eq(buf + beg, t1 - beg, vid)) break;  /* другая версия прерывает серию */
+        if ((t3 - t2 - 1 == 1 && (buf[t2 + 1] == '0')) || (t3 - t2 - 1 == 2 && buf[t2 + 1] == '7' && buf[t2 + 2] == '5'))
+            continue;                                    /* 0 и 75 - не сбой */
+        if (t2 - t1 - 1 <= 0 || t2 - t1 - 1 >= 16) continue;
+        for (k = 0; k < npids; k++) {
+            for (i = 0; i < t2 - t1 - 1 && pids[k][i] == buf[t1 + 1 + i]; i++) {}
+            if (i == t2 - t1 - 1 && pids[k][i] == 0) dup = 1;
+        }
+        if (!dup && npids < 8) {
+            for (i = 0; i < t2 - t1 - 1; i++) pids[npids][i] = buf[t1 + 1 + i];
+            pids[npids][i] = 0;
+            npids++;
+        }
+    }
+    return npids;
+}
+
+static int put_num(char *line, int n, unsigned long long v)
+{
+    char num[24];
+    int i = 0;
+    do { num[i++] = (char)('0' + v % 10); v /= 10; } while (v && i < 23);
+    while (i) line[n++] = num[--i];
+    return n;
+}
+
+static void record_failure(const char *vid, DWORD pid, DWORD code)
+{
+    wchar_t *path = wjoin(g_dir, g_dir_len, L"launch-failures");
+    char line[160];
+    int n = 0, i;
+    HANDLE f;
+    DWORD written;
+    FILETIME ft;
+    ULARGE_INTEGER t;
+    if (!path || !vid[0]) return;
+    for (i = 0; vid[i] && n < VID_MAX; i++) line[n++] = vid[i];
+    line[n++] = '\t';
+    n = put_num(line, n, pid);
+    line[n++] = '\t';
+    n = put_num(line, n, code);
+    line[n++] = '\t';
+    GetSystemTimeAsFileTime(&ft);
+    t.LowPart = ft.dwLowDateTime;
+    t.HighPart = ft.dwHighDateTime;
+    n = put_num(line, n, (t.QuadPart - 116444736000000000ULL) / 10000000ULL);
+    line[n++] = '\r'; line[n++] = '\n';
+    f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    WriteFile(f, line, (DWORD)n, &written, NULL);
+    CloseHandle(f);
+}
+
 static BOOL usable(HANDLE h)
 {
     DWORD flags;
@@ -238,15 +364,34 @@ int run(void)
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
     DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
     BOOL ok;
+    BOOL from_current = FALSE;
+    char vid[VID_MAX];
+    ULONGLONG started;
 
     g_heap = GetProcessHeap();
     self = self_path();
     if (!self) return EXIT_NO_MEMORY;
+    vid[0] = 0;
     rc = read_pointer(L"current", &target);
     if (rc) {
         int rc2 = read_pointer(L"previous", &target);
         log_error(rc2 ? "pointer current and previous unusable" : "pointer current unusable, using previous", rc, 0);
         if (rc2) return rc;
+    } else {
+        from_current = TRUE;
+        vid_of(target, vid);
+        if (vid[0] && count_failures(vid) >= FAIL_LIMIT) {
+            wchar_t *prev = NULL;
+            if (read_pointer(L"previous", &prev) == 0) {
+                wchar_t wvid[VID_MAX];
+                for (i = 0; vid[i]; i++) wvid[i] = (wchar_t)vid[i];
+                wvid[i] = 0;
+                SetEnvironmentVariableW(L"COURTMON_FALLBACK", wvid);
+                log_error("start failures of current version, running previous", FAIL_LIMIT, 0);
+                target = prev;
+                from_current = FALSE;
+            }
+        }
     }
 
     /* командная строка: "<exe версии>" <аргументы как есть> */
@@ -347,6 +492,7 @@ int run(void)
             if (fn) fn(pi.dwProcessId);
         }
     }
+    started = GetTickCount64();
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     if (attrs) DeleteProcThreadAttributeList(attrs);
@@ -355,6 +501,9 @@ int run(void)
         return EXIT_WAIT_FAIL;
     }
     GetExitCodeProcess(pi.hProcess, &code);
+    if (from_current && GetTickCount64() - started < FAST_FAIL_MS && code != 0 && code != 1 && code != 2 &&
+        code != 75)
+        record_failure(vid, pi.dwProcessId, code);       /* сбой до или сразу после запуска Python (раздел 11.5) */
     CloseHandle(pi.hProcess);
     return (int)code;                 /* описатель задания закроется при выходе - KILL_ON_JOB_CLOSE */
 }

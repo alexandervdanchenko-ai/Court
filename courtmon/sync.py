@@ -348,6 +348,12 @@ class Unresolved(Exception):
     pass
 
 
+class NewerColumns(Unresolved):
+    """Запись журнала более новой версии программы на другом компьютере: в ней есть столбцы, которых в этой базе ещё
+    нет (расширяющая миграция, контракт волны 3, раздел 11.1). Запись откладывается целиком (sync_pending, позиция
+    журнала сдвигается только вместе с ней) и применяется после обновления этого компьютера; значения не теряются."""
+
+
 def _in_value(conn, t, col, v):
     spec = TABLES[t]
     ref = spec.get("fk", {}).get(col)
@@ -523,6 +529,9 @@ def apply_entry(conn, e):
     if tomb and tomb[0] >= ts:
         return False                               # удалено позже этого изменения
     cols = set(_cols(conn, t))
+    newer = sorted(c for c in e["v"] if c not in cols and c not in SURROGATE and c != "gid")
+    if newer:
+        raise NewerColumns(f"{t}:{gid}: столбцы {', '.join(newer)}")
     vals = {}
     for c, v in e["v"].items():
         if c not in cols or c in SURROGATE or c == "gid":
@@ -676,6 +685,9 @@ def _apply_portion(conn, entries, offsets):
         now = time.time()
         conn.executemany("INSERT INTO sync_pending(entry, added, first) VALUES (?, ?, ?)",
                          [(json.dumps(e, ensure_ascii=False), now, now) for e in todo])
+        newer = sum(1 for e in todo if _is_newer(conn, e))
+        if newer:
+            _set_flag(conn, "newer_pending", int(_flag(conn, "newer_pending", 0) or 0) + newer)
         for peer, off in offsets.items():
             conn.execute("INSERT INTO sync_peers(node, offset, seen) VALUES (?, ?, datetime('now','localtime')) "
                          "ON CONFLICT(node) DO UPDATE SET offset = excluded.offset, seen = excluded.seen", (peer, off))
@@ -704,6 +716,14 @@ def _prepare(conn):
     except Exception:
         conn.rollback()
         raise
+
+
+def _is_newer(conn, e):
+    """Запись отложена из-за столбцов более новой версии (а не из-за отсутствия связанной записи)."""
+    if e.get("d") or e.get("t") not in TABLES:
+        return False
+    cols = set(_cols(conn, e["t"]))
+    return any(c not in cols and c not in SURROGATE and c != "gid" for c in (e.get("v") or {}))
 
 
 def _retry_pending(conn):
@@ -747,6 +767,14 @@ def _retry_pending(conn):
                 applied += n
         if not progress:
             break
+    try:                                           # сколько записей ждут обновления этой версии программы
+        newer = sum(1 for (raw,) in conn.execute("SELECT entry FROM sync_pending") if _is_newer(conn, json.loads(raw)))
+        if newer != int(_flag(conn, "newer_pending", 0) or 0):
+            conn.commit()
+            _set_flag(conn, "newer_pending", newer or None)
+            conn.commit()
+    except (sqlite3.Error, ValueError, KeyError):
+        pass
     return applied, stats
 
 
@@ -766,11 +794,14 @@ def pending_notice(conn, now=None):
     пустой); вывести его как есть, без собственного подсчёта. Записи не удаляются, предупреждение - только
     сведения для пользователя."""
     now = now or time.time()
+    newer = int(_flag(conn, "newer_pending", 0) or 0)
+    head = (f"Синхронизация: {newer} записей с других компьютеров сделаны более новой версией программы и ждут "
+            "обновления этого компьютера (сохранены, будут применены после обновления). " if newer else "")
     n, oldest = _pending_old(conn, now)
     if not n:
-        return ""
+        return head.strip()
     days = int((now - oldest) // 86400) if oldest else PENDING_DAYS
-    return (f"Синхронизация: {n} записей с других компьютеров ожидают связанных записей дольше {PENDING_DAYS} дней "
+    return head + (f"Синхронизация: {n} записей с других компьютеров ожидают связанных записей дольше {PENDING_DAYS} дней "
             f"(самая давняя - {days} дн.). Записи сохранены и будут применены, когда придут связанные записи; "
             f"проверьте, что все компьютеры подключены к общей папке.")
 
@@ -842,6 +873,7 @@ def import_peers(db, key, rootp=None):
     out = {"applied": applied, "tables": stats, "pending": pending, "pending_old": n_old}
     if n_old:
         _warn_pending(conn, n_old, oldest)
+    if n_old or _flag(conn, "newer_pending"):
         out["pending_notice"] = pending_notice(conn)
     return out
 

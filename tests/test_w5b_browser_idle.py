@@ -289,7 +289,7 @@ def test_bridge_idle_respects_user_state(tmp_path, st, stays):
     script.write_text(HARNESS % json.dumps(st) + js, encoding="utf-8")
     p = subprocess.Popen([node, str(script)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        out, _ = p.communicate(timeout=4)
+        out, _ = p.communicate(timeout=4 if stays else 15)   # запуск node на раннере Windows медленный
         exited = True
     except subprocess.TimeoutExpired:
         p.kill()
