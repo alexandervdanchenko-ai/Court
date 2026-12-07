@@ -1,6 +1,7 @@
 """Пакет W5-C: раздел настроек «Производительность» (нагрузка, фоновые задачи, откат preload-all, OneDrive),
 предупреждение о давних отложенных записях синхронизации, последнее состояние справочника на вкладке «Суды»,
-опрос только при видимой панели. pytest-qt, offscreen."""
+опрос только при видимой панели. Offscreen; pytest-qt не нужен: сборка на Windows ставит только requirements.txt,
+pytest и pytest-timeout, поэтому фикстуры qapp и qtbot (те же методы) - свои."""
 import os
 import sys
 import time
@@ -8,6 +9,57 @@ import time
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+# свои фикстуры qapp и qtbot (подмножество pytest-qt): сборка на Windows pytest-qt не ставит, а при установленном
+# pytest-qt они перекрывают его фикстуры только в этом файле
+class _Bot:
+    """Нужное тестам подмножество pytestqt.qtbot.QtBot."""
+
+    def __init__(self, app):
+        self.app, self.widgets = app, []
+
+    def addWidget(self, w):
+        self.widgets.append(w)
+
+    def wait(self, ms):
+        from PySide6.QtCore import QEventLoop, QTimer
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec()
+
+    def waitUntil(self, cond, timeout=5000):
+        end = time.monotonic() + timeout / 1000
+        while True:
+            self.app.processEvents()
+            try:
+                if cond() is not False:
+                    return
+            except AssertionError:
+                pass
+            if time.monotonic() >= end:
+                raise TimeoutError(f"waitUntil: условие не выполнено за {timeout} мс")
+            self.wait(20)
+
+    def close(self):
+        for w in self.widgets:
+            try:
+                w.close(); w.deleteLater()
+            except RuntimeError:
+                pass
+        self.app.processEvents()
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def qtbot(qapp):
+    bot = _Bot(qapp)
+    yield bot
+    bot.close()
 
 
 @pytest.fixture
@@ -356,14 +408,17 @@ def test_window_start_does_not_import_perf_module(tmp_path):
             "from courtmon.paths import db_path\n"
             "from courtmon.ui_main import MainWindow\n"
             "w = MainWindow(Database(db_path())); w.svc.timer.stop(); w.show(); app.processEvents()\n"
-            "print('LOADED', sorted(m for m in ('courtmon.ui_perf', 'courtmon.ui_settings', 'psutil') if m in sys.modules))\n"
+            "print('LOADED', sorted(m for m in ('courtmon.ui_perf', 'courtmon.ui_settings', 'psutil') if m in sys.modules),\n"
+            "      flush=True)\n"
             "w.tray.hide()\n"
             "os._exit(0)\n")
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", COURTMON_HOME=str(tmp_path / "home"))
+    # os._exit не сбрасывает буфер stdout (на Windows вывод в канал терялся) - flush=True; вывод в UTF-8 (cp1252)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", COURTMON_HOME=str(tmp_path / "home"), PYTHONIOENCODING="utf-8")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    r = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    r = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120)
     line = [x for x in r.stdout.splitlines() if x.startswith("LOADED")]
-    assert line, r.stdout + r.stderr
+    assert line, f"код {r.returncode}\n{r.stdout}\n{r.stderr}"
     assert "courtmon.ui_perf" not in line[0] and "courtmon.ui_settings" not in line[0], line[0]
 
 
