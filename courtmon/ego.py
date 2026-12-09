@@ -34,14 +34,54 @@ def _home():
     return Path(os.environ.get("USERPROFILE") or Path.home())
 
 
+def _link_target(d):
+    """Цель точки соединения (junction) или символьной ссылки d без прохода через неё, иначе None.
+
+    ego хранит текущую версию за точкой соединения active_version_dir. Windows 11 может запрещать процессу
+    проходить через «недоверенную» точку соединения (WinError 448, ERROR_UNTRUSTED_MOUNT_POINT), поэтому путь
+    к ego-browser строится по цели ссылки, а не через саму ссылку. os.readlink читает цель, не проходя её."""
+    try:
+        t = os.readlink(d)
+    except (OSError, ValueError, NotImplementedError):
+        return None
+    t = str(t)
+    for pre in ("\\\\?\\UNC\\", "\\\\?\\", "\\??\\"):
+        if t.startswith(pre):
+            t = ("\\\\" + t[len(pre):]) if "UNC" in pre else t[len(pre):]
+            break
+    tp = Path(t)
+    return tp if tp.is_absolute() else Path(d).parent / tp
+
+
+def _is_file(p) -> bool:
+    try:
+        return os.path.isfile(p)
+    except (OSError, ValueError):
+        return False
+
+
 def cli_path():
     """Путь к команде ego-browser (её регистрирует ego lite при первоначальной настройке) или None."""
-    for c in (_home() / ".local" / "share" / "ego" / "active_version_dir" / "ego-browser.exe",
-              _home() / ".local" / "share" / "ego" / "active_version_dir" / "ego-browser"):
-        if c.exists():
-            return str(c)
+    base = _home() / ".local" / "share" / "ego"
+    link = base / "active_version_dir"
+    dirs = []
+    real = _link_target(link)
+    if real is not None:
+        dirs.append(real)              # сначала настоящая папка версии - без прохода через точку соединения
+    dirs.append(link)
+    for d in dirs:
+        for name in ("ego-browser.exe", "ego-browser"):
+            c = d / name
+            if _is_file(c):
+                return str(c)
     p = shutil.which("ego-browser")
-    return os.path.abspath(p) if p else None
+    if p:
+        p = os.path.abspath(p)
+        real = _link_target(Path(p).parent)
+        if real is not None and _is_file(real / Path(p).name):
+            return str(real / Path(p).name)
+        return p
+    return None
 
 
 def exe_path():
