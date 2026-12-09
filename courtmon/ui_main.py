@@ -1802,8 +1802,24 @@ class LazyTab(QWidget):
 
     def build(self):
         if self.inner is None:
-            factory, self._factory = self._factory, None
-            self.inner = factory()
+            try:
+                inner = self._factory()
+            except Exception as e:
+                # содержимое не создалось: показываем причину во вкладке, фабрику сохраняем - следующее открытие
+                # вкладки повторит попытку (раньше фабрика терялась и вкладка оставалась пустой навсегда)
+                if getattr(self, "_err", None) is None:
+                    from PySide6.QtWidgets import QLabel
+                    self._err = QLabel()
+                    self._err.setWordWrap(True)
+                    self.layout().addWidget(self._err)
+                self._err.setText(f"Не удалось открыть вкладку: {e}\nПодробности - в файле error.log. "
+                                  "Откройте вкладку ещё раз; если ошибка повторяется, сообщите разработчику.")
+                raise
+            self.inner = inner
+            self._factory = None
+            if getattr(self, "_err", None) is not None:
+                self._err.deleteLater()
+                self._err = None
             self.layout().addWidget(self.inner)
         return self.inner
 

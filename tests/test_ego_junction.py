@@ -48,3 +48,16 @@ def test_real_symlink(tmp_path, monkeypatch):
         import pytest
         pytest.skip("символьные ссылки недоступны")
     assert ego.cli_path() == str(real / "ego-browser.exe")
+
+
+def test_untrusted_mount_point_error_is_not_raised(tmp_path, monkeypatch):
+    """WinError 448 при проверке пути не должен ронять вкладку «Настройки» и такт службы."""
+    base, real, link = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(ego.os, "readlink", lambda d: (_ for _ in ()).throw(OSError(22, "x")))
+
+    def boom(p):
+        raise OSError(448, "untrusted mount point")
+    monkeypatch.setattr(ego.os.path, "isfile", boom)
+    monkeypatch.setattr(ego.shutil, "which", lambda n: None)
+    assert ego.cli_path() is None
+    assert ego.available() is False
