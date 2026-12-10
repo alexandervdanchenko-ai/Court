@@ -206,6 +206,12 @@ def open_site(db=None, cfg=None, status=None):
 # ---------- вход по логину и паролю Госуслуг ----------
 ESIA = "https://esia.gosuslugi.ru"
 LOGIN_TABS = (EJ, ESIA)
+# Запрос одноразового кода у пользователя в окне программы: otp_hook.ASKER(текст, попытка) -> строка цифр или None
+# (пользователь выбрал ввод в браузере); ставит ui_otp.install в процессе окна. В серверах MCP и фоновых
+# проверках (stop_at_otp) не используется. CODE_ASKER - для подмены в тестах.
+CODE_ASKER = None
+OTP_CHECK_S = 5          # сколько ждать проверки введённого кода Госуслугами, прежде чем спросить новый
+
 LOGIN_METHODS = {"password": "Логин и пароль Госуслуг (+ одноразовый код)", "sign": "Электронная подпись (УКЭП)"}
 
 
@@ -322,6 +328,8 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
     navs = 0
     last_code = ""
     asked_code = False
+    ask_tries = 0
+    entered_at = 0.0
     other_since = None
     while time.time() - t0 < timeout:
         try:
@@ -392,6 +400,28 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                     say("Одноразовый код введён…")
                 time.sleep(2)
                 continue
+            from . import otp_hook
+            asker = None if stop_at_otp else (cfg.get("ask_code") or CODE_ASKER or otp_hook.ASKER)
+            if asker is not None and ask_tries < 5:
+                if entered_at and time.time() - entered_at < OTP_CHECK_S:
+                    time.sleep(1)                    # код введён - ждём, пока Госуслуги его проверят
+                    continue
+                text = ("Введите одноразовый код из приложения-аутентификатора." if not ask_tries else
+                        "Госуслуги не приняли код (возможно, он истёк). Введите новый код.")
+                if st.get("err") and ask_tries:
+                    text += "\nСообщение Госуслуг: " + str(st["err"])[:200]
+                try:
+                    code = asker(text, ask_tries)
+                except Exception:  # noqa - окно программы недоступно: вводит пользователь в браузере
+                    code = None
+                code = re.sub(r"\D", "", code or "")
+                if code:
+                    ask_tries += 1
+                    _enter_code(t, code, st.get("n") or 1)
+                    entered_at = time.time()
+                    say("Одноразовый код введён…")
+                    continue
+                ask_tries = 5                        # пользователь выбрал ввод в браузере
             if not asked_code:
                 asked_code = True
                 try:

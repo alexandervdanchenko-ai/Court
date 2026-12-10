@@ -1890,6 +1890,11 @@ class MainWindow(QMainWindow):
         self.db = db
         self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
         self.svc = Service(db)
+        try:                                   # окно ввода одноразового кода Госуслуг при входе на порталы
+            from . import ui_otp
+            self._otp_asker = ui_otp.install(self)
+        except Exception:  # noqa - без него код вводится в окне браузера, как раньше
+            self._otp_asker = None
         self._lazy_tabs, self._last_text = {}, {}
         self.svc.status.connect(lambda t: self._remember("status", t))
         self.svc.gas_status.connect(lambda t: self._remember("gas", t))
