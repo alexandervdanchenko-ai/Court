@@ -231,15 +231,15 @@ def main():
         from courtmon import updater
         updater.cleanup_old()
     from courtmon import selfproc
-    selfproc.persist_certs()                     # сертификаты - не из временной папки (см. courtmon/selfproc.py)
+    selfproc.persist_certs()                     # сертификаты — не из временной папки (см. courtmon/selfproc.py)
     from courtmon.preload import preload
     preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
-    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии - до открытия базы
+    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
-    # 0.65.0: основное оформление - «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,
+    # 0.65.0: основное оформление — «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,
     # «синий с золотом» до 0.65.0) один раз заменяются на новое (вернуть прежнее можно в меню «Оформление»)
     if not db.get_setting("theme_burgundy_switched", "") and db.get_setting("theme", "") in ("", "brand", "navy"):
         db.set_setting("theme", "burgundy")
@@ -266,7 +266,7 @@ def main():
         if cmd in (b"status", b"update", b"restart"):      # команды сервера инструментов Claude (courtmon/appctl.py)
             try:
                 reply = w.remote_command(cmd.decode("ascii"))
-            except Exception as ex:  # noqa - ответ об ошибке, а не обрыв канала
+            except Exception as ex:  # noqa — ответ об ошибке, а не обрыв канала
                 reply = {"error": str(ex)}
             try:
                 import json
@@ -281,14 +281,14 @@ def main():
         if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
             w._hard_exit = True
             w.quit_app()
-        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась - эта уступает ей место
+        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась — эта уступает ей место
             w.successor_ready()
-        else:                        # повторный запуск программы - показать окно
+        else:                        # повторный запуск программы — показать окно
             w.show_normal()
 
     def attach(c):
         c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
-        # прежние версии программы не ждали подтверждения: соединение без команды - «показать окно»
+        # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
         c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
         if c.bytesAvailable():                   # команда пришла раньше, чем подключён обработчик
             on_message(c, bytes(c.readAll()))
@@ -305,7 +305,7 @@ def main():
     on_connect()
 
     if smoke or "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
-        # после обновления окно программы всегда открывается - видно, что программа работает в новой версии
+        # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
         w.show_normal()
     if smoke:
         return smoke_exit(app, w, db, time.perf_counter() - t_start)
@@ -326,7 +326,7 @@ def main():
         w.statusBar().showMessage(f"Программа обновлена до версии {__version__}")
     code = app.exec()
     if getattr(w, "_hard_exit", False):
-        # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) - иначе новая версия
+        # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
         # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
         handover_exit(w, db, code)
     return code
