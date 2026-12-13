@@ -49,13 +49,6 @@ if "--mcp-ego-http" in sys.argv:
     from courtmon.mcp_ego import main_http as _ego_http_main
     sys.exit(_ego_http_main())
 
-if "--mcp-tunnel" in sys.argv:
-    # клиент туннеля: программа подключается к ретранслятору наружу (входящие порты не нужны) и исполняет
-    # его запросы инструментов; адрес и ключ - файл mcp-tunnel.json рабочей папки или переменные
-    # COURTMON_TUNNEL_URL и COURTMON_TUNNEL_TOKEN (ретранслятор - tools/kimi-relay/server.py)
-    from courtmon.mcp_tunnel import main_tunnel
-    sys.exit(main_tunnel())
-
 if "--mcp" in sys.argv:
     # запуск Claude Desktop как сервера инструментов (без окна программы)
     from courtmon.mcp_server import main as _mcp_main
@@ -67,6 +60,34 @@ if "--mcp-http" in sys.argv:
     # с OAuth, т.к. у этого транспорта только токен)
     from courtmon.mcp_http import main_http as _mcp_http_main
     sys.exit(_mcp_http_main())
+
+if "--mcp-http-all" in sys.argv:
+    # оба HTTP-коннектора (court-monitor и ego-browser) одним процессом на 127.0.0.1 - основа для Kimi Work/Kimi Code
+    # (адреса и ключ записываются в файл mcp-http.json рабочей папки; их читает courtmon/kimi_mcp.py)
+    from courtmon.mcp_http import main_http_both
+    sys.exit(main_http_both())
+
+if "--mcp-tunnel" in sys.argv:
+    # клиент туннеля: программа подключается к ретранслятору наружу (входящие порты не нужны) и исполняет
+    # его запросы инструментов; адрес и ключ - файл mcp-tunnel.json рабочей папки или переменные
+    # COURTMON_TUNNEL_URL и COURTMON_TUNNEL_TOKEN (ретранслятор - tools/kimi-relay/server.py)
+    from courtmon.mcp_tunnel import main_tunnel
+    sys.exit(main_tunnel())
+
+if "--kimi-mcp" in sys.argv:
+    # записать оба коннектора в файл настроек MCP Kimi ($KIMI_CODE_HOME/mcp.json или ~/.kimi-code/mcp.json):
+    # url 127.0.0.1 и ключ Authorization: Bearer из mcp-http.json; после записи перезапустить Kimi Work или
+    # начать новый сеанс Kimi Code (статус подключения - команда «/mcp»; см. docs/proposals/2026-12-14_kimi_work_mcp.md)
+    try:
+        import json as _json
+        from courtmon import kimi_mcp
+        print(_json.dumps(kimi_mcp.check(repair=True), ensure_ascii=False, indent=2))
+    except Exception as _ex:  # noqa - у собранной программы (--windowed) stdout может отсутствовать
+        try:
+            print("ошибка: " + str(_ex))
+        except Exception:  # noqa
+            pass
+    sys.exit(0)
 
 if "--demo" in sys.argv:
     # публичная демоверсия веб-версии: вымышленные данные, без базы, судов и кабинетов, без окна программы
