@@ -1,4 +1,4 @@
-"""HTTP-транспорт для коннекторов MCP (туннель, удалённые клиенты).
+"""HTTP-транспорт для коннекторов MCP (Kimi, удалённые клиенты).
 
 Тот же протокол JSON-RPC 2.0, что в stdio-режиме (courtmon/mcp_server.py), поверх HTTP:
 POST / или /mcp - одно сообщение или пакет [...], ответ - JSON; GET / - подсказка. Без туннеля
@@ -7,8 +7,11 @@ mcp-http.json рабочей папки программы или в перем�
 агентов адрес публикуется через туннель с OAuth-прослойкой - этот модуль даёт локальное
 основание для такого туннеля.
 
-Запуск: «CourtMonitor.exe --mcp-http» (сервер court-monitor) или «--mcp-ego-http»
-(сервер ego-browser, courtmon/mcp_ego.py). Журнал - mcp-http.log (или mcp-http-<имя>.log).
+Запуск: «CourtMonitor.exe --mcp-http» (сервер court-monitor), «--mcp-ego-http» (сервер
+ego-browser, courtmon/mcp_ego.py) или «--mcp-http-all» - оба сервера одним процессом на
+фиксированных портах 127.0.0.1 (адреса записываются в файл mcp-http.json; их читает
+courtmon/kimi_mcp.py для настройки Kimi Work/Kimi Code). Журнал - mcp-http.log
+(или mcp-http-<имя>.log).
 
 Только стандартная библиотека Python.
 """
@@ -20,12 +23,45 @@ import threading
 
 from .mcp_server import COURT, PROTOCOL, _db, _log, _log_state, _LogStream, handle
 
+DEFAULT_PORT = 8765        # court-monitor в режиме --mcp-http-all (Kimi Work/Kimi Code)
+DEFAULT_EGO_PORT = 8766    # ego-browser в режиме --mcp-http-all
+
 
 def _log_name(srv_name):
     """Имя журнала HTTP-коннектора: у каждого сервера - свой файл (одновременно могут работать
     --mcp-http и --mcp-ego-http)."""
     return "mcp-http.log" if srv_name == "court-monitor" else \
         f"mcp-http-{re.sub(r'[^A-Za-z0-9_-]', '_', srv_name)}.log"
+
+
+def _load_state():
+    """Состояние HTTP-коннекторов (ключ, адреса запущенных серверов) из файла рабочей папки программы."""
+    from .paths import app_dir
+    try:
+        data = json.loads((app_dir() / "mcp-http.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_state(data):
+    from .paths import app_dir
+    p = app_dir() / "mcp-http.json"
+    try:
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def save_server_state(name, port):
+    """Записать адрес запущенного сервера: courtmon/kimi_mcp.py читает его для настройки Kimi."""
+    data = _load_state()
+    servers = data.setdefault("servers", {})
+    servers[name] = {"port": int(port), "url": "http://127.0.0.1:%d/mcp" % int(port)}
+    _save_state(data)
 
 
 def http_token():
@@ -35,21 +71,38 @@ def http_token():
     tok = (os.environ.get("COURTMON_MCP_TOKEN") or "").strip()
     if tok:
         return tok
-    from .paths import app_dir
-    p = app_dir() / "mcp-http.json"
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if data.get("token"):
-            return data["token"]
-    except (OSError, ValueError):
-        pass
+    data = _load_state()
+    if data.get("token"):
+        return data["token"]
     tok = secrets.token_urlsafe(24)
-    try:
-        p.write_text(json.dumps({"token": tok}), encoding="utf-8")
-        os.chmod(p, 0o600)
-    except OSError:
-        pass
+    data["token"] = tok
+    _save_state(data)
     return tok
+
+
+def _preload_for_http():
+    """Весь код - сразу, как в main() stdio-режима; возвращает суффикс для строки журнала."""
+    mode = ""
+    try:
+        from . import preload as PL
+        if getattr(PL, "required", lambda: True)():
+            PL.preload(include_ui=False)
+        else:
+            mode = " (без предзагрузки кода)"
+    except Exception:  # noqa
+        pass
+    return mode
+
+
+def _thread_factory():
+    """Своё подключение к базе в каждом потоке обработки запросов."""
+    local = threading.local()
+
+    def factory():
+        if getattr(local, "db", None) is None:
+            local.db = _db()
+        return local.db
+    return factory
 
 
 def _http_once(body, token=None, srv=None, db_factory=None):
@@ -123,22 +176,10 @@ def main_http(srv=None, port=None):
     srv = srv or COURT
     _log_state["name"] = _log_name(srv.name)
     sys.stdout = sys.stderr = _LogStream()
-    mode = ""
-    try:                                     # весь код - сразу, как в main() stdio-режима
-        from . import preload as PL
-        if getattr(PL, "required", lambda: True)():
-            PL.preload(include_ui=False)
-        else:
-            mode = " (без предзагрузки кода)"
-    except Exception:  # noqa
-        pass
-    local = threading.local()
-
-    def factory():                        # своё подключение к базе в каждом потоке
-        if getattr(local, "db", None) is None:
-            local.db = _db()
-        return local.db
+    mode = _preload_for_http()
+    factory = _thread_factory()
     httpd, bound, token = serve_http(port=int(port or 0), srv=srv, db_factory=factory)
+    save_server_state(srv.name, bound)
     _log(f"HTTP-сервер {srv.name} запущен{mode}: 127.0.0.1:{bound}, ключ - заголовок Authorization: Bearer "
          "(файл mcp-http.json рабочей папки)")
     try:
@@ -147,4 +188,29 @@ def main_http(srv=None, port=None):
         pass
     finally:
         httpd.shutdown()
+    return 0
+
+
+def main_http_both(port_court=None, port_ego=None):
+    """Оба HTTP-коннектора (court-monitor и ego-browser) одним процессом на 127.0.0.1 - основа для
+    Kimi Work/Kimi Code (адреса записываются в файл mcp-http.json; их читает courtmon/kimi_mcp.py)."""
+    from .mcp_ego import EGO
+    _log_state["name"] = "mcp-http.log"
+    sys.stdout = sys.stderr = _LogStream()
+    pc = int(port_court or os.environ.get("COURTMON_MCP_PORT") or DEFAULT_PORT)
+    pe = int(port_ego or os.environ.get("COURTMON_MCP_EGO_PORT") or DEFAULT_EGO_PORT)
+    mode = _preload_for_http()
+    factory = _thread_factory()
+    httpd1, bound1, _ = serve_http(port=pc, srv=COURT, db_factory=factory)
+    save_server_state(COURT.name, bound1)
+    httpd2, bound2, _ = serve_http(port=pe, srv=EGO, db_factory=factory)
+    save_server_state(EGO.name, bound2)
+    _log(f"HTTP-коннекторы запущены{mode}: court-monitor - 127.0.0.1:{bound1}, ego-browser - 127.0.0.1:{bound2}")
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd1.shutdown()
+        httpd2.shutdown()
     return 0
