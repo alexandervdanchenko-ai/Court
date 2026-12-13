@@ -37,10 +37,29 @@ if "--mcp-consultant" in sys.argv:
     from courtmon.mcp_consultant import main as _cons_main
     sys.exit(_cons_main())
 
+if "--mcp-ego" in sys.argv:
+    # отдельный коннектор «ego-browser» - управление открытыми вкладками браузера ego lite (только вкладки
+    # «Мониторинг судебных дел»; запуск и вход выполняются инструментами court-monitor)
+    from courtmon.mcp_ego import main as _ego_main
+    sys.exit(_ego_main())
+
+if "--mcp-ego-http" in sys.argv:
+    # тот же коннектор «ego-browser», но поверх HTTP (основа для доступа удалённых агентов через туннель;
+    # токен - файл mcp-http.json рабочей папки или переменная COURTMON_MCP_TOKEN)
+    from courtmon.mcp_ego import main_http as _ego_http_main
+    sys.exit(_ego_http_main())
+
 if "--mcp" in sys.argv:
     # запуск Claude Desktop как сервера инструментов (без окна программы)
     from courtmon.mcp_server import main as _mcp_main
     sys.exit(_mcp_main())
+
+if "--mcp-http" in sys.argv:
+    # тот же сервер инструментов «court-monitor», но поверх HTTP: адрес и токен выводятся в журнал mcp-http.log
+    # (основа для доступа удалённых агентов через туннель; при публикации наружу обязательно добавлять прослойку
+    # с OAuth, т.к. у этого транспорта только токен)
+    from courtmon.mcp_http import main_http as _mcp_http_main
+    sys.exit(_mcp_http_main())
 
 if "--demo" in sys.argv:
     # публичная демоверсия веб-версии: вымышленные данные, без базы, судов и кабинетов, без окна программы
@@ -212,15 +231,15 @@ def main():
         from courtmon import updater
         updater.cleanup_old()
     from courtmon import selfproc
-    selfproc.persist_certs()                     # сертификаты — не из временной папки (см. courtmon/selfproc.py)
+    selfproc.persist_certs()                     # сертификаты - не из временной папки (см. courtmon/selfproc.py)
     from courtmon.preload import preload
     preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
-    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
+    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии - до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
-    # 0.65.0: основное оформление — «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,
+    # 0.65.0: основное оформление - «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,
     # «синий с золотом» до 0.65.0) один раз заменяются на новое (вернуть прежнее можно в меню «Оформление»)
     if not db.get_setting("theme_burgundy_switched", "") and db.get_setting("theme", "") in ("", "brand", "navy"):
         db.set_setting("theme", "burgundy")
@@ -247,7 +266,7 @@ def main():
         if cmd in (b"status", b"update", b"restart"):      # команды сервера инструментов Claude (courtmon/appctl.py)
             try:
                 reply = w.remote_command(cmd.decode("ascii"))
-            except Exception as ex:  # noqa — ответ об ошибке, а не обрыв канала
+            except Exception as ex:  # noqa - ответ об ошибке, а не обрыв канала
                 reply = {"error": str(ex)}
             try:
                 import json
@@ -262,14 +281,14 @@ def main():
         if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
             w._hard_exit = True
             w.quit_app()
-        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась — эта уступает ей место
+        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась - эта уступает ей место
             w.successor_ready()
-        else:                        # повторный запуск программы — показать окно
+        else:                        # повторный запуск программы - показать окно
             w.show_normal()
 
     def attach(c):
         c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
-        # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
+        # прежние версии программы не ждали подтверждения: соединение без команды - «показать окно»
         c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
         if c.bytesAvailable():                   # команда пришла раньше, чем подключён обработчик
             on_message(c, bytes(c.readAll()))
@@ -286,7 +305,7 @@ def main():
     on_connect()
 
     if smoke or "--after-update" in sys.argv or "--restart" in sys.argv or "--minimized" not in sys.argv:
-        # после обновления окно программы всегда открывается — видно, что программа работает в новой версии
+        # после обновления окно программы всегда открывается - видно, что программа работает в новой версии
         w.show_normal()
     if smoke:
         return smoke_exit(app, w, db, time.perf_counter() - t_start)
@@ -307,7 +326,7 @@ def main():
         w.statusBar().showMessage(f"Программа обновлена до версии {__version__}")
     code = app.exec()
     if getattr(w, "_hard_exit", False):
-        # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
+        # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) - иначе новая версия
         # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
         handover_exit(w, db, code)
     return code
