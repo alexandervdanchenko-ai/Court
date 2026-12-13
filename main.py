@@ -49,6 +49,13 @@ if "--mcp-ego-http" in sys.argv:
     from courtmon.mcp_ego import main_http as _ego_http_main
     sys.exit(_ego_http_main())
 
+if "--mcp-tunnel" in sys.argv:
+    # клиент туннеля: программа подключается к ретранслятору наружу (входящие порты не нужны) и исполняет
+    # его запросы инструментов; адрес и ключ - файл mcp-tunnel.json рабочей папки или переменные
+    # COURTMON_TUNNEL_URL и COURTMON_TUNNEL_TOKEN (ретранслятор - tools/kimi-relay/server.py)
+    from courtmon.mcp_tunnel import main_tunnel
+    sys.exit(main_tunnel())
+
 if "--mcp" in sys.argv:
     # запуск Claude Desktop как сервера инструментов (без окна программы)
     from courtmon.mcp_server import main as _mcp_main
