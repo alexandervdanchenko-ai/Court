@@ -623,8 +623,11 @@ class KPlus:
         while time.time() - t0 < wait:
             time.sleep(0.2)
             if w.clip_seq() != seq:
-                time.sleep(0.3)
-                return w.clip_get() or ""
+                # Номер буфера может измениться до того, как КонсультантПлюс подготовит CF_UNICODETEXT.
+                # Для больших документов это особенно заметно: нельзя считать временное отсутствие текста ошибкой копирования.
+                txt = w.clip_get()
+                if txt:
+                    return txt
         return ""
 
     def _view(self, child):
@@ -803,7 +806,7 @@ class KPlus:
                 raise LocalError("Документ не открылся — повторите или откройте его в КонсультантПлюс вручную.")
             time.sleep(1.5)
             title = self.w.text(doc)
-            text = self._copy(main, doc, keyboard=True, wait=40)
+            text = self._copy(main, doc, wait=40)
             _log(f"документ №{index} из «{last['query']}»: {title} ({len(text)} знаков)")
             res = {"index": index, "title": title, "edition": edition_of(title), "text": text,
                    "list_title": list_title, "_doc": doc}

@@ -79,3 +79,41 @@ def test_match_opened_document():
     assert which('Определение Конституционного Суда РФ от 28.05.2026 N 1587-О "Об отказе в принятии"', items) == \
         next(it["index"] for it in items if "1587-О" in it["title"])
     assert which("Новости", items) is None
+
+
+def test_document_copy_waits_for_delayed_unicode_text(monkeypatch):
+    """Буфер уже изменился, но текст большого документа появляется на следующем опросе."""
+    class W:
+        def __init__(self):
+            self.seq = 1
+            self.reads = 0
+
+        def clip_seq(self):
+            return self.seq
+
+        def front(self, _main, _view):
+            return True
+
+        def key(self, name, ctrl=False):
+            if name == "c" and ctrl:
+                self.seq += 1
+
+        def clip_get(self):
+            self.reads += 1
+            return None if self.reads == 1 else "Статья 131. Форма и содержание искового заявления"
+
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 0.25
+        return clock[0]
+
+    monkeypatch.setattr(K.time, "time", tick)
+    monkeypatch.setattr(K.time, "sleep", lambda _seconds: None)
+    kp = object.__new__(K.KPlus)
+    kp.w = W()
+
+    text = kp._copy(1, 2, keyboard=True, view=3, wait=5)
+
+    assert text.startswith("Статья 131.")
+    assert kp.w.reads == 2
