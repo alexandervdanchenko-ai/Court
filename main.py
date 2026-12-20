@@ -240,6 +240,8 @@ def main():
     if smoke:
         smoke_guard()
     w = MainWindow(db)
+    from courtmon import ui_captcha
+    ui_captcha.install(w)
 
     def on_message(c, data):
         c.setProperty("got", True)
@@ -275,7 +277,7 @@ def main():
             on_message(c, bytes(c.readAll()))
 
     def on_connect():
-        # все ожидающие соединения, а не одно: канал слушается с начала запуска, а обработчик подключается после
+        # все ожидающие соединения, а не одна: канал слушается с начала запуска, и обработчик подключается после
         # создания окна - соединения, пришедшие в этот промежуток, иначе оставались в очереди, и каждый следующий
         # запрос получал ответ, предназначенный прежнему (окно «не отвечало» на status; Packaging W3-A2)
         while server.hasPendingConnections():
@@ -298,7 +300,7 @@ def main():
     if previous_crash:
         QMessageBox.information(w, "Программа была аварийно завершена",
                                 "При прошлом запуске программа аварийно завершилась. Отчёт о сбое и действиях, "
-                                f"которые ему предшествовали, сохранён в файл:\n{previous_crash}\n\nПришлите этот файл разработчику.")
+                                f"которые ей предшествовали, сохранён в файл:\n{previous_crash}\n\nПришлите этот файл разработчику.")
     if "--after-update" in sys.argv:
         from PySide6.QtCore import QTimer
         from courtmon import __version__
