@@ -35,6 +35,18 @@ def test_request_deduplicates_and_notifies_once(tmp_path):
     assert other["id"] != a["id"] and len(center.pending()) == 2
 
 
+def test_worker_claim_is_exclusive_and_survives_foreign_completion_attempts(tmp_path):
+    center, _ = make_center(tmp_path)
+    rec = center.request("kad", "same")
+    assert center.activate(rec["id"], "worker-1")
+    assert center.activate(rec["id"], "worker-1"), "повторный claim того же вызова идемпотентен"
+    assert not center.activate(rec["id"], "worker-2")
+    assert center.expire(rec["id"], "чужой busy", retry=False, owner="worker-2") is None
+    assert center.resolve(rec["id"], "worker-2") is None
+    assert center.get(rec["id"])["state"] == CC.ACTIVE
+    assert center.resolve(rec["id"], "worker-1")["state"] == CC.RESOLVED
+
+
 def test_only_one_foreground_check_and_resume_next(tmp_path):
     center, _ = make_center(tmp_path)
     a = center.request("kad", "a")

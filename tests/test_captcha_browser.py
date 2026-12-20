@@ -124,7 +124,27 @@ def test_second_check_never_steals_foreground(tmp_path, cdp):
                center=cc, sleep=sleep, clock=clock)
     assert ch.opened == [], "ожидающая проверка не открывала и не выводила вкладку"
     assert cc.get(blocker["id"])["state"] == "active"
-    assert cc.sources()["kad"]["failures"] == 0 and cc.retry_wait("kad") == 0
+    assert cc.sources()["kad"].get("failures", 0) == 0 and cc.retry_wait("kad") == 0
+    assert cc.pending("kad")[0]["state"] == "waiting", "ручная кнопка сохраняет невостребованную заявку"
+
+
+def test_same_ticket_active_worker_cannot_be_joined_or_expired(tmp_path, cdp):
+    cc = center(tmp_path)
+    ticket = cc.request("kad", "https://kad.arbitr.ru/Card/x")
+    assert cc.activate(ticket["id"], "first-worker")
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    ch = Chrome(Tab())
+    with pytest.raises(CB.BrowserCheckBusy):
+        CB.run(ch, ticket["url"], "ready", 2, "kad", "проверка КАД",
+               center=cc, sleep=sleep, clock=lambda: now[0])
+    assert ch.opened == [], "второй worker не открыл параллельное чтение той же заявки"
+    rec = cc.get(ticket["id"])
+    assert rec["state"] == "active" and rec["owner"] == "first-worker"
+    assert cc.retry_wait("kad") == 0
 
 
 def test_timeout_saves_html_for_diagnostic_and_backs_off(tmp_path, cdp):

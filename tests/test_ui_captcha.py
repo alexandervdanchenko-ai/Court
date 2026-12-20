@@ -234,6 +234,24 @@ def test_open_error_does_not_leave_queue_blocked(tmp_path, monkeypatch):
     assert cc.retry_wait("kad") == 0
 
 
+def test_ui_open_error_does_not_expire_claimed_worker(tmp_path, monkeypatch):
+    _events, cc, _window, controller = make(tmp_path, monkeypatch)
+    browser_modules(monkeypatch, RuntimeError("браузер занят"))
+    rec = cc.request("kad", "https://kad.arbitr.ru/Card/1")
+    original = cc.activate
+
+    def ui_then_worker(key, owner=None):
+        result = original(key, owner)
+        if owner is None and result:
+            assert original(key, "worker-1"), "worker принял открытую UI заявку"
+        return result
+
+    monkeypatch.setattr(cc, "activate", ui_then_worker)
+    assert controller.open_ticket(rec["id"]) is False
+    got = cc.get(rec["id"])
+    assert got["state"] == "active" and got["owner"] == "worker-1"
+
+
 def test_install_reuses_existing_timer_and_controller(tmp_path, monkeypatch):
     events = qt(monkeypatch)
     cc = CC.CaptchaCenter(tmp_path / "captcha.json")

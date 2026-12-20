@@ -125,7 +125,7 @@ class CaptchaController:
             if activated_here:
                 # Не блокируем всю очередь заявкой, вкладку которой открыть не удалось. Паузу источника не назначаем:
                 # это локальная ошибка браузера, а не непройденная проверка сайта.
-                self.center.expire(ticket_id, f"Не удалось открыть вкладку: {ex}", retry=False)
+                self.center.expire(ticket_id, f"Не удалось открыть вкладку: {ex}", retry=False, owner="")
             try:
                 self.window.statusBar().showMessage(f"Не удалось открыть проверку: {ex}", 15000)
             except Exception:  # noqa
