@@ -136,6 +136,7 @@ class ArbAct:
     url: str = ""         # ссылка на PDF
     instance: str = ""    # инстанция (первая, апелляция, округ)
     text: str = ""        # извлечённый текст (после скачивания/распознавания)
+    judge: str = ""       # судья из вкладки «Электронное дело» (если указан)
 
 
 @dataclass
@@ -148,6 +149,7 @@ class ArbHearing:
     subject: str = ""     # предмет - заполняется после сопоставления с определением
     subtype: str = ""
     act_ext_id: str = ""  # определение, которым заседание назначено (если найдено)
+    questions: list = field(default_factory=list)  # вопросы заседания из хронологии (collect_hearing_questions)
 
 
 @dataclass
@@ -164,6 +166,8 @@ class ArbEvent:
     hearing_place: str = ""
     url: str = ""         # ссылка на PDF, если документ опубликован
     ext_id: str = ""      # идентификатор документа в КАД (data-id), если есть
+    publish_at: str = ""  # «Дата публикации» документа на сайте (может отличаться от даты акта)
+    judges: str = ""      # судебный состав / судья-докладчик (rollover записи)
 
 
 @dataclass
@@ -179,6 +183,11 @@ class ArbCard:
     instances: list = field(default_factory=list)  # перечень производств в одной карточке: {id, label, court, ...}
     events: list = field(default_factory=list)     # [ArbEvent] - полная хронология (все страницы)
     judge: str = ""                                # судья основного производства (суд по номеру дела)
+    numbers: list = field(default_factory=list)    # все номера из шапки (напр. 09АП-.../ГГГГ и А40-.../ГГГГ)
+    category: str = ""                             # категория спора из шапки (у банкротства - «о несостоятельности...»)
+    stage: str = ""                                # «первая инстанция» / «апелляционная инстанция» (шапка)
+    entry_date: str = ""                           # дата поступления дела в суд из шапки («30 декабря 2025»)
+    age: str = ""                                  # длительность рассмотрения из шапки («10 месяцев 6 дней»)
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -303,6 +312,87 @@ def _short_judge(name):
     return re.sub(r"([А-ЯЁA-Z])\.\s+(?=[А-ЯЁA-Z]\.)", r"\1.", (name or "").strip())
 
 
+# ---------------------------------------------------------------- шапка карточки
+_STAGE_WORDS = {"первой": "первая", "апелляционной": "апелляционная", "кассационной": "кассационная",
+                "надзорной": "надзорная"}
+_AGE_RE = re.compile(r"((?:\d+\s+(?:год|года|лет|месяц|месяца|месяцев|день|дня|дней)\s*)+)$")
+_ENTRY_RE = re.compile(r"\d{2}\s+[а-яё]+\s+\d{4}")
+
+
+def _parse_header(card, htext: str):
+    """Шапка карточки КАД (сверено на живых страницах А40-366112/2025 и А40-77343/2025):
+    «<номера> Рассматривается в апелляционной инстанции <категория спора> <срок рассмотрения>
+    <дата поступления ДД месяц ГГГГ> Отслеживать дело ...». У банкротного дела категория -
+    «о несостоятельности (банкротстве) организаций и граждан», у обычного - например «экономические
+    споры по гражданским правоотношениям». Стадия шапки - инстанция, где дело находится сейчас;
+    перечень производств (все инстанции) разбирается отдельно по заголовкам хронологии."""
+    m = re.search(r"Рассматривается в ([а-яё]+) инстанции", htext or "")
+    if m:
+        card.stage = _STAGE_WORDS.get(m.group(1), m.group(1)) + " инстанция"
+    rest = htext[m.end():] if m else (htext or "")
+    me = _ENTRY_RE.search(rest)
+    if me:
+        card.entry_date = me.group(0)
+    before = (rest[:me.start()] if me else rest).strip()
+    ma = _AGE_RE.search(before)
+    if ma:
+        card.age = re.sub(r"\s+", " ", ma.group(1)).strip()
+        before = before[:ma.start()]
+    card.category = re.sub(r"\s+", " ", before).strip(" ,")
+
+
+def collect_hearing_questions(card):
+    """Вопросы каждого заседания из хронологии карточки (без текстов актов).
+
+    На одно заседание могут быть назначены несколько вопросов разными определениями: у каждой записи
+    хронологии с «Дата и время судебного заседания» есть своя дата, вид и содержание. Группируем их по
+    (дата, время, производство). Записи «Информация о принятом судебном акте» и «Событие» (например,
+    «Назначено онлайн-заседание») - подтверждения того же назначения, а не отдельные вопросы: они идут
+    следом за определением, но предмет вопроса даёт запись с PDF (обычно «Определение») либо заявление,
+    которое рассматривается. Точный предмет (кто заявитель и что решено) уточняется разбором текста акта
+    (arb_extract.analyze_act) - заголовок хронологии его не содержит."""
+    qs = {}
+    for ev in card.events:
+        if not ev.hearing_date:
+            continue
+        key = (ev.hearing_date, ev.hearing_time, ev.instance)
+        qs.setdefault(key, []).append({
+            "date": ev.date, "kind": ev.kind, "text": ev.text, "who": ev.who,
+            "ext_id": ev.ext_id, "url": ev.url, "has_pdf": bool(ev.url),
+        })
+    return qs
+
+
+def hearing_subject(questions):
+    """Краткий предмет заседания по его вопросам: содержание назначивших определений (без дублей
+    служебных записей «Информация о принятом судебном акте»)."""
+    texts = []
+    for q in questions or []:
+        if q.get("kind") == "Информация о принятом судебном акте":
+            continue
+        t = (q.get("text") or "").strip()
+        if t and t not in texts:
+            texts.append(t)
+    return "; ".join(texts)
+
+
+def upcoming_hearings(card, now=None):
+    """Будущие заседания карточки, отсортированные по дате и времени (ближайшее - первое)."""
+    from datetime import datetime
+    now = now or datetime.now()
+
+    def dt(h):
+        try:
+            d = datetime.strptime(h.date, "%d.%m.%Y")
+        except (ValueError, TypeError):
+            return None
+        m = re.match(r"(\d{1,2}):(\d{2})", h.time or "")
+        return d.replace(hour=int(m.group(1)), minute=int(m.group(2))) if m else d
+
+    out = [(dt(h), h) for h in card.calendar]
+    return [h for d, h in sorted(out, key=lambda p: p[0] or now) if d is not None and d >= now]
+
+
 def parse_card(html: str, url: str) -> ArbCard:
     """Разбор HTML карточки дела КАД (kad.arbitr.ru/Card/<id>). Разметка сверена на сохранённых страницах
     живой карточки (дело А40-366112/2025, ноябрь 2026):
@@ -327,6 +417,9 @@ def parse_card(html: str, url: str) -> ArbCard:
     # В карточке может быть несколько номеров (например, номер апелляции 09АП-.../ГГГГ и номер дела
     # первой инстанции А40-.../ГГГГ). Берём именно арбитражный номер дела (А..-../....).
     cands = [e.get_text(strip=True) for e in soup.select(".js-case-header-case_num")]
+    for v in cands:
+        if v and v not in card.numbers:
+            card.numbers.append(v)
     if soup.title:
         cands.append(soup.title.get_text(strip=True))
     num = ""
@@ -342,6 +435,7 @@ def parse_card(html: str, url: str) -> ArbCard:
     card.number = normalize_number(num)
     card.court = court_name(card.number)
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
+    _parse_header(card, htext)
 
     # стороны (роль, наименование, ИНН); имя берём из ссылки участника, адрес/«Данные скрыты» отбрасываем
     roles = dict(_PARTY_ROLES)
@@ -427,13 +521,17 @@ def parse_card(html: str, url: str) -> ArbCard:
         if href.startswith("/"):
             href = BASE + href
         doc = it.get("data-id") or _doc_id(href)
+        pub = it.select_one(".b-case-publish_info")
+        pub_m = re.search(r"\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}:\d{2})?", _txt(pub))
+        roll = _txt(it.select_one(".js-judges-rolloverHtml"))
         key = (iid, date, kind, text, who, hd, ht)
         if key in seen_ev or not (date or text):
             continue
         seen_ev.add(key)
         rec = inst_by_id.get(iid)
         ev = ArbEvent(date=date, kind=kind, text=text, who=who, instance=(rec or {}).get("label", ""),
-                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "")
+                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "",
+                      publish_at=pub_m.group(0) if pub_m else "", judges=roll[:200])
         card.events.append(ev)
         if href and (doc or _doc_id(href)) and (doc or _doc_id(href)) not in known_acts:
             ext = doc or _doc_id(href)
@@ -442,7 +540,7 @@ def parse_card(html: str, url: str) -> ArbCard:
             card.acts.append(ArbAct(ext_id=ext, name=f"{kind_}: {text}" if text else kind_, date=date, url=href,
                                     instance=ev.instance))
 
-    # «Электронное дело»: все опубликованные акты со ссылками на PDF
+    # «Электронное дело»: все опубликованные акты со ссылками на PDF; судья по каждому акту
     for li in soup.select(".b-case-chrono-ed-item"):
         a = li.select_one("a.b-case-chrono-ed-item-link[href]")
         if a is None:
@@ -451,13 +549,19 @@ def parse_card(html: str, url: str) -> ArbCard:
         if href.startswith("/"):
             href = BASE + href
         ext = _doc_id(href)
+        j = li.select_one(".b-case-chrono-ed-item-declarers-name")
+        judge_ = _short_judge((j.get("title") or _txt(j)) if j is not None else "")
+        if ext and judge_:
+            for act in card.acts:
+                if act.ext_id == ext and not act.judge:
+                    act.judge = judge_
         if not ext or ext in known_acts:
             continue
         known_acts.add(ext)
         date = _txt(li.select_one(".b-case-chrono-ed-item-date"))
         court_ = _txt(li.select_one(".b-case-chrono-ed-item-declarers b")).rstrip(",")
         card.acts.append(ArbAct(ext_id=ext, name=f"{_act_type_from_url(href)}: {_txt(a)}", date=date, url=href,
-                                instance=court_))
+                                instance=court_, judge=judge_))
 
     # судья основного производства (суд по номеру дела): последний указанный в его хронологии
     main_ids = [r["id"] for r in card.instances if card.court and r["court"] == card.court] or \
@@ -483,6 +587,12 @@ def parse_card(html: str, url: str) -> ArbCard:
             have.add((ev.hearing_date, ev.hearing_time, ev.instance))
             card.calendar.append(ArbHearing(date=ev.hearing_date, time=ev.hearing_time, place=ev.hearing_place,
                                             instance=ev.instance))
+    # вопросы заседаний из хронологии: на одно заседание - все назначившие его записи
+    questions = collect_hearing_questions(card)
+    for h in card.calendar:
+        h.questions = questions.get((h.date, h.time, h.instance), [])
+        if not h.subject:
+            h.subject = hearing_subject(h.questions)
     return card
 
 
@@ -702,10 +812,10 @@ def match_calendar_to_acts(calendar, act_appointments):
         if best is not None:
             ext_id, appt, analysis = best
             h.act_ext_id = ext_id
-            h.subject = analysis.subject or "предмет не установлен"
+            h.subject = analysis.subject or h.subject or "предмет не установлен"
             h.subtype = analysis.subtype
         else:
-            h.subject = "предмет не установлен"
+            h.subject = h.subject or "предмет не установлен"
     return calendar
 
 
