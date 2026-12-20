@@ -193,7 +193,7 @@ class CaptchaCenter:
             now = self.clock()
             rec.update(state=EXPIRED, updated_at=now, last_error=_clean(error, 300))
             src = self._sources.setdefault(rec["source"], {})
-            failures = int(src.get("failures") or 0) + 1
+            failures = int(src.get("failures") or 0) + (1 if retry else 0)
             delay = min(RETRY_MAX_S, RETRY_BASE_S * (2 ** min(failures - 1, 10))) if retry else 0
             src.update(failures=failures, retry_after=now + delay if delay else 0.0,
                        last_error=_clean(error, 300), updated_at=now)

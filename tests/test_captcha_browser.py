@@ -124,7 +124,7 @@ def test_second_check_never_steals_foreground(tmp_path, cdp):
                center=cc, sleep=sleep, clock=clock)
     assert ch.opened == [], "ожидающая проверка не открывала и не выводила вкладку"
     assert cc.get(blocker["id"])["state"] == "active"
-    assert cc.sources()["kad"]["failures"] == 1 and cc.retry_wait("kad") == 0
+    assert cc.sources()["kad"]["failures"] == 0 and cc.retry_wait("kad") == 0
 
 
 def test_timeout_saves_html_for_diagnostic_and_backs_off(tmp_path, cdp):

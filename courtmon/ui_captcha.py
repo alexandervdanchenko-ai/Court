@@ -109,6 +109,7 @@ class CaptchaController:
                 pass
             return False
         try:
+            self.window.show_normal()       # сначала окно программы, затем браузер — фокус остаётся на проверке
             from .cdp import Chrome, handoff
             from .gas import port_of, profile_dir
             port = port_of(self.window.db)
@@ -118,7 +119,6 @@ class CaptchaController:
             with ch.tab(rec["url"], rec["url"]) as tab:
                 tab.call("Page.bringToFront")
                 handoff(tab, f"проверка браузера: {source_name(rec['source'])}", rec["url"])
-            self.window.show_normal()
             self.refresh()
             return True
         except Exception as ex:  # noqa

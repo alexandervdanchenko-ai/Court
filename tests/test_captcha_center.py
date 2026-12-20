@@ -84,6 +84,21 @@ def test_cancel_does_not_penalize_source(tmp_path):
     assert center.pending() == []
 
 
+def test_expire_without_retry_does_not_increase_next_backoff(tmp_path):
+    center, clock = make_center(tmp_path)
+    first = center.request("kad", "a")
+    center.expire(first["id"], "время истекло")
+    assert center.retry_wait("kad") == 60
+    clock.advance(61)
+    local = center.request("kad", "b")
+    center.expire(local["id"], "локально занят браузер", retry=False)
+    assert center.retry_wait("kad") == 0
+    assert center.sources()["kad"]["failures"] == 1
+    actual = center.request("kad", "c")
+    center.expire(actual["id"], "снова время истекло")
+    assert center.retry_wait("kad") == 120
+
+
 def test_reminders_are_coalesced_and_due(tmp_path):
     events = []
     center, clock = make_center(tmp_path, events, reminder_s=100)
