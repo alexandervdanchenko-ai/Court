@@ -207,7 +207,7 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
 
     TODO(сверка на живом сайте): селекторы READY_JS/CAPTCHA_JS и момент готовности карточки и календаря
     нужно проверить на kad.arbitr.ru в будний день - разметка здесь предполагаемая."""
-    from .cdp import Chrome, hold
+    from .cdp import Chrome
     from .gas import profile_dir
     if not port:
         return None
@@ -228,12 +228,17 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
         captcha = tab.eval(CAPTCHA_JS)
     if not captcha:
         return html
-    # проверку браузера/капчу проходит только человек; пока она идёт, браузер не закрывается по простою
-    with hold(ch.key, "проверка браузера КАД"), ch.tab(url, url) as t:
-        t.call("Page.bringToFront")
-        if t.wait(READY_JS, visible_wait):
-            return _with_chrono(t, t.eval("document.documentElement.outerHTML", timeout=30) or "")
-    raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы и повторите")
+    # Проверку проходит человек. Общий центр не даёт другой вкладке перехватить передний план,
+    # сохраняет заявку при перезапуске и продолжает чтение с этой же страницы после готовности.
+    from . import captcha_browser as CB
+    try:
+        return CB.run(ch, url, READY_JS, visible_wait, "kad", "проверка браузера КАД",
+                      case_ref=card_id_from_url(url), on_ready=_with_chrono)
+    except CB.BrowserCheckBusy as ex:
+        raise KadError("КАД ждёт завершения другой проверки браузера. Завершите её и повторите чтение.") from ex
+    except CB.BrowserCheckError as ex:
+        raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы "
+                       "и повторите") from ex
 
 
 def _with_chrono(tab, html):
