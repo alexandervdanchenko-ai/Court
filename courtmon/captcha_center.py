@@ -72,6 +72,7 @@ class CaptchaCenter:
             rec["id"] = str(key)[:32]
             rec["source"] = _clean(rec.get("source"), 80) or "site"
             rec["state"] = WAITING if rec["state"] == ACTIVE else rec["state"]  # активный процесс уже завершён
+            rec["owner"] = ""  # claim не переживает перезапуск: прежнего worker уже нет
             self._tickets[rec["id"]] = rec
         for source, value in sources.items():
             if isinstance(value, dict):
@@ -133,7 +134,7 @@ class CaptchaCenter:
             key = uuid.uuid4().hex[:16]
             rec = {"id": key, "source": source, "url": url, "case_ref": case_ref, "reason": reason,
                    "checkpoint": checkpoint, "state": WAITING, "created_at": now, "updated_at": now,
-                   "remind_at": now + self.reminder_s, "last_error": ""}
+                   "remind_at": now + self.reminder_s, "last_error": "", "owner": ""}
             self._tickets[key] = rec
             self._purge(now, save=False)       # предел действует и после добавления новой заявки
             src = self._sources.setdefault(source, {})
@@ -149,31 +150,48 @@ class CaptchaCenter:
             rec = self._tickets.get(str(ticket_id))
             return dict(rec) if rec else None
 
-    def activate(self, ticket_id):
-        """Разрешить вывод вкладки на передний план. Одновременно активна только одна заявка."""
+    def activate(self, ticket_id, owner=None):
+        """Занять передний план. Одновременно активна только одна заявка.
+
+        owner — случайный идентификатор одного вызова worker. Повторный вызов того же worker идемпотентен,
+        другой worker не может присоединиться к уже обрабатываемой заявке. UI вызывает метод без owner: он
+        может вернуть человека на активную вкладку, а ожидающий worker затем принимает такую заявку от UI.
+        """
         key = str(ticket_id)
         with self._lock:
             rec = self._tickets.get(key)
             if not rec or rec.get("state") not in PENDING:
                 return False
-            for other in self._tickets.values():
-                if other.get("state") == ACTIVE and other.get("id") != key:
-                    return False
+            claimed = rec.get("owner") or ""
+            if rec.get("state") == ACTIVE:
+                if owner is None:
+                    return True                 # UI лишь возвращает человека на существующую вкладку
+                if claimed and claimed != owner:
+                    return False                # ту же заявку уже читает другой worker
+            else:
+                for other in self._tickets.values():
+                    if other.get("state") == ACTIVE and other.get("id") != key:
+                        return False
             rec["state"] = ACTIVE
+            rec["owner"] = claimed if owner is None else owner
             rec["updated_at"] = self.clock()
             self._save()
             return True
 
-    def resolve(self, ticket_id):
-        """Отметить успешную проверку; повторное завершение той же заявки безопасно."""
+    def resolve(self, ticket_id, owner=None):
+        """Отметить успех; если owner задан, завершить может только владелец claim."""
         key = str(ticket_id)
         event = None
         with self._lock:
             rec = self._tickets.get(key)
             if not rec or rec.get("state") == RESOLVED:
                 return dict(rec) if rec else None
+            if rec.get("state") not in PENDING:
+                return dict(rec)
+            if owner is not None and (rec.get("owner") or "") != owner:
+                return None
             now = self.clock()
-            rec.update(state=RESOLVED, updated_at=now, last_error="")
+            rec.update(state=RESOLVED, updated_at=now, last_error="", owner="")
             src = self._sources.setdefault(rec["source"], {})
             src.update(failures=0, retry_after=0.0, last_error="", resolved=int(src.get("resolved") or 0) + 1,
                        updated_at=now)
@@ -182,16 +200,21 @@ class CaptchaCenter:
         self._emit(event)
         return dict(rec)
 
-    def expire(self, ticket_id, error="", retry=True):
-        """Завершить ожидание без результата и назначить паузу перед новой серией обращений к сайту."""
+    def expire(self, ticket_id, error="", retry=True, owner=None):
+        """Завершить ожидание без результата и назначить паузу перед новой серией обращений к сайту.
+
+        Если owner задан (включая намеренно пустой owner UI), чужой активный worker не затрагивается.
+        """
         key = str(ticket_id)
         event = None
         with self._lock:
             rec = self._tickets.get(key)
             if not rec or rec.get("state") not in PENDING:
                 return dict(rec) if rec else None
+            if owner is not None and (rec.get("owner") or "") != owner:
+                return None
             now = self.clock()
-            rec.update(state=EXPIRED, updated_at=now, last_error=_clean(error, 300))
+            rec.update(state=EXPIRED, updated_at=now, last_error=_clean(error, 300), owner="")
             src = self._sources.setdefault(rec["source"], {})
             failures = int(src.get("failures") or 0) + (1 if retry else 0)
             delay = min(RETRY_MAX_S, RETRY_BASE_S * (2 ** min(failures - 1, 10))) if retry else 0
@@ -280,13 +303,13 @@ def request(source, url="", case_ref="", reason="", checkpoint=""):
     return center().request(source, url, case_ref, reason, checkpoint)
 
 
-def activate(ticket_id):
-    return center().activate(ticket_id)
+def activate(ticket_id, owner=None):
+    return center().activate(ticket_id, owner)
 
 
-def resolve(ticket_id):
-    return center().resolve(ticket_id)
+def resolve(ticket_id, owner=None):
+    return center().resolve(ticket_id, owner)
 
 
-def expire(ticket_id, error="", retry=True):
-    return center().expire(ticket_id, error, retry)
+def expire(ticket_id, error="", retry=True, owner=None):
+    return center().expire(ticket_id, error, retry, owner)
