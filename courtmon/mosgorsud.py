@@ -310,7 +310,7 @@ def _good(html, kind):
 
 def _browser_html(port, url, timeout=40, visible_wait=120):
     """Страница через окно браузера программы: сначала в фоновой вкладке; если портал показывает проверку
-    «Я не робот» (Yandex SmartCaptcha), страница открывается на переднем плане и программа ждёт, пока вы её пройдёте."""
+    «Я не робот» (Yandex SmartCaptcha), общий центр выводит её на передний план и ждёт действия человека."""
     from .cdp import Chrome
     from .gas import profile_dir
     ch = Chrome(profile_dir(), port)
@@ -328,14 +328,16 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     if not captcha:
         _snapshot_html(html, url, "страница без сведений")
         return html
-    with ch.tab(url, url) as t:                  # проверка «Я не робот»: пройти её может только человек
-        t.call("Page.bringToFront")
-        if t.wait(ready, visible_wait):
-            return t.eval("document.documentElement.outerHTML", timeout=30) or ""
-        html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
-    _snapshot_html(html, url, "проверка «Я не робот» не пройдена")
-    raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера программы "
-                     "и повторите")
+    from . import captcha_browser as CB
+    try:
+        return CB.run(ch, url, ready, visible_wait, "mos", "проверка «Я не робот» mos-gorsud.ru")
+    except CB.BrowserCheckBusy as ex:
+        raise SudrfError("mos-gorsud.ru ждёт завершения другой проверки браузера. "
+                         "Завершите её и повторите чтение.") from ex
+    except CB.BrowserCheckError as ex:
+        _snapshot_html(ex.html, url, "проверка «Я не робот» не пройдена")
+        raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера "
+                         "программы и повторите") from ex
 
 
 def _snapshot_html(html, url, what):
@@ -487,20 +489,20 @@ def _tmp_beside(path: Path):
     return os.fdopen(fd, "wb"), tmp
 
 
-def _unlink(p: Path):
+def _unlink(p):
     try:
         p.unlink()
     except OSError:
         pass
 
 
-def _busy_name(path: Path, n):
+def _busy_name(path, n):
     return path.with_name(f"{path.stem} ({n}){path.suffix}")
 
 
-def _replace(tmp: Path, path: Path, sleep=None) -> Path:
-    """os.replace временного файла в целевой с повторами при PermissionError: на Windows новый файл сразу после
-    записи может держать OneDrive или антивирус, а прежний файл с тем же именем - просмотрщик. Если целевой файл
+def _replace(tmp, path, sleep=None) -> Path:
+    """os.replace временного файла с повторами при PermissionError: на Windows новый файл сразу после
+    записи может держать OneDrive или антивирус, а прежний файл тем же именем - просмотрщик. Если целевой файл
     так и остался занят, документ сохраняется под свободным именем «<имя> (2)» и т. д. (не теряется). Возвращает
     путь, под которым файл сохранён. Атрибуты «скрытый, временный» снимаются до замены: переименование их
     сохраняет."""
@@ -549,7 +551,7 @@ def _write_atomic(path: Path, data: bytes) -> Path:
 def write_atomic(path: Path, data: bytes) -> Path:
     """Записать файл целиком атомарно: временный скрытый .part рядом и os.replace с повторами при PermissionError
     (OneDrive, антивирус, просмотрщик). Частичного файла не остаётся. Возвращает путь сохранённого файла: если
-    целевой файл так и остался занят - «<имя> (2)» и т. д. Ошибка диска - OSError."""
+    целевой файл так и остался занят - «<имя> (2)» и т. д., см. _replace. Ошибка диска - OSError."""
     return _write_atomic(Path(path), data)
 
 
@@ -612,7 +614,7 @@ def _save_stream(r, path: Path):
 
 
 def download_doc(session, url, folder: Path, name, port=None):
-    """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу.
+    """Документ по ссылке «Скачать файл»: сохраняется в папке дела. Возвращает путь к файлу.
     Ответ сайта пишется на диск потоком (без копии всего файла в памяти) во временный файл рядом с целевым;
     целевой файл появляется только после полного успешного скачивания (os.replace)."""
     from .monitor import safe_name
@@ -853,8 +855,8 @@ def parse_lk_access(html, url=LK_ACCESS):
             continue
         link = tds[1].find("a", href=True)
         out.append({"id": (tr.get("data-href") or (link["href"] if link else "")).rsplit("/", 1)[-1],
-                    "number": _t(tds[1]), "filed": _t(tds[0]), "case_number": _t(tds[2]), "status": _t(tds[3]),
-                    "comment": _t(tds[4]) if len(tds) > 4 else "",
+                    "number": _t(tds[1]), "filed": _t(tds[0]), "court": _t(tds[2]), "case_number": _t(tds[3]),
+                    "status": _t(tds[4]), "comment": _t(tds[5]) if len(tds) > 5 else "",
                     "url": urljoin(url, link["href"]) if link else ""})
     return out
 
@@ -866,15 +868,16 @@ def lk_pages(html):
 
 
 def lk_page_url(html, page, url=BASE):
-    """Ссылка на страницу page списка личного кабинета из ссылок постраничного вывода."""
+    """Ссылка на страницу page списка личного кабинета (по ссылкам ?page=N)."""
     soup = BeautifulSoup(html or "", "lxml")
     for a in soup.find_all("a", href=True):
         href = a["href"]
         if re.search(rf"[?&]page={page}(?:&|$)", href) and "/lk/" in urljoin(url, href) and _t(a) == str(page):
             return urljoin(url, href)
     for a in soup.find_all("a", href=True):
-        if re.search(rf"[?&]page={page}(?:&|$)", a["href"]) and "/lk/" in urljoin(url, a["href"]) and "sort=" in a["href"]:
-            return urljoin(url, a["href"])
+        href = a["href"]
+        if re.search(rf"[?&]page={page}(?:&|$)", href) and "/lk/" in urljoin(url, href) and "sort=" in a["href"]:
+            return urljoin(url, href)
     return ""
 
 
