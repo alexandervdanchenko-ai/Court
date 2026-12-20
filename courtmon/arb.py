@@ -33,15 +33,35 @@ def _ai_cfg(db):
         return None
 
 
-def _act_text(db, c, act: kad.ArbAct, session, port):
-    """Текст акта для разбора: скачанный PDF распознаётся/извлекается; если текст уже в карточке - он.
+def _pdf_text(path, max_pages=200, max_chars=2_000_000):
+    """Текстовый слой скачанного PDF акта (pypdf, как casefiles.py). Скан без текстового слоя даёт
+    пустую строку - такой акт распознаётся позже общим OCR конвейером документов (index_osr/kensaku),
+    здесь OCR не запускается, чтобы не грузить проверку дел. Ошибки чтения - пустая строка:
+    анализ акта не должен ронять проверку дела."""
+    if not path:
+        return ""
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(str(path))
+        parts = []
+        size = 0
+        for page in reader.pages[:max_pages]:
+            t = page.extract_text() or ""
+            parts.append(t)
+            size += len(t)
+            if size >= max_chars:
+                break
+        return "\n".join(parts)[:max_chars]
+    except Exception:  # noqa - битый/защищённый PDF, нет pypdf и т. п.
+        return ""
 
-    TODO(сверка на живом сайте): извлечение текста из PDF КАД (pdfminer/распознавание) здесь не
-    реализовано - возвращается act.text, если он уже заполнен разбором карточки. Скачивание файла
-    выполняется для хранения в папке дела в любом случае."""
+
+def _act_text(db, c, act: kad.ArbAct, session, port):
+    """Текст акта для разбора: если текст уже в карточке - он; иначе текстовый слой ранее скачанного
+    PDF (файл в папке дела). Свежее скачивание и извлечение - в _analyze_acts."""
     if act.text:
         return act.text
-    return ""
+    return _pdf_text(_arb_saved_path(db, c["id"], act.ext_id))
 
 
 def _analyze_acts(db, c, card, session, port):
@@ -49,36 +69,41 @@ def _analyze_acts(db, c, card, session, port):
     (acts_with_analysis, appt_list, saved, changes), где acts_with_analysis - [(ArbAct, ActAnalysis)],
     appt_list - [(ext_id, Appointment, analysis)] для сопоставления с календарём, saved - {ext_id: путь}
     по скачанным файлам. Запись метаданных акта в базу выполняет apply_arb_card (после сборки споров,
-    чтобы связать акт с обособленным спором)."""
+    чтобы связать акт с обособленным спором).
+
+    Текст акта - из текстового слоя скачанного PDF (pypdf): благодаря этому работают разбор предмета
+    и типа спора, извлечение назначенных заседаний из текста определений и сопоставление заседаний
+    с актами (раньше текст не извлекался, и анализ был пустым даже при скачанном файле)."""
     from . import inbox as IB
     cid = c["id"]
     cfg = _ai_cfg(db)
     folder = IB.acts_dir(db, db.case(cid))
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
     for act in card.acts:
-        text = _act_text(db, c, act, session, port)
+        known = db.arb_act_known(cid, act.ext_id)
+        spath = _arb_saved_path(db, cid, act.ext_id)
+        if act.url and not spath:
+            try:
+                spath = str(kad.download_act(session, act, folder, port))
+                saved[act.ext_id] = spath
+                if known:                    # акт уже в реестре, но в прошлый раз не скачался - докачан
+                    db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
+                                    (spath, cid, act.ext_id))
+                    db.conn.commit()
+            except kad.KadError as ex:
+                if not known:                # об ошибке - один раз; повторные попытки - молча при каждой проверке
+                    changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
+        text = act.text or _pdf_text(spath)
         analysis = AX.analyze_act(text, cfg=cfg) if text else AX.ActAnalysis()
         acts_with_analysis.append((act, analysis))
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
-        known = db.arb_act_known(cid, act.ext_id)
-        if not act.url or (known and _arb_saved(db, cid, act.ext_id)):
-            continue
-        try:
-            saved[act.ext_id] = str(kad.download_act(session, act, folder, port))
-            if known:                        # акт уже в реестре, но в прошлый раз не скачался - докачан
-                db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
-                                (saved[act.ext_id], cid, act.ext_id))
-                db.conn.commit()
-        except kad.KadError as ex:
-            if not known:                    # об ошибке - один раз; повторные попытки - молча при каждой проверке
-                changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
     return acts_with_analysis, appt_list, saved, changes
 
 
-def _arb_saved(db, cid, ext_id):
+def _arb_saved_path(db, cid, ext_id):
     r = db.conn.execute("SELECT saved_path FROM arb_acts WHERE case_id = ? AND ext_id = ?", (cid, ext_id)).fetchone()
-    return bool(r and r["saved_path"])
+    return (r["saved_path"] if r else "") or ""
 
 
 def _event_of(ev: kad.ArbEvent):
@@ -190,7 +215,7 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
                             + (f" от {act.date}" if act.date else "") + " - сохранён в папку дела"))
 
     # ближайшее заседание дела; в журнал - только когда оно изменилось (иначе запись при каждой проверке)
-    future = sorted([h for h in card.calendar if _future(h)], key=lambda h: (_iso(h.date), h.time))
+    future = kad.upcoming_hearings(card)
     if future:
         nf = future[0]
         subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
@@ -206,6 +231,10 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
                                     "определение о назначении ещё не опубликовано или не разобрано"))
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
+    if card.entry_date and not (c["entry_date"] if "entry_date" in c.keys() else ""):
+        iso = _entry_iso(card.entry_date)
+        if iso:
+            fields["entry_date"] = iso       # дата поступления дела из шапки карточки КАД
     if card.court:
         court = db.ensure_arb_court(card.court) if hasattr(db, "ensure_arb_court") else None
         if court and court["id"] != c["court_id"]:
@@ -250,6 +279,15 @@ def _iso(date):
         return datetime.strptime(date, "%d.%m.%Y").strftime("%Y-%m-%d")
     except (ValueError, TypeError):
         return ""
+
+
+def _entry_iso(text):
+    """«30 декабря 2025» (шапка карточки КАД) -> «2025-12-30»."""
+    m = re.match(r"(\d{2})\s+([а-яё]+)\s+(\d{4})", (text or "").strip())
+    if not m:
+        return ""
+    mon = AX.MONTHS.get(m.group(2))
+    return f"{m.group(3)}-{mon:02d}-{m.group(1)}" if mon else ""
 
 
 def check_arb_case(session, db, c):
