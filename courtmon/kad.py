@@ -191,13 +191,16 @@ def looks_bankruptcy(number: str, title: str = "", category: str = "") -> bool:
 
 
 # ---------------------------------------------------------------- доступ к сайту (через окно браузера)
-def _browser_html(port, url, timeout=45, visible_wait=180):
-    """Страница КАД через окно браузера программы (как mosgorsud._browser_html). Сначала фоновая вкладка;
-    если КАД показал проверку браузера/капчу - вкладка выходит на передний план и программа ждёт,
-    пока человек её пройдёт.
+def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expected_number=""):
+    """Страница КАД через окно браузера программы.
 
-    TODO(сверка на живом сайте): селекторы READY_JS/CAPTCHA_JS и момент готовности карточки и календаря
-    нужно проверить на kad.arbitr.ru в будний день - разметка здесь предполагаемая."""
+    Без адаптера сохраняется прежнее ожидание человека в видимой вкладке. С
+    ``on_manual`` капча или обоснованно изменённая разметка сразу передаётся общей
+    очереди, а вкладка остаётся открытой. Успехом считается только валидная
+    карточка ожидаемого дела, не исчезновение модального окна.
+
+    TODO(сверка на живом сайте): селекторы READY_JS/CAPTCHA_JS и момент готовности
+    карточки и календаря нужно проверить на kad.arbitr.ru в будний день."""
     from .cdp import Chrome, hold
     from .gas import profile_dir
     if not port:
@@ -205,25 +208,46 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
     ch = Chrome(profile_dir(), port)
     if not ch.running():
         # окно могло быть закрыто по простою (cdp.close_idle): открывается снова, как для mos-gorsud.ru
-        # (mosgorsud.fetch); проверку браузера и капчу по-прежнему проходит только человек
         try:
             ch.launch("about:blank", minimized=True)      # фоновая проверка: окно не поверх работы пользователя
         except Exception:  # noqa - браузер не открылся: как прежде, «нужно окно браузера»
             return None
+    state = None
     with ch.background_tab() as tab:
         tab.navigate(url, timeout=timeout)
         ok = tab.wait(READY_JS, 30)
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
-        if ok and "kad.arbitr.ru" in (html or "") and not tab.eval(CAPTCHA_JS):
-            return _with_chrono(tab, html)
-        captcha = tab.eval(CAPTCHA_JS)
-    if not captcha:
+        captcha = bool(tab.eval(CAPTCHA_JS))
+        if on_manual is None:
+            if ok and "kad.arbitr.ru" in html and not captcha:
+                return _with_chrono(tab, html)
+        else:
+            from .kad_captcha import CAPTCHA, CARD, LAYOUT_CHANGED, UNEXPECTED_CARD, classify_html
+            state = classify_html(html, expected_number)
+            if captcha and state != CARD:
+                state = CAPTCHA
+            if state == CARD:
+                if ok:
+                    return _with_chrono(tab, html)
+                raise KadError("КАД показал содержимое карточки, но страница не достигла состояния готовности")
+            if state == UNEXPECTED_CARD:
+                raise KadError("КАД вернул карточку другого дела; сведения не применены")
+            if state not in (CAPTCHA, LAYOUT_CHANGED):
+                raise KadError("КАД вернул нераспознанный ответ; это не распознано как капча")
+    if on_manual is None and not captcha:
         return html
-    # проверку браузера/капчу проходит только человек; пока она идёт, браузер не закрывается по простою
+    # Видимая вкладка остаётся на странице проверки. Адаптер регистрирует запрос и
+    # прерывает только оставшуюся очередь КАД; человек подтверждает прохождение сам.
     with hold(ch.key, "проверка браузера КАД"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
+        if on_manual is not None:
+            on_manual(state)
+            raise KadError("Обработчик ручной проверки КАД не остановил очередь")
         if t.wait(READY_JS, visible_wait):
-            return _with_chrono(t, t.eval("document.documentElement.outerHTML", timeout=30) or "")
+            visible_html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
+            from .kad_captcha import CARD, classify_html
+            if classify_html(visible_html, expected_number) == CARD:
+                return _with_chrono(t, visible_html)
     raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы и повторите")
 
 
@@ -239,19 +263,19 @@ def _with_chrono(tab, html):
     return html.replace("</body>", block + "</body>") if "</body>" in html else html + block
 
 
-def fetch(session, url, port=None):
+def fetch(session, url, port=None, on_manual=None, expected_number=""):
     """HTML страницы КАД. Требует окна браузера программы (прямые запросы сайт блокирует)."""
     if not port:
         raise KadError("Для картотеки КАД нужно окно браузера программы (прямые запросы kad.arbitr.ru блокирует). "
                        "Откройте окно браузера программы и повторите.")
-    html = _browser_html(port, url)
+    html = _browser_html(port, url, on_manual=on_manual, expected_number=expected_number)
     if not html:
         raise KadError("Не удалось прочитать страницу kad.arbitr.ru через окно браузера.")
     return html
 
 
-def fetch_card(session, url, port=None) -> ArbCard:
-    return parse_card(fetch(session, url, port), url)
+def fetch_card(session, url, port=None, on_manual=None, expected_number="") -> ArbCard:
+    return parse_card(fetch(session, url, port, on_manual=on_manual, expected_number=expected_number), url)
 
 
 # ---------------------------------------------------------------- разбор карточки (сверено на страницах КАД)

@@ -2042,18 +2042,30 @@ class MainWindow(QMainWindow):
 
     def complete_captcha(self, site):
         """Подтвердить прохождение и продолжить только очередь затронутых дел, без повторного полного обхода."""
-        from .captcha_center import EXPIRED, SUSPENDED, WAITING
-        if self.svc.captcha.site_status(site)["state"] not in (WAITING, EXPIRED, SUSPENDED):
+        from .captcha_center import CAPTCHA, EXPIRED, SUSPENDED, WAITING
+        status = self.svc.captcha.site_status(site)
+        if status["state"] not in (WAITING, EXPIRED, SUSPENDED):
             return False                    # повторный щелчок не запускает вторую проверку
         ids = self.cases_tab.captcha_case_ids(site)
-        checkpoint = self.svc.captcha.mark_passed(site)
+        try:
+            checkpoint = self.svc.captcha.mark_passed(site)
+        except (TypeError, ValueError):
+            # Повреждённый JSON не выполняется: продолжение безопасно начнёт с saved ids.
+            checkpoint = None
         self._refresh_captcha()
         started = False
         if ids:
-            # Точка для живого адаптера: checkpoint нужно передать в продолжение его очереди. Публичный
-            # bot.run_checks пока не принимает чекпоинт, поэтому пилот повторяет только сохранённые ids;
-            # штатные отпечатки событий и документов не дают создать дубли.
-            started = self.svc.run_check(ids, source=f"после проверки браузера: {site}")
+            if site == "kad" and checkpoint is not None:
+                started = self.svc.run_check(ids, source=f"после проверки браузера: {site}", checkpoint=checkpoint)
+            else:
+                # Старые адаптеры и внешние вызовы сохраняют прежнюю сигнатуру.
+                started = self.svc.run_check(ids, source=f"после проверки браузера: {site}")
+            if site == "kad" and not started:
+                # Не терять очередь, если проверка уже идёт или занят post-check. Повторное
+                # подтверждение позже снова получит тот же технический checkpoint.
+                self.svc.captcha.request_manual(site, ids, reason=status.get("reason") or CAPTCHA,
+                                                checkpoint=checkpoint)
+                self._refresh_captcha()
         elif site == "gas":
             started = self.svc.gas_refresh(manual=True)
         elif site == "mos":

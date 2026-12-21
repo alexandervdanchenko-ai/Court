@@ -711,7 +711,7 @@ class Service(QObject):
         self.captcha_status.emit(text)
         return True
 
-    def run_check(self, ids, source="программа"):
+    def run_check(self, ids, source="программа", checkpoint=None):
         if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
             return False
         self._captcha_refusal = ""
@@ -736,8 +736,11 @@ class Service(QObject):
             try:
                 from . import resources as R
                 with R.timed("Проверка дел", slow=0):
-                    res = botmod.run_checks(ids, workers=3 if R.economy(Database(db_path())) else 6,
-                                            cancel=current_cancel_event())
+                    options = {"workers": 3 if R.economy(Database(db_path())) else 6,
+                               "cancel": current_cancel_event()}
+                    if checkpoint is not None:
+                        options["checkpoint"] = checkpoint
+                    res = botmod.run_checks(ids, **options)
                 res["source"] = source
                 from . import actionlog
                 actionlog.record(f"Проверка дел завершена: проверено {res['checked']}, изменений {len(res['changes'])}, "

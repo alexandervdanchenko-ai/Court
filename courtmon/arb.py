@@ -258,7 +258,8 @@ def check_arb_case(session, db, c):
     url = c["url"]
     if not kad.is_card_url(url or ""):
         raise M.NeedsCaptcha()  # нет ссылки на карточку КАД - сообщение «нет ссылки на карточку»
-    card = kad.fetch_card(session, url, port)
+    queue = getattr(session, "kad_queue", None)
+    card = queue.fetch_card(session, c, port) if queue is not None else kad.fetch_card(session, url, port)
     return apply_arb_card(db, c, card, session, port)
 
 
