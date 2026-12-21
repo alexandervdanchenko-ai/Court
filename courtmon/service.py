@@ -1425,10 +1425,16 @@ class Service(QObject):
                 minutes = max(10, int(self.db.get_setting("gas_interval", "30") or 30))
             except ValueError:
                 minutes = 30
-            self._next_mos = datetime.now() + timedelta(minutes=minutes)
-            from . import gas
-            if gas.chrome(self.db).running():
-                self.mos_refresh()
+            wait = self._captcha_retry_wait("mos")
+            if wait > 0:
+                # mos-gorsud.ru на паузе после незавершённой проверки «Я не робот»: чтение - не раньше конца
+                # паузы (гарантия - отказ новой серии обращений в captcha_browser.run), затем обычный интервал
+                self._next_mos = datetime.now() + timedelta(seconds=wait)
+            else:
+                self._next_mos = datetime.now() + timedelta(minutes=minutes)
+                from . import gas
+                if gas.chrome(self.db).running():
+                    self.mos_refresh()
         from . import resources as R
         eco = R.economy(self.db)
         if datetime.now() >= self._next_feed:
@@ -1567,6 +1573,18 @@ class Service(QObject):
         """Секунд до следующей плановой проверки дел или None (для cdp.close_idle(next_job_in=...))."""
         return self._seconds_to_next_check()
 
+    def _captcha_retry_wait(self, source):
+        """Секунд до конца паузы сайта после неуспешной ручной проверки браузера (0 - обращения разрешены).
+        Центр ради опроса не создаётся: пока заявок в этом сеансе не было, паузы нет. Гарантией паузы
+        остаётся отказ новой серии обращений в captcha_browser.run; здесь - экономия запуска фоновых задач."""
+        from . import captcha_center as CC
+        return CC.retry_wait(source)
+
+    def _captcha_pending(self):
+        """Число ожидающих человека проверок браузера (0, если центра ещё нет)."""
+        from . import captcha_center as CC
+        return CC.pending_count()
+
     def browser_busy(self):
         """Занят ли браузер задачами службы (для cdp.close_idle(busy=...)): причина-строка или "".
         Вызывается в момент решения; безопасно из любого потока (только чтение флагов)."""
@@ -1576,6 +1594,8 @@ class Service(QObject):
                        ("phonebook", "обновление справочника"), ("sites", "актуализация адресов судов")):
             if k in self._flags:
                 return "идёт " + why
+        if self._captcha_pending():
+            return "ожидает ручная проверка браузера"
         return ""
 
     def _browser_idle_check(self):

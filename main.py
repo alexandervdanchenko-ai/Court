@@ -240,6 +240,8 @@ def main():
     if smoke:
         smoke_guard()
     w = MainWindow(db)
+    from courtmon import ui_captcha
+    ui_captcha.install(w)
 
     def on_message(c, data):
         c.setProperty("got", True)

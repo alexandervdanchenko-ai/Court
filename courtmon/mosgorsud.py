@@ -310,7 +310,7 @@ def _good(html, kind):
 
 def _browser_html(port, url, timeout=40, visible_wait=120):
     """Страница через окно браузера программы: сначала в фоновой вкладке; если портал показывает проверку
-    «Я не робот» (Yandex SmartCaptcha), страница открывается на переднем плане и программа ждёт, пока вы её пройдёте."""
+    «Я не робот» (Yandex SmartCaptcha), общий центр выводит её на передний план и ждёт действия человека."""
     from .cdp import Chrome
     from .gas import profile_dir
     ch = Chrome(profile_dir(), port)
@@ -328,14 +328,20 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     if not captcha:
         _snapshot_html(html, url, "страница без сведений")
         return html
-    with ch.tab(url, url) as t:                  # проверка «Я не робот»: пройти её может только человек
-        t.call("Page.bringToFront")
-        if t.wait(ready, visible_wait):
-            return t.eval("document.documentElement.outerHTML", timeout=30) or ""
-        html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
-    _snapshot_html(html, url, "проверка «Я не робот» не пройдена")
-    raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера программы "
-                     "и повторите")
+    from . import captcha_browser as CB
+    try:
+        return CB.run(ch, url, ready, visible_wait, "mos", "проверка «Я не робот» mos-gorsud.ru")
+    except CB.BrowserCheckBusy as ex:
+        raise SudrfError("mos-gorsud.ru ждёт завершения другой проверки браузера. "
+                         "Завершите её и повторите чтение.") from ex
+    except CB.BrowserCheckPaused as ex:
+        minutes = max(1, (int(ex.retry_wait) + 59) // 60)
+        raise SudrfError(f"mos-gorsud.ru временно приостановлен после незавершённой проверки «Я не робот»; "
+                         f"повтор через {minutes} мин") from ex
+    except CB.BrowserCheckError as ex:
+        _snapshot_html(ex.html, url, "проверка «Я не робот» не пройдена")
+        raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера "
+                         "программы и повторите") from ex
 
 
 def _snapshot_html(html, url, what):
