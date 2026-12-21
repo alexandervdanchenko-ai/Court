@@ -214,15 +214,22 @@ struct SettingsView: View {
                 }
                 Section("Подключение") {
                     LabeledContent("Канал связи", value: store.transport)
+                    if store.relay != nil {
+                        LabeledContent("Relay", value: store.relay?.host ?? "—")
+                        LabeledContent("Очередь relay", value: "\(store.relayQueueCount)")
+                    }
                     LabeledContent("Папка", value: store.folderURL?.lastPathComponent ?? "—")
                     LabeledContent("Узел телефона", value: store.node)
+                    if let error = store.error {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
                     Button("Выбрать другую папку") { picking = true }
                     Button("Отключить телефон", role: .destructive) { confirmReset = true }
                 }
             }
             .navigationTitle("Ещё")
             .sheet(isPresented: $picking) { FolderPicker { store.setFolder($0) } }
-            .confirmationDialog("Удалить код подключения и выбор папки с телефона?", isPresented: $confirmReset) {
+            .confirmationDialog("Удалить подключение и локальную очередь неприменённых правок?", isPresented: $confirmReset) {
                 Button("Отключить", role: .destructive) { store.reset() }
             }
         }

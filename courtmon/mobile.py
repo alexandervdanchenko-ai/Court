@@ -7,6 +7,10 @@
 листы, команды) записывает в собственный журнал <папка>/journal/<узел телефона>.jsonl в том же формате, что и
 компьютеры; компьютеры применяют их обычной синхронизацией.
 
+При явном relay-канале снимок v2 дополнительно содержит ``relay_peers``: для каждого узла это
+``last_q`` из локального ``relay_cursors``, то есть номер последней записи, фактически обработанной
+в транзакции применения на этом компьютере. Файловые offsets и сетевые подтверждения сюда не входят.
+
 Команды с телефона (таблица remote_commands): проверить дело или все дела на сайтах судов, добавить дело по ссылке.
 Выполняет их один из компьютеров (заявка в общей папке, как для плановых проверок); результат возвращается в
 таблицу и виден на телефоне в следующем снимке. Вход в ГАС «Правосудие» и на портал mos-gorsud.ru остаётся на
@@ -186,11 +190,27 @@ def _publish_legacy(db, key, rootp, force):
     return _write_legacy(db, rootp, sync.node_id(db), blob, snap["generated"], digest)
 
 
+def _relay_peers(db):
+    """Фактически обработанные q телефона и других узлов, без создания relay-схемы."""
+    from . import relay_channel, relay_sync
+    if not relay_channel.selected(db):
+        return {}
+    exists = db.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_cursors'"
+    ).fetchone()
+    if exists is None:
+        return {}
+    return {r["node_id"]: int(r["last_q"]) for r in _rows(
+        db, "SELECT node_id, last_q FROM relay_cursors WHERE channel = ?", (relay_sync.CHANNEL,))}
+
+
 def _publish_relay(db, key, rootp, force, transport, relay_retries):
     from . import relay_channel, sync
     node = sync.node_id(db)
     if not relay_channel.pending(db):
         snap = build(db)
+        # Подтверждение q само является изменением снимка, даже если запись не меняет видимые данные.
+        snap["relay_peers"] = _relay_peers(db)
         digest = _snapshot_digest(snap)
         if not force and db.get_setting("mobile_digest", "") == digest:
             return None
@@ -250,13 +270,27 @@ def publish(db, key=None, rootp=None, force=False, transport=None, relay_retries
 
 def pair_code(db):
     """Код для подключения телефона: ключ шифрования (производный от парольной фразы) в виде ссылки для QR-кода;
-    при включённом канале через интернет — также gist и токен для записи правок телефона."""
-    from urllib.parse import quote
-    from . import mobile_gist, sync
+    при включённом канале через интернет — также gist и токен для записи правок телефона. При полностью
+    настроенном явном relay добавляются v2, адрес сервера и ключ активации; install_id телефон создаёт сам."""
+    from urllib.parse import quote, urlsplit
+    from . import license as LIC, mobile_gist, relay_channel, sync
     key = sync.key_of(db)
     code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
         code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
+    if relay_channel.selected(db) and LIC.enabled(db):
+        server = (db.get_setting(LIC.SETTING_SERVER, "") or "").strip().rstrip("/")
+        activation = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
+        try:
+            parsed = urlsplit(server)
+            _ = parsed.port                         # проверка синтаксиса и диапазона порта
+            valid_server = (parsed.scheme == "https" and bool(parsed.hostname) and
+                            parsed.username is None and parsed.password is None and
+                            not parsed.query and not parsed.fragment)
+        except ValueError:
+            valid_server = False
+        if valid_server and activation:
+            code += f"&v=2&r={quote(server, safe='')}&a={quote(activation, safe='')}"
     return code
 
 

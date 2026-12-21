@@ -118,25 +118,56 @@ public func diffRows(_ rows: [SiteRow], watch: inout CaseWatch, known: [(String,
     }
 }
 
-/// Код подключения: ключ шифрования и (для канала через интернет) gist и токен GitHub.
+/// Код подключения: ключ шифрования, старый gist и (для v2) HTTPS relay с activation key.
 public struct PairInfo {
     public let key: SyncKey
     public let gist: String?
     public let token: String?
+    public let version: Int
+    public let relay: URL?
+    public let activationKey: String?
 
     public init(_ code: String) throws {
-        key = try SyncKey(pairCode: code)
-        var g: String?, t: String?
-        if let q = code.split(separator: "?", maxSplits: 1).last {
-            for part in q.split(separator: "&") {
-                let kv = part.split(separator: "=", maxSplits: 1).map(String.init)
-                guard kv.count == 2 else { continue }
-                let v = kv[1].removingPercentEncoding ?? kv[1]
-                if kv[0] == "g" { g = v }
-                if kv[0] == "t" { t = v }
-            }
+        let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: text), components.scheme != nil else {
+            key = try SyncKey(pairCode: text)
+            gist = nil; token = nil; version = 1; relay = nil; activationKey = nil
+            return
         }
-        gist = (g?.isEmpty ?? true) ? nil : g
-        token = (t?.isEmpty ?? true) ? nil : t
+        guard components.scheme?.lowercased() == "courtmon", components.host?.lowercased() == "pair",
+              let items = components.queryItems else { throw CoreError.badKey }
+        var values: [String: String] = [:]
+        var criticalNames = Set<String>()
+        for item in items {
+            // URLComponents выполняет percent decoding значения, а не только его поиск по подстроке.
+            if ["k", "r", "a", "v"].contains(item.name) {
+                guard criticalNames.insert(item.name).inserted else { throw CoreError.badKey }
+            }
+            if let value = item.value { values[item.name] = value }
+        }
+        guard let encodedKey = values["k"], !encodedKey.isEmpty else { throw CoreError.badKey }
+        key = try SyncKey(pairCode: encodedKey)
+        gist = values["g"]?.isEmpty == false ? values["g"] : nil
+        token = values["t"]?.isEmpty == false ? values["t"] : nil
+        let parsedVersion = values["v"].map { Int($0) ?? -1 } ?? 1
+        version = parsedVersion
+        switch parsedVersion {
+        case 1:
+            guard values["r"] == nil, values["a"] == nil else { throw CoreError.badKey }
+            relay = nil; activationKey = nil
+        case 2:
+            guard let relayText = values["r"], let activation = values["a"], !activation.isEmpty,
+                  let relayURL = URL(string: relayText),
+                  let relayComponents = URLComponents(url: relayURL, resolvingAgainstBaseURL: false),
+                  relayComponents.scheme?.lowercased() == "https", relayComponents.host?.isEmpty == false,
+                  relayComponents.user == nil, relayComponents.password == nil,
+                  relayComponents.query == nil, relayComponents.fragment == nil else {
+                throw CoreError.badKey
+            }
+            relay = relayURL
+            activationKey = activation
+        default:
+            throw CoreError.badKey
+        }
     }
 }

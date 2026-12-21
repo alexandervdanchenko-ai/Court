@@ -7,6 +7,7 @@ struct SetupView: View {
     @State private var scanning = false
     @State private var code = ""
     @State private var message: String?
+    @State private var applying = false
 
     var body: some View {
         Form {
@@ -27,7 +28,12 @@ struct SetupView: View {
                 Button("Сканировать QR-код") { scanning = true }
                 TextField("или вставьте код courtmon://pair?k=…", text: $code)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Применить код") { apply(code) }.disabled(code.isEmpty)
+                Button {
+                    apply(code)
+                } label: {
+                    if applying { ProgressView() } else { Text("Применить код") }
+                }
+                .disabled(code.isEmpty || applying)
                 if store.key != nil { Label("Код принят", systemImage: "checkmark.seal").foregroundStyle(.green) }
             }
             if let m = message { Section { Text(m).foregroundStyle(.red) } }
@@ -47,11 +53,17 @@ struct SetupView: View {
     }
 
     private func apply(_ text: String) {
-        do {
-            try store.setPairCode(text)
-            message = nil
-        } catch {
-            message = error.localizedDescription
+        guard !applying else { return }
+        applying = true
+        message = nil
+        Task {
+            do {
+                try await store.setPairCode(text)
+                message = nil
+            } catch {
+                message = error.localizedDescription
+            }
+            applying = false
         }
     }
 }

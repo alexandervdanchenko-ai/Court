@@ -5,12 +5,13 @@ import Security
 enum Keychain {
     static let service = "ru.danchenko.courtmonitor"
 
-    static func save(_ account: String, _ value: String) {
+    @discardableResult
+    static func save(_ account: String, _ value: String) -> Bool {
         delete(account)
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account, kSecValueData as String: Data(value.utf8),
                                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        SecItemAdd(q as CFDictionary, nil)
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
     static func load(_ account: String) -> String? {
