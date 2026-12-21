@@ -22,6 +22,22 @@ class BrowserCheckBusy(BrowserCheckError):
     """До истечения срока вкладку не удалось вывести на передний план из-за другой проверки."""
 
 
+class BrowserCheckPaused(BrowserCheckError):
+    """Сайт временно приостановлен после неуспешной ручной проверки."""
+
+    def __init__(self, message, retry_wait=0.0):
+        super().__init__(message)
+        self.retry_wait = max(0.0, float(retry_wait))
+
+
+def _has_resume_ticket(center, source, url, case_ref):
+    """Есть ли уже созданную заявку именно этой страницы: её можно продолжить даже во время паузы источника."""
+    for rec in center.pending(source):
+        if rec.get("url", "") == url and rec.get("case_ref", "") == case_ref:
+            return True
+    return False
+
+
 def run(ch, url, ready_js, visible_wait, source, reason, case_ref="", on_ready=None,
         center=None, sleep=None, clock=None):
     """Открыть проверку человеку и вернуть HTML готовой страницы.
@@ -30,11 +46,24 @@ def run(ch, url, ready_js, visible_wait, source, reason, case_ref="", on_ready=N
     неограниченные таймауты. on_ready(tab, html) выполняется до закрытия вкладки (например, раскрытие хронологии
     КАД). При успехе заявка завершается до возврата результата; повторный мониторинг может безопасно продолжить
     обработку с того же URL. При ошибке связи исходное исключение сохраняется, а заявка получает retry-backoff.
+
+    Если источник уже получил паузу после неуспешной проверки, новая серия обращений не начинается до её конца.
+    Существующая заявка той же страницы остаётся доступной: её может открыть человек кнопкой, а worker может
+    продолжить её после перезапуска — пауза не должна блокировать завершение уже востребованной проверки.
     """
     from . import captcha_center as CC
     center = center or CC.center()
     sleep = sleep or time.sleep
     clock = clock or time.monotonic
+    url = CC._clean(url, 2000)
+    case_ref = CC._clean(case_ref, 160)
+    paused_for = center.retry_wait(source)
+    if paused_for > 0 and not _has_resume_ticket(center, source, url, case_ref):
+        minutes = max(1, (int(paused_for) + 59) // 60)
+        raise BrowserCheckPaused(
+            f"Сайт временно приостановлен после незавершённой проверки; повтор через {minutes} мин",
+            retry_wait=paused_for,
+        )
     ticket = center.request(source, url, case_ref, reason, checkpoint="browser_html")
     key = ticket["id"]
     owner = uuid.uuid4().hex
