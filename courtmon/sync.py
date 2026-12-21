@@ -408,9 +408,13 @@ def _meta(conn, t, gid, cols, ts, node):
                      [(t, gid, c, ts, node) for c in cols])
 
 
-def initial_entries(conn, node):
+def initial_entries(conn, node, skip_new_commands=False):
     """Все строки синхронизируемых таблиц — при первом включении синхронизации на компьютере (метка времени 0:
-    любое последующее изменение важнее; среди начальных значений непустое важнее пустого)."""
+    любое последующее изменение важнее; среди начальных значений непустое важнее пустого).
+
+    ``skip_new_commands`` нужен только транспорту с отдельным endpoint команд; файловый v1 по-прежнему
+    выгружает полный initial dump.
+    """
     out = []
     shared = set(SHARED_SETTINGS)
     for t in TABLES:
@@ -420,10 +424,62 @@ def initial_entries(conn, node):
         for r in conn.execute(f"SELECT rowid AS _rid, * FROM {t}").fetchall():
             if t == "settings" and r["key"] not in shared:
                 continue
+            if skip_new_commands and t == "remote_commands" and r["status"] == "new":
+                continue
             e = _entry(conn, t, r, cols, 0, node, initial=True)
             _meta(conn, t, e["g"], list(e["v"]), 0, node)
             out.append(e)
     return out
+
+
+def _collect_entries(conn, node, skip_new_commands=False, dump_flag="dumped"):
+    """Собрать записи из initial dump/sync_outbox внутри уже открытой транзакции записи.
+
+    Функция не пишет файлы и не шифрует объекты: это позволяет каналу сначала сохранить точный ciphertext
+    в собственной постоянной очереди. Удаление sync_outbox и служебные meta происходят в той же транзакции,
+    которую фиксирует вызывающий код. ``dump_flag`` разделяет первичную выгрузку независимых каналов;
+    по умолчанию поведение и состав записей файлового v1 не меняются.
+    """
+    entries = []
+    if _flag(conn, dump_flag) is None:
+        entries += initial_entries(conn, node, skip_new_commands=skip_new_commands)
+        _set_flag(conn, dump_flag, 1)
+    rows = conn.execute("SELECT * FROM sync_outbox ORDER BY id").fetchall()
+    grouped = {}
+    for o in rows:
+        k = (o["tbl"], o["rid"])
+        g = grouped.setdefault(k, {"cols": set(), "del": None})
+        if o["col"] == "-":
+            g["del"] = o["gid"]
+            g["cols"] = set()
+        else:
+            g["cols"].add(o["col"])
+            g["del"] = None
+    for (t, rid), g in grouped.items():
+        if t not in TABLES:
+            continue
+        ts = _clock(conn)
+        if g["del"] is not None or (not g["cols"] and _row(conn, t, rid) is None):
+            gid = g["del"]
+            if gid:
+                entries.append({"t": t, "g": gid, "ts": ts, "n": node, "d": 1})
+                _meta(conn, t, gid, ["-"], ts, node)
+            continue
+        r = _row(conn, t, rid)
+        if r is None:
+            continue
+        if skip_new_commands and t == "remote_commands" and r["status"] == "new":
+            continue
+        allc = [c for c in _cols(conn, t) if c not in ("gid", *SURROGATE)]
+        cols = allc if "*" in g["cols"] else [c for c in allc if c in g["cols"]]
+        if not cols:
+            continue
+        e = _entry(conn, t, r, cols, ts, node)
+        _meta(conn, t, e["g"], list(e["v"]), ts, node)
+        entries.append(e)
+    if rows:
+        conn.execute("DELETE FROM sync_outbox WHERE id <= ?", (rows[-1]["id"],))
+    return entries
 
 
 def export(db, key, rootp=None):
@@ -434,49 +490,13 @@ def export(db, key, rootp=None):
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        entries = []
-        if _flag(conn, "dumped") is None:
-            entries += initial_entries(conn, node)
-            _set_flag(conn, "dumped", 1)
-        rows = conn.execute("SELECT * FROM sync_outbox ORDER BY id").fetchall()
-        grouped = {}
-        for o in rows:
-            k = (o["tbl"], o["rid"])
-            g = grouped.setdefault(k, {"cols": set(), "del": None})
-            if o["col"] == "-":
-                g["del"] = o["gid"]
-                g["cols"] = set()
-            else:
-                g["cols"].add(o["col"])
-                g["del"] = None
-        for (t, rid), g in grouped.items():
-            if t not in TABLES:
-                continue
-            ts = _clock(conn)
-            if g["del"] is not None or (not g["cols"] and _row(conn, t, rid) is None):
-                gid = g["del"]
-                if gid:
-                    entries.append({"t": t, "g": gid, "ts": ts, "n": node, "d": 1})
-                    _meta(conn, t, gid, ["-"], ts, node)
-                continue
-            r = _row(conn, t, rid)
-            if r is None:
-                continue
-            allc = [c for c in _cols(conn, t) if c not in ("gid", *SURROGATE)]
-            cols = allc if "*" in g["cols"] else [c for c in allc if c in g["cols"]]
-            if not cols:
-                continue
-            e = _entry(conn, t, r, cols, ts, node)
-            _meta(conn, t, e["g"], list(e["v"]), ts, node)
-            entries.append(e)
+        entries = _collect_entries(conn, node)
         if entries:
             with _journal(rootp, node).open("a", encoding="ascii", newline="\n") as f:
                 for e in entries:
                     f.write(seal(key, e) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
-        if rows:
-            conn.execute("DELETE FROM sync_outbox WHERE id <= ?", (rows[-1]["id"],))
         conn.commit()
         return len(entries)
     except Exception:
