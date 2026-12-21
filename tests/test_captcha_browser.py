@@ -157,6 +157,34 @@ def test_timeout_saves_html_for_diagnostic_and_backs_off(tmp_path, cdp):
     assert rec["state"] == "expired" and 59 < cc.retry_wait("mos") <= 60
 
 
+def test_paused_source_rejects_new_series_before_tab_or_ticket(tmp_path, cdp):
+    cc = center(tmp_path)
+    failed = cc.request("kad", "https://kad.arbitr.ru/Card/old")
+    cc.expire(failed["id"], "время истекло")
+    assert cc.retry_wait("kad") > 0
+    ch = Chrome(Tab())
+    with pytest.raises(CB.BrowserCheckPaused) as caught:
+        CB.run(ch, "https://kad.arbitr.ru/Card/new", "ready", 10, "kad", "проверка КАД", center=cc)
+    assert caught.value.retry_wait > 0
+    assert ch.opened == [], "во время паузы новая вкладка не открывается"
+    assert cc.sources()["kad"]["requested"] == 1, "новая заявка во время паузы не создаётся"
+    assert cc.pending("kad") == []
+
+
+def test_existing_resume_ticket_is_allowed_during_source_pause(tmp_path, cdp):
+    cc = center(tmp_path)
+    url = "https://kad.arbitr.ru/Card/resume"
+    resume = cc.request("kad", url, case_ref="A40-2/2026")
+    failed = cc.request("kad", "https://kad.arbitr.ru/Card/failed")
+    cc.expire(failed["id"], "время истекло")
+    assert cc.retry_wait("kad") > 0
+    html = CB.run(Chrome(Tab()), url, "ready", 10, "kad", "проверка КАД",
+                  case_ref="A40-2/2026", center=cc)
+    assert "готово" in html
+    assert cc.get(resume["id"])["state"] == "resolved"
+    assert cc.retry_wait("kad") == 0, "успешное завершение существующей заявки снимает паузу источника"
+
+
 def test_browser_error_is_not_replaced_and_releases_queue(tmp_path, cdp):
     cc = center(tmp_path)
     failure = RuntimeError("браузер занят")
