@@ -363,6 +363,14 @@ class Storage:
             (firm_id, primary, json.dumps(backup, ensure_ascii=False), _iso(_utcnow())))
         self.conn.commit()
 
+    def clear_primary(self, firm_id):
+        """Снять назначение ведущего узла и всего резерва. Повторный вызов безопасен."""
+        if not self.firm(firm_id):
+            raise ValueError(f"Фирма id={firm_id} не найдена")
+        cur = self.conn.execute("DELETE FROM node_roles WHERE firm_id = ?", (firm_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def get_roles(self, firm_id):
         """Роли фирмы: {'firm_id', 'primary', 'backup'} или None, если администратор их не назначал."""
         row = self.conn.execute("SELECT * FROM node_roles WHERE firm_id = ?", (firm_id,)).fetchone()
