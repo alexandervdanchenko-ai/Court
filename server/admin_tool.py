@@ -24,11 +24,14 @@ def _store():
 def cmd_new_firm(args):
     st = _store()
     blocks = [b.strip() for b in (args.blocks or "").split(",") if b.strip()]
-    firm_id = st.create_firm(args.name, blocks=blocks or None, seats=args.seats, days=args.days)
+    firm_id = st.create_firm(args.name, blocks=blocks or None, seats=args.seats, days=args.days,
+                             lock_mode=args.lock_mode)
     key = st.issue_key(firm_id)
     firm = st.firm(firm_id)
     print(f"Фирма создана: id={firm_id}, «{args.name}»")
     print(f"Тариф: блоки={blocks or 'все'}, рабочих мест={args.seats}; оплачено до {firm['paid_until']} (UTC)")
+    print(f"Режим блокировки при неоплате: {firm['lock_mode']} "
+          f"({'полная' if firm['lock_mode'] == 'hard' else 'только фоновые функции'})")
     print(f"Ключ активации (выдать фирме):\n{key}")
 
 
@@ -58,9 +61,19 @@ def cmd_status(args):
     print(f"Статус фирмы id={args.firm_id}: {args.value}")
 
 
+def cmd_lock_mode(args):
+    st = _store()
+    if not st.firm(args.firm_id):
+        sys.exit(f"Фирма id={args.firm_id} не найдена")
+    st.set_lock_mode(args.firm_id, args.value)
+    print(f"Режим блокировки фирмы id={args.firm_id}: {args.value} "
+          f"({'полная' if args.value == 'hard' else 'только фоновые функции'})")
+
+
 def cmd_firms(args):
     for f in _store().firms():
-        print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} тариф={f['tariff']}")
+        print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} "
+              f"блокировка={f.get('lock_mode', 'soft')} тариф={f['tariff']}")
 
 
 def cmd_installs(args):
@@ -96,6 +109,8 @@ def main():
     s.add_argument("name"); s.add_argument("--seats", type=int, default=1)
     s.add_argument("--days", type=int, default=30)
     s.add_argument("--blocks", default="", help="разрешённые блоки через запятую (пусто - все)")
+    s.add_argument("--lock-mode", choices=["soft", "hard"], default="hard",
+                   help="режим при неоплате: hard - полная блокировка (по умолчанию), soft - только фоновые функции")
     s.set_defaults(func=cmd_new_firm)
 
     s = sub.add_parser("issue-key", help="выпустить ещё один ключ активации для фирмы")
@@ -109,6 +124,10 @@ def main():
     s = sub.add_parser("status", help="сменить статус фирмы (active/blocked)")
     s.add_argument("firm_id", type=int); s.add_argument("value", choices=["active", "blocked"])
     s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("lock-mode", help="режим блокировки при неоплате (hard - полная / soft - мягкая)")
+    s.add_argument("firm_id", type=int); s.add_argument("value", choices=["soft", "hard"])
+    s.set_defaults(func=cmd_lock_mode)
 
     s = sub.add_parser("firms", help="список фирм"); s.set_defaults(func=cmd_firms)
 

@@ -98,3 +98,40 @@ def test_diag_sanitized(env):
     assert logs and "example.ru" not in logs[0]["message"]
     assert "930 088" not in logs[0]["message"]
     assert "123456:ABCDEFG" not in logs[0]["message"]
+
+
+# ------------------------------------------------------------- режим блокировки lock_mode (К1)
+def test_license_contains_default_hard_lock_mode(env):
+    client, st, firm_id, key = env
+    r = client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
+    obj = json.loads(r.get_json()["license"])
+    assert obj["payload"]["lock_mode"] == "hard"     # коммерческие клиенты по умолчанию - жёсткая блокировка
+
+
+def test_lock_mode_soft_issued_after_change(env):
+    client, st, firm_id, key = env
+    st.set_lock_mode(firm_id, "soft")
+    r = client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
+    obj = json.loads(r.get_json()["license"])
+    assert obj["payload"]["lock_mode"] == "soft"
+    import pytest as _pt
+    with _pt.raises(ValueError):
+        st.set_lock_mode(firm_id, "medium")          # неизвестный режим отклоняется
+
+
+def test_lock_mode_migration_existing_db(tmp_path):
+    """База админ-центра старой схемы (без lock_mode): колонка добавляется, старые фирмы остаются мягкими."""
+    import sqlite3
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE firms (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+                 "tariff TEXT NOT NULL DEFAULT '{}', paid_until TEXT, status TEXT NOT NULL DEFAULT 'active', "
+                 "created_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO firms(name, tariff, paid_until, status, created_at) "
+                 "VALUES ('Старая фирма', '{}', '2026-01-01 00:00:00', 'active', '2025-12-01 00:00:00')")
+    conn.commit(); conn.close()
+    st = Storage(db)
+    firm = st.firm(1)
+    assert firm["lock_mode"] == "soft"               # поведение существующих фирм не меняется
+    new_id = st.create_firm("Новая фирма")
+    assert st.firm(new_id)["lock_mode"] == "hard"    # новые - жёсткие по умолчанию

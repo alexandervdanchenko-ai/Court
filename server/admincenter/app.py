@@ -46,6 +46,7 @@ def build_license(firm, install_id):
         "tariff": _tariff(firm),
         "paid_until": firm.get("paid_until") or "",
         "status": firm.get("status") or "active",
+        "lock_mode": firm.get("lock_mode") if firm.get("lock_mode") in ("soft", "hard") else "soft",
         "issued_at": _utcnow_iso(),
         "nonce": os.urandom(8).hex(),
     }

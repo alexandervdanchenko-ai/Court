@@ -35,7 +35,8 @@ server/
 ## Хранилище (SQLite)
 
 - `firms` - фирма-клиент: наименование, тариф (`{"blocks": [...], "seats": N}`), оплачено до (`paid_until`),
-  статус (`active`/`blocked`).
+  статус (`active`/`blocked`), режим блокировки при неоплате (`lock_mode`: `hard` - полная, по умолчанию для
+  новых фирм; `soft` - только фоновые функции, просмотр дел остаётся).
 - `activation_keys` - ключи активации (не менее 50 символов разного регистра), привязаны к фирме.
 - `installations` - установки (рабочие места) на конкретных компьютерах; их число ограничено тарифом.
 - `payments` - учтённые оплаты (идемпотентно по `provider`+`ext_id`).
@@ -52,15 +53,18 @@ server/
 
 Лицензия подписывается закрытым ключом Ed25519 сервера; программа-клиент проверяет подпись встроенным открытым
 ключом (`courtmon/license.py`, `SERVER_PUBLIC_KEY_PEM`). Правка срока или тарифа без закрытого ключа невозможна -
-подпись перестаёт сходиться.
+подпись перестаёт сходиться. В лицензию входит и режим блокировки `lock_mode`: на клиенте он не смягчается
+локальной настройкой, а повреждение кэша лицензии не превращает `hard` в `soft` (последний действительный режим
+запоминается).
 
 ## Инструмент владельца
 
 ```
-python admin_tool.py new-firm "ООО Ромашка" --seats 3 --days 30 --blocks civil,writs,cards
+python admin_tool.py new-firm "ООО Ромашка" --seats 3 --days 30 --blocks civil,writs,cards --lock-mode hard
 python admin_tool.py issue-key 1
 python admin_tool.py extend 1 30
 python admin_tool.py status 1 blocked
+python admin_tool.py lock-mode 1 soft    # мягкий режим: только фоновые функции, просмотр дел остаётся
 python admin_tool.py firms
 python admin_tool.py installs 1
 python admin_tool.py logs --firm-id 1

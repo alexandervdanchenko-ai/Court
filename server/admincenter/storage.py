@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS firms (
     tariff     TEXT NOT NULL DEFAULT '{}',   -- JSON: {"blocks": [...], "seats": N}
     paid_until TEXT,                          -- конец оплаченного периода (ISO, UTC)
     status     TEXT NOT NULL DEFAULT 'active',-- active / blocked
+    lock_mode  TEXT NOT NULL DEFAULT 'hard',  -- режим блокировки при неоплате: hard (полная) / soft (мягкая)
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activation_keys (
@@ -65,11 +66,18 @@ def _iso(dt):
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
+LOCK_MODES = ("soft", "hard")
+
+
 def connect(path):
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    # миграция существующих баз: колонка режима блокировки (для старых фирм - «soft», их поведение не меняется)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(firms)")}
+    if "lock_mode" not in cols:
+        conn.execute("ALTER TABLE firms ADD COLUMN lock_mode TEXT NOT NULL DEFAULT 'soft'")
     conn.commit()
     return conn
 
@@ -98,12 +106,14 @@ class Storage:
         self.conn = connect(self.path)
 
     # ---- фирмы ----
-    def create_firm(self, name, blocks=None, seats=1, days=30):
+    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard"):
+        if lock_mode not in LOCK_MODES:
+            raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
         tariff = json.dumps({"blocks": blocks or [], "seats": int(seats)}, ensure_ascii=False)
         paid_until = _iso(_utcnow() + timedelta(days=int(days)))
         cur = self.conn.execute(
-            "INSERT INTO firms(name, tariff, paid_until, status, created_at) VALUES (?,?,?,?,?)",
-            (name, tariff, paid_until, "active", _iso(_utcnow())))
+            "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, created_at) VALUES (?,?,?,?,?,?)",
+            (name, tariff, paid_until, "active", lock_mode, _iso(_utcnow())))
         self.conn.commit()
         return cur.lastrowid
 
@@ -116,6 +126,13 @@ class Storage:
 
     def set_status(self, firm_id, status):
         self.conn.execute("UPDATE firms SET status = ? WHERE id = ?", (status, firm_id))
+        self.conn.commit()
+
+    def set_lock_mode(self, firm_id, lock_mode):
+        """Режим блокировки при неоплате: hard - полная (коммерческие клиенты), soft - только фоновые функции."""
+        if lock_mode not in LOCK_MODES:
+            raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
+        self.conn.execute("UPDATE firms SET lock_mode = ? WHERE id = ?", (lock_mode, firm_id))
         self.conn.commit()
 
     def extend(self, firm_id, days):

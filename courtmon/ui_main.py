@@ -1969,6 +1969,37 @@ class MainWindow(QMainWindow):
             self.svc.start_bot()        # при совместной работе бота запускает тот компьютер, который его ведёт
         self._announce_update()
         self._start_unpack_watch()
+        self._lock_dlg_open = False
+        from . import license as LIC
+        if LIC.enabled(db):                    # контроль подписки: жёсткая блокировка при неоплате (К1)
+            from PySide6.QtCore import QTimer
+            self._license_timer = QTimer(self)
+            self._license_timer.setInterval(300_000)   # проверка каждые 5 минут во время работы
+            self._license_timer.timeout.connect(self.enforce_license_lock)
+            self._license_timer.start()
+            QTimer.singleShot(0, self.enforce_license_lock)   # и сразу после показа окна при запуске
+
+    def enforce_license_lock(self):
+        """Жёсткая блокировка (lock_mode=hard): вместо реестра - экран активации/оплаты.
+
+        Вызывается при запуске, по таймеру и при попытке открыть окно. При мягком режиме и выключенном
+        лицензировании ничего не делает. Данные и папки дел не удаляются; выход без разблокировки - обычное
+        завершение программы (мониторинг и бот при блокировке остановлены service.py)."""
+        from . import license as LIC
+        if self._lock_dlg_open or not LIC.hard_locked(self.db):
+            return
+        from .ui_license import LockDialog
+        self._lock_dlg_open = True
+        self.hide()                          # реестр и карточки дел не видны за экраном блокировки
+        try:
+            LockDialog(self.db, self).exec()
+        finally:
+            self._lock_dlg_open = False
+        if LIC.hard_locked(self.db):         # пользователь вышел без разблокировки - данные сохранены
+            self.quit_app()
+        else:
+            self.show_normal()
+            self.cases_tab.refresh()
 
     def _brand_bar(self):
         """Полоса с эмблемой, названием и сводкой по делам (щелчок по сводке отбирает дела в реестре)."""
@@ -2303,6 +2334,10 @@ class MainWindow(QMainWindow):
 
     def show_normal(self):
         """Показать окно (из трея, при повторном запуске): развёрнутое окно остаётся развёрнутым."""
+        from . import license as LIC
+        if LIC.hard_locked(self.db):         # неоплата: вместо окна - экран активации/оплаты
+            self.enforce_license_lock()
+            return
         st = self.windowState() & ~Qt.WindowMinimized
         self.setWindowState(st)
         if st & (Qt.WindowMaximized | Qt.WindowFullScreen):

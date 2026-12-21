@@ -708,7 +708,9 @@ class SettingsTab(QWidget):
 
     def _build_license_page(self):
         g = QGroupBox("Лицензия"); v = QVBoxLayout(g)
-        v.addWidget(QLabel("Сведения о лицензии появятся здесь позднее."))
+        from .ui_license import LicensePanel
+        self.license_panel = LicensePanel(self.db)
+        v.addWidget(self.license_panel)
         self._pages["license"].addWidget(g)
         from . import __version__, author
         g2 = QGroupBox("Разработчик и правообладатель"); v2 = QVBoxLayout(g2)
