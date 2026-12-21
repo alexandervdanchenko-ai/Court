@@ -15,6 +15,10 @@ public struct Snapshot: Codable {
     public var mos_lk: [LkItem]?
     public var commands: [Command]?
     public var peers: [String: Int]?
+    public var relay_peers: [String: Int64]?
+    /// Внутренние v2-поля автора снимка; server_seq из relay-конверта сюда не копируется.
+    public var snapshot_seq: Int64?
+    public var generated_utc: Int64?
 
     public struct Group: Codable, Hashable { public var g: String?; public var name: String }
 

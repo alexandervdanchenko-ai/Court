@@ -9,6 +9,8 @@ struct LicenseInfo {
     var paidUntil: Date?       // UTC; nil означает повреждённое или отсутствующее поле
     var status: String
     var lockMode: String       // «soft» для старых лицензий без lock_mode
+    var installID: String?     // подписанный install_id; обязателен для activation/license ответа relay
+    var signedBlob: String?    // исходный envelope для повторной проверки после перезапуска
 
     var paidUntilText: String {
         guard let paidUntil = paidUntil else { return "не указана" }
@@ -53,7 +55,9 @@ enum License {
             firm: payload["firm"] as? String ?? "",
             paidUntil: parsePaidUntil(payload["paid_until"] as? String),
             status: payload["status"] as? String ?? "",
-            lockMode: mode == "hard" || mode == "soft" ? mode! : "soft")
+            lockMode: mode == "hard" || mode == "soft" ? mode! : "soft",
+            installID: payload["install_id"] as? String,
+            signedBlob: blob)
     }
 
     /// Блокировка наступает от сервера сразу, а после оплаченного периода — по истечении пяти суток.
@@ -90,6 +94,7 @@ enum License {
 struct MobileSnapshot {
     var snapshot: Snapshot
     var license: LicenseInfo?
+    var relayStamp: RelaySnapshotStamp? = nil
 }
 
 private struct SnapshotLicenseEnvelope: Decodable {
@@ -98,8 +103,9 @@ private struct SnapshotLicenseEnvelope: Decodable {
 
 /// Расшифровать снимок и отдельно извлечь необязательную лицензию.
 /// Отсутствие поля, неверный тип поля или неверная подпись означают отсутствие блокировки.
-func decodeMobileSnapshot(_ blob: Data, key: SyncKey) throws -> MobileSnapshot {
+func decodeMobileSnapshot(_ blob: Data, key: SyncKey, maxPlaintextBytes: Int = 64 * 1024 * 1024) throws -> MobileSnapshot {
     let json = try inflateRaw(try key.open(blob))
+    guard json.count <= maxPlaintextBytes else { throw CoreError.badData("превышен размер снимка") }
     do {
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: json)
         var info: LicenseInfo?
