@@ -152,3 +152,27 @@ def test_yookassa_default_fetch_uses_basic_auth_and_timeout(monkeypatch):
     monkeypatch.setattr("admincenter.yookassa.requests.get", fake_get)
     assert fetch_payment("pay/1", "shop-1", "secret-1")["id"] == "pay/1"
     assert calls == [("https://api.yookassa.ru/v3/payments/pay%2F1", ("shop-1", "secret-1"), 12)]
+
+
+def test_yookassa_saves_verified_payment_method_and_resets_renew_errors(env, api_payment):
+    client, st, firm_id, _ = env
+    st.set_auto_renew(firm_id, True)
+    st.record_renew_failure(firm_id, "card declined")
+    last_attempt = st.firm(firm_id)["last_renew_attempt"]
+    api_payment["payment_method"] = {"id": "pm-verified", "saved": True, "type": "bank_card"}
+
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 200
+    firm = st.firm(firm_id)
+    assert firm["saved_payment_method_id"] == "pm-verified"
+    assert firm["auto_renew"] == 1
+    assert firm["renew_fail_count"] == 0
+    assert firm["last_renew_error"] is None and firm["last_renew_attempt"] == last_attempt
+
+
+def test_yookassa_does_not_save_unsaved_payment_method(env, api_payment):
+    client, st, firm_id, _ = env
+    st.payment_succeeded(firm_id, "pm-old")
+    api_payment["payment_method"] = {"id": "pm-new", "saved": False, "type": "bank_card"}
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    assert st.firm(firm_id)["saved_payment_method_id"] == "pm-old"

@@ -20,6 +20,12 @@ CREATE TABLE IF NOT EXISTS firms (
     status     TEXT NOT NULL DEFAULT 'active',-- active / blocked
     lock_mode  TEXT NOT NULL DEFAULT 'hard',  -- режим блокировки при неоплате: hard (полная) / soft (мягкая)
     pay_token  TEXT,                          -- случайный токен публичной ссылки оплаты
+    auto_renew INTEGER NOT NULL DEFAULT 0,    -- автопродление только по явному согласию
+    saved_payment_method_id TEXT,             -- payment_method.id, сохранённый ЮKassa
+    renew_fail_count INTEGER NOT NULL DEFAULT 0,
+    last_renew_error TEXT,
+    last_renew_attempt TEXT,
+    auto_renew_disabled_at TEXT,              -- отказ именно пользователя на странице оплаты
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activation_keys (
@@ -46,6 +52,16 @@ CREATE TABLE IF NOT EXISTS payments (
     received_at  TEXT,
     new_paid_until TEXT,
     UNIQUE(provider, ext_id)
+);
+CREATE TABLE IF NOT EXISTS renew_payments (
+    firm_id      INTEGER NOT NULL REFERENCES firms(id),
+    period_end   TEXT NOT NULL,                 -- paid_until, для которого создан автоплатёж
+    payment_id   TEXT,
+    idempotence_key TEXT NOT NULL UNIQUE,
+    status       TEXT NOT NULL,                 -- creating / pending / succeeded / failed
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY(firm_id, period_end)
 );
 CREATE TABLE IF NOT EXISTS diag_logs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,6 +105,15 @@ def connect(path):
         conn.execute("ALTER TABLE firms ADD COLUMN lock_mode TEXT NOT NULL DEFAULT 'soft'")
     if "pay_token" not in cols:
         conn.execute("ALTER TABLE firms ADD COLUMN pay_token TEXT")
+    for name, definition in (
+            ("auto_renew", "INTEGER NOT NULL DEFAULT 0"),
+            ("saved_payment_method_id", "TEXT"),
+            ("renew_fail_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_renew_error", "TEXT"),
+            ("last_renew_attempt", "TEXT"),
+            ("auto_renew_disabled_at", "TEXT")):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE firms ADD COLUMN {name} {definition}")
     # Старые фирмы получают ссылку при открытии базы; уже выданные токены не меняются.
     for row in conn.execute("SELECT id FROM firms WHERE pay_token IS NULL OR pay_token = ''").fetchall():
         conn.execute("UPDATE firms SET pay_token = ? WHERE id = ?", (_new_pay_token(conn), row[0]))
@@ -173,6 +198,81 @@ class Storage:
             raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
         self.conn.execute("UPDATE firms SET lock_mode = ? WHERE id = ?", (lock_mode, firm_id))
         self.conn.commit()
+
+    def set_auto_renew(self, firm_id, enabled, by_user=False, now=None):
+        """Изменить согласие на автопродление; повторное включение сбрасывает dunning-паузу."""
+        disabled_at = _iso(now or _utcnow()) if by_user and not enabled else None
+        if enabled:
+            self.conn.execute(
+                "UPDATE firms SET auto_renew = 1, renew_fail_count = 0, last_renew_error = NULL, "
+                "last_renew_attempt = NULL, auto_renew_disabled_at = NULL WHERE id = ?", (firm_id,))
+        else:
+            self.conn.execute(
+                "UPDATE firms SET auto_renew = 0, auto_renew_disabled_at = ? WHERE id = ?",
+                (disabled_at, firm_id))
+        self.conn.commit()
+
+    def payment_succeeded(self, firm_id, payment_method_id=None):
+        """Зафиксировать успешную оплату и, если ЮKassa её вернула, сохранённую привязку способа."""
+        self.conn.execute(
+            "UPDATE firms SET saved_payment_method_id = COALESCE(?, saved_payment_method_id), "
+            "renew_fail_count = 0, last_renew_error = NULL WHERE id = ?",
+            (payment_method_id or None, firm_id))
+        self.conn.commit()
+
+    def record_renew_failure(self, firm_id, error, now=None):
+        """Увеличить счётчик неудач (максимум 5) и вернуть новое значение."""
+        row = self.conn.execute("SELECT renew_fail_count FROM firms WHERE id = ?", (firm_id,)).fetchone()
+        if not row:
+            return None
+        count = min(5, int(row[0] or 0) + 1)
+        self.conn.execute(
+            "UPDATE firms SET renew_fail_count = ?, last_renew_error = ?, last_renew_attempt = ? WHERE id = ?",
+            (count, str(error or "Неизвестная ошибка автоплатежа")[:1000], _iso(now or _utcnow()), firm_id))
+        self.conn.commit()
+        return count
+
+    def renew_payment(self, firm_id, period_end):
+        row = self.conn.execute(
+            "SELECT * FROM renew_payments WHERE firm_id = ? AND period_end = ?",
+            (firm_id, period_end)).fetchone()
+        return dict(row) if row else None
+
+    def begin_renew_payment(self, firm_id, period_end, idempotence_key, now=None):
+        """Атомарно занять период; pending/succeeded/creating запрещают второй запрос."""
+        moment = _iso(now or _utcnow())
+        existing = self.renew_payment(firm_id, period_end)
+        if existing:
+            if existing["status"] != "failed":
+                return False
+            cur = self.conn.execute(
+                "UPDATE renew_payments SET payment_id = NULL, idempotence_key = ?, status = 'creating', "
+                "updated_at = ? WHERE firm_id = ? AND period_end = ? AND status = 'failed'",
+                (idempotence_key, moment, firm_id, period_end))
+        else:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO renew_payments"
+                "(firm_id, period_end, payment_id, idempotence_key, status, created_at, updated_at) "
+                "VALUES (?,?,NULL,?,'creating',?,?)",
+                (firm_id, period_end, idempotence_key, moment, moment))
+        if cur.rowcount == 1:
+            self.conn.execute("UPDATE firms SET last_renew_attempt = ? WHERE id = ?", (moment, firm_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def finish_renew_payment(self, firm_id, period_end, status, payment_id=None, now=None):
+        self.conn.execute(
+            "UPDATE renew_payments SET status = ?, payment_id = ?, updated_at = ? "
+            "WHERE firm_id = ? AND period_end = ?",
+            (status, payment_id or None, _iso(now or _utcnow()), firm_id, period_end))
+        self.conn.commit()
+
+    def mark_renew_payment_succeeded(self, payment_id, now=None):
+        if payment_id:
+            self.conn.execute(
+                "UPDATE renew_payments SET status = 'succeeded', updated_at = ? WHERE payment_id = ?",
+                (_iso(now or _utcnow()), payment_id))
+            self.conn.commit()
 
     def extend(self, firm_id, days):
         """Продлить оплаченный период на days дней (от большей из дат: сегодня или текущий конец периода)."""

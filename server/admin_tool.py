@@ -86,12 +86,25 @@ def cmd_lock_mode(args):
           f"({'полная' if args.value == 'hard' else 'только фоновые функции'})")
 
 
+def cmd_autorenew(args):
+    st = _store()
+    if not st.firm(args.firm_id):
+        sys.exit(f"Фирма id={args.firm_id} не найдена")
+    st.set_auto_renew(args.firm_id, args.value == "on")
+    firm = st.firm(args.firm_id)
+    print(f"Автопродление фирмы id={args.firm_id}: {'включено' if firm['auto_renew'] else 'отключено'}; "
+          f"способ оплаты: {'сохранён' if firm['saved_payment_method_id'] else 'не сохранён'}")
+
+
 def cmd_firms(args):
     for f in _store().firms():
         tariff = json.loads(f["tariff"] or "{}")
         print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} "
               f"блокировка={f.get('lock_mode', 'soft')} период={tariff.get('period_days', 30)} дн. "
               f"цена={tariff.get('price') or 'не задана'} тариф={f['tariff']} "
+              f"автопродление={'вкл' if f.get('auto_renew') else 'выкл'} "
+              f"способ={'сохранён' if f.get('saved_payment_method_id') else 'нет'} "
+              f"неудач={f.get('renew_fail_count', 0)} "
               f"ссылка оплаты: доступна (напечатать: paylink {f['id']})")
 
 
@@ -155,6 +168,10 @@ def main():
     s = sub.add_parser("lock-mode", help="режим блокировки при неоплате (hard - полная / soft - мягкая)")
     s.add_argument("firm_id", type=int); s.add_argument("value", choices=["soft", "hard"])
     s.set_defaults(func=cmd_lock_mode)
+
+    s = sub.add_parser("autorenew", help="включить или отключить автопродление фирмы")
+    s.add_argument("firm_id", type=int); s.add_argument("value", choices=["on", "off"])
+    s.set_defaults(func=cmd_autorenew)
 
     s = sub.add_parser("firms", help="список фирм"); s.set_defaults(func=cmd_firms)
 

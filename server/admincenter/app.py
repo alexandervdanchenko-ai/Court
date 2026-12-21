@@ -46,6 +46,7 @@ _PAY_PAGE_TEMPLATE = """<!doctype html>
     dt { color: #626b75; } dd { margin: 2px 0 14px; font-weight: bold; }
     button { padding: 12px 24px; border: 0; border-radius: 7px; background: #1769aa; color: white;
              font-size: 17px; cursor: pointer; }
+    button.secondary { background: #626b75; } form { margin: 12px 0; } label { display: block; margin: 12px 0; }
     .error { padding: 12px; background: #fff0f0; color: #9d1c1c; border-radius: 6px; }
     .note { margin-top: 24px; color: #626b75; font-size: 14px; }
   </style>
@@ -60,8 +61,31 @@ _PAY_PAGE_TEMPLATE = """<!doctype html>
     <dt>Рабочих мест</dt><dd>{{ seats }}</dd>
     <dt>Оплачено до</dt><dd>{{ paid_until }} (UTC)</dd>
   </dl>
+  {% if auto_renew %}
+  <p>Автопродление включено, следующее списание не позднее {{ next_renew_date }}.</p>
+  <form method="post" action="{{ url_for('pay_autorenew', token=token, action='off') }}">
+    <button class="secondary" type="submit">Отключить автопродление</button>
+  </form>
+  {% else %}
+  <p>Автопродление отключено.</p>
+  <p>Автосписания выполняются по сохранённому способу оплаты. Отключить автопродление можно в любой момент
+  на этой же странице.</p>
+  {% if has_saved_payment_method %}
+  <form method="post" action="{{ url_for('pay_autorenew', token=token, action='on') }}">
+    <button type="submit">Включить автопродление</button>
+  </form>
+  {% else %}
+  <p>Сначала оплатите с сохранением способа оплаты.</p>
+  {% endif %}
+  {% endif %}
   {% if payment_available %}
   <form method="post" action="{{ url_for('pay_create', token=token) }}">
+    {% if auto_renew %}
+    <p>Способ оплаты будет сохранён для автопродления.</p>
+    {% else %}
+    <label><input type="checkbox" name="save_payment_method" value="1">
+      Сохранить способ оплаты для автопродления</label>
+    {% endif %}
     <button type="submit">Оплатить</button>
   </form>
   {% else %}
@@ -103,6 +127,9 @@ def _payment_details(firm):
         "price": price if available else None,
         "paid_until": firm.get("paid_until") or "не указан",
         "payment_available": available,
+        "auto_renew": bool(firm.get("auto_renew")),
+        "has_saved_payment_method": bool(firm.get("saved_payment_method_id")),
+        "next_renew_date": (firm.get("paid_until") or "")[:10] or "не определена",
     }
 
 
@@ -224,6 +251,24 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             abort(404)
         return render_pay_page(firm, token)
 
+    @app.post("/pay/<token>/autorenew/<action>")
+    def pay_autorenew(token, action):
+        if action not in ("on", "off"):
+            abort(404)
+        st = store()
+        firm = st.firm_by_pay_token(token)
+        if not firm:
+            abort(404)
+        if action == "off":
+            # Электронный отказ принимаем всегда, даже если привязка способа уже потеряна.
+            st.set_auto_renew(firm["id"], False, by_user=True)
+        else:
+            if not firm.get("saved_payment_method_id"):
+                return render_pay_page(
+                    firm, token, "Сначала оплатите с сохранением способа оплаты.")
+            st.set_auto_renew(firm["id"], True, by_user=True)
+        return redirect(url_for("pay_page", token=token))
+
     @app.post("/pay/<token>/create")
     def pay_create(token):
         st = store()
@@ -245,6 +290,9 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             "description": f"CourtMonitor: подписка {firm['name']} ({details['period_days']} дн.)",
             "metadata": {"firm_id": firm["id"]},
         }
+        # Для первой привязки достаточно save_payment_method; payment_method_data не требуется.
+        if firm.get("auto_renew") or request.form.get("save_payment_method") == "1":
+            payment_data["save_payment_method"] = True
         try:
             payment = app.config["YOOKASSA_CREATE"](
                 payment_data, shop_id, secret_key, str(uuid.uuid4()))
@@ -367,6 +415,13 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             st, firm, payment_data, "yookassa", payment.get("id") or payment_id)
         if error:
             return jsonify({"error": error}), 400
+        payment_method = payment.get("payment_method")
+        method_id = None
+        if (isinstance(payment_method, dict) and payment_method.get("saved") is True
+                and payment_method.get("id")):
+            method_id = str(payment_method["id"])
+        st.payment_succeeded(firm["id"], method_id)
+        st.mark_renew_payment_succeeded(payment.get("id") or payment_id)
         return jsonify({"ok": True, "paid_until": new_until})
 
     @app.post("/api/diag")

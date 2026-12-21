@@ -202,3 +202,53 @@ def test_admin_tool_prints_paylink_but_firms_does_not_disclose_token(tmp_path, m
     monkeypatch.setattr(sys, "argv", ["admin_tool.py", "paylink", "1"])
     admin_tool.main()
     assert capsys.readouterr().out.strip() == expected
+
+
+def test_autorenew_enable_requires_saved_method_and_disable_is_electronic(env):
+    client, st, firm_id, token, _ = env
+    html = client.get(f"/pay/{token}").get_data(as_text=True)
+    assert "Автопродление отключено" in html and "Сначала оплатите с сохранением способа оплаты" in html
+    assert "Включить автопродление" not in html
+
+    r = client.post(f"/pay/{token}/autorenew/on")
+    assert r.status_code == 200 and st.firm(firm_id)["auto_renew"] == 0
+    assert "Сначала оплатите с сохранением способа оплаты" in r.get_data(as_text=True)
+
+    st.payment_succeeded(firm_id, "pm-saved")
+    html = client.get(f"/pay/{token}").get_data(as_text=True)
+    assert "Включить автопродление" in html and "Отключить автопродление можно в любой момент" in html
+    assert "pm-saved" not in html
+    assert client.post(f"/pay/{token}/autorenew/on").status_code == 302
+    assert st.firm(firm_id)["auto_renew"] == 1
+
+    html = client.get(f"/pay/{token}").get_data(as_text=True)
+    assert "Автопродление включено, следующее списание" in html
+    assert st.firm(firm_id)["paid_until"][:10] in html and "Отключить автопродление" in html
+    assert client.post(f"/pay/{token}/autorenew/off").status_code == 302
+    firm = st.firm(firm_id)
+    assert firm["auto_renew"] == 0 and firm["auto_renew_disabled_at"] is not None
+
+
+def test_autorenew_off_works_even_without_saved_method(env):
+    client, st, firm_id, token, _ = env
+    st.set_auto_renew(firm_id, True)
+    assert st.firm(firm_id)["saved_payment_method_id"] is None
+    r = client.post(f"/pay/{token}/autorenew/off")
+    assert r.status_code == 302
+    firm = st.firm(firm_id)
+    assert firm["auto_renew"] == 0 and firm["auto_renew_disabled_at"] is not None
+
+
+def test_create_saves_payment_method_only_with_explicit_checkbox_or_consent(env):
+    client, st, firm_id, token, calls = env
+    assert client.post(f"/pay/{token}/create").status_code == 302
+    assert "save_payment_method" not in calls[-1]["payment_data"]
+
+    assert client.post(f"/pay/{token}/create", data={"save_payment_method": "1"}).status_code == 302
+    assert calls[-1]["payment_data"]["save_payment_method"] is True
+    assert "payment_method_data" not in calls[-1]["payment_data"]
+    assert st.firm(firm_id)["auto_renew"] == 0       # привязка сама по себе не включает списания
+
+    st.set_auto_renew(firm_id, True)
+    assert client.post(f"/pay/{token}/create").status_code == 302
+    assert calls[-1]["payment_data"]["save_payment_method"] is True
