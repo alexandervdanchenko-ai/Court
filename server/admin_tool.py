@@ -21,6 +21,14 @@ def _store():
     return Storage(DB_PATH)
 
 
+def _paylink(st, firm_id, base_url=None):
+    token = st.ensure_pay_token(firm_id)
+    if not token:
+        sys.exit(f"Фирма id={firm_id} не найдена")
+    base = (base_url or os.environ.get("PUBLIC_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    return f"{base}/pay/{token}"
+
+
 def cmd_new_firm(args):
     st = _store()
     blocks = [b.strip() for b in (args.blocks or "").split(",") if b.strip()]
@@ -36,6 +44,11 @@ def cmd_new_firm(args):
     print(f"Режим блокировки при неоплате: {firm['lock_mode']} "
           f"({'полная' if firm['lock_mode'] == 'hard' else 'только фоновые функции'})")
     print(f"Ключ активации (выдать фирме):\n{key}")
+    print(f"Ссылка оплаты (выдать фирме):\n{_paylink(st, firm_id, getattr(args, 'base_url', None))}")
+
+
+def cmd_paylink(args):
+    print(_paylink(_store(), args.firm_id, args.base_url))
 
 
 def cmd_issue_key(args):
@@ -78,7 +91,8 @@ def cmd_firms(args):
         tariff = json.loads(f["tariff"] or "{}")
         print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} "
               f"блокировка={f.get('lock_mode', 'soft')} период={tariff.get('period_days', 30)} дн. "
-              f"цена={tariff.get('price') or 'не задана'} тариф={f['tariff']}")
+              f"цена={tariff.get('price') or 'не задана'} тариф={f['tariff']} "
+              f"ссылка оплаты: доступна (напечатать: paylink {f['id']})")
 
 
 def cmd_installs(args):
@@ -118,7 +132,13 @@ def main():
     s.add_argument("--blocks", default="", help="разрешённые блоки через запятую (пусто - все)")
     s.add_argument("--lock-mode", choices=["soft", "hard"], default="hard",
                    help="режим при неоплате: hard - полная блокировка (по умолчанию), soft - только фоновые функции")
+    s.add_argument("--base-url", help="публичный адрес сервиса для печати ссылки оплаты")
     s.set_defaults(func=cmd_new_firm)
+
+    s = sub.add_parser("paylink", help="напечатать ссылку оплаты фирмы")
+    s.add_argument("firm_id", type=int)
+    s.add_argument("--base-url", help="публичный адрес сервиса (или переменная PUBLIC_BASE_URL)")
+    s.set_defaults(func=cmd_paylink)
 
     s = sub.add_parser("issue-key", help="выпустить ещё один ключ активации для фирмы")
     s.add_argument("firm_id", type=int); s.set_defaults(func=cmd_issue_key)

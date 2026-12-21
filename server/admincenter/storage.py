@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS firms (
     paid_until TEXT,                          -- конец оплаченного периода (ISO, UTC)
     status     TEXT NOT NULL DEFAULT 'active',-- active / blocked
     lock_mode  TEXT NOT NULL DEFAULT 'hard',  -- режим блокировки при неоплате: hard (полная) / soft (мягкая)
+    pay_token  TEXT,                          -- случайный токен публичной ссылки оплаты
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activation_keys (
@@ -69,6 +70,14 @@ def _iso(dt):
 LOCK_MODES = ("soft", "hard")
 
 
+def _new_pay_token(conn):
+    """Сгенерировать уникальный токен ссылки оплаты (192 бита случайности)."""
+    while True:
+        token = secrets.token_urlsafe(24)
+        if not conn.execute("SELECT 1 FROM firms WHERE pay_token = ?", (token,)).fetchone():
+            return token
+
+
 def connect(path):
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
@@ -78,6 +87,12 @@ def connect(path):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(firms)")}
     if "lock_mode" not in cols:
         conn.execute("ALTER TABLE firms ADD COLUMN lock_mode TEXT NOT NULL DEFAULT 'soft'")
+    if "pay_token" not in cols:
+        conn.execute("ALTER TABLE firms ADD COLUMN pay_token TEXT")
+    # Старые фирмы получают ссылку при открытии базы; уже выданные токены не меняются.
+    for row in conn.execute("SELECT id FROM firms WHERE pay_token IS NULL OR pay_token = ''").fetchall():
+        conn.execute("UPDATE firms SET pay_token = ? WHERE id = ?", (_new_pay_token(conn), row[0]))
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_firms_pay_token ON firms(pay_token)")
     conn.commit()
     return conn
 
@@ -115,8 +130,9 @@ class Storage:
         tariff = json.dumps(tariff_data, ensure_ascii=False)
         paid_until = _iso(_utcnow() + timedelta(days=int(days)))
         cur = self.conn.execute(
-            "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, created_at) VALUES (?,?,?,?,?,?)",
-            (name, tariff, paid_until, "active", lock_mode, _iso(_utcnow())))
+            "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, pay_token, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (name, tariff, paid_until, "active", lock_mode, _new_pay_token(self.conn), _iso(_utcnow())))
         self.conn.commit()
         return cur.lastrowid
 
@@ -126,6 +142,26 @@ class Storage:
 
     def firms(self):
         return [dict(r) for r in self.conn.execute("SELECT * FROM firms ORDER BY id").fetchall()]
+
+    def ensure_pay_token(self, firm_id):
+        """Вернуть токен ссылки оплаты, создав его для старой записи при необходимости."""
+        row = self.conn.execute("SELECT pay_token FROM firms WHERE id = ?", (firm_id,)).fetchone()
+        if not row:
+            return None
+        if row[0]:
+            return row[0]
+        token = _new_pay_token(self.conn)
+        self.conn.execute(
+            "UPDATE firms SET pay_token = ? WHERE id = ? AND (pay_token IS NULL OR pay_token = '')",
+            (token, firm_id))
+        self.conn.commit()
+        return self.conn.execute("SELECT pay_token FROM firms WHERE id = ?", (firm_id,)).fetchone()[0]
+
+    def firm_by_pay_token(self, token):
+        if not token:
+            return None
+        row = self.conn.execute("SELECT * FROM firms WHERE pay_token = ?", (token,)).fetchone()
+        return dict(row) if row else None
 
     def set_status(self, firm_id, status):
         self.conn.execute("UPDATE firms SET status = ? WHERE id = ?", (status, firm_id))

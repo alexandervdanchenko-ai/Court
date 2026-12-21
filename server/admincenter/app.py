@@ -15,17 +15,95 @@ import hmac
 import json
 import os
 import re
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 import requests
-from flask import Flask, jsonify, request
+from flask import Flask, abort, jsonify, redirect, render_template_string, request, url_for
 
 from . import keys as KEYS
 from .storage import Storage, valid_key_format
-from .yookassa import YooKassaFetchError, fetch_payment as fetch_yookassa_payment
+from .yookassa import (
+    YooKassaFetchError,
+    create_payment as create_yookassa_payment,
+    fetch_payment as fetch_yookassa_payment,
+)
 
 LICENSE_FORMAT = "courtmon-license/1"
+
+_PAY_PAGE_TEMPLATE = """<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Оплата подписки CourtMonitor</title>
+  <style>
+    body { margin: 0; background: #f4f6f8; color: #20252b; font: 16px/1.5 Arial, sans-serif; }
+    main { max-width: 560px; margin: 48px auto; padding: 28px; background: white; border-radius: 12px;
+           box-shadow: 0 3px 18px #0001; }
+    h1 { margin-top: 0; font-size: 26px; } .firm { font-size: 20px; font-weight: bold; }
+    dt { color: #626b75; } dd { margin: 2px 0 14px; font-weight: bold; }
+    button { padding: 12px 24px; border: 0; border-radius: 7px; background: #1769aa; color: white;
+             font-size: 17px; cursor: pointer; }
+    .error { padding: 12px; background: #fff0f0; color: #9d1c1c; border-radius: 6px; }
+    .note { margin-top: 24px; color: #626b75; font-size: 14px; }
+  </style>
+</head>
+<body><main>
+  <h1>Оплата подписки CourtMonitor</h1>
+  <p class="firm">{{ firm_name }}</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <dl>
+    <dt>Период подписки</dt><dd>{{ period_days }} дн.</dd>
+    <dt>Стоимость</dt><dd>{% if payment_available %}{{ price }} ₽{% else %}не задана{% endif %}</dd>
+    <dt>Рабочих мест</dt><dd>{{ seats }}</dd>
+    <dt>Оплачено до</dt><dd>{{ paid_until }} (UTC)</dd>
+  </dl>
+  {% if payment_available %}
+  <form method="post" action="{{ url_for('pay_create', token=token) }}">
+    <button type="submit">Оплатить</button>
+  </form>
+  {% else %}
+  <p>Свяжитесь с разработчиком, чтобы настроить стоимость подписки.</p>
+  {% endif %}
+  <p class="note">После оплаты вы вернётесь на эту страницу. Если оплата прошла, а срок не изменился —
+  подождите минуту и обновите страницу.</p>
+</main></body>
+</html>"""
+
+
+def _payment_details(firm):
+    """Подготовить только публичные сведения тарифа и проверить возможность оплаты."""
+    tariff = _tariff(firm)
+    try:
+        period_days = int(tariff.get("period_days", 30))
+        period_valid = period_days > 0
+    except (TypeError, ValueError):
+        period_days, period_valid = tariff.get("period_days") or "не задан", False
+    try:
+        seats = int(tariff.get("seats", 1) or 1)
+        seats_valid = seats > 0
+    except (TypeError, ValueError):
+        seats, seats_valid = tariff.get("seats") or "не задано", False
+    price = None
+    if tariff.get("price") not in (None, ""):
+        try:
+            amount = Decimal(str(tariff["price"])).quantize(Decimal("0.01"))
+            if not amount.is_finite() or amount <= 0:
+                raise ValueError
+            price = f"{amount:.2f}"
+        except (InvalidOperation, TypeError, ValueError):
+            price = None
+    available = bool(price and period_valid and seats_valid)
+    return {
+        "firm_name": firm["name"],
+        "period_days": period_days,
+        "seats": seats,
+        "price": price if available else None,
+        "paid_until": firm.get("paid_until") or "не указан",
+        "payment_available": available,
+    }
 
 
 def _utcnow_iso():
@@ -115,16 +193,73 @@ def _sanitize(text, limit):
     return t[:limit]
 
 
-def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=None):
+def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=None,
+               yookassa_create=None, public_base_url=None):
     app = Flask(__name__)
     app.config["STORE"] = Storage(db_path)
     app.config["WEBHOOK_SECRET"] = (webhook_secret if webhook_secret is not None
                                     else os.environ.get("WEBHOOK_SECRET", "")).encode("utf-8")
     app.config["YOOKASSA_FETCH"] = (yookassa_fetch if yookassa_fetch is not None
                                     else fetch_yookassa_payment)
+    app.config["YOOKASSA_CREATE"] = (yookassa_create if yookassa_create is not None
+                                     else create_yookassa_payment)
+    app.config["PUBLIC_BASE_URL"] = (public_base_url if public_base_url is not None
+                                     else os.environ.get("PUBLIC_BASE_URL", "")).rstrip("/")
 
     def store():
         return app.config["STORE"]
+
+    def render_pay_page(firm, token, error=None):
+        return render_template_string(
+            _PAY_PAGE_TEMPLATE, token=token, error=error, **_payment_details(firm))
+
+    def pay_page_url(token):
+        base = app.config["PUBLIC_BASE_URL"]
+        return f"{base}/pay/{token}" if base else url_for("pay_page", token=token, _external=True)
+
+    @app.get("/pay/<token>")
+    def pay_page(token):
+        firm = store().firm_by_pay_token(token)
+        if not firm:
+            abort(404)
+        return render_pay_page(firm, token)
+
+    @app.post("/pay/<token>/create")
+    def pay_create(token):
+        st = store()
+        firm = st.firm_by_pay_token(token)
+        if not firm:
+            abort(404)
+        details = _payment_details(firm)
+        if not details["payment_available"]:
+            return render_pay_page(firm, token)
+        shop_id = os.environ.get("YOOKASSA_SHOP_ID", "")
+        secret_key = os.environ.get("YOOKASSA_SECRET_KEY", "")
+        if not shop_id or not secret_key:
+            return render_pay_page(
+                firm, token, "Оплата временно недоступна: сервис не настроен. Свяжитесь с разработчиком.")
+        payment_data = {
+            "amount": {"value": details["price"], "currency": "RUB"},
+            "confirmation": {"type": "redirect", "return_url": pay_page_url(token)},
+            "capture": True,
+            "description": f"CourtMonitor: подписка {firm['name']} ({details['period_days']} дн.)",
+            "metadata": {"firm_id": firm["id"]},
+        }
+        try:
+            payment = app.config["YOOKASSA_CREATE"](
+                payment_data, shop_id, secret_key, str(uuid.uuid4()))
+            if not isinstance(payment, dict):
+                raise ValueError("Некорректный ответ API")
+            confirmation = payment.get("confirmation")
+            confirmation_url = confirmation.get("confirmation_url") if isinstance(confirmation, dict) else None
+            if not isinstance(confirmation_url, str) or not confirmation_url:
+                raise ValueError("В ответе API нет confirmation_url")
+        except (YooKassaFetchError, requests.RequestException, ValueError):
+            return render_pay_page(
+                firm, token,
+                "Не удалось создать платёж в ЮKassa. Попробуйте ещё раз или свяжитесь с разработчиком.")
+        # Срок меняет только проверенный webhook после фактической оплаты, а не создание платежа.
+        return redirect(confirmation_url)
 
     @app.get("/api/health")
     def health():
