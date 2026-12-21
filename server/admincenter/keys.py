@@ -32,7 +32,7 @@ def load_private():
 
 
 def public_pem() -> bytes:
-    """Открытый ключ (PEM) - его вставляют в клиент (courtmon/license.py, SERVER_PUBLIC_KEY_PEM)."""
+    """Открытый ключ (PEM) для генерации build-time конфигурации клиента (tools/packaging/)."""
     from cryptography.hazmat.primitives import serialization
     return load_private().public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)

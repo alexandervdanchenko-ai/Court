@@ -135,6 +135,18 @@ def cmd_primary(args):
     print("Резерв по порядку: " + (", ".join(backup) if backup else "не назначен"))
 
 
+def cmd_primary_clear(args):
+    st = _store()
+    try:
+        removed = st.clear_primary(args.firm_id)
+    except ValueError as ex:
+        sys.exit(str(ex))
+    if removed:
+        print(f"Назначение ведущего узла и резерва фирмы id={args.firm_id} снято")
+    else:
+        print(f"Назначение ведущего узла фирмы id={args.firm_id} уже отсутствует")
+
+
 def cmd_logs(args):
     for r in _store().diag_logs(args.firm_id, args.limit):
         print(f"[{r['received_at']}] firm={r['firm_id']} install={r['install_id']} v={r['app_version']} "
@@ -202,11 +214,15 @@ def main():
     s.add_argument("--backup", default="", help="резервные install_id через запятую, в порядке переключения")
     s.set_defaults(func=cmd_primary)
 
+    s = sub.add_parser("primary-clear", help="снять назначение ведущего узла и всего резерва")
+    s.add_argument("firm_id", type=int)
+    s.set_defaults(func=cmd_primary_clear)
+
     s = sub.add_parser("logs", help="журналы диагностики")
     s.add_argument("--firm-id", type=int, dest="firm_id", default=None)
     s.add_argument("--limit", type=int, default=50); s.set_defaults(func=cmd_logs)
 
-    s = sub.add_parser("pubkey", help="печать открытого ключа (вставить в клиент)"); s.set_defaults(func=cmd_pubkey)
+    s = sub.add_parser("pubkey", help="печать открытого ключа для генерации конфигурации клиента"); s.set_defaults(func=cmd_pubkey)
 
     s = sub.add_parser("sign-webhook", help="подпись тела webhook для теста оплаты")
     s.add_argument("body", help="тело запроса JSON или '-' для чтения из stdin")

@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import admin_tool  # noqa: E402
 from admincenter import create_app, keys as KEYS  # noqa: E402
 from admincenter.storage import Storage  # noqa: E402
 
@@ -79,3 +80,42 @@ def test_primary_must_belong_to_firm_without_duplicates(env):
     other_firm = st.create_firm("Другая фирма")
     with pytest.raises(ValueError):
         st.set_primary(other_firm, "pc-p", [])
+
+
+def test_clear_primary_is_idempotent_and_license_omits_role(env):
+    client, st, firm_id, key = env
+    st.set_primary(firm_id, "pc-p", ["pc-b1"])
+    assigned = client.post("/api/license", json={"key": key, "install_id": "pc-p"}).get_json()
+    assert "role" in assigned
+
+    assert st.clear_primary(firm_id) is True
+    assert st.get_roles(firm_id) is None
+    cleared = client.post("/api/license", json={"key": key, "install_id": "pc-p"})
+    assert cleared.status_code == 200
+    assert "license" in cleared.get_json() and "role" not in cleared.get_json()
+
+    assert st.clear_primary(firm_id) is False
+    with pytest.raises(ValueError, match=f"Фирма id={firm_id + 100} не найдена"):
+        st.clear_primary(firm_id + 100)
+
+
+def test_primary_clear_cli_output_and_missing_firm(env, monkeypatch, capsys):
+    _client, st, firm_id, _key = env
+    st.set_primary(firm_id, "pc-p", ["pc-b1"])
+    monkeypatch.setattr(admin_tool, "DB_PATH", str(st.path))
+
+    monkeypatch.setattr(sys, "argv", ["admin_tool.py", "primary-clear", str(firm_id)])
+    admin_tool.main()
+    assert capsys.readouterr().out.strip() == (
+        f"Назначение ведущего узла и резерва фирмы id={firm_id} снято")
+    assert st.get_roles(firm_id) is None
+
+    admin_tool.main()
+    assert capsys.readouterr().out.strip() == (
+        f"Назначение ведущего узла фирмы id={firm_id} уже отсутствует")
+
+    missing_id = firm_id + 100
+    monkeypatch.setattr(sys, "argv", ["admin_tool.py", "primary-clear", str(missing_id)])
+    with pytest.raises(SystemExit) as exc:
+        admin_tool.main()
+    assert exc.value.code == f"Фирма id={missing_id} не найдена"

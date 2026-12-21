@@ -27,13 +27,8 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
-# Встроенный ОТКРЫТЫЙ ключ сервера владельца (Ed25519). Соответствует закрытому ключу админ-центра.
-# ВНИМАНИЕ: это ключ для разработки и тестов. Перед продажей заменить на рабочий (см. server/README.md):
-# закрытый ключ хранится только на сервере, сюда вставляется открытый ключ той же пары.
-SERVER_PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAuwKJ5BU1a9hnita4P+IgOKi4bltdK/MSVPZ9c+m53/0=
------END PUBLIC KEY-----
-"""
+# Доверенный ключ и адрес по умолчанию задаются при сборке, а не переменными окружения пользователя.
+from .build_config import DEFAULT_SERVER, SERVER_PUBLIC_KEY_PEM
 
 GRACE_DAYS = 5                 # льготный период при недоступности сервера (дни)
 SETTING_ENABLED = "license_enabled"   # главный выключатель всего механизма (по умолчанию «0»)
@@ -41,7 +36,6 @@ SETTING_KEY = "license_key"           # ключ активации фирмы (
 SETTING_SERVER = "license_server"     # адрес админ-центра, напр. https://license.example.ru
 SETTING_LOCK_MODE = "license_lock_mode"  # локальный режим по умолчанию (soft/hard), если лицензия режим не задаёт
 SETTING_SERVER_MODE = "license_lock_mode_server"  # последний режим из действительной лицензии (не смягчается порчей кэша)
-DEFAULT_SERVER = ""
 
 LOCK_MODES = ("soft", "hard")  # soft - фоновые функции выключаются, просмотр остаётся; hard - полная блокировка UI
 
