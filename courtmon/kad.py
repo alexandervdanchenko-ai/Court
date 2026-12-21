@@ -236,6 +236,10 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
                       case_ref=card_id_from_url(url), on_ready=_with_chrono)
     except CB.BrowserCheckBusy as ex:
         raise KadError("КАД ждёт завершения другой проверки браузера. Завершите её и повторите чтение.") from ex
+    except CB.BrowserCheckPaused as ex:
+        minutes = max(1, (int(ex.retry_wait) + 59) // 60)
+        raise KadError(f"kad.arbitr.ru временно приостановлен после незавершённой проверки браузера; "
+                       f"повтор через {minutes} мин") from ex
     except CB.BrowserCheckError as ex:
         raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы "
                        "и повторите") from ex
