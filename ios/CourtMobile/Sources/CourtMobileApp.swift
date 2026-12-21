@@ -30,12 +30,21 @@ struct RootView: View {
 
     var body: some View {
         if store.configured {
-            TabView {
-                CasesView().tabItem { Label("Дела", systemImage: "folder") }
-                HearingsView().tabItem { Label("Заседания", systemImage: "calendar") }
-                DeadlinesView().tabItem { Label("Сроки", systemImage: "exclamationmark.circle") }
-                JournalView().tabItem { Label("Журнал", systemImage: "list.bullet.rectangle") }
-                SettingsView().tabItem { Label("Ещё", systemImage: "gearshape") }
+            if store.hardLocked, let info = store.licenseInfo {
+                LockView(info: info)
+            } else {
+                TabView {
+                    CasesView().tabItem { Label("Дела", systemImage: "folder") }
+                    HearingsView().tabItem { Label("Заседания", systemImage: "calendar") }
+                    DeadlinesView().tabItem { Label("Сроки", systemImage: "exclamationmark.circle") }
+                    JournalView().tabItem { Label("Журнал", systemImage: "list.bullet.rectangle") }
+                    SettingsView().tabItem { Label("Ещё", systemImage: "gearshape") }
+                }
+                .safeAreaInset(edge: .top) {
+                    if store.softLocked, let info = store.licenseInfo {
+                        LicenseBanner(info: info)
+                    }
+                }
             }
         } else {
             NavigationStack { SetupView() }
