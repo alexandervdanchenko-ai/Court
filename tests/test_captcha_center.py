@@ -209,3 +209,16 @@ def test_module_helpers_answer_without_creating_center(tmp_path, monkeypatch):
     assert CC.retry_wait("kad") == 60 and CC.pending_count() == 0
     clock.advance(61)
     assert CC.retry_wait("kad") == 0.0
+
+
+def test_ready_js_is_stored_backfilled_and_survives_restart(tmp_path):
+    clock = Clock()
+    center, _ = make_center(tmp_path, clock=clock)
+    old = center.request("mos", "https://example.test/card")
+    assert old["ready_js"] == ""
+    same = center.request("mos", "https://example.test/card", ready_js="document.readyState==='complete'")
+    assert same["id"] == old["id"] and same["ready_js"] == "document.readyState==='complete'"
+    loaded = CC.CaptchaCenter(center.path, clock=clock)
+    assert loaded.get(old["id"])["ready_js"] == "document.readyState==='complete'"
+    raw = json.loads(center.path.read_text(encoding="utf-8"))
+    assert "cookie" not in str(raw).lower() and "captcha-response" not in str(raw).lower()

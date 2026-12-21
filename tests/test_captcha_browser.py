@@ -194,3 +194,12 @@ def test_browser_error_is_not_replaced_and_releases_queue(tmp_path, cdp):
     assert not cc.pending()
     following = cc.request("kad", "https://kad.arbitr.ru/Card/x")
     assert cc.activate(following["id"]), "ошибка прежней вкладки не оставляет активную заявку-блокировку"
+
+
+def test_run_stores_ready_condition_for_ui_resume(tmp_path, cdp):
+    cc = center(tmp_path)
+    url = "https://kad.arbitr.ru/Card/resume-ui"
+    CB.run(Chrome(Tab()), url, "window.__cardReady === true", 10, "kad", "проверка КАД", center=cc)
+    rec = next(iter(cc._tickets.values()))
+    assert rec["ready_js"] == "window.__cardReady === true", \
+        "условие готовности сохраняется: окно доводит заявку без живого worker"

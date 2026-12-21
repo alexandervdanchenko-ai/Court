@@ -262,3 +262,107 @@ def test_install_reuses_existing_timer_and_controller(tmp_path, monkeypatch):
     assert first is second and len(window.svc.timer.timeout.slots) == 1
     first.tick()
     assert first._last_reminder_check > 0
+
+
+def watch_modules(monkeypatch, pages, ready=True):
+    """Браузер программы с уже открытыми вкладками (pages) и условием готовности ready; новые вкладки не создаются."""
+    calls = {"tab": 0, "waits": []}
+
+    class Tab:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def call(self, _method):
+            pass
+
+        def wait(self, js, _timeout, step=0.5):
+            calls["waits"].append(js)
+            return ready
+
+    class Chrome:
+        def __init__(self, _profile, _port):
+            pass
+
+        def running(self):
+            return True
+
+        def pages(self):
+            return list(pages)
+
+        def tab(self, _prefix, _url):
+            calls["tab"] += 1
+            return Tab()
+
+    cdp = types.ModuleType("courtmon.cdp")
+    cdp.Chrome, cdp.handoff = Chrome, lambda *_args: True
+    gas = types.ModuleType("courtmon.gas")
+    gas.port_of, gas.profile_dir = lambda _db: 9223, lambda: "profile"
+    monkeypatch.setitem(sys.modules, "courtmon.cdp", cdp)
+    monkeypatch.setitem(sys.modules, "courtmon.gas", gas)
+    return calls
+
+
+def test_ui_opened_ticket_is_resolved_when_page_ready_and_resumes_reading(tmp_path, monkeypatch):
+    _events, cc, window, controller = make(tmp_path, monkeypatch)
+    window.svc = types.SimpleNamespace(timer=Timer(), _retry_ids=[7], _retry_at=None, _next_mos=None)
+    url = "https://example.test/lk/docs"
+    calls = watch_modules(monkeypatch, [{"url": url + "?done=1"}])
+    rec = cc.request("mos", url, ready_js="window.__docsReady === true")
+    assert controller.open_ticket(rec["id"]) is True
+    assert controller._watched == {rec["id"]}
+    controller.tick()
+    got = cc.get(rec["id"])
+    assert got["state"] == "resolved" and cc.retry_wait("mos") == 0
+    assert controller._watched == set()
+    assert window.svc._retry_at is not None and window.svc._next_mos is not None
+    assert any("пройдена" in m[0] for m in window.bar.messages)
+    assert calls["waits"] == ["window.__docsReady === true"]
+
+
+def test_closed_tab_expires_without_source_pause(tmp_path, monkeypatch):
+    _events, cc, window, controller = make(tmp_path, monkeypatch)
+    url = "https://example.test/lk/docs"
+    watch_modules(monkeypatch, [])          # человек закрыл вкладку проверки
+    rec = cc.request("mos", url, ready_js="ready")
+    assert controller.open_ticket(rec["id"]) is True
+    controller.tick()
+    got = cc.get(rec["id"])
+    assert got["state"] == "expired" and cc.retry_wait("mos") == 0
+    assert controller._watched == set()
+
+
+def test_unready_page_keeps_watching_without_changes(tmp_path, monkeypatch):
+    _events, cc, window, controller = make(tmp_path, monkeypatch)
+    url = "https://example.test/lk/docs"
+    watch_modules(monkeypatch, [{"url": url}], ready=False)
+    rec = cc.request("mos", url, ready_js="ready")
+    assert controller.open_ticket(rec["id"]) is True
+    controller.tick()
+    assert cc.get(rec["id"])["state"] == "active"
+    assert controller._watched == {rec["id"]}
+
+
+def test_worker_owned_ticket_is_not_polled(tmp_path, monkeypatch):
+    _events, cc, _window, controller = make(tmp_path, monkeypatch)
+    url = "https://example.test/lk/docs"
+    calls = watch_modules(monkeypatch, [{"url": url}])
+    rec = cc.request("mos", url, ready_js="ready")
+    assert cc.activate(rec["id"], "worker-1")
+    controller._watched.add(rec["id"])
+    controller.tick()
+    assert calls["waits"] == [], "заявка worker не опрашивается окном - её завершит сам worker"
+    assert cc.get(rec["id"])["state"] == "active"
+    assert controller._watched == set()
+
+
+def test_legacy_ticket_without_ready_condition_is_left_to_worker(tmp_path, monkeypatch):
+    _events, cc, _window, controller = make(tmp_path, monkeypatch)
+    rec = cc.request("mos", "https://example.test/lk/docs")   # условие готовности не сохранено
+    assert cc.activate(rec["id"])          # открыто окном (owner пустой)
+    controller._watched.add(rec["id"])
+    controller.tick()
+    assert controller._watched == set()
+    assert cc.get(rec["id"])["state"] == "active"
