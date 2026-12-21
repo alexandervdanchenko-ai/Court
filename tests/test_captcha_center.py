@@ -195,3 +195,17 @@ def test_module_starts_no_background_threads():
     src = inspect.getsource(CC)
     assert "threading.Thread(" not in src
     assert "QTimer" not in src
+
+
+def test_module_helpers_answer_without_creating_center(tmp_path, monkeypatch):
+    monkeypatch.setattr(CC, "_default", None)
+    assert CC.retry_wait("kad") == 0.0 and CC.pending_count() == 0
+    assert CC._default is None, "опрос планировщика не создаёт центр и не загружает файловое состояние"
+    center, clock = make_center(tmp_path)
+    monkeypatch.setattr(CC, "_default", center)
+    assert CC.retry_wait("kad") == 0.0 and CC.pending_count() == 0
+    rec = center.request("kad")
+    center.expire(rec["id"], "время истекло")
+    assert CC.retry_wait("kad") == 60 and CC.pending_count() == 0
+    clock.advance(61)
+    assert CC.retry_wait("kad") == 0.0

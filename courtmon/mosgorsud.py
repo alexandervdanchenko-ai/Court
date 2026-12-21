@@ -334,6 +334,10 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     except CB.BrowserCheckBusy as ex:
         raise SudrfError("mos-gorsud.ru ждёт завершения другой проверки браузера. "
                          "Завершите её и повторите чтение.") from ex
+    except CB.BrowserCheckPaused as ex:
+        minutes = max(1, (int(ex.retry_wait) + 59) // 60)
+        raise SudrfError(f"mos-gorsud.ru временно приостановлен после незавершённой проверки «Я не робот»; "
+                         f"повтор через {minutes} мин") from ex
     except CB.BrowserCheckError as ex:
         _snapshot_html(ex.html, url, "проверка «Я не робот» не пройдена")
         raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера "

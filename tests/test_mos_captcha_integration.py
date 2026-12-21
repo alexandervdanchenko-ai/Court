@@ -124,6 +124,23 @@ def test_mos_busy_is_actionable_error(tmp_path, monkeypatch):
         M._browser_html(9223, URL)
 
 
+def test_mos_paused_source_reports_retry_time_without_snapshot(tmp_path, monkeypatch):
+    chrome = Chrome()
+    install_browser(monkeypatch, chrome)
+    cc = CC.CaptchaCenter(tmp_path / "captcha.json")
+    monkeypatch.setattr(CC, "_default", cc)
+
+    def paused(*_args, **_kwargs):
+        raise CB.BrowserCheckPaused("сайт на паузе", retry_wait=299.0)
+
+    monkeypatch.setattr(CB, "run", paused)
+    snapshots = []
+    monkeypatch.setattr(M, "_snapshot_html", lambda *args: snapshots.append(args))
+    with pytest.raises(M.SudrfError, match="приостановлен.*повтор через 5 мин"):
+        M._browser_html(9223, URL)
+    assert snapshots == [], "пауза - не неудача проверки: снимок страницы и повторная пауза не нужны"
+
+
 def test_mos_normal_background_card_creates_no_ticket(tmp_path, monkeypatch):
     chrome = Chrome()
 

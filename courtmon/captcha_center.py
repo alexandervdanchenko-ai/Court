@@ -313,3 +313,27 @@ def resolve(ticket_id, owner=None):
 
 def expire(ticket_id, error="", retry=True, owner=None):
     return center().expire(ticket_id, error, retry, owner)
+
+
+def retry_wait(source):
+    """Секунд до конца паузы источника для планировщика службы, без создания центра ради опроса: пока заявок
+    в этом сеансе не было, паузы нет. Гарантией остаётся отказ новой серии обращений в captcha_browser.run;
+    здесь - только экономия: не ставить в расписание задачи сайта, у которого пауза ещё не кончилась."""
+    instance = _default
+    if instance is None:
+        return 0.0
+    try:
+        return instance.retry_wait(source)
+    except Exception:  # noqa - опрос не должен мешать расписанию
+        return 0.0
+
+
+def pending_count():
+    """Число ожидающих человека проверок браузера без создания центра ради опроса (0, если центра ещё нет)."""
+    instance = _default
+    if instance is None:
+        return 0
+    try:
+        return len(instance.pending())
+    except Exception:  # noqa
+        return 0
