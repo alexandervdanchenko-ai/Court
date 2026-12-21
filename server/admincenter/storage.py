@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS installations (
     activated_at TEXT,
     last_seen    TEXT
 );
+CREATE TABLE IF NOT EXISTS node_roles (
+    firm_id      INTEGER PRIMARY KEY REFERENCES firms(id),
+    primary_install_id TEXT NOT NULL,          -- назначенный администратором ведущий install_id
+    backup       TEXT NOT NULL DEFAULT '[]',   -- упорядоченный JSON-массив резервных install_id
+    updated_at   TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS payments (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     firm_id      INTEGER REFERENCES firms(id),
@@ -195,6 +201,43 @@ class Storage:
     def touch_installation(self, install_id):
         self.conn.execute("UPDATE installations SET last_seen = ? WHERE install_id = ?", (_iso(_utcnow()), install_id))
         self.conn.commit()
+
+    # ---- назначенные роли узлов (К3) ----
+    def set_primary(self, firm_id, install_id, backup=None):
+        """Назначить ведущий узел фирмы и упорядоченный резерв. Все узлы должны принадлежать этой фирме."""
+        if not self.firm(firm_id):
+            raise ValueError(f"Фирма id={firm_id} не найдена")
+        primary = (install_id or "").strip()
+        backup = list(backup or [])
+        if not primary:
+            raise ValueError("Не указан ведущий узел")
+        if any(not isinstance(x, str) or not x.strip() for x in backup):
+            raise ValueError("Некорректный идентификатор резервного узла")
+        backup = [x.strip() for x in backup]
+        if primary in backup or len(set(backup)) != len(backup):
+            raise ValueError("Узел не должен повторяться в списке резерва")
+        known = {x["install_id"] for x in self.installations(firm_id)}
+        unknown = [x for x in [primary] + backup if x not in known]
+        if unknown:
+            raise ValueError("Узлы не принадлежат фирме или не активированы: " + ", ".join(unknown))
+        self.conn.execute(
+            "INSERT INTO node_roles(firm_id, primary_install_id, backup, updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(firm_id) DO UPDATE SET primary_install_id=excluded.primary_install_id, backup=excluded.backup, "
+            "updated_at=excluded.updated_at",
+            (firm_id, primary, json.dumps(backup, ensure_ascii=False), _iso(_utcnow())))
+        self.conn.commit()
+
+    def get_roles(self, firm_id):
+        """Роли фирмы: {'firm_id', 'primary', 'backup'} или None, если администратор их не назначал."""
+        row = self.conn.execute("SELECT * FROM node_roles WHERE firm_id = ?", (firm_id,)).fetchone()
+        if not row:
+            return None
+        try:
+            backup = json.loads(row["backup"] or "[]")
+        except (TypeError, ValueError):
+            backup = []
+        return {"firm_id": row["firm_id"], "primary": row["primary_install_id"],
+                "backup": backup if isinstance(backup, list) else []}
 
     # ---- оплаты ----
     def record_payment(self, firm_id, provider, ext_id, amount, period_days):

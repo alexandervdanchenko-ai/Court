@@ -83,10 +83,29 @@ def cmd_firms(args):
 
 def cmd_installs(args):
     st = _store()
+    roles = st.get_roles(args.firm_id) or {}
+    backup = roles.get("backup") or []
     for i in st.installations(args.firm_id):
-        print(f"{i['install_id']} место, активир.={i['activated_at']} последний раз={i['last_seen']} "
+        if i["install_id"] == roles.get("primary"):
+            role = "primary"
+        elif i["install_id"] in backup:
+            role = f"резерв {backup.index(i['install_id']) + 1}"
+        else:
+            role = "без назначенной роли"
+        print(f"{i['install_id']} {role}, активир.={i['activated_at']} последний раз={i['last_seen']} "
               f"машина={i['machine_info']}")
     print(f"Использовано рабочих мест: {st.seats_used(args.firm_id)}")
+
+
+def cmd_primary(args):
+    st = _store()
+    backup = [x.strip() for x in (args.backup or "").split(",") if x.strip()]
+    try:
+        st.set_primary(args.firm_id, args.install_id, backup)
+    except ValueError as ex:
+        sys.exit(str(ex))
+    print(f"Ведущий узел фирмы id={args.firm_id}: {args.install_id}")
+    print("Резерв по порядку: " + (", ".join(backup) if backup else "не назначен"))
 
 
 def cmd_logs(args):
@@ -138,8 +157,13 @@ def main():
 
     s = sub.add_parser("firms", help="список фирм"); s.set_defaults(func=cmd_firms)
 
-    s = sub.add_parser("installs", help="установки (рабочие места) фирмы")
+    s = sub.add_parser("installs", help="установки (рабочие места) и назначенные роли фирмы")
     s.add_argument("firm_id", type=int); s.set_defaults(func=cmd_installs)
+
+    s = sub.add_parser("primary", help="назначить ведущий узел и упорядоченный резерв")
+    s.add_argument("firm_id", type=int); s.add_argument("install_id")
+    s.add_argument("--backup", default="", help="резервные install_id через запятую, в порядке переключения")
+    s.set_defaults(func=cmd_primary)
 
     s = sub.add_parser("logs", help="журналы диагностики")
     s.add_argument("--firm-id", type=int, dest="firm_id", default=None)

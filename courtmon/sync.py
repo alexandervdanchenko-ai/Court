@@ -44,6 +44,7 @@ CHUNK_BYTES = 16 << 20   # ...и байт; записи порции и смещ
                          # страниц индексов в каждой транзакции), при 10000 / 16 МБ время на уровне прежнего кода
 READ_BLOCK = 1 << 20     # блок чтения файла журнала
 WARN_EVERY = 86400       # предупреждение о давно отложенных записях - не чаще раза в сутки
+ROLE_WAIT = ":role-wait"  # ненулевой host останавливает бот на неназначенном узле, пока живых кандидатов нет
 
 # Общие настройки (остальные — личные для компьютера: пароли, токены входа, пути, окна и т. п.)
 SHARED_SETTINGS = ("check_times", "summary_time", "summary_enabled", "tg_client_notify", "auto_chain", "tg_token",
@@ -885,6 +886,10 @@ def heartbeat(db, rootp=None, bot_able=False, bot_since=None, started=None, vers
     d.mkdir(parents=True, exist_ok=True)
     data = {"node": node_id(db), "name": node_name(db), "ts": time.time(), "bot": bool(bot_able),
             "bot_since": bot_since, "started": started or time.time(), "version": version}
+    from . import license as LIC
+    from . import role as ROLE
+    if LIC.enabled(db):
+        data.update(ROLE.heartbeat_info(db, nodes(rootp)))
     tmp = d / f"{data['node']}.tmp"
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, d / f"{data['node']}.json")
@@ -914,9 +919,27 @@ def nodes(rootp: Path, now=None):
 
 def bot_decision(me, others_and_me, now=None):
     """Кто ведёт Telegram-бота. Возвращает (узел ведущего или None, может ли этот компьютер стать ведущим сейчас).
-    Ведущий — включённый компьютер, раньше всех взявший бота; если такого нет, бота берёт компьютер, запущенный
-    раньше остальных (после паузы GRACE, чтобы увидеть отметки других компьютеров)."""
+    Действительная назначенная роль из heartbeat заменяет выборы; ROLE_WAIT означает ожидание живого кандидата.
+    Без назначенной роли ведущий — включённый компьютер, раньше всех взявший бота; если такого нет, бота берёт
+    компьютер, запущенный раньше остальных (после паузы GRACE, чтобы увидеть отметки других компьютеров)."""
     now = now or time.time()
+    mine_role = next((n for n in others_and_me if n.get("node") == me and n.get("role_nonce")), None)
+    if mine_role is not None:
+        primary = mine_role.get("role_primary")
+        backup = mine_role.get("role_backup")
+        if primary and isinstance(backup, list):
+            # Пересчёт по свежему набору heartbeat: восстановившийся primary сразу отменяет резерв, не дожидаясь
+            # следующего heartbeat резерва (иначе на интервале между отметками оба могли бы вести бота).
+            alive_ids = {n.get("install_id") for n in others_and_me if n.get("alive") and n.get("install_id")}
+            selected = next((iid for iid in [primary] + backup if iid in alive_ids), None)
+        else:
+            selected = mine_role.get("role_host")  # совместимость с ранней отметкой формата К3
+        hosts = [n for n in others_and_me
+                 if selected and n.get("alive") and n.get("install_id") == selected]
+        if not hosts:
+            return ROLE_WAIT, False
+        # Повтор install_id возможен после копирования базы: выбираем один sync-узел детерминированно.
+        return min(hosts, key=lambda n: n["node"])["node"], False
     alive = [n for n in others_and_me if n.get("alive")]
     hosts = [n for n in alive if n.get("bot_since")]
     if hosts:
@@ -931,10 +954,16 @@ def bot_decision(me, others_and_me, now=None):
 
 
 def claim(db, slot, rootp=None, now=None):
-    """Заявка на однократную задачу (плановая проверка, утренняя сводка): 'wait' — ждать заявок других
-    компьютеров; 'won' — выполнять; 'lost' — задачу выполняет другой компьютер."""
+    """Заявка на однократную задачу: 'wait' — ждать; 'won' — выполнять; 'lost' — выполняет другой узел.
+    Действительный документ роли заменяет соревнование заявок назначением администратора."""
     rootp = rootp or root(db)
     now = now or time.time()
+    from . import license as LIC
+    from . import role as ROLE
+    if LIC.enabled(db):
+        verdict = ROLE.decision(db, LIC.install_id(db), now=now)
+        if verdict != "auto":
+            return verdict
     d = rootp / "slots"
     d.mkdir(parents=True, exist_ok=True)
     me = node_id(db)
