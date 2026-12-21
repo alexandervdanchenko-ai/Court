@@ -1126,12 +1126,32 @@ class Bot:
 
 
 # ---------- общие функции для программы и бота ----------
-def _check_group(ids, cancel=None):
-    """Проверка дел одного сайта — последовательно, с паузой между обращениями (своя сессия и соединение с базой).
-    cancel - threading.Event отмены (сторож фоновой службы, W5-A): проверяется перед каждым делом."""
+def _check_group(ids, cancel=None, checkpoint=None):
+    """Проверка дел одного сайта - последовательно, со своей сессией и соединением с базой.
+
+    ``checkpoint`` используется только группой КАД. Ручная проверка КАД прерывает
+    оставшуюся часть этой группы без отметки сбоя; уже сохранённые изменения и
+    параллельные группы других сайтов не затрагиваются."""
+    from .kad_captcha import KadManualRequired, KadQueueAdapter, decode_checkpoint
     db = Database(db_path())
     session = sudrf.Session()
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0, "waiting": []}
+    existing = [db.case(cid) for cid in ids]
+    is_kad = False
+    for c in existing:
+        if not c:
+            continue
+        url = (c["url"] or "").lower()
+        if "sudrf.ru" in url or "mos-gorsud.ru" in url:
+            continue                        # как monitor.check_case: адрес карточки переопределяет платформу суда
+        court = db.court(c["court_id"]) if c["court_id"] else None
+        if "kad.arbitr.ru" in url or (court and court["platform"] == "kad"):
+            is_kad = True
+            break
+    if is_kad:
+        queue = KadQueueAdapter(db, ids, checkpoint=decode_checkpoint(checkpoint))
+        ids = queue.case_ids
+        session.kad_queue = queue
     for cid in ids:
         if cancel is not None and cancel.is_set():
             res["cancelled"] += 1
@@ -1147,6 +1167,12 @@ def _check_group(ids, cancel=None):
             for ch in changes:
                 res["changes"].append((label, c["client"], ch, c["url"], cid))
             res["checked"] += 1
+        except KadManualRequired as ex:
+            for waiting_id in ex.case_ids:
+                if waiting_id not in res["waiting"]:
+                    res["waiting"].append(waiting_id)
+            res["manual_site"] = ex.site
+            break
         except monitor.NeedsCaptcha as ex:
             _saved_before_fail(res, ex, label, c, cid)
             res["need_card"].append(cid)
@@ -1186,9 +1212,8 @@ def _site_of(db, c):
     return urlparse(url).netloc.lower().replace("--", ".") or f"без-сайта-{c['id']}"
 
 
-def run_checks(ids, workers=6, cancel=None):
-    """Параллельная проверка: разные сайты судов опрашиваются одновременно (до 6 сайтов),
-    обращения к одному сайту идут по очереди с паузой — чтобы не перегружать сайт и не попасть под блокировку."""
+def run_checks(ids, workers=6, cancel=None, checkpoint=None):
+    """Параллельная проверка разных сайтов; checkpoint продолжает только очередь КАД."""
     from concurrent.futures import ThreadPoolExecutor
     db = Database(db_path())
     groups = {}
@@ -1196,14 +1221,16 @@ def run_checks(ids, workers=6, cancel=None):
         c = db.case(cid)
         if c:
             groups.setdefault(_site_of(db, c), []).append(cid)
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups)}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups), "waiting": []}
     if not groups:
         return res
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
-        for part in ex.map(lambda g: _check_group(g, cancel), groups.values()):
-            for k in ("changes", "errors", "need_card"):
+        for part in ex.map(lambda g: _check_group(g, cancel, checkpoint), groups.values()):
+            for k in ("changes", "errors", "need_card", "waiting"):
                 res[k].extend(part[k])
             res["checked"] += part["checked"]
+            if part.get("manual_site"):
+                res["manual_site"] = part["manual_site"]
             if part.get("cancelled"):
                 res["cancelled"] = res.get("cancelled", 0) + part["cancelled"]
     return res

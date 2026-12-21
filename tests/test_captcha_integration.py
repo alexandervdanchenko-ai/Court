@@ -192,3 +192,55 @@ def test_queue_one_action_tab_and_passed_resume(window, qapp, svc, db, monkeypat
 
     assert not window.complete_captcha("gas")             # повторный щелчок не создаёт дубль проверки
     assert len(resumed) == 1
+
+
+def test_service_passes_kad_checkpoint_to_run_checks(svc, db, monkeypatch):
+    case_id = _case(db)
+    checkpoint = {"version": 1, "site": "kad", "queue": [case_id], "position": 0,
+                  "case_id": case_id, "card_id": ""}
+    seen = []
+
+    def run_checks(ids, workers=6, cancel=None, checkpoint=None):
+        seen.append((list(ids), checkpoint))
+        return {"changes": [], "errors": [], "need_card": [], "checked": len(ids), "waiting": []}
+
+    def immediate(key, fn, name=None, kind=None, on_hung=None, timeout=None):
+        fn()
+        return True
+
+    from courtmon import bot as botmod
+    monkeypatch.setattr(botmod, "run_checks", run_checks)
+    monkeypatch.setattr(svc, "after_check", lambda res: None)
+    monkeypatch.setattr(svc, "_submit", immediate)
+    assert svc.run_check([case_id], checkpoint=checkpoint)
+    assert seen == [([case_id], checkpoint)]
+
+
+def test_kad_complete_captcha_delivers_checkpoint_once(window, svc, db, monkeypatch):
+    first = _case(db)
+    second = _case(db, number="А40-2/2026")
+    checkpoint = {"version": 1, "site": "kad", "queue": [first, second], "position": 1,
+                  "case_id": second, "card_id": "1234abcd-56ef-7890-abcd-1234567890ab"}
+    svc.captcha.request_manual("kad", [second], CAPTCHA, checkpoint=checkpoint, now=0)
+    window.cases_tab.refresh()
+    resumed = []
+    monkeypatch.setattr(svc, "run_check",
+                        lambda ids, source="", checkpoint=None: resumed.append((list(ids), source, checkpoint)) or True)
+
+    assert window.complete_captcha("kad")
+    assert resumed == [([second], "после проверки браузера: kad", checkpoint)]
+    assert not window.complete_captcha("kad")
+    assert len(resumed) == 1
+
+
+def test_service_rejects_parallel_checkpoint_duplicate(svc, db, monkeypatch):
+    case_id = _case(db)
+    calls = []
+    from courtmon import bot as botmod
+    monkeypatch.setattr(botmod, "run_checks", lambda *args, **kwargs: calls.append((args, kwargs)))
+    token = svc._begin("check")
+    try:
+        assert not svc.run_check([case_id], checkpoint={"site": "kad"})
+    finally:
+        svc._end("check", token)
+    assert calls == []
