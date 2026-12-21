@@ -1,10 +1,12 @@
 """Регистрация программы в Claude Desktop как локального MCP-сервера.
 
-В файл настроек Claude Desktop (claude_desktop_config.json) добавляются три записи:
+В файл настроек Claude Desktop (claude_desktop_config.json) добавляются записи:
     "mcpServers": {"court-monitor": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp"]},
                    "consultant": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-consultant"]},
-                   "consultant-flash": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-flash"]}}
-(«consultant» - КонсультантПлюс онлайн и API, «consultant-flash» - КонсультантПлюс на флешке; см. mcp_consultant.py).
+                   "consultant-flash": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-flash"]},
+                   "ego-browser": {"command": "<путь к CourtMonitor.exe>", "args": ["--mcp-ego"]}}
+(«consultant» - КонсультантПлюс онлайн и API, «consultant-flash» - КонсультантПлюс на флешке, «ego-browser» -
+управление вкладками браузера ego lite; см. mcp_consultant.py и mcp_ego.py).
 Остальные настройки файла сохраняются. Claude Desktop нужно перезапустить (полностью — из значка в трее).
 Версия Claude Desktop из Microsoft Store хранит настройки в папке пакета — запись делается и туда.
 """
@@ -16,7 +18,8 @@ from pathlib import Path
 KEY = "court-monitor"
 CONSULTANT_KEY = "consultant"
 FLASH_KEY = "consultant-flash"
-KEYS = (KEY, CONSULTANT_KEY, FLASH_KEY)
+EGO_KEY = "ego-browser"
+KEYS = (KEY, CONSULTANT_KEY, FLASH_KEY, EGO_KEY)
 
 
 def config_paths():
@@ -52,12 +55,13 @@ def server_entry():
 
 def entries(entry=None):
     """Записи коннекторов: court-monitor (entry), consultant и consultant-flash (та же команда с ключами
-    --mcp-consultant и --mcp-flash)."""
+    --mcp-consultant и --mcp-flash), ego-browser (ключ --mcp-ego)."""
     entry = entry or server_entry()
 
     def with_flag(flag):
         return dict(entry, args=[flag if a == "--mcp" else a for a in entry.get("args") or []])
-    return {KEY: entry, CONSULTANT_KEY: with_flag("--mcp-consultant"), FLASH_KEY: with_flag("--mcp-flash")}
+    return {KEY: entry, CONSULTANT_KEY: with_flag("--mcp-consultant"), FLASH_KEY: with_flag("--mcp-flash"),
+            EGO_KEY: with_flag("--mcp-ego")}
 
 
 def _load(path: Path):
