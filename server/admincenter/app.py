@@ -438,4 +438,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
                     _sanitize(data.get("kind"), 200), _sanitize(data.get("message"), 8000))
         return jsonify({"ok": True})
 
+    # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
+    from .relay import register_relay
+    register_relay(app, app.config["STORE"])
+
     return app
