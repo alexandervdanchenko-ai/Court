@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import socket
 import ssl
 import time
@@ -18,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from courtmon import secretstore as SS
-from courtmon import sync, wifi
+from courtmon import relay_sync, sync, wifi
 from courtmon.db import Database
 
 KEY = b"W" * 32
@@ -444,6 +445,43 @@ def test_strict_shape_content_type_and_sealed_size_limits(env):
     env["snapshot"]["value"] = (b"x" * (wifi.MAX_SNAPSHOT_BYTES + 1), "pc-wifi", 8,
                                 hashlib.sha256(b"x" * (wifi.MAX_SNAPSHOT_BYTES + 1)).hexdigest())
     assert _request(server, "GET", "/snapshot?after=0", token=token, timeout=10)[0] == 413
+
+
+def test_early_content_length_limit_and_no_secret_logging(env, caplog):
+    server, token = env["server"], _pair(env)[1]["pair_token"]
+    oversized = _request(server, "POST", "/journal", token=token, idem=str(uuid.uuid4()),
+                         headers={"Content-Length": str(wifi.MAX_JOURNAL_BODY + 1),
+                                  "Content-Type": "application/json"})
+    assert oversized[0] == 413
+
+    caplog.set_level(logging.DEBUG)
+    query = _qr(server)
+    entry = _entry(1)
+    sealed = sync.seal(KEY, entry)
+    assert _post_journal(server, token, {"entries": [{"entry_id": entry["eid"], "data": sealed}]})[0] == 200
+    for secret in (query["o"][0], query["k"][0], token, sealed, query["fp"][0]):
+        assert secret not in caplog.text
+
+
+def test_wifi_apply_is_shared_with_relay_dedup_but_not_server_cursor(env):
+    server, db = env["server"], env["db"]
+    _query, paired = _pair(env)
+    entry = _entry(1)
+    sealed = sync.seal(KEY, entry)
+    assert _post_journal(server, paired["pair_token"], {
+        "entries": [{"entry_id": entry["eid"], "data": sealed}]})[0] == 200
+    applied, stats = relay_sync._apply_journal_page(
+        db.conn, KEY, "phone", [{"entry_id": entry["eid"], "seq": 1, "data": sealed}], 0)
+    assert applied == 0 and stats == {}
+    assert db.conn.execute("SELECT COUNT(*) FROM relay_entry_dedup").fetchone()[0] == 1
+    relay_cursor = db.conn.execute(
+        "SELECT cursor,last_q FROM relay_cursors WHERE channel=? AND node_id='phone'",
+        (relay_sync.CHANNEL,)).fetchone()
+    assert tuple(relay_cursor) == (1, 1)
+    wifi_cursor = db.conn.execute(
+        "SELECT cursor,last_q FROM relay_cursors WHERE channel=? AND node_id='phone'",
+        (wifi.CHANNEL,)).fetchone()
+    assert tuple(wifi_cursor) == (1, 1)
 
 
 def test_read_timeout_and_failure_rate_limit_are_active_before_auth(env):

@@ -313,7 +313,7 @@ Windows loopback и Python/Flask-сценарии, реальные Bonjour/LAN/
     Wi‑Fi-only телефон получает server author alias через явный `paired_gateway`, а после интернет-активации reclaim'ит
     его без смены eid/seq. Локальные команды не пересылаются другим ПК как новые команды; результат выполнения на
     сопряжённом ПК распространяется обычными журналами/снимками. Исходники iOS включают Bonjour, pinned HTTPS,
-    Keychain и общий persistent outbox. Общий коммерческий Python/Flask-набор — **305 passed**; проверены Windows
+    Keychain и общий persistent outbox. Общий коммерческий Python/Flask-набор — **307 passed**; проверены Windows
     HTTPS loopback и Python/Flask-сценарии. Реальные Bonjour/LAN, Windows Firewall, iPhone, Swift build и XCTest
     не проверены. Telegram, server-worker и Android — следующие задачи
     К4. Релиз остаётся **BLOCKED / PENDING MANUAL**: M01–M10, production keys, VPS, платежи и устройства не закрыты.
