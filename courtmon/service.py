@@ -12,6 +12,7 @@ from . import bot as botmod
 from . import blocks
 from . import license as lic
 from .bot_views import msk_now
+from .captcha_center import EXPIRED, SUSPENDED, WAITING, CaptchaCenter
 from .db import Database
 from .paths import db_path
 from .tg_api import TgApi, TgError
@@ -345,6 +346,8 @@ class Service(QObject):
     mos_done = Signal()
     sites_status = Signal(str)       # актуализация адресов сайтов судов: ход работы
     sites_done = Signal(str, str)    # отчёт, ошибка
+    captcha_changed = Signal()       # очередь ручных проверок браузера изменилась
+    captcha_status = Signal(str)     # проверка источника отложена до прохождения браузерной проверки
     deadlines_done = Signal()     # сроки пересчитаны
     synced = Signal(dict)         # совместная работа: применены изменения с других компьютеров
     _sync_result = Signal(dict)   # внутреннее: результат цикла синхронизации (из фонового потока)
@@ -366,6 +369,9 @@ class Service(QObject):
     def __init__(self, db):
         super().__init__()
         self.db = db
+        self.captcha = CaptchaCenter(db)       # единая очередь ручных проверок; живые адаптеры используют её API
+        self._next_captcha_tick = 0.0
+        self._captcha_refusal = ""
         self.bot = None
         self._flags = {}
         self._flags_lock = threading.Lock()
@@ -633,9 +639,90 @@ class Service(QObject):
             return False, str(ex)
 
     # ---------- проверки и уведомления ----------
+    def captcha_tick(self, now=None):
+        """Раз в минуту: истечь ожидания и выдать уведомления ядра ровно один раз."""
+        try:
+            expired = self.captcha.tick(now)
+            notes = self.captcha.pop_notifications()
+        except Exception as ex:  # noqa — служебная очередь не должна останавливать остальной планировщик
+            botmod.log(f"Центр проверки браузера: {ex}")
+            return []
+        # Если программа была закрыта, в таблице могли накопиться waiting и expired одного сайта:
+        # показываем только последнее состояние, а не два одинаковых уведомления по текущему site_status.
+        latest = {note["site"]: note for note in notes}
+        for note in latest.values():
+            site, count = note["site"], note["case_count"]
+            state = self.captcha.site_status(site)["state"]
+            if state == WAITING:
+                self.toast.emit("Требуется проверка браузера", f"{site}: дел {count}")
+                self.captcha_status.emit(f"Ожидает проверки браузера: {site}; дел {count}")
+            elif state == EXPIRED:
+                self.toast.emit("Время проверки браузера истекло", f"{site}: дел {count}")
+                self.captcha_status.emit(f"Время проверки браузера истекло: {site}; следующая попытка — по расписанию")
+            elif state == SUSPENDED:
+                self.captcha_status.emit(f"Источник приостановлен до проверки браузера: {site}")
+        if notes:
+            self.captcha_changed.emit()
+        return expired
+
+    @staticmethod
+    def _captcha_case_site(c, platform=None):
+        """Постоянный ключ источника дела; соответствует веткам monitor.check_case."""
+        url = (c["url"] or "").lower()
+        if "kad.arbitr.ru" in url:
+            return "kad"
+        if "ej.sudrf.ru" in url:
+            return "gas"
+        if "mos-gorsud.ru" in url:
+            return "mos" if "/lk" in url else "mos-gorsud"
+        if platform == "kad":
+            return "kad"
+        if platform == "mos-gorsud":
+            return "mos-gorsud"
+        return platform or "sudrf"
+
+    def _captcha_split_ids(self, ids):
+        """Оставить дела доступных источников; неизвестные идентификаторы сохранить, как раньше."""
+        requested = list(ids)
+        wanted = set(requested)
+        cases = {c["id"]: c for c in self.db.cases() if c["id"] in wanted}
+        courts = {r["id"]: r["platform"] for r in self.db.conn.execute("SELECT id, platform FROM courts")}
+        paused, keep, skipped = {}, [], []
+        for cid in requested:
+            c = cases.get(cid)
+            if c is None:
+                keep.append(cid)
+                continue
+            site = self._captcha_case_site(c, courts.get(c["court_id"]))
+            if site not in paused:
+                paused[site] = self.captcha.is_site_paused(site)
+            if paused[site]:
+                skipped.append((cid, site))
+            else:
+                keep.append(cid)
+        return keep, skipped
+
+    def _captcha_source_paused(self, site, signal, title):
+        """Точка паузы отдельного браузерного источника; остальные задачи не затрагиваются."""
+        if not self.captcha.is_site_paused(site):
+            return False
+        text = f"{title}: ожидает проверки браузера"
+        signal.emit(text)
+        self.captcha_status.emit(text)
+        return True
+
     def run_check(self, ids, source="программа"):
         if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
             return False
+        self._captcha_refusal = ""
+        ids, captcha_skipped = self._captcha_split_ids(ids)
+        if captcha_skipped:
+            sites = ", ".join(sorted({site for _cid, site in captcha_skipped}))
+            text = f"Ожидает проверки браузера: {sites}; проверка отложена для дел {len(captcha_skipped)}"
+            self.captcha_status.emit(text)
+            if not ids:
+                self._captcha_refusal = text
+                return False
         if self._post_check_blocks():
             return False             # папки дел ещё разбираются после прошлой проверки (рецензия W5-A, С2)
         tok = self._begin("check")
@@ -795,6 +882,8 @@ class Service(QObject):
 
     def check_refusal_text(self):
         """Текст ответа на ручную проверку, которую run_check не запустил (для окна и веб-версии)."""
+        if self._captcha_refusal:
+            return self._captcha_refusal
         if self._check_hung():
             return ("Предыдущая проверка дел зависла и ещё не завершилась; новая начнётся после неё. "
                     "Если это продолжается долго, перезапустите программу.")
@@ -1000,6 +1089,8 @@ class Service(QObject):
         """ГАС «Правосудие»: поиск в разделе «Обращения» в окне браузера (в фоне) — за последние шесть месяцев,
         а при первом обновлении и по кнопке «Загрузить архив» — за несколько лет по шестимесячным периодам.
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
+        if self._captcha_source_paused("gas", self.gas_status, "ГАС «Правосудие»"):
+            return False
         tok = self._begin("gas")
         if tok is None:
             return False
@@ -1078,9 +1169,17 @@ class Service(QObject):
         затем личный кабинет mos-gorsud.ru в том же окне. Повторно в этот день не выполняется."""
         if self._gas_running or self._mos_running or self._portals_chain:
             return False
-        self._portals_chain = True
         self.db.set_setting("portals_day", datetime.now().strftime("%Y-%m-%d"))
         self._portals_interactive = interactive
+        if self._captcha_source_paused("gas", self.gas_status, "ГАС «Правосудие»"):
+            # Пауза ГАС не отменяет независимый личный кабинет Мосгорсуда.
+            if self.db.get_setting("mos_lk_enabled", "1") == "1":
+                self._portals_chain = "mos"
+                if self.mos_refresh(manual=interactive):
+                    return True
+                self._portals_chain = False
+            return False
+        self._portals_chain = True
         if not self.gas_refresh(manual=interactive, launch=True):
             self._portals_chain = False
             return False
@@ -1110,6 +1209,8 @@ class Service(QObject):
         ours, problem = getattr(self, "_browser_ours", False), getattr(self, "_portal_problem", False)
         self._browser_ours = False
         self._portal_problem = False
+        if self.captcha.pending():
+            return                         # вкладка ручной проверки нужна пользователю, её не закрываем по простою
         if not ours or problem or not R.economy(self.db) or self._pb_running or self._gas_running or self._mos_running:
             return
         from . import gas
@@ -1159,6 +1260,8 @@ class Service(QObject):
     def mos_refresh(self, manual=False):
         """Личный кабинет mos-gorsud.ru: чтение «Мои документы» и «Мои ходатайства» в окне браузера программы (в фоне).
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
+        if self._captcha_source_paused("mos", self.mos_status, "Личный кабинет mos-gorsud.ru"):
+            return False
         tok = self._begin("mos")
         if tok is None:
             return False
@@ -1381,6 +1484,10 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        mono = time.monotonic()
+        if mono >= self._next_captcha_tick:
+            self._next_captcha_tick = mono + 60.0
+            self.captcha_tick()             # центр капчи: собственный минутный шаг внутри общего таймера
         self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
         # Коммерческая версия: периодическая проверка лицензии на сервере. Пока лицензирование выключено,
         # lic.enabled() == False и этот блок ничего не делает - поведение не меняется.

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, Qt, QUrl
-from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMainWindow, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
@@ -169,6 +169,7 @@ class CasesTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.svc = service
+        self._captcha_status = {}       # снимок на время refresh: ячейки не обращаются к SQLite по отдельности
         from . import icons, theme
         tb = QToolBar(); _style_toolbar(tb, db)
         for text, slot, icon in [("Добавить дело", self.add_case, "add"),
@@ -407,6 +408,14 @@ class CasesTab(QWidget):
         text = self.filter.text().lower().strip()
         cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
         allc = self.db.cases()
+        center = getattr(self.svc, "captcha", None)
+        self._captcha_status = {}
+        if center is not None:
+            for c in allc:
+                try:
+                    self._captcha_status[c["id"]] = center.case_status(c["id"])
+                except Exception:  # noqa — статус ручной проверки не должен мешать показу реестра
+                    pass
         chain_of, basis = CH.build(self.db, allc)
         from . import deadlines as DL
         near = DL.nearest_by_case(self.db)
@@ -556,6 +565,16 @@ class CasesTab(QWidget):
                               + "\nСведения по делу в программе могут быть неактуальны.")
             elif c["check_status"] == "ok":
                 it.setToolTip(f"Последняя проверка прошла полностью: {c['last_ok'] or c['last_checked'] or ''}")
+            captcha = self._captcha_status.get(c["id"], {})
+            if captcha.get("text"):
+                it = self.table.item(r, ci)
+                it.setIcon(QIcon())
+                it.setText(captcha["text"])
+                it.setBackground(QBrush(QColor("#FFF3C4")))
+                it.setToolTip(captcha["text"] + f"\nСайт: {captcha['site']}"
+                              + (f"\nПоследняя успешная проверка: {captcha['last_ok']}" if captcha.get("last_ok")
+                                 else "\nПоследняя успешная проверка: сведений нет")
+                              + "\nОткройте очередь «Требуют действия» в строке состояния.")
             if c["id"] in near:
                 dcol = [x[0] for x in COLUMNS].index("deadline")
                 n = DL.days_left(near[c["id"]]["due_date"])
@@ -1087,6 +1106,11 @@ class CasesTab(QWidget):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(case_folder(self.db.case(cid)))))
 
     # --- проверка на сайтах судов ---
+    def captcha_case_ids(self, site):
+        """Затронутые дела из снимка последнего refresh, без чтения скрытых case_ids ядра."""
+        return [cid for cid, status in self._captcha_status.items()
+                if status.get("site") == site and status.get("text")]
+
     def check_all(self):
         ids = [c["id"] for c in self.db.cases() if c["monitored"]]
         self._check(ids)
@@ -1954,6 +1978,7 @@ class MainWindow(QMainWindow):
         self._quit = False
         self._make_tray()
         self.svc.toast.connect(self._toast)
+        self._make_captcha_ui()
         from .ui_common import fit_to_screen, wrap_rows
         wrap_rows(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
@@ -1978,6 +2003,68 @@ class MainWindow(QMainWindow):
             self._license_timer.timeout.connect(self.enforce_license_lock)
             self._license_timer.start()
             QTimer.singleShot(0, self.enforce_license_lock)   # и сразу после показа окна при запуске
+
+    def _make_captcha_ui(self):
+        from .ui_captcha import CaptchaDialog, CaptchaQueueButton
+        self.captcha_button = CaptchaQueueButton(self)
+        self.statusBar().insertPermanentWidget(0, self.captcha_button)
+        self.captcha_dialog = CaptchaDialog(self)
+        self.svc.captcha_changed.connect(self._refresh_captcha)
+        self.svc.captcha_status.connect(lambda text: self.statusBar().showMessage(text, 15000))
+        self.captcha_button.refresh()
+
+    def _refresh_captcha(self):
+        self.cases_tab.refresh()            # обновляет и кэш case_status для видимых строк
+        self.captcha_button.refresh()
+        self.captcha_dialog.refresh()
+
+    def show_captcha_queue(self):
+        self.cases_tab.refresh()            # запрос мог быть создан адаптером после последнего обновления реестра
+        self.captcha_dialog.refresh()
+        self.captcha_dialog.show()
+        self.captcha_dialog.raise_()
+        self.captcha_dialog.activateWindow()
+
+    def open_captcha_site(self, site):
+        """Одно действие: нужная вкладка на передний план и её существующее открытие страницы."""
+        from .ui_captcha import SITE_TABS, open_site_in_browser
+        self.show_normal()
+        key = SITE_TABS.get(site)
+        lazy = self._lazy_tabs.get(key) if key else None
+        if lazy is not None:
+            self.tabs.setCurrentWidget(lazy)
+            inner = lazy.build()
+            opener = getattr(inner, "open_site", None)
+            if callable(opener):
+                opener()
+            return True
+        return open_site_in_browser(self, site)
+
+    def complete_captcha(self, site):
+        """Подтвердить прохождение и продолжить только очередь затронутых дел, без повторного полного обхода."""
+        from .captcha_center import EXPIRED, SUSPENDED, WAITING
+        if self.svc.captcha.site_status(site)["state"] not in (WAITING, EXPIRED, SUSPENDED):
+            return False                    # повторный щелчок не запускает вторую проверку
+        ids = self.cases_tab.captcha_case_ids(site)
+        checkpoint = self.svc.captcha.mark_passed(site)
+        self._refresh_captcha()
+        started = False
+        if ids:
+            # Точка для живого адаптера: checkpoint нужно передать в продолжение его очереди. Публичный
+            # bot.run_checks пока не принимает чекпоинт, поэтому пилот повторяет только сохранённые ids;
+            # штатные отпечатки событий и документов не дают создать дубли.
+            started = self.svc.run_check(ids, source=f"после проверки браузера: {site}")
+        elif site == "gas":
+            started = self.svc.gas_refresh(manual=True)
+        elif site == "mos":
+            started = self.svc.mos_refresh(manual=True)
+        if ids or site in ("gas", "mos"):
+            text = (f"Проверка браузера пройдена: {site}; продолжение запущено" if started else
+                    f"Проверка браузера пройдена: {site}; повтор не запущен — {self.svc.check_refusal_text()}")
+        else:
+            text = f"Проверка браузера пройдена: {site}"
+        self.statusBar().showMessage(text, 20000)
+        return True
 
     def enforce_license_lock(self):
         """Жёсткая блокировка (lock_mode=hard): вместо реестра - экран активации/оплаты.
