@@ -25,11 +25,14 @@ def cmd_new_firm(args):
     st = _store()
     blocks = [b.strip() for b in (args.blocks or "").split(",") if b.strip()]
     firm_id = st.create_firm(args.name, blocks=blocks or None, seats=args.seats, days=args.days,
-                             lock_mode=args.lock_mode)
+                             lock_mode=args.lock_mode, period_days=args.period_days, price=args.price)
     key = st.issue_key(firm_id)
     firm = st.firm(firm_id)
+    tariff = json.loads(firm["tariff"])
     print(f"Фирма создана: id={firm_id}, «{args.name}»")
-    print(f"Тариф: блоки={blocks or 'все'}, рабочих мест={args.seats}; оплачено до {firm['paid_until']} (UTC)")
+    print(f"Тариф: блоки={blocks or 'все'}, рабочих мест={args.seats}, "
+          f"период={tariff['period_days']} дн., цена={tariff.get('price') or 'не задана'}; "
+          f"оплачено до {firm['paid_until']} (UTC)")
     print(f"Режим блокировки при неоплате: {firm['lock_mode']} "
           f"({'полная' if firm['lock_mode'] == 'hard' else 'только фоновые функции'})")
     print(f"Ключ активации (выдать фирме):\n{key}")
@@ -72,8 +75,10 @@ def cmd_lock_mode(args):
 
 def cmd_firms(args):
     for f in _store().firms():
+        tariff = json.loads(f["tariff"] or "{}")
         print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} "
-              f"блокировка={f.get('lock_mode', 'soft')} тариф={f['tariff']}")
+              f"блокировка={f.get('lock_mode', 'soft')} период={tariff.get('period_days', 30)} дн. "
+              f"цена={tariff.get('price') or 'не задана'} тариф={f['tariff']}")
 
 
 def cmd_installs(args):
@@ -108,6 +113,8 @@ def main():
     s = sub.add_parser("new-firm", help="создать фирму и выпустить ключ активации")
     s.add_argument("name"); s.add_argument("--seats", type=int, default=1)
     s.add_argument("--days", type=int, default=30)
+    s.add_argument("--period-days", type=int, default=30, help="период продления по оплате, дней")
+    s.add_argument("--price", help="ожидаемая сумма оплаты, например 1990.00")
     s.add_argument("--blocks", default="", help="разрешённые блоки через запятую (пусто - все)")
     s.add_argument("--lock-mode", choices=["soft", "hard"], default="hard",
                    help="режим при неоплате: hard - полная блокировка (по умолчанию), soft - только фоновые функции")

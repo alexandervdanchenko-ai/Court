@@ -43,7 +43,7 @@ def test_activate_and_signature(env):
     pub = serialization.load_pem_public_key(KEYS.public_pem())
     pub.verify(base64.b64decode(obj["sig"]), KEYS.canonical(obj["payload"]))
     assert obj["payload"]["firm"] == "ООО Ромашка"
-    assert obj["payload"]["tariff"] == {"blocks": ["civil", "writs"], "seats": 2}
+    assert obj["payload"]["tariff"] == {"blocks": ["civil", "writs"], "seats": 2, "period_days": 30}
     assert obj["payload"]["install_id"] == "inst-1"
 
 
@@ -135,3 +135,90 @@ def test_lock_mode_migration_existing_db(tmp_path):
     assert firm["lock_mode"] == "soft"               # поведение существующих фирм не меняется
     new_id = st.create_firm("Новая фирма")
     assert st.firm(new_id)["lock_mode"] == "hard"    # новые - жёсткие по умолчанию
+
+
+# ------------------------------------------------------------- тариф и безопасность оплаты (К1)
+def _post_payment(client, payload):
+    body = json.dumps(payload).encode()
+    sig = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+    return client.post("/api/webhook/payment", data=body, content_type="application/json",
+                       headers={"X-Signature": sig})
+
+
+def _payments(st):
+    return [dict(r) for r in st.conn.execute("SELECT * FROM payments ORDER BY id").fetchall()]
+
+
+def test_firm_tariff_contains_period_and_price(tmp_path):
+    st = Storage(tmp_path / "tariff.db")
+    firm_id = st.create_firm("Платная фирма", period_days=45, price="1990.00")
+    assert json.loads(st.firm(firm_id)["tariff"]) == {
+        "blocks": [], "seats": 1, "period_days": 45, "price": "1990.00"}
+
+
+def test_webhook_uses_tariff_period_and_decimal_amount(env):
+    from datetime import datetime, timedelta
+    client, st, _, _ = env
+    firm_id = st.create_firm("Тариф 45 дней", days=10, period_days=45, price="1990.00")
+    before = st.firm(firm_id)["paid_until"]
+    r = _post_payment(client, {"firm_id": firm_id, "provider": "custom", "ext_id": "tariff-period",
+                               "period_days": 2, "amount": "1990.0"})
+    assert r.status_code == 200
+    expected = (datetime.strptime(before, "%Y-%m-%d %H:%M:%S") + timedelta(days=45)).strftime("%Y-%m-%d %H:%M:%S")
+    assert r.get_json()["paid_until"] == expected       # параметр webhook на 2 дня проигнорирован
+    assert _payments(st)[0]["period_days"] == 45
+
+
+def test_webhook_legacy_tariff_accepts_explicit_period(env):
+    from datetime import datetime, timedelta
+    client, st, firm_id, _ = env
+    st.conn.execute("UPDATE firms SET tariff = ? WHERE id = ?", ('{"blocks": [], "seats": 2}', firm_id))
+    st.conn.commit()
+    before = st.firm(firm_id)["paid_until"]
+    r = _post_payment(client, {"firm_id": firm_id, "provider": "custom", "ext_id": "legacy-period",
+                               "period_days": 7})
+    assert r.status_code == 200
+    expected = (datetime.strptime(before, "%Y-%m-%d %H:%M:%S") + timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    assert r.get_json()["paid_until"] == expected
+
+
+def test_webhook_wrong_amount_rejected_without_extension(env):
+    client, st, _, _ = env
+    firm_id = st.create_firm("Цена по тарифу", period_days=45, price="1990.00")
+    before = st.firm(firm_id)["paid_until"]
+    r = _post_payment(client, {"firm_id": firm_id, "provider": "custom", "ext_id": "bad-amount",
+                               "amount": "1990.01"})
+    assert r.status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before
+    assert _payments(st) == []
+
+
+@pytest.mark.parametrize("as_string", [True, False])
+def test_webhook_metadata_firm_id_has_priority(env, as_string):
+    client, st, original_firm_id, key = env
+    paid_firm_id = st.create_firm("Фирма из metadata")
+    original_before = st.firm(original_firm_id)["paid_until"]
+    paid_before = st.firm(paid_firm_id)["paid_until"]
+    metadata_firm_id = str(paid_firm_id) if as_string else paid_firm_id
+    r = _post_payment(client, {"metadata": {"firm_id": metadata_firm_id}, "firm_id": original_firm_id,
+                               "key": key, "provider": "custom", "ext_id": f"metadata-{as_string}"})
+    assert r.status_code == 200
+    assert st.firm(original_firm_id)["paid_until"] == original_before
+    assert st.firm(paid_firm_id)["paid_until"] > paid_before
+    assert _payments(st)[0]["firm_id"] == paid_firm_id
+
+
+def test_rejected_payment_does_not_lock_ext_id(env):
+    client, st, _, _ = env
+    firm_id = st.create_firm("Повтор после ошибки", period_days=20, price="1990.00")
+    before = st.firm(firm_id)["paid_until"]
+    payload = {"firm_id": firm_id, "provider": "custom", "ext_id": "same-payment", "amount": "1.00"}
+    assert _post_payment(client, payload).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before
+    assert _payments(st) == []
+    payload["amount"] = "1990.00"
+    r = _post_payment(client, payload)
+    assert r.status_code == 200
+    assert st.firm(firm_id)["paid_until"] > before
+    payments = _payments(st)
+    assert len(payments) == 1 and payments[0]["amount"] == "1990.00"

@@ -1,0 +1,154 @@
+"""Проверки webhook ЮKassa: подлинность платежа подтверждается отдельным запросом к API."""
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from admincenter import create_app  # noqa: E402
+from admincenter.storage import Storage  # noqa: E402
+from admincenter.yookassa import fetch_payment  # noqa: E402
+
+
+@pytest.fixture()
+def api_payment():
+    return {
+        "id": "pay-1",
+        "status": "succeeded",
+        "amount": {"value": "1990.00", "currency": "RUB"},
+        "metadata": {"firm_id": "1"},
+    }
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch, api_payment):
+    db = tmp_path / "yookassa.db"
+    st = Storage(db)
+    firm_id = st.create_firm("ООО Ромашка", days=10, period_days=45, price="1990.00")
+    calls = []
+
+    def fake_fetch(payment_id, shop_id, secret_key):
+        calls.append((payment_id, shop_id, secret_key))
+        return api_payment
+
+    app = create_app(db, yookassa_fetch=fake_fetch)
+    monkeypatch.setenv("YOOKASSA_SHOP_ID", "shop-1")
+    monkeypatch.setenv("YOOKASSA_SECRET_KEY", "secret-1")
+    return app.test_client(), st, firm_id, calls
+
+
+def _notification(event="payment.succeeded"):
+    return {
+        "type": "notification",
+        "event": event,
+        "object": {
+            "id": "pay-1",
+            "status": "canceled",
+            "amount": {"value": "0.01", "currency": "RUB"},
+            "metadata": {"firm_id": "999"},
+        },
+    }
+
+
+def _payments(st):
+    return [dict(r) for r in st.conn.execute("SELECT * FROM payments ORDER BY id").fetchall()]
+
+
+def test_yookassa_success_uses_verified_api_payment(env):
+    client, st, firm_id, calls = env
+    before = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 200
+    expected = (datetime.strptime(before, "%Y-%m-%d %H:%M:%S") + timedelta(days=45)).strftime("%Y-%m-%d %H:%M:%S")
+    assert r.get_json()["paid_until"] == expected
+    assert calls == [("pay-1", "shop-1", "secret-1")]
+    payments = _payments(st)
+    assert len(payments) == 1
+    assert payments[0]["provider"] == "yookassa" and payments[0]["ext_id"] == "pay-1"
+    assert payments[0]["firm_id"] == firm_id and payments[0]["period_days"] == 45
+    assert payments[0]["amount"] == "1990.00"       # сумма и фирма взяты из API, не из тела webhook
+
+
+def test_yookassa_ignores_other_events_without_api_request(env):
+    client, st, firm_id, calls = env
+    before = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification("payment.canceled"))
+    assert r.status_code == 200 and r.get_json()["ok"] is True
+    assert r.get_json()["ignored"] == "payment.canceled"
+    assert calls == [] and st.firm(firm_id)["paid_until"] == before
+    assert _payments(st) == []
+
+
+def test_yookassa_ignores_not_succeeded_api_status(env, api_payment):
+    client, st, firm_id, _ = env
+    api_payment["status"] = "canceled"
+    before = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 200 and "ignored" in r.get_json()
+    assert st.firm(firm_id)["paid_until"] == before and _payments(st) == []
+
+
+def test_yookassa_requires_secrets(env, monkeypatch):
+    client, st, firm_id, calls = env
+    monkeypatch.delenv("YOOKASSA_SHOP_ID")
+    monkeypatch.delenv("YOOKASSA_SECRET_KEY")
+    before = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 503
+    assert calls == [] and st.firm(firm_id)["paid_until"] == before
+    assert _payments(st) == []
+
+
+def test_yookassa_wrong_amount_rejected_without_extension(env, api_payment):
+    client, st, firm_id, _ = env
+    api_payment["amount"]["value"] = "1990.01"
+    before = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and _payments(st) == []
+
+
+def test_yookassa_repeat_is_idempotent(env):
+    client, st, firm_id, calls = env
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    after_first = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 200 and r.get_json()["paid_until"] == after_first
+    assert st.firm(firm_id)["paid_until"] == after_first
+    assert len(calls) == 2                         # каждое уведомление снова проверяется через API
+    assert len(_payments(st)) == 1
+
+
+def test_yookassa_network_error_returns_502_without_extension(env):
+    client, st, firm_id, _ = env
+
+    def failing_fetch(*_args):
+        raise requests.ConnectionError("network down")
+
+    client.application.config["YOOKASSA_FETCH"] = failing_fetch
+    before = st.firm(firm_id)["paid_until"]
+    r = client.post("/api/webhook/yookassa", json=_notification())
+    assert r.status_code == 502
+    assert st.firm(firm_id)["paid_until"] == before and _payments(st) == []
+
+
+def test_yookassa_default_fetch_uses_basic_auth_and_timeout(monkeypatch):
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"id": "pay/1", "status": "succeeded"}
+
+    def fake_get(url, auth, timeout):
+        calls.append((url, auth, timeout))
+        return Response()
+
+    monkeypatch.setattr("admincenter.yookassa.requests.get", fake_get)
+    assert fetch_payment("pay/1", "shop-1", "secret-1")["id"] == "pay/1"
+    assert calls == [("https://api.yookassa.ru/v3/payments/pay%2F1", ("shop-1", "secret-1"), 12)]

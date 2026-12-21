@@ -15,7 +15,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS firms (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL,
-    tariff     TEXT NOT NULL DEFAULT '{}',   -- JSON: {"blocks": [...], "seats": N}
+    tariff     TEXT NOT NULL DEFAULT '{}',   -- JSON: {"blocks": [...], "seats": N, "period_days": 30, "price": "1990.00"}
     paid_until TEXT,                          -- конец оплаченного периода (ISO, UTC)
     status     TEXT NOT NULL DEFAULT 'active',-- active / blocked
     lock_mode  TEXT NOT NULL DEFAULT 'hard',  -- режим блокировки при неоплате: hard (полная) / soft (мягкая)
@@ -106,10 +106,13 @@ class Storage:
         self.conn = connect(self.path)
 
     # ---- фирмы ----
-    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard"):
+    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None):
         if lock_mode not in LOCK_MODES:
             raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
-        tariff = json.dumps({"blocks": blocks or [], "seats": int(seats)}, ensure_ascii=False)
+        tariff_data = {"blocks": blocks or [], "seats": int(seats), "period_days": int(period_days)}
+        if price is not None:
+            tariff_data["price"] = str(price)
+        tariff = json.dumps(tariff_data, ensure_ascii=False)
         paid_until = _iso(_utcnow() + timedelta(days=int(days)))
         cur = self.conn.execute(
             "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, created_at) VALUES (?,?,?,?,?,?)",
