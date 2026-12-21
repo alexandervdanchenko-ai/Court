@@ -16,7 +16,7 @@ import json
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 import requests
@@ -31,6 +31,8 @@ from .yookassa import (
 )
 
 LICENSE_FORMAT = "courtmon-license/1"
+ROLE_FORMAT = "courtmon-role/1"
+ROLE_TTL_DAYS = 7  # документ обновляется вместе с лицензией; неделя покрывает временную недоступность сервера
 
 _PAY_PAGE_TEMPLATE = """<!doctype html>
 <html lang="ru">
@@ -204,6 +206,29 @@ def build_license(firm, install_id):
     }
 
 
+def build_role(roles):
+    """Собрать подписываемый документ назначенных ролей фирмы."""
+    issued = datetime.now(timezone.utc).replace(tzinfo=None)
+    return {
+        "format": ROLE_FORMAT,
+        "firm_id": roles["firm_id"],
+        "primary": roles["primary"],
+        "backup": list(roles.get("backup") or []),
+        "issued_at": issued.strftime("%Y-%m-%d %H:%M:%S"),
+        "nonce": os.urandom(8).hex(),
+        "expires": (issued + timedelta(days=ROLE_TTL_DAYS)).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _license_response(st, firm, install_id):
+    """Лицензия и, только после назначения администратором, подписанный документ роли."""
+    out = {"license": KEYS.sign_license(build_license(firm, install_id))}
+    roles = st.get_roles(firm["id"])
+    if roles:
+        out["role"] = KEYS.sign_document(build_role(roles))
+    return out
+
+
 # диагностика: убрать с сервера всё, что похоже на персональные данные (защита «в глубину»)
 _DIAG_PATTERNS = [
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "<почта>"),
@@ -341,7 +366,7 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         if not st.installation(install_id) and st.seats_used(firm["id"]) >= seats:
             return jsonify({"error": f"Исчерпано число рабочих мест по тарифу ({seats})."}), 403
         st.bind_installation(install_id, firm["id"], key, machine_info)
-        return jsonify({"license": KEYS.sign_license(build_license(firm, install_id))})
+        return jsonify(_license_response(st, firm, install_id))
 
     @app.post("/api/license")
     def license_check():
@@ -359,7 +384,7 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         if not firm:
             return jsonify({"error": "Фирма не найдена."}), 404
         st.touch_installation(install_id)
-        return jsonify({"license": KEYS.sign_license(build_license(firm, install_id))})
+        return jsonify(_license_response(st, firm, install_id))
 
     @app.post("/api/webhook/payment")
     def webhook_payment():

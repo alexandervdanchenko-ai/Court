@@ -128,6 +128,23 @@ def apply_license(db, blob: str):
     return True, "Лицензия принята."
 
 
+def _apply_response(db, res):
+    """Принять лицензию и необязательный документ роли из одного ответа сервера."""
+    ok, message = apply_license(db, res["license"] if isinstance(res["license"], str)
+                                else json.dumps(res["license"], ensure_ascii=False))
+    if not ok:
+        return ok, message
+    from . import role
+    if res.get("role"):
+        role_ok, role_message = role.apply(db, res["role"])
+        if not role_ok:
+            role.clear(db)             # недействительный документ не заменяет автовыборы
+            return True, message + " " + role_message + " Используются автоматические выборы."
+    else:
+        role.clear(db)                 # администратор снял назначение: возврат к автовыборам
+    return True, message
+
+
 # ----------------------------------------------------------------- время
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -322,7 +339,7 @@ def activate(db, key: str):
     if not blob:
         return False, res.get("error", "Сервер не выдал лицензию.")
     db.set_setting(SETTING_KEY, key.strip())
-    return apply_license(db, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
+    return _apply_response(db, res)
 
 
 def refresh(db):
@@ -340,7 +357,7 @@ def refresh(db):
     blob = res.get("license")
     if not blob:
         return False, res.get("error", "сервер не выдал лицензию")
-    return apply_license(db, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
+    return _apply_response(db, res)
 
 
 def _machine_info() -> str:

@@ -43,7 +43,12 @@ def canonical(payload: dict) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def sign_license(payload: dict) -> str:
-    """Подписать лицензию закрытым ключом сервера. Возвращает строку JSON {"payload":..., "sig": base64}."""
+def sign_document(payload: dict) -> str:
+    """Подписать документ сервера (лицензию или роль). Возвращает JSON {"payload":..., "sig": base64}."""
     sig = load_private().sign(canonical(payload))
     return json.dumps({"payload": payload, "sig": base64.b64encode(sig).decode("ascii")}, ensure_ascii=False)
+
+
+def sign_license(payload: dict) -> str:
+    """Прежнее имя подписи лицензии сохранено для совместимости."""
+    return sign_document(payload)
