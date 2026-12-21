@@ -1356,8 +1356,12 @@ class Service(QObject):
 
     # ---------- совместная работа (несколько компьютеров) ----------
     def sync_enabled(self):
-        from . import sync
+        from . import relay_channel, sync
         try:
+            if relay_channel.selected(self.db):
+                # Ручной relay остаётся включённым и при ошибке настройки: sync_now покажет её, а claim не возьмёт работу.
+                if relay_channel.mode(self.db) == "relay" or relay_channel.ready(self.db):
+                    return True
             return sync.enabled(self.db)
         except Exception:  # noqa
             return False
@@ -1376,22 +1380,37 @@ class Service(QObject):
         def work():
             from . import __version__
             from . import resources as R
-            from . import sync
+            from . import relay_channel, sync
             res = {}
             try:
                 with R.timed("Синхронизация"):
                     db = Database(db_path())
                     before = R.db_stamp()
-                    res = sync.run_once(db, pull_gist=gist_due)
-                    if gist_due:
-                        self._last_gist_pull = _time.time()
-                    rootp = sync.root(db)
-                    if beat_due:                         # отметка «компьютер включён» — раз в 2 минуты (не каждые 30 с)
-                        sync.heartbeat(db, rootp, bot_able=able, bot_since=since, started=started, version=__version__)
-                        self._last_beat, self._beat_state = _time.time(), (able, since)
-                    res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
-                    res["me"] = sync.node_id(db)
-                    sync.cleanup_slots(rootp)
+                    if relay_channel.selected(db) and relay_channel.ready(db):
+                        from . import relay_sync
+                        rootp = sync.root(db) if relay_channel.dual_write(db) else None
+                        res = relay_sync.run_once(db, rootp=rootp)
+                        if beat_due:                     # отметка «компьютер включён» — раз в 2 минуты (не каждые 30 с)
+                            nodes = relay_sync.heartbeat(db, rootp=rootp, bot_able=able, bot_since=since,
+                                                         started=started, version=__version__)
+                            self._last_beat, self._beat_state = _time.time(), (able, since)
+                        else:
+                            nodes = relay_sync.nodes(db)
+                        res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), nodes)
+                        res["me"] = sync.node_id(db)
+                        if rootp is not None:
+                            sync.cleanup_slots(rootp)
+                    else:
+                        res = sync.run_once(db, pull_gist=gist_due)
+                        if gist_due:
+                            self._last_gist_pull = _time.time()
+                        rootp = sync.root(db)
+                        if beat_due:                     # отметка «компьютер включён» — раз в 2 минуты (не каждые 30 с)
+                            sync.heartbeat(db, rootp, bot_able=able, bot_since=since, started=started, version=__version__)
+                            self._last_beat, self._beat_state = _time.time(), (able, since)
+                        res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
+                        res["me"] = sync.node_id(db)
+                        sync.cleanup_slots(rootp)
                     if not res.get("exported") and not res.get("applied"):
                         R.remark_if_unchanged(("mobile", "feed"), before)   # служебная отметка — не изменение данных
                 try:                                     # снимок данных для приложения на iPhone — только если данные менялись
@@ -1465,19 +1484,58 @@ class Service(QObject):
                 mobile.set_status(self.db, cmd["id"], st, text)
 
     def _sync_leave(self):
-        if self.sync_enabled():
-            from . import sync
+        if not self.sync_enabled():
+            return
+        from . import relay_channel, sync
+        if relay_channel.selected(self.db):
             try:
-                sync.run_once(self.db)
-            except Exception:  # noqa
-                pass
-            sync.leave(self.db)
+                use_relay = relay_channel.ready(self.db)
+            except Exception:  # noqa — ручной relay с ошибкой настройки не переключается на legacy при выходе
+                return
+            if use_relay:
+                try:
+                    from . import relay_sync
+                    rootp = sync.root(self.db) if relay_channel.dual_write(self.db) else None
+                    try:
+                        relay_sync.run_once(self.db, rootp=rootp)
+                    except Exception:  # noqa — завершение программы продолжается; leave всё равно нужен
+                        pass
+                    try:
+                        relay_sync.leave(self.db, rootp=rootp)
+                    except Exception:  # noqa — ошибка сети не должна мешать выходу
+                        pass
+                except Exception:  # noqa — включая недоступный legacy root при dual-write
+                    pass
+                return
+            if relay_channel.mode(self.db) == "relay":
+                return
+        try:
+            sync.run_once(self.db)
+        except Exception:  # noqa
+            pass
+        sync.leave(self.db)
 
     def _claim(self, slot):
         """Совместная работа: однократная задача на одном компьютере. Без синхронизации — всегда 'won'."""
+        from . import relay_channel, sync
+        if relay_channel.selected(self.db):
+            try:
+                use_relay = relay_channel.ready(self.db)
+            except Exception as ex:  # noqa — ручная настройка не позволяет молча перейти на legacy
+                botmod.log(f"Совместная работа, заявка {slot}: {ex}")
+                return "wait"
+            if use_relay:
+                try:
+                    from . import relay_sync
+                    rootp = sync.root(self.db) if relay_channel.dual_write(self.db) else None
+                    return relay_sync.claim(self.db, slot, rootp=rootp)
+                except Exception as ex:  # noqa — без подтверждения координации задачу выполнять нельзя
+                    botmod.log(f"Совместная работа, заявка {slot}: {ex}")
+                    return "wait"
+            if relay_channel.mode(self.db) == "relay":
+                return "wait"
         if not self.sync_enabled():
             return "won"
-        from . import sync
         try:
             return sync.claim(self.db, slot)
         except Exception as ex:  # noqa — общая папка недоступна: выполняем сами
