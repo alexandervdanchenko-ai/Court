@@ -119,22 +119,32 @@ class CaptchaCenter:
         return (a.get("state") in PENDING and a.get("source") == source
                 and a.get("url", "") == url and a.get("case_ref", "") == case_ref)
 
-    def request(self, source, url="", case_ref="", reason="", checkpoint=""):
-        """Создать или вернуть существующую заявку. Уведомление — только для действительно новой заявки."""
+    def request(self, source, url="", case_ref="", reason="", checkpoint="", ready_js=""):
+        """Создать или вернуть существующую заявку. Уведомление — только для действительно новой заявки.
+
+        ready_js — условие готовности страницы из вызова worker; хранится, чтобы окно программы могло само
+        заметить пройденную человеком проверку и продолжить прерванное чтение, если worker уже не работает
+        (перезапуск программы). Содержимого страниц и секретов здесь нет.
+        """
         source = _clean(source, 80) or "site"
         url, case_ref = _clean(url, 2000), _clean(case_ref, 160)
         reason, checkpoint = _clean(reason, 300), _clean(checkpoint, 1000)
+        ready_js = _clean(ready_js, 2000)
         event = None
         with self._lock:
             for rec in self._tickets.values():
                 if self._same(rec, source, url, case_ref):
+                    if ready_js and not rec.get("ready_js"):
+                        rec["ready_js"] = ready_js
+                        rec["updated_at"] = self.clock()
+                        self._save()
                     return dict(rec)
             now = self.clock()
             self._purge(now)
             key = uuid.uuid4().hex[:16]
             rec = {"id": key, "source": source, "url": url, "case_ref": case_ref, "reason": reason,
-                   "checkpoint": checkpoint, "state": WAITING, "created_at": now, "updated_at": now,
-                   "remind_at": now + self.reminder_s, "last_error": "", "owner": ""}
+                   "checkpoint": checkpoint, "ready_js": ready_js, "state": WAITING, "created_at": now,
+                   "updated_at": now, "remind_at": now + self.reminder_s, "last_error": "", "owner": ""}
             self._tickets[key] = rec
             self._purge(now, save=False)       # предел действует и после добавления новой заявки
             src = self._sources.setdefault(source, {})
@@ -299,8 +309,8 @@ def center():
     return _default
 
 
-def request(source, url="", case_ref="", reason="", checkpoint=""):
-    return center().request(source, url, case_ref, reason, checkpoint)
+def request(source, url="", case_ref="", reason="", checkpoint="", ready_js=""):
+    return center().request(source, url, case_ref, reason, checkpoint, ready_js)
 
 
 def activate(ticket_id, owner=None):

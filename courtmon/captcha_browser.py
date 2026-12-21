@@ -64,7 +64,7 @@ def run(ch, url, ready_js, visible_wait, source, reason, case_ref="", on_ready=N
             f"Сайт временно приостановлен после незавершённой проверки; повтор через {minutes} мин",
             retry_wait=paused_for,
         )
-    ticket = center.request(source, url, case_ref, reason, checkpoint="browser_html")
+    ticket = center.request(source, url, case_ref, reason, checkpoint="browser_html", ready_js=ready_js)
     key = ticket["id"]
     owner = uuid.uuid4().hex
     deadline = clock() + max(1.0, float(visible_wait))
