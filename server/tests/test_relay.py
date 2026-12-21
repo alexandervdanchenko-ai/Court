@@ -331,3 +331,64 @@ def test_json_content_type_and_error_shape(linked):
         headers=_headers(env, idem=uuid.uuid4()))
     assert response.status_code == 415 and response.get_json()["code"] == "unsupported_media_type"
     assert set(response.get_json()) == {"code", "message", "request_id"}
+
+
+def test_paired_wifi_gateway_registers_alias_and_phone_can_claim_it(linked):
+    env = linked
+    eid = str(uuid.uuid4()).upper()
+    body = {"node_id": "phone-wifi", "base_seq": 0, "via_node": "pc-a2",
+            "paired_gateway": True,
+            "entries": [{"entry_id": eid, "data": _line("offline-phone")}]}
+    packet_id = str(uuid.uuid4()).upper()
+    response = env["client"].post("/api/sync/journal", json=body,
+                                  headers=_headers(env, "install-a2", idem=packet_id))
+    assert response.status_code == 200, response.get_json()
+    alias = env["store"].conn.execute("SELECT * FROM sync_gateway_nodes WHERE node_id='phone-wifi'").fetchone()
+    assert alias["gateway_install_id"] == "install-a2" and alias["gateway_node_id"] == "pc-a2"
+    repeat = env["client"].post("/api/sync/journal", json=body,
+                                headers=_headers(env, "install-a2", idem=packet_id))
+    assert repeat.status_code == 200 and repeat.get_json() == response.get_json()
+
+    # Alias виден для журнального pull, но пустой heartbeat не выдаёт его за включённый ПК.
+    nodes = env["client"].get("/api/sync/nodes", headers=_headers(env)).get_json()["items"]
+    phone = next(item for item in nodes if item["node_id"] == "phone-wifi")
+    assert phone["heartbeat"] == "" and phone["journal_tail"] == 1
+    incoming = env["client"].get("/api/sync/journal?node_id=phone-wifi&after=0",
+                                 headers=_headers(env))
+    assert incoming.status_code == 200 and incoming.get_json()["entries"][0]["entry_id"] == eid
+    request = env["store"].conn.execute(
+        "SELECT idem_key FROM sync_requests WHERE install_id='install-a2' AND idem_key=?",
+        (packet_id,)).fetchone()
+    assert request is not None and request[0] == packet_id
+
+    # Без явного paired_gateway прежний контракт unknown-author не меняется.
+    missing, _ = _push_journal(env, "install-a2", "missing-phone", 0,
+                               [(uuid.uuid4(), _line("missing"))], via="pc-a2")
+    assert missing.status_code == 404
+    denied, _ = _push_journal(env, "install-a1", "phone-wifi", 1,
+                              [(uuid.uuid4(), _line("other-gateway"))], via="pc-a1")
+    assert denied.status_code == 403
+
+    # Первый вход с activation key того же фирма reclaim'ит авторство без смены seq/eid.
+    activated = env["client"].post("/api/activate", json={"key": env["keys"]["a"], "install_id": "install-a3"})
+    assert activated.status_code == 200
+    claimed = _register(env, "install-a3", "phone-wifi")
+    assert claimed.status_code == 200, claimed.get_json()
+    assert env["store"].conn.execute(
+        "SELECT 1 FROM sync_gateway_nodes WHERE node_id='phone-wifi'").fetchone() is None
+    again = env["client"].get("/api/sync/journal?node_id=phone-wifi&after=0",
+                              headers=_headers(env, "install-a3"))
+    assert again.status_code == 200 and again.get_json()["next_cursor"] == 1
+    stolen = _register(env, "install-a1", "phone-wifi")
+    assert stolen.status_code == 409
+
+
+def test_invalid_paired_packet_does_not_leave_alias(linked):
+    env = linked
+    response = env["client"].post("/api/sync/journal", json={
+        "node_id": "phone-bad", "base_seq": 1, "via_node": "pc-a2", "paired_gateway": True,
+        "entries": [{"entry_id": str(uuid.uuid4()), "data": _line("bad-base")}],
+    }, headers=_headers(env, "install-a2", idem=uuid.uuid4()))
+    assert response.status_code == 409 and response.get_json()["code"] == "journal_base_mismatch"
+    assert env["store"].conn.execute(
+        "SELECT 1 FROM sync_gateway_nodes WHERE node_id='phone-bad'").fetchone() is None

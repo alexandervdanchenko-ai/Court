@@ -52,6 +52,13 @@ struct PendingEdit: Codable, Identifiable {
     }
 }
 
+enum TransportSelection: String {
+    case legacy
+    case relay
+    case wifi
+    case auto
+}
+
 @MainActor
 final class Store: ObservableObject {
     static let syncDirName = "CourtMonitor-sync"
@@ -65,14 +72,22 @@ final class Store: ObservableObject {
     @Published private(set) var key: SyncKey?
     @Published private(set) var gist: String?
     @Published private(set) var relay: URL?
+    @Published private(set) var wifiURL: URL?
+    @Published private(set) var wifiPCNode: String?
+    @Published private(set) var pinnedSPKI: String?
+    @Published private(set) var selection: TransportSelection = .legacy
     @Published private(set) var licenseInfo: LicenseInfo?
-    @Published private(set) var relayQueueCount = 0
+    @Published private(set) var syncQueueCount = 0
     @Published private(set) var pairing = false
     private(set) var gistToken: String?
     private var base: Snapshot?
     private var activationKey: String?
+    private var pairedKey: SyncKey?
+    private var wifiKey: SyncKey?
+    private var wifiPairToken: String?
     private var phoneLicense: LicenseInfo?
     private var highWater: [String: Int64] = [:]
+    private var wifiAfter: [String: Int64] = [:]
     private let outbox: RelayOutbox
     private var reloading = false
     private var flushing = false
@@ -83,8 +98,15 @@ final class Store: ObservableObject {
     let installID: String
     private let defaults = UserDefaults.standard
 
-    var configured: Bool { key != nil && (folderURL != nil || gist != nil || relay != nil) }
-    var transport: String { relay != nil ? "relay (HTTPS)" : folderURL != nil ? "OneDrive" : gist != nil ? "интернет (gist)" : "—" }
+    var configured: Bool { key != nil && canSelect(selection) }
+    var transport: String {
+        switch selection {
+        case .wifi: return "Wi-Fi (pinned HTTPS)"
+        case .relay: return "relay (HTTPS)"
+        case .auto: return "auto (Wi-Fi → relay → OneDrive/gist)"
+        case .legacy: return folderURL != nil ? "OneDrive" : gist != nil ? "интернет (gist)" : "—"
+        }
+    }
     var licenseLocked: Bool {
         guard let info = licenseInfo else { return false }
         return License.isLocked(info: info, now: Date())
@@ -108,27 +130,38 @@ final class Store: ObservableObject {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         outbox = RelayOutbox(file: support.appendingPathComponent("relay", isDirectory: true)
             .appendingPathComponent("\(node)-outbox.json"))
-        relayQueueCount = outbox.count
+        syncQueueCount = outbox.count
         if let data = defaults.data(forKey: "relay.high_water"),
            let saved = try? JSONDecoder().decode([String: Int64].self, from: data) { highWater = saved }
+        if let data = defaults.data(forKey: "wifi.after"),
+           let saved = try? JSONDecoder().decode([String: Int64].self, from: data) { wifiAfter = saved }
         if let data = defaults.data(forKey: "pending"), let p = try? JSONDecoder().decode([PendingEdit].self, from: data) {
             pending = p
         }
+
+        // В defaults лежит только endpoint/pin/node. Firm key и pair token восстанавливаются из Keychain.
+        if let data = defaults.data(forKey: "wifi.configuration"),
+           let endpoint = try? JSONDecoder().decode(WifiEndpoint.self, from: data),
+           let token = Keychain.load("wifi.pair_token"), !token.isEmpty,
+           let encodedKey = Keychain.load("wifi.key"), let savedKey = try? SyncKey(pairCode: encodedKey) {
+            wifiURL = endpoint.url
+            wifiPCNode = endpoint.pcNode
+            pinnedSPKI = endpoint.pinnedSPKI
+            wifiPairToken = token
+            wifiKey = savedKey
+        }
+
+        activationKey = Keychain.load("relay.activation")
         if let code = Keychain.load("pair"), let p = try? PairInfo(code) {
             if let r = p.relay {
                 // v2 без ранее подтверждённого activation key не становится активным и не откатывается на gist.
                 if let activation = Keychain.load("relay.activation"), !activation.isEmpty {
-                    key = p.key; gist = p.gist; gistToken = p.token
+                    pairedKey = p.key; gist = p.gist; gistToken = p.token
                     relay = r; activationKey = activation
                 }
             } else {
-                key = p.key; gist = p.gist; gistToken = p.token
+                pairedKey = p.key; gist = p.gist; gistToken = p.token
             }
-        }
-        if relay != nil, let blob = defaults.string(forKey: "relay.license"),
-           let saved = License.verify(blob: blob), saved.installID == installID {
-            // Хранится подписанный envelope, а не редактируемые поля: подпись проверяется заново при каждом запуске.
-            phoneLicense = saved; licenseInfo = saved
         }
         if let bm = defaults.data(forKey: "folder") {
             var stale = false
@@ -138,9 +171,95 @@ final class Store: ObservableObject {
                 if stale, let nb = try? url.bookmarkData() { defaults.set(nb, forKey: "folder") }
             }
         }
+        if let blob = defaults.string(forKey: "relay.license"),
+           let saved = License.verify(blob: blob), saved.installID == installID {
+            // Хранится подписанный envelope, а не редактируемые поля: подпись проверяется заново при каждом запуске.
+            phoneLicense = saved
+        }
+
+        let requested = defaults.string(forKey: "sync.selection").flatMap(TransportSelection.init(rawValue:))
+        if let requested = requested, canSelect(requested) {
+            selection = requested
+        } else if wifiEndpoint != nil {
+            selection = .wifi
+        } else if relay != nil {
+            selection = .relay
+        } else {
+            selection = .legacy
+        }
+        applyKeyForSelection()
+        if wifiEndpoint != nil || relay != nil { licenseInfo = phoneLicense }
     }
 
     // MARK: настройка
+    private var wifiEndpoint: WifiEndpoint? {
+        guard let wifiURL = wifiURL, let wifiPCNode = wifiPCNode, let pinnedSPKI = pinnedSPKI,
+              wifiPairToken?.isEmpty == false, wifiKey != nil else { return nil }
+        return try? WifiEndpoint(url: wifiURL, pinnedSPKI: pinnedSPKI, pcNode: wifiPCNode)
+    }
+
+    private var usesSharedOutbox: Bool {
+        switch selection {
+        case .wifi: return wifiEndpoint != nil
+        case .relay: return relay != nil && activationKey != nil && pairedKey != nil
+        case .auto: return wifiEndpoint != nil || (relay != nil && activationKey != nil && pairedKey != nil)
+        case .legacy: return false
+        }
+    }
+
+    func canSelect(_ candidate: TransportSelection) -> Bool {
+        switch candidate {
+        case .wifi:
+            return wifiEndpoint != nil
+        case .relay:
+            return relay != nil && activationKey?.isEmpty == false && pairedKey != nil
+        case .legacy:
+            return pairedKey != nil && (folderURL != nil || gist != nil)
+        case .auto:
+            return wifiEndpoint != nil || (relay != nil && activationKey?.isEmpty == false && pairedKey != nil)
+                || (pairedKey != nil && (folderURL != nil || gist != nil))
+        }
+    }
+
+    private func applyKeyForSelection() {
+        switch selection {
+        case .wifi:
+            key = wifiKey
+        case .auto:
+            key = wifiEndpoint != nil ? wifiKey : pairedKey
+        case .relay, .legacy:
+            key = pairedKey
+        }
+    }
+
+    func selectTransport(_ candidate: TransportSelection) {
+        guard canSelect(candidate) else { return }
+        selection = candidate
+        defaults.set(candidate.rawValue, forKey: "sync.selection")
+        applyKeyForSelection()
+        error = nil
+        Task { await reload() }
+    }
+
+    private func persistWifiConfiguration() {
+        guard let endpoint = wifiEndpoint, let data = try? JSONEncoder().encode(endpoint) else { return }
+        defaults.set(data, forKey: "wifi.configuration")
+    }
+
+    private func clearWifiConfiguration() {
+        defaults.removeObject(forKey: "wifi.configuration")
+        defaults.removeObject(forKey: "wifi.after")
+        Keychain.delete("wifi.pair_token")
+        Keychain.delete("wifi.key")
+        wifiURL = nil; wifiPCNode = nil; pinnedSPKI = nil
+        wifiPairToken = nil; wifiKey = nil; wifiAfter = [:]
+    }
+
+    private static func encodedKey(_ key: SyncKey) -> String {
+        key.raw.base64EncodedString().replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    }
+
     func setFolder(_ picked: URL) {
         _ = picked.startAccessingSecurityScopedResource()
         var url = picked
@@ -152,11 +271,56 @@ final class Store: ObservableObject {
         Task { await reload() }
     }
 
-    /// Для v2 новая конфигурация публикуется только после activate, проверки install_id и sealed heartbeat.
+    /// Для relay v2 публикуется только activate + проверенная license + heartbeat.
+    /// Для Wi-Fi QR сначала выполняется bootstrap-активация лишь если телефон ещё не активирован, затем pinned /pair.
     func setPairCode(_ code: String) async throws {
         let p = try PairInfo(code)
         pairing = true
         defer { pairing = false }
+
+        if let wifi = p.wifi {
+            let alreadyActivated = activationKey?.isEmpty == false && phoneLicense?.installID == installID
+            guard p.relay != nil || alreadyActivated else {
+                throw CoreError.badData("для первичной активации нужен Wi-Fi QR с параметрами relay")
+            }
+            if let relayURL = p.relay {
+                guard let activation = p.activationKey else { throw CoreError.badKey }
+                if !alreadyActivated {
+                    let bootstrap = RelayClient(baseURL: relayURL, key: p.key, installID: installID,
+                                                activationKey: activation, node: node)
+                    let activatedLicense = try await bootstrap.activate()
+                    guard Keychain.save("relay.activation", activation) else {
+                        throw CoreError.badData("не удалось сохранить активацию в связке ключей")
+                    }
+                    activationKey = activation
+                    phoneLicense = activatedLicense
+                    licenseInfo = activatedLicense
+                    if let blob = activatedLicense.signedBlob { defaults.set(blob, forKey: "relay.license") }
+                }
+            }
+            // Уже активированному телефону Wi-Fi pairing не требует интернета, даже если QR содержит r/a.
+            let channel = try WifiChannel(endpoint: wifi.endpoint, key: p.key, node: node, pairToken: nil)
+            let pairToken = try await channel.pair(code: wifi.code)
+            guard Keychain.save("wifi.pair_token", pairToken),
+                  Keychain.save("wifi.key", Self.encodedKey(p.key)) else {
+                throw CoreError.badData("не удалось сохранить Wi-Fi подключение в связке ключей")
+            }
+            // Одноразовый code и исходный QR не сохраняются. В defaults уходят только URL/pin/node.
+            wifiPairToken = pairToken
+            wifiKey = p.key
+            wifiURL = wifi.endpoint.url
+            wifiPCNode = wifi.endpoint.pcNode
+            pinnedSPKI = wifi.endpoint.pinnedSPKI
+            selection = .wifi
+            key = p.key
+            defaults.set(selection.rawValue, forKey: "sync.selection")
+            persistWifiConfiguration()
+            relayJournalBlocked = false
+            error = nil
+            await reload()
+            return
+        }
+
         if let relayURL = p.relay {
             guard let activation = p.activationKey else { throw CoreError.badKey }
             let client = RelayClient(baseURL: relayURL, key: p.key, installID: installID, activationKey: activation, node: node)
@@ -164,8 +328,10 @@ final class Store: ObservableObject {
             guard Keychain.save("relay.activation", activation), Keychain.save("pair", code) else {
                 throw CoreError.badData("не удалось сохранить подключение в связке ключей")
             }
-            key = p.key; gist = p.gist; gistToken = p.token
+            pairedKey = p.key; key = p.key; gist = p.gist; gistToken = p.token
             relay = relayURL; activationKey = activation
+            selection = .relay
+            defaults.set(selection.rawValue, forKey: "sync.selection")
             phoneLicense = activatedLicense; licenseInfo = activatedLicense
             if let blob = activatedLicense.signedBlob { defaults.set(blob, forKey: "relay.license") }
             relayJournalBlocked = false
@@ -176,8 +342,11 @@ final class Store: ObservableObject {
             }
             Keychain.delete("relay.activation")
             defaults.removeObject(forKey: "relay.license")
-            key = p.key; gist = p.gist; gistToken = p.token
+            clearWifiConfiguration()
+            pairedKey = p.key; key = p.key; gist = p.gist; gistToken = p.token
             relay = nil; activationKey = nil; phoneLicense = nil; licenseInfo = nil
+            selection = .legacy
+            defaults.set(selection.rawValue, forKey: "sync.selection")
             relayJournalBlocked = false
             error = nil
         }
@@ -185,26 +354,30 @@ final class Store: ObservableObject {
     }
 
     func reset() {
+        do {
+            // Сначала атомарно очищаем файл. При ошибке соединение и pending остаются нетронутыми.
+            try outbox.reset()
+        } catch {
+            syncQueueCount = outbox.count
+            self.error = "Не удалось удалить локальную очередь; правки и подключение сохранены."
+            return
+        }
         defaults.removeObject(forKey: "folder")
         defaults.removeObject(forKey: "folderSuffix")
         defaults.removeObject(forKey: "relay.high_water")
         defaults.removeObject(forKey: "relay.license")
+        defaults.removeObject(forKey: "sync.selection")
         Keychain.delete("pair")
         Keychain.delete("relay.activation")
-        folderURL = nil; key = nil; gist = nil; gistToken = nil; relay = nil; activationKey = nil
+        clearWifiConfiguration()
+        folderURL = nil; key = nil; gist = nil; gistToken = nil; relay = nil; activationKey = nil; pairedKey = nil
         snapshot = nil; base = nil; licenseInfo = nil; phoneLicense = nil; highWater = [:]
+        selection = .legacy
         relayJournalBlocked = false
-        do {
-            try outbox.reset()
-            pending = []
-            persistPending()
-            relayQueueCount = 0
-            error = nil
-        } catch {
-            // Явный reset не должен молча потерять локальные правки, если файл очереди не удалился.
-            relayQueueCount = outbox.count
-            self.error = "Не удалось удалить локальную очередь relay; правки сохранены."
-        }
+        pending = []
+        persistPending()
+        syncQueueCount = 0
+        error = nil
     }
 
     // MARK: загрузка снимков
@@ -214,39 +387,71 @@ final class Store: ObservableObject {
         loading = true
         defer { reloading = false; loading = false }
         let folder = folderURL, gist = gist, token = gistToken
-        let relayClient = makeRelayClient()
+        let wifiClient = (selection == .wifi || selection == .auto) ? makeWifiClient() : nil
+        let relayClient = (selection == .relay || selection == .auto) ? makeRelayClient() : nil
         var legacySnapshots: [MobileSnapshot] = []
         var relaySnapshots: [MobileSnapshot] = []
+        var wifiSnapshots: [MobileSnapshot] = []
         var errors: [String] = []
+        var blockFallback = false
 
-        if let relayClient = relayClient {
+        if let wifiClient = wifiClient, let pcNode = wifiPCNode {
+            do {
+                // Wi-Fi cursor отдельный от relay server_seq и общего anti-rollback highWater.
+                if let snapshot = try await wifiClient.readSnapshot(after: wifiAfter[pcNode] ?? 0) {
+                    wifiSnapshots.append(snapshot)
+                }
+            } catch let wifiError as WifiChannelError {
+                errors.append("Wi-Fi: \(wifiError.localizedDescription)")
+                blockFallback = Self.blocksWifiFallback(wifiError)
+            } catch {
+                errors.append("Wi-Fi: \(error.localizedDescription)")
+            }
+        }
+
+        if !blockFallback, let relayClient = relayClient {
             do {
                 let info = try await relayClient.refreshLicense()
                 phoneLicense = info
                 licenseInfo = info
                 if let blob = info.signedBlob { defaults.set(blob, forKey: "relay.license") }
+            } catch let relayError as RelayError {
+                errors.append("Лицензия relay: \(relayError.localizedDescription)")
+                blockFallback = Self.blocksRelayFallback(relayError)
             } catch {
                 errors.append("Лицензия relay: \(error.localizedDescription)")
             }
         }
-        if let folder = folder {
-            do {
-                legacySnapshots.append(contentsOf: try await Task.detached(priority: .userInitiated) { try Store.readSnapshots(folder: folder, key: key) }.value)
-            } catch { errors.append("OneDrive: \(error.localizedDescription)") }
-        }
-        if let gist = gist {
-            do {
-                legacySnapshots.append(try await GistChannel.readSnapshot(gist: gist, token: token, key: key))
-            } catch { errors.append("Интернет: \(error.localizedDescription)") }
-        }
-        if let relayClient = relayClient {
+        if !blockFallback, let relayClient = relayClient {
             do { relaySnapshots = try await relayClient.readSnapshots() }
-            catch { errors.append("Relay: \(error.localizedDescription)") }
+            catch let relayError as RelayError {
+                errors.append("Relay: \(relayError.localizedDescription)")
+                blockFallback = Self.blocksRelayFallback(relayError)
+            } catch { errors.append("Relay: \(error.localizedDescription)") }
         }
 
-        // V2 из relay и dual-write OneDrive/gist проходит одну внутреннюю проверку автора и seq.
+        // Ручной Wi-Fi не скрывает свою ошибку за другим каналом. Auto допускает fallback только для
+        // временных сбоев; 401/403/license lock останавливают выборку, а не обходятся другим каналом.
+        if !blockFallback, selection != .wifi {
+            if let folder = folder {
+                do {
+                    legacySnapshots.append(contentsOf: try await Task.detached(priority: .userInitiated) {
+                        try Store.readSnapshots(folder: folder, key: key)
+                    }.value)
+                } catch { errors.append("OneDrive: \(error.localizedDescription)") }
+            }
+            if let gist = gist {
+                do { legacySnapshots.append(try await GistChannel.readSnapshot(gist: gist, token: token, key: key)) }
+                catch { errors.append("Интернет: \(error.localizedDescription)") }
+            }
+        }
+        if blockFallback {
+            wifiSnapshots.removeAll(); relaySnapshots.removeAll(); legacySnapshots.removeAll()
+        }
+
+        // V2 из Wi-Fi, relay и dual-write OneDrive/gist проходит одну внутреннюю проверку автора и seq.
         var normalized: [MobileSnapshot] = []
-        for original in legacySnapshots + relaySnapshots {
+        for original in wifiSnapshots + relaySnapshots + legacySnapshots {
             var candidate = original
             if candidate.snapshot.v == 2 {
                 guard let author = candidate.snapshot.node else {
@@ -271,7 +476,10 @@ final class Store: ObservableObject {
             guard let stamp = candidate.relayStamp,
                   RelaySnapshotPolicy.admits(stamp, highWater: highWater[stamp.nodeID]) else { continue }
             if let current = byAuthor[stamp.nodeID], let currentStamp = current.relayStamp {
-                if RelaySnapshotPolicy.preferred(stamp, over: currentStamp) { byAuthor[stamp.nodeID] = candidate }
+                if RelaySnapshotPolicy.preferred(stamp, over: currentStamp)
+                    || (stamp == currentStamp && candidate.channel == .wifi && current.channel != .wifi) {
+                    byAuthor[stamp.nodeID] = candidate
+                }
             } else {
                 byAuthor[stamp.nodeID] = candidate
             }
@@ -289,7 +497,7 @@ final class Store: ObservableObject {
         }
         if let selected = selected {
             base = selected.snapshot
-            if relay != nil {
+            if wifiEndpoint != nil || relay != nil {
                 // Снимок ПК не может заблокировать телефон; подходит только подписанная лицензия этого install_id.
                 licenseInfo = phoneLicense ?? (selected.license?.installID == installID ? selected.license : nil)
             } else {
@@ -300,16 +508,38 @@ final class Store: ObservableObject {
             lastLoaded = Date()
             Reminders.schedule(snapshot)
         }
-        // High-water отражает снимок, реально применённый к состоянию экрана. Невыбранный объект ещё не
-        // считается принятым: иначе при исчезновении другого канала его нельзя было бы выбрать повторно.
+        // High-water и Wi-Fi cursor отражают только снимок, реально применённый к состоянию экрана.
         if let stamp = selected?.relayStamp, stamp.sequence > (highWater[stamp.nodeID] ?? 0) {
             highWater[stamp.nodeID] = stamp.sequence
             persistHighWater()
         }
+        if selected?.channel == .wifi, let stamp = selected?.relayStamp,
+           stamp.sequence > (wifiAfter[stamp.nodeID] ?? 0) {
+            wifiAfter[stamp.nodeID] = stamp.sequence
+            persistWifiAfter()
+        }
         error = errors.isEmpty ? nil : errors.joined(separator: "\n")
 
         // Запуск, pull-to-refresh и background refresh используют один и тот же reload + flush.
-        if relayClient != nil { _ = await flushRelay() }
+        if usesSharedOutbox { _ = await flushOutbox() }
+    }
+
+    private static func blocksWifiFallback(_ error: WifiChannelError) -> Bool {
+        switch error {
+        case .unauthorized, .accessDenied, .licenseLocked: return true
+        default: return false
+        }
+    }
+
+    private static func blocksRelayFallback(_ error: RelayError) -> Bool {
+        switch error {
+        case .unauthorized, .accessDenied, .licenseLocked: return true
+        default: return false
+        }
+    }
+
+    private func persistWifiAfter() {
+        if let data = try? JSONEncoder().encode(wifiAfter) { defaults.set(data, forKey: "wifi.after") }
     }
 
     private func isFresher(_ candidate: MobileSnapshot, than current: MobileSnapshot) -> Bool {
@@ -389,18 +619,18 @@ final class Store: ObservableObject {
     /// Записать правку в выбранный журнал и сразу показать её.
     func write(_ table: String, gid: String, values: [String: Any] = [:], delete: Bool = false, caseGid: String? = nil) {
         guard let key = key, configured else { error = CoreError.noFolder.localizedDescription; return }
-        if relay != nil {
+        if usesSharedOutbox {
             do {
                 let data = try JSONSerialization.data(withJSONObject: values)
                 let queued = try outbox.enqueueEdit(table: table, gid: gid, values: values, delete: delete, node: node, key: key)
                 pending.append(PendingEdit(table: table, gid: gid, caseGid: caseGid, values: data, deleted: delete,
                                            q: queued.q, eid: queued.eid))
                 persistPending()
-                relayQueueCount = outbox.count
+                syncQueueCount = outbox.count
                 if let b = base { snapshot = overlay(b) }
-                Task { _ = await self.flushRelay() }
+                Task { _ = await self.flushOutbox() }
             } catch {
-                self.error = "Правка не сохранена в очередь relay: \(error.localizedDescription)"
+                self.error = "Правка не сохранена в общую очередь: \(error.localizedDescription)"
             }
             return
         }
@@ -427,37 +657,89 @@ final class Store: ObservableObject {
     }
 
     private func makeRelayClient() -> RelayClient? {
-        guard let relay = relay, let activationKey = activationKey, let key = key else { return nil }
+        guard let relay = relay, let activationKey = activationKey, let key = pairedKey else { return nil }
         return RelayClient(baseURL: relay, key: key, installID: installID, activationKey: activationKey, node: node)
     }
 
-    @discardableResult
-    private func flushRelay() async -> Bool {
-        guard !flushing, !relayJournalBlocked, let client = makeRelayClient() else { return false }
-        flushing = true
-        defer { flushing = false; relayQueueCount = outbox.count }
-        do {
-            while let packet = try outbox.packet() {
-                let result = try await client.send(packet)
-                let cursor: Int64
-                switch (packet.kind, result) {
-                case (.journal, .journal(let entryID, let nextCursor)) where entryID == packet.entry.eid:
-                    cursor = nextCursor
-                case (.command, .command(let commandID, _)) where commandID == packet.entry.commandID:
-                    // Command seq принадлежит серверному потоку команд, а не journal cursor.
-                    cursor = packet.baseSeq
-                default:
-                    throw RelayError.invalidResponse
-                }
-                try outbox.acknowledge(packetID: packet.id, nextCursor: cursor)
-                relayQueueCount = outbox.count
+    private func makeWifiClient() -> WifiChannel? {
+        guard let endpoint = wifiEndpoint, let key = wifiKey, let token = wifiPairToken else { return nil }
+        return try? WifiChannel(endpoint: endpoint, key: key, node: node, pairToken: token)
+    }
+
+    private func sendAllWifi(_ client: WifiChannel) async throws {
+        while let packet = try outbox.packet() {
+            let result = try await client.send(packet)
+            switch (packet.kind, result) {
+            case (.journal, .journal(let entryID)) where entryID == packet.entry.eid:
+                break
+            case (.command, .command(let commandID, _)) where commandID == packet.entry.commandID:
+                break
+            default:
+                throw WifiChannelError.invalidResponse
             }
-            return true
+            // Wi-Fi не выдаёт relay cursor: ACK удаляет только transport packet, baseSeq остаётся прежним.
+            try outbox.acknowledge(packetID: packet.id, nextCursor: packet.baseSeq)
+            syncQueueCount = outbox.count
+        }
+    }
+
+    private func sendAllRelay(_ client: RelayClient) async throws {
+        while let packet = try outbox.packet() {
+            let result = try await client.send(packet)
+            let cursor: Int64
+            switch (packet.kind, result) {
+            case (.journal, .journal(let entryID, let nextCursor)) where entryID == packet.entry.eid:
+                cursor = nextCursor
+            case (.command, .command(let commandID, _)) where commandID == packet.entry.commandID:
+                // Command seq принадлежит серверному потоку команд, а не journal cursor.
+                cursor = packet.baseSeq
+            default:
+                throw RelayError.invalidResponse
+            }
+            try outbox.acknowledge(packetID: packet.id, nextCursor: cursor)
+            syncQueueCount = outbox.count
+        }
+    }
+
+    @discardableResult
+    private func flushOutbox() async -> Bool {
+        guard !flushing else { return false }
+        flushing = true
+        defer { flushing = false; syncQueueCount = outbox.count }
+        do {
+            switch selection {
+            case .wifi:
+                guard let client = makeWifiClient() else { return false }
+                try await sendAllWifi(client)
+                return true
+            case .relay:
+                guard !relayJournalBlocked, let client = makeRelayClient() else { return false }
+                try await sendAllRelay(client)
+                return true
+            case .auto:
+                if let wifi = makeWifiClient() {
+                    do {
+                        try await sendAllWifi(wifi)
+                        return true
+                    } catch let wifiError as WifiChannelError {
+                        if Self.blocksWifiFallback(wifiError) { throw wifiError }
+                        // Ошибка остаётся видимой даже если relay затем успешно доставит тот же packet.
+                        appendError("Wi-Fi: \(wifiError.localizedDescription)")
+                    }
+                }
+                guard !relayJournalBlocked, let relay = makeRelayClient() else { return false }
+                try await sendAllRelay(relay)
+                return true
+            case .legacy:
+                return false
+            }
+        } catch let wifiError as WifiChannelError {
+            appendError(wifiError.localizedDescription)
         } catch let relayError as RelayError {
             if case .journalBaseMismatch = relayError { relayJournalBlocked = true }
             appendError(relayError.localizedDescription)
         } catch {
-            appendError("Очередь relay сохранена: \(error.localizedDescription)")
+            appendError("Общая очередь сохранена: \(error.localizedDescription)")
         }
         return false
     }
@@ -469,16 +751,34 @@ final class Store: ObservableObject {
         }.joined(separator: "\n")
     }
 
-    /// Повторная отправка: relay использует сохранённый packet/idempotency key, legacy — прежний gist-журнал.
+    /// Повторная отправка: Wi-Fi/relay используют тот же packet/idempotency key, legacy — прежний gist-журнал.
     func resendJournal() async {
-        if relay != nil {
-            if await flushRelay() { error = nil }
+        if usesSharedOutbox {
+            if await flushOutbox(), selection != .auto { error = nil }
             return
         }
         guard folderURL == nil, let gist = gist, let key = key else { return }
         let file = JournalWriter(node: node, key: key, folder: GistChannel.localJournalFolder()).file
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         try? await GistChannel.uploadJournal(gist: gist, token: gistToken, node: node, file: file)
+    }
+
+    /// Discovery обновляет только адрес. Перед сохранением нового адреса обязателен успешный pinned HTTPS запрос.
+    func reconnectWifi() async {
+        guard let pcNode = wifiPCNode, let previous = wifiURL, wifiEndpoint != nil else { return }
+        let discovery = WifiDiscovery()
+        do {
+            let found = try await discovery.discover(expectedNode: pcNode)
+            wifiURL = found
+            guard let client = makeWifiClient() else { throw WifiChannelError.unauthorized }
+            // Ответ может быть 204; TLS pin, token и узел при этом уже проверены. Snapshot применит обычный reload.
+            _ = try await client.readSnapshot(after: wifiAfter[pcNode] ?? 0)
+            persistWifiConfiguration()
+            await reload()
+        } catch {
+            wifiURL = previous
+            appendError("Wi-Fi discovery: \(error.localizedDescription)")
+        }
     }
 
     func updateCase(_ c: Snapshot.Case, _ values: [String: Any]) {
@@ -523,7 +823,7 @@ final class Store: ObservableObject {
 
     func command(_ kind: String, args: [String: Any]) {
         let a = (try? JSONSerialization.data(withJSONObject: args)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        if relay != nil {
+        if usesSharedOutbox {
             guard let key = key, configured else { return }
             let commandID = newGid()
             let values: [String: Any] = ["kind": kind, "args": a, "status": "new", "origin": "iPhone",
@@ -534,11 +834,11 @@ final class Store: ObservableObject {
                 pending.append(PendingEdit(table: "remote_commands", gid: commandID, values: data,
                                            q: nil, eid: queued.eid))
                 persistPending()
-                relayQueueCount = outbox.count
+                syncQueueCount = outbox.count
                 if let b = base { snapshot = overlay(b) }
-                Task { _ = await self.flushRelay() }
+                Task { _ = await self.flushOutbox() }
             } catch {
-                error = "Команда не сохранена в очередь relay: \(error.localizedDescription)"
+                error = "Команда не сохранена в общую очередь: \(error.localizedDescription)"
             }
             return
         }

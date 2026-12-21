@@ -411,6 +411,10 @@ class Service(QObject):
         self._bot_since = None
         self._next_sync = datetime.now() + timedelta(seconds=5)
         self._sync_result.connect(self._on_sync)
+        # Локальный HTTPS не создаётся и порт не открывается до явного opt-in.
+        self._wifi = None
+        self._wifi_config = None
+        self._wifi_error = ""
         self._portals_chain = False
         self._portals_interactive = False
         self._portals_first_done = False
@@ -422,6 +426,7 @@ class Service(QObject):
             app = QCoreApplication.instance()
             if app is not None:
                 app.aboutToQuit.connect(self._sync_leave)
+                app.aboutToQuit.connect(self.wifi_stop)
                 app.aboutToQuit.connect(self.web_stop)
         except Exception:  # noqa
             pass
@@ -431,6 +436,142 @@ class Service(QObject):
         self.web_check.connect(lambda ids, source: self.run_check(ids, source=source))
         if db.get_setting("web_enabled", "0") == "1":
             QTimer.singleShot(3000, self.web_apply)
+        if db.get_setting("wifi_enabled", "0") == "1":
+            QTimer.singleShot(3000, self.wifi_apply)
+
+    # ---------- прямой Wi-Fi iPhone ↔ ПК ----------
+    @staticmethod
+    def _wifi_lan_host():
+        """Только существующий частный числовой адрес; wildcard и public IP запрещены."""
+        import ipaddress
+        import socket
+        from . import wifi
+        addresses = []
+        try:
+            values = socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_STREAM)
+        except OSError:
+            values = []
+        for value in values:
+            host = value[4][0]
+            try:
+                address = ipaddress.ip_address(host.split("%", 1)[0])
+                wifi.validate_bind_address(host, allow_lan=True)
+            except ValueError:
+                continue
+            if not address.is_loopback:
+                addresses.append((address.version != 4, host))
+        if not addresses:
+            raise RuntimeError("Не найден частный IP компьютера. Подключите его к частной сети Wi-Fi.")
+        return sorted(addresses)[0][1]
+
+    @staticmethod
+    def _wifi_snapshot_provider(path):
+        """HTTP-поток только читает сохранённые bytes через своё SQLite-соединение."""
+        def provide(after):
+            from . import wifi_snapshot
+            db = Database(path)
+            try:
+                item = wifi_snapshot.latest(db, after)
+                if item is None:
+                    return None
+                return item.payload, item.node, item.sequence, item.sha256
+            finally:
+                db.conn.close()
+        return provide
+
+    def wifi_apply(self, *, host=None, port=None, data_dir=None, advertiser_factory=None):
+        """Применить явную настройку; ошибка не открывает другой канал и не меняет firewall."""
+        from . import sync, wifi, wifi_snapshot
+        if lic.is_blocked(self.db) or not wifi_snapshot.enabled(self.db) or not sync.enabled(self.db):
+            self.wifi_stop()
+            return {"enabled": False, "running": False, "error": self._wifi_error}
+        if host is None and port is None and self._wifi is not None and self._wifi.running:
+            return self.wifi_status()
+        host = host or self.db.get_setting("wifi_host", "") or self._wifi_lan_host()
+        wifi.validate_bind_address(host, allow_lan=True)
+        try:
+            configured_port = int(port if port is not None else (self.db.get_setting("wifi_port", "47651") or 47651))
+        except (TypeError, ValueError):
+            raise ValueError("Порт Wi-Fi должен быть целым числом от 1 до 65535.") from None
+        if isinstance(configured_port, bool) or not 0 <= configured_port <= 65535:
+            raise ValueError("Порт Wi-Fi должен быть в диапазоне 0..65535.")
+        key = sync.key_of(self.db)
+        config = (host, configured_port, key)
+        try:
+            if self._wifi is not None and self._wifi_config != config:
+                self.wifi_stop()
+                self._wifi = None
+            if self._wifi is None:
+                kwargs = {"data_dir": data_dir} if data_dir is not None else {}
+                if advertiser_factory is not None:
+                    kwargs["advertiser_factory"] = advertiser_factory
+                self._wifi = wifi.WifiServer(
+                    self.db, key, snapshot_provider=self._wifi_snapshot_provider(db_path()),
+                    host=host, port=configured_port, allow_lan=True, **kwargs)
+                self._wifi_config = config
+            self._wifi.start(enabled=True, advertise=True)
+            self._wifi_error = ""
+            self.db.set_setting("wifi_last_error", "")
+        except Exception as ex:
+            self._wifi_error = str(ex)[:300]
+            self.db.set_setting("wifi_last_error", self._wifi_error)
+            self.wifi_stop()
+            raise
+        return self.wifi_status()
+
+    def wifi_status(self):
+        server = self._wifi
+        return {"enabled": self.db.get_setting("wifi_enabled", "0") == "1",
+                "running": bool(server and server.running),
+                "url": server.base_url if server and server.running else "",
+                "mdns": server.mdns_status if server else "stopped",
+                "error": self._wifi_error}
+
+    def wifi_stop(self):
+        server = self._wifi
+        if server is not None:
+            try:
+                server.stop()
+            except Exception as ex:  # noqa — выход и отключение других функций продолжаются
+                botmod.log(f"Wi-Fi: остановка: {ex}")
+        return True
+
+    def _wifi_for_pairs(self):
+        if self._wifi is None:
+            from . import sync, wifi
+            self._wifi = wifi.WifiServer(
+                self.db, sync.key_of(self.db),
+                snapshot_provider=self._wifi_snapshot_provider(db_path()),
+                host="127.0.0.1", port=0)
+            self._wifi_config = None
+        return self._wifi
+
+    def wifi_pair_code(self):
+        if self._wifi is None or not self._wifi.running:
+            if not self.wifi_apply().get("running"):
+                raise RuntimeError("Wi-Fi не включён.")
+        # Первый снимок готов до QR. Сетевые каналы здесь намеренно не вызываются.
+        from . import mobile, wifi_snapshot
+        if wifi_snapshot.latest(self.db, 0) is None:
+            wifi_snapshot.publish(self.db, force=True)
+        extra = mobile.relay_bootstrap(self.db, wifi=True)
+        return self._wifi.issue_qr(extra=extra)
+
+    def wifi_pairs(self):
+        if self._wifi is None and self.db.get_setting("wifi_enabled", "0") != "1":
+            return []
+        return self._wifi_for_pairs().pairing.list_pairs()
+
+    def wifi_revoke(self, node):
+        return self._wifi_for_pairs().pairing.revoke(node)
+
+    def wifi_revoke_all(self):
+        server = self._wifi_for_pairs()
+        count = server.pairing.revoke_all()
+        # Ключ фирмы мог уже измениться: следующий запуск перечитает его из БД.
+        self.wifi_stop()
+        self._wifi = self._wifi_config = None
+        return count
 
     def web_apply(self):
         if lic.is_blocked(self.db):   # нет действующей подписки: веб-версия не поднимается
@@ -494,6 +635,7 @@ class Service(QObject):
     def shutdown_tasks(self, timeout=5.0):
         """Остановить исполнители и дождаться их потоков (тесты; выход из программы - потоки фоновые, не ждём)."""
         self.timer.stop()
+        self.wifi_stop()
         return all([pool.shutdown(timeout) for pool in self._pools.values()])
 
     def task_status(self):
@@ -1356,8 +1498,10 @@ class Service(QObject):
 
     # ---------- совместная работа (несколько компьютеров) ----------
     def sync_enabled(self):
-        from . import relay_channel, sync
+        from . import relay_channel, sync, wifi_snapshot
         try:
+            if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
+                return sync.enabled(self.db) and wifi_snapshot.enabled(self.db)
             if relay_channel.selected(self.db):
                 # Ручной relay остаётся включённым и при ошибке настройки: sync_now покажет её, а claim не возьмёт работу.
                 if relay_channel.mode(self.db) == "relay" or relay_channel.ready(self.db):
@@ -1380,13 +1524,19 @@ class Service(QObject):
         def work():
             from . import __version__
             from . import resources as R
-            from . import relay_channel, sync
+            from . import relay_channel, sync, wifi_snapshot
             res = {}
             try:
                 with R.timed("Синхронизация"):
                     db = Database(db_path())
                     before = R.db_stamp()
-                    if relay_channel.selected(db) and relay_channel.ready(db):
+                    rootp = None
+                    wifi_only = ((db.get_setting("sync_channel", "") or "").strip().lower() == "wifi"
+                                 and wifi_snapshot.enabled(db))
+                    if wifi_only:
+                        # Локальный HTTPS уже принял записи в БД; OneDrive и relay здесь не нужны.
+                        res = {"exported": 0, "applied": 0, "tables": {}, "pending": 0, "pending_old": 0}
+                    elif relay_channel.selected(db) and relay_channel.ready(db):
                         from . import relay_sync
                         rootp = sync.root(db) if relay_channel.dual_write(db) else None
                         res = relay_sync.run_once(db, rootp=rootp)
@@ -1411,6 +1561,12 @@ class Service(QObject):
                         res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
                         res["me"] = sync.node_id(db)
                         sync.cleanup_slots(rootp)
+                    if wifi_snapshot.enabled(db) and not wifi_only:
+                        from . import wifi_gateway
+                        gateway = wifi_gateway.run_once(db, rootp=rootp)
+                        res["wifi_gateway"] = {key: gateway[key] for key in ("file", "relay", "forwarded", "pending")}
+                        for error in gateway["errors"]:
+                            botmod.log(f"Wi-Fi gateway: {error}")
                     if not res.get("exported") and not res.get("applied"):
                         R.remark_if_unchanged(("mobile", "feed"), before)   # служебная отметка — не изменение данных
                 try:                                     # снимок данных для приложения на iPhone — только если данные менялись
@@ -1487,6 +1643,8 @@ class Service(QObject):
         if not self.sync_enabled():
             return
         from . import relay_channel, sync
+        if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
+            return                         # нет heartbeat/lease в локальном Wi-Fi-канале
         if relay_channel.selected(self.db):
             try:
                 use_relay = relay_channel.ready(self.db)
@@ -1518,6 +1676,8 @@ class Service(QObject):
     def _claim(self, slot):
         """Совместная работа: однократная задача на одном компьютере. Без синхронизации — всегда 'won'."""
         from . import relay_channel, sync
+        if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
+            return "won"                  # команда пришла прямо на этот ПК; файловый lease отсутствует
         if relay_channel.selected(self.db):
             try:
                 use_relay = relay_channel.ready(self.db)
@@ -1558,6 +1718,7 @@ class Service(QObject):
         if lic.is_blocked(self.db):
             # Нет действующей подписки: фоновые функции (мониторинг, бот, веб, портал, синхронизация) остановлены.
             # Резервные копии своих данных продолжают делаться, просмотр и выгрузка дел доступны.
+            self.wifi_stop()
             if self.bot is not None or self._bot_wanted:
                 self.stop_bot()
             day0 = datetime.now().strftime("%Y-%m-%d")

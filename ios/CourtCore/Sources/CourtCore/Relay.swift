@@ -159,7 +159,7 @@ public final class RelayOutbox {
     public func enqueueEdit(table: String, gid: String, values: [String: Any], delete: Bool,
                             node: String, key: SyncKey) throws -> RelayQueuedEntry {
         let q = try allocateQ(in: state)
-        let eid = UUID().uuidString
+        let eid = UUID().uuidString.lowercased()
         let ts = JournalWriter.timestamp()
         var entry: [String: Any] = ["t": table, "g": gid, "ts": ts, "n": node, "q": q, "eid": eid]
         if delete { entry["d"] = 1 } else { entry["v"] = values }
@@ -172,7 +172,7 @@ public final class RelayOutbox {
         guard Self.validCommandID(commandID), !kind.isEmpty else { throw CoreError.badData("команда relay") }
         // Commands имеют отдельный server seq и не расходуют непрерывный q обычного journal.
         let q: Int64 = 0
-        let eid = UUID().uuidString
+        let eid = UUID().uuidString.lowercased()
         let ts = JournalWriter.timestamp()
         let values: [String: Any] = ["kind": kind, "args": args, "status": "new", "origin": "iPhone",
                                      "created_at": DateParse.ru(Date())]
@@ -224,7 +224,7 @@ public final class RelayOutbox {
                 "entry": first.data,
             ], options: [.sortedKeys])
         }
-        let packet = RelayPacket(id: UUID().uuidString, kind: kind, entry: first, baseSeq: state.baseSeq, body: body)
+        let packet = RelayPacket(id: UUID().uuidString.lowercased(), kind: kind, entry: first, baseSeq: state.baseSeq, body: body)
         var updated = state
         updated.packet = packet
         try persist(updated)

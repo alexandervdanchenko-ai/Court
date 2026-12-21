@@ -143,6 +143,7 @@ struct RelayClient {
                 var decoded = try decodeMobileSnapshot(blob, key: key)
                 let stamp = try RelaySnapshotPolicy.stamp(for: decoded.snapshot, envelopeNode: item.node_id)
                 decoded.relayStamp = stamp
+                decoded.channel = .relay
                 // Лицензия ПК не управляет блокировкой телефона; activation license имеет приоритет в Store.
                 if decoded.license?.installID != installID { decoded.license = nil }
                 snapshots.append(decoded)

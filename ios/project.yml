@@ -22,6 +22,8 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDevelopmentRegion: ru
+        NSLocalNetworkUsageDescription: "Локальная сеть нужна для прямого зашифрованного обмена с вашим компьютером по Wi-Fi."
+        NSBonjourServices: [_courtmon._tcp]
         NSCameraUsageDescription: "Камера нужна, чтобы отсканировать QR-код подключения из программы на компьютере."
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

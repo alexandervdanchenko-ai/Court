@@ -1018,6 +1018,25 @@ def cleanup_slots(rootp: Path, days=3):
 
 
 # ---------------------------------------------------------------- включение и цикл
+def enable_local(db, passphrase, name=""):
+    """Включить зашифрованную совместную работу без OneDrive для ручного Wi-Fi.
+
+    Общая папка и первичный файловый dump здесь не нужны: снимок создаёт
+    ``wifi_snapshot``, а записи телефона принимает локальный HTTPS. Переключение
+    на PC↔PC каналы позже использует тот же ``sync_node`` и ключ фирмы.
+    """
+    key = derive_key(passphrase)
+    if name:
+        db.set_setting("sync_name", name.strip())
+    db.set_setting("sync_key", base64.b64encode(key).decode("ascii"))
+    db.set_setting("sync_channel", "wifi")
+    install(db.conn)
+    _set_flag(db.conn, "on", 1)
+    node_id(db)
+    db.conn.commit()
+    return {"exported": 0, "applied": 0}
+
+
 def enable(db, folder, passphrase, name=""):
     """Включить синхронизацию на этом компьютере (проверка фразы, служебные таблицы, первая выгрузка)."""
     key = derive_key(passphrase)

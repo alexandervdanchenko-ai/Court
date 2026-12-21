@@ -310,6 +310,13 @@ class SettingsTab(QWidget):
         self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
         self.mobile_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен календаря)")
         f11.addRow("Токен для iPhone:", self.mobile_token)
+        self.wifi_on = QCheckBox("Прямое подключение iPhone по Wi-Fi: локальный HTTPS, одноразовый QR и Bonjour; "
+                                 "интернет для обмена с этим телефоном не нужен")
+        self.wifi_on.setChecked(db.get_setting("wifi_enabled", "0") == "1")
+        f11.addRow("", self.wifi_on)
+        self.b_wifi_pairs = QPushButton("Сопряжённые телефоны…"); self.b_wifi_pairs.clicked.connect(self.wifi_pairs)
+        wb = QHBoxLayout(); wb.addWidget(self.b_wifi_pairs); wb.addStretch()
+        f11.addRow("Wi-Fi:", wb)
         self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
         f11.addRow("Состояние:", self.sync_info)
         hint = QLabel("Дела, события, сроки, группы, планы к заседаниям, обращения и общие настройки передаются через "
@@ -763,11 +770,33 @@ class SettingsTab(QWidget):
                         f"{escape(st['pending_notice'])}</span>")
         self.sync_info.setText("<br>".join(rows))
 
+    def _wifi_save(self):
+        """Сохранить явный выбор Wi-Fi, не отключая существующий PC↔PC канал."""
+        from . import sync as SY
+        on = self.wifi_on.isChecked()
+        self.db.set_setting("wifi_enabled", "1" if on else "0")
+        mode = (self.db.get_setting("sync_channel", "") or "").strip().lower()
+        if on:
+            if mode == "relay" or (mode not in ("auto", "wifi") and self.sync_dir.text().strip()):
+                self.db.set_setting("sync_channel", "auto")
+            elif mode not in ("auto", "wifi"):
+                self.db.set_setting("sync_channel", "wifi")
+        else:
+            stop = getattr(self.svc, "wifi_stop", None)
+            if stop is not None:
+                stop()
+            if mode == "wifi":
+                self.db.set_setting("sync_channel", "")
+                if not self.sync_dir.text().strip():
+                    SY.disable(self.db)
+
     def sync_enable(self):
         from . import sync as SY
         folder = self.sync_dir.text().strip()
-        if not folder:
-            QMessageBox.warning(self, "Совместная работа", "Укажите общую папку (в OneDrive)."); return
+        local_only = self.wifi_on.isChecked() and not folder
+        if not folder and not local_only:
+            QMessageBox.warning(self, "Совместная работа", "Укажите общую папку (в OneDrive) или включите прямой Wi-Fi.")
+            return
         if QMessageBox.question(self, "Совместная работа",
                                 "Данные этого компьютера будут объединены с данными других подключённых компьютеров "
                                 "(одинаковые дела объединяются по ссылке на карточку дела). Перед подключением "
@@ -781,7 +810,18 @@ class SettingsTab(QWidget):
                                     "Подключить без резервной копии?") != QMessageBox.Yes:
                 return
         try:
-            r = SY.enable(self.db, folder, self.sync_pass.text(), self.sync_name.text())
+            old_key = self.db.get_setting("sync_key", "")
+            if local_only:
+                r = SY.enable_local(self.db, self.sync_pass.text(), self.sync_name.text())
+            else:
+                r = SY.enable(self.db, folder, self.sync_pass.text(), self.sync_name.text())
+            self._wifi_save()
+            if self.wifi_on.isChecked():
+                self.svc.wifi_apply()
+            if old_key and old_key != self.db.get_setting("sync_key", ""):
+                revoke_all = getattr(self.svc, "wifi_revoke_all", None)
+                if revoke_all is not None:
+                    revoke_all()
         except Exception as ex:  # noqa
             QMessageBox.warning(self, "Совместная работа", str(ex)); return
         self.sync_pass.clear()
@@ -794,17 +834,23 @@ class SettingsTab(QWidget):
         """Код подключения приложения для iPhone (QR-код и текст)."""
         from . import mobile, sync as SY
         if not SY.enabled(self.db):
-            QMessageBox.information(self, "Приложение для iPhone", "Сначала подключите этот компьютер к совместной работе "
-                                    "(общая папка в OneDrive и парольная фраза) — телефон работает через ту же папку.")
+            QMessageBox.information(self, "Приложение для iPhone", "Сначала подключите этот компьютер к совместной работе: "
+                                    "по прямому Wi-Fi или через общую папку OneDrive с одинаковой парольной фразой.")
+            return
+        self._wifi_save()
+        if not SY.enabled(self.db):
+            QMessageBox.information(self, "Приложение для iPhone", "Совместная работа отключена. Включите Wi-Fi или укажите OneDrive.")
             return
         self.db.set_setting("mobile_gist_enabled", "1" if self.mobile_gist.isChecked() else "0")
         self.db.set_setting("mobile_token", self.mobile_token.text().strip())
         self.db.set_setting("mobile_gist_error", "")
         try:
+            if self.wifi_on.isChecked():
+                self.svc.wifi_apply()
             mobile.publish(self.db, force=True)
             if self.mobile_gist.isChecked() and self.db.get_setting("mobile_gist_error", ""):
                 raise RuntimeError("Канал через интернет не включён: " + self.db.get_setting("mobile_gist_error", ""))
-            code = mobile.pair_code(self.db)
+            code = self.svc.wifi_pair_code() if self.wifi_on.isChecked() else mobile.pair_code(self.db)
         except Exception as ex:  # noqa
             QMessageBox.warning(self, "Приложение для iPhone", str(ex)); return
         from PySide6.QtGui import QImage, QPixmap, QColor
@@ -821,17 +867,60 @@ class SettingsTab(QWidget):
                             img.setPixelColor(x * scale + dx, y * scale + dy, QColor("black"))
         d = QDialog(self); d.setWindowTitle("Подключить iPhone")
         lay = QVBoxLayout(d)
-        info = QLabel("1. На iPhone в приложении «Мониторинг дел» выберите общую папку синхронизации в OneDrive "
-                      f"(папка «{SY.DIR_NAME}» внутри «{self.db.get_setting('sync_dir', '')}»).\n"
-                      "2. Отсканируйте этот QR-код камерой из приложения (или вставьте код ниже).\n"
-                      "Если включён канал через интернет, папку на телефоне можно не выбирать.\n\n"
-                      "Код — это ключ шифрования ваших данных: не пересылайте его посторонним.")
+        if self.wifi_on.isChecked():
+            help_text = ("1. Подключите iPhone и этот компьютер к одной частной сети Wi-Fi.\n"
+                         "2. В приложении «Мониторинг дел» отсканируйте QR-код или вставьте код ниже.\n"
+                         "3. Код действует 5 минут и одну привязку; OneDrive и интернет для обмена не нужны.\n\n"
+                         "Код содержит ключ шифрования и одноразовый секрет: не пересылайте его посторонним.")
+        else:
+            help_text = ("1. На iPhone в приложении «Мониторинг дел» выберите общую папку синхронизации в OneDrive "
+                         f"(папка «{SY.DIR_NAME}» внутри «{self.db.get_setting('sync_dir', '')}»).\n"
+                         "2. Отсканируйте этот QR-код камерой из приложения (или вставьте код ниже).\n"
+                         "Если включён канал через интернет, папку на телефоне можно не выбирать.\n\n"
+                         "Код — это ключ шифрования ваших данных: не пересылайте его посторонним.")
+        info = QLabel(help_text)
         info.setWordWrap(True)
         pic = QLabel(); pic.setPixmap(QPixmap.fromImage(img)); pic.setAlignment(Qt.AlignCenter)
         txt = QLineEdit(code); txt.setReadOnly(True)
         lay.addWidget(info); lay.addWidget(pic); lay.addWidget(txt)
         from .ui_windows import show_window
         show_window(d, key=("pair_iphone",))
+
+    def wifi_pairs(self):
+        """Список локальных сопряжений; токены и их хеши никогда не показываются."""
+        try:
+            items = self.svc.wifi_pairs()
+        except Exception as ex:  # noqa
+            QMessageBox.warning(self, "Wi-Fi", str(ex)); return
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+        d = QDialog(self); d.setWindowTitle("Сопряжённые телефоны по Wi-Fi")
+        lay = QVBoxLayout(d)
+        if not items:
+            lay.addWidget(QLabel("Сопряжённых телефонов нет. Нажмите «Подключить iPhone…» и покажите новый QR."))
+        for item in items:
+            row = QHBoxLayout()
+            node = str(item.get("node", ""))
+            name = str(item.get("name") or node)
+            created = str(item.get("created_at") or "")
+            row.addWidget(QLabel(f"{name} · {node}" + (f" · {created}" if created else "")), 1)
+            revoke = QPushButton("Отозвать")
+            def do_revoke(_checked=False, node_id=node, title=name):
+                if QMessageBox.question(self, "Wi-Fi", f"Отозвать доступ телефона «{title}»?\n"
+                                        "Данные на телефоне и компьютере сохранятся. Для повторного доступа нужен новый QR.") \
+                        != QMessageBox.Yes:
+                    return
+                try:
+                    self.svc.wifi_revoke(node_id)
+                except Exception as ex:  # noqa
+                    QMessageBox.warning(self, "Wi-Fi", str(ex)); return
+                d.accept()
+                self.wifi_pairs()
+            revoke.clicked.connect(do_revoke)
+            row.addWidget(revoke)
+            lay.addLayout(row)
+        close = QPushButton("Закрыть"); close.clicked.connect(d.accept); lay.addWidget(close)
+        from .ui_windows import show_window
+        show_window(d, key=("wifi_pairs",))
 
     def install_iphone(self):
         """Установка приложения для iPhone через xtool: свежая сборка из выпусков ios-buildN и установщик."""
@@ -849,6 +938,11 @@ class SettingsTab(QWidget):
                                 "в программе сохранятся, но изменения перестанут передаваться.") != QMessageBox.Yes:
             return
         SY.disable(self.db)
+        self.db.set_setting("wifi_enabled", "0")
+        self.wifi_on.setChecked(False)
+        stop = getattr(self.svc, "wifi_stop", None)
+        if stop is not None:
+            stop()
         self._sync_state()
 
     def _feed_save(self):
@@ -1412,6 +1506,12 @@ class SettingsTab(QWidget):
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
             self.db.set_setting(k, w.text().strip())
         self.db.set_setting("gh_token", self.gh_token.text().strip())
+        self._wifi_save()
+        if self.wifi_on.isChecked():
+            try:
+                self.svc.wifi_apply()
+            except Exception as ex:  # noqa — остальные настройки сохранены; порт не остаётся открытым
+                QMessageBox.warning(self, "Wi-Fi", str(ex))
         # блоки функций
         for name, cb in getattr(self, "block_checks", {}).items():
             BLK.set_block(self.db, name, cb.isChecked())

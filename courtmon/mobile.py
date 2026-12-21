@@ -191,17 +191,22 @@ def _publish_legacy(db, key, rootp, force):
 
 
 def _relay_peers(db):
-    """Фактически обработанные q телефона и других узлов, без создания relay-схемы."""
-    from . import relay_channel, relay_sync
-    if not relay_channel.selected(db):
+    """Фактически обработанные q в новых каналах, без файловых offsets и сетевых ACK."""
+    from . import relay_sync
+    mode = (db.get_setting("sync_channel", "") or "").strip().lower()
+    wifi = mode in ("auto", "wifi") and (db.get_setting("wifi_enabled", "0") or "0") == "1"
+    if mode not in ("auto", "relay") and not wifi:
         return {}
     exists = db.conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_cursors'"
     ).fetchone()
     if exists is None:
         return {}
+    # Канальные курсоры не смешиваются: подтверждением является непрерывный last_q,
+    # достигнутый хотя бы одним каналом. Нулевой q телефон не считает подтверждением.
     return {r["node_id"]: int(r["last_q"]) for r in _rows(
-        db, "SELECT node_id, last_q FROM relay_cursors WHERE channel = ?", (relay_sync.CHANNEL,))}
+        db, "SELECT node_id, MAX(last_q) AS last_q FROM relay_cursors WHERE channel IN (?,?) "
+            "AND last_q > 0 GROUP BY node_id", (relay_sync.CHANNEL, "wifi-journal-v2"))}
 
 
 def _publish_relay(db, key, rootp, force, transport, relay_retries):
@@ -251,46 +256,111 @@ def _publish_relay(db, key, rootp, force, transport, relay_retries):
     return result
 
 
+def _publish_wifi(db, key, rootp, force):
+    """Сохранить локальный v2-снимок без обращения к relay или интернету."""
+    from . import relay_channel, wifi_snapshot
+    item = wifi_snapshot.publish(db, key=key, force=force)
+    if item is None:
+        return None
+    db.set_setting("mobile_wifi_error", "")
+    if relay_channel.dual_write(db):
+        try:
+            return _write_legacy(db, rootp, item.node, item.payload, item.generated, item.digest)
+        except Exception as ex:  # noqa — локальный снимок уже сохранён и доступен по Wi-Fi
+            db.set_setting("mobile_relay_fallback_error", str(ex)[:300])
+    return True
+
+
 def publish(db, key=None, rootp=None, force=False, transport=None, relay_retries=None):
     """Выложить снимок, если данные изменились.
 
-    В прежнем режиме возвращает путь к файлу или None. При явном ``sync_channel=auto/relay``
-    сначала сохраняет точные байты в постоянную очередь; relay-only возвращает True после
-    подтверждения, fallback/dual-write — прежний путь. Дополнительные аргументы предназначены
-    для внедрения fake transport и ограничения retry в тестах.
+    Legacy остаётся неизменным до явного opt-in. Ручной ``wifi`` не требует общей
+    папки или relay; ``auto`` сначала обновляет локальный Wi-Fi-снимок, затем
+    сохраняет прежнее поведение relay для обмена с остальными компьютерами.
     """
     from . import sync
     key = key or sync.key_of(db)
-    if (db.get_setting("sync_channel", "") or "").strip().lower() in ("auto", "relay"):
+    mode = (db.get_setting("sync_channel", "") or "").strip().lower()
+    wifi_result = None
+    wifi_active = False
+    if mode in ("auto", "wifi"):
+        from . import wifi_snapshot
+        if wifi_snapshot.enabled(db):
+            wifi_active = True
+            if rootp is None and mode == "wifi" and db.get_setting("sync_dual_write", "0") == "1":
+                rootp = sync.root(db)
+            wifi_result = _publish_wifi(db, key, rootp, force)
+            if mode == "wifi":
+                return wifi_result
+    if mode in ("auto", "relay"):
         from . import relay_channel
         if relay_channel.ready(db, transport):
             return _publish_relay(db, key, rootp, force, transport, relay_retries)
+        if wifi_active:
+            return wifi_result
     return _publish_legacy(db, key, rootp, force)
 
 
-def pair_code(db):
-    """Код для подключения телефона: ключ шифрования (производный от парольной фразы) в виде ссылки для QR-кода;
-    при включённом канале через интернет — также gist и токен для записи правок телефона. При полностью
-    настроенном явном relay добавляются v2, адрес сервера и ключ активации; install_id телефон создаёт сам."""
+def relay_bootstrap(db, wifi=False):
+    """Проверенные реквизиты первичной активации для QR; без сетевого запроса."""
+    from urllib.parse import urlsplit
+    from . import license as LIC, relay_channel
+    server = (db.get_setting(LIC.SETTING_SERVER, "") or "").strip().rstrip("/")
+    activation = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
+    try:
+        parsed = urlsplit(server)
+        _ = parsed.port
+        valid = (parsed.scheme == "https" and bool(parsed.hostname) and
+                 parsed.username is None and parsed.password is None and
+                 not parsed.query and not parsed.fragment)
+    except ValueError:
+        valid = False
+    if LIC.enabled(db) and valid and activation and (relay_channel.selected(db) or wifi):
+        return {"r": server, "a": activation}
+    return {}
+
+
+def pair_code(db, wifi=None):
+    """Код подключения телефона; Wi-Fi-параметры добавляются только после запуска pairing.
+
+    ``wifi`` — временный словарь ``{url,code,fp,node}`` от локального сервера.
+    Секретный код не сохраняется этим модулем и не включается в диагностику.
+    """
     from urllib.parse import quote, urlsplit
-    from . import license as LIC, mobile_gist, relay_channel, sync
+    from . import mobile_gist, sync
     key = sync.key_of(db)
     code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
         code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
-    if relay_channel.selected(db) and LIC.enabled(db):
-        server = (db.get_setting(LIC.SETTING_SERVER, "") or "").strip().rstrip("/")
-        activation = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
+    bootstrap = relay_bootstrap(db, wifi=wifi is not None)
+    if bootstrap:
+        code += f"&v=2&r={quote(bootstrap['r'], safe='')}&a={quote(bootstrap['a'], safe='')}"
+    if wifi is not None:
+        import ipaddress
+        import re
         try:
-            parsed = urlsplit(server)
-            _ = parsed.port                         # проверка синтаксиса и диапазона порта
-            valid_server = (parsed.scheme == "https" and bool(parsed.hostname) and
-                            parsed.username is None and parsed.password is None and
-                            not parsed.query and not parsed.fragment)
-        except ValueError:
-            valid_server = False
-        if valid_server and activation:
-            code += f"&v=2&r={quote(server, safe='')}&a={quote(activation, safe='')}"
+            h = str(wifi["url"]).rstrip("/")
+            one_time = str(wifi["code"])
+            fingerprint = str(wifi["fp"]).lower()
+            node = str(wifi["node"])
+            parsed = urlsplit(h)
+            port = parsed.port
+            address = ipaddress.ip_address(parsed.hostname or "")
+            valid_host = (parsed.scheme == "https" and port is not None and
+                          parsed.path in ("", "/") and not parsed.query and not parsed.fragment and
+                          parsed.username is None and parsed.password is None and
+                          address.is_private and not address.is_unspecified and not address.is_multicast)
+            raw_code = base64.urlsafe_b64decode(one_time + "=" * (-len(one_time) % 4))
+            valid_code = len(raw_code) >= 16 and re.fullmatch(r"[A-Za-z0-9_-]+", one_time) is not None
+        except (KeyError, ValueError, TypeError):
+            raise ValueError("Некорректные параметры локального Wi-Fi pairing.") from None
+        if not valid_host or not valid_code or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None or \
+                re.fullmatch(r"[A-Za-z0-9_-]{3,40}", node) is None:
+            raise ValueError("Некорректные параметры локального Wi-Fi pairing.")
+        if not bootstrap:
+            code += "&v=2"
+        code += (f"&h={quote(h, safe='')}&o={quote(one_time, safe='')}"
+                 f"&fp={fingerprint}&n={quote(node, safe='')}")
     return code
 
 
