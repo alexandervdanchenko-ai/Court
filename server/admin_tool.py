@@ -24,11 +24,17 @@ def _store():
 def cmd_new_firm(args):
     st = _store()
     blocks = [b.strip() for b in (args.blocks or "").split(",") if b.strip()]
-    firm_id = st.create_firm(args.name, blocks=blocks or None, seats=args.seats, days=args.days)
+    firm_id = st.create_firm(args.name, blocks=blocks or None, seats=args.seats, days=args.days,
+                             lock_mode=args.lock_mode, period_days=args.period_days, price=args.price)
     key = st.issue_key(firm_id)
     firm = st.firm(firm_id)
+    tariff = json.loads(firm["tariff"])
     print(f"Фирма создана: id={firm_id}, «{args.name}»")
-    print(f"Тариф: блоки={blocks or 'все'}, рабочих мест={args.seats}; оплачено до {firm['paid_until']} (UTC)")
+    print(f"Тариф: блоки={blocks or 'все'}, рабочих мест={args.seats}, "
+          f"период={tariff['period_days']} дн., цена={tariff.get('price') or 'не задана'}; "
+          f"оплачено до {firm['paid_until']} (UTC)")
+    print(f"Режим блокировки при неоплате: {firm['lock_mode']} "
+          f"({'полная' if firm['lock_mode'] == 'hard' else 'только фоновые функции'})")
     print(f"Ключ активации (выдать фирме):\n{key}")
 
 
@@ -58,17 +64,48 @@ def cmd_status(args):
     print(f"Статус фирмы id={args.firm_id}: {args.value}")
 
 
+def cmd_lock_mode(args):
+    st = _store()
+    if not st.firm(args.firm_id):
+        sys.exit(f"Фирма id={args.firm_id} не найдена")
+    st.set_lock_mode(args.firm_id, args.value)
+    print(f"Режим блокировки фирмы id={args.firm_id}: {args.value} "
+          f"({'полная' if args.value == 'hard' else 'только фоновые функции'})")
+
+
 def cmd_firms(args):
     for f in _store().firms():
-        print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} тариф={f['tariff']}")
+        tariff = json.loads(f["tariff"] or "{}")
+        print(f"id={f['id']} «{f['name']}» статус={f['status']} до={f['paid_until']} "
+              f"блокировка={f.get('lock_mode', 'soft')} период={tariff.get('period_days', 30)} дн. "
+              f"цена={tariff.get('price') or 'не задана'} тариф={f['tariff']}")
 
 
 def cmd_installs(args):
     st = _store()
+    roles = st.get_roles(args.firm_id) or {}
+    backup = roles.get("backup") or []
     for i in st.installations(args.firm_id):
-        print(f"{i['install_id']} место, активир.={i['activated_at']} последний раз={i['last_seen']} "
+        if i["install_id"] == roles.get("primary"):
+            role = "primary"
+        elif i["install_id"] in backup:
+            role = f"резерв {backup.index(i['install_id']) + 1}"
+        else:
+            role = "без назначенной роли"
+        print(f"{i['install_id']} {role}, активир.={i['activated_at']} последний раз={i['last_seen']} "
               f"машина={i['machine_info']}")
     print(f"Использовано рабочих мест: {st.seats_used(args.firm_id)}")
+
+
+def cmd_primary(args):
+    st = _store()
+    backup = [x.strip() for x in (args.backup or "").split(",") if x.strip()]
+    try:
+        st.set_primary(args.firm_id, args.install_id, backup)
+    except ValueError as ex:
+        sys.exit(str(ex))
+    print(f"Ведущий узел фирмы id={args.firm_id}: {args.install_id}")
+    print("Резерв по порядку: " + (", ".join(backup) if backup else "не назначен"))
 
 
 def cmd_logs(args):
@@ -95,7 +132,11 @@ def main():
     s = sub.add_parser("new-firm", help="создать фирму и выпустить ключ активации")
     s.add_argument("name"); s.add_argument("--seats", type=int, default=1)
     s.add_argument("--days", type=int, default=30)
+    s.add_argument("--period-days", type=int, default=30, help="период продления по оплате, дней")
+    s.add_argument("--price", help="ожидаемая сумма оплаты, например 1990.00")
     s.add_argument("--blocks", default="", help="разрешённые блоки через запятую (пусто - все)")
+    s.add_argument("--lock-mode", choices=["soft", "hard"], default="hard",
+                   help="режим при неоплате: hard - полная блокировка (по умолчанию), soft - только фоновые функции")
     s.set_defaults(func=cmd_new_firm)
 
     s = sub.add_parser("issue-key", help="выпустить ещё один ключ активации для фирмы")
@@ -110,10 +151,19 @@ def main():
     s.add_argument("firm_id", type=int); s.add_argument("value", choices=["active", "blocked"])
     s.set_defaults(func=cmd_status)
 
+    s = sub.add_parser("lock-mode", help="режим блокировки при неоплате (hard - полная / soft - мягкая)")
+    s.add_argument("firm_id", type=int); s.add_argument("value", choices=["soft", "hard"])
+    s.set_defaults(func=cmd_lock_mode)
+
     s = sub.add_parser("firms", help="список фирм"); s.set_defaults(func=cmd_firms)
 
-    s = sub.add_parser("installs", help="установки (рабочие места) фирмы")
+    s = sub.add_parser("installs", help="установки (рабочие места) и назначенные роли фирмы")
     s.add_argument("firm_id", type=int); s.set_defaults(func=cmd_installs)
+
+    s = sub.add_parser("primary", help="назначить ведущий узел и упорядоченный резерв")
+    s.add_argument("firm_id", type=int); s.add_argument("install_id")
+    s.add_argument("--backup", default="", help="резервные install_id через запятую, в порядке переключения")
+    s.set_defaults(func=cmd_primary)
 
     s = sub.add_parser("logs", help="журналы диагностики")
     s.add_argument("--firm-id", type=int, dest="firm_id", default=None)

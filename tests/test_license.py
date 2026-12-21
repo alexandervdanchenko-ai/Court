@@ -35,8 +35,8 @@ def _sign(payload):
     return json.dumps({"payload": payload, "sig": base64.b64encode(sig).decode("ascii")}, ensure_ascii=False)
 
 
-def _license(db, paid_until, status="active", tariff=None, install_id=None):
-    return {
+def _license(db, paid_until, status="active", tariff=None, install_id=None, lock_mode=None):
+    payload = {
         "format": "courtmon-license/1",
         "firm": "ООО Ромашка",
         "install_id": install_id if install_id is not None else LIC.install_id(db),
@@ -46,6 +46,9 @@ def _license(db, paid_until, status="active", tariff=None, install_id=None):
         "issued_at": _utc(_now()),
         "nonce": "0011223344556677",
     }
+    if lock_mode is not None:
+        payload["lock_mode"] = lock_mode
+    return payload
 
 
 @pytest.fixture()
@@ -121,6 +124,92 @@ def test_tariff_limits_blocks(db):
                                          tariff={"blocks": ["civil"], "seats": 1})))
     assert block_enabled(db, "civil") is True
     assert block_enabled(db, "ai") is False       # тариф не включает блок «ИИ-помощник»
+
+
+# ------------------------------------------------------------- (5) режим блокировки soft/hard (К1)
+def _expired(db, **kw):
+    """Применить лицензию с истёкшим оплаченным периодом и льготой (доступ заблокирован)."""
+    db.set_setting(LIC.SETTING_ENABLED, "1")
+    blob = _sign(_license(db, paid_until=_utc(_now() - timedelta(days=LIC.GRACE_DAYS + 1)), **kw))
+    ok, _ = LIC.apply_license(db, blob)
+    assert ok
+
+
+def test_lock_mode_default_soft(db):
+    _expired(db)                                # лицензия режим не задаёт, локальной настройки нет
+    assert LIC.is_blocked(db) is True
+    assert LIC.lock_mode(db) == "soft"          # прежнее (мягкое) поведение по умолчанию
+    assert LIC.hard_locked(db) is False
+    assert LIC.view_export_allowed(db) is True
+    assert LIC.ui_allowed(db) is True
+
+
+def test_hard_lock_from_signed_license(db):
+    _expired(db, lock_mode="hard")              # владелец задал жёсткую блокировку в подписанной лицензии
+    assert LIC.lock_mode(db) == "hard"
+    assert LIC.hard_locked(db) is True
+    assert LIC.view_export_allowed(db) is False  # интерфейс закрыт до оплаты
+    assert LIC.ui_allowed(db) is False
+    info = LIC.block_details(db)
+    assert info["hard_locked"] is True and info["reason"] == "expired"
+    assert info["firm"] == "ООО Ромашка" and info["paid_until"]
+    assert "Оплаченный период" in info["reason_text"]
+
+
+def test_local_soft_cannot_weaken_server_hard(db):
+    _expired(db, lock_mode="hard")
+    db.set_setting(LIC.SETTING_LOCK_MODE, "soft")   # локальная настройка НЕ смягчает режим владельца
+    assert LIC.lock_mode(db) == "hard"
+    assert LIC.hard_locked(db) is True
+
+
+def test_local_hard_mode_when_license_silent(db):
+    _expired(db)                                # лицензия режим не задаёт (старый формат)
+    db.set_setting(LIC.SETTING_LOCK_MODE, "hard")
+    assert LIC.lock_mode(db) == "hard"
+    assert LIC.hard_locked(db) is True
+
+
+def test_local_hard_can_strengthen_server_soft(db):
+    _expired(db, lock_mode="soft")
+    db.set_setting(LIC.SETTING_LOCK_MODE, "hard")   # усилить локально можно, смягчить - нельзя
+    assert LIC.lock_mode(db) == "hard"
+
+
+def test_hard_mode_does_not_block_active_subscription(db):
+    db.set_setting(LIC.SETTING_ENABLED, "1")
+    db.set_setting(LIC.SETTING_LOCK_MODE, "hard")
+    LIC.apply_license(db, _sign(_license(db, paid_until=_utc(_now() + timedelta(days=10)), lock_mode="hard")))
+    assert LIC.is_blocked(db) is False
+    assert LIC.hard_locked(db) is False          # активная подписка - никакой блокировки
+    assert LIC.ui_allowed(db) is True
+
+
+def test_disabled_never_hard_locked(db):
+    db.set_setting(LIC.SETTING_LOCK_MODE, "hard")
+    assert LIC.enabled(db) is False
+    assert LIC.hard_locked(db) is False          # выключенный механизм ничего не блокирует
+    assert LIC.ui_allowed(db) is True
+
+
+def test_tampered_blob_does_not_weaken_hard_mode(db):
+    _expired(db, lock_mode="hard")
+    # порча кэша лицензии (попытка обхода): подпись перестаёт сходиться, но режим владельца сохраняется
+    db.conn.execute("UPDATE license_state SET blob = '{\"payload\": {}, \"sig\": \"\"}' WHERE id = 1")
+    db.conn.commit()
+    assert LIC.is_blocked(db) is True
+    assert LIC.server_lock_mode(db) == "hard"    # последний действительный режим владельца
+    assert LIC.hard_locked(db) is True
+
+
+def test_unlock_by_new_license_restores_access(db):
+    _expired(db, lock_mode="hard")
+    assert LIC.hard_locked(db) is True
+    ok, _ = LIC.apply_license(db, _sign(_license(db, paid_until=_utc(_now() + timedelta(days=30)),
+                                                 lock_mode="hard")))
+    assert ok
+    assert LIC.hard_locked(db) is False          # оплата -> обычная работа, данные на месте
+    assert LIC.ui_allowed(db) is True
 
 
 # ------------------------------------------------------------- (4) шифрование обратимо + резервная копия

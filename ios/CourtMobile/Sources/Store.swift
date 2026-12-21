@@ -28,6 +28,7 @@ final class Store: ObservableObject {
     @Published private(set) var folderURL: URL?
     @Published private(set) var key: SyncKey?
     @Published private(set) var gist: String?
+    @Published private(set) var licenseInfo: LicenseInfo?
     private(set) var gistToken: String?
     private var base: Snapshot?
     static let shared = Store()
@@ -37,6 +38,12 @@ final class Store: ObservableObject {
 
     var configured: Bool { key != nil && (folderURL != nil || gist != nil) }
     var transport: String { folderURL != nil ? "OneDrive" : gist != nil ? "интернет (gist)" : "—" }
+    var licenseLocked: Bool {
+        guard let info = licenseInfo else { return false }
+        return License.isLocked(info: info, now: Date())
+    }
+    var hardLocked: Bool { licenseLocked && licenseInfo?.lockMode == "hard" }
+    var softLocked: Bool { licenseLocked && licenseInfo?.lockMode == "soft" }
 
     init() {
         if let n = defaults.string(forKey: "node") {
@@ -83,7 +90,7 @@ final class Store: ObservableObject {
     func reset() {
         defaults.removeObject(forKey: "folder")
         Keychain.delete("pair")
-        folderURL = nil; key = nil; gist = nil; gistToken = nil; snapshot = nil; base = nil
+        folderURL = nil; key = nil; gist = nil; gistToken = nil; snapshot = nil; base = nil; licenseInfo = nil
     }
 
     // MARK: загрузка снимка
@@ -92,7 +99,7 @@ final class Store: ObservableObject {
         loading = true
         defer { loading = false }
         let folder = folderURL, gist = gist, token = gistToken
-        var snaps: [Snapshot] = []
+        var snaps: [MobileSnapshot] = []
         var errors: [String] = []
         if let folder = folder {
             do {
@@ -104,19 +111,20 @@ final class Store: ObservableObject {
                 snaps.append(try await GistChannel.readSnapshot(gist: gist, token: token, key: key))
             } catch { errors.append("Интернет: \(error.localizedDescription)") }
         }
-        guard let snap = snaps.max(by: { $0.generated < $1.generated }) else {
+        guard let snap = snaps.max(by: { $0.snapshot.generated < $1.snapshot.generated }) else {
             error = errors.joined(separator: "\n")
             return
         }
-        base = snap
-        prunePending(snap)
-        snapshot = overlay(snap)
+        base = snap.snapshot
+        licenseInfo = snap.license
+        prunePending(snap.snapshot)
+        snapshot = overlay(snap.snapshot)
         lastLoaded = Date()
         error = nil
         Reminders.schedule(snapshot)
     }
 
-    nonisolated static func readLatest(folder: URL, key: SyncKey) throws -> Snapshot {
+    nonisolated static func readLatest(folder: URL, key: SyncKey) throws -> MobileSnapshot {
         let dir = folder.appendingPathComponent("mobile", isDirectory: true)
         var files: [URL] = []
         var coordError: NSError?
@@ -124,7 +132,7 @@ final class Store: ObservableObject {
             files = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey]))?
                 .filter { $0.lastPathComponent.hasPrefix("snapshot-") } ?? []
         }
-        var best: Snapshot?
+        var best: MobileSnapshot?
         var lastError: Error = CoreError.noSnapshot
         for f in files {
             var data: Data?
@@ -133,8 +141,8 @@ final class Store: ObservableObject {
             }
             guard let d = data else { continue }
             do {
-                let s = try decodeSnapshot(d, key: key)
-                if best == nil || s.generated > best!.generated { best = s }
+                let s = try decodeMobileSnapshot(d, key: key)
+                if best == nil || s.snapshot.generated > best!.snapshot.generated { best = s }
             } catch {
                 lastError = error
             }

@@ -21,6 +21,7 @@ server/
   admincenter/
     __init__.py      фабрика приложения
     app.py           эндпоинты (Flask)
+    yookassa.py      проверка платежа повторным запросом к API ЮKassa
     storage.py       хранилище (SQLite): фирмы, ключи, установки, оплаты, журналы
     keys.py          подпись лицензий (Ed25519)
   keys/
@@ -30,12 +31,15 @@ server/
   run.py             запуск (разработка) и объект WSGI для gunicorn
   requirements.txt
   tests/test_server.py
+  tests/test_yookassa.py
 ```
 
 ## Хранилище (SQLite)
 
-- `firms` - фирма-клиент: наименование, тариф (`{"blocks": [...], "seats": N}`), оплачено до (`paid_until`),
-  статус (`active`/`blocked`).
+- `firms` - фирма-клиент: наименование, тариф (`{"blocks": [...], "seats": N, "period_days": 30,
+  "price": "1990.00"}`; цена необязательна), оплачено до (`paid_until`), статус (`active`/`blocked`),
+  режим блокировки при неоплате (`lock_mode`: `hard` - полная, по умолчанию для новых фирм; `soft` - только
+  фоновые функции, просмотр дел остаётся).
 - `activation_keys` - ключи активации (не менее 50 символов разного регистра), привязаны к фирме.
 - `installations` - установки (рабочие места) на конкретных компьютерах; их число ограничено тарифом.
 - `payments` - учтённые оплаты (идемпотентно по `provider`+`ext_id`).
@@ -47,25 +51,40 @@ server/
   лимит рабочих мест; привязывает установку; возвращает `{license}` - подписанную лицензию.
 - `POST /api/license` - `{key, install_id}`. Возвращает свежую подписанную лицензию (срок, тариф, статус).
 - `POST /api/webhook/payment` - webhook платёжного сервиса. Принимается только с верной подписью
-  HMAC-SHA256 (заголовок `X-Signature`, общий секрет `WEBHOOK_SECRET`). Продлевает оплаченный период.
+  HMAC-SHA256 (заголовок `X-Signature`, общий секрет `WEBHOOK_SECRET`). Фирма определяется в порядке приоритета:
+  `metadata.firm_id`, `firm_id`, `key`. Период продления берётся из `tariff.period_days`; параметр webhook
+  `period_days` используется только для старого тарифа без этого поля. Если заданы `tariff.price` и `amount`,
+  суммы сравниваются как `Decimal` с точностью до копеек. Несовпадение - HTTP 400 без продления и записи платежа.
+- `POST /api/webhook/yookassa` - уведомления ЮKassa. Для `payment.succeeded` сервер повторно запрашивает платёж
+  `GET https://api.yookassa.ru/v3/payments/{id}` с Basic-авторизацией (`YOOKASSA_SHOP_ID` /
+  `YOOKASSA_SECRET_KEY`, таймаут 12 секунд). Статус, сумма и `metadata.firm_id` берутся только из ответа API.
+  Проверка суммы и периода общая с обычным webhook; платёж записывается как `provider="yookassa"`, `ext_id=id`.
+  Без секретов - HTTP 503, при ошибке сети/API - HTTP 502, в обоих случаях без продления. Другие события и
+  неуспешный статус платежа возвращают HTTP 200 с `ignored` и не продлевают подписку.
 - `POST /api/diag` - приём журналов диагностики; данные дополнительно обезличиваются на сервере.
+
+Оба webhook идемпотентны по паре `provider`+`ext_id`. Отклонённый платёж не записывается и поэтому не мешает
+позднее принять корректное уведомление с тем же `ext_id`.
 
 Лицензия подписывается закрытым ключом Ed25519 сервера; программа-клиент проверяет подпись встроенным открытым
 ключом (`courtmon/license.py`, `SERVER_PUBLIC_KEY_PEM`). Правка срока или тарифа без закрытого ключа невозможна -
-подпись перестаёт сходиться.
+подпись перестаёт сходиться. В лицензию входит и режим блокировки `lock_mode`: на клиенте он не смягчается
+локальной настройкой, а повреждение кэша лицензии не превращает `hard` в `soft` (последний действительный режим
+запоминается).
 
 ## Инструмент владельца
 
 ```
-python admin_tool.py new-firm "ООО Ромашка" --seats 3 --days 30 --blocks civil,writs,cards
+python admin_tool.py new-firm "ООО Ромашка" --seats 3 --days 30 --period-days 30 --price 1990.00 --blocks civil,writs,cards --lock-mode hard
 python admin_tool.py issue-key 1
 python admin_tool.py extend 1 30
 python admin_tool.py status 1 blocked
+python admin_tool.py lock-mode 1 soft    # мягкий режим: только фоновые функции, просмотр дел остаётся
 python admin_tool.py firms
 python admin_tool.py installs 1
 python admin_tool.py logs --firm-id 1
 python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для вставки в клиент
-python admin_tool.py sign-webhook '{"firm_id":1,"ext_id":"p1","period_days":30}' --secret <секрет>
+python admin_tool.py sign-webhook '{"firm_id":1,"ext_id":"p1","amount":"1990.00"}' --secret <секрет>
 ```
 
 ## Запуск локально (разработка)
@@ -119,6 +138,8 @@ Group=courtlic
 WorkingDirectory=/opt/courtlic
 Environment=ADMINCENTER_DB=/opt/courtlic/admincenter.db
 Environment=WEBHOOK_SECRET=<общий секрет с платёжным сервисом>
+Environment=YOOKASSA_SHOP_ID=<идентификатор магазина ЮKassa>
+Environment=YOOKASSA_SECRET_KEY=<секретный ключ API ЮKassa>
 Environment=LICENSE_PRIVATE_KEY=/opt/courtlic/keys/ed25519_private.pem
 ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
 Restart=always
@@ -163,6 +184,9 @@ nginx -t && systemctl reload nginx
 ## Безопасность
 
 - Закрытый ключ подписи - только на сервере, в репозиторий не попадает.
-- Webhook оплаты принимается только с верной подписью HMAC-SHA256.
+- Webhook оплаты принимается только с верной подписью HMAC-SHA256; для ЮKassa платёж дополнительно запрашивается
+  у API с Basic-авторизацией, а тело уведомления не служит источником суммы, статуса или привязки к фирме.
+- Период продления задаётся тарифом, сумма сверяется с его ценой; отклонённая оплата не меняет подписку и не
+  создаёт запись идемпотентности.
 - В журналы диагностики не принимаются пароли и персональные данные (обезличивание на клиенте и на сервере).
 - Удалённого выполнения команд на компьютере клиента нет: сервис только выдаёт лицензии и принимает данные.

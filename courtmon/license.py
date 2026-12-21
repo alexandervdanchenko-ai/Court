@@ -12,8 +12,13 @@
   правкой базы нельзя (подпись перестанет сходиться);
 * при недоступности сервера действует льготный период 5 дней (считается от последней успешной проверки и от
   конца оплаченного периода);
-* при истечении лицензия помечается «заблокировано»: фоновые функции (мониторинг, бот, веб, ИИ) не работают,
-  НО просмотр и выгрузка своих дел остаются доступны; данные и папки фирмы не удаляются;
+* при истечении лицензия помечается «заблокировано»: фоновые функции (мониторинг, бот, веб, ИИ) не работают.
+  Дальше действует режим блокировки lock_mode:
+  - «soft» (мягкий, по умолчанию для старых лицензий): просмотр и выгрузка своих дел остаются доступны;
+  - «hard» (жёсткий, коммерческие клиенты): интерфейс заменяется экраном активации/оплаты до разблокировки;
+* режим задаётся владельцем в ПОДПИСАННОЙ лицензии (поле lock_mode) и не смягчается локальной настройкой;
+  локальная настройка «license_lock_mode» действует только когда лицензия режим не задаёт;
+* данные и папки фирмы не удаляются ни при каком режиме;
 * разблокировка - вводом нового ключа активации (после оплаты) или успешной проверкой на сервере.
 """
 import base64
@@ -34,7 +39,11 @@ GRACE_DAYS = 5                 # льготный период при недос
 SETTING_ENABLED = "license_enabled"   # главный выключатель всего механизма (по умолчанию «0»)
 SETTING_KEY = "license_key"           # ключ активации фирмы (секрет, хранится через DPAPI)
 SETTING_SERVER = "license_server"     # адрес админ-центра, напр. https://license.example.ru
+SETTING_LOCK_MODE = "license_lock_mode"  # локальный режим по умолчанию (soft/hard), если лицензия режим не задаёт
+SETTING_SERVER_MODE = "license_lock_mode_server"  # последний режим из действительной лицензии (не смягчается порчей кэша)
 DEFAULT_SERVER = ""
+
+LOCK_MODES = ("soft", "hard")  # soft - фоновые функции выключаются, просмотр остаётся; hard - полная блокировка UI
 
 
 # ----------------------------------------------------------------- базовое состояние
@@ -113,7 +122,27 @@ def apply_license(db, blob: str):
     if payload.get("install_id") and payload["install_id"] != iid:
         return False, "Лицензия выдана для другой установки."
     save_state(db, payload, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
+    if payload.get("lock_mode") in LOCK_MODES:
+        # режим владельца «липкий»: повреждение кэша лицензии не смягчает жёсткую блокировку
+        db.set_setting(SETTING_SERVER_MODE, payload["lock_mode"])
     return True, "Лицензия принята."
+
+
+def _apply_response(db, res):
+    """Принять лицензию и необязательный документ роли из одного ответа сервера."""
+    ok, message = apply_license(db, res["license"] if isinstance(res["license"], str)
+                                else json.dumps(res["license"], ensure_ascii=False))
+    if not ok:
+        return ok, message
+    from . import role
+    if res.get("role"):
+        role_ok, role_message = role.apply(db, res["role"])
+        if not role_ok:
+            role.clear(db)             # недействительный документ не заменяет автовыборы
+            return True, message + " " + role_message + " Используются автоматические выборы."
+    else:
+        role.clear(db)                 # администратор снял назначение: возврат к автовыборам
+    return True, message
 
 
 # ----------------------------------------------------------------- время
@@ -136,36 +165,84 @@ def _parse_dt(s):
 
 
 # ----------------------------------------------------------------- главная логика: заблокировано ли
-def is_blocked(db) -> bool:
-    """Заблокированы ли фоновые функции. ВСЕГДА False, пока механизм выключен (поведение не меняется)."""
+def _evaluate(db):
+    """Единая оценка состояния. Возвращает (заблокировано, причина, полезная часть лицензии или None).
+    Причины: not_activated, invalid_signature, other_install, server_blocked, no_paid_until, expired, "" (не
+    заблокировано). ВСЕГДА (False, "", None), пока механизм выключен (поведение не меняется)."""
     if not enabled(db):
-        return False
+        return False, "", None
     st = _load_state(db)
     blob = st.get("blob")
     if not blob:
-        return True                       # включено, но не активировано
+        return True, "not_activated", None    # включено, но не активировано
     payload = verify_blob(blob)
     if payload is None:
-        return True                       # подпись не сходится (повреждение или подделка)
+        return True, "invalid_signature", None  # подпись не сходится (повреждение или подделка)
     if payload.get("install_id") and payload["install_id"] != install_id(db):
-        return True                       # лицензия для другой установки
+        return True, "other_install", payload   # лицензия для другой установки
     if payload.get("status") == "blocked":
-        return True
+        return True, "server_blocked", payload
     paid = _parse_dt(payload.get("paid_until"))
     if paid is None:
-        return True
+        return True, "no_paid_until", payload
     now = _utcnow()
     if now <= paid:
-        return False                      # оплаченный период не истёк
+        return False, "", payload             # оплаченный период не истёк
     # период истёк: действует льготный период (в т.ч. на случай недоступности сервера)
     if now <= paid + timedelta(days=GRACE_DAYS):
-        return False
-    return True
+        return False, "", payload
+    return True, "expired", payload
+
+
+def is_blocked(db) -> bool:
+    """Заблокированы ли фоновые функции. ВСЕГДА False, пока механизм выключен (поведение не меняется)."""
+    return _evaluate(db)[0]
+
+
+# ----------------------------------------------------------------- режим блокировки (soft/hard)
+def server_lock_mode(db):
+    """Режим, заданный владельцем: «soft», «hard» или None (режим нигде не задан).
+
+    Источник - действительная подписанная лицензия; если она недоступна (повреждён кэш, нет связи) - последний
+    режим из ранее принятой действительной лицензии. Поэтому порча кэша базы не превращает «hard» в «soft»."""
+    payload = _evaluate(db)[2]
+    if payload and payload.get("lock_mode") in LOCK_MODES:
+        return payload["lock_mode"]
+    cached = db.get_setting(SETTING_SERVER_MODE, "") or ""
+    return cached if cached in LOCK_MODES else None
+
+
+def lock_mode(db) -> str:
+    """Режим блокировки: «soft» или «hard».
+
+    Режим из ПОДПИСАННОЙ лицензии (его задаёт владелец) имеет приоритет и не смягчается локальной настройкой:
+    при серверном «hard» локальный «soft» доступ не возвращает. Локальная настройка действует, только когда
+    лицензия режим не задаёт (старые лицензии). По умолчанию «soft» - прежнее поведение."""
+    local = db.get_setting(SETTING_LOCK_MODE, "soft") or "soft"
+    if local not in LOCK_MODES:
+        local = "soft"
+    server = server_lock_mode(db)
+    if server == "hard" or local == "hard":
+        return "hard"
+    return server or local
+
+
+def hard_locked(db) -> bool:
+    """Полная блокировка интерфейса: лицензирование включено, доступ заблокирован и режим «hard».
+    Пока механизм выключен - ВСЕГДА False (поведение программы не меняется)."""
+    blocked, _, _ = _evaluate(db)
+    return blocked and lock_mode(db) == "hard"
 
 
 def view_export_allowed(db) -> bool:
-    """Просмотр и выгрузка своих дел доступны всегда, в том числе при блокировке."""
-    return True
+    """Просмотр и выгрузка своих дел: при мягкой блокировке доступны всегда, при жёсткой - закрыты до оплаты.
+    Данные и папки дел не удаляются ни при каком режиме."""
+    return not hard_locked(db)
+
+
+def ui_allowed(db) -> bool:
+    """Доступен ли основной интерфейс программы (реестр, карточки, настройки)."""
+    return not hard_locked(db)
 
 
 def background_allowed(db) -> bool:
@@ -202,9 +279,36 @@ def status_text(db) -> str:
     paid = _parse_dt(payload.get("paid_until"))
     firm = payload.get("firm", "")
     if is_blocked(db):
+        if lock_mode(db) == "hard":
+            return f"Фирма «{firm}»: доступ к программе заблокирован (нет оплаты). Данные и документы сохранены."
         return f"Фирма «{firm}»: доступ заблокирован (нет оплаты). Просмотр и выгрузка дел доступны."
     end = paid.strftime("%d.%m.%Y") if paid else "?"
     return f"Фирма «{firm}»: подписка активна до {end}."
+
+
+def block_details(db) -> dict:
+    """Сведения для экрана блокировки и настроек: причина, фирма, конец оплаченного периода, режим.
+    Содержимое дел сюда не входит; ключ активации не возвращается."""
+    blocked, reason, payload = _evaluate(db)
+    payload = payload or {}
+    paid = _parse_dt(payload.get("paid_until"))
+    reasons = {
+        "not_activated": "Программа не активирована. Введите ключ активации фирмы.",
+        "invalid_signature": "Лицензия недействительна (подпись не сходится). Активируйте программу заново.",
+        "other_install": "Лицензия выдана для другого компьютера. Активируйте эту установку своим ключом.",
+        "server_blocked": "Подписка фирмы заблокирована. Обратитесь к разработчику или оплатите подписку.",
+        "no_paid_until": "В лицензии не указан оплаченный период. Обратитесь к разработчику.",
+        "expired": "Оплаченный период и льготные 5 дней истекли. Оплатите подписку, чтобы продолжить работу.",
+    }
+    return {
+        "blocked": blocked,
+        "reason": reason,
+        "reason_text": reasons.get(reason, ""),
+        "firm": payload.get("firm", ""),
+        "paid_until": paid.strftime("%d.%m.%Y") if paid else "",
+        "lock_mode": lock_mode(db),
+        "hard_locked": blocked and lock_mode(db) == "hard",
+    }
 
 
 # ----------------------------------------------------------------- связь с админ-центром (только когда включено)
@@ -235,7 +339,7 @@ def activate(db, key: str):
     if not blob:
         return False, res.get("error", "Сервер не выдал лицензию.")
     db.set_setting(SETTING_KEY, key.strip())
-    return apply_license(db, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
+    return _apply_response(db, res)
 
 
 def refresh(db):
@@ -253,7 +357,7 @@ def refresh(db):
     blob = res.get("license")
     if not blob:
         return False, res.get("error", "сервер не выдал лицензию")
-    return apply_license(db, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
+    return _apply_response(db, res)
 
 
 def _machine_info() -> str:

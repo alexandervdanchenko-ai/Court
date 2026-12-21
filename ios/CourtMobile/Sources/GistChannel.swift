@@ -24,7 +24,7 @@ enum GistChannel {
         return r
     }
 
-    static func readSnapshot(gist: String, token: String?, key: SyncKey) async throws -> Snapshot {
+    static func readSnapshot(gist: String, token: String?, key: SyncKey) async throws -> MobileSnapshot {
         let (data, resp) = try await URLSession.shared.data(for: request(api.appendingPathComponent(gist), token: token))
         guard (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -40,7 +40,7 @@ enum GistChannel {
         guard let blob = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw CoreError.badData("снимок в gist")
         }
-        return try decodeSnapshot(blob, key: key)
+        return try decodeMobileSnapshot(blob, key: key)
     }
 
     static func uploadJournal(gist: String, token: String?, node: String, file: URL) async throws {

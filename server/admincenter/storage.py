@@ -15,9 +15,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS firms (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL,
-    tariff     TEXT NOT NULL DEFAULT '{}',   -- JSON: {"blocks": [...], "seats": N}
+    tariff     TEXT NOT NULL DEFAULT '{}',   -- JSON: {"blocks": [...], "seats": N, "period_days": 30, "price": "1990.00"}
     paid_until TEXT,                          -- конец оплаченного периода (ISO, UTC)
     status     TEXT NOT NULL DEFAULT 'active',-- active / blocked
+    lock_mode  TEXT NOT NULL DEFAULT 'hard',  -- режим блокировки при неоплате: hard (полная) / soft (мягкая)
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activation_keys (
@@ -33,6 +34,12 @@ CREATE TABLE IF NOT EXISTS installations (
     machine_info TEXT,                         -- технические сведения (ОС, имя узла) - без персональных данных
     activated_at TEXT,
     last_seen    TEXT
+);
+CREATE TABLE IF NOT EXISTS node_roles (
+    firm_id      INTEGER PRIMARY KEY REFERENCES firms(id),
+    primary_install_id TEXT NOT NULL,          -- назначенный администратором ведущий install_id
+    backup       TEXT NOT NULL DEFAULT '[]',   -- упорядоченный JSON-массив резервных install_id
+    updated_at   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payments (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,11 +72,18 @@ def _iso(dt):
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
+LOCK_MODES = ("soft", "hard")
+
+
 def connect(path):
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    # миграция существующих баз: колонка режима блокировки (для старых фирм - «soft», их поведение не меняется)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(firms)")}
+    if "lock_mode" not in cols:
+        conn.execute("ALTER TABLE firms ADD COLUMN lock_mode TEXT NOT NULL DEFAULT 'soft'")
     conn.commit()
     return conn
 
@@ -98,12 +112,17 @@ class Storage:
         self.conn = connect(self.path)
 
     # ---- фирмы ----
-    def create_firm(self, name, blocks=None, seats=1, days=30):
-        tariff = json.dumps({"blocks": blocks or [], "seats": int(seats)}, ensure_ascii=False)
+    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None):
+        if lock_mode not in LOCK_MODES:
+            raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
+        tariff_data = {"blocks": blocks or [], "seats": int(seats), "period_days": int(period_days)}
+        if price is not None:
+            tariff_data["price"] = str(price)
+        tariff = json.dumps(tariff_data, ensure_ascii=False)
         paid_until = _iso(_utcnow() + timedelta(days=int(days)))
         cur = self.conn.execute(
-            "INSERT INTO firms(name, tariff, paid_until, status, created_at) VALUES (?,?,?,?,?)",
-            (name, tariff, paid_until, "active", _iso(_utcnow())))
+            "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, created_at) VALUES (?,?,?,?,?,?)",
+            (name, tariff, paid_until, "active", lock_mode, _iso(_utcnow())))
         self.conn.commit()
         return cur.lastrowid
 
@@ -116,6 +135,13 @@ class Storage:
 
     def set_status(self, firm_id, status):
         self.conn.execute("UPDATE firms SET status = ? WHERE id = ?", (status, firm_id))
+        self.conn.commit()
+
+    def set_lock_mode(self, firm_id, lock_mode):
+        """Режим блокировки при неоплате: hard - полная (коммерческие клиенты), soft - только фоновые функции."""
+        if lock_mode not in LOCK_MODES:
+            raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
+        self.conn.execute("UPDATE firms SET lock_mode = ? WHERE id = ?", (lock_mode, firm_id))
         self.conn.commit()
 
     def extend(self, firm_id, days):
@@ -175,6 +201,43 @@ class Storage:
     def touch_installation(self, install_id):
         self.conn.execute("UPDATE installations SET last_seen = ? WHERE install_id = ?", (_iso(_utcnow()), install_id))
         self.conn.commit()
+
+    # ---- назначенные роли узлов (К3) ----
+    def set_primary(self, firm_id, install_id, backup=None):
+        """Назначить ведущий узел фирмы и упорядоченный резерв. Все узлы должны принадлежать этой фирме."""
+        if not self.firm(firm_id):
+            raise ValueError(f"Фирма id={firm_id} не найдена")
+        primary = (install_id or "").strip()
+        backup = list(backup or [])
+        if not primary:
+            raise ValueError("Не указан ведущий узел")
+        if any(not isinstance(x, str) or not x.strip() for x in backup):
+            raise ValueError("Некорректный идентификатор резервного узла")
+        backup = [x.strip() for x in backup]
+        if primary in backup or len(set(backup)) != len(backup):
+            raise ValueError("Узел не должен повторяться в списке резерва")
+        known = {x["install_id"] for x in self.installations(firm_id)}
+        unknown = [x for x in [primary] + backup if x not in known]
+        if unknown:
+            raise ValueError("Узлы не принадлежат фирме или не активированы: " + ", ".join(unknown))
+        self.conn.execute(
+            "INSERT INTO node_roles(firm_id, primary_install_id, backup, updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(firm_id) DO UPDATE SET primary_install_id=excluded.primary_install_id, backup=excluded.backup, "
+            "updated_at=excluded.updated_at",
+            (firm_id, primary, json.dumps(backup, ensure_ascii=False), _iso(_utcnow())))
+        self.conn.commit()
+
+    def get_roles(self, firm_id):
+        """Роли фирмы: {'firm_id', 'primary', 'backup'} или None, если администратор их не назначал."""
+        row = self.conn.execute("SELECT * FROM node_roles WHERE firm_id = ?", (firm_id,)).fetchone()
+        if not row:
+            return None
+        try:
+            backup = json.loads(row["backup"] or "[]")
+        except (TypeError, ValueError):
+            backup = []
+        return {"firm_id": row["firm_id"], "primary": row["primary_install_id"],
+                "backup": backup if isinstance(backup, list) else []}
 
     # ---- оплаты ----
     def record_payment(self, firm_id, provider, ext_id, amount, period_days):

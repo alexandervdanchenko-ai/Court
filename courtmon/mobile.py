@@ -108,13 +108,19 @@ def build(db):
             for r in _rows(db, "SELECT * FROM remote_commands ORDER BY id DESC LIMIT 50")]
     from . import sync
     db.conn.commit()
-    return {"v": 1, "generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "app_version": __version__,
+    snap = {"v": 1, "generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "app_version": __version__,
             "node": sync.node_id(db), "node_name": sync.node_name(db),
             "categories": _categories(), "states": _states(),
             "groups": [{"g": _g(db, "case_groups", g["id"]), "name": g["name"]} for g in groups.values()],
             "cases": cases, "changes": changes, "gas": gas, "mos_lk": lk, "commands": cmds,
             # сколько байт журнала каждого узла (в том числе телефона) уже применено на этом компьютере
             "peers": {r["node"]: r["offset"] for r in _rows(db, "SELECT node, offset FROM sync_peers")}}
+    from . import license as LIC
+    if LIC.enabled(db):
+        row = db.conn.execute("SELECT blob FROM license_state WHERE id = 1").fetchone()
+        if row and row["blob"]:
+            snap["license"] = row["blob"]
+    return snap
 
 
 def _categories():
