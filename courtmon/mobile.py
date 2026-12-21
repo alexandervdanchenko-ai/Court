@@ -151,21 +151,17 @@ def unpack(key: bytes, blob: bytes):
     return json.loads(zlib.decompress(data, -15).decode("utf-8"))
 
 
-def publish(db, key=None, rootp=None, force=False):
-    """Выложить снимок, если данные изменились. Возвращает путь к файлу или None."""
-    from . import sync
-    key = key or sync.key_of(db)
-    rootp = rootp or sync.root(db)
-    snap = build(db)
+def _snapshot_digest(snap):
     body = dict(snap); body.pop("generated", None)
-    digest = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
-    if not force and db.get_setting("mobile_digest", "") == digest:
-        return None
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _write_legacy(db, rootp, node, blob, generated, digest):
+    """Прежняя запись того же ciphertext в OneDrive и, если включён, gist."""
     d = rootp / SNAP_DIR
     d.mkdir(parents=True, exist_ok=True)
-    target = d / f"snapshot-{sync.node_id(db)}.bin"
-    tmp = d / f".snapshot-{sync.node_id(db)}.tmp"
-    blob = pack(key, snap)
+    target = d / f"snapshot-{node}.bin"
+    tmp = d / f".snapshot-{node}.tmp"
     tmp.write_bytes(blob)
     os.replace(tmp, target)
     try:                                       # запасной канал через интернет
@@ -175,8 +171,81 @@ def publish(db, key=None, rootp=None, force=False):
     except Exception as ex:  # noqa — ошибка канала не мешает снимку в общей папке
         db.set_setting("mobile_gist_error", str(ex)[:300])
     db.set_setting("mobile_digest", digest)
-    db.set_setting("mobile_last", snap["generated"])
+    db.set_setting("mobile_last", generated)
     return target
+
+
+def _publish_legacy(db, key, rootp, force):
+    from . import sync
+    rootp = rootp or sync.root(db)
+    snap = build(db)
+    digest = _snapshot_digest(snap)
+    if not force and db.get_setting("mobile_digest", "") == digest:
+        return None
+    blob = pack(key, snap)
+    return _write_legacy(db, rootp, sync.node_id(db), blob, snap["generated"], digest)
+
+
+def _publish_relay(db, key, rootp, force, transport, relay_retries):
+    from . import relay_channel, sync
+    node = sync.node_id(db)
+    if not relay_channel.pending(db):
+        snap = build(db)
+        digest = _snapshot_digest(snap)
+        if not force and db.get_setting("mobile_digest", "") == digest:
+            return None
+        # v2 добавляется только в новом канале. OneDrive/gist без opt-in сохраняют прежний v1.
+        snap["v"] = 2
+        snap["snapshot_seq"] = relay_channel.next_snapshot_seq(db, node)
+        snap["generated_utc"] = int(time.time() * 1000)
+        blob = pack(key, snap)
+        relay_channel.enqueue_snapshot(db, blob, node, digest, snap["generated"])
+    attempts = relay_channel.flush(db, transport=transport, retries=relay_retries, force=force)
+    result = None
+    for item in attempts:
+        if item.status == "sent":
+            db.set_setting("mobile_relay_error", "")
+            db.set_setting("mobile_relay_fallback_error", "")
+            db.set_setting("mobile_last", item.generated)
+            result = True                     # в relay-only нет локального Path, но отправка подтверждена
+            if relay_channel.dual_write(db):
+                try:
+                    result = _write_legacy(db, rootp or sync.root(db), item.node, item.payload,
+                                           item.generated, item.digest)
+                except Exception as ex:  # noqa — подтверждение relay уже необратимо сохранено
+                    db.set_setting("mobile_relay_fallback_error", str(ex)[:300])
+                    result = True
+            continue
+        db.set_setting("mobile_relay_error", str(item.error)[:300])
+        if item.status == "retry" and relay_channel.mode(db) == "auto":
+            try:
+                result = _write_legacy(db, rootp or sync.root(db), item.node, item.payload,
+                                       item.generated, item.digest)
+                db.set_setting("mobile_relay_fallback_error", "")
+            except Exception as ex:  # noqa — элемент остаётся в relay_outbox с прежним UUID
+                db.set_setting("mobile_relay_fallback_error", str(ex)[:300])
+                raise
+            continue
+        # 401/403/license lock и другие постоянные ошибки никогда не обходятся fallback.
+        raise item.error
+    return result
+
+
+def publish(db, key=None, rootp=None, force=False, transport=None, relay_retries=None):
+    """Выложить снимок, если данные изменились.
+
+    В прежнем режиме возвращает путь к файлу или None. При явном ``sync_channel=auto/relay``
+    сначала сохраняет точные байты в постоянную очередь; relay-only возвращает True после
+    подтверждения, fallback/dual-write — прежний путь. Дополнительные аргументы предназначены
+    для внедрения fake transport и ограничения retry в тестах.
+    """
+    from . import sync
+    key = key or sync.key_of(db)
+    if (db.get_setting("sync_channel", "") or "").strip().lower() in ("auto", "relay"):
+        from . import relay_channel
+        if relay_channel.ready(db, transport):
+            return _publish_relay(db, key, rootp, force, transport, relay_retries)
+    return _publish_legacy(db, key, rootp, force)
 
 
 def pair_code(db):
