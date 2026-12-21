@@ -106,11 +106,10 @@ def _uuid(value):
     if not isinstance(value, str):
         raise RelayError("Идентификатор записи должен быть UUID.", code="invalid_entry")
     try:
-        parsed = uuid.UUID(value)
+        uuid.UUID(value)
     except (ValueError, AttributeError):
         raise RelayError("Идентификатор записи должен быть UUID.", code="invalid_entry") from None
-    if str(parsed) != value:
-        raise RelayError("Идентификатор записи должен быть каноническим UUID.", code="invalid_entry")
+    # Регистр не нормализуем: идентификатор связан с уже сохранёнными sealed bytes.
     return value
 
 

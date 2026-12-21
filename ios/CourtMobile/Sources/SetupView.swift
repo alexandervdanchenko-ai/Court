@@ -16,7 +16,7 @@ struct SetupView: View {
                     .font(.callout)
             }
             Section("1. Общая папка (OneDrive)") {
-                Text("Нужно приложение OneDrive на iPhone. Выберите папку «\(Store.syncDirName)» (или папку, внутри которой она лежит). Если на компьютере включён канал через интернет, этот шаг можно пропустить.")
+                Text("Нужно приложение OneDrive на iPhone. Выберите папку «\(Store.syncDirName)» (или папку, внутри которой она лежит). Если на компьютере включён Wi-Fi или канал через интернет, этот шаг можно пропустить.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button(store.folderURL == nil ? "Выбрать папку в «Файлах»" : "Папка: \(store.folderURL!.lastPathComponent)") {
                     picking = true
@@ -35,6 +35,10 @@ struct SetupView: View {
                 }
                 .disabled(code.isEmpty || applying)
                 if store.key != nil { Label("Код принят", systemImage: "checkmark.seal").foregroundStyle(.green) }
+                if let pcNode = store.wifiPCNode {
+                    Label("Wi-Fi компьютер: \(pcNode)", systemImage: "wifi")
+                        .foregroundStyle(.green)
+                }
             }
             if let m = message { Section { Text(m).foregroundStyle(.red) } }
             if let e = store.error { Section { Text(e).foregroundStyle(.red) } }

@@ -213,10 +213,23 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Подключение") {
+                    Picker("Режим", selection: Binding(get: { store.selection }, set: { store.selectTransport($0) })) {
+                        if store.canSelect(.wifi) { Text("Wi-Fi").tag(TransportSelection.wifi) }
+                        if store.canSelect(.relay) { Text("Relay").tag(TransportSelection.relay) }
+                        if store.canSelect(.auto) { Text("Автоматически").tag(TransportSelection.auto) }
+                        if store.canSelect(.legacy) { Text("OneDrive / gist").tag(TransportSelection.legacy) }
+                    }
                     LabeledContent("Канал связи", value: store.transport)
+                    if store.wifiURL != nil {
+                        LabeledContent("Wi-Fi", value: store.wifiURL?.host ?? "—")
+                        LabeledContent("Узел компьютера", value: store.wifiPCNode ?? "—")
+                        Button("Найти адрес по Bonjour") { Task { await store.reconnectWifi() } }
+                    }
                     if store.relay != nil {
                         LabeledContent("Relay", value: store.relay?.host ?? "—")
-                        LabeledContent("Очередь relay", value: "\(store.relayQueueCount)")
+                    }
+                    if store.wifiURL != nil || store.relay != nil {
+                        LabeledContent("Пакетов в общей очереди", value: "\(store.syncQueueCount)")
                     }
                     LabeledContent("Папка", value: store.folderURL?.lastPathComponent ?? "—")
                     LabeledContent("Узел телефона", value: store.node)

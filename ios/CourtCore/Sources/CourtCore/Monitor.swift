@@ -118,7 +118,36 @@ public func diffRows(_ rows: [SiteRow], watch: inout CaseWatch, known: [(String,
     }
 }
 
-/// Код подключения: ключ шифрования, старый gist и (для v2) HTTPS relay с activation key.
+/// Параметры Wi-Fi endpoint, которые можно хранить без одноразового кода и pair_token.
+public struct WifiEndpoint: Codable, Equatable {
+    public let url: URL
+    public let pinnedSPKI: String
+    public let pcNode: String
+
+    public init(url: URL, pinnedSPKI: String, pcNode: String) throws {
+        guard PairInfo.validWifiURL(url) != nil,
+              let pin = PairInfo.validSPKIPin(pinnedSPKI),
+              PairInfo.validNode(pcNode) else { throw CoreError.badKey }
+        self.url = url
+        self.pinnedSPKI = pin
+        self.pcNode = pcNode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(url: container.decode(URL.self, forKey: .url),
+                      pinnedSPKI: container.decode(String.self, forKey: .pinnedSPKI),
+                      pcNode: container.decode(String.self, forKey: .pcNode))
+    }
+}
+
+/// Одноразовый pairing-код живёт только в этом объекте до завершения POST /pair.
+public struct WifiPairing {
+    public let endpoint: WifiEndpoint
+    public let code: String
+}
+
+/// Код подключения: ключ шифрования, legacy gist, relay и/или локальный Wi-Fi.
 public struct PairInfo {
     public let key: SyncKey
     public let gist: String?
@@ -126,12 +155,13 @@ public struct PairInfo {
     public let version: Int
     public let relay: URL?
     public let activationKey: String?
+    public let wifi: WifiPairing?
 
     public init(_ code: String) throws {
         let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: text), components.scheme != nil else {
             key = try SyncKey(pairCode: text)
-            gist = nil; token = nil; version = 1; relay = nil; activationKey = nil
+            gist = nil; token = nil; version = 1; relay = nil; activationKey = nil; wifi = nil
             return
         }
         guard components.scheme?.lowercased() == "courtmon", components.host?.lowercased() == "pair",
@@ -140,34 +170,106 @@ public struct PairInfo {
         var criticalNames = Set<String>()
         for item in items {
             // URLComponents выполняет percent decoding значения, а не только его поиск по подстроке.
-            if ["k", "r", "a", "v"].contains(item.name) {
+            if ["k", "r", "a", "v", "h", "o", "fp", "n"].contains(item.name) {
                 guard criticalNames.insert(item.name).inserted else { throw CoreError.badKey }
             }
             if let value = item.value { values[item.name] = value }
         }
         guard let encodedKey = values["k"], !encodedKey.isEmpty else { throw CoreError.badKey }
-        key = try SyncKey(pairCode: encodedKey)
-        gist = values["g"]?.isEmpty == false ? values["g"] : nil
-        token = values["t"]?.isEmpty == false ? values["t"] : nil
+        let parsedKey = try SyncKey(pairCode: encodedKey)
+        let parsedGist = values["g"]?.isEmpty == false ? values["g"] : nil
+        let parsedToken = values["t"]?.isEmpty == false ? values["t"] : nil
         let parsedVersion = values["v"].map { Int($0) ?? -1 } ?? 1
-        version = parsedVersion
+        var parsedRelay: URL?
+        var parsedActivation: String?
+        var parsedWifi: WifiPairing?
+
         switch parsedVersion {
         case 1:
-            guard values["r"] == nil, values["a"] == nil else { throw CoreError.badKey }
-            relay = nil; activationKey = nil
+            guard values["r"] == nil, values["a"] == nil, values["h"] == nil, values["o"] == nil,
+                  values["fp"] == nil, values["n"] == nil else { throw CoreError.badKey }
         case 2:
-            guard let relayText = values["r"], let activation = values["a"], !activation.isEmpty,
-                  let relayURL = URL(string: relayText),
-                  let relayComponents = URLComponents(url: relayURL, resolvingAgainstBaseURL: false),
-                  relayComponents.scheme?.lowercased() == "https", relayComponents.host?.isEmpty == false,
-                  relayComponents.user == nil, relayComponents.password == nil,
-                  relayComponents.query == nil, relayComponents.fragment == nil else {
-                throw CoreError.badKey
+            let wifiNames = ["h", "o", "fp", "n"]
+            let present = wifiNames.filter { values[$0] != nil }
+            if !present.isEmpty {
+                guard present.count == wifiNames.count,
+                      let hostText = values["h"], let hostURL = URL(string: hostText),
+                      let endpointURL = Self.validWifiURL(hostURL),
+                      let oneTimeCode = values["o"], Self.validOneTimeCode(oneTimeCode),
+                      let pin = values["fp"].flatMap(Self.validSPKIPin),
+                      let pcNode = values["n"], Self.validNode(pcNode) else { throw CoreError.badKey }
+                parsedWifi = WifiPairing(endpoint: try WifiEndpoint(url: endpointURL, pinnedSPKI: pin, pcNode: pcNode),
+                                         code: oneTimeCode)
             }
-            relay = relayURL
-            activationKey = activation
+
+            let hasRelay = values["r"] != nil || values["a"] != nil
+            if hasRelay {
+                guard let relayText = values["r"], let activation = values["a"], !activation.isEmpty,
+                      let relayURL = URL(string: relayText),
+                      let relayComponents = URLComponents(url: relayURL, resolvingAgainstBaseURL: false),
+                      relayComponents.scheme?.lowercased() == "https", relayComponents.host?.isEmpty == false,
+                      relayComponents.user == nil, relayComponents.password == nil,
+                      relayComponents.query == nil, relayComponents.fragment == nil else {
+                    throw CoreError.badKey
+                }
+                parsedRelay = relayURL
+                parsedActivation = activation
+            }
+            // Прежний relay-only v2 и новый Wi-Fi-only v2 остаются двумя самостоятельными формами.
+            guard parsedWifi != nil || parsedRelay != nil else { throw CoreError.badKey }
         default:
             throw CoreError.badKey
         }
+
+        key = parsedKey
+        gist = parsedGist
+        token = parsedToken
+        version = parsedVersion
+        relay = parsedRelay
+        activationKey = parsedActivation
+        wifi = parsedWifi
+    }
+
+    public static func validNode(_ node: String) -> Bool {
+        let bytes = Array(node.utf8)
+        guard (3...40).contains(bytes.count) else { return false }
+        return bytes.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+        }
+    }
+
+    public static func validSPKIPin(_ text: String) -> String? {
+        let bytes = Array(text.utf8)
+        guard bytes.count == 64, bytes.allSatisfy({
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }) else { return nil }
+        return text.lowercased()
+    }
+
+    public static func validWifiURL(_ url: URL) -> URL? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https", components.host?.isEmpty == false,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+        return url
+    }
+
+    /// base64url без padding либо hex; после декодирования требуется не менее 128 бит энтропии.
+    public static func validOneTimeCode(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        if !bytes.isEmpty, bytes.count % 2 == 0, bytes.count / 2 >= 16,
+           bytes.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) {
+            return true
+        }
+        guard !bytes.isEmpty, bytes.count % 4 != 1,
+              bytes.allSatisfy({
+                  (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+              }) else { return false }
+        var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while base64.utf8.count % 4 != 0 { base64 += "=" }
+        guard let decoded = Data(base64Encoded: base64), decoded.count >= 16 else { return false }
+        let canonical = decoded.base64EncodedString().replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        return canonical == text
     }
 }

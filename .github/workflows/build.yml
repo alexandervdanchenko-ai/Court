@@ -94,7 +94,7 @@ jobs:
       # Одиночный exe (старая схема): нужен установкам прежних версий - их updater ищет в выпуске файл ровно с именем
       # CourtMonitor.exe (updater.py до 0.69: ASSET, latest, download). Публикуется, пока переход не завершён.
       - name: Сборка одиночного exe (старая схема, --onefile)
-        run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
+        run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --collect-submodules zeroconf --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
 
       # Папка версии (новая раскладка, --onedir): те же данные и скрытые импорты; имя exe - CourtMonitor-<vid>.exe
       - name: Сборка папки версии (--onedir) и пакета обновления
@@ -102,7 +102,7 @@ jobs:
         run: |
           set -e
           VID="${{ steps.ver.outputs.vid }}"
-          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-submodules zeroconf --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
           python tools/packaging/make_package.py --onedir "dist/onedir/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --out dist/package
 
       - name: Сборка установщика (новая раскладка в %LOCALAPPDATA%\CourtMonitor)

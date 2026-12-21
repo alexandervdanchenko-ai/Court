@@ -91,10 +91,17 @@ enum License {
 }
 
 /// Снимок вместе с лицензией; общий CourtCore остаётся совместимым со старым форматом.
+enum MobileSnapshotChannel {
+    case legacy
+    case relay
+    case wifi
+}
+
 struct MobileSnapshot {
     var snapshot: Snapshot
     var license: LicenseInfo?
     var relayStamp: RelaySnapshotStamp? = nil
+    var channel: MobileSnapshotChannel = .legacy
 }
 
 private struct SnapshotLicenseEnvelope: Decodable {

@@ -11,6 +11,12 @@
 	<string>1</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ru</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Локальная сеть нужна для прямого зашифрованного обмена с вашим компьютером по Wi-Fi.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_courtmon._tcp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Камера нужна, чтобы отсканировать QR-код подключения из программы на компьютере.</string>
 	<key>UILaunchScreen</key>

@@ -164,6 +164,14 @@ CREATE TABLE IF NOT EXISTS sync_requests (
     created_at    TEXT NOT NULL,
     PRIMARY KEY (firm_id, install_id, idem_key)
 );
+CREATE TABLE IF NOT EXISTS sync_gateway_nodes (
+    firm_id            INTEGER NOT NULL,
+    node_id            TEXT NOT NULL,
+    gateway_install_id TEXT NOT NULL,
+    gateway_node_id    TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    PRIMARY KEY (firm_id, node_id)
+);
 """
 
 bp = Blueprint("courtmon_relay", __name__)
@@ -283,9 +291,11 @@ def _uuid(value, field):
     if not isinstance(value, str):
         _invalid(f"Поле {field} должно быть UUID.")
     try:
-        return str(uuid.UUID(value))
+        uuid.UUID(value)
     except (ValueError, AttributeError):
         _invalid(f"Поле {field} должно быть UUID.")
+    # Сохраняем исходную строку, включая регистр UUID, полученный от iOS.
+    return value
 
 
 def _nonnegative_int(value, field):
@@ -389,15 +399,46 @@ def _author(ctx, body, gateway=False):
     row = ctx["conn"].execute("SELECT 1 FROM sync_nodes WHERE firm_id=? AND node_id=?",
                               (ctx["firm_id"], node_id)).fetchone()
     if not row:
-        raise RelayApiError(404, "not_found", "Узел не найден.")
+        # Wi-Fi-only телефон ещё не имеет activation install_id. Только явный
+        # paired_gateway от уже зарегистрированного ПК создаёт авторский alias;
+        # обычный relay-запрос по-прежнему получает одинаковый 404.
+        alias = ctx["conn"].execute(
+            "SELECT * FROM sync_gateway_nodes WHERE firm_id=? AND node_id=?",
+            (ctx["firm_id"], node_id)).fetchone()
+        if alias is not None and (alias["gateway_install_id"] != ctx["install_id"] or
+                                  alias["gateway_node_id"] != own):
+            raise RelayApiError(403, "access_denied", "Автор закреплён за другим Wi-Fi-gateway.")
+        if alias is None and body.get("paired_gateway") is not True:
+            raise RelayApiError(404, "not_found", "Узел не найден.")
     return node_id, via
+
+
+def _ensure_gateway_alias(ctx, node_id, via, body):
+    """Создать alias внутри общей транзакции первого accepted пакета, не раньше."""
+    if body.get("paired_gateway") is not True:
+        return
+    conn = ctx["conn"]
+    if conn.execute("SELECT 1 FROM sync_nodes WHERE firm_id=? AND node_id=?",
+                    (ctx["firm_id"], node_id)).fetchone():
+        return
+    alias = conn.execute("SELECT * FROM sync_gateway_nodes WHERE firm_id=? AND node_id=?",
+                         (ctx["firm_id"], node_id)).fetchone()
+    if alias is not None:
+        if alias["gateway_install_id"] != ctx["install_id"] or alias["gateway_node_id"] != via:
+            raise RelayApiError(403, "access_denied", "Автор закреплён за другом Wi-Fi-gateway.")
+        return
+    conn.execute(
+        "INSERT INTO sync_gateway_nodes(firm_id,node_id,gateway_install_id,gateway_node_id,created_at) "
+        "VALUES(?,?,?,?,?)", (ctx["firm_id"], node_id, ctx["install_id"], via, _iso()))
 
 
 def _readable_node(ctx, node_id):
     _own_node(ctx)
     _node_id(node_id)
-    row = ctx["conn"].execute("SELECT 1 FROM sync_nodes WHERE firm_id=? AND node_id=?",
-                              (ctx["firm_id"], node_id)).fetchone()
+    row = ctx["conn"].execute(
+        "SELECT 1 FROM sync_nodes WHERE firm_id=? AND node_id=? "
+        "UNION SELECT 1 FROM sync_gateway_nodes WHERE firm_id=? AND node_id=?",
+        (ctx["firm_id"], node_id, ctx["firm_id"], node_id)).fetchone()
     if not row:
         raise RelayApiError(404, "not_found", "Узел не найден.")
 
@@ -563,6 +604,10 @@ def put_node():
             "VALUES (?,?,?,?,?,?) ON CONFLICT(firm_id,node_id) DO UPDATE SET "
             "heartbeat=excluded.heartbeat,heartbeat_size=excluded.heartbeat_size,received_at=excluded.received_at",
             (ctx["firm_id"], ctx["install_id"], node_id, heartbeat, size, received))
+        # Первый интернет-вход телефона превращает Wi-Fi alias в обычный узел.
+        # Журнал и server seq сохраняются: это тот же автор, а не новый identity.
+        conn.execute("DELETE FROM sync_gateway_nodes WHERE firm_id=? AND node_id=?",
+                     (ctx["firm_id"], node_id))
         return {"node_id": node_id, "received_at": received}, 200
 
     return _mutate(ctx, body, key, operation)
@@ -576,7 +621,14 @@ def get_nodes():
         "SELECT n.node_id,n.heartbeat,n.received_at,"
         "COALESCE((SELECT MAX(j.seq) FROM sync_journals j WHERE j.firm_id=n.firm_id AND j.node_id=n.node_id),0) journal_tail,"
         "COALESCE((SELECT MAX(s.server_seq) FROM sync_snapshots s WHERE s.firm_id=n.firm_id AND s.node_id=n.node_id),0) snapshot_tail "
-        "FROM sync_nodes n WHERE n.firm_id=? ORDER BY n.node_id", (ctx["firm_id"],)).fetchall()
+        "FROM sync_nodes n WHERE n.firm_id=? "
+        "UNION ALL "
+        "SELECT a.node_id,'' heartbeat,a.created_at received_at,"
+        "COALESCE((SELECT MAX(j.seq) FROM sync_journals j WHERE j.firm_id=a.firm_id AND j.node_id=a.node_id),0),"
+        "COALESCE((SELECT MAX(s.server_seq) FROM sync_snapshots s WHERE s.firm_id=a.firm_id AND s.node_id=a.node_id),0) "
+        "FROM sync_gateway_nodes a WHERE a.firm_id=? "
+        "AND NOT EXISTS (SELECT 1 FROM sync_nodes n WHERE n.firm_id=a.firm_id AND n.node_id=a.node_id) "
+        "ORDER BY node_id", (ctx["firm_id"], ctx["firm_id"])).fetchall()
     return jsonify({"items": [dict(row) for row in rows]})
 
 
@@ -688,6 +740,7 @@ def post_journal():
         checked.append((entry_id, data, digest, size))
 
     def operation(conn):
+        _ensure_gateway_alias(ctx, node_id, via, body)
         existing = {}
         for entry_id, _data, _digest, _size in checked:
             row = conn.execute(
@@ -758,6 +811,7 @@ def post_command():
                                  int(_config("SYNC_MAX_COMMAND_BYTES", MAX_COMMAND_BYTES)))
 
     def operation(conn):
+        _ensure_gateway_alias(ctx, node_id, via, body)
         existing = conn.execute("SELECT * FROM sync_commands WHERE firm_id=? AND command_id=?",
                                 (ctx["firm_id"], command_id)).fetchone()
         if existing:

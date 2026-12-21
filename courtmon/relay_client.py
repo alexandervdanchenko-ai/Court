@@ -273,13 +273,15 @@ def _journal_entries(entries):
 
 
 def push_journal(db, entries, base_seq, node_id=None, via_node=None, packet_id=None, *,
-                 session=None, transport=None, timeout=TIMEOUT, retries=MAX_RETRIES):
+                 paired_gateway=False, session=None, transport=None, timeout=TIMEOUT, retries=MAX_RETRIES):
     """Атомарно отправить пакет ``[{entry_id,data}]``; data остаётся строкой sync.seal."""
     packet_id = str(packet_id or uuid.uuid4())
     body = {"node_id": _node(db, node_id), "base_seq": base_seq,
             "entries": _journal_entries(entries)}
     if via_node is not None:
         body["via_node"] = via_node
+        if paired_gateway:
+            body["paired_gateway"] = True
     return _request(db, "POST", "/api/sync/journal", json_body=body,
                     idempotency_key=packet_id, session=session, transport=transport,
                     timeout=timeout, retries=retries)
