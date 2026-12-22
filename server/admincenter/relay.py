@@ -291,9 +291,11 @@ def _uuid(value, field):
     if not isinstance(value, str):
         _invalid(f"Поле {field} должно быть UUID.")
     try:
-        uuid.UUID(value)
+        parsed = uuid.UUID(value)
     except (ValueError, AttributeError):
         _invalid(f"Поле {field} должно быть UUID.")
+    if str(parsed).casefold() != value.casefold():
+        _invalid(f"Поле {field} должно быть UUID с дефисами.")
     # Сохраняем исходную строку, включая регистр UUID, полученный от iOS.
     return value
 

@@ -14,7 +14,12 @@ def scrub(text):
 
 
 class TgError(Exception):
-    pass
+    def __init__(self, message, status=None, code="", retry_after=None, description=""):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.retry_after = retry_after
+        self.description = description
 
 
 def explain(status, description):
@@ -55,17 +60,27 @@ class TgApi:
         try:
             r = self.s.post(self._url(method), data=data, files=files, timeout=(12, timeout))
         except requests.exceptions.ProxyError as e:
-            raise TgError(scrub(f"Прокси-сервер не отвечает или отклоняет подключение: {e}"))
+            raise TgError(scrub(f"Прокси-сервер не отвечает или отклоняет подключение: {e}"),
+                          code="proxy_error") from None
         except requests.RequestException as e:
             kind = "превышено время ожидания" if isinstance(e, requests.exceptions.Timeout) else "соединение не установлено"
             raise TgError(f"Нет связи с сервером Telegram ({self.base.split('//')[-1]}): {kind}. Вероятно, доступ к Telegram "
-                          "из этой сети ограничен — нужен прокси или VPN на компьютере (см. «Настройки»).")
+                          "из этой сети ограничен — нужен прокси или VPN на компьютере (см. «Настройки»).",
+                          code="network_error") from None
         try:
             res = r.json()
         except ValueError:
-            raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"))
+            raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"),
+                          status=r.status_code, code="invalid_response")
         if not res.get("ok"):
-            raise TgError(explain(r.status_code, res.get("description")))
+            description = str(res.get("description") or "")
+            parameters = res.get("parameters") if isinstance(res.get("parameters"), dict) else {}
+            retry_after = parameters.get("retry_after")
+            if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or retry_after < 0:
+                retry_after = None
+            code = "rate_limited" if r.status_code == 429 or retry_after is not None else "api_error"
+            raise TgError(explain(r.status_code, scrub(description)), status=r.status_code,
+                          code=code, retry_after=retry_after, description=scrub(description))
         return res["result"]
 
     def _url(self, method):

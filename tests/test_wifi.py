@@ -427,6 +427,8 @@ def test_strict_shape_content_type_and_sealed_size_limits(env):
     token = paired["pair_token"]
     assert _post_journal(server, token, {"entries": [], "base_seq": 0})[0] == 400
     assert _post_journal(server, token, {"entries": []})[0] == 400
+    for bad_key in ("not-a-uuid", uuid.uuid4().hex, "{" + str(uuid.uuid4()) + "}"):
+        assert _post_journal(server, token, _packet([_entry(1)]), bad_key)[0] == 400
     assert _request(server, "POST", "/journal", {"entries": []}, token=token, idem=str(uuid.uuid4()),
                     headers={"Content-Type": "text/json"})[0] == 415
     assert _request(server, "POST", "/journal", {"entries": []}, token=token)[0] == 400

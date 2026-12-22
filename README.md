@@ -19,6 +19,8 @@ CourtMonitor - программа для Windows и сопутствующие �
 - Ветка `develop/commercial` также содержит исходники Wi-Fi-канала: локальный HTTPS/mDNS, QR-pairing, отзыв
   сопряжений, gateway-пересылку и iOS pinned TLS. Windows loopback проверен автотестами; реальные LAN/Firewall,
   Bonjour и iPhone, Swift build и XCTest ещё требуют приёмки.
+- В feature-разработке К4 готово ядро Telegram manifest/outbox/pacing и iOS transport contract. Оно ещё не является
+  подключённым пользовательским каналом: production-интеграция, TDLib и реальный обмен остаются впереди.
 - История выпусков и протоколы проверок: `docs/releases/` и вкладка **Releases** репозитория.
 
 ## Основные возможности
@@ -125,7 +127,12 @@ Windows HTTPS loopback и Python/Flask-сценарии проверены, об
 LAN/Firewall/Bonjour и ПК ↔ iPhone без интернета, Swift build и XCTest не выполнялись, поэтому устройственная
 приёмка Wi-Fi остаётся обязательной.
 
-Telegram-канал, server-worker и Android-приложение относятся к следующим задачам этапа К4.
+Добавлено ядро Telegram-резерва: строгий manifest v2, части до 45 МиБ, сборка с SHA-256, постоянная исходящая
+очередь ПК, последовательная отправка с учётом `retry_after`/`FLOOD_WAIT` и transport-independent iOS-контракт.
+Оно ещё не подключено к рабочему циклу, настройкам/UI и общему `auto`; TDLib, реальный чат и устройства не проверены.
+Поэтому это не завершённый пользовательский Telegram-канал. Полный коммерческий Python/Flask-набор этого среза —
+**356 passed**, но Swift build и XCTest не выполнялись. Production-интеграция Telegram, server-worker и
+Android-приложение относятся к следующим задачам этапа К4.
 
 ## Коммерческая разработка
 
