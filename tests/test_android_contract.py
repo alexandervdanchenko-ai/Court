@@ -1,0 +1,73 @@
+"""Контракт исходников Android; не заменяет Gradle, JVM-тесты, lint и приёмку на устройстве."""
+import hashlib
+from pathlib import Path
+import tomllib
+
+ROOT = Path(__file__).resolve().parent.parent
+ANDROID = ROOT / "android"
+CORE = ANDROID / "core" / "src" / "main" / "kotlin" / "ru" / "danchenko" / "courtmonitor" / "core"
+
+
+def test_android_project_pins_supported_toolchain_and_real_package():
+    catalog = tomllib.loads((ANDROID / "gradle" / "libs.versions.toml").read_text(encoding="utf-8"))
+    versions = catalog["versions"]
+    assert versions["agp"] == "8.13.2"
+    assert versions["compileSdk"] == "36"
+    assert versions["targetSdk"] == "36"
+    assert versions["minSdk"] == "26"
+    wrapper = (ANDROID / "gradle" / "wrapper" / "gradle-wrapper.properties").read_text(encoding="utf-8")
+    assert "gradle-8.13-bin.zip" in wrapper
+    assert "distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78" in wrapper
+    jar = (ANDROID / "gradle" / "wrapper" / "gradle-wrapper.jar").read_bytes()
+    assert hashlib.sha256(jar).hexdigest() == "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f"
+    app = (ANDROID / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert 'applicationId = "ru.danchenko.courtmonitor"' in app
+    assert "VERSION_17" in app and 'jvmTarget.set(JvmTarget.JVM_17)' in app
+
+
+def test_android_core_uses_shared_crypto_format_and_bounds_inflate():
+    crypto = (CORE / "SyncCrypto.kt").read_text(encoding="utf-8")
+    for marker in (
+        'Cipher.getInstance("AES/GCM/NoPadding")', "GCMParameterSpec(TAG_BITS", "private const val NONCE_BYTES = 12",
+        "private const val TAG_BYTES = 16", "Inflater(true)", "MAX_PLAINTEXT_BYTES", "inflater.remaining != 0",
+        "Base64.getUrlDecoder()", "Base64.getEncoder().encodeToString(bytes) != text",
+    ):
+        assert marker in crypto
+    assert "trustAll" not in crypto and "HostnameVerifier" not in crypto
+    for source in CORE.glob("*.kt"):
+        text = source.read_text(encoding="utf-8")
+        assert "println(" not in text and "print(" not in text
+
+
+def test_android_pairing_and_anti_rollback_have_shared_fixture_tests():
+    pair = (CORE / "PairInfo.kt").read_text(encoding="utf-8")
+    policy = (CORE / "SnapshotPolicy.kt").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    for marker in ("values.put(name", "validHttpsUrl", "validOneTimeCode", "validSpkiPin", "validTelegramUserId"):
+        assert marker in pair
+    assert "snapshot.node != envelopeNode" in policy
+    assert "candidate.sequence > (highWater ?: 0)" in policy
+    assert "snapshot.relayPeers" in policy
+    assert "Fixtures.shared" in tests and "Fixtures.legacy" in tests
+    assert "tampering" in tests and "trailing data" in tests
+
+
+def test_android_ci_builds_tests_and_uploads_debug_apk_without_release_permissions():
+    workflow = (ROOT / ".github" / "workflows" / "android.yml").read_text(encoding="utf-8")
+    assert "contents: read" in workflow and "contents: write" not in workflow
+    assert "actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3" in workflow
+    assert ':core:test :app:assembleDebug :app:lintDebug' in workflow
+    assert 'platforms;android-36' in workflow and 'build-tools;36.0.0' in workflow
+    assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in workflow
+    assert "gh release" not in workflow and "gh issue" not in workflow
+
+
+def test_android_launcher_has_no_fake_controls_or_unneeded_sensitive_permissions():
+    manifest = (ANDROID / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    activity = (ANDROID / "app" / "src" / "main" / "java" / "ru" / "danchenko" / "courtmonitor" / "MainActivity.kt").read_text(encoding="utf-8")
+    assert 'android:allowBackup="false"' in manifest
+    assert 'android:usesCleartextTraffic="false"' in manifest
+    assert "android.permission.INTERNET" not in manifest
+    assert "android.permission.CAMERA" not in manifest
+    assert "Button(" not in activity and "setOnClickListener" not in activity
+    assert "WindowInsetsCompat.Type.systemBars()" in activity
