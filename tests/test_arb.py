@@ -176,3 +176,22 @@ def test_check_case_routes_kad(db, monkeypatch):
         browser_port = None
     res = M.check_case(S(), db, db.case(c["id"]))
     assert called.get("hit") == c["id"] and res == ["ok"]
+
+
+def test_background_act_analysis_is_local_even_if_ai_configured(db, monkeypatch):
+    from courtmon import ai
+    c = _case(db)
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="local1", text="Рассмотреть вопрос по существу.")])
+    monkeypatch.setattr(ai, "settings", lambda _db: {"key": "test-key", "web": True})
+    def no_cloud(*args, **kwargs):
+        pytest.fail("фоновый разбор не должен обращаться к внешнему ИИ")
+    monkeypatch.setattr(ai, "chat", no_cloud)
+    out, _, _, _ = arb._analyze_acts(db, c, card, session=None, port=None)
+    assert len(out) == 1 and out[0][1].source == "эвристика"
+
+
+def test_apply_card_invalid_hearing_time_preserves_date(db):
+    c = _case(db)
+    card = kad.ArbCard(url=c["url"], calendar=[kad.ArbHearing(date="31.12.2099", time="25:61")])
+    arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=[], appt_list=[])
+    assert db.case(c["id"])["next_hearing"] == "2099-12-31"

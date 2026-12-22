@@ -385,21 +385,38 @@ def hearing_subject(questions):
     return "; ".join(texts)
 
 
+def hearing_time(value):
+    """Валидное время HH:MM; неизвестное или некорректное время не подменяем полуночью."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", (value or "").strip())
+    if not m:
+        return ""
+    hour, minute = map(int, m.groups())
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else ""
+
+
 def upcoming_hearings(card, now=None):
-    """Будущие заседания карточки, отсортированные по дате и времени (ближайшее - первое)."""
+    """Будущие заседания; неизвестное время оставляем до конца указанного дня.
+
+    На одну дату сначала идут оставшиеся заседания с известным временем, затем без времени.
+    Не изменяем исходную карточку и не выдумываем время явки.
+    """
     from datetime import datetime
     now = now or datetime.now()
-
-    def dt(h):
+    out = []
+    for h in card.calendar:
         try:
-            d = datetime.strptime(h.date, "%d.%m.%Y")
+            day = datetime.strptime(h.date, "%d.%m.%Y").date()
         except (ValueError, TypeError):
-            return None
-        m = re.match(r"(\d{1,2}):(\d{2})", h.time or "")
-        return d.replace(hour=int(m.group(1)), minute=int(m.group(2))) if m else d
-
-    out = [(dt(h), h) for h in card.calendar]
-    return [h for d, h in sorted(out, key=lambda p: p[0] or now) if d is not None and d >= now]
+            continue
+        clock = hearing_time(h.time)
+        if day < now.date():
+            continue
+        if day == now.date() and clock:
+            hour, minute = map(int, clock.split(":"))
+            if (hour, minute, 0, 0) < (now.hour, now.minute, now.second, now.microsecond):
+                continue
+        out.append((day, not bool(clock), clock, h))
+    return [h for _, _, _, h in sorted(out, key=lambda p: p[:3])]
 
 
 def parse_card(html: str, url: str) -> ArbCard:

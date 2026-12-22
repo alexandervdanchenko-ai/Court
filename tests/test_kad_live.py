@@ -68,3 +68,20 @@ def test_match_keeps_chronology_subject_without_acts():
     kad.match_calendar_to_acts(c.calendar, [])
     assert h.subject == before, "без разобранных актов предмет из хронологии не затирается"
     assert h.subject != "предмет не установлен"
+
+
+def test_today_unknown_or_invalid_time_is_not_lost():
+    card = kad.ArbCard(url="fixture")
+    past = kad.ArbHearing(date="22.12.2026", time="")
+    elapsed = kad.ArbHearing(date="23.12.2026", time="09:00")
+    unknown = kad.ArbHearing(date="23.12.2026", time="")
+    bad = kad.ArbHearing(date="23.12.2026", time="25:61")
+    future = kad.ArbHearing(date="23.12.2026", time="18:00")
+    tomorrow = kad.ArbHearing(date="24.12.2026", time="")
+    invalid_date = kad.ArbHearing(date="31.02.2026", time="11:00")
+    card.calendar = [past, elapsed, unknown, bad, tomorrow, invalid_date, future]
+    assert kad.upcoming_hearings(card, datetime(2026, 12, 23, 12)) == [future, unknown, bad, tomorrow]
+    assert kad.upcoming_hearings(card, datetime(2026, 12, 23, 23, 59, 59)) == [unknown, bad, tomorrow]
+    assert kad.upcoming_hearings(card, datetime(2026, 12, 24)) == [tomorrow]
+    assert kad.hearing_time("9:05") == "09:05"
+    assert kad.hearing_time(bad.time) == ""
