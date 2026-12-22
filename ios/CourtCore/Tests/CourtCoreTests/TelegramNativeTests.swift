@@ -184,9 +184,9 @@ final class TelegramNativeTests: XCTestCase {
 
     func testAuthorizationErrorDoesNotLeakServerMessageOrPassword() async throws {
         let connection = NativeAuthMockConnection(initialState: "authorizationStateWaitPassword")
-        await connection.setFailure()
         let authenticator = try TDLibAuthenticator(connection: connection, configuration: configuration(root: root("error")))
         _ = try await authenticator.start()
+        await connection.setFailure()
         do {
             _ = try await authenticator.submitPassword("private-password")
             XCTFail("401 должен быть отклонён")
