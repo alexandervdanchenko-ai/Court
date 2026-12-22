@@ -59,6 +59,7 @@ def _act(url):
 def test_download_act_streams_and_replaces(browser, site, tmp_path, monkeypatch):
     cdp.set_engine("chrome")
     monkeypatch.setattr(kad, "BASE", site)
+    monkeypatch.setattr(kad, "INTERCEPT_PROBE_S", 2)   # localhost вне шаблонов перехвата: быстрый возврат к fetch во вкладке
     monkeypatch.setattr("courtmon.gas.profile_dir", lambda: browser.profile)
     calls = []
     orig = cdp.Tab.eval
