@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Мониторинг дел</string>
+    <string name="app_subtitle">Реестр судебных дел вашей фирмы — на телефоне и компьютере.</string>
+    <string name="core_stage_status">Сборка защищённого ядра. QR-подключение и показ дел будут включены после завершения транспортного этапа; сейчас приложение не получает и не хранит данные дел.</string>
+</resources>

@@ -1,0 +1,22 @@
+[versions]
+# AGP 8.13.2 / Gradle 8.13 / JDK 17 support API 36. Target 36 meets Google Play rules from 2026-08-31.
+agp = "8.13.2"
+kotlin = "2.3.20"
+compileSdk = "36"
+minSdk = "26"
+targetSdk = "36"
+buildTools = "36.0.0"
+androidxCore = "1.17.0"
+kotlinxSerialization = "1.9.0"
+junit = "4.13.2"
+
+[libraries]
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

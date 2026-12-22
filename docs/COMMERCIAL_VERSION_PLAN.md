@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.13 от 22.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.14 от 22.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -34,6 +34,11 @@ QR содержит только публичный ID бота; исходящ�
 `xcodebuild` блокируют проверку, а IPA/release публикуются только из `main`. На macOS 15 / Xcode 16.4 исправлены
 ошибки компиляции Telegram, Wi-Fi и `Store`; выполнены 49 XCTest и Release-сборка `CourtMobile` для iOS без подписи.
 Это не закрывает подписанный TDLib framework, Keychain/Data Protection на устройстве, живой чат и фоновую доставку.
+Изменение 1.14: добавлен первый нативный Android-проект `android/`: Kotlin-ядро для QR v1/v2, AES-GCM/raw DEFLATE,
+моделей снимка, shared fixtures и anti-rollback; минимальный launcher и CI для JVM-тестов/lint/debug APK. Выбраны
+JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 26. Android Keystore, постоянная очередь,
+сетевые каналы, рабочий реестр, лицензия и устройственная приёмка остаются отдельными обязательными этапами.
+В Ubuntu CI выполнены **15 JVM-тестов**, lint и debug APK — `BUILD SUCCESSFUL`; полный Python/Flask-набор — **424 passed**.
 
 ## 1. Цель
 
@@ -382,3 +387,10 @@ QR содержит только публичный ID бота; исходящ�
     Python/Flask-набор текущего среза — **419 passed**. Подписанный TDLib framework не встроен; реальный
     чат/background/Keychain/Data Protection/iPhone не проверены. Статус **BLOCKED / PENDING MANUAL** сохраняется;
     следующий срез — Android-ядро, а нативная приёмка iOS остаётся обязательной.
+    **Android-ядро 22.12.2026:** создан модуль `android/core` со строгим QR v1/v2, совместимым AES-GCM/raw DEFLATE,
+    моделями снимка/журнала, лимитами распаковки, shared fixtures и per-author anti-rollback. Минимальное приложение
+    имеет пакет `ru.danchenko.courtmonitor`, target SDK 36 и не имитирует подключение/реестр. Workflow собирает debug APK,
+    запускает JVM-тесты и lint, не публикует release. Keystore, persistent state, сетевые адаптеры, рабочий UI, проверка
+    лицензии/роли, фоновая работа и устройства пока не реализованы; исходный срез не закрывает К4 или К5.
+    В Ubuntu CI прошли **15 JVM-тестов**, Android lint и debug APK (`BUILD SUCCESSFUL`); полный коммерческий
+    Python/Flask-набор — **424 passed**. Следующий срез — Android Keystore и постоянное состояние pairing.

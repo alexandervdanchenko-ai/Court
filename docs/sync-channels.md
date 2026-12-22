@@ -1,6 +1,6 @@
 # CourtMonitor. Каналы обновления данных телефона — проектное решение
 
-**Версия 1.10 от 22.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
+**Версия 1.11 от 22.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
 Документ раскрывает раздел 3 `docs/COMMERCIAL_VERSION_PLAN.md`. Он описывает целевое устройство; фактическое
 состояние и ограничения текущей реализации перечислены в разделе 8. Существующие OneDrive и секретный gist
 сохраняются на время миграции.
@@ -419,3 +419,10 @@ sync API их не вызывает и не получает. Подписанн
     динамическая библиотека, встроенная в `App.app/Frameworks`; runtime download запрещён. На macOS 15 / Xcode 16.4
     выполнены **49 XCTest, 0 failures** и Release-сборка приложения — **BUILD SUCCEEDED**. Живой Telegram, background,
     Keychain/Data Protection и iPhone не проверены, поэтому этот пункт не является устройственной приёмкой.
+18. **Первый Android core-срез:** `android/core` читает те же legacy и v2 Python fixtures, что iOS, использует
+    AES-GCM combined, raw DEFLATE с пределом/отказом от trailing data, строгий QR и канонический base64. Внутренние
+    `node/snapshot_seq/generated_utc` проверяются после расшифровки; transport seq не заменяет anti-rollback. Добавлены
+    модели дел и подтверждения pending только действительным v2-снимком. `android/app` — статический launcher без
+    фиктивных controls. Keystore, persistent outbox/high-water, pinned HTTPS, relay/Telegram, QR scanner, лицензия/роль
+    и рабочий реестр ещё отсутствуют; до устройственной проверки это не готовый Android-канал. В Ubuntu CI выполнены
+    **15 JVM-тестов**, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор — **424 passed**.
