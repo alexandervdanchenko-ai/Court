@@ -1,8 +1,8 @@
 package ru.danchenko.courtmonitor
 
 import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -18,7 +18,8 @@ import ru.danchenko.courtmonitor.core.SignedDocuments
 class AndroidSignedDocumentsTest {
     @Test
     fun androidEd25519VerifiesSharedLicenseAndRoleAndRejectsTampering() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        // Assets находятся в тестовом APK, а не в target application context.
+        val context = InstrumentationRegistry.getInstrumentation().context
         val installId = "00000000-0000-4000-8000-000000000001"
         val now = Instant.parse("2026-12-23T12:00:00Z")
         val license = context.fixture("license_active.json")

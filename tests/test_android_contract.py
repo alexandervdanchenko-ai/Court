@@ -210,6 +210,13 @@ def test_android_signed_access_uses_shared_ed25519_fixtures_and_mandatory_gate()
         path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
     )
     assert "androidEd25519VerifiesSharedLicenseAndRoleAndRejectsTampering" in instrumented
+    signed_instrumented = (
+        ANDROID / "app" / "src" / "androidTest" / "java" / "ru" / "danchenko" /
+        "courtmonitor" / "AndroidSignedDocumentsTest.kt"
+    ).read_text(encoding="utf-8")
+    # Fixtures подключены к тестовому APK, поэтому target application context их не видит.
+    assert "InstrumentationRegistry.getInstrumentation().context" in signed_instrumented
+    assert "ApplicationProvider.getApplicationContext" not in signed_instrumented
 
 
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():
