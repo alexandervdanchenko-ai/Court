@@ -241,7 +241,9 @@ class SyncCoordinatorTest {
         val outbox = RelayOutbox(MemoryStorage(), state.nodeId)
         val progress = SyncProgressStore(MemoryStorage(), key)
         val pending = pending(state)
-        val base = snapshot()
+        val base = snapshot().copy(cases = listOf(
+            MobileSnapshot.CaseRecord(g = "case-overlay", notes = "исходная заметка"),
+        ))
         val gid = requireNotNull(base.cases.first().g)
         val originalNotes = base.cases.first().notes
         val queued = pending.enqueueEdit(
@@ -254,7 +256,7 @@ class SyncCoordinatorTest {
             generatedUtc = base.generatedUtc!! + 1_000,
         )
         val transport = FakeTransport().also {
-            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, encodeSnapshot(base))))
             it.reply(200, """{"accepted":[{"entry_id":"${queued.eid}","seq":1}],"next_cursor":1}""")
             it.reply(200, snapshotResponse(Envelope("pc-fixture", 8, encodeSnapshot(confirmed))))
         }
