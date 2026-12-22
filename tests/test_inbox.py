@@ -290,3 +290,12 @@ def test_script_rules_copy_matches():
     a = json.loads((ROOT / "courtmon" / "inbox_rules.json").read_text(encoding="utf-8"))
     b = json.loads((ROOT / "tools" / "razbor" / "pravila_razbora.json").read_text(encoding="utf-8"))
     assert a == b
+
+
+def test_update_act_paths_also_moves_kad_registry(tmp_path, monkeypatch):
+    db, cid = _db(tmp_path, monkeypatch)
+    src = str(tmp_path / "old.pdf")
+    dst = str(tmp_path / "new.pdf")
+    db.add_arb_act(cid, "kad-document", name="Определение", saved_path=src)
+    assert IB.update_act_paths(db, [(src, dst)]) == 1
+    assert db.arb_acts(cid)[0]["saved_path"] == dst

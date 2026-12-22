@@ -679,6 +679,43 @@ CHUNK_JS = r"""((k, o, n) => {
 DROP_JS = "((k) => { if (window.__cmActs) delete window.__cmActs[k]; return true; })"
 
 
+def act_destination(folder, act):
+    """Стабильное имя PDF: идентификатор документа не позволяет разным актам перезаписать друг друга."""
+    import hashlib
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from .monitor import safe_name
+    identity = f"{act.ext_id}|{urlsplit(act.url or '').path}"
+    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    stem = safe_name(f"{act.date or 'КАД'} {act.name}")[:98].rstrip(" .")
+    return Path(folder) / f"{stem} [{suffix}].pdf"
+
+
+def _cached_act_or_free(dest):
+    """Повтор после сбоя записи реестра: используем готовый PDF того же акта.
+
+    Не перезаписываем существующий файл с неподходящим содержимым: выбираем свободное имя.
+    Не удаляем файлы пользователя. Ошибка доступа к существующему файлу остаётся ошибкой диска.
+    """
+    from pathlib import Path
+    dest = Path(dest)
+    for i in range(1, 100):
+        candidate = dest if i == 1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+        if candidate.is_symlink():
+            continue  # не читаем и не заменяем ссылку, выбранную пользователем
+        if not candidate.exists():
+            return None, candidate
+        if candidate.is_file():
+            with candidate.open("rb") as f:
+                if f.read(5) != b"%PDF-":
+                    continue
+                size = f.seek(0, 2)
+                f.seek(max(0, size - 65536))
+                if b"%%EOF" in f.read():
+                    return candidate, candidate
+    raise OSError("Не найдено свободное имя судебного акта")
+
+
 def download_act(session, act: "ArbAct", folder, port=None):
     """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ») через окно браузера программы. Основной путь - перехват
     ответа Fetch: вкладка сама открывает адрес файла (для КАД - обычный запрос браузера), тело ответа
@@ -690,11 +727,12 @@ def download_act(session, act: "ArbAct", folder, port=None):
     TODO(сверка на живом сайте): ссылки на PDF в КАД отдаются только с валидной сессией браузера -
     проверить, что загрузка через окно браузера работает на живых документах."""
     from pathlib import Path
-    from datetime import datetime
-    from .monitor import safe_name, mark_downloaded
+    from .monitor import mark_downloaded
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    dest = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {act.name} {act.date}") + ".pdf")
+    cached, dest = _cached_act_or_free(act_destination(folder, act))
+    if cached is not None:
+        return cached
     path = None
     why = "нужно окно браузера программы"
     if port:
