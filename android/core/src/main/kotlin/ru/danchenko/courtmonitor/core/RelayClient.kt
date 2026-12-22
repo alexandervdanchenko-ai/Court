@@ -92,7 +92,7 @@ class RelayClient(
         val query = buildList {
             author?.let { add("node_id=$it") }
             if (author != null) add("after=$after")
-        }.joinToString("&").ifEmpty { null }
+        }.joinToString("&").takeIf { it.isNotEmpty() }
         val request = NetworkHttp.request(
             base, "/api/sync/snapshot", "GET", query = query,
             authorization = activationKey, installId = installId,
