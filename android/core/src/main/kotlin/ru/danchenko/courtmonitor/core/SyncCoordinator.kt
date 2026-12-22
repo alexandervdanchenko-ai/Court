@@ -15,13 +15,18 @@ class SyncPass(
 class SyncCoordinator(
     private val outbox: RelayOutbox,
     private val progress: SyncProgressStore,
+    private val access: AccessGate,
 ) {
     @Synchronized
-    fun current(): VerifiedSnapshot? = progress.applied()
+    fun current(): VerifiedSnapshot? {
+        access.require(AccessOperation.VIEW)
+        return progress.applied()
+    }
 
     /** Relay server_seq не смешивается с внутренним high-water; anti-rollback выполняется после расшифровки. */
     @Synchronized
     fun relay(client: RelayClient): SyncPass {
+        access.require(AccessOperation.SYNC)
         val candidates = client.readSnapshots().map { VerifiedSnapshot(it.snapshot, it.stamp) }
         return pass(candidates, viaWifi = false) { client.sendNext(outbox) != null }
     }
@@ -29,6 +34,7 @@ class SyncCoordinator(
     /** Wi-Fi after — внутренний snapshot_seq ПК, не relay cursor и не HTTP ACK. */
     @Synchronized
     fun wifi(client: WifiChannel): SyncPass {
+        access.require(AccessOperation.SYNC)
         val snapshot = client.readSnapshot(progress.wifiAfter(client.pcNode))
         return pass(listOfNotNull(snapshot), viaWifi = true) { client.sendNext(outbox) != null }
     }
@@ -56,7 +62,10 @@ class SyncCoordinator(
         val selected = byAuthor.values.reduceOrNull { best, candidate ->
             if (SnapshotPolicy.preferred(candidate.stamp, best.stamp)) candidate else best
         }
+        // Срок мог истечь во время сетевого чтения: повторяем проверку перед apply и непосредственно перед send.
+        access.require(AccessOperation.SYNC)
         val applied = selected?.let { progress.apply(it.snapshot, viaWifi) } == true
+        access.require(AccessOperation.SYNC)
         // Если ACK/storage упадёт, применённый снимок уже восстанавливаем, а packet retry остаётся прежним.
         val sent = send()
         return SyncPass(applied, sent, progress.applied())

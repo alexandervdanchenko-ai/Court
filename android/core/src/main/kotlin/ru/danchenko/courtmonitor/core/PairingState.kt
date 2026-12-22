@@ -1,6 +1,7 @@
 package ru.danchenko.courtmonitor.core
 
 import java.net.URI
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlinx.serialization.SerialName
@@ -21,6 +22,8 @@ class PairingState internal constructor(
     val telegramBotUserId: Long? = null,
     val gist: String? = null,
     val gistToken: String? = null,
+    internal val licenseBlob: String? = null,
+    internal val roleBlob: String? = null,
 ) {
     val isPaired: Boolean get() = encodedFirmKey != null
 
@@ -48,12 +51,15 @@ class PairingState internal constructor(
             throw CoreException.badData("Telegram bot user id")
         }
         if (encodedFirmKey == null && listOf(
-                relay, activationKey, wifi, wifiPairToken, telegramBotUserId, gist, gistToken,
+                relay, activationKey, wifi, wifiPairToken, telegramBotUserId, gist, gistToken, licenseBlob, roleBlob,
             ).any { it != null }
         ) throw CoreException.badData("подключение без ключа")
     }
 
     fun firmKey(): SyncKey? = encodedFirmKey?.let { SyncKey.fromBase64Url(it) }
+
+    fun access(now: Instant = Instant.now()): VerifiedAccess =
+        SignedDocuments.verifyAccess(licenseBlob, roleBlob, installId, now)
 
     internal fun withPairing(pair: PairInfo, wifiPairToken: String?): PairingState {
         if (pair.wifi != null && (wifiPairToken == null || !PairInfo.validPairToken(wifiPairToken))) {
@@ -73,7 +79,22 @@ class PairingState internal constructor(
         )
     }
 
-    /** Полный сброс сохраняет только техническую идентичность установки/узла, не pairing или счётчики каналов. */
+    internal fun withAccess(access: VerifiedAccess): PairingState = PairingState(
+        installId = installId,
+        nodeId = nodeId,
+        encodedFirmKey = encodedFirmKey,
+        relay = relay,
+        activationKey = activationKey,
+        wifi = wifi,
+        wifiPairToken = wifiPairToken,
+        telegramBotUserId = telegramBotUserId,
+        gist = gist,
+        gistToken = gistToken,
+        licenseBlob = access.licenseBlob,
+        roleBlob = access.roleBlob,
+    )
+
+    /** Полный сброс сохраняет только техническую идентичность установки/узла, не pairing, license/role или счётчики. */
     fun reset(): PairingState = PairingState(installId, nodeId)
 
     override fun toString(): String = "PairingState(paired=$isPaired)"
@@ -89,6 +110,8 @@ class PairingState internal constructor(
         telegramBotUserId = telegramBotUserId,
         gist = gist,
         gistToken = gistToken,
+        licenseBlob = licenseBlob,
+        roleBlob = roleBlob,
     )
 
     companion object {
@@ -112,6 +135,8 @@ class PairingState internal constructor(
                 telegramBotUserId = data.telegramBotUserId,
                 gist = data.gist,
                 gistToken = data.gistToken,
+                licenseBlob = data.licenseBlob,
+                roleBlob = data.roleBlob,
             )
         }
 
@@ -140,6 +165,8 @@ internal data class PairingStateData(
     @SerialName("telegram_bot_user_id") val telegramBotUserId: Long? = null,
     val gist: String? = null,
     @SerialName("gist_token") val gistToken: String? = null,
+    @SerialName("license") val licenseBlob: String? = null,
+    @SerialName("role") val roleBlob: String? = null,
 ) {
     companion object {
         const val VERSION = 1

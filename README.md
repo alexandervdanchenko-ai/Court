@@ -169,6 +169,12 @@ per-author high-water/Wi-Fi after под firm-key AES-GCM, а сбой запи�
 одного persistent packet без скрытого fallback. В CI прошли **53 JVM-теста** и **9 instrumented-тестов** на API 35,
 lint/debug APK успешны; полный Python/Flask-набор — **428 passed, 5 warnings**. Pending overlay/staging, рабочий UI,
 license/role, Telegram и реальные LAN/VPS/устройства остаются обязательными; пп. 89–94 и release gate не закрыты.
+Добавлены Android `SignedDocuments`, relay activation/refresh и обязательный `SignedAccessGate`: Ed25519 и канонический
+JSON совместимы с Python fixtures, подписанные license/role атомарно сохраняются в encrypted pairing, повторно проверяются
+после восстановления и перед view/apply/send. Мягкая блокировка оставляет просмотр, жёсткая закрывает просмотр и sync;
+недействительная роль не исчезает молча. В Ubuntu CI прошли **63 JVM-теста** и **10 instrumented-тестов** на API 35,
+lint/debug APK успешны; полный Python/Flask-набор — **429 passed, 5 warnings**. Pending overlay/staging, рабочий UI,
+Telegram, реальные LAN/VPS/устройства и release gate остаются обязательными.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

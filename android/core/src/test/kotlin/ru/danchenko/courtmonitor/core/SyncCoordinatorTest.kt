@@ -33,7 +33,7 @@ class SyncCoordinatorTest {
             it.reply(200, """{"accepted":[{"entry_id":"${packet.entry.eid}","seq":1}],"next_cursor":1}""")
         }
 
-        val result = SyncCoordinator(outbox, progress).relay(RelayClient(state, transport))
+        val result = SyncCoordinator(outbox, progress, AccessGate { }).relay(RelayClient(state, transport))
 
         assertTrue(result.applied)
         assertTrue(result.sent)
@@ -60,11 +60,11 @@ class SyncCoordinatorTest {
             it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
             it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
         }
-        val coordinator = SyncCoordinator(outbox, progress)
+        val coordinator = SyncCoordinator(outbox, progress, AccessGate { })
         val client = RelayClient(state, transport)
 
         assertTrue(coordinator.relay(client).applied)
-        val restored = SyncCoordinator(outbox, progress).current()
+        val restored = SyncCoordinator(outbox, progress, AccessGate { }).current()
         val second = coordinator.relay(client)
 
         assertFalse(second.applied)
@@ -88,7 +88,7 @@ class SyncCoordinatorTest {
             it.reply(200, """{"accepted":["${packet.entry.eid}"],"duplicates":[]}""")
             it.reply(204, ByteArray(0))
         }
-        val coordinator = SyncCoordinator(outbox, progress)
+        val coordinator = SyncCoordinator(outbox, progress, AccessGate { })
         val channel = WifiChannel(state, transport)
 
         val first = coordinator.wifi(channel)
@@ -122,7 +122,7 @@ class SyncCoordinatorTest {
             ))
         }
 
-        val result = SyncCoordinator(outbox, progress).relay(RelayClient(state, transport))
+        val result = SyncCoordinator(outbox, progress, AccessGate { }).relay(RelayClient(state, transport))
 
         assertTrue(result.applied)
         assertFalse(result.sent)
@@ -144,7 +144,7 @@ class SyncCoordinatorTest {
         }
 
         val error = assertThrows(ChannelException::class.java) {
-            SyncCoordinator(outbox, progress).relay(RelayClient(state, transport))
+            SyncCoordinator(outbox, progress, AccessGate { }).relay(RelayClient(state, transport))
         }
 
         assertEquals(ChannelErrorKind.INVALID_SNAPSHOT, error.kind)
@@ -155,6 +155,84 @@ class SyncCoordinatorTest {
         assertNull(progress.applied())
         assertEquals(1, transport.calls.size)
         assertEquals("GET", transport.calls.single().request.method)
+    }
+
+    @Test
+    fun `license gate stops view and both channels before storage network or send`() {
+        val state = relayState()
+        val outbox = RelayOutbox(MemoryStorage(), state.nodeId)
+        outbox.enqueueEdit("cases", "case-locked", buildJsonObject { put("status", "new") }, key = key)
+        val packet = outbox.packet()!!
+        val progress = SyncProgressStore(MemoryStorage(), key)
+        val operations = mutableListOf<AccessOperation>()
+        val gate = AccessGate { operation ->
+            operations += operation
+            throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
+        }
+        val coordinator = SyncCoordinator(outbox, progress, gate)
+        val transport = FakeTransport()
+
+        val view = assertThrows(ChannelException::class.java) { coordinator.current() }
+        val relay = assertThrows(ChannelException::class.java) {
+            coordinator.relay(RelayClient(state, transport))
+        }
+        val wifi = assertThrows(ChannelException::class.java) {
+            coordinator.wifi(WifiChannel(wifiState(), transport))
+        }
+
+        assertEquals(ChannelErrorKind.LICENSE_LOCKED, view.kind)
+        assertEquals(ChannelErrorKind.LICENSE_LOCKED, relay.kind)
+        assertEquals(ChannelErrorKind.LICENSE_LOCKED, wifi.kind)
+        assertEquals(listOf(AccessOperation.VIEW, AccessOperation.SYNC, AccessOperation.SYNC), operations)
+        assertTrue(transport.calls.isEmpty())
+        assertEquals(packet, outbox.activePacket())
+        assertEquals(1, outbox.count())
+        assertNull(progress.applied())
+    }
+
+    @Test
+    fun `license is reevaluated immediately before apply and before send`() {
+        val state = relayState()
+        val outbox = RelayOutbox(MemoryStorage(), state.nodeId)
+        outbox.enqueueEdit("cases", "case-before-apply", buildJsonObject { put("status", "new") }, key = key)
+        val packet = outbox.packet()!!
+        val progress = SyncProgressStore(MemoryStorage(), key)
+        val transport = FakeTransport().also {
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
+        }
+        var calls = 0
+        val denyBeforeApply = AccessGate {
+            calls += 1
+            if (calls == 2) throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
+        }
+        assertThrows(ChannelException::class.java) {
+            SyncCoordinator(outbox, progress, denyBeforeApply).relay(RelayClient(state, transport))
+        }
+        assertEquals(2, calls)
+        assertNull(progress.applied())
+        assertEquals(packet, outbox.activePacket())
+        assertEquals(1, transport.calls.size)
+
+        val secondOutbox = RelayOutbox(MemoryStorage(), state.nodeId)
+        secondOutbox.enqueueEdit("cases", "case-before-send", buildJsonObject { put("status", "new") }, key = key)
+        val secondPacket = secondOutbox.packet()!!
+        val secondProgress = SyncProgressStore(MemoryStorage(), key)
+        val secondTransport = FakeTransport().also {
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
+        }
+        calls = 0
+        val denyBeforeSend = AccessGate {
+            calls += 1
+            if (calls == 3) throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
+        }
+        assertThrows(ChannelException::class.java) {
+            SyncCoordinator(secondOutbox, secondProgress, denyBeforeSend).relay(RelayClient(state, secondTransport))
+        }
+        assertEquals(3, calls)
+        assertEquals(7, secondProgress.applied()!!.stamp.sequence)
+        assertEquals(secondPacket, secondOutbox.activePacket())
+        assertEquals(1, secondTransport.calls.size)
+        assertEquals("GET", secondTransport.calls.single().request.method)
     }
 
     private fun relayState(): PairingState {

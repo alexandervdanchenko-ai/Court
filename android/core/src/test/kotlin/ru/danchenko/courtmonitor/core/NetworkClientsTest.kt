@@ -1,6 +1,7 @@
 package ru.danchenko.courtmonitor.core
 
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.ArrayDeque
 import java.util.Base64
 import kotlinx.serialization.json.Json
@@ -290,6 +291,75 @@ class NetworkClientsTest {
         val replayTransport = FakeTransport().also { it.reply(200, blob, snapshotHeaders(blob, "pc-fixture", 7)) }
         assertThrows(ChannelException::class.java) { WifiChannel(state, replayTransport).readSnapshot(7) }
     }
+
+    @Test
+    fun `activation and refresh verify signed access and exact request contract`() {
+        val state = relayState()
+        val now = Instant.parse("2026-12-23T12:00:00Z")
+        val installId = "00000000-0000-4000-8000-000000000001"
+        val license = Fixtures.signed("license_active.json").readText()
+        val role = Fixtures.signed("role.json").readText()
+        val transport = FakeTransport().also {
+            it.reply(200, licenseResponse(license, role))
+            it.reply(200, licenseResponse(license, null))
+        }
+
+        // Fixture имеет фиксированный install_id; state с тем же ID создаётся только внутри теста.
+        val activationState = PairingState(
+            installId,
+            state.nodeId,
+            Base64.getUrlEncoder().withoutPadding().encodeToString(firmKey().raw),
+            state.relay,
+            ACTIVATION,
+        )
+        val activated = RelayClient(activationState, transport).activate(now)
+        val refreshed = RelayClient(activationState, transport).refreshLicense(now)
+
+        assertEquals(installId, activated.license.installId)
+        assertEquals(installId, activated.role!!.primary)
+        assertNull(refreshed.role)
+        assertEquals(listOf("/api/activate", "/api/license"), transport.calls.map { it.request.url.path })
+        for (call in transport.calls) {
+            assertNull(call.request.headers["Authorization"])
+            assertNull(call.request.headers["X-CourtMon-Install-Id"])
+            val body = Json.parseToJsonElement(String(call.request.body!!, Charsets.UTF_8)).jsonObject
+            assertEquals(ACTIVATION, body["key"]!!.jsonPrimitive.content)
+            assertEquals(installId, body["install_id"]!!.jsonPrimitive.content)
+            assertEquals("Android", body["machine_info"]!!.jsonObject["platform"]!!.jsonPrimitive.content)
+            assertEquals(state.nodeId, body["machine_info"]!!.jsonObject["node_id"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `invalid signed role or license is rejected instead of becoming missing role`() {
+        val base = relayState()
+        val installId = "00000000-0000-4000-8000-000000000001"
+        val state = PairingState(
+            installId,
+            base.nodeId,
+            Base64.getUrlEncoder().withoutPadding().encodeToString(firmKey().raw),
+            base.relay,
+            ACTIVATION,
+        )
+        val license = Fixtures.signed("license_active.json").readText()
+        val transport = FakeTransport().also {
+            it.reply(200, licenseResponse(license, Fixtures.signed("role_other_firm.json").readText()))
+            it.reply(200, licenseResponse(license.replace("2027-01-22", "2037-01-22"), null))
+        }
+        val client = RelayClient(state, transport)
+        val now = Instant.parse("2026-12-23T12:00:00Z")
+
+        repeat(2) {
+            val error = assertThrows(ChannelException::class.java) { client.refreshLicense(now) }
+            assertEquals(ChannelErrorKind.INVALID_LICENSE, error.kind)
+        }
+        assertEquals(2, transport.calls.size)
+    }
+
+    private fun licenseResponse(license: String, role: String?): String = buildJsonObject {
+        put("license", license)
+        role?.let { put("role", it) }
+    }.toString()
 
     private fun relayState(): PairingState {
         val pair = PairInfo.parse(

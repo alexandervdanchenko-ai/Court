@@ -1,5 +1,7 @@
 package ru.danchenko.courtmonitor.core
 
+import java.time.Instant
+
 /** Шифрование состояния отделено от Android Keystore, чтобы policy и сбои проверялись JVM-тестами. */
 interface PairingCipher {
     fun seal(plaintext: ByteArray): ByteArray
@@ -32,6 +34,21 @@ class EncryptedPairingStore(
     @Synchronized
     fun savePairing(pair: PairInfo, wifiPairToken: String? = null): PairingState {
         val next = loadOrCreate().withPairing(pair, wifiPairToken)
+        writeState(next)
+        return next
+    }
+
+    /** Лицензия и роль принимаются или отклоняются вместе; старое состояние сохраняется при любой ошибке. */
+    @Synchronized
+    fun saveAccess(access: VerifiedAccess, now: Instant = Instant.now()): PairingState {
+        val current = loadOrCreate()
+        val verified = SignedDocuments.verifyAccess(
+            access.licenseBlob,
+            access.roleBlob,
+            current.installId,
+            now,
+        )
+        val next = current.withAccess(verified)
         writeState(next)
         return next
     }

@@ -18,5 +18,10 @@ internal object Fixtures {
         name,
     )
 
+    fun signed(name: String): File = File(
+        requireNotNull(System.getProperty("courtmon.signedFixtures")) { "signed fixture path is not configured" },
+        name,
+    )
+
     fun manifest(): JsonObject = json.parseToJsonElement(shared("manifest.json").readText()).jsonObject
 }

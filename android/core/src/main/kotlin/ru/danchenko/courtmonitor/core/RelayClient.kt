@@ -2,8 +2,11 @@ package ru.danchenko.courtmonitor.core
 
 import java.net.URI
 import java.security.MessageDigest
+import java.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 sealed interface RelaySendResult {
     data class Journal(val entryId: String, val sequence: Long, val nextCursor: Long) : RelaySendResult
@@ -23,7 +26,7 @@ class RelaySnapshot(
     override fun toString(): String = "RelaySnapshot(node=${stamp.nodeId}, serverSequence=$serverSequence)"
 }
 
-/** Передаёт уже сериализованные sealed-пакеты. License/role activation здесь сознательно не имитируются. */
+/** Передаёт сохранённые sealed-пакеты и отдельно принимает подписанные license/role ответы. */
 class RelayClient(
     state: PairingState,
     private val transport: HttpTransport = HttpsTransport.relay(),
@@ -33,6 +36,28 @@ class RelayClient(
     private val installId = state.installId
     private val nodeId = state.nodeId
     private val firmKey = state.firmKey()
+
+    /** Activation не считается сохранённой, пока EncryptedPairingStore атомарно не примет VerifiedAccess. */
+    fun activate(now: Instant = Instant.now()): VerifiedAccess = licenseExchange("/api/activate", now)
+
+    fun refreshLicense(now: Instant = Instant.now()): VerifiedAccess = licenseExchange("/api/license", now)
+
+    private fun licenseExchange(path: String, now: Instant): VerifiedAccess {
+        val body = NetworkHttp.jsonBody(buildJsonObject {
+            put("key", activationKey)
+            put("install_id", installId)
+            put("machine_info", buildJsonObject {
+                put("platform", "Android")
+                put("node_id", nodeId)
+            })
+        })
+        val request = NetworkHttp.request(base, path, "POST", body = body)
+        val response = NetworkHttp.perform(transport, request)
+        NetworkHttp.requireSuccess(response)
+        if (response.status != 200) throw ChannelException(ChannelErrorKind.INVALID_RESPONSE, response.status)
+        val decoded = NetworkHttp.decode(response.body, RelayLicenseResponse.serializer())
+        return SignedDocuments.verifyAccess(decoded.license, decoded.role, installId, now)
+    }
 
     fun send(packet: RelayPacket): RelaySendResult {
         if (packet.entry.n != nodeId) throw ChannelException(ChannelErrorKind.INVALID_RESPONSE)
@@ -148,6 +173,12 @@ class RelayClient(
         const val MAX_ITEMS = 32
     }
 }
+
+@Serializable
+private data class RelayLicenseResponse(
+    val license: String,
+    val role: String? = null,
+)
 
 @Serializable
 private data class RelayAccepted(
