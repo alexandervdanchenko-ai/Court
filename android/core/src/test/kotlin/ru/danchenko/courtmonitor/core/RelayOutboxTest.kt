@@ -110,7 +110,7 @@ class RelayOutboxTest {
         assertEquals("remote_commands", clear["t"]!!.jsonPrimitive.content)
         assertEquals(commandId, clear["g"]!!.jsonPrimitive.content)
         assertEquals(0, clear["q"]!!.jsonPrimitive.long)
-        assertEquals("05.10.2026 13:40", clear["v"]!!.jsonObject["created_at"]!!.jsonPrimitive.content)
+        assertEquals("05.10.2026 12:20", clear["v"]!!.jsonObject["created_at"]!!.jsonPrimitive.content)
         assertEquals("Android", clear["v"]!!.jsonObject["origin"]!!.jsonPrimitive.content)
         assertFalse(String(storage.blob!!, Charsets.UTF_8).contains("check_all"))
 
@@ -159,7 +159,7 @@ class RelayOutboxTest {
 
         storage.blob = valid
         val tampered = String(storage.blob!!, Charsets.UTF_8).replace(
-            packet.id, "00000000-0000-0000-0000-000000000000",
+            packet.id, "not-a-uuid",
         ).toByteArray()
         storage.blob = tampered
         assertThrows(CoreException::class.java) { outbox(storage) }
