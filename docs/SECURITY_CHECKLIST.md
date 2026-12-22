@@ -264,6 +264,14 @@ AES-256-GCM state; ключ генерируется Android Keystore без э�
 на API 35, lint/APK успешны; полный Python/Flask-набор — **426 passed, 5 warnings**. П. 93 не отмечен выполненным:
 staging, сетевые адаптеры, прикладное подтверждение и устройственные сбои ещё требуют проверки.
 
+**Исходный network/pin-TLS-срез 22.12.2026:** реальные Android HTTPS-адаптеры повторяют persistent packet bytes/key,
+запрещают redirect и проверяют строгие ACK. Wi-Fi принимает только совпадающий leaf SPKI с chain/date/serverAuth;
+снимки проходят SHA-256/AES-GCM/внутреннего v2-автора/snapshot_seq. В CI прошли **43 JVM-теста** и **8 instrumented-
+тестов** на API 35, включая реальный loopback pairing без SAN, wrong-pin и redirect; lint/APK успешны, полный
+Python/Flask-набор — **427 passed, 5 warnings**. Это подтверждает часть пп. 92–93 на JVM и изолированном эмуляторе,
+но не отмечает пункты выполненными: реальные LAN/VPS, persistent apply/staging, license/role, устройства/API 26–36,
+фоновые сбои и release ещё не проверены. Пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+
 ## Методические источники
 
 - Microsoft: защита данных в Windows (DPAPI) — https://learn.microsoft.com/windows/uwp/security/data-protection

@@ -158,6 +158,11 @@ Keystore на эмуляторе API 35, lint и debug APK; полный Python/
 рабочий UI и подключение очереди к прикладному циклу остаются следующими обязательными срезами. В CI прошли
 **31 JVM-тест** и **5 instrumented-тестов** на API 35, lint и debug APK; полный Python/Flask-набор — **426 passed**.
 Пп. 89–94 и устройственная приёмка остаются открытыми.
+Добавлены Android `HttpsTransport`, relay/Wi-Fi clients и pinned SPKI TLS: повторяются точные persistent body/key,
+redirect запрещён, ACK и SHA/AES-GCM/v2-поля снимков проверяются до изменения очереди или возврата снимка. Wi-Fi ACK
+не продвигает relay base_seq. В CI прошли **43 JVM-теста** и **8 instrumented-тестов** на API 35, включая реальный
+loopback pairing без SAN, wrong-pin и redirect; lint/debug APK успешны, полный Python/Flask-набор — **427 passed**,
+5 warnings. Это ещё не рабочий Android-канал: apply/staging/UI, license/role и реальные LAN/staging/устройства не проверены.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

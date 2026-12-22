@@ -411,3 +411,12 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
     рабочий UI: их подключение, устройственная приёмка и пп. 89–94 остаются обязательными. В CI прошли **31 JVM-тест**
     и **5 instrumented-тестов** на API 35, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор —
     **426 passed, 5 warnings**. Следующий срез — HTTPS/pinned network adapters и их подключение к persistent outbox.
+    **Android HTTPS/pinned network 22.12.2026, исходный срез:** `HttpsTransport` запрещает redirect/cleartext/cache,
+    ограничивает ответ и использует 30-секундные connect/read timeouts. Relay использует системный TLS; Wi-Fi — pinned
+    leaf SPKI с обязательными chain/date/serverAuth, без trust-all и hostname-only. `RelayClient`/`WifiChannel` передают
+    прежние packet/idempotency values, строго проверяют ACK и не подтверждают journal_base_mismatch. Wi-Fi trusted body
+    не содержит relay node_id/base_seq, а его ACK не меняет relay base_seq. Снимки проходят лимиты, SHA-256, AES-GCM
+    и внутреннего v2-автора/snapshot_seq. В Ubuntu CI прошли **43 JVM-теста** и **8 instrumented-тестов** на API 35,
+    включая реальный loopback HTTPS pairing без SAN, wrong-pin и redirect; lint/APK успешны. Полный Python/Flask-набор —
+    **427 passed, 5 warnings**. Persistent apply/staging, рабочий UI, license/role, Telegram, реальные LAN/VPS и
+    устройства ещё обязательны; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.

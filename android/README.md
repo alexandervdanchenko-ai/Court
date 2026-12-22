@@ -22,6 +22,13 @@
 - `SyncProgressStore`: монотонные per-author `highWater/wifiAfter`, продвигаемые только после фактического применения
   валидного v2-снимка; повреждённый state и сбой записи не затирают прежнее состояние. Юридические payload остаются
   внутри firm-key AES-GCM, а outbox/progress размещаются через `AtomicFile` в `noBackupFilesDir`.
+- `HttpsTransport` использует системный TLS для relay и обязательный pinned leaf SPKI для Wi-Fi; redirect,
+  cleartext, trust-all и неограниченное чтение ответа запрещены, connect/read timeout — 30 секунд;
+- `RelayClient` отправляет точные persistent body bytes и прежний Idempotency-Key, проверяет eid/command_id/seq/cursor
+  и не подтверждает пакет при `journal_base_mismatch`. `WifiChannel` не переносит relay `node_id/base_seq` в trusted body;
+- relay/Wi-Fi снимки проходят SHA-256, строгий base64 (relay), AES-GCM и внутреннюю v2-проверку автора/`snapshot_seq`.
+  `sendNext` удаляет только проверенный transport packet; Wi-Fi ACK не продвигает relay base_seq, а snapshot cursor
+  продвигается отдельно после фактического применения.
 
 ## Инструменты
 
@@ -43,20 +50,28 @@ lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтв
 **426 passed, 5 warnings**. Проверены byte-for-byte retry, команды без journal q/base mutation, сбои записи, повреждения,
 reset со счётчиками и per-author курсоры. Это не проверка сети, перезагрузки ОС или физического телефона.
 
+**Проверка network/pin-TLS-среза 22.12.2026:** **43 JVM-теста** `core`, **8 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтвердил все восемь тестов. Полный Python/Flask-набор —
+**427 passed, 5 warnings**. На реальном Android TLS stack проверены loopback pairing без SAN, wrong-pin и запрет redirect;
+JVM проверяет срок/serverAuth, точные пакеты/ACK и SHA/AES-GCM/v2-снимки. Тестовый EC keypair воспроизводится
+`tools/generate_test_tls_fixture.py`, нужен только для loopback и не является production secret. Реальные ПК/LAN/VPS,
+перезагрузка ОС и физический телефон не проверялись.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
 ```
 
 JVM-тесты используют канонические `tests/fixtures/mobile_relay/` и `ios/CourtCore/Tests/CourtCoreTests/Fixtures/`
-напрямую, без дублирования тестовых ключей и снимков.
+напрямую, без дублирования тестовых ключей и снимков. Общий TLS fixture находится в `app/src/androidTest/assets/test_tls/`;
+JVM читает его через test system property, Android — из assets тестового APK.
 
 ## Границы текущего среза
 
-HTTPS/pinned TLS, relay/Telegram transports, подключение outbox к рабочему циклу, сканер QR, экран реестра,
-лицензия/роль и фоновые задачи ещё не реализованы. Persistent outbox/high-water — пока автономная база синхронизации,
-а не работающий канал. Launcher прямо сообщает об этом и не содержит неработающих кнопок.
-INTERNET и CAMERA пока не запрашиваются. Наличие CI APK не означает подписанный release или готовность магазинов.
+Telegram transport, persistent apply/staging, подключение сети/outbox к рабочему циклу, сканер QR, экран реестра,
+лицензия/роль и фоновые задачи ещё не реализованы. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback,
+но ещё не составляют работающий прикладной канал. Launcher не содержит неработающих кнопок.
+Для реальных HTTPS-адаптеров запрашивается INTERNET; CAMERA пока не запрашивается. Наличие CI APK не означает подписанный release или готовность магазинов.
 Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и UI не проверены.
 
 Для локального instrumented-прогона после настройки SDK и эмулятора:

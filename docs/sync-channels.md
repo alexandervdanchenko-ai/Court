@@ -442,3 +442,10 @@ sync API их не вызывает и не получает. Подписанн
     только технические metadata и sealed payload, а повреждение не заменяется пустым состоянием. Сетевые вызовы и
     рабочий цикл применения ещё не подключены; это не завершённый Android-канал. В CI прошли **31 JVM-тест** и
     **5 instrumented-тестов** на API 35, lint/APK успешны; полный Python/Flask-набор — **426 passed, 5 warnings**.
+21. **Android HTTPS relay и pinned Wi-Fi:** `HttpsTransport` не следует redirect и ограничивает ответ; relay использует
+    системный TLS, Wi-Fi — pinned leaf SPKI вместе с chain/date/serverAuth. Network adapters передают сохранённые пакеты,
+    проверяют eid/command_id/seq/cursor и SHA/AES-GCM/v2-поля снимков. `sendNext` подтверждает только проверенный пакет;
+    Wi-Fi ACK не продвигает relay base_seq, а readSnapshot не продвигает wifi_after. В CI прошли **43 JVM-теста** и
+    **8 instrumented-тестов** на API 35, включая реальный loopback pairing без SAN, wrong-pin и redirect; lint/APK успешны,
+    полный Python/Flask-набор — **427 passed, 5 warnings**. Это ещё не завершённый канал: persistent apply/staging/UI,
+    license/role, Telegram и реальные LAN/VPS/устройства остаются обязательными.
