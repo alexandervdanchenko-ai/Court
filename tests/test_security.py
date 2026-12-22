@@ -259,3 +259,59 @@ def test_sync_secret_setting_roundtrip(tmp_path, monkeypatch):
     assert SY.apply_entry(db2.conn, e)
     raw = db2.conn.execute("SELECT value FROM settings WHERE key = 'tg_token'").fetchone()[0]
     assert raw.startswith(SS.PREFIX) and db2.get_setting("tg_token") == "123:AAsecret"
+
+
+def test_dpapi_failure_does_not_store_or_replace_secret(tmp_path, monkeypatch):
+    monkeypatch.setenv("COURTMON_HOME", str(tmp_path))
+    _fake_dpapi(monkeypatch)
+    db = Database(tmp_path / "court_monitor.db")
+    db.set_setting("gh_token", "existing-test-token")
+    old = db.conn.execute("SELECT value FROM settings WHERE key='gh_token'").fetchone()[0]
+    def fail(name, data):
+        raise OSError("synthetic confidential value must not escape")
+    monkeypatch.setattr(SS, "_call", fail)
+    with pytest.raises(SS.SecretProtectionError) as err:
+        db.set_setting("gh_token", "new-secret-test-token")
+    assert "confidential" not in str(err.value) and "new-secret" not in str(err.value)
+    assert db.conn.execute("SELECT value FROM settings WHERE key='gh_token'").fetchone()[0] == old
+    with pytest.raises(SS.SecretProtectionError):
+        db.set_setting("ai_key_custom", "another-test-secret")
+    assert db.conn.execute("SELECT value FROM settings WHERE key='ai_key_custom'").fetchone() is None
+    db.set_setting("gh_token", "")  # очистка не требует DPAPI
+    assert db.get_setting("gh_token") == ""
+
+
+def test_dpapi_migration_retries_without_losing_legacy_values(tmp_path, monkeypatch, caplog):
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / "legacy.db")
+    conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+    conn.executemany("INSERT INTO settings VALUES(?, ?)", [("gh_token", "old-one"), ("esia_password", "old-two")])
+    conn.commit()
+    _fake_dpapi(monkeypatch)
+    good = SS._call
+    def one_fails(name, data):
+        if data == b"old-two":
+            raise OSError("secret content must not be logged")
+        return good(name, data)
+    monkeypatch.setattr(SS, "_call", one_fails)
+    assert SS.migrate(conn) == 1
+    values = dict(conn.execute("SELECT key, value FROM settings"))
+    assert values["esia_password"] == "old-two" and values["gh_token"].startswith(SS.PREFIX)
+    assert "не мигрировано старых секретов: 1" in caplog.text and "old-two" not in caplog.text
+    monkeypatch.setattr(SS, "_call", good)
+    assert SS.migrate(conn) == 1
+    assert SS.unprotect(dict(conn.execute("SELECT key, value FROM settings"))["esia_password"]) == "old-two"
+    assert SS.migrate(conn) == 0
+
+
+def test_settings_save_reports_dpapi_error_without_success(monkeypatch):
+    from types import SimpleNamespace
+    from courtmon.ui_settings import SettingsTab, QMessageBox
+    messages = []
+    def save_impl():
+        raise SS.SecretProtectionError("Секрет не сохранён")
+    fake = SimpleNamespace(_save_impl=save_impl)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: messages.append(a[2]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: pytest.fail("ложное сообщение об успехе"))
+    SettingsTab.save(fake)
+    assert messages and "Секрет не сохранён" in messages[0]
