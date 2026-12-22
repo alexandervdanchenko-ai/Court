@@ -29,7 +29,7 @@ private actor NativeAuthMockConnection: TDLibJSONConnection {
     }
 
     func request(_ request: Data) async throws -> Data {
-        var object = try JSONSerialization.jsonObject(with: request) as? [String: Any] ?? [:]
+        let object = try JSONSerialization.jsonObject(with: request) as? [String: Any] ?? [:]
         requests.append(object)
         let extra = object["@extra"] as? String ?? ""
         let type = object["@type"] as? String ?? ""

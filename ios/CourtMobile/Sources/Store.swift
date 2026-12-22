@@ -962,7 +962,7 @@ final class Store: ObservableObject {
 
     func deletePlan(_ c: Snapshot.Case, _ item: Snapshot.PlanItem) {
         guard let g = item.g else { return }
-        write("hearing_plan", gid: g, delete: true, caseGid: cg)
+        write("hearing_plan", gid: g, delete: true, caseGid: c.g)
     }
 
     func setDeadlineDone(_ c: Snapshot.Case, _ d: Snapshot.Deadline, _ done: Bool) {
@@ -997,7 +997,7 @@ final class Store: ObservableObject {
                 if let b = base { snapshot = overlay(b) }
                 Task { _ = await self.flushOutbox() }
             } catch {
-                error = "Команда не сохранена в общую очередь: \(error.localizedDescription)"
+                self.error = "Команда не сохранена в общую очередь: \(error.localizedDescription)"
             }
             return
         }

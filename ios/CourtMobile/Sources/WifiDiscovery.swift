@@ -28,7 +28,7 @@ final class WifiDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelega
             let browser = NetServiceBrowser()
             self.browser = browser
             browser.delegate = self
-            browser.searchForServices(ofType: "_courtmon._tcp", domain: "local.")
+            browser.searchForServices(ofType: "_courtmon._tcp", inDomain: "local.")
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, timeout)) { [weak self] in
                 self?.finish(.failure(WifiDiscoveryError.notFound))
             }
