@@ -173,7 +173,7 @@ class RelayActivationFlowTest {
         assertArrayEquals(ByteArray(32) { 9 }, replaced.firmKey()!!.raw)
         val cleared = assertThrows(ChannelException::class.java) { replaced.access(NOW) }
         assertEquals(ChannelErrorKind.UNAUTHORIZED, cleared.kind)
-        assertEquals(listOf("/api/license"), transport.calls)
+        assertEquals(listOf("/root/api/license"), transport.calls)
     }
 
     @Test

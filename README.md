@@ -181,6 +181,11 @@ firm-key AES-GCM state через `AtomicFile`, восстанавливаютс
 по applied q/command_id в действительном v2-снимке ПК. В Ubuntu CI прошли **68 JVM-тестов** и **11 instrumented-тестов**
 на API 35, lint/debug APK успешны; полный Python/Flask-набор — **430 passed, 5 warnings**. Рабочий UI/activation flow,
 Telegram, реальные LAN/VPS/устройства, background, миграция raw progress и release gate остаются обязательными.
+Добавлен Android `RelayActivationFlow`: первичная relay-активация сохраняет pairing и подписанные license/role одной encrypted
+записью, refresh снимает отсутствующую role и отклоняет ответ при смене pairing во время запроса. Ошибки сети, подписи и записи
+не заменяют прежнее состояние; восстановленный доступ подключён к `SignedAccessGate`. Полный локальный Python/Flask-набор —
+**431 passed, 5 warnings**. Сканер и UI не добавлены. Повторная активация поверх pairing запрещена до отдельной реализации
+безопасного reset/re-pairing с очисткой outbox/pending/progress того же `nodeId`; готовый пользовательский релиз не заявляется.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

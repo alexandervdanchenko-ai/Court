@@ -41,7 +41,11 @@
   глубину документа, `install_id`, фирму и сроки. `RelayClient` реализует `/api/activate` и `/api/license`;
 - подписанные license/role входят в существующий encrypted pairing state и атомарно заменяются вместе. Ответ без role
   снимает назначение, а недействительная роль не трактуется как отсутствующая. `SignedAccessGate` повторно проверяется
-  перед view, apply и send; soft lock оставляет только просмотр, hard lock запрещает и его.
+  перед view, apply и send; soft lock оставляет только просмотр, hard lock запрещает и его;
+- `RelayActivationFlow` выполняет первичную relay-активацию и refresh с одним значением времени на операцию.
+  `saveActivatedPairing` одной encrypted write сохраняет pairing вместе с license/role; сеть, неверная подпись или сбой
+  записи оставляют прежнее состояние. Refresh проверяет, что pairing не сменился во время сетевого запроса;
+  `accessGate()` возвращает тот же обязательный `SignedAccessGate` для восстановленного состояния.
 
 ## Инструменты
 
@@ -106,7 +110,9 @@ JVM читает его через test system property, Android — из assets
 
 Telegram transport, сканер QR, экран реестра и фоновые задачи ещё не реализованы. Persistent pending overlay/staging
 уже хранится и применяется координатором, но ещё не подключён к пользовательским правкам. Сеть, outbox, persistent apply
-и access gate соединены координатором, однако activation/refresh и рабочий цикл ещё не подключены к пользовательскому UI.
+и access gate соединены координатором. `RelayActivationFlow` реализует первичную активацию и refresh в core, но QR-сканер,
+пользовательский UI и рабочий цикл ещё не подключены. Повторное сопряжение через этот flow запрещено: безопасный reset/re-pairing
+требует отдельной согласованной очистки outbox/pending/progress того же `nodeId` и пока не реализован.
 Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
 пользователям. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий
 прикладной канал. Launcher не содержит неработающих кнопок.
