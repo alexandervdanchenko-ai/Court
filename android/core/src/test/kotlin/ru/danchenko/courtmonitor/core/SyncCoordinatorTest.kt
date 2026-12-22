@@ -190,6 +190,51 @@ class SyncCoordinatorTest {
         assertNull(progress.applied())
     }
 
+    @Test
+    fun `license is reevaluated immediately before apply and before send`() {
+        val state = relayState()
+        val outbox = RelayOutbox(MemoryStorage(), state.nodeId)
+        outbox.enqueueEdit("cases", "case-before-apply", buildJsonObject { put("status", "new") }, key = key)
+        val packet = outbox.packet()!!
+        val progress = SyncProgressStore(MemoryStorage(), key)
+        val transport = FakeTransport().also {
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
+        }
+        var calls = 0
+        val denyBeforeApply = AccessGate {
+            calls += 1
+            if (calls == 2) throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
+        }
+        assertThrows(ChannelException::class.java) {
+            SyncCoordinator(outbox, progress, denyBeforeApply).relay(RelayClient(state, transport))
+        }
+        assertEquals(2, calls)
+        assertNull(progress.applied())
+        assertEquals(packet, outbox.activePacket())
+        assertEquals(1, transport.calls.size)
+
+        val secondOutbox = RelayOutbox(MemoryStorage(), state.nodeId)
+        secondOutbox.enqueueEdit("cases", "case-before-send", buildJsonObject { put("status", "new") }, key = key)
+        val secondPacket = secondOutbox.packet()!!
+        val secondProgress = SyncProgressStore(MemoryStorage(), key)
+        val secondTransport = FakeTransport().also {
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
+        }
+        calls = 0
+        val denyBeforeSend = AccessGate {
+            calls += 1
+            if (calls == 3) throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
+        }
+        assertThrows(ChannelException::class.java) {
+            SyncCoordinator(secondOutbox, secondProgress, denyBeforeSend).relay(RelayClient(state, secondTransport))
+        }
+        assertEquals(3, calls)
+        assertEquals(7, secondProgress.applied()!!.stamp.sequence)
+        assertEquals(secondPacket, secondOutbox.activePacket())
+        assertEquals(1, secondTransport.calls.size)
+        assertEquals("GET", secondTransport.calls.single().request.method)
+    }
+
     private fun relayState(): PairingState {
         val pair = PairInfo.parse(
             "courtmon://pair?k=$KEY_URL&v=2&r=https%3A%2F%2Frelay.example&a=$ACTIVATION",

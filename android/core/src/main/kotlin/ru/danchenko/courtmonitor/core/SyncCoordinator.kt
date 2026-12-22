@@ -62,7 +62,10 @@ class SyncCoordinator(
         val selected = byAuthor.values.reduceOrNull { best, candidate ->
             if (SnapshotPolicy.preferred(candidate.stamp, best.stamp)) candidate else best
         }
+        // Срок мог истечь во время сетевого чтения: повторяем проверку перед apply и непосредственно перед send.
+        access.require(AccessOperation.SYNC)
         val applied = selected?.let { progress.apply(it.snapshot, viaWifi) } == true
+        access.require(AccessOperation.SYNC)
         // Если ACK/storage упадёт, применённый снимок уже восстанавливаем, а packet retry остаётся прежним.
         val sent = send()
         return SyncPass(applied, sent, progress.applied())
