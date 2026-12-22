@@ -260,6 +260,35 @@ def test_android_signed_access_uses_shared_ed25519_fixtures_and_mandatory_gate()
     assert "ApplicationProvider.getApplicationContext" not in signed_instrumented
 
 
+def test_android_activation_flow_commits_pairing_and_signed_access_atomically():
+    flow = (CORE / "RelayActivationFlow.kt").read_text(encoding="utf-8")
+    store = (CORE / "PairingStore.kt").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+
+    for marker in (
+        "class RelayActivationFlow", "@Synchronized\n    fun activate(", "@Synchronized\n    fun refresh(",
+        "val candidate = current.withPairing(pair, wifiPairToken)",
+        "val access = clientFactory(candidate).activate(now)",
+        "store.saveActivatedPairing(pair, wifiPairToken, access, now)", "store.saveAccess(access, now)",
+        "fun accessGate(): AccessGate = SignedAccessGate(store, clock)",
+    ):
+        assert marker in flow
+    assert flow.count("val now = clock()") == 2
+    for marker in (
+        "fun saveActivatedPairing(", "if (current.isPaired) throw CoreException.badData",
+        "SignedDocuments.verifyAccess(", "val next = candidate.withAccess(verified)", "writeState(next)",
+    ):
+        assert marker in store
+    for test_name in (
+        "activation commits pairing license and role in one encrypted write and restores access gate",
+        "refresh preserves pairing clears removed role and samples clock once",
+        "invalid activation signature network error and failed write retain unpaired identity",
+        "invalid refresh network error and failed write retain prior signed role",
+        "primary flow rejects reactivation and refresh before relay pairing without network",
+    ):
+        assert test_name in tests
+
+
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():
     transport = (CORE / "HttpsTransport.kt").read_text(encoding="utf-8")
     relay = (CORE / "RelayClient.kt").read_text(encoding="utf-8")
