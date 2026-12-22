@@ -335,6 +335,46 @@ class Storage:
                 "VALUES (?,?,?,?,?,?)", (install_id, firm_id, key, machine_info, now, now))
         self.conn.commit()
 
+    def activate_installation(self, install_id, key, machine_info=""):
+        """Проверить ключ, владельца устройства и число мест единой транзакцией.
+
+        Параллельные WSGI-воркеры не могут оба занять последнее место.
+        Существующую установку нельзя перепривязать к другому владельцу
+        через публичную активацию; смена владельца требует отдельной процедуры.
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            kinfo = self.key_firm(key)
+            firm = self.firm(kinfo["firm_id"]) if kinfo else None
+            if not firm or firm["status"] != "active":
+                raise ValueError("Ключ или подписка не активны.")
+            inst = self.installation(install_id)
+            if inst and inst["firm_id"] != firm["id"]:
+                raise ValueError("Установка недоступна для активации.")
+            try:
+                tariff = json.loads(firm["tariff"] or "{}")
+                seats = int(tariff.get("seats", 1))
+                if seats <= 0:
+                    raise ValueError
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                raise ValueError("Некорректное число рабочих мест.") from None
+            if not inst and self.seats_used(firm["id"]) >= seats:
+                raise ValueError("Исчерпано число рабочих мест по тарифу.")
+            now = _iso(_utcnow())
+            if inst:
+                self.conn.execute(
+                    "UPDATE installations SET key=?, machine_info=?, last_seen=? WHERE install_id=?",
+                    (key, machine_info, now, install_id))
+            else:
+                self.conn.execute(
+                    "INSERT INTO installations(install_id, firm_id, key, machine_info, activated_at, last_seen) "
+                    "VALUES (?,?,?,?,?,?)", (install_id, firm["id"], key, machine_info, now, now))
+            self.conn.commit()
+            return firm
+        except BaseException:
+            self.conn.rollback()
+            raise
+
     def installation(self, install_id):
         row = self.conn.execute("SELECT * FROM installations WHERE install_id = ?", (install_id,)).fetchone()
         return dict(row) if row else None

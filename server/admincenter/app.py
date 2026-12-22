@@ -352,46 +352,48 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         """Открытый ключ сервера (для справки; в клиент он уже встроен)."""
         return app.response_class(KEYS.public_pem(), mimetype="application/x-pem-file")
 
+    def activation_identity():
+        request.max_content_length = 16 * 1024
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return None, None, {}
+        key, install_id = data.get("key"), data.get("install_id")
+        if (not isinstance(key, str) or not isinstance(install_id, str)
+                or len(key) > 256 or len(install_id) > 256):
+            return None, None, {}
+        return key.strip(), install_id.strip(), data
+
     @app.post("/api/activate")
     def activate():
-        data = request.get_json(silent=True) or {}
-        key = (data.get("key") or "").strip()
-        install_id = (data.get("install_id") or "").strip()
-        machine_info = _sanitize(data.get("machine_info"), 300)
-        if not valid_key_format(key):
-            return jsonify({"error": "Ключ активации должен содержать не менее 50 символов разного регистра."}), 400
+        key, install_id, data = activation_identity()
+        if not key or not valid_key_format(key):
+            return jsonify({"error": "Некорректный ключ активации."}), 400
         if not install_id:
             return jsonify({"error": "Не указан идентификатор установки."}), 400
+        info = data.get("machine_info", "")
+        if not isinstance(info, str):
+            return jsonify({"error": "Некорректные данные установки."}), 400
+        machine_info = _sanitize(info.replace(key, "<ключ скрыт>"), 300)
         st = store()
-        kinfo = st.key_firm(key)
-        if not kinfo:
-            return jsonify({"error": "Ключ активации не найден или отозван."}), 403
-        firm = st.firm(kinfo["firm_id"])
-        if not firm or firm["status"] != "active":
-            return jsonify({"error": "Подписка фирмы не активна."}), 403
-        tariff = _tariff(firm)
-        seats = int(tariff.get("seats", 1) or 1)
-        # ограничение рабочих мест: новую установку принимаем, пока не исчерпан тариф (уже привязанную - всегда)
-        if not st.installation(install_id) and st.seats_used(firm["id"]) >= seats:
-            return jsonify({"error": f"Исчерпано число рабочих мест по тарифу ({seats})."}), 403
-        st.bind_installation(install_id, firm["id"], key, machine_info)
+        try:
+            firm = st.activate_installation(install_id, key, machine_info)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 403
         return jsonify(_license_response(st, firm, install_id))
 
     @app.post("/api/license")
     def license_check():
-        data = request.get_json(silent=True) or {}
-        key = (data.get("key") or "").strip()
-        install_id = (data.get("install_id") or "").strip()
+        key, install_id, _ = activation_identity()
+        if not key or not install_id or not valid_key_format(key):
+            return jsonify({"error": "Установка не авторизована."}), 403
         st = store()
         inst = st.installation(install_id)
-        if not inst:
-            return jsonify({"error": "Установка не активирована."}), 403
         kinfo = st.key_firm(key)
-        if not kinfo or kinfo["firm_id"] != inst["firm_id"]:
+        if not inst or not kinfo or kinfo["firm_id"] != inst["firm_id"] or inst["key"] != key:
             return jsonify({"error": "Ключ не соответствует установке."}), 403
         firm = st.firm(inst["firm_id"])
         if not firm:
-            return jsonify({"error": "Фирма не найдена."}), 404
+            return jsonify({"error": "Установка не авторизована."}), 403
         st.touch_installation(install_id)
         return jsonify(_license_response(st, firm, install_id))
 
