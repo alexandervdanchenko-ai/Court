@@ -252,6 +252,10 @@ class Bot:
         if "callback_query" in u:
             return self.on_callback(u["callback_query"])
         m = u.get("message")
+        if m and "document" in m:
+            from . import telegram_channel
+            if telegram_channel.receive_document(self, m):
+                return
         if not m or "text" not in m:
             return
         chat, frm = m["chat"], m.get("from", {})

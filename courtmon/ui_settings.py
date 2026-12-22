@@ -317,6 +317,17 @@ class SettingsTab(QWidget):
         self.b_wifi_pairs = QPushButton("Сопряжённые телефоны…"); self.b_wifi_pairs.clicked.connect(self.wifi_pairs)
         wb = QHBoxLayout(); wb.addWidget(self.b_wifi_pairs); wb.addStretch()
         f11.addRow("Wi-Fi:", wb)
+        self.tg_sync_on = QCheckBox("Telegram-резерв: в auto использовать после двух временных сбоев relay; "
+                                    "без relay включить прямой обмен зашифрованными документами")
+        self.tg_sync_on.setChecked(db.get_setting("tg_sync_enabled", "0") == "1")
+        f11.addRow("", self.tg_sync_on)
+        self.tg_sync_chat = QLineEdit(db.get_setting("tg_sync_chat_id", ""))
+        self.tg_sync_chat.setPlaceholderText("числовой ID приватного чата владельца, например 123456789")
+        f11.addRow("Telegram chat ID:", self.tg_sync_chat)
+        tg_hint = QLabel("Используются токен, прокси и Bot API из раздела «Telegram-бот». Документы принимает тот же бот; "
+                         "чужие чаты игнорируются. Мобильный TDLib-адаптер и приёмка на устройствах ещё не завершены.")
+        tg_hint.setWordWrap(True)
+        f11.addRow("", tg_hint)
         self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
         f11.addRow("Состояние:", self.sync_info)
         hint = QLabel("Дела, события, сроки, группы, планы к заседаниям, обращения и общие настройки передаются через "
@@ -770,6 +781,24 @@ class SettingsTab(QWidget):
                         f"{escape(st['pending_notice'])}</span>")
         self.sync_info.setText("<br>".join(rows))
 
+    def _tg_sync_save(self):
+        """Сохранить opt-in и переходы канала до обработки Wi-Fi."""
+        from . import sync as SY
+        from . import telegram_channel
+        on = self.tg_sync_on.isChecked()
+        chat_id = self.tg_sync_chat.text().strip()
+        if on and not telegram_channel.CHAT_RE.fullmatch(chat_id):
+            raise ValueError("Укажите положительный числовой ID приватного чата Telegram.")
+        self.db.set_setting("tg_sync_chat_id", chat_id)
+        self.db.set_setting("tg_sync_enabled", "1" if on else "0")
+        mode = (self.db.get_setting("sync_channel", "") or "").strip().lower()
+        if on and mode not in ("auto", "relay"):
+            self.db.set_setting("sync_channel", "telegram")
+        elif not on and mode == "telegram":
+            self.db.set_setting("sync_channel", "wifi" if self.wifi_on.isChecked() else "")
+            if not self.wifi_on.isChecked() and not self.sync_dir.text().strip():
+                SY.disable(self.db)
+
     def _wifi_save(self):
         """Сохранить явный выбор Wi-Fi, не отключая существующий PC↔PC канал."""
         from . import sync as SY
@@ -777,7 +806,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("wifi_enabled", "1" if on else "0")
         mode = (self.db.get_setting("sync_channel", "") or "").strip().lower()
         if on:
-            if mode == "relay" or (mode not in ("auto", "wifi") and self.sync_dir.text().strip()):
+            if mode in ("relay", "telegram") or (mode not in ("auto", "wifi") and self.sync_dir.text().strip()):
                 self.db.set_setting("sync_channel", "auto")
             elif mode not in ("auto", "wifi"):
                 self.db.set_setting("sync_channel", "wifi")
@@ -786,16 +815,26 @@ class SettingsTab(QWidget):
             if stop is not None:
                 stop()
             if mode == "wifi":
-                self.db.set_setting("sync_channel", "")
-                if not self.sync_dir.text().strip():
+                telegram = self.tg_sync_on.isChecked()
+                self.db.set_setting("sync_channel", "telegram" if telegram else "")
+                if not telegram and not self.sync_dir.text().strip():
                     SY.disable(self.db)
+            elif mode == "auto" and self.tg_sync_on.isChecked() and not self.sync_dir.text().strip():
+                from . import relay_channel
+                try:
+                    relay_ready = relay_channel.ready(self.db)
+                except Exception:  # noqa — неполный auto после Wi-Fi становится ручным Telegram
+                    relay_ready = False
+                if not relay_ready:
+                    self.db.set_setting("sync_channel", "telegram")
 
     def sync_enable(self):
         from . import sync as SY
         folder = self.sync_dir.text().strip()
-        local_only = self.wifi_on.isChecked() and not folder
+        local_only = (self.wifi_on.isChecked() or self.tg_sync_on.isChecked()) and not folder
         if not folder and not local_only:
-            QMessageBox.warning(self, "Совместная работа", "Укажите общую папку (в OneDrive) или включите прямой Wi-Fi.")
+            QMessageBox.warning(self, "Совместная работа",
+                                "Укажите общую папку (в OneDrive), включите прямой Wi-Fi или Telegram-резерв.")
             return
         if QMessageBox.question(self, "Совместная работа",
                                 "Данные этого компьютера будут объединены с данными других подключённых компьютеров "
@@ -815,6 +854,7 @@ class SettingsTab(QWidget):
                 r = SY.enable_local(self.db, self.sync_pass.text(), self.sync_name.text())
             else:
                 r = SY.enable(self.db, folder, self.sync_pass.text(), self.sync_name.text())
+            self._tg_sync_save()
             self._wifi_save()
             if self.wifi_on.isChecked():
                 self.svc.wifi_apply()
@@ -836,6 +876,11 @@ class SettingsTab(QWidget):
         if not SY.enabled(self.db):
             QMessageBox.information(self, "Приложение для iPhone", "Сначала подключите этот компьютер к совместной работе: "
                                     "по прямому Wi-Fi или через общую папку OneDrive с одинаковой парольной фразой.")
+            return
+        try:
+            self._tg_sync_save()
+        except ValueError as ex:
+            QMessageBox.warning(self, "Приложение для iPhone", str(ex))
             return
         self._wifi_save()
         if not SY.enabled(self.db):
@@ -939,7 +984,10 @@ class SettingsTab(QWidget):
             return
         SY.disable(self.db)
         self.db.set_setting("wifi_enabled", "0")
+        self.db.set_setting("tg_sync_enabled", "0")
+        self.db.set_setting("sync_channel", "")
         self.wifi_on.setChecked(False)
+        self.tg_sync_on.setChecked(False)
         stop = getattr(self.svc, "wifi_stop", None)
         if stop is not None:
             stop()
@@ -1453,6 +1501,10 @@ class SettingsTab(QWidget):
 
     def save(self):
         from .service import parse_times
+        from . import telegram_channel
+        if self.tg_sync_on.isChecked() and not telegram_channel.CHAT_RE.fullmatch(self.tg_sync_chat.text().strip()):
+            QMessageBox.warning(self, "Telegram-резерв", "Укажите положительный числовой ID приватного чата Telegram.")
+            return
         if not parse_times(self.check_times.text()) and self.check_times.text().strip():
             QMessageBox.warning(self, "Проверьте", "Время проверок укажите через запятую, например: 07:30, 13:00, 18:00")
             return
@@ -1506,6 +1558,7 @@ class SettingsTab(QWidget):
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
             self.db.set_setting(k, w.text().strip())
         self.db.set_setting("gh_token", self.gh_token.text().strip())
+        self._tg_sync_save()
         self._wifi_save()
         if self.wifi_on.isChecked():
             try:
