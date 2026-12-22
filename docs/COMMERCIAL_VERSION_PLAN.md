@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.14 от 22.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.15 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -39,6 +39,10 @@ QR содержит только публичный ID бота; исходящ�
 JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 26. Android Keystore, постоянная очередь,
 сетевые каналы, рабочий реестр, лицензия и устройственная приёмка остаются отдельными обязательными этапами.
 В Ubuntu CI выполнены **15 JVM-тестов**, lint и debug APK — `BUILD SUCCESSFUL`; полный Python/Flask-набор — **424 passed**.
+Изменение 1.15: Android получил атомарно восстанавливаемый зашифрованный applied snapshot и последовательный
+`SyncCoordinator` для `read → apply → send`; anti-rollback, freshest selection и независимые ACK сохранены. Проверены
+**53 JVM-теста**, **9 instrumented-тестов** на API 35 и полный Python/Flask-набор **428 passed**. Persistent staging/UI,
+license/role, Telegram, реальные LAN/VPS/устройства и release gate остаются открытыми.
 
 ## 1. Цель
 
@@ -420,3 +424,11 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
     включая реальный loopback HTTPS pairing без SAN, wrong-pin и redirect; lint/APK успешны. Полный Python/Flask-набор —
     **427 passed, 5 warnings**. Persistent apply/staging, рабочий UI, license/role, Telegram, реальные LAN/VPS и
     устройства ещё обязательны; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+    **Android persistent apply/coordinator 23.12.2026, исходный срез:** `SyncProgressStore` хранит сам применённый v2-снимок
+    вместе с high-water/Wi-Fi after одним атомарным firm-key AES-GCM blob и восстанавливает его новым экземпляром. Ошибка
+    записи, wrong key, tampering, plaintext applied state и rollback не затирают прежнее состояние. `SyncCoordinator` делает
+    последовательный `read → apply → send` без fallback, повторно сверяет stamp, выбирает freshest автора и отправляет не
+    более одного пакета. В CI прошли **53 JVM-теста** и **9 instrumented-тестов** на API 35, lint/APK успешны; полный
+    Python/Flask-набор — **428 passed, 5 warnings**. Persistent pending overlay/staging, рабочий UI, подписанные license/role,
+    Telegram, реальные LAN/VPS/устройства, миграция raw state и release остаются обязательными; пп. 89–94 и общий статус
+    **BLOCKED / PENDING MANUAL** сохраняются. Следующий срез — Android license/role и обязательный access gate.

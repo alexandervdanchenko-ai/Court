@@ -28,7 +28,12 @@
   и не подтверждает пакет при `journal_base_mismatch`. `WifiChannel` не переносит relay `node_id/base_seq` в trusted body;
 - relay/Wi-Fi снимки проходят SHA-256, строгий base64 (relay), AES-GCM и внутреннюю v2-проверку автора/`snapshot_seq`.
   `sendNext` удаляет только проверенный transport packet; Wi-Fi ACK не продвигает relay base_seq, а snapshot cursor
-  продвигается отдельно после фактического применения.
+  продвигается отдельно после фактического применения;
+- `SyncProgressStore.apply` атомарно сохраняет сам применённый снимок и оба cursor одним firm-key AES-GCM blob. При
+  пересоздании store снимок восстанавливается; wrong key, tampering, plaintext applied state и откат отклоняются без записи;
+- `SyncCoordinator` выполняет последовательный `read → apply → send`, повторно проверяет v2 stamp, выбирает freshest среди
+  авторов и отправляет не более одного пакета. Fallback между relay/Wi-Fi отсутствует; ошибка чтения или apply не скрывается
+  отправкой. Если ACK/storage send завершается ошибкой после apply, восстановленный снимок и retry packet сохраняются.
 
 ## Инструменты
 
@@ -57,6 +62,12 @@ JVM проверяет срок/serverAuth, точные пакеты/ACK и SHA
 `tools/generate_test_tls_fixture.py`, нужен только для loopback и не является production secret. Реальные ПК/LAN/VPS,
 перезагрузка ОС и физический телефон не проверялись.
 
+**Проверка apply/coordinator-среза 23.12.2026:** **53 JVM-теста** `core`, **9 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтвердил все девять тестов. Полный Python/Flask-набор —
+**428 passed, 5 warnings**. Проверены атомарное encrypted recovery снимка и обоих cursor, freshest selection, anti-rollback,
+wrong key/tampering/plaintext fail-closed, ошибки записи, relay/Wi-Fi `read → apply → send`, повтор равного снимка и сохранение
+retry при недействительном снимке. Реальные ПК/LAN/VPS, перезагрузка ОС и физический телефон не проверялись.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -68,9 +79,11 @@ JVM читает его через test system property, Android — из assets
 
 ## Границы текущего среза
 
-Telegram transport, persistent apply/staging, подключение сети/outbox к рабочему циклу, сканер QR, экран реестра,
-лицензия/роль и фоновые задачи ещё не реализованы. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback,
-но ещё не составляют работающий прикладной канал. Launcher не содержит неработающих кнопок.
+Telegram transport, persistent pending overlay/staging, сканер QR, экран реестра, лицензия/роль и фоновые задачи ещё не
+реализованы. Сеть, outbox и persistent apply соединены координатором, но не подключены к рабочему циклу приложения. Миграция
+старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен пользователям. Relay/Wi-Fi adapters и
+pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий прикладной канал. Launcher не содержит
+неработающих кнопок.
 Для реальных HTTPS-адаптеров запрашивается INTERNET; CAMERA пока не запрашивается. Наличие CI APK не означает подписанный release или готовность магазинов.
 Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и UI не проверены.
 
