@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.15 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.16 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -43,6 +43,12 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
 `SyncCoordinator` для `read → apply → send`; anti-rollback, freshest selection и независимые ACK сохранены. Проверены
 **53 JVM-теста**, **9 instrumented-тестов** на API 35 и полный Python/Flask-набор **428 passed**. Persistent staging/UI,
 license/role, Telegram, реальные LAN/VPS/устройства и release gate остаются открытыми.
+Изменение 1.16: Android проверяет подписанные `courtmon-license/1` и `courtmon-role/1` через Ed25519 и общие с Python
+fixtures, атомарно хранит их в encrypted pairing и обязательно повторяет access gate перед view/apply/send. Реализованы
+relay activation/refresh и fail-closed обработка недействительной роли. В Ubuntu CI прошли **63 JVM-теста** и
+**10 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **429 passed, 5 warnings**.
+Pending overlay/staging, рабочий UI/activation flow, Telegram, реальные LAN/VPS/устройства, background, миграция raw progress
+и signed release остаются обязательными; пп. 89–94 не закрыты.
 
 ## 1. Цель
 

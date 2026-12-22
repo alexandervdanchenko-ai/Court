@@ -172,6 +172,12 @@ class PairingStoreTest {
         val plaintext = String(cipher.open(storage.blob!!), Charsets.UTF_8)
         assertTrue(plaintext.contains("courtmon-license/1"))
         assertFalse(String(storage.blob!!, Charsets.ISO_8859_1).contains("courtmon-license/1"))
+
+        val withoutRole = SignedDocuments.verifyAccess(
+            Fixtures.signed("license_active.json").readText(), null, fixtureInstallId, now,
+        )
+        store.saveAccess(withoutRole, now)
+        assertNull(store.load()!!.access(now).role)
     }
 
     @Test
@@ -200,6 +206,10 @@ class PairingStoreTest {
         assertThrows(CoreException::class.java) { store.saveAccess(withoutRole, now) }
         assertArrayEquals(before, storage.blob)
         assertEquals(fixtureInstallId, store.load()!!.access(now).role!!.primary)
+
+        store.savePairing(PairInfo.parse(fullPairCode), wifiToken)
+        val cleared = assertThrows(ChannelException::class.java) { store.load()!!.access(now) }
+        assertEquals(ChannelErrorKind.UNAUTHORIZED, cleared.kind)
     }
 
     private fun seedFixtureIdentity(storage: MemoryStorage, cipher: TestCipher) {

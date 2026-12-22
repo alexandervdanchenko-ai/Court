@@ -1,6 +1,6 @@
 # CourtMonitor. Каналы обновления данных телефона — проектное решение
 
-**Версия 1.12 от 23.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
+**Версия 1.13 от 23.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
 Документ раскрывает раздел 3 `docs/COMMERCIAL_VERSION_PLAN.md`. Он описывает целевое устройство; фактическое
 состояние и ограничения текущей реализации перечислены в разделе 8. Существующие OneDrive и секретный gist
 сохраняются на время миграции.
@@ -456,3 +456,12 @@ sync API их не вызывает и не получает. Подписанн
     packet; скрытого fallback нет. В CI прошли **53 JVM-теста** и **9 instrumented-тестов** на API 35, lint/APK успешны;
     полный Python/Flask-набор — **428 passed, 5 warnings**. Это не pending overlay/staging или рабочий UI: license/role,
     Telegram, реальные LAN/VPS/устройства, миграция raw progress и release остаются обязательными.
+23. **Android signed license/role и access gate:** `SignedDocuments` использует Bouncy Castle lightweight Ed25519 без
+    регистрации JCA provider и проверяет общие с Python canonical JSON fixtures. Envelope, base64, размер/глубина, фирма,
+    install_id и сроки проверяются до сохранения. `RelayClient` реализует activate/refresh, а `PairingState` атомарно хранит
+    license/role в существующем encrypted state. Ответ без role снимает назначение; недействительная роль и новое pairing
+    не дают доступа. `SyncCoordinator` требует `AccessGate` и повторяет SYNC непосредственно перед apply/send. В Ubuntu CI
+    прошли **63 JVM-теста** и **10 instrumented-тестов** на API 35, lint/APK успешны; полный Python/Flask-набор —
+    **429 passed, 5 warnings**. Это не рабочий activation/UI или pending overlay/staging: Telegram,
+    реальные LAN/VPS/устройства, background, миграция raw progress и release остаются обязательными; пп. 89–94 и статус
+    **BLOCKED / PENDING MANUAL** сохраняются.

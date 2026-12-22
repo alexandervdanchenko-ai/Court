@@ -33,7 +33,12 @@
   пересоздании store снимок восстанавливается; wrong key, tampering, plaintext applied state и откат отклоняются без записи;
 - `SyncCoordinator` выполняет последовательный `read → apply → send`, повторно проверяет v2 stamp, выбирает freshest среди
   авторов и отправляет не более одного пакета. Fallback между relay/Wi-Fi отсутствует; ошибка чтения или apply не скрывается
-  отправкой. Если ACK/storage send завершается ошибкой после apply, восстановленный снимок и retry packet сохраняются.
+  отправкой. Если ACK/storage send завершается ошибкой после apply, восстановленный снимок и retry packet сохраняются;
+- `SignedDocuments` проверяет Ed25519 через Bouncy Castle lightweight API, канонический JSON, строгий base64, размеры,
+  глубину документа, `install_id`, фирму и сроки. `RelayClient` реализует `/api/activate` и `/api/license`;
+- подписанные license/role входят в существующий encrypted pairing state и атомарно заменяются вместе. Ответ без role
+  снимает назначение, а недействительная роль не трактуется как отсутствующая. `SignedAccessGate` повторно проверяется
+  перед view, apply и send; soft lock оставляет только просмотр, hard lock запрещает и его.
 
 ## Инструменты
 
@@ -68,6 +73,15 @@ lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтв
 wrong key/tampering/plaintext fail-closed, ошибки записи, relay/Wi-Fi `read → apply → send`, повтор равного снимка и сохранение
 retry при недействительном снимке. Реальные ПК/LAN/VPS, перезагрузка ОС и физический телефон не проверялись.
 
+**Проверка signed access-среза 23.12.2026:** **63 JVM-теста** и **10 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтвердил все десять тестов. Общие Python/Android fixtures
+подтверждают Ed25519, канонический JSON,
+изменение подписанного payload, сроки/фирму/install_id, soft/hard lock и сохранение license/role в encrypted pairing.
+`SyncCoordinator` повторно проверяет доступ перед apply и send; ответ без role снимает прежнее назначение, а новое pairing
+очищает доступ. Полный Python/Flask-набор — **429 passed, 5 warnings**. Рабочий activation/refresh UI, pending overlay/staging,
+Telegram, реальные LAN/VPS, физические устройства/API 26–36, фоновые сценарии, миграция raw progress и release не проверены
+или не реализованы; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -79,11 +93,11 @@ JVM читает его через test system property, Android — из assets
 
 ## Границы текущего среза
 
-Telegram transport, persistent pending overlay/staging, сканер QR, экран реестра, лицензия/роль и фоновые задачи ещё не
-реализованы. Сеть, outbox и persistent apply соединены координатором, но не подключены к рабочему циклу приложения. Миграция
-старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен пользователям. Relay/Wi-Fi adapters и
-pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий прикладной канал. Launcher не содержит
-неработающих кнопок.
+Telegram transport, persistent pending overlay/staging, сканер QR, экран реестра и фоновые задачи ещё не реализованы.
+Сеть, outbox, persistent apply и access gate соединены координатором, но activation/refresh и рабочий цикл ещё не подключены
+к пользовательскому UI. Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
+пользователям. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий
+прикладной канал. Launcher не содержит неработающих кнопок.
 Для реальных HTTPS-адаптеров запрашивается INTERNET; CAMERA пока не запрашивается. Наличие CI APK не означает подписанный release или готовность магазинов.
 Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и UI не проверены.
 
