@@ -1,8 +1,8 @@
 package ru.danchenko.courtmonitor
 
 import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.InputStream
@@ -43,7 +43,8 @@ class AndroidNetworkTlsTest {
 
     @Before
     fun setUp() {
-        context = ApplicationProvider.getApplicationContext()
+        // Assets находятся в тестовом APK, а не в target application context.
+        context = InstrumentationRegistry.getInstrumentation().context
         certificateBytes = asset("test_server_cert.der")
         privateKeyBytes = asset("test_server_key_pkcs8.der")
         val certificate = CertificateFactory.getInstance("X.509").generateCertificate(
