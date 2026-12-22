@@ -175,6 +175,12 @@ JSON совместимы с Python fixtures, подписанные license/rol
 недействительная роль не исчезает молча. В Ubuntu CI прошли **63 JVM-теста** и **10 instrumented-тестов** на API 35,
 lint/debug APK успешны; полный Python/Flask-набор — **429 passed, 5 warnings**. Pending overlay/staging, рабочий UI,
 Telegram, реальные LAN/VPS/устройства и release gate остаются обязательными.
+Добавлен Android `PendingOverlayStore`: правки дел, плана, сроков, исполнительных листов и команды сохраняются в отдельном
+firm-key AES-GCM state через `AtomicFile`, восстанавливаются после пересоздания и сверяются с sealed outbox после сбоя
+между записями. Overlay показывается поверх проверенного снимка, а сетевой ACK его не удаляет: очистка выполняется только
+по applied q/command_id в действительном v2-снимке ПК. В Ubuntu CI прошли **68 JVM-тестов** и **11 instrumented-тестов**
+на API 35, lint/debug APK успешны; полный Python/Flask-набор — **430 passed, 5 warnings**. Рабочий UI/activation flow,
+Telegram, реальные LAN/VPS/устройства, background, миграция raw progress и release gate остаются обязательными.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

@@ -3,6 +3,7 @@ package ru.danchenko.courtmonitor
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
+import ru.danchenko.courtmonitor.core.PendingOverlayStore
 import ru.danchenko.courtmonitor.core.RelayOutbox
 import ru.danchenko.courtmonitor.core.SyncKey
 import ru.danchenko.courtmonitor.core.SyncProgressStore
@@ -19,6 +20,11 @@ object AndroidSyncStoreFactory {
         return createProgressAt(File(root, "sync/progress-v1.json"), key)
     }
 
+    fun pending(context: Context, nodeId: String, key: SyncKey): PendingOverlayStore {
+        val root = context.applicationContext.noBackupFilesDir
+        return createPendingAt(File(root, "sync/$nodeId/pending-v1.json"), nodeId, key)
+    }
+
     internal fun createOutboxAt(file: File, nodeId: String): RelayOutbox = RelayOutbox(
         AtomicFileBlobStorage(AtomicFile(file), RelayOutbox.MAX_STATE_BYTES),
         nodeId,
@@ -27,4 +33,9 @@ object AndroidSyncStoreFactory {
     internal fun createProgressAt(file: File, key: SyncKey? = null): SyncProgressStore = SyncProgressStore(
         AtomicFileBlobStorage(AtomicFile(file), SyncProgressStore.MAX_STATE_BYTES), key,
     )
+
+    internal fun createPendingAt(file: File, nodeId: String, key: SyncKey): PendingOverlayStore =
+        PendingOverlayStore(
+            AtomicFileBlobStorage(AtomicFile(file), PendingOverlayStore.MAX_STATE_BYTES), nodeId, key,
+        )
 }

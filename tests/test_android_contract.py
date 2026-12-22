@@ -175,6 +175,47 @@ def test_android_apply_is_encrypted_atomic_and_coordinated():
     assert "atomicEncryptedSnapshotRestoresAcrossInstancesAndRejectsRollback" in instrumented
 
 
+def test_android_pending_overlay_is_encrypted_recoverable_and_snapshot_confirmed():
+    pending = (CORE / "PendingOverlayStore.kt").read_text(encoding="utf-8")
+    outbox = (CORE / "RelayOutbox.kt").read_text(encoding="utf-8")
+    coordinator = (CORE / "SyncCoordinator.kt").read_text(encoding="utf-8")
+    factory = (APP / "AndroidSyncStoreFactory.kt").read_text(encoding="utf-8")
+    verifier = (ANDROID / "tools" / "verify_instrumented_tests.py").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+
+    for marker in (
+        "val plaintext = key.open(blob)", "val blob = key.seal(encode(updated))",
+        "fun reconcile(queued: List<RelayQueuedEntry>)", "PendingPolicy.shouldPruneEdit",
+        "PendingPolicy.shouldPruneCommand", "fun overlay(base: VerifiedSnapshot)",
+        "persist(state.copy(edits = updated))\n            state = state.copy(edits = updated)",
+    ):
+        assert marker in pending
+    assert "acknowledge(" not in pending and "SharedPreferences" not in pending
+    assert '@SerialName("case_gid") val caseGid: String? = null' in outbox
+    assert 'put("case_gid"' not in outbox
+    assert "fun pending(context: Context, nodeId: String, key: SyncKey)" in factory
+    assert "noBackupFilesDir" in factory and "pending-v1.json" in factory
+    assert "AtomicFileBlobStorage(AtomicFile(file), PendingOverlayStore.MAX_STATE_BYTES)" in factory
+    for marker in (
+        "private val pending: PendingOverlayStore", "pending.reconcile(outbox.entries())",
+        "base?.let(pending::prune)", "base?.let(pending::overlay)",
+    ):
+        assert marker in coordinator
+    for test_name in (
+        "encrypted edit survives restart and relay ack without premature pruning",
+        "plan deadline writ and command project after restore and prune by snapshot",
+        "failed overlay write retains state and outbox entries recover atomically",
+        "conflicting author positions and foreign node fail without replacing overlay",
+        "network ack retains overlay until a newer applied snapshot confirms q",
+    ):
+        assert test_name in tests
+    assert "atomicPendingOverlaySurvivesAckAndRestoresEncrypted" in instrumented
+    assert "atomicPendingOverlaySurvivesAckAndRestoresEncrypted" in verifier
+
+
 def test_android_signed_access_uses_shared_ed25519_fixtures_and_mandatory_gate():
     from courtmon import license as license_module
 

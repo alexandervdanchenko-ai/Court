@@ -34,6 +34,9 @@
 - `SyncCoordinator` выполняет последовательный `read → apply → send`, повторно проверяет v2 stamp, выбирает freshest среди
   авторов и отправляет не более одного пакета. Fallback между relay/Wi-Fi отсутствует; ошибка чтения или apply не скрывается
   отправкой. Если ACK/storage send завершается ошибкой после apply, восстановленный снимок и retry packet сохраняются;
+- `PendingOverlayStore` атомарно хранит локальные правки и команды в firm-key AES-GCM blob в `noBackupFilesDir`.
+  Overlay восстанавливается после пересоздания store, а `reconcile` восполняет разрыв между двумя atomic blob из sealed
+  outbox. Сетевой ACK не удаляет pending: это делает только действительный v2-снимок с applied q/command_id;
 - `SignedDocuments` проверяет Ed25519 через Bouncy Castle lightweight API, канонический JSON, строгий base64, размеры,
   глубину документа, `install_id`, фирму и сроки. `RelayClient` реализует `/api/activate` и `/api/license`;
 - подписанные license/role входят в существующий encrypted pairing state и атомарно заменяются вместе. Ответ без role
@@ -82,6 +85,14 @@ lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтв
 Telegram, реальные LAN/VPS, физические устройства/API 26–36, фоновые сценарии, миграция raw progress и release не проверены
 или не реализованы; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
+**Проверка pending overlay-среза 23.12.2026:** **68 JVM-тестов** и **11 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтвердил все одиннадцать тестов. Полный Python/Flask-набор —
+**430 passed, 5 warnings**. Проверены encrypted restart recovery, восстановление разрыва outbox/overlay, конфликты
+q/eid/ts, wrong key/tampering и проекция правок/команд поверх снимка. Transport ACK не очищает overlay прежде applied
+q/command_id в действительном v2-снимке. Рабочий UI/activation flow, Telegram, реальные LAN/VPS, физические устройства/
+API 26–36, фоновые сценарии, миграция raw progress и release не проверены или не реализованы; пп. 89–94 и статус
+**BLOCKED / PENDING MANUAL** сохраняются.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -93,9 +104,10 @@ JVM читает его через test system property, Android — из assets
 
 ## Границы текущего среза
 
-Telegram transport, persistent pending overlay/staging, сканер QR, экран реестра и фоновые задачи ещё не реализованы.
-Сеть, outbox, persistent apply и access gate соединены координатором, но activation/refresh и рабочий цикл ещё не подключены
-к пользовательскому UI. Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
+Telegram transport, сканер QR, экран реестра и фоновые задачи ещё не реализованы. Persistent pending overlay/staging
+уже хранится и применяется координатором, но ещё не подключён к пользовательским правкам. Сеть, outbox, persistent apply
+и access gate соединены координатором, однако activation/refresh и рабочий цикл ещё не подключены к пользовательскому UI.
+Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
 пользователям. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий
 прикладной канал. Launcher не содержит неработающих кнопок.
 Для реальных HTTPS-адаптеров запрашивается INTERNET; CAMERA пока не запрашивается. Наличие CI APK не означает подписанный release или готовность магазинов.

@@ -33,7 +33,7 @@ class SyncCoordinatorTest {
             it.reply(200, """{"accepted":[{"entry_id":"${packet.entry.eid}","seq":1}],"next_cursor":1}""")
         }
 
-        val result = SyncCoordinator(outbox, progress, AccessGate { }).relay(RelayClient(state, transport))
+        val result = SyncCoordinator(outbox, progress, AccessGate { }, pending(state)).relay(RelayClient(state, transport))
 
         assertTrue(result.applied)
         assertTrue(result.sent)
@@ -60,11 +60,11 @@ class SyncCoordinatorTest {
             it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
             it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, snapshotBlob())))
         }
-        val coordinator = SyncCoordinator(outbox, progress, AccessGate { })
+        val coordinator = SyncCoordinator(outbox, progress, AccessGate { }, pending(state))
         val client = RelayClient(state, transport)
 
         assertTrue(coordinator.relay(client).applied)
-        val restored = SyncCoordinator(outbox, progress, AccessGate { }).current()
+        val restored = SyncCoordinator(outbox, progress, AccessGate { }, pending(state)).current()
         val second = coordinator.relay(client)
 
         assertFalse(second.applied)
@@ -88,7 +88,7 @@ class SyncCoordinatorTest {
             it.reply(200, """{"accepted":["${packet.entry.eid}"],"duplicates":[]}""")
             it.reply(204, ByteArray(0))
         }
-        val coordinator = SyncCoordinator(outbox, progress, AccessGate { })
+        val coordinator = SyncCoordinator(outbox, progress, AccessGate { }, pending(state))
         val channel = WifiChannel(state, transport)
 
         val first = coordinator.wifi(channel)
@@ -122,7 +122,7 @@ class SyncCoordinatorTest {
             ))
         }
 
-        val result = SyncCoordinator(outbox, progress, AccessGate { }).relay(RelayClient(state, transport))
+        val result = SyncCoordinator(outbox, progress, AccessGate { }, pending(state)).relay(RelayClient(state, transport))
 
         assertTrue(result.applied)
         assertFalse(result.sent)
@@ -144,7 +144,7 @@ class SyncCoordinatorTest {
         }
 
         val error = assertThrows(ChannelException::class.java) {
-            SyncCoordinator(outbox, progress, AccessGate { }).relay(RelayClient(state, transport))
+            SyncCoordinator(outbox, progress, AccessGate { }, pending(state)).relay(RelayClient(state, transport))
         }
 
         assertEquals(ChannelErrorKind.INVALID_SNAPSHOT, error.kind)
@@ -169,7 +169,7 @@ class SyncCoordinatorTest {
             operations += operation
             throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
         }
-        val coordinator = SyncCoordinator(outbox, progress, gate)
+        val coordinator = SyncCoordinator(outbox, progress, gate, pending(state))
         val transport = FakeTransport()
 
         val view = assertThrows(ChannelException::class.java) { coordinator.current() }
@@ -206,7 +206,7 @@ class SyncCoordinatorTest {
             if (calls == 2) throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
         }
         assertThrows(ChannelException::class.java) {
-            SyncCoordinator(outbox, progress, denyBeforeApply).relay(RelayClient(state, transport))
+            SyncCoordinator(outbox, progress, denyBeforeApply, pending(state)).relay(RelayClient(state, transport))
         }
         assertEquals(2, calls)
         assertNull(progress.applied())
@@ -226,7 +226,7 @@ class SyncCoordinatorTest {
             if (calls == 3) throw ChannelException(ChannelErrorKind.LICENSE_LOCKED)
         }
         assertThrows(ChannelException::class.java) {
-            SyncCoordinator(secondOutbox, secondProgress, denyBeforeSend).relay(RelayClient(state, secondTransport))
+            SyncCoordinator(secondOutbox, secondProgress, denyBeforeSend, pending(state)).relay(RelayClient(state, secondTransport))
         }
         assertEquals(3, calls)
         assertEquals(7, secondProgress.applied()!!.stamp.sequence)
@@ -234,6 +234,51 @@ class SyncCoordinatorTest {
         assertEquals(1, secondTransport.calls.size)
         assertEquals("GET", secondTransport.calls.single().request.method)
     }
+
+    @Test
+    fun `network ack retains overlay until a newer applied snapshot confirms q`() {
+        val state = relayState()
+        val outbox = RelayOutbox(MemoryStorage(), state.nodeId)
+        val progress = SyncProgressStore(MemoryStorage(), key)
+        val pending = pending(state)
+        val base = snapshot().copy(cases = listOf(
+            MobileSnapshot.CaseRecord(g = "case-overlay", notes = "исходная заметка"),
+        ))
+        val gid = requireNotNull(base.cases.first().g)
+        val originalNotes = base.cases.first().notes
+        val queued = pending.enqueueEdit(
+            outbox, "cases", gid, buildJsonObject { put("notes", "локальная правка") },
+        )
+        val packet = outbox.packet()!!
+        val confirmed = base.copy(
+            relayPeers = mapOf(state.nodeId to queued.q),
+            snapshotSeq = base.snapshotSeq!! + 1,
+            generatedUtc = base.generatedUtc!! + 1_000,
+        )
+        val transport = FakeTransport().also {
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 7, encodeSnapshot(base))))
+            it.reply(200, """{"accepted":[{"entry_id":"${queued.eid}","seq":1}],"next_cursor":1}""")
+            it.reply(200, snapshotResponse(Envelope("pc-fixture", 8, encodeSnapshot(confirmed))))
+        }
+        val coordinator = SyncCoordinator(outbox, progress, AccessGate { }, pending)
+        val client = RelayClient(state, transport)
+
+        val first = coordinator.relay(client)
+        assertTrue(first.sent)
+        assertEquals(0, outbox.count())
+        assertEquals(1, pending.count())
+        assertEquals("локальная правка", first.current!!.snapshot.cases.first { it.g == gid }.notes)
+
+        val second = coordinator.relay(client)
+        assertTrue(second.applied)
+        assertFalse(second.sent)
+        assertEquals(0, pending.count())
+        assertEquals(originalNotes, second.current!!.snapshot.cases.first { it.g == gid }.notes)
+        assertEquals(3, transport.calls.size)
+    }
+
+    private fun pending(state: PairingState): PendingOverlayStore =
+        PendingOverlayStore(MemoryStorage(), state.nodeId, key)
 
     private fun relayState(): PairingState {
         val pair = PairInfo.parse(
