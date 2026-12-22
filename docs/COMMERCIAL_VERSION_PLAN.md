@@ -402,3 +402,12 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
     на API 35, lint и debug APK; полный Python/Flask-набор — **425 passed**. Persistent outbox/high-water, сеть, UI,
     лицензия/роль, отзыв/смена
     ключа и физические устройства остаются обязательными; пп. 89–94 и общий release gate не закрыты.
+    **Android persistent outbox/high-water 22.12.2026, исходный срез:** `RelayOutbox` сохраняет до сети одну запись
+    на пакет, UUID/eid/q/base_seq и точные canonical-body bytes; после перезапуска retry не пересобирает тело. Активный
+    пакет не меняется новыми записями; journal ACK двигает base, command seq его не меняет, команды не расходуют q.
+    Reset outbox сохраняет счётчики автора. Отдельный `SyncProgressStore` хранит монотонные per-author high-water и
+    Wi-Fi after, обновляемые только после применения валидного v2-снимка. Хранение использует `AtomicFile` и
+    `noBackupFilesDir`; повреждения и сбой записи не затираются пустым state. Это ещё не сетевой адаптер, staging или
+    рабочий UI: их подключение, устройственная приёмка и пп. 89–94 остаются обязательными. В CI прошли **31 JVM-тест**
+    и **5 instrumented-тестов** на API 35, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор —
+    **426 passed, 5 warnings**. Следующий срез — HTTPS/pinned network adapters и их подключение к persistent outbox.
