@@ -173,8 +173,16 @@ final class Store: ObservableObject {
         }
         if let blob = defaults.string(forKey: "relay.license"),
            let saved = License.verify(blob: blob), saved.installID == installID {
-            // Хранится подписанный envelope, а не редактируемые поля: подпись проверяется заново при каждом запуске.
-            phoneLicense = saved
+            // Оба envelope подписаны; nonce/срок/фирма роли проверяются заново после перезапуска.
+            var restored = saved
+            if let roleBlob = defaults.string(forKey: "relay.role") {
+                if let role = RoleInfo.verify(blob: roleBlob, firmID: saved.firmID) {
+                    restored.role = role
+                } else {
+                    defaults.removeObject(forKey: "relay.role")
+                }
+            }
+            phoneLicense = restored
         }
 
         let requested = defaults.string(forKey: "sync.selection").flatMap(TransportSelection.init(rawValue:))
@@ -293,9 +301,7 @@ final class Store: ObservableObject {
                         throw CoreError.badData("не удалось сохранить активацию в связке ключей")
                     }
                     activationKey = activation
-                    phoneLicense = activatedLicense
-                    licenseInfo = activatedLicense
-                    if let blob = activatedLicense.signedBlob { defaults.set(blob, forKey: "relay.license") }
+                    acceptPhoneLicense(activatedLicense, heartbeatSent: true)
                 }
             }
             // Уже активированному телефону Wi-Fi pairing не требует интернета, даже если QR содержит r/a.
@@ -332,8 +338,7 @@ final class Store: ObservableObject {
             relay = relayURL; activationKey = activation
             selection = .relay
             defaults.set(selection.rawValue, forKey: "sync.selection")
-            phoneLicense = activatedLicense; licenseInfo = activatedLicense
-            if let blob = activatedLicense.signedBlob { defaults.set(blob, forKey: "relay.license") }
+            acceptPhoneLicense(activatedLicense, heartbeatSent: true)
             relayJournalBlocked = false
             error = nil
         } else {
@@ -342,6 +347,8 @@ final class Store: ObservableObject {
             }
             Keychain.delete("relay.activation")
             defaults.removeObject(forKey: "relay.license")
+            defaults.removeObject(forKey: "relay.role")
+            defaults.removeObject(forKey: "relay.heartbeat_at")
             clearWifiConfiguration()
             pairedKey = p.key; key = p.key; gist = p.gist; gistToken = p.token
             relay = nil; activationKey = nil; phoneLicense = nil; licenseInfo = nil
@@ -366,6 +373,8 @@ final class Store: ObservableObject {
         defaults.removeObject(forKey: "folderSuffix")
         defaults.removeObject(forKey: "relay.high_water")
         defaults.removeObject(forKey: "relay.license")
+        defaults.removeObject(forKey: "relay.role")
+        defaults.removeObject(forKey: "relay.heartbeat_at")
         defaults.removeObject(forKey: "sync.selection")
         Keychain.delete("pair")
         Keychain.delete("relay.activation")
@@ -412,9 +421,12 @@ final class Store: ObservableObject {
         if !blockFallback, let relayClient = relayClient {
             do {
                 let info = try await relayClient.refreshLicense()
-                phoneLicense = info
-                licenseInfo = info
-                if let blob = info.signedBlob { defaults.set(blob, forKey: "relay.license") }
+                acceptPhoneLicense(info)
+                let lastHeartbeat = defaults.object(forKey: "relay.heartbeat_at") as? Date ?? .distantPast
+                if Date().timeIntervalSince(lastHeartbeat) >= 300 {
+                    try await relayClient.heartbeat(role: info.role)
+                    defaults.set(Date(), forKey: "relay.heartbeat_at")
+                }
             } catch let relayError as RelayError {
                 errors.append("Лицензия relay: \(relayError.localizedDescription)")
                 blockFallback = Self.blocksRelayFallback(relayError)
@@ -654,6 +666,18 @@ final class Store: ObservableObject {
         } catch {
             self.error = "Правка не записана: \(error.localizedDescription)"
         }
+    }
+
+    private func acceptPhoneLicense(_ info: LicenseInfo, heartbeatSent: Bool = false) {
+        phoneLicense = info
+        licenseInfo = info
+        if let blob = info.signedBlob { defaults.set(blob, forKey: "relay.license") }
+        if let blob = info.role?.signedBlob {
+            defaults.set(blob, forKey: "relay.role")
+        } else {
+            defaults.removeObject(forKey: "relay.role")
+        }
+        if heartbeatSent { defaults.set(Date(), forKey: "relay.heartbeat_at") }
     }
 
     private func makeRelayClient() -> RelayClient? {

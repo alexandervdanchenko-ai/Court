@@ -18,10 +18,10 @@ from admincenter.storage import Storage  # noqa: E402
 def env(tmp_path):
     db = tmp_path / "roles.db"
     st = Storage(db)
-    firm_id = st.create_firm("ООО Ромашка", seats=3, days=30)
+    firm_id = st.create_firm("ООО Ромашка", seats=4, days=30)
     key = st.issue_key(firm_id)
     client = create_app(db).test_client()
-    for install_id in ("pc-p", "pc-b1", "pc-b2"):
+    for install_id in ("pc-p", "pc-b1", "pc-b2", "worker-1"):
         r = client.post("/api/activate", json={"key": key, "install_id": install_id})
         assert r.status_code == 200 and "role" not in r.get_json()
     return client, st, firm_id, key
@@ -43,6 +43,47 @@ def test_set_primary_and_ordered_backup(env):
     st.set_primary(firm_id, "pc-b1", ["pc-p"])
     assert st.get_roles(firm_id)["primary"] == "pc-b1"
     assert st.get_roles(firm_id)["backup"] == ["pc-p"]
+
+
+def test_worker_assignment_is_signed_and_not_sticky(env):
+    client, st, firm_id, key = env
+    st.set_primary(firm_id, "pc-p", ["pc-b1"], worker="worker-1")
+    assert st.get_roles(firm_id) == {
+        "firm_id": firm_id, "primary": "pc-p", "backup": ["pc-b1"], "worker": "worker-1"}
+    response = client.post("/api/license", json={"key": key, "install_id": "worker-1"}).get_json()
+    payload = _verified_payload(response["role"])
+    assert payload["worker"] == "worker-1"
+    repeated = client.post("/api/license", json={"key": key, "install_id": "pc-p"}).get_json()
+    assert _verified_payload(repeated["role"])["nonce"] == payload["nonce"]
+    st.set_primary(firm_id, "pc-p", ["pc-b1"])
+    assert "worker" not in st.get_roles(firm_id)
+    payload = _verified_payload(client.post(
+        "/api/license", json={"key": key, "install_id": "worker-1"}).get_json()["role"])
+    assert "worker" not in payload
+
+
+def test_worker_must_be_distinct_activated_installation(env):
+    _client, st, firm_id, _key = env
+    for worker in ("pc-p", "pc-b1", "unknown"):
+        with pytest.raises(ValueError):
+            st.set_primary(firm_id, "pc-p", ["pc-b1"], worker=worker)
+    st.set_primary(firm_id, "pc-p", ["pc-b1"], worker="worker-1")
+    st.set_primary(firm_id, "pc-p", ["pc-b1"], worker="  ")
+    assert "worker" not in st.get_roles(firm_id)
+
+
+def test_existing_role_database_gets_nullable_worker(tmp_path):
+    import sqlite3
+    path = tmp_path / "old-roles.db"
+    raw = sqlite3.connect(path)
+    raw.execute("CREATE TABLE node_roles (firm_id INTEGER PRIMARY KEY, primary_install_id TEXT NOT NULL, "
+                "backup TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL)")
+    raw.commit()
+    raw.close()
+    st = Storage(path)
+    assert "worker_install_id" in {r[1] for r in st.conn.execute("PRAGMA table_info(node_roles)")}
+    st.conn.close()
+    assert Storage(path).conn is not None
 
 
 def test_license_contains_signed_role(env):

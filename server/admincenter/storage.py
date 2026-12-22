@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS node_roles (
     firm_id      INTEGER PRIMARY KEY REFERENCES firms(id),
     primary_install_id TEXT NOT NULL,          -- назначенный администратором ведущий install_id
     backup       TEXT NOT NULL DEFAULT '[]',   -- упорядоченный JSON-массив резервных install_id
+    worker_install_id TEXT,                    -- единственный server-worker; исполняет только команды phone-primary
     updated_at   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payments (
@@ -105,6 +106,10 @@ def connect(path):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    # Миграции существующих баз идемпотентны и не меняют уже назначенные primary/backup.
+    role_cols = {r[1] for r in conn.execute("PRAGMA table_info(node_roles)")}
+    if "worker_install_id" not in role_cols:
+        conn.execute("ALTER TABLE node_roles ADD COLUMN worker_install_id TEXT")
     # миграция существующих баз: колонка режима блокировки (для старых фирм - «soft», их поведение не меняется)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(firms)")}
     if "lock_mode" not in cols:
@@ -339,12 +344,16 @@ class Storage:
         self.conn.commit()
 
     # ---- назначенные роли узлов (К3) ----
-    def set_primary(self, firm_id, install_id, backup=None):
-        """Назначить ведущий узел фирмы и упорядоченный резерв. Все узлы должны принадлежать этой фирме."""
+    def set_primary(self, firm_id, install_id, backup=None, worker=None):
+        """Назначить primary, резерв и единственного worker. Все узлы должны принадлежать этой фирме.
+
+        Повторный вызов без ``worker`` намеренно снимает старое назначение, чтобы оно не осталось незаметным.
+        """
         if not self.firm(firm_id):
             raise ValueError(f"Фирма id={firm_id} не найдена")
         primary = (install_id or "").strip()
         backup = list(backup or [])
+        worker = (worker or "").strip() or None
         if not primary:
             raise ValueError("Не указан ведущий узел")
         if any(not isinstance(x, str) or not x.strip() for x in backup):
@@ -352,15 +361,18 @@ class Storage:
         backup = [x.strip() for x in backup]
         if primary in backup or len(set(backup)) != len(backup):
             raise ValueError("Узел не должен повторяться в списке резерва")
+        if worker and (worker == primary or worker in backup):
+            raise ValueError("Server-worker не должен совпадать с ведущим или резервным узлом")
         known = {x["install_id"] for x in self.installations(firm_id)}
-        unknown = [x for x in [primary] + backup if x not in known]
+        candidates = [primary] + backup + ([worker] if worker else [])
+        unknown = [x for x in candidates if x not in known]
         if unknown:
             raise ValueError("Узлы не принадлежат фирме или не активированы: " + ", ".join(unknown))
         self.conn.execute(
-            "INSERT INTO node_roles(firm_id, primary_install_id, backup, updated_at) VALUES (?,?,?,?) "
-            "ON CONFLICT(firm_id) DO UPDATE SET primary_install_id=excluded.primary_install_id, backup=excluded.backup, "
-            "updated_at=excluded.updated_at",
-            (firm_id, primary, json.dumps(backup, ensure_ascii=False), _iso(_utcnow())))
+            "INSERT INTO node_roles(firm_id, primary_install_id, backup, worker_install_id, updated_at) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(firm_id) DO UPDATE SET primary_install_id=excluded.primary_install_id, "
+            "backup=excluded.backup, worker_install_id=excluded.worker_install_id, updated_at=excluded.updated_at",
+            (firm_id, primary, json.dumps(backup, ensure_ascii=False), worker, _iso(_utcnow())))
         self.conn.commit()
 
     def clear_primary(self, firm_id):
@@ -372,7 +384,7 @@ class Storage:
         return cur.rowcount > 0
 
     def get_roles(self, firm_id):
-        """Роли фирмы: {'firm_id', 'primary', 'backup'} или None, если администратор их не назначал."""
+        """Роли фирмы или None. Ключ worker добавлен только при фактическом назначении."""
         row = self.conn.execute("SELECT * FROM node_roles WHERE firm_id = ?", (firm_id,)).fetchone()
         if not row:
             return None
@@ -380,8 +392,11 @@ class Storage:
             backup = json.loads(row["backup"] or "[]")
         except (TypeError, ValueError):
             backup = []
-        return {"firm_id": row["firm_id"], "primary": row["primary_install_id"],
-                "backup": backup if isinstance(backup, list) else []}
+        out = {"firm_id": row["firm_id"], "primary": row["primary_install_id"],
+               "backup": backup if isinstance(backup, list) else []}
+        if row["worker_install_id"]:
+            out["worker"] = row["worker_install_id"]
+        return out
 
     # ---- оплаты ----
     def record_payment(self, firm_id, provider, ext_id, amount, period_days):

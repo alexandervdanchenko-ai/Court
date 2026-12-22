@@ -41,12 +41,28 @@ public enum RelaySnapshotPolicy {
     }
 }
 
+/// Проверенная приложением подписанная роль. CourtCore только переносит поля в heartbeat.
+public struct RelayHeartbeatRole: Equatable, Sendable {
+    public var nonce: String
+    public var primary: String
+    public var backup: [String]
+    public var host: String?
+
+    public init(nonce: String, primary: String, backup: [String], host: String? = nil) {
+        self.nonce = nonce
+        self.primary = primary
+        self.backup = backup
+        self.host = host
+    }
+}
+
 /// Формат heartbeat, который расшифровывает и проверяет ПК в relay_sync.nodes.
 public enum RelayHeartbeat {
     public static func sealed(node: String, name: String = "iPhone", version: String,
-                              now: Date = Date(), key: SyncKey) throws -> String {
+                              now: Date = Date(), key: SyncKey, installID: String? = nil,
+                              device: String? = nil, role: RelayHeartbeatRole? = nil) throws -> String {
         let seconds = Int64(now.timeIntervalSince1970)
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "node": node,
             "name": name,
             "ts": seconds,
@@ -55,6 +71,15 @@ public enum RelayHeartbeat {
             "started": seconds,
             "version": version,
         ]
+        if let installID = installID { payload["install_id"] = installID }
+        if let device = device { payload["device"] = device }
+        if let role = role {
+            payload["role_nonce"] = role.nonce
+            payload["role_primary"] = role.primary
+            payload["role_backup"] = role.backup
+            // Только телефон, назначенный primary, объявляет себя текущим хостом.
+            if let host = role.host { payload["role_host"] = host }
+        }
         let plaintext = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         return try key.seal(plaintext).base64EncodedString()
     }

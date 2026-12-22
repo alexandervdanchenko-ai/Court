@@ -201,12 +201,57 @@ python admin_tool.py autorenew 1 off     # владелец: отключить 
 python admin_tool.py paylink 1          # ссылка страницы оплаты для передачи клиенту
 python admin_tool.py firms
 python admin_tool.py installs 1
-python admin_tool.py primary 1 pc-p --backup pc-b1,pc-b2
+python admin_tool.py primary 1 phone-p --backup pc-b1,pc-b2 --worker worker-1
 python admin_tool.py primary-clear 1  # снять primary и весь резерв; повтор безопасен
 python admin_tool.py logs --firm-id 1
 python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для генератора конфигурации клиента
 python admin_tool.py sign-webhook '{"firm_id":1,"ext_id":"p1","amount":"1990.00"}' --secret <секрет>
 ```
+
+## Server-worker для назначенного phone-primary
+
+Worker — отдельный процесс пакета `courtmon`, а не часть Flask-приложения. Он нужен только когда телефон назначен
+primary, а удалённые команды и плановые проверки должен исполнять сервер. Используется **один worker на фирму**;
+несколько копий с одним назначением запускать нельзя.
+
+1. Выпустите отдельный ключ активации (`python admin_tool.py issue-key <firm_id>`). На сервере worker подготовьте
+   отдельную учётную запись, рабочую копию с пакетом `courtmon/` и её Python-окружение, отдельный home и каталог
+   секретов. Доступ к home и секретам должен быть только у этой учётной записи (на Linux — владелец и режимы `700`
+   для каталогов, `600` для файлов). Не записывайте значения секретов в командную строку или историю shell.
+2. В activation-key-файле хранится только ключ активации. В firm-key-файле — ровно 32 raw-байта либо base64/base64url
+   ключа фирмы. Оба файла передаются по защищённому каналу provisioning; worker читает их в память и не сохраняет
+   в SQLite. Для первичной активации выполните один цикл `--once` из корня рабочей копии:
+
+```
+python -m courtmon.server_worker \
+  --home /var/lib/courtmon-worker \
+  --server https://license.example.ru \
+  --install-id worker-1 \
+  --node-id worker-1 \
+  --activation-key-file /etc/courtmon-worker/activation_key \
+  --firm-key-file /etc/courtmon-worker/firm_key \
+  --once
+```
+
+3. Убедитесь, что телефон и worker активированы (`python admin_tool.py installs <firm_id>`), затем назначьте роли
+   из каталога `server/`:
+
+```
+python admin_tool.py primary 1 phone-install-id --backup pc-backup-id --worker worker-1
+```
+
+Worker и phone-primary должны получить роль с одинаковым nonce. После назначения запустите ту же команду без
+`--once` под supervisor отдельной учётной записи; `--interval 60` задаёт период в секундах (допустимо 5–3600).
+Адрес обязан быть HTTPS без учётных данных, query и redirect; секреты в аргументах не передаются.
+
+Worker исполняет только команды живого phone-primary с совпадающей подписанной ролью и проверенным `author_node`.
+Если телефон offline или primary уже перешёл к резервному ПК, worker ждёт и не становится резервным координатором.
+Browser-only источники, добавление КАД/mos-gorsud через браузер, ГАС и личные кабинеты не поддерживаются; капча
+требует ручной проверки. Cookie, профили браузера и секреты через синхронизацию не передаются, лицензионная
+блокировка не обходится. Постоянный lease/backoff и планировщик не заменяют наблюдение за службой и ручную сверку.
+
+**Реальный VPS, supervisor, файловые ACL и headless-проверки сайтов пока не проверены.** Перед эксплуатацией нужны
+приёмка по `docs/SECURITY_CHECKLIST.md` (пп. 83–88), проверка связки с собранным iPhone и production-ключи.
 
 ## Запуск локально (разработка)
 
@@ -342,4 +387,5 @@ nginx -t && systemctl reload nginx
 - Автопродление включается только явно, а электронное отключение доступно на странице независимо от наличия
   сохранённого способа. Журнал `renew_payments` и идемпотентность запрещают параллельный повтор автоплатежа периода.
 - В журналы диагностики не принимаются пароли и персональные данные (обезличивание на клиенте и на сервере).
-- Удалённого выполнения команд на компьютере клиента нет: сервис только выдаёт лицензии и принимает данные.
+- Сам админ-центр не исполняет команды на компьютере клиента: он выдаёт лицензии/роли и принимает зашифрованные
+  данные. Отдельный server-worker запускается только по явному решению владельца и действует по правилам выше.

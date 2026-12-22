@@ -11,6 +11,8 @@ struct LicenseInfo {
     var lockMode: String       // «soft» для старых лицензий без lock_mode
     var installID: String?     // подписанный install_id; обязателен для activation/license ответа relay
     var signedBlob: String?    // исходный envelope для повторной проверки после перезапуска
+    var firmID: Int? = nil
+    var role: RoleInfo? = nil
 
     var paidUntilText: String {
         guard let paidUntil = paidUntil else { return "не указана" }
@@ -19,6 +21,43 @@ struct LicenseInfo {
         f.timeZone = TimeZone(secondsFromGMT: 0)
         f.dateFormat = "dd.MM.yyyy"
         return f.string(from: paidUntil)
+    }
+}
+
+/// Подписанная роль из /api/license. Отсутствие worker не меняет формат courtmon-role/1.
+struct RoleInfo {
+    var nonce: String
+    var primary: String
+    var backup: [String]
+    var worker: String?
+    var signedBlob: String
+
+    static func verify(blob: String, firmID: Int?, now: Date = Date()) -> RoleInfo? {
+        guard let payload = License.verifiedPayload(blob: blob),
+              payload["format"] as? String == "courtmon-role/1",
+              let roleFirm = (payload["firm_id"] as? NSNumber)?.intValue,
+              let expectedFirm = firmID, roleFirm == expectedFirm,
+              let primary = payload["primary"] as? String, !primary.isEmpty,
+              let backup = payload["backup"] as? [String],
+              backup.allSatisfy({ !$0.isEmpty }), !backup.contains(primary),
+              Set(backup).count == backup.count,
+              let nonce = payload["nonce"] as? String, !nonce.isEmpty,
+              let issued = License.parseTimestamp(payload["issued_at"] as? String) else { return nil }
+        let expires = (payload["expires"] as? String).flatMap { License.parseTimestamp($0) }
+            ?? issued.addingTimeInterval(7 * 86_400)
+        guard expires > issued, issued <= now.addingTimeInterval(300), now < expires else { return nil }
+        var worker: String? = nil
+        if let rawWorker = payload["worker"] {
+            guard let value = rawWorker as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  value != primary, !backup.contains(value) else { return nil }
+            worker = value
+        }
+        return RoleInfo(nonce: nonce, primary: primary, backup: backup, worker: worker, signedBlob: blob)
+    }
+
+    func heartbeat(installID: String) -> RelayHeartbeatRole {
+        RelayHeartbeatRole(nonce: nonce, primary: primary, backup: backup,
+                           host: primary == installID ? primary : nil)
     }
 }
 
@@ -37,6 +76,19 @@ enum License {
     /// sortedKeys и withoutEscapingSlashes воспроизводят канонический вид Python.
     /// Ошибка разбора или подписи не блокирует приложение: вызывающий код получает nil.
     static func verify(blob: String) -> LicenseInfo? {
+        guard let payload = verifiedPayload(blob: blob) else { return nil }
+        let mode = payload["lock_mode"] as? String
+        return LicenseInfo(
+            firm: payload["firm"] as? String ?? "",
+            paidUntil: parsePaidUntil(payload["paid_until"] as? String),
+            status: payload["status"] as? String ?? "",
+            lockMode: mode == "hard" || mode == "soft" ? mode! : "soft",
+            installID: payload["install_id"] as? String,
+            signedBlob: blob,
+            firmID: (payload["firm_id"] as? NSNumber)?.intValue)
+    }
+
+    static func verifiedPayload(blob: String) -> [String: Any]? {
         guard let data = blob.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let envelope = obj as? [String: Any],
@@ -49,15 +101,7 @@ enum License {
                   options: [.sortedKeys, .withoutEscapingSlashes]),
               let publicKey = serverPublicKey(),
               publicKey.isValidSignature(signature, for: canonical) else { return nil }
-
-        let mode = payload["lock_mode"] as? String
-        return LicenseInfo(
-            firm: payload["firm"] as? String ?? "",
-            paidUntil: parsePaidUntil(payload["paid_until"] as? String),
-            status: payload["status"] as? String ?? "",
-            lockMode: mode == "hard" || mode == "soft" ? mode! : "soft",
-            installID: payload["install_id"] as? String,
-            signedBlob: blob)
+        return payload
     }
 
     /// Блокировка наступает от сервера сразу, а после оплаченного периода — по истечении пяти суток.
@@ -68,14 +112,21 @@ enum License {
     }
 
     private static func parsePaidUntil(_ text: String?) -> Date? {
+        parseTimestamp(text)
+    }
+
+    static func parseTimestamp(_ text: String?) -> Date? {
         guard let text = text else { return nil }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
         f.timeZone = TimeZone(secondsFromGMT: 0)
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         f.isLenient = false
-        return f.date(from: text)
+        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"] {
+            f.dateFormat = format
+            if let date = f.date(from: text) { return date }
+        }
+        return nil
     }
 
     /// PEM содержит DER SPKI: 12-байтовый префикс алгоритма и 32 байта открытого ключа Ed25519.
