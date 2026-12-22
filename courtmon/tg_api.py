@@ -14,7 +14,16 @@ def scrub(text):
 
 
 class TgError(Exception):
-    pass
+    """Ошибка Bot API с машинными полями для очередей и повторов.
+
+    Первый позиционный аргумент и текст исключения остаются прежними для существующего UI.
+    """
+
+    def __init__(self, message, status=None, code=None, retry_after=None):
+        super().__init__(message)
+        self.status = status
+        self.code = code or ("network_error" if status is None else "telegram_error")
+        self.retry_after = retry_after
 
 
 def explain(status, description):
@@ -32,9 +41,26 @@ def explain(status, description):
     return d or f"ошибка Telegram (код {status})"
 
 
+def _response_error(response, result):
+    parameters = result.get("parameters") if isinstance(result, dict) else None
+    retry_after = parameters.get("retry_after") if isinstance(parameters, dict) else None
+    try:
+        retry_after = max(0, float(retry_after)) if retry_after is not None else None
+    except (TypeError, ValueError):
+        retry_after = None
+    status = response.status_code
+    description = result.get("description") if isinstance(result, dict) else ""
+    code = "rate_limited" if status == 429 else {
+        401: "auth_required",
+        403: "access_denied",
+        409: "request_conflict",
+    }.get(status, "telegram_error")
+    return TgError(explain(status, description), status=status, code=code, retry_after=retry_after)
+
+
 class TgApi:
     def __init__(self, token: str, proxy: str = "", api_base: str = ""):
-        # токен иногда копируется с пробелами, переносами или префиксом «bot»
+        # токен иногда копируют с пробелами, переносами или префиксом «bot»
         t = "".join((token or "").split())
         if t.lower().startswith("bot") and ":" in t[3:]:
             t = t[3:]
@@ -55,17 +81,20 @@ class TgApi:
         try:
             r = self.s.post(self._url(method), data=data, files=files, timeout=(12, timeout))
         except requests.exceptions.ProxyError as e:
-            raise TgError(scrub(f"Прокси-сервер не отвечает или отклоняет подключение: {e}"))
+            raise TgError(scrub(f"Прокси-сервер не отвечает или отклоняет подключение: {e}"),
+                          code="proxy_error") from None
         except requests.RequestException as e:
             kind = "превышено время ожидания" if isinstance(e, requests.exceptions.Timeout) else "соединение не установлено"
             raise TgError(f"Нет связи с сервером Telegram ({self.base.split('//')[-1]}): {kind}. Вероятно, доступ к Telegram "
-                          "из этой сети ограничен — нужен прокси или VPN на компьютере (см. «Настройки»).")
+                          "из этой сети ограничен — нужен прокси или VPN на компьютере (см. «Настройки»).",
+                          code="network_error") from None
         try:
             res = r.json()
         except ValueError:
-            raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"))
+            raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"),
+                          status=r.status_code, code="invalid_response") from None
         if not res.get("ok"):
-            raise TgError(explain(r.status_code, res.get("description")))
+            raise _response_error(r, res)
         return res["result"]
 
     def _url(self, method):
@@ -90,10 +119,12 @@ class TgApi:
             r = self.s.post(self._url("getUpdates"),
                             data={k: v for k, v in data.items() if v is not None}, timeout=(12, timeout + 15))
             res = r.json()
-        except (requests.RequestException, ValueError) as e:
-            raise TgError(scrub(f"Нет связи с Telegram: {e}"))
+        except requests.RequestException as e:
+            raise TgError(scrub(f"Нет связи с Telegram: {e}"), code="network_error") from None
+        except ValueError:
+            raise TgError("Сервер Telegram ответил не в формате JSON.", code="invalid_response") from None
         if not res.get("ok"):
-            raise TgError(explain(r.status_code, res.get("description")))
+            raise _response_error(r, res)
         return res["result"]
 
     def send(self, chat_id, text, buttons=None, reply_to=None, force_reply=False):
@@ -103,7 +134,7 @@ class TgApi:
         elif force_reply:
             markup = {"force_reply": True, "selective": True}
         # ограничение Telegram — 4096 символов
-        # делим по строкам, чтобы не разрезать HTML-разметку (в том числе ссылки «ДЕЛО»)
+        # делим по строкам, чтобы не разрезать HTML-разметку (как ссылки «ДЕЛО»)
         chunks, cur = [], ""
         for line in text.split("\n"):
             if len(cur) + len(line) + 1 > 3900 and cur:
@@ -135,4 +166,4 @@ class TgApi:
             pass
 
     def set_commands(self, commands):
-        self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])
+        return self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])
