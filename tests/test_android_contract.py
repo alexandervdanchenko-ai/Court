@@ -106,3 +106,37 @@ def test_android_pairing_uses_keystore_atomic_encryption_and_real_device_tests()
     assert "ReactiveCircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a" in workflow
     assert ":app:connectedDebugAndroidTest" in workflow
     assert "python3 tools/verify_instrumented_tests.py" in workflow
+
+
+def test_android_outbox_persists_exact_packets_and_per_author_progress():
+    outbox = (CORE / "RelayOutbox.kt").read_text(encoding="utf-8")
+    progress = (CORE / "SyncProgressStore.kt").read_text(encoding="utf-8")
+    android_store = (APP / "AndroidSyncStoreFactory.kt").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    instrumented_source = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+
+    for marker in (
+        'put("base_seq", baseSeq)', 'put("entry_id", entry.eid)', 'put("command_id", entry.commandId)',
+        "PersistentJson.bytes(body)", "state.packet?.let { return it.toPacket() }",
+        "storage.write(encode(updated))", "if (packet.kind == RelayPacketKind.JOURNAL) nextCursor else state.baseSeq",
+        'const val MAX_JOURNAL_ENTRY_BYTES = 1024 * 1024', 'const val MAX_COMMAND_BYTES = 256 * 1024',
+        '"dd.MM.yyyy HH:mm"', 'TimeZone.getTimeZone("Europe/Moscow")',
+    ):
+        assert marker in outbox
+    assert "if (stamp.sequence <= current) return false" in progress
+    assert "stamp.nodeId to stamp.sequence" in progress
+    assert "noBackupFilesDir" in android_store and "AtomicFile" in android_store
+    assert "SharedPreferences" not in outbox + progress + android_store
+    for test_name in (
+        "packet survives restart byte for byte", "command does not consume journal q",
+        "failed atomic writes retain previous queue counters and packet",
+        "progress is per author persistent and rejects equal or older snapshots",
+    ):
+        assert test_name in tests
+    for test_name in (
+        "atomicOutboxRestoresSamePacketAndAuthorCounters",
+        "atomicProgressRestoresPerAuthorCursorsAndRejectsRollback",
+    ):
+        assert test_name in instrumented_source

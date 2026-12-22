@@ -7,12 +7,18 @@ import java.io.File
 import java.io.IOException
 import ru.danchenko.courtmonitor.core.CoreException
 import ru.danchenko.courtmonitor.core.EncryptedPairingStore
-import ru.danchenko.courtmonitor.core.PairingBlobStorage
+import ru.danchenko.courtmonitor.core.BlobStorage
 
-/** AtomicFile синхронизирует и атомарно заменяет только зашифрованный blob, никогда не plaintext JSON. */
+/** Pairing хранится только ciphertext; outbox содержит лишь технические metadata и sealed payload. */
+
 internal class AtomicFileBlobStorage(
     private val file: AtomicFile,
-) : PairingBlobStorage {
+    private val maxBytes: Int = EncryptedPairingStore.MAX_SEALED_BYTES,
+) : BlobStorage {
+    init {
+        if (maxBytes <= 0) throw IllegalArgumentException("state size limit must be positive")
+    }
+
     override fun read(): ByteArray? {
         val legacyBackup = File(file.baseFile.path + ".bak")
         if (!file.baseFile.exists() && !legacyBackup.exists()) return null
@@ -22,8 +28,8 @@ internal class AtomicFileBlobStorage(
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (output.size() + count > EncryptedPairingStore.MAX_SEALED_BYTES) {
-                    throw IOException("pairing state is too large")
+                if (output.size() + count > maxBytes) {
+                    throw IOException("atomic state is too large")
                 }
                 output.write(buffer, 0, count)
             }
@@ -32,10 +38,10 @@ internal class AtomicFileBlobStorage(
     }
 
     override fun write(blob: ByteArray) {
-        if (blob.size > EncryptedPairingStore.MAX_SEALED_BYTES) throw IOException("pairing state is too large")
-        val parent = file.baseFile.parentFile ?: throw IOException("pairing state has no parent")
+        if (blob.size > maxBytes) throw IOException("atomic state is too large")
+        val parent = file.baseFile.parentFile ?: throw IOException("atomic state has no parent")
         if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-            throw IOException("cannot create pairing state directory")
+            throw IOException("cannot create atomic state directory")
         }
         val stream = file.startWrite()
         try {
