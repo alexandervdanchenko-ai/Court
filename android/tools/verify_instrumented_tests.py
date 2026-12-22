@@ -11,6 +11,9 @@ REQUIRED = {
     "resetKeepsOnlyTechnicalIdentity",
     "atomicOutboxRestoresSamePacketAndAuthorCounters",
     "atomicProgressRestoresPerAuthorCursorsAndRejectsRollback",
+    "pinnedHttpsPairSucceedsWithoutSan",
+    "wrongSpkiPinIsRejectedByRealTlsHandshake",
+    "redirectWithPairingCredentialsIsRejected",
 }
 
 cases = []

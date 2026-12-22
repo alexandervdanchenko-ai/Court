@@ -68,7 +68,7 @@ def test_android_launcher_has_no_fake_controls_or_unneeded_sensitive_permissions
     activity = (ANDROID / "app" / "src" / "main" / "java" / "ru" / "danchenko" / "courtmonitor" / "MainActivity.kt").read_text(encoding="utf-8")
     assert 'android:allowBackup="false"' in manifest
     assert 'android:usesCleartextTraffic="false"' in manifest
-    assert "android.permission.INTERNET" not in manifest
+    assert '<uses-permission android:name="android.permission.INTERNET" />' in manifest
     assert "android.permission.CAMERA" not in manifest
     assert "Button(" not in activity and "setOnClickListener" not in activity
     assert "WindowInsetsCompat.Type.systemBars()" in activity
@@ -140,3 +140,42 @@ def test_android_outbox_persists_exact_packets_and_per_author_progress():
         "atomicProgressRestoresPerAuthorCursorsAndRejectsRollback",
     ):
         assert test_name in instrumented_source
+
+
+
+def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():
+    transport = (CORE / "HttpsTransport.kt").read_text(encoding="utf-8")
+    relay = (CORE / "RelayClient.kt").read_text(encoding="utf-8")
+    wifi = (CORE / "WifiChannel.kt").read_text(encoding="utf-8")
+    policy = (CORE / "WifiPacketPolicy.kt").read_text(encoding="utf-8")
+    tls = (CORE / "PinnedWifiTls.kt").read_text(encoding="utf-8")
+    outbox = (CORE / "RelayOutbox.kt").read_text(encoding="utf-8")
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+
+    for marker in (
+        "HttpsURLConnection", "instanceFollowRedirects = false", "connectTimeout = TIMEOUT_MS",
+        "readTimeout = TIMEOUT_MS", "setFixedLengthStreamingMode(body.size)", "readBounded(",
+        "connection.disconnect()", 'connection.setRequestProperty("Accept-Encoding", "identity")',
+    ):
+        assert marker in transport
+    assert "trustAll" not in transport + tls and "ALLOW_ALL" not in transport + tls
+    assert "body = packet.body" in relay
+    assert "journalMismatch = isJournal" in relay
+    assert "SnapshotPolicy.stamp(snapshot, item.nodeId)" in relay
+    assert "outbox.acknowledgeWifi(packet.id)" in wifi
+    assert "fun acknowledgeWifi" in outbox
+    assert 'put("entry_id", packet.entry.eid)' in policy
+    assert 'put("command_id", commandId)' in policy
+    assert 'put("base_seq"' not in policy and 'put("node_id"' not in policy
+    assert 'MessageDigest.getInstance("SHA-256")' in tls
+    assert "leaf.checkValidity(now)" in tls and "serverAuth is required" in tls
+    for test_name in (
+        "pinnedHttpsPairSucceedsWithoutSan", "wrongSpkiPinIsRejectedByRealTlsHandshake",
+        "redirectWithPairingCredentialsIsRejected",
+    ):
+        assert test_name in instrumented
+    fixtures = ANDROID / "app" / "src" / "androidTest" / "assets" / "test_tls"
+    assert (fixtures / "test_server_cert.der").is_file()
+    assert (fixtures / "test_server_key_pkcs8.der").is_file()
