@@ -98,7 +98,6 @@ object SignedDocuments {
     private val strictJson = Json {
         ignoreUnknownKeys = false
         isLenient = false
-        allowSpecialFloatingPointNumbers = false
     }
     private val spaceDateTime = DateTimeFormatterBuilder()
         .appendPattern("uuuu-MM-dd HH:mm:ss")
