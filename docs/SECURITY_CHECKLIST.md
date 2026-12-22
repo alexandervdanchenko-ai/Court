@@ -255,6 +255,15 @@ AES-256-GCM state; ключ генерируется Android Keystore без э�
 отзыв, смена ключа и проверка резервного исключения на поддерживаемых физических устройствах/API; hardware backing
 без attestation не заявляется. Один эмулятор API 35 не закрывает пп. 89–94 или общий статус **BLOCKED / PENDING MANUAL**.
 
+**Исходный outbox/high-water-срез 22.12.2026:** `RelayOutbox` до сети атомарно сохраняет sealed-запись, packet UUID,
+`eid/q/base_seq` и точные body bytes; retry после пересоздания store не пересобирает пакет. Команды не расходуют
+журнальный q и не продвигают его base. `SyncProgressStore` хранит монотонные per-author high-water/Wi-Fi after и
+продвигает их только после фактического применения v2-снимка. Сбой записи оставляет прежний state, повреждение не
+затирается пустым. Это подтверждаемая автономная основа части п. 93, но не staging, сеть или persistent apply; пп.
+89–94 и общий статус **BLOCKED / PENDING MANUAL** сохраняются. В CI прошли **31 JVM-тест** и **5 instrumented-тестов**
+на API 35, lint/APK успешны; полный Python/Flask-набор — **426 passed, 5 warnings**. П. 93 не отмечен выполненным:
+staging, сетевые адаптеры, прикладное подтверждение и устройственные сбои ещё требуют проверки.
+
 ## Методические источники
 
 - Microsoft: защита данных в Windows (DPAPI) — https://learn.microsoft.com/windows/uwp/security/data-protection

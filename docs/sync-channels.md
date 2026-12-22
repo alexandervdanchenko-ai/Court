@@ -434,3 +434,11 @@ sync API их не вызывает и не получает. Подписанн
     техническую идентичность; outbox/high-water появятся отдельно. В CI прошли **21 JVM-тест** и **3 instrumented-теста**
     реального Keystore на API 35, lint/APK успешны; полный Python/Flask-набор — **425 passed**. Это не network pairing,
     проверка физических устройств или device release.
+20. **Android persistent outbox/high-water:** `RelayOutbox` атомарно сохраняет sealed-запись и точные body bytes до
+    сети; после пересоздания store возвращает прежние packet UUID, eid/q и base_seq. Команды идут отдельным форматом
+    `/commands` с `q=0`, не расходуют journal q и не меняют его base_seq. При `journal_base_mismatch` acknowledge не
+    вызывается. `SyncProgressStore` хранит независимые монотонные high-water/Wi-Fi after каждого автора и продвигает их
+    только после фактического применения снимка. Оба state размещаются в `noBackupFilesDir` через `AtomicFile`, содержат
+    только технические metadata и sealed payload, а повреждение не заменяется пустым состоянием. Сетевые вызовы и
+    рабочий цикл применения ещё не подключены; это не завершённый Android-канал. В CI прошли **31 JVM-тест** и
+    **5 instrumented-тестов** на API 35, lint/APK успешны; полный Python/Flask-набор — **426 passed, 5 warnings**.

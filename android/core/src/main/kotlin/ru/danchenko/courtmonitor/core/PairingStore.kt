@@ -7,17 +7,20 @@ interface PairingCipher {
 }
 
 /** Реализация обязана атомарно заменять blob и не сообщать об успехе до синхронизации с диском. */
-interface PairingBlobStorage {
+interface BlobStorage {
     fun read(): ByteArray?
     fun write(blob: ByteArray)
 }
+
+/** Отдельное имя сохраняет совместимость pairing API; механизм хранения общий. */
+interface PairingBlobStorage : BlobStorage
 
 /**
  * Единственный формат persistent pairing. Повреждённый или нечитаемый blob не удаляется и не заменяется пустым.
  * Синхронизация защищает AtomicFile от конкурентных операций внутри процесса; приложение использует один процесс.
  */
 class EncryptedPairingStore(
-    private val storage: PairingBlobStorage,
+    private val storage: BlobStorage,
     private val cipher: PairingCipher,
 ) {
     @Synchronized

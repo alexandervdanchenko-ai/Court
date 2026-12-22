@@ -77,7 +77,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Настоящий Android Keystore на эмуляторе API 35
+      - name: Keystore и AtomicFile на эмуляторе API 35
         uses: ReactiveCircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a # v2.37.0
         with:
           api-level: 35
@@ -90,7 +90,7 @@ jobs:
             ./gradlew --no-daemon --stacktrace :app:connectedDebugAndroidTest
             python3 tools/verify_instrumented_tests.py
 
-      - name: Результаты instrumented-тестов Keystore
+      - name: Результаты instrumented-тестов Android
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

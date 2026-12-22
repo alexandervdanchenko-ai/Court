@@ -1,4 +1,4 @@
-"""Не даёт connectedAndroidTest пройти с пустым, упавшим или неполным набором Keystore-тестов."""
+"""Не даёт connectedAndroidTest пройти с пустым, упавшим или неполным набором Android-тестов."""
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -9,6 +9,8 @@ REQUIRED = {
     "realKeystorePersistsEncryptedPairingAcrossInstances",
     "wrongKeyAndTamperingFailClosed",
     "resetKeepsOnlyTechnicalIdentity",
+    "atomicOutboxRestoresSamePacketAndAuthorCounters",
+    "atomicProgressRestoresPerAuthorCursorsAndRejectsRollback",
 }
 
 cases = []
@@ -24,7 +26,7 @@ for report in REPORTS.rglob("*.xml"):
 names = {case.attrib.get("name") for case in cases}
 missing = REQUIRED - names
 if missing:
-    raise SystemExit(f"Missing required Android Keystore tests: {sorted(missing)}")
+    raise SystemExit(f"Missing required Android instrumented tests: {sorted(missing)}")
 if len(cases) != len(REQUIRED):
     raise SystemExit(f"Unexpected instrumented test count: {len(cases)}")
-print(f"{len(cases)} Android Keystore instrumented tests passed")
+print(f"{len(cases)} Android instrumented tests passed")
