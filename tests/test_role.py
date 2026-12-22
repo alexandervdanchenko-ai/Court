@@ -39,13 +39,16 @@ def _license_blob(db, firm_id=7):
     })
 
 
-def _role_blob(primary="pc-p", backup=None, firm_id=7, issued=None, expires=None):
+def _role_blob(primary="pc-p", backup=None, firm_id=7, issued=None, expires=None, worker=None):
     issued = issued or _now()
-    return _sign({
+    payload = {
         "format": "courtmon-role/1", "firm_id": firm_id, "primary": primary,
         "backup": list(backup or []), "issued_at": _utc(issued), "nonce": "role-test-1",
         "expires": _utc(expires or issued + timedelta(days=7)),
-    })
+    }
+    if worker is not None:
+        payload["worker"] = worker
+    return _sign(payload)
 
 
 def _node(tmp_path, name, install_id, root=None, enabled=True):
@@ -104,6 +107,24 @@ def test_expired_and_other_firm_role_rejected(tmp_path):
     wrong_firm = _role_blob(firm_id=999)
     assert not ROLE.apply(db, wrong_firm)[0]
     assert ROLE.document(db) is None
+
+
+def test_signed_worker_is_optional_validated_and_distinct(tmp_path):
+    db = _node(tmp_path, "worker", "server-1")
+    assert ROLE.apply(db, _role_blob("pc-p", ["pc-b1"], worker="server-1"))[0]
+    assert ROLE.assigned_worker(db) == "server-1"
+    assert ROLE.is_worker(db) is True
+    assert ROLE.is_primary(db) is False
+    assert ROLE.assigned_primary(db) == "pc-p"
+    assert ROLE.heartbeat_info(db).get("role_worker") is None
+
+    for worker in ("", "  ", 7, "pc-p", "pc-b1"):
+        ok, _message = ROLE.apply(db, _role_blob("pc-p", ["pc-b1"], worker=worker))
+        assert not ok
+        assert ROLE.assigned_worker(db) == "server-1"
+    assert ROLE.apply(db, _role_blob("pc-p", ["pc-b1"]))[0]
+    assert ROLE.assigned_worker(db) is None
+    assert ROLE.is_worker(db) is False
 
 
 def test_assigned_primary_hosts_bot_and_wins_claims(cluster):

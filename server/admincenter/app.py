@@ -209,15 +209,24 @@ def build_license(firm, install_id):
 def build_role(roles):
     """Собрать подписываемый документ назначенных ролей фирмы."""
     issued = datetime.now(timezone.utc).replace(tzinfo=None)
-    return {
+    payload = {
         "format": ROLE_FORMAT,
         "firm_id": roles["firm_id"],
         "primary": roles["primary"],
         "backup": list(roles.get("backup") or []),
         "issued_at": issued.strftime("%Y-%m-%d %H:%M:%S"),
-        "nonce": os.urandom(8).hex(),
+        # Nonce стабилен для неизменного назначения: иначе независимые /api/license телефона
+        # и worker никогда не дадут heartbeat с одинаковым nonce. Смена любой роли его меняет.
+        "nonce": hashlib.sha256(KEYS.canonical({
+            "firm_id": roles["firm_id"], "primary": roles["primary"],
+            "backup": list(roles.get("backup") or []), "worker": roles.get("worker"),
+        })).hexdigest()[:32],
         "expires": (issued + timedelta(days=ROLE_TTL_DAYS)).strftime("%Y-%m-%d %H:%M:%S"),
     }
+    # Необязательное поле сохраняет формат courtmon-role/1 и совместимость старых документов.
+    if roles.get("worker"):
+        payload["worker"] = roles["worker"]
+    return payload
 
 
 def _license_response(st, firm, install_id):

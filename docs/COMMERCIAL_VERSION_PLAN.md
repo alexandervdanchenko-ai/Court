@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.10 от 22.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.11 от 22.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -22,6 +22,10 @@ persistent incoming staging iOS, реальный чат и устройстве
 Изменение 1.10: добавлены исходники iOS persistent incoming staging, packet→transfer checkpoints, persistent pacing
 и TDLib JSON-адаптера с финальным ACK и фильтрацией приватного чата. Нативный TDLib bootstrap, авторизация/Keychain,
 подключение к `Store`, Swift build/XCTest, реальный чат и устройства остаются обязательными следующими задачами.
+Изменение 1.11: добавлены подписанное назначение `worker`, подтверждение phone-primary в iOS heartbeat и отдельный
+Python server-worker с lease/backoff и планировщиком. Выполнение допускается только при совпадении подписанной роли,
+heartbeat и автора команды; резервным координатором worker не становится. Реальные VPS, сайты, Swift/XCTest и устройства
+остаются обязательной приёмкой.
 
 ## 1. Цель
 
@@ -344,3 +348,16 @@ persistent incoming staging iOS, реальный чат и устройстве
     коммерческий набор — **385 passed**. Добавлены шесть XCTest, но Swift build, XCTest и устройства на локальной
     Windows-машине не проверены. Релиз остаётся **BLOCKED / PENDING MANUAL**: M01–M10, production keys, VPS,
     платежи и устройства не закрыты.
+    **Server-worker 22.12.2026:** админ-центр назначает активированного `worker` той же фирмы в подписанном
+    `courtmon-role/1`, отдельно от primary/backup; CLI — `primary ... --worker`. Nonce стабилен для неизменного
+    назначения и меняется при смене primary/backup/worker. iOS проверяет role envelope и добавляет в heartbeat
+    `install_id`, `device`, nonce/primary/backup, а `role_host` — только когда телефон сам primary. Python
+    `courtmon.server_worker` обновляет лицензию, использует существующие `relay_sync`/`mobile`, выбирает живой
+    phone-primary с совпадающей ролью и проверяет `author_node` команды. Persistent `server_worker_jobs` даёт
+    атомарный claim, lease 900 секунд, backoff до 300 секунд, прежний gid после временного сбоя и отсутствие повторного
+    исполнения/планового слота после перезапуска. Секреты читаются из файлов и не пишутся в SQLite. Offline primary,
+    живой резервный ПК, неверная роль или лицензионная блокировка не разрешают выполнение. Капча, browser-only
+    источники, ГАС и личные кабинеты не обходятся. Профильные роли/worker — **31 passed**, вместе с relay/mobile-
+    контрактами — **76 passed**, полный коммерческий Python/Flask-набор — **404 passed**. Реальные VPS,
+    supervisor/ACL, сайты, Swift build/XCTest и устройства не проверены; К4 и release readiness не заявляются.
+    Следующий срез — нативный TDLib bootstrap, авторизация/Keychain и `Store`.

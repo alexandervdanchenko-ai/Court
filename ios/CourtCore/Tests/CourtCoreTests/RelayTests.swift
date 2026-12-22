@@ -189,6 +189,35 @@ final class RelayCoreTests: XCTestCase {
         XCTAssertTrue(heartbeat["bot_since"] is NSNull)
         XCTAssertEqual(heartbeat["version"] as? String, "3.4.5")
         XCTAssertNil(heartbeat["node_id"])
+        XCTAssertNil(heartbeat["install_id"])
+        XCTAssertNil(heartbeat["role_nonce"])
+    }
+
+    func testPhonePrimaryHeartbeatCarriesVerifiedRoleIdentity() throws {
+        let role = RelayHeartbeatRole(nonce: "role-nonce", primary: "phone-install",
+                                      backup: ["pc-backup"], host: "phone-install")
+        let sealed = try RelayHeartbeat.sealed(
+            node: "ios1", version: "3.4.5", now: Date(timeIntervalSince1970: 1_700_000_000),
+            key: key(), installID: "phone-install", device: "phone", role: role)
+        let plaintext = try key().open(try XCTUnwrap(Data(base64Encoded: sealed)))
+        let heartbeat = try XCTUnwrap(JSONSerialization.jsonObject(with: plaintext) as? [String: Any])
+        XCTAssertEqual(heartbeat["install_id"] as? String, "phone-install")
+        XCTAssertEqual(heartbeat["device"] as? String, "phone")
+        XCTAssertEqual(heartbeat["role_nonce"] as? String, "role-nonce")
+        XCTAssertEqual(heartbeat["role_primary"] as? String, "phone-install")
+        XCTAssertEqual(heartbeat["role_backup"] as? [String], ["pc-backup"])
+        XCTAssertEqual(heartbeat["role_host"] as? String, "phone-install")
+    }
+
+    func testNonPrimaryPhoneDoesNotClaimRoleHost() throws {
+        let role = RelayHeartbeatRole(nonce: "role-nonce", primary: "pc-primary", backup: ["phone-install"])
+        let sealed = try RelayHeartbeat.sealed(
+            node: "ios1", version: "3.4.5", key: key(),
+            installID: "phone-install", device: "phone", role: role)
+        let plaintext = try key().open(try XCTUnwrap(Data(base64Encoded: sealed)))
+        let heartbeat = try XCTUnwrap(JSONSerialization.jsonObject(with: plaintext) as? [String: Any])
+        XCTAssertNil(heartbeat["role_host"])
+        XCTAssertEqual(heartbeat["role_primary"] as? String, "pc-primary")
     }
 
     func testRelayPendingPolicyRequiresValidV2Snapshot() throws {

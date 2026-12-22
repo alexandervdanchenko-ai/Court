@@ -117,6 +117,8 @@ def cmd_installs(args):
             role = "primary"
         elif i["install_id"] in backup:
             role = f"резерв {backup.index(i['install_id']) + 1}"
+        elif i["install_id"] == roles.get("worker"):
+            role = "server-worker"
         else:
             role = "без назначенной роли"
         print(f"{i['install_id']} {role}, активир.={i['activated_at']} последний раз={i['last_seen']} "
@@ -128,11 +130,12 @@ def cmd_primary(args):
     st = _store()
     backup = [x.strip() for x in (args.backup or "").split(",") if x.strip()]
     try:
-        st.set_primary(args.firm_id, args.install_id, backup)
+        st.set_primary(args.firm_id, args.install_id, backup, worker=args.worker or None)
     except ValueError as ex:
         sys.exit(str(ex))
     print(f"Ведущий узел фирмы id={args.firm_id}: {args.install_id}")
     print("Резерв по порядку: " + (", ".join(backup) if backup else "не назначен"))
+    print("Server-worker: " + (args.worker or "не назначен"))
 
 
 def cmd_primary_clear(args):
@@ -209,9 +212,10 @@ def main():
     s = sub.add_parser("installs", help="установки (рабочие места) и назначенные роли фирмы")
     s.add_argument("firm_id", type=int); s.set_defaults(func=cmd_installs)
 
-    s = sub.add_parser("primary", help="назначить ведущий узел и упорядоченный резерв")
+    s = sub.add_parser("primary", help="назначить ведущий узел, упорядоченный резерв и необязательный server-worker")
     s.add_argument("firm_id", type=int); s.add_argument("install_id")
     s.add_argument("--backup", default="", help="резервные install_id через запятую, в порядке переключения")
+    s.add_argument("--worker", default="", help="install_id единственного server-worker; без опции назначение снимается")
     s.set_defaults(func=cmd_primary)
 
     s = sub.add_parser("primary-clear", help="снять назначение ведущего узла и всего резерва")

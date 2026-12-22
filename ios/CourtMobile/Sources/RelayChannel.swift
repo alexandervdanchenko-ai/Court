@@ -82,7 +82,7 @@ struct RelayClient {
     /// Сначала activate + проверка подписанного install_id, затем sealed heartbeat. Только после этого Store активирует relay.
     func activate() async throws -> LicenseInfo {
         let info = try await licenseExchange(path: "/api/activate")
-        try await heartbeat()
+        try await heartbeat(role: info.role)
         return info
     }
 
@@ -100,16 +100,26 @@ struct RelayClient {
         let (data, response) = try await perform(request, limit: Self.smallResponseLimit)
         try requireSuccess(response, data: data)
         guard let envelope = try? JSONDecoder().decode(LicenseResponse.self, from: data),
-              let info = License.verify(blob: envelope.license),
+              var info = License.verify(blob: envelope.license),
               let signedInstallID = info.installID, signedInstallID == installID else {
             throw RelayError.invalidLicense
+        }
+        if let roleBlob = envelope.role {
+            guard let role = RoleInfo.verify(blob: roleBlob, firmID: info.firmID) else {
+                throw RelayError.invalidLicense
+            }
+            info.role = role
+        } else {
+            info.role = nil
         }
         return info
     }
 
-    private func heartbeat() async throws {
+    func heartbeat(role: RoleInfo?) async throws {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-        let sealed = try RelayHeartbeat.sealed(node: node, version: version, now: Date(), key: key)
+        let sealed = try RelayHeartbeat.sealed(
+            node: node, version: version, now: Date(), key: key,
+            installID: installID, device: "phone", role: role?.heartbeat(installID: installID))
         let body = try JSONSerialization.data(withJSONObject: ["node_id": node, "heartbeat": sealed], options: [.sortedKeys])
         var request = try self.request(path: "/api/sync/node", method: "PUT", body: body, sync: true)
         request.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key")
@@ -246,6 +256,7 @@ struct RelayClient {
 
 private struct LicenseResponse: Decodable {
     var license: String
+    var role: String?
 }
 
 private struct NodeResponse: Decodable {

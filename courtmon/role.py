@@ -37,6 +37,11 @@ def _validate(db, payload, now=None):
         return "Некорректный список резервных узлов."
     if primary in backup or len(set(backup)) != len(backup):
         return "Узел не должен повторяться в списке резерва."
+    worker = payload.get("worker")
+    if worker is not None and (not isinstance(worker, str) or not worker.strip()):
+        return "Некорректный идентификатор server-worker."
+    if worker and (worker == primary or worker in backup):
+        return "Server-worker не должен совпадать с ведущим или резервным узлом."
     if not isinstance(payload.get("nonce"), str) or not payload.get("nonce"):
         return "В документе роли нет идентификатора nonce."
     row = db.conn.execute("SELECT blob FROM license_state WHERE id = 1").fetchone()
@@ -92,6 +97,18 @@ def is_primary(db):
     """Этот компьютер назначен администратором ведущим (независимо от текущей доступности)."""
     primary = assigned_primary(db)
     return bool(primary and primary == LIC.install_id(db))
+
+
+def assigned_worker(db):
+    """install_id единственного назначенного server-worker или None."""
+    payload = document(db)
+    return payload.get("worker") if payload else None
+
+
+def is_worker(db):
+    """Эта установка назначена server-worker; это не роль primary или резерва."""
+    worker = assigned_worker(db)
+    return bool(worker and worker == LIC.install_id(db))
 
 
 def backup_list(db):
