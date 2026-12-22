@@ -19,6 +19,8 @@ CourtMonitor - программа для Windows и сопутствующие �
 - Ветка `develop/commercial` также содержит исходники Wi-Fi-канала: локальный HTTPS/mDNS, QR-pairing, отзыв
   сопряжений, gateway-пересылку и iOS pinned TLS. Windows loopback проверен автотестами; реальные LAN/Firewall,
   Bonjour и iPhone, Swift build и XCTest ещё требуют приёмки.
+- Ветка `feature/k4-telegram-channel`: первый срез Telegram-ядра с manifest, частями, постоянной очередью и
+  защищённой сборкой. До слияния он не входит в `develop/commercial`; рабочим двусторонним каналом не является.
 - История выпусков и протоколы проверок: `docs/releases/` и вкладка **Releases** репозитория.
 
 ## Основные возможности
@@ -125,7 +127,14 @@ Windows HTTPS loopback и Python/Flask-сценарии проверены, об
 LAN/Firewall/Bonjour и ПК ↔ iPhone без интернета, Swift build и XCTest не выполнялись, поэтому устройственная
 приёмка Wi-Fi остаётся обязательной.
 
-Telegram-канал, server-worker и Android-приложение относятся к следующим задачам этапа К4.
+В `feature/k4-telegram-channel` находится первый срез Telegram-ядра: неизменяемые ciphertext bytes, JSON-manifest,
+части до 45 МиБ, SHA-256 полного объекта, постоянные исходящая и входящая очереди, последовательная отправка,
+1 документ в секунду и 20 в минуту, retry/backoff и `retry_after`, а также атомарное применение собранного объекта.
+Профильный набор — **18 passed**. Привязка приватного чата, приём Bot API updates, MTProto/TDLib-сессия телефона,
+подключение к `mobile.py`/`sync.py`, выбор `auto` и реальные отправки Telegram ещё не реализованы. Тесты с уменьшенным
+размером частей не заменяют живую приёмку объекта больше 45 МиБ и двустороннего обмена ПК ↔ iPhone.
+
+Server-worker и Android-приложение относятся к следующим задачам этапа К4.
 
 ## Коммерческая разработка
 
