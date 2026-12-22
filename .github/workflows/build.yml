@@ -1,23 +1,20 @@
-name: Сборка CourtMonitor.exe
+name: CourtMonitor – изолированная Windows-проверка КАД (без релиза)
 
 on:
   push:
-    # выпуск публикуется только с main; на ветках оптимизации сборка и все проверки идут без публикации
-    branches: [main, "optimization/v2", "optimization/v2-wave-*", "perf/w3a2", "perf/w3a3"]
-    paths-ignore: ["README.md", "ios/**", ".github/workflows/ios.yml"]
+    branches: ["test/audit-kad-windows"]
   workflow_dispatch:
 
-# Права токена — только те, что нужны: публикация выпуска и заявка о сбое проверок.
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: audit-kad-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/test/audit-kad-windows'
     runs-on: windows-latest
     steps:
       # Сторонние действия закреплены по полному хешу коммита (тег можно переставить на другой код)
@@ -48,17 +45,6 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest -q tests --timeout=300 --timeout-method=thread -p no:cacheprovider 2>&1 | tee pytest.log
-
-      - name: Отчёт о сбое проверок (заявка в репозитории)
-        if: failure() && github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          { [ -f audit.log ] && { echo "## Проверка зависимостей (pip-audit)"; tail -c 15000 audit.log; echo; }; \
-            [ -f pytest.log ] && { echo "## Проверки"; tail -c 45000 pytest.log; }; } > report.txt || true
-          [ -s report.txt ] || echo "журнал проверок отсутствует" > report.txt
-          gh issue create --title "Сбой проверок: сборка ${{ github.run_number }}" --body-file report.txt || true
 
       - name: Номер сборки и идентификатор версии
         id: ver
@@ -206,25 +192,34 @@ jobs:
           python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "launcher-defender" -- "$env:CM_BASE\Defender\CourtMonitor\CourtMonitor.exe"
           python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "onefile-defender" -- "$PWD\dist\CourtMonitor.exe"
 
-      - name: Отчёт о сбое Packaging (заявка в репозитории)
-        if: failure() && (steps.packaging.outcome == 'failure' || steps.update.outcome == 'failure') && github.ref == 'refs/heads/main'
+      - name: Записать идентификатор тестовой сборки
+        if: always()
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          { echo "## Packaging (проверка собранной программы)"; tail -c 30000 smoke.log 2>/dev/null || echo "журнал отсутствует"; \
-            echo "## Update (K2)"; tail -c 15000 update.log 2>/dev/null || echo "журнал отсутствует"; } > report.txt
-          gh issue create --title "Сбой Packaging: сборка ${{ github.run_number }}" --body-file report.txt || true
+          printf 'TEST ONLY\nSource: %s\nRun: %s\nDo not install over the working CourtMonitor profile. Use disposable Windows. No release.\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > TEST-BUILD.txt
 
-      - name: Публикация выпуска
-        # только после успешной проверки Packaging (явно, а не только порядком шагов) и только с main
-        if: success() && steps.packaging.outcome == 'success' && steps.update.outcome == 'success' && github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VER=$(python -c "import courtmon; print(courtmon.__version__)")
-          TAG="v${VER}-build${{ github.run_number }}"
-          gh release create "$TAG" dist/CourtMonitor.exe installer_out/CourtMonitorSetup.exe dist/package/CourtMonitor-win64.zip \
-            --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
-            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}. Установщик CourtMonitorSetup.exe ставит программу в %LOCALAPPDATA%\CourtMonitor (папка на версию, постоянный запускатель); CourtMonitor-win64.zip - пакет обновления этой установки; CourtMonitor.exe - одиночный файл для обновления установок прежних версий и переносимого запуска."
+      - name: Журналы тестов и упаковки
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: courtmonitor-kad-test-logs-${{ github.run_number }}
+          path: |
+            TEST-BUILD.txt
+            audit.log
+            pytest.log
+            smoke.log
+            update.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Тестовый EXE и установщик (только после проверок, не Release)
+        if: success() && steps.packaging.outcome == 'success' && steps.update.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: CourtMonitor-KAD-TEST-ONLY-${{ github.run_number }}
+          path: |
+            TEST-BUILD.txt
+            dist/CourtMonitor.exe
+            installer_out/CourtMonitorSetup.exe
+          retention-days: 7
+          if-no-files-found: error
