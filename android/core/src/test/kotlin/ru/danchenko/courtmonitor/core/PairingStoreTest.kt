@@ -6,6 +6,7 @@ import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -83,7 +84,7 @@ class PairingStoreTest {
     }
 
     @Test
-    fun `reset preserves only install and node identity`() {
+    fun `reset preserves install identity and rotates node to isolate old channels`() {
         val storage = MemoryStorage()
         val cipher = TestCipher(SyncKey(ByteArray(32) { 11 }))
         val store = EncryptedPairingStore(storage, cipher)
@@ -91,7 +92,8 @@ class PairingStoreTest {
         val reset = store.reset()
 
         assertEquals(paired.installId, reset.installId)
-        assertEquals(paired.nodeId, reset.nodeId)
+        assertNotEquals(paired.nodeId, reset.nodeId)
+        assertTrue(PairInfo.validNode(reset.nodeId))
         assertFalse(reset.isPaired)
         assertNull(reset.firmKey())
         assertNull(reset.relay)
@@ -112,11 +114,12 @@ class PairingStoreTest {
         store.savePairing(PairInfo.parse("courtmon://pair?k=$encodedKey&g=first"))
         val before = storage.blob!!.copyOf()
         val otherKey = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 1 })
-        storage.failNextWrite = true
+        val replacement = PairInfo.parse("courtmon://pair?k=$otherKey&g=second")
 
-        assertThrows(CoreException::class.java) {
-            store.savePairing(PairInfo.parse("courtmon://pair?k=$otherKey&g=second"))
-        }
+        assertThrows(CoreException::class.java) { store.savePairing(replacement) }
+        assertArrayEquals(before, storage.blob)
+        storage.failNextWrite = true
+        assertThrows(CoreException::class.java) { store.reset() }
         assertArrayEquals(before, storage.blob)
         val restored = store.load()!!
         assertEquals("first", restored.gist)
@@ -207,6 +210,7 @@ class PairingStoreTest {
         assertArrayEquals(before, storage.blob)
         assertEquals(fixtureInstallId, store.load()!!.access(now).role!!.primary)
 
+        store.reset()
         store.savePairing(PairInfo.parse(fullPairCode), wifiToken)
         val cleared = assertThrows(ChannelException::class.java) { store.load()!!.access(now) }
         assertEquals(ChannelErrorKind.UNAUTHORIZED, cleared.kind)
