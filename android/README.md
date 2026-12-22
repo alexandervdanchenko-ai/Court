@@ -13,7 +13,7 @@
 - CI: JVM-тесты, Android lint, debug APK; Gradle distribution и wrapper JAR закреплены SHA-256;
 - зашифрованное persistent pairing: firm/activation key и pair token защищены неэкспортируемым AES-256-GCM ключом
   Android Keystore, blob атомарно записывается через `AtomicFile` в `noBackupFilesDir`, не через SharedPreferences;
-- устойчивые `install_id/node_id`, fail-closed чтение повреждений и сброс pairing без смены технической идентичности;
+- устойчивый `install_id`, новый `node_id` при каждом reset, fail-closed чтение повреждений и изоляция состояний старого pairing;
   одноразовый Wi-Fi code не сериализуется, постоянный Wi-Fi pair token сохраняется только после завершения pairing;
 - 6 новых JVM-тестов policy/сбоев и 3 instrumented-теста настоящего Keystore на изолированном эмуляторе API 35;
 - `RelayOutbox`: одна sealed-запись на пакет, UUID/eid/q/base_seq и точные body bytes атомарно сохраняются до сети;
@@ -46,6 +46,9 @@
   `saveActivatedPairing` одной encrypted write сохраняет pairing вместе с license/role; сеть, неверная подпись или сбой
   записи оставляют прежнее состояние. Refresh проверяет, что pairing не сменился во время сетевого запроса;
   `accessGate()` возвращает тот же обязательный `SignedAccessGate` для восстановленного состояния.
+- безопасный re-pairing начинается с reset: `install_id` сохраняется, `nodeId` заменяется, а прямой `savePairing` поверх активного
+  pairing запрещён. Outbox, pending и progress/applied snapshot изолированы в `sync/<nodeId>/`; старые encrypted/sealed файлы не
+  удаляются и не мигрируют автоматически. Это не secure wipe и не межфайловая транзакция.
 
 ## Инструменты
 
@@ -97,6 +100,14 @@ q/command_id в действительном v2-снимке. Рабочий UI/
 API 26–36, фоновые сценарии, миграция raw progress и release не проверены или не реализованы; пп. 89–94 и статус
 **BLOCKED / PENDING MANUAL** сохраняются.
 
+**Проверка re-pairing-изоляции 23.12.2026:** **75 JVM-тестов** и **12 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтвердил все двенадцать тестов. Полный Python/Flask-набор —
+**432 passed, 5 warnings**. Проверены поворот `nodeId` при неизменном `install_id`, запрет прямой замены pairing, сбой записи,
+а также пустые outbox/pending/progress нового узла и сохранность состояний прежнего узла с прежним firm key на реальных
+Keystore/AtomicFile. Старые файлы не удаляются и не мигрируют; это не secure wipe. Пользовательский UI/сканер, рабочий цикл,
+Telegram, реальные LAN/VPS, физические устройства/API 26–36, background, миграция raw progress и release не проверены или не
+реализованы; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -111,8 +122,9 @@ JVM читает его через test system property, Android — из assets
 Telegram transport, сканер QR, экран реестра и фоновые задачи ещё не реализованы. Persistent pending overlay/staging
 уже хранится и применяется координатором, но ещё не подключён к пользовательским правкам. Сеть, outbox, persistent apply
 и access gate соединены координатором. `RelayActivationFlow` реализует первичную активацию и refresh в core, но QR-сканер,
-пользовательский UI и рабочий цикл ещё не подключены. Повторное сопряжение через этот flow запрещено: безопасный reset/re-pairing
-требует отдельной согласованной очистки outbox/pending/progress того же `nodeId` и пока не реализован.
+пользовательский UI и рабочий цикл ещё не подключены. Повторное сопряжение требует отдельного `EncryptedPairingStore.reset()` и
+последующей первичной активации: reset меняет `nodeId`, а outbox/pending/progress создаются заново уже для нового узла. Старые
+файлы остаются изолированными, не удаляются и не мигрируют; это не secure wipe. UI эту последовательность пока не вызывает.
 Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
 пользователям. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий
 прикладной канал. Launcher не содержит неработающих кнопок.
