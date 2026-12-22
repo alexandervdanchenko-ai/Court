@@ -79,6 +79,9 @@ class PairingState internal constructor(
         )
     }
 
+    internal fun samePairing(other: PairingState): Boolean =
+        data().copy(licenseBlob = null, roleBlob = null) == other.data().copy(licenseBlob = null, roleBlob = null)
+
     internal fun withAccess(access: VerifiedAccess): PairingState = PairingState(
         installId = installId,
         nodeId = nodeId,

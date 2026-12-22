@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.17 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.18 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -55,6 +55,12 @@ Pending overlay/staging, рабочий UI/activation flow, Telegram, реаль
 API 35, lint/debug APK успешны; полный Python/Flask-набор — **430 passed, 5 warnings**. Рабочий UI/activation flow,
 Telegram, реальные LAN/VPS/устройства, background, миграция raw progress и signed release остаются обязательными;
 пп. 89–94 не закрыты.
+Изменение 1.18: добавлен Android `RelayActivationFlow` для первичной relay-активации и refresh. Pairing и проверенные
+license/role сохраняются одной encrypted write; ошибка сети, подписи или записи не заменяет прежний state. Refresh отклоняет
+ответ, если pairing изменился во время запроса, а `accessGate()` повторно проверяет восстановленный доступ. Локальный полный
+Python/Flask-набор — **431 passed, 5 warnings**. Сканер/UI не добавлены. Flow запрещает повторную активацию поверх pairing:
+безопасный re-pairing/reset требует согласованной очистки outbox, pending и progress того же `nodeId` и остаётся отдельным этапом.
+Реальные LAN/VPS/устройства, Telegram, background, миграция raw progress и signed release остаются обязательными; пп. 89–94 не закрыты.
 
 ## 1. Цель
 

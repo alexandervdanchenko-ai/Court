@@ -38,10 +38,42 @@ class EncryptedPairingStore(
         return next
     }
 
+    /**
+     * Первичная активация принимает pairing и подписанный доступ одной атомарной записью.
+     * Повторное сопряжение здесь запрещено: сначала нужен отдельный безопасный reset канальных состояний.
+     */
+    @Synchronized
+    fun saveActivatedPairing(
+        pair: PairInfo,
+        wifiPairToken: String?,
+        access: VerifiedAccess,
+        now: Instant = Instant.now(),
+    ): PairingState {
+        val current = loadOrCreate()
+        if (current.isPaired) throw CoreException.badData("повторная активация без сброса канальных состояний")
+        val candidate = current.withPairing(pair, wifiPairToken)
+        val verified = SignedDocuments.verifyAccess(
+            access.licenseBlob,
+            access.roleBlob,
+            current.installId,
+            now,
+        )
+        val next = candidate.withAccess(verified)
+        writeState(next)
+        return next
+    }
+
     /** Лицензия и роль принимаются или отклоняются вместе; старое состояние сохраняется при любой ошибке. */
     @Synchronized
-    fun saveAccess(access: VerifiedAccess, now: Instant = Instant.now()): PairingState {
+    fun saveAccess(
+        access: VerifiedAccess,
+        now: Instant = Instant.now(),
+        expectedPairing: PairingState? = null,
+    ): PairingState {
         val current = loadOrCreate()
+        if (expectedPairing != null && !current.samePairing(expectedPairing)) {
+            throw CoreException.badData("подключение изменилось во время обновления доступа")
+        }
         val verified = SignedDocuments.verifyAccess(
             access.licenseBlob,
             access.roleBlob,
