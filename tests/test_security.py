@@ -315,3 +315,15 @@ def test_settings_save_reports_dpapi_error_without_success(monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", lambda *a: pytest.fail("ложное сообщение об успехе"))
     SettingsTab.save(fake)
     assert messages and "Секрет не сохранён" in messages[0]
+
+
+def test_pages_credential_is_encrypted_and_not_shared(tmp_path, monkeypatch):
+    from courtmon import sync as SY
+    monkeypatch.setenv("COURTMON_HOME", str(tmp_path))
+    _fake_dpapi(monkeypatch)
+    db = Database(tmp_path / "pages.db")
+    db.set_setting("web_pages_token", "synthetic-pages-secret")
+    raw = db.conn.execute("SELECT value FROM settings WHERE key='web_pages_token'").fetchone()[0]
+    assert raw.startswith(SS.PREFIX) and "synthetic-pages-secret" not in raw
+    assert db.get_setting("web_pages_token") == "synthetic-pages-secret"
+    assert not {"web_pages_token", "gh_token", "mobile_token", "cal_feed_token"}.intersection(SY.SHARED_SETTINGS)

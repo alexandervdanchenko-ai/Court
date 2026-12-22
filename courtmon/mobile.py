@@ -187,7 +187,10 @@ def pair_code(db):
     key = sync.key_of(db)
     code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
-        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
+        tok = mobile_gist.token(db)
+        if not tok:
+            raise mobile_gist.GistError("Для подключения по Gist укажите отдельный токен iPhone; токен обновлений или Pages не используется.")
+        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(tok, safe='')}"
     return code
 
 

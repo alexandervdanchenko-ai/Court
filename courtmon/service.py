@@ -909,8 +909,9 @@ class Service(QObject):
     def _publish_feed(self, db, raise_errors=False):
         """Календарь по ссылке (gist): файл выкладывается, только если его содержимое изменилось."""
         from . import calendar_sync as CAL
-        if not CAL.feed_enabled(db) or not CAL._feed_token(db):
+        if not CAL.feed_enabled(db):
             return
+        # При включённой публикации отсутствие отдельного токена должно быть видимой ошибкой.
         with self._feed_lock:
             try:
                 CAL.publish_feed(db)
