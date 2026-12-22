@@ -19,8 +19,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.danchenko.courtmonitor.core.MobileSnapshot
 import ru.danchenko.courtmonitor.core.RelayOutbox
+import ru.danchenko.courtmonitor.core.SnapshotPolicy
 import ru.danchenko.courtmonitor.core.SnapshotStamp
 import ru.danchenko.courtmonitor.core.SyncKey
+import ru.danchenko.courtmonitor.core.VerifiedSnapshot
 
 @RunWith(AndroidJUnit4::class)
 class AndroidSyncStoreTest {
@@ -115,6 +117,49 @@ class AndroidSyncStoreTest {
         assertFalse(restored.apply(snapshot.copy(snapshotSeq = 6, generatedUtc = 1_798_000_000_002), viaWifi = true))
         assertArrayEquals(encrypted, file.readBytes())
         assertEquals(7, AndroidSyncStoreFactory.createProgressAt(file, key).applied()!!.stamp.sequence)
+    }
+
+    @Test
+    fun atomicPendingOverlaySurvivesAckAndRestoresEncrypted() {
+        val outbox = AndroidSyncStoreFactory.createOutboxAt(File(root, "pending-outbox.json"), NODE)
+        val file = File(root, "pending.json")
+        val pending = AndroidSyncStoreFactory.createPendingAt(file, NODE, key)
+        val queued = pending.enqueueEdit(
+            outbox, "cases", "case-secret", buildJsonObject { put("notes", "тайна pending") },
+        )
+        val packet = outbox.packet()!!
+        outbox.acknowledge(packet.id, 1)
+
+        assertEquals(0, outbox.count())
+        assertEquals(1, pending.count())
+        val raw = String(file.readBytes(), Charsets.ISO_8859_1)
+        assertFalse(raw.contains("case-secret"))
+        assertFalse(raw.contains("тайна pending"))
+        assertTrue(AtomicFile(file).baseFile.isFile)
+
+        val base = MobileSnapshot(
+            v = 2,
+            generated = "23.12.2026 12:00",
+            node = "pc-a",
+            cases = listOf(MobileSnapshot.CaseRecord(g = "case-secret", notes = "исходная заметка")),
+            snapshotSeq = 7,
+            generatedUtc = 1_798_000_000_000,
+        )
+        val restored = AndroidSyncStoreFactory.createPendingAt(file, NODE, key)
+        val verified = VerifiedSnapshot(base, SnapshotPolicy.stamp(base, "pc-a"))
+        assertEquals("тайна pending", restored.present(verified).snapshot.cases.single().notes)
+        assertEquals(1, restored.count())
+
+        val confirmed = base.copy(
+            snapshotSeq = 8,
+            generatedUtc = 1_798_000_001_000,
+            relayPeers = mapOf(NODE to queued.q),
+        )
+        val confirmedVerified = VerifiedSnapshot(confirmed, SnapshotPolicy.stamp(confirmed, "pc-a"))
+        assertEquals(1, restored.prune(confirmedVerified))
+        assertEquals(0, restored.count())
+        assertEquals("исходная заметка", restored.present(confirmedVerified).snapshot.cases.single().notes)
+        assertEquals(0, AndroidSyncStoreFactory.createPendingAt(file, NODE, key).count())
     }
 
     companion object {

@@ -22,6 +22,7 @@ data class RelayQueuedEntry(
     val n: String,
     val data: String,
     @SerialName("commandID") val commandId: String? = null,
+    @SerialName("case_gid") val caseGid: String? = null,
 )
 
 @Serializable
@@ -106,9 +107,12 @@ class RelayOutbox(
         gid: String,
         values: JsonObject,
         delete: Boolean = false,
+        caseGid: String? = null,
         key: SyncKey,
     ): RelayQueuedEntry {
-        if (table.isBlank() || table.length > 80 || gid.isBlank() || gid.length > 128) {
+        if (table.isBlank() || table.length > 80 || gid.isBlank() || gid.length > 128 ||
+            caseGid?.let { it.isBlank() || it.length > 128 } == true
+        ) {
             throw CoreException.badData("запись журнала")
         }
         if (state.nextQ <= 0 || state.nextQ == Long.MAX_VALUE) throw CoreException.badData("счётчик очереди relay")
@@ -124,7 +128,7 @@ class RelayOutbox(
             put("eid", eid)
             if (delete) put("d", 1) else put("v", values)
         }
-        return enqueue(entry, q, eid, ts, null, key)
+        return enqueue(entry, q, eid, ts, null, caseGid, key)
     }
 
     @Synchronized
@@ -151,7 +155,7 @@ class RelayOutbox(
             put("status", "new")
             put("v", values)
         }
-        return enqueue(entry, 0, eid, ts, commandId, key)
+        return enqueue(entry, 0, eid, ts, commandId, null, key)
     }
 
     private fun enqueue(
@@ -160,11 +164,12 @@ class RelayOutbox(
         eid: String,
         ts: Long,
         commandId: String?,
+        caseGid: String?,
         key: SyncKey,
     ): RelayQueuedEntry {
         val sealed = key.journalLine(PersistentJson.canonical(entry).jsonObject)
         StrictBase64.decode(sealed, if (commandId == null) MAX_JOURNAL_ENTRY_BYTES else MAX_COMMAND_BYTES)
-        val queued = RelayQueuedEntry(q, eid, ts, nodeId, sealed, commandId)
+        val queued = RelayQueuedEntry(q, eid, ts, nodeId, sealed, commandId, caseGid)
         val updated = state.copy(
             nextQ = if (commandId == null) q + 1 else state.nextQ,
             lastTs = ts,
@@ -292,6 +297,8 @@ class RelayOutbox(
         val ordered = value.entries.zipWithNext().all { (a, b) -> a.ts < b.ts }
         val validEntries = value.entries.all { entry ->
             validUuid(entry.eid) && entry.n == nodeId && entry.ts > 0 && entry.ts <= value.lastTs &&
+                entry.caseGid?.let { it.isNotBlank() && it.length <= 128 } != false &&
+                (entry.commandId == null || entry.caseGid == null) &&
                 try {
                     StrictBase64.decode(
                         entry.data,

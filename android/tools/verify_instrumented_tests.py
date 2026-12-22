@@ -12,6 +12,7 @@ REQUIRED = {
     "atomicOutboxRestoresSamePacketAndAuthorCounters",
     "atomicProgressRestoresPerAuthorCursorsAndRejectsRollback",
     "atomicEncryptedSnapshotRestoresAcrossInstancesAndRejectsRollback",
+    "atomicPendingOverlaySurvivesAckAndRestoresEncrypted",
     "pinnedHttpsPairSucceedsWithoutSan",
     "wrongSpkiPinIsRejectedByRealTlsHandshake",
     "redirectWithPairingCredentialsIsRejected",
