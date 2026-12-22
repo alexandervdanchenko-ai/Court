@@ -153,7 +153,7 @@ class PendingOverlayStore(
             val author = requiredText(record, "n")
             val q = record["q"]?.jsonPrimitive?.longOrNull
             val ts = record["ts"]?.jsonPrimitive?.longOrNull
-            if (queued.nodeId != nodeId || queued.eid != eid || queued.q != q || queued.ts != ts ||
+            if (queued.n != nodeId || queued.eid != eid || queued.q != q || queued.ts != ts ||
                 author != nodeId || table.isBlank() || table.length > 80 || gid.isBlank() || gid.length > 128
             ) throw CoreException.badData("pending не совпадает с outbox")
             val isCommand = table == "remote_commands"
