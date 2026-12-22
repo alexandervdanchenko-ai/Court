@@ -34,9 +34,10 @@ class PairingStoreTest {
         assertArrayEquals(ByteArray(32) { it.toByte() }, restored.firmKey()!!.raw)
         assertEquals("activation-secret", restored.activationKey)
         assertEquals(wifiToken, restored.wifiPairToken)
-        assertEquals("https://192.168.1.20:47651", restored.wifi!!.url.toString())
-        assertEquals("ab".repeat(32), restored.wifi!!.pinnedSpki)
-        assertEquals("pc-node", restored.wifi!!.pcNode)
+        val wifi = restored.wifi!!
+        assertEquals("https://192.168.1.20:47651", wifi.url.toString())
+        assertEquals("ab".repeat(32), wifi.pinnedSpki)
+        assertEquals("pc-node", wifi.pcNode)
         assertEquals(123456789L, restored.telegramBotUserId)
         assertEquals("gist-secret", restored.gistToken)
 

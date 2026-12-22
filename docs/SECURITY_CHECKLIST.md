@@ -248,6 +248,13 @@ policy-часть п. 89, но не закрывает его до фактич�
 Android Keystore, сеть, подпись лицензии/роли, persistent apply, подписанный release и устройства ещё не проверены;
 общий статус остаётся **BLOCKED / PENDING MANUAL**.
 
+**Исходный Keystore-срез 22.12.2026:** firm/activation key, Wi-Fi pair token и legacy token входят в единый
+AES-256-GCM state; ключ генерируется Android Keystore без экспорта, blob атомарно пишется в `noBackupFilesDir`.
+В CI прошли **21 JVM-тест** и **3 instrumented-теста** реального Keystore на API 35, включая tamper/wrong-key,
+восстановление и reset; lint/APK успешны, полный Python/Flask-набор — **425 passed**. П. 90 остаётся открытым: нужны
+отзыв, смена ключа и проверка резервного исключения на поддерживаемых физических устройствах/API; hardware backing
+без attestation не заявляется. Один эмулятор API 35 не закрывает пп. 89–94 или общий статус **BLOCKED / PENDING MANUAL**.
+
 ## Методические источники
 
 - Microsoft: защита данных в Windows (DPAPI) — https://learn.microsoft.com/windows/uwp/security/data-protection

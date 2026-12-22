@@ -426,3 +426,11 @@ sync API их не вызывает и не получает. Подписанн
     фиктивных controls. Keystore, persistent outbox/high-water, pinned HTTPS, relay/Telegram, QR scanner, лицензия/роль
     и рабочий реестр ещё отсутствуют; до устройственной проверки это не готовый Android-канал. В Ubuntu CI выполнены
     **15 JVM-тестов**, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор — **424 passed**.
+19. **Android Keystore и persistent pairing:** `EncryptedPairingStore` хранит единый зашифрованный state с устойчивыми
+    `install_id/node_id`, firm/activation key, relay/Wi-Fi endpoints, постоянным pair token, Telegram public user id и
+    legacy gist. Неэкспортируемый AES-256-GCM ключ находится в Android Keystore; `AtomicFile` пишет только ciphertext
+    в `noBackupFilesDir`, SharedPreferences не используется. Одноразовый Wi-Fi code в state отсутствует. Чтение с неверным
+    ключом, повреждением или неизвестной версией завершается ошибкой без затирания blob. Reset сохраняет только
+    техническую идентичность; outbox/high-water появятся отдельно. В CI прошли **21 JVM-тест** и **3 instrumented-теста**
+    реального Keystore на API 35, lint/APK успешны; полный Python/Flask-набор — **425 passed**. Это не network pairing,
+    проверка физических устройств или device release.

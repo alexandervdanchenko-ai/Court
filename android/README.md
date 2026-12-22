@@ -10,7 +10,12 @@
 - совместимость с общими Python/iOS fixtures, включая дела, события, акты, сроки, план и исполнительные листы;
 - ограничение размера/распаковки, канонический base64 и отказ от изменённого AES-GCM;
 - внутренняя привязка `node`, `snapshot_seq`, `generated_utc`, per-author anti-rollback и правила подтверждения правок;
-- CI: JVM-тесты, Android lint, debug APK; Gradle distribution и wrapper JAR закреплены SHA-256.
+- CI: JVM-тесты, Android lint, debug APK; Gradle distribution и wrapper JAR закреплены SHA-256;
+- зашифрованное persistent pairing: firm/activation key и pair token защищены неэкспортируемым AES-256-GCM ключом
+  Android Keystore, blob атомарно записывается через `AtomicFile` в `noBackupFilesDir`, не через SharedPreferences;
+- устойчивые `install_id/node_id`, fail-closed чтение повреждений и сброс pairing без смены технической идентичности;
+  одноразовый Wi-Fi code не сериализуется, постоянный Wi-Fi pair token сохраняется только после завершения pairing;
+- 6 новых JVM-тестов policy/сбоев и 3 instrumented-теста настоящего Keystore на изолированном эмуляторе API 35.
 
 ## Инструменты
 
@@ -22,6 +27,11 @@ Google Play для новых приложений и обновлений с 31
 `BUILD SUCCESSFUL`, debug APK создан и опубликован как artifact. Полный коммерческий Python/Flask-набор с пятью
 Android source-contract проверками — **424 passed**. Визуальная и интерактивная проверка на устройстве не выполнялась.
 
+**Проверка Keystore-среза 22.12.2026:** **21 JVM-тест** `core`, **3 instrumented-теста** настоящего Android Keystore
+на эмуляторе API 35, lint и debug APK завершились успешно; verifier подтвердил наличие всех трёх тестов. Полный
+Python/Flask-набор — **425 passed**. Проверены восстановление новым экземпляром store, неверный ключ, tampering,
+атомарный reset и отсутствие искомых plaintext-секретов в blob. Это не проверка перезагрузки ОС или физического телефона.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -32,7 +42,14 @@ JVM-тесты используют канонические `tests/fixtures/mob
 
 ## Границы текущего среза
 
-Android Keystore, persistent outbox/high-water storage, HTTPS/pinned TLS, relay/Telegram transports, сканер QR,
-экран реестра, лицензия/роль, фоновые задачи и устройственная приёмка ещё не реализованы. Launcher прямо сообщает
-об этом и не содержит неработающих кнопок. INTERNET и CAMERA пока не запрашиваются. Наличие CI APK не означает
-подписанный release, готовность Google Play/RuStore или проверку на Android-устройстве.
+Persistent outbox/high-water storage, HTTPS/pinned TLS, relay/Telegram transports, сканер QR, экран реестра,
+лицензия/роль и фоновые задачи ещё не реализованы. Launcher прямо сообщает об этом и не содержит неработающих кнопок.
+INTERNET и CAMERA пока не запрашиваются. Наличие CI APK не означает подписанный release или готовность магазинов.
+Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и UI не проверены.
+
+Для локального instrumented-прогона после настройки SDK и эмулятора:
+
+```bat
+gradlew.bat --no-daemon :app:connectedDebugAndroidTest
+python tools\verify_instrumented_tests.py
+```
