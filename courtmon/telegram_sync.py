@@ -347,6 +347,9 @@ def receive_part(db, transfer_id, index, payload, now=None):
         if row["state"] == "applied":
             conn.commit()
             return "applied"
+        if row["state"] == "rejected":
+            conn.commit()
+            return "rejected"
         manifest = parse_manifest(bytes(row["manifest"]), transfer_id)
         raw = validate_part(manifest, index, raw)
         previous = conn.execute("SELECT data FROM telegram_parts WHERE transfer_id=? AND part_no=?",
@@ -415,6 +418,9 @@ def apply_incoming(db, transfer_id, apply_callback, now=None):
         if row["state"] == "applied":
             conn.commit()
             return None
+        if row["state"] == "rejected":
+            conn.rollback()
+            raise TelegramError("Отклонённый Telegram-набор нельзя применить.", "rejected")
         raw, manifest = _verified_incoming(conn, row)
         apply_callback(raw, manifest)
         conn.execute("UPDATE telegram_incoming SET state='applied',applied_at=?,updated_at=? WHERE transfer_id=?",
@@ -422,6 +428,27 @@ def apply_incoming(db, transfer_id, apply_callback, now=None):
         conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (transfer_id,))
         conn.commit()
         return manifest
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def reject_incoming(db, transfer_id, now=None):
+    """Оставить повреждённый набор до TTL, не применяя его и не повторяя разбор."""
+    transfer_id = _uuid(transfer_id)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT state FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Telegram-набор не найден.", "not_found")
+        if row["state"] == "collecting":
+            conn.execute("UPDATE telegram_incoming SET state='rejected',updated_at=? WHERE transfer_id=?",
+                         (current, transfer_id))
+        conn.commit()
     except BaseException:
         conn.rollback()
         raise
@@ -435,7 +462,7 @@ def cleanup_incoming(db, now=None):
     conn.execute("BEGIN IMMEDIATE")
     try:
         rows = conn.execute("SELECT transfer_id FROM telegram_incoming "
-                            "WHERE state='collecting' AND updated_at<=?",
+                            "WHERE state IN ('collecting','rejected') AND updated_at<=?",
                             (current - RETENTION_SECONDS,)).fetchall()
         for row in rows:
             conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (row["transfer_id"],))

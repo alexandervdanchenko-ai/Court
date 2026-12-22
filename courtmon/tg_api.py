@@ -155,6 +155,59 @@ class TgApi:
         return self.call("sendDocument", chat_id=chat_id, caption=caption,
                          files={"document": (filename, content)}, timeout=120)
 
+    def download_file(self, file_id, max_bytes):
+        """Скачать один документ Bot API с жёстким лимитом и без переадресаций.
+
+        ``file_path`` — только относительный путь, выданный getFile. Он никогда не
+        становится самостоятельным URL и не может выйти за пределы ``/file/bot…/``.
+        """
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+            raise ValueError("max_bytes должен быть положительным целым.")
+        info = self.call("getFile", file_id=file_id)
+        if not isinstance(info, dict) or info.get("file_id") != file_id:
+            raise TgError("Telegram вернул некорректный ответ getFile.", code="invalid_response")
+        path = info.get("file_path")
+        parts = path.split("/") if isinstance(path, str) else []
+        if not path or len(path) > 512 or path.startswith("/") or "\\" in path or \
+                any(not _re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in (".", "..") for part in parts):
+            raise TgError("Telegram вернул некорректный путь документа.", code="invalid_response")
+        size = info.get("file_size")
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 0):
+            raise TgError("Telegram вернул некорректный размер документа.", code="invalid_response")
+        if size is not None and size > max_bytes:
+            raise TgError("Документ Telegram превышает разрешённый размер.", status=413, code="payload_too_large")
+        import requests
+        try:
+            response = self.s.get(f"{self.base}/file/bot{self.token}/{path}", stream=True,
+                                  timeout=(12, 120), allow_redirects=False)
+        except requests.RequestException:
+            raise TgError("Нет связи с сервером Telegram при скачивании документа.",
+                          code="network_error") from None
+        try:
+            if response.status_code != 200:
+                raise _response_error(response, {})
+            length = response.headers.get("Content-Length")
+            if length is not None:
+                try:
+                    declared = int(length)
+                except (TypeError, ValueError):
+                    raise TgError("Telegram вернул некорректный Content-Length.", code="invalid_response") from None
+                if declared < 0 or declared > max_bytes:
+                    raise TgError("Документ Telegram превышает разрешённый размер.",
+                                  status=413, code="payload_too_large")
+            chunks, total = [], 0
+            for chunk in response.iter_content(64 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise TgError("Документ Telegram превышает разрешённый размер.",
+                                  status=413, code="payload_too_large")
+                chunks.append(chunk)
+            return b"".join(chunks)
+        except requests.RequestException:
+            raise TgError("Скачивание документа Telegram прервано.", code="network_error") from None
+        finally:
+            response.close()
+
     def answer(self, callback_id, text=None):
         try:
             self.call("answerCallbackQuery", callback_query_id=callback_id, text=text)

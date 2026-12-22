@@ -195,7 +195,8 @@ def _relay_peers(db):
     from . import relay_sync
     mode = (db.get_setting("sync_channel", "") or "").strip().lower()
     wifi = mode in ("auto", "wifi") and (db.get_setting("wifi_enabled", "0") or "0") == "1"
-    if mode not in ("auto", "relay") and not wifi:
+    telegram = mode == "telegram" or (mode == "auto" and db.get_setting("tg_sync_enabled", "0") == "1")
+    if mode not in ("auto", "relay", "telegram") and not wifi:
         return {}
     exists = db.conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_cursors'"
@@ -204,9 +205,13 @@ def _relay_peers(db):
         return {}
     # Канальные курсоры не смешиваются: подтверждением является непрерывный last_q,
     # достигнутый хотя бы одним каналом. Нулевой q телефон не считает подтверждением.
+    channels = [relay_sync.CHANNEL, "wifi-journal-v2"]
+    if telegram:
+        channels.append("telegram-journal-v2")
+    placeholders = ",".join("?" for _ in channels)
     return {r["node_id"]: int(r["last_q"]) for r in _rows(
-        db, "SELECT node_id, MAX(last_q) AS last_q FROM relay_cursors WHERE channel IN (?,?) "
-            "AND last_q > 0 GROUP BY node_id", (relay_sync.CHANNEL, "wifi-journal-v2"))}
+        db, f"SELECT node_id, MAX(last_q) AS last_q FROM relay_cursors WHERE channel IN ({placeholders}) "
+            "AND last_q > 0 GROUP BY node_id", channels)}
 
 
 def _publish_relay(db, key, rootp, force, transport, relay_retries):
@@ -229,6 +234,8 @@ def _publish_relay(db, key, rootp, force, transport, relay_retries):
     result = None
     for item in attempts:
         if item.status == "sent":
+            from . import telegram_channel
+            telegram_channel.relay_succeeded(db)
             db.set_setting("mobile_relay_error", "")
             db.set_setting("mobile_relay_fallback_error", "")
             db.set_setting("mobile_last", item.generated)
@@ -243,6 +250,22 @@ def _publish_relay(db, key, rootp, force, transport, relay_retries):
             continue
         db.set_setting("mobile_relay_error", str(item.error)[:300])
         if item.status == "retry" and relay_channel.mode(db) == "auto":
+            from . import telegram_channel
+            telegram_channel.relay_failed(db, item.error)
+            if telegram_channel.should_fallback(db):
+                try:
+                    delivered = telegram_channel.publish_delivery(db, item, key=key)
+                    db.set_setting("mobile_telegram_error", "")
+                except Exception as ex:  # noqa — ciphertext остаётся в обеих persistent очередях
+                    db.set_setting("mobile_telegram_error", str(ex)[:300])
+                    from . import relay_client
+                    if not isinstance(ex, relay_client.RelayError) or not relay_channel._temporary(ex):
+                        raise                 # постоянный Telegram сбой не обходится legacy
+                else:
+                    # Один сохранённый снимок за раз: пока он в outbox, новый не создаётся.
+                    if delivered is not None:
+                        result = True
+                    continue
             try:
                 result = _write_legacy(db, rootp or sync.root(db), item.node, item.payload,
                                        item.generated, item.digest)
@@ -281,6 +304,9 @@ def publish(db, key=None, rootp=None, force=False, transport=None, relay_retries
     from . import sync
     key = key or sync.key_of(db)
     mode = (db.get_setting("sync_channel", "") or "").strip().lower()
+    if mode == "telegram":
+        from . import telegram_channel
+        return telegram_channel.publish_snapshot(db, key=key, force=force)
     wifi_result = None
     wifi_active = False
     if mode in ("auto", "wifi"):

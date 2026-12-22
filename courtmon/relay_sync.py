@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS relay_journal_packets (
     lease_until REAL,
     last_error TEXT NOT NULL DEFAULT '',
     confirmed INTEGER NOT NULL DEFAULT 0,
-    dual_written INTEGER NOT NULL DEFAULT 0
+    dual_written INTEGER NOT NULL DEFAULT 0,
+    telegram_confirmed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS relay_journal_packets_order
     ON relay_journal_packets(confirmed, id);
@@ -92,7 +93,17 @@ CREATE TABLE IF NOT EXISTS relay_node_cache (
 def install(conn):
     """Создать только relay-журнальные таблицы; вызывается после явного opt-in."""
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(relay_journal_packets)")}
+    if "telegram_confirmed" not in columns:
+        conn.execute("ALTER TABLE relay_journal_packets "
+                     "ADD COLUMN telegram_confirmed INTEGER NOT NULL DEFAULT 0")
     conn.commit()
+
+
+def _telegram_history(db):
+    """Telegram хранит свои ACK отдельно и сохраняет пакеты для relay backfill."""
+    from . import telegram_channel
+    return telegram_channel.enabled(db)
 
 
 def _kwargs(transport, retries):
@@ -165,9 +176,13 @@ def _enqueue(db, key):
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if conn.execute("SELECT 1 FROM relay_journal_packets LIMIT 1").fetchone():
+        existing = conn.execute(
+            "SELECT confirmed,telegram_confirmed FROM relay_journal_packets ORDER BY id").fetchall()
+        if existing and not (_telegram_history(db) and all(
+                row["confirmed"] or row["telegram_confirmed"] for row in existing)):
             conn.commit()
             return 0
+        backfill_pending = bool(existing)
         entries = sync._collect_entries(
             conn, node, skip_new_commands=True, dump_flag=DUMP_FLAG)
         if not entries:
@@ -204,7 +219,8 @@ def _enqueue(db, key):
             conn.execute(
                 "INSERT INTO relay_journal_packets(packet_id,node,base_seq,entries_json,sha256,"
                 "created_at,next_attempt) VALUES (?,?,?,?,?,?,0)",
-                (str(uuid.uuid4()), node, confirmed if index == 0 else None, raw,
+                (str(uuid.uuid4()), node,
+                 None if backfill_pending else (confirmed if index == 0 else None), raw,
                  hashlib.sha256(raw.encode("ascii")).hexdigest(), now),
             )
         conn.executemany(
@@ -250,11 +266,13 @@ def _packet_items(row):
     return items
 
 
-def _claim_packet(conn, now):
+def _claim_packet(conn, now, skip_confirmed=False):
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT * FROM relay_journal_packets ORDER BY id LIMIT 1").fetchone()
+        where = "WHERE confirmed=0" if skip_confirmed else ""
+        row = conn.execute(
+            f"SELECT * FROM relay_journal_packets {where} ORDER BY id LIMIT 1").fetchone()
         if row is None:
             conn.commit()
             return None
@@ -351,7 +369,7 @@ def _mark_confirmed(db, row, confirmed_seq):
         current = int(author[0])
         if confirmed_seq > current:
             conn.execute("UPDATE relay_authors SET confirmed_seq=? WHERE node=?", (confirmed_seq, row["node"]))
-        if relay_channel.dual_write(db):
+        if relay_channel.dual_write(db) or _telegram_history(db):
             conn.execute(
                 "UPDATE relay_journal_packets SET confirmed=1,next_attempt=NULL,"
                 "last_error='' WHERE id=?", (row["id"],))
@@ -467,7 +485,9 @@ def _flush(db, key, rootp, transport, retries):
     exported = 0
     for _ in range(MAX_PACKETS_PER_RUN):
         now = time.time()
-        row = _claim_packet(db.conn, now)
+        row = _claim_packet(
+            db.conn, now,
+            skip_confirmed=_telegram_history(db) and not relay_channel.dual_write(db))
         if row is None:
             break
         try:

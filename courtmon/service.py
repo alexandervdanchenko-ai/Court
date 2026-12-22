@@ -1498,8 +1498,10 @@ class Service(QObject):
 
     # ---------- совместная работа (несколько компьютеров) ----------
     def sync_enabled(self):
-        from . import relay_channel, sync, wifi_snapshot
+        from . import relay_channel, sync, telegram_channel, wifi_snapshot
         try:
+            if telegram_channel.selected(self.db):
+                return True
             if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
                 return sync.enabled(self.db) and wifi_snapshot.enabled(self.db)
             if relay_channel.selected(self.db):
@@ -1524,7 +1526,7 @@ class Service(QObject):
         def work():
             from . import __version__
             from . import resources as R
-            from . import relay_channel, sync, wifi_snapshot
+            from . import relay_channel, relay_client, sync, telegram_channel, wifi_snapshot
             res = {}
             try:
                 with R.timed("Синхронизация"):
@@ -1536,17 +1538,35 @@ class Service(QObject):
                     if wifi_only:
                         # Локальный HTTPS уже принял записи в БД; OneDrive и relay здесь не нужны.
                         res = {"exported": 0, "applied": 0, "tables": {}, "pending": 0, "pending_old": 0}
+                    elif telegram_channel.selected(db):
+                        res = telegram_channel.run_once(db)
+                        # Тот же Bot получает document в существующем long polling.
+                        res["host"], res["may_host"] = sync.node_id(db), True
+                        res["me"] = sync.node_id(db)
                     elif relay_channel.selected(db) and relay_channel.ready(db):
                         from . import relay_sync
                         rootp = sync.root(db) if relay_channel.dual_write(db) else None
-                        res = relay_sync.run_once(db, rootp=rootp)
-                        if beat_due:                     # отметка «компьютер включён» — раз в 2 минуты (не каждые 30 с)
-                            nodes = relay_sync.heartbeat(db, rootp=rootp, bot_able=able, bot_since=since,
-                                                         started=started, version=__version__)
-                            self._last_beat, self._beat_state = _time.time(), (able, since)
+                        telegram_used = False
+                        try:
+                            res = relay_sync.run_once(db, rootp=rootp)
+                        except relay_client.RelayError as error:
+                            telegram_channel.relay_failed(db, error)
+                            if not telegram_channel.should_fallback(db):
+                                raise
+                            res = telegram_channel.run_once(db)
+                            res["telegram_fallback"] = True
+                            telegram_used = True
+                        if telegram_used:
+                            res["host"], res["may_host"] = sync.node_id(db), True
                         else:
-                            nodes = relay_sync.nodes(db)
-                        res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), nodes)
+                            telegram_channel.relay_succeeded(db)
+                            if beat_due:                 # отметка «компьютер включён» — раз в 2 минуты (не каждые 30 с)
+                                nodes = relay_sync.heartbeat(db, rootp=rootp, bot_able=able, bot_since=since,
+                                                             started=started, version=__version__)
+                                self._last_beat, self._beat_state = _time.time(), (able, since)
+                            else:
+                                nodes = relay_sync.nodes(db)
+                            res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), nodes)
                         res["me"] = sync.node_id(db)
                         if rootp is not None:
                             sync.cleanup_slots(rootp)
@@ -1561,7 +1581,7 @@ class Service(QObject):
                         res["host"], res["may_host"] = sync.bot_decision(sync.node_id(db), sync.nodes(rootp))
                         res["me"] = sync.node_id(db)
                         sync.cleanup_slots(rootp)
-                    if wifi_snapshot.enabled(db) and not wifi_only:
+                    if wifi_snapshot.enabled(db) and not wifi_only and not telegram_channel.selected(db):
                         from . import wifi_gateway
                         gateway = wifi_gateway.run_once(db, rootp=rootp)
                         res["wifi_gateway"] = {key: gateway[key] for key in ("file", "relay", "forwarded", "pending")}
@@ -1642,9 +1662,15 @@ class Service(QObject):
     def _sync_leave(self):
         if not self.sync_enabled():
             return
-        from . import relay_channel, sync
+        from . import relay_channel, sync, telegram_channel
         if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
             return                         # нет heartbeat/lease в локальном Wi-Fi-канале
+        if telegram_channel.selected(self.db):
+            try:
+                telegram_channel.run_once(self.db)
+            except Exception:  # noqa — persistent outbox остаётся до следующего запуска
+                pass
+            return                         # у Telegram нет heartbeat/leave
         if relay_channel.selected(self.db):
             try:
                 use_relay = relay_channel.ready(self.db)
@@ -1675,9 +1701,15 @@ class Service(QObject):
 
     def _claim(self, slot):
         """Совместная работа: однократная задача на одном компьютере. Без синхронизации — всегда 'won'."""
-        from . import relay_channel, sync
+        from . import relay_channel, sync, telegram_channel
         if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
             return "won"                  # команда пришла прямо на этот ПК; файловый lease отсутствует
+        if telegram_channel.selected(self.db):
+            try:
+                return telegram_channel.claim(self.db, slot)
+            except Exception as ex:  # noqa — без явного primary команду не выполняем
+                botmod.log(f"Telegram, заявка {slot}: {ex}")
+                return "wait"
         if relay_channel.selected(self.db):
             try:
                 use_relay = relay_channel.ready(self.db)
