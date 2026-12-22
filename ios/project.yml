@@ -3,6 +3,9 @@ options:
   deploymentTarget:
     iOS: "16.0"
   bundleIdPrefix: ru.danchenko
+# Перед устройственной сборкой в CourtMobile.app/Frameworks необходимо встроить совместимый подписанный
+# TDLib.framework (или tdjson.framework) с текущим C API. Binary dependency здесь намеренно не выдумана:
+# исходники загружают только app bundle; runtime download запрещён. Фактическая embed/sign настройка не проверена.
 packages:
   CourtCore:
     path: CourtCore

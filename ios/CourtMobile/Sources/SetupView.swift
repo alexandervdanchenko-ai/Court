@@ -40,6 +40,7 @@ struct SetupView: View {
                         .foregroundStyle(.green)
                 }
             }
+            TelegramSetupSection()
             if let m = message { Section { Text(m).foregroundStyle(.red) } }
             if let e = store.error { Section { Text(e).foregroundStyle(.red) } }
         }

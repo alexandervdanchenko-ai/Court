@@ -1,6 +1,6 @@
 # CourtMonitor. Чек-лист безопасности и надёжности
 
-**Версия 1.3 от 22.12.2026.** Утверждён разработчиком как часть плана коммерческой версии
+**Версия 1.4 от 22.12.2026.** Утверждён разработчиком как часть плана коммерческой версии
 (`docs/COMMERCIAL_VERSION_PLAN.md`).
 
 Проверка безопасности — это не только поиск уязвимостей. Нужно убедиться, что программа не раскрывает данные,
@@ -159,8 +159,9 @@
 
 ## 11. Telegram-резерв телефона (этап К4)
 
-- [ ] 76. Канал работает только в явно привязанном приватном чате. Пользовательская TDLib-сессия хранится в
-  Keychain/Android Keystore; ключ фирмы, activation key, pair token, cookie и plaintext не передаются и не журналируются.
+- [ ] 76. Канал работает только в явно привязанном приватном чате. Ключ шифрования пользовательской базы TDLib хранится
+  в Keychain/Android Keystore, сессия — в защищённом каталоге приложения; ключ фирмы, activation key, pair token, cookie
+  и plaintext не передаются и не журналируются. Проверить фактическую защиту и отзыв на устройстве.
 - [ ] 77. Manifest v2 содержит только `v/kind/node_id/upload_id/size/sha256/parts`; неизвестные поля, нестандартные UUID,
   неверные размер/число частей/SHA-256 и объект свыше 64 МиБ отклоняются до сохранения или применения.
 - [ ] 78. Исходящие ciphertext и manifest сохраняются до сети; `next_document` фиксируется после каждого документа.
@@ -180,12 +181,16 @@ manifest, persistent outbox/staging, атомарное применение, pa
 q-gap/rollback и запрет fallback при 401/403/license lock. Это не отмечает ручные пункты выполненными: TDLib-сессия
 и её защищённое хранение, Swift build/XCTest, реальный чат, фоновая доставка и устройства остаются непроверенными.
 
-**Мобильный source-contract 22.12.2026:** добавлены исходники `TelegramIncomingStore`, `TelegramSendState`, persistent
-pacing и `TDLibAdapter`; четыре Python-проверки фиксируют включение в targets, поля актуальной TDLib JSON-схемы,
-финальный ACK, Data Protection/atomic write и отсутствие журналирования server message/ciphertext. Шесть новых
-XCTest описывают restart/reorder/conflict/checkpoint/pacing/TDLib send/receive, но **не выполнялись** без Swift/Xcode.
-Нативный TDLib bootstrap, Keychain, авторизация и подключение к `Store` не реализованы, поэтому пп. 76 и 82 остаются
-открытыми, а зелёный Python source-contract не является мобильной или устройственной приёмкой.
+**Мобильный source-contract 22.12.2026, версия чек-листа 1.4:** добавлены исходники `TelegramNative`,
+`TDLibAuthenticator`, Keychain-граница и `Store+Telegram`. Публичный QR pairing содержит только bot user_id, текущий
+C API разделяет ответы/updates и дожидается `authorizationStateClosed`; API hash, firm key и database key назначены
+Keychain, phone/code/password не сохраняются. Store использует persistent send checkpoints, независимый Telegram ACK,
+единый receive с паузой на отправку, полные v2 snapshots и запрет fallback при 401/403/license lock. Шесть новых
+Python source-contract проверок и 60 проверок сфокусированного набора прошли; полный коммерческий набор —
+**418 passed**. Шесть новых native XCTest описывают phone/code/password, restored Ready, unsupported,
+401 scrubbing, Telegram-only PairInfo и safe close, но **не выполнялись** без Swift/Xcode. Подписанный TDLib framework
+не встроен; Keychain/Data Protection, подпись/загрузка native кода, реальный чат, фоновая доставка и устройства не
+проверены. Поэтому пп. 76 и 82 остаются открытыми, а зелёный Python source-contract не является мобильной приёмкой.
 
 ## 12. Server-worker для phone-primary (этап К4)
 

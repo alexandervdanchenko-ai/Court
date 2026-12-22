@@ -180,7 +180,7 @@ public enum TDLibUpdateCodec {
     }
 }
 
-/// Единственный владелец нативного td_json_client реализует request и единый update stream.
+/// TDLibNativeConnection владеет текущим td_create_client_id и единым update stream.
 /// Авторизация, api_id/api_hash и database_encryption_key остаются в native bootstrap; ключ базы TDLib
 /// должен храниться в Keychain. CourtCore не получает firm key, activation key или pair token.
 public protocol TDLibJSONConnection: Sendable {
@@ -193,6 +193,7 @@ public protocol TDLibJSONConnection: Sendable {
 public actor TDLibAdapter: TelegramTransport {
     private let connection: any TDLibJSONConnection
     private let chatID: Int64
+    // Историческое имя аргумента сохранено для ABI исходников; здесь ожидается user_id бота-отправителя ПК.
     private let ownerUserID: Int64
     private let staging: TelegramIncomingStore
     private let outgoingDirectory: URL

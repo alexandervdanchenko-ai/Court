@@ -1,6 +1,6 @@
 # CourtMonitor. Каналы обновления данных телефона — проектное решение
 
-**Версия 1.8 от 22.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
+**Версия 1.9 от 22.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
 Документ раскрывает раздел 3 `docs/COMMERCIAL_VERSION_PLAN.md`. Он описывает целевое устройство; фактическое
 состояние и ограничения текущей реализации перечислены в разделе 8. Существующие OneDrive и секретный gist
 сохраняются на время миграции.
@@ -207,8 +207,11 @@ Wi-Fi-only не требует работающего интернета и не
 1. На ПК работает один существующий бот и отдельный приватный чат «бот ↔ пользователь», явно привязанный
    администратором к фирме. Для автоматического двустороннего обмена телефон использует пользовательскую сессию
    Telegram (MTProto/TDLib), а не второй экземпляр бота: бот на ПК принимает файлы пользователя и отправляет ему
-   снимки, телефон читает этот чат. Сессия хранится в Keychain/Android Keystore; без неё канал не считается
-   настроенным. Сообщения из других чатов игнорируются. Ключ фирмы, ключ активации и pair token не передаются.
+   снимки, телефон читает этот чат. QR v2 дополнительно содержит `tg=<public bot user_id>`; bot token остаётся на ПК.
+   Телефон сам вызывает `createPrivateChat` для этого ID и затем принимает документы только с совпадающими chat ID и
+   sender bot user_id. API ID/hash и случайный 256-битный ключ базы TDLib хранятся в Keychain/Android Keystore, сама
+   сессия — в защищённом каталоге приложения; без восстановленной авторизации канал не считается настроенным.
+   Сообщения из других чатов игнорируются. Ключ фирмы, ключ активации, pair token, код и пароль не передаются.
 2. Отправляются те же snapshot blob, JSONL-пакет журнала или command entry с прежними UUID/счётчиками. Сначала бот
    отправляет JSON-manifest `courtmon-<transfer_id>.json`: `{v:2,kind,node_id,upload_id,size,sha256,parts}`; затем —
    части `courtmon-<transfer_id>-0001.bin` и т. д. Имена дел, аргументы команд и plaintext в manifest/подписях нет.
@@ -371,16 +374,15 @@ sync API их не вызывает и не получает. Подписанн
     `TelegramMobile.swift` добавляет persistent incoming staging с приёмом частей до manifest, SHA-256, TTL,
     applied receipt на 30 суток и неизменяемые packet→transfer/nextDocument checkpoints; pacing history тоже
     сохраняется атомарно. `TelegramTDLib.swift` реализует TDLib JSON-протокол: `getChat`/`chatTypePrivate`, фильтр
-    владельца и чужих чатов, `downloadFile(synchronous:true)`, лимиты чтения, текущий `inputMessageDocument` и
-    ожидание `updateMessageSendSucceeded`/`Failed`. Нативный `td_json_client`, авторизация/Keychain и подключение
-    адаптера к `Store` ещё не реализованы; реального обмена с чатом нет.
-14. **Границы Telegram-приёмки:** отдельный набор production-интеграции ПК — **20 passed**, четыре мобильных
+    бота-отправителя и чужих чатов, `downloadFile(synchronous:true)`, лимиты чтения, текущий `inputMessageDocument`
+    и ожидание `updateMessageSendSucceeded`/`Failed`. Нативный bootstrap и дальнейшая интеграция со `Store` описаны
+    в пункте 17; реального обмена с чатом по-прежнему не проводилось.
+14. **Границы предыдущего Telegram-среза:** отдельный набор production-интеграции ПК — **20 passed**, четыре мобильных
     source-contract проверки и весь прежний Telegram-набор вместе — **40 passed**, полный коммерческий набор —
     **385 passed**. Добавлены шесть XCTest для iOS restart/reorder/conflict/checkpoint/pacing/TDLib, но Swift/Xcode
-    отсутствуют, поэтому Swift build и все новые XCTest не выполнялись. Нативный TDLib bootstrap, авторизация/Keychain,
-    подключение к `Store`, реальный чат, фоновая доставка и устройства не проверены. Это готовые исходники адаптера,
-    а не завершённый пользовательский мобильный Telegram-канал. Нативный TDLib и Android остаются следующими задачами;
-    итоговый статус выпуска — **BLOCKED / PENDING MANUAL**, M01–M10, production keys, VPS, платежи и устройства
+    отсутствуют, поэтому Swift build и эти XCTest не выполнялись. На том срезе нативный TDLib bootstrap, авторизация,
+    Keychain и подключение к `Store` ещё отсутствовали; их текущая реализация и новые границы приёмки приведены в п. 17.
+    Итоговый статус выпуска — **BLOCKED / PENDING MANUAL**, M01–M10, production keys, VPS, платежи и устройства
     остаются обязательными блокерами.
 15. **Server-worker для phone-primary:** подписанный `courtmon-role/1` может назначить отдельный активированный
     `worker`, не пересекающийся с primary/backup. Nonce роли стабилен при неизменном назначении, чтобы телефон и worker
@@ -396,6 +398,23 @@ sync API их не вызывает и не получает. Подписанн
     читаются из файлов, остаются в памяти и не записываются в SQLite; cookie, профили и ключи через sync не передаются.
     Offline primary или живой резервный ПК означают `waiting`: worker не становится резервным координатором. Капча и
     browser-only источники требуют ручной проверки, лицензионная блокировка не обходится. Целевой набор worker, ролей
-    и контрактов — **76 passed**, полный коммерческий Python/Flask-набор — **404 passed**. Swift build/XCTest,
-    нативный TDLib, реальные VPS/сайты/чаты/LAN/устройства и M01–M10
+    и контрактов — **76 passed**, полный коммерческий Python/Flask-набор того среза — **404 passed**. Swift build/XCTest,
+    нативный TDLib на устройстве, реальные VPS/сайты/чаты/LAN/устройства и M01–M10
     не проверены; это не завершение К4 и не release readiness.
+17. **Нативный TDLib и подключение iOS Store:** `TelegramNative.swift` загружает только заранее встроенный подписанный
+    framework из app bundle и использует `td_create_client_id`/`td_send`/`td_receive`, не удалённый в будущем старый
+    `td_json_client_create`. Единый receive-loop разделяет ответы по `@extra` и updates; `nextUpdate` отменяется,
+    framework выгружается только после `authorizationStateClosed`. Реализованы `setTdlibParameters`, phone/code/password,
+    восстановление Ready и `createPrivateChat` именно для bot user_id из `tg` QR. Bot token в QR/Store не попадает.
+    `Store+Telegram.swift` хранит API ID/hash, firm key и случайный 256-битный database key в Keychain, а в UserDefaults —
+    только публичный bot ID. Phone/code/password не сохраняются. Persistent `TelegramIncomingStore`, `TelegramSendState`,
+    `TelegramPacer` и `TDLibAdapter` подключены к общему outbox: checkpoint фиксируется после каждого документа, outbox ACK
+    выполняется после полного transfer с неизменным relay baseSeq, затем checkpoint завершается. Перед отправкой receive
+    останавливается и дожидается отмены; после неё staging перечитывается. Ручной Telegram и `auto` после двух временных
+    relay-сбоев доступны в исходниках; 401/403/license lock не открывают fallback. iOS применяет только полные v2 snapshots
+    через AES-GCM, внутреннего автора, общий high-water и freshest selection. Одинаковые setup/settings UI содержат весь
+    authorization flow без ввода chat_id. Добавлены шесть нативных XCTest и шесть Python source-contract проверок;
+    сфокусированный набор — **60 passed**, полный — **418 passed**. Framework в `ios/project.yml`/SwiftPM/xtool
+    намеренно не выдуман и не поставлен: для запуска нужна совместимая подписанная динамическая библиотека, встроенная в
+    `App.app/Frameworks`; runtime download запрещён. Swift build, все XCTest, живой Telegram, background и iPhone не
+    проверены, поэтому этот пункт не является устройственной приёмкой.

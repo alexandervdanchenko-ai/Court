@@ -2,5 +2,7 @@ version: 1
 bundleID: ru.danchenko.courtmonitor
 product: CourtMobile
 # Сведения о приложении (название, разрешения, фоновое обновление) - те же, что в project.yml.
+# TDLib framework в этот манифест не добавлен: нужна отдельно полученная совместимая подписанная библиотека
+# и проверенная embed/sign настройка. Загрузка бинарной зависимости во время работы приложения запрещена.
 infoPath: CourtMobile/xtool-Info.plist
 iconPath: CourtMobile/Assets.xcassets/AppIcon.appiconset/icon-1024.png

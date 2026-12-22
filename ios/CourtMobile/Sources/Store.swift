@@ -1,4 +1,5 @@
 import CourtCore
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -56,6 +57,7 @@ enum TransportSelection: String {
     case legacy
     case relay
     case wifi
+    case telegram
     case auto
 }
 
@@ -79,6 +81,9 @@ final class Store: ObservableObject {
     @Published private(set) var licenseInfo: LicenseInfo?
     @Published private(set) var syncQueueCount = 0
     @Published private(set) var pairing = false
+    @Published var telegramBotUserID: Int64?
+    @Published var telegramPhase: TDLibAuthorizationPhase = .initializing
+    @Published var telegramBusy = false
     private(set) var gistToken: String?
     private var base: Snapshot?
     private var activationKey: String?
@@ -88,22 +93,39 @@ final class Store: ObservableObject {
     private var phoneLicense: LicenseInfo?
     private var highWater: [String: Int64] = [:]
     private var wifiAfter: [String: Int64] = [:]
-    private let outbox: RelayOutbox
-    private var reloading = false
+    let outbox: RelayOutbox
+    var reloading = false
     private var flushing = false
     private var relayJournalBlocked = false
+    var telegramKey: SyncKey?
+    var telegramConnection: TDLibNativeConnection?
+    var telegramAuthenticator: TDLibAuthenticator?
+    var telegramAdapter: TDLibAdapter?
+    var telegramIncoming: TelegramIncomingStore?
+    var telegramSendState: TelegramSendState?
+    var telegramSender: TelegramSender?
+    var telegramReceiveTask: Task<Void, Never>?
+    var telegramReceiveGeneration = 0
+    var telegramCleanupTask: Task<Void, Never>?
+    var telegramRetryNotBefore = Date.distantPast
+    var telegramReloadPending = false
+    var relayTelegramFailures = 0
     static let shared = Store()
 
     let node: String
     let installID: String
-    private let defaults = UserDefaults.standard
+    let defaults = UserDefaults.standard
 
+    var telegramReady: Bool {
+        telegramPhase == .ready && telegramAdapter != nil && telegramSender != nil && telegramIncoming != nil
+    }
     var configured: Bool { key != nil && canSelect(selection) }
     var transport: String {
         switch selection {
         case .wifi: return "Wi-Fi (pinned HTTPS)"
         case .relay: return "relay (HTTPS)"
-        case .auto: return "auto (Wi-Fi → relay → OneDrive/gist)"
+        case .telegram: return "Telegram (TDLib)"
+        case .auto: return "auto (Wi-Fi → relay → Telegram → OneDrive/gist)"
         case .legacy: return folderURL != nil ? "OneDrive" : gist != nil ? "интернет (gist)" : "—"
         }
     }
@@ -163,6 +185,16 @@ final class Store: ObservableObject {
                 pairedKey = p.key; gist = p.gist; gistToken = p.token
             }
         }
+        if let savedBot = defaults.string(forKey: "telegram.bot_id") {
+            telegramBotUserID = PairInfo.validTelegramUserID(savedBot)
+        }
+        if let encoded = Keychain.load("telegram.key"), let savedKey = try? SyncKey(pairCode: encoded) {
+            telegramKey = savedKey
+        }
+        if telegramBotUserID == nil || telegramKey == nil {
+            telegramBotUserID = nil
+            telegramKey = nil
+        }
         if let bm = defaults.data(forKey: "folder") {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: bm, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
@@ -186,7 +218,11 @@ final class Store: ObservableObject {
         }
 
         let requested = defaults.string(forKey: "sync.selection").flatMap(TransportSelection.init(rawValue:))
-        if let requested = requested, canSelect(requested) {
+        if let requested = requested, requested == .telegram || requested == .auto,
+           telegramKey != nil, telegramBotUserID != nil {
+            // До async-восстановления TDLib configured остаётся false; SetupView продолжает авторизацию.
+            selection = requested
+        } else if let requested = requested, canSelect(requested) {
             selection = requested
         } else if wifiEndpoint != nil {
             selection = .wifi
@@ -196,7 +232,10 @@ final class Store: ObservableObject {
             selection = .legacy
         }
         applyKeyForSelection()
-        if wifiEndpoint != nil || relay != nil { licenseInfo = phoneLicense }
+        if wifiEndpoint != nil || relay != nil || telegramKey != nil { licenseInfo = phoneLicense }
+        if telegramKey != nil, telegramBotUserID != nil, hasSavedTelegramCredentials {
+            Task { await self.restoreTelegram() }
+        }
     }
 
     // MARK: настройка
@@ -210,7 +249,8 @@ final class Store: ObservableObject {
         switch selection {
         case .wifi: return wifiEndpoint != nil
         case .relay: return relay != nil && activationKey != nil && pairedKey != nil
-        case .auto: return wifiEndpoint != nil || (relay != nil && activationKey != nil && pairedKey != nil)
+        case .telegram: return telegramReady && telegramKey != nil
+        case .auto: return wifiEndpoint != nil || (relay != nil && activationKey != nil && pairedKey != nil) || telegramReady
         case .legacy: return false
         }
     }
@@ -221,20 +261,32 @@ final class Store: ObservableObject {
             return wifiEndpoint != nil
         case .relay:
             return relay != nil && activationKey?.isEmpty == false && pairedKey != nil
+        case .telegram:
+            return telegramReady && telegramKey != nil
         case .legacy:
             return pairedKey != nil && (folderURL != nil || gist != nil)
         case .auto:
             return wifiEndpoint != nil || (relay != nil && activationKey?.isEmpty == false && pairedKey != nil)
-                || (pairedKey != nil && (folderURL != nil || gist != nil))
+                || telegramReady || (pairedKey != nil && (folderURL != nil || gist != nil))
         }
     }
 
-    private func applyKeyForSelection() {
+    func applyKeyForSelection() {
         switch selection {
         case .wifi:
             key = wifiKey
+        case .telegram:
+            key = telegramKey
         case .auto:
-            key = wifiEndpoint != nil ? wifiKey : pairedKey
+            if wifiEndpoint != nil {
+                key = wifiKey
+            } else if relay != nil, activationKey?.isEmpty == false, pairedKey != nil {
+                key = pairedKey
+            } else if telegramReady {
+                key = telegramKey
+            } else {
+                key = pairedKey ?? telegramKey
+            }
         case .relay, .legacy:
             key = pairedKey
         }
@@ -245,6 +297,7 @@ final class Store: ObservableObject {
         selection = candidate
         defaults.set(candidate.rawValue, forKey: "sync.selection")
         applyKeyForSelection()
+        updateTelegramReceiveActivity()
         error = nil
         Task { await reload() }
     }
@@ -311,6 +364,7 @@ final class Store: ObservableObject {
                   Keychain.save("wifi.key", Self.encodedKey(p.key)) else {
                 throw CoreError.badData("не удалось сохранить Wi-Fi подключение в связке ключей")
             }
+            try persistTelegramBinding(key: p.key, botUserID: p.telegramBotUserID)
             // Одноразовый code и исходный QR не сохраняются. В defaults уходят только URL/pin/node.
             wifiPairToken = pairToken
             wifiKey = p.key
@@ -323,6 +377,7 @@ final class Store: ObservableObject {
             persistWifiConfiguration()
             relayJournalBlocked = false
             error = nil
+            if p.telegramBotUserID != nil, hasSavedTelegramCredentials { await restoreTelegram() }
             await reload()
             return
         }
@@ -334,6 +389,8 @@ final class Store: ObservableObject {
             guard Keychain.save("relay.activation", activation), Keychain.save("pair", code) else {
                 throw CoreError.badData("не удалось сохранить подключение в связке ключей")
             }
+            if p.telegramBotUserID == nil, telegramKey != nil { await clearTelegramConfiguration() }
+            try persistTelegramBinding(key: p.key, botUserID: p.telegramBotUserID)
             pairedKey = p.key; key = p.key; gist = p.gist; gistToken = p.token
             relay = relayURL; activationKey = activation
             selection = .relay
@@ -341,7 +398,32 @@ final class Store: ObservableObject {
             acceptPhoneLicense(activatedLicense, heartbeatSent: true)
             relayJournalBlocked = false
             error = nil
+            if p.telegramBotUserID != nil, hasSavedTelegramCredentials { await restoreTelegram() }
+        } else if p.telegramBotUserID != nil {
+            // Telegram-only: секреты TDLib вводятся отдельно; до Ready приложение остаётся на экране настройки.
+            if telegramKey != nil, defaults.string(forKey: "telegram.bot_id") != String(p.telegramBotUserID ?? 0) {
+                await clearTelegramConfiguration()
+            }
+            guard Keychain.save("pair", code) else {
+                throw CoreError.badData("не удалось сохранить подключение в связке ключей")
+            }
+            Keychain.delete("relay.activation")
+            defaults.removeObject(forKey: "relay.license")
+            defaults.removeObject(forKey: "relay.role")
+            defaults.removeObject(forKey: "relay.heartbeat_at")
+            clearWifiConfiguration()
+            try persistTelegramBinding(key: p.key, botUserID: p.telegramBotUserID)
+            pairedKey = p.key; key = p.key; gist = p.gist; gistToken = p.token
+            relay = nil; activationKey = nil; phoneLicense = nil; licenseInfo = nil
+            selection = .telegram
+            defaults.set(selection.rawValue, forKey: "sync.selection")
+            relayJournalBlocked = false
+            error = nil
+            if hasSavedTelegramCredentials { await restoreTelegram() }
+            if configured { await reload() }
+            return
         } else {
+            if telegramKey != nil { await clearTelegramConfiguration() }
             guard Keychain.save("pair", code) else {
                 throw CoreError.badData("не удалось сохранить подключение в связке ключей")
             }
@@ -379,6 +461,7 @@ final class Store: ObservableObject {
         Keychain.delete("pair")
         Keychain.delete("relay.activation")
         clearWifiConfiguration()
+        clearTelegramOnReset()
         folderURL = nil; key = nil; gist = nil; gistToken = nil; relay = nil; activationKey = nil; pairedKey = nil
         snapshot = nil; base = nil; licenseInfo = nil; phoneLicense = nil; highWater = [:]
         selection = .legacy
@@ -401,6 +484,7 @@ final class Store: ObservableObject {
         var legacySnapshots: [MobileSnapshot] = []
         var relaySnapshots: [MobileSnapshot] = []
         var wifiSnapshots: [MobileSnapshot] = []
+        var telegramSnapshots: [MobileSnapshot] = []
         var errors: [String] = []
         var blockFallback = false
 
@@ -442,9 +526,23 @@ final class Store: ObservableObject {
             } catch { errors.append("Relay: \(error.localizedDescription)") }
         }
 
-        // Ручной Wi-Fi не скрывает свою ошибку за другим каналом. Auto допускает fallback только для
+        if !blockFallback, (selection == .telegram || selection == .auto),
+           let incoming = telegramIncoming, telegramReady {
+            do {
+                telegramSnapshots = try await Task.detached(priority: .userInitiated) {
+                    try Store.readTelegramSnapshots(staging: incoming, key: key)
+                }.value
+            } catch let telegramError as TelegramTransportError {
+                errors.append(Self.safeTelegramError(telegramError))
+                blockFallback = Self.blocksTelegramFallback(telegramError)
+            } catch {
+                errors.append("Telegram: повреждённый или неподходящий снимок отклонён.")
+            }
+        }
+
+        // Ручной Wi-Fi/Telegram не скрывает свою ошибку за другим каналом. Auto допускает fallback только для
         // временных сбоев; 401/403/license lock останавливают выборку, а не обходятся другим каналом.
-        if !blockFallback, selection != .wifi {
+        if !blockFallback, selection != .wifi, selection != .telegram {
             if let folder = folder {
                 do {
                     legacySnapshots.append(contentsOf: try await Task.detached(priority: .userInitiated) {
@@ -458,12 +556,12 @@ final class Store: ObservableObject {
             }
         }
         if blockFallback {
-            wifiSnapshots.removeAll(); relaySnapshots.removeAll(); legacySnapshots.removeAll()
+            wifiSnapshots.removeAll(); relaySnapshots.removeAll(); telegramSnapshots.removeAll(); legacySnapshots.removeAll()
         }
 
-        // V2 из Wi-Fi, relay и dual-write OneDrive/gist проходит одну внутреннюю проверку автора и seq.
+        // V2 из Wi-Fi, relay, Telegram и dual-write OneDrive/gist проходит одну внутреннюю проверку автора и seq.
         var normalized: [MobileSnapshot] = []
-        for original in wifiSnapshots + relaySnapshots + legacySnapshots {
+        for original in wifiSnapshots + relaySnapshots + telegramSnapshots + legacySnapshots {
             var candidate = original
             if candidate.snapshot.v == 2 {
                 guard let author = candidate.snapshot.node else {
@@ -509,7 +607,7 @@ final class Store: ObservableObject {
         }
         if let selected = selected {
             base = selected.snapshot
-            if wifiEndpoint != nil || relay != nil {
+            if wifiEndpoint != nil || relay != nil || telegramKey != nil {
                 // Снимок ПК не может заблокировать телефон; подходит только подписанная лицензия этого install_id.
                 licenseInfo = phoneLicense ?? (selected.license?.installID == installID ? selected.license : nil)
             } else {
@@ -534,6 +632,11 @@ final class Store: ObservableObject {
 
         // Запуск, pull-to-refresh и background refresh используют один и тот же reload + flush.
         if usesSharedOutbox { _ = await flushOutbox() }
+        if telegramReloadPending {
+            // Receive мог завершиться, пока выполнялся прежний reload. Повтор исключает застрявший staging.
+            telegramReloadPending = false
+            Task { await self.reload() }
+        }
     }
 
     private static func blocksWifiFallback(_ error: WifiChannelError) -> Bool {
@@ -735,24 +838,54 @@ final class Store: ObservableObject {
             case .wifi:
                 guard let client = makeWifiClient() else { return false }
                 try await sendAllWifi(client)
+                relayTelegramFailures = 0
                 return true
             case .relay:
                 guard !relayJournalBlocked, let client = makeRelayClient() else { return false }
                 try await sendAllRelay(client)
+                relayTelegramFailures = 0
+                return true
+            case .telegram:
+                try await sendAllTelegram()
+                relayTelegramFailures = 0
                 return true
             case .auto:
                 if let wifi = makeWifiClient() {
                     do {
                         try await sendAllWifi(wifi)
+                        relayTelegramFailures = 0
                         return true
                     } catch let wifiError as WifiChannelError {
                         if Self.blocksWifiFallback(wifiError) { throw wifiError }
-                        // Ошибка остаётся видимой даже если relay затем успешно доставит тот же packet.
+                        // Ошибка остаётся видимой даже если другой канал затем доставит тот же packet.
                         appendError("Wi-Fi: \(wifiError.localizedDescription)")
                     }
                 }
-                guard !relayJournalBlocked, let relay = makeRelayClient() else { return false }
-                try await sendAllRelay(relay)
+                if relayJournalBlocked { return false }
+                if let relay = makeRelayClient() {
+                    do {
+                        try await sendAllRelay(relay)
+                        relayTelegramFailures = 0
+                        return true
+                    } catch let relayError as RelayError {
+                        if case .journalBaseMismatch = relayError {
+                            relayJournalBlocked = true
+                            throw relayError
+                        }
+                        if Self.blocksRelayFallback(relayError) { throw relayError }
+                        relayTelegramFailures += 1
+                        appendError("Relay: \(relayError.localizedDescription)")
+                        if relayTelegramFailures < 2 { return false }
+                    } catch {
+                        relayTelegramFailures += 1
+                        appendError("Relay: временная ошибка; неизменный пакет сохранён.")
+                        if relayTelegramFailures < 2 { return false }
+                    }
+                }
+                // Telegram открывается после двух временных relay-сбоев либо сразу, если relay вообще не настроен.
+                guard telegramReady else { return false }
+                try await sendAllTelegram()
+                relayTelegramFailures = 0
                 return true
             case .legacy:
                 return false
@@ -762,13 +895,15 @@ final class Store: ObservableObject {
         } catch let relayError as RelayError {
             if case .journalBaseMismatch = relayError { relayJournalBlocked = true }
             appendError(relayError.localizedDescription)
+        } catch let telegramError as TelegramTransportError {
+            appendError(Self.safeTelegramError(telegramError))
         } catch {
             appendError("Общая очередь сохранена: \(error.localizedDescription)")
         }
         return false
     }
 
-    private func appendError(_ text: String) {
+    func appendError(_ text: String) {
         let existing = error?.components(separatedBy: "\n") ?? []
         error = (existing + [text]).reduce(into: [String]()) { result, line in
             if !line.isEmpty && !result.contains(line) { result.append(line) }
