@@ -195,3 +195,56 @@ def test_apply_card_invalid_hearing_time_preserves_date(db):
     card = kad.ArbCard(url=c["url"], calendar=[kad.ArbHearing(date="31.12.2099", time="25:61")])
     arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=[], appt_list=[])
     assert db.case(c["id"])["next_hearing"] == "2099-12-31"
+
+
+def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
+    from pathlib import Path
+    c = _case(db)
+    old = tmp_path / "old.pdf"
+    db.add_arb_act(c["id"], "lost", name="Определение", saved_path=str(old))
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="lost", name="Определение", date="23.12.2026", url="https://kad.arbitr.ru/Document/Pdf/x/y/a.pdf")])
+    calls = []
+    def download(session, act, folder, port):
+        calls.append(act.ext_id)
+        path = kad.act_destination(folder, act)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"%PDF-1.4\n%%EOF")
+        return path
+    monkeypatch.setattr(kad, "download_act", download)
+    first = arb.apply_arb_card(db, c, card, session=None)
+    second = arb.apply_arb_card(db, c, card, session=None)
+    assert calls == ["lost"]
+    rows = db.arb_acts(c["id"])
+    assert len(rows) == 1 and Path(rows[0]["saved_path"]).is_file() and rows[0]["saved_path"] != str(old)
+    assert any("восстановлен в папке дела" in x for x in first)
+    assert not any("восстановлен" in x for x in second)
+
+
+def test_kad_failed_download_is_visible_and_not_false_saved(db, monkeypatch, tmp_path):
+    c = _case(db)
+    db.add_arb_act(c["id"], "prior", name="Прежний акт")
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="new", name="Новый акт", url="https://kad.arbitr.ru/Document/Pdf/x/y/a.pdf")])
+    def fail(*args):
+        raise OSError("нет доступа к папке")
+    monkeypatch.setattr(kad, "download_act", fail)
+    first = arb.apply_arb_card(db, c, card, session=None)
+    second = arb.apply_arb_card(db, c, card, session=None)
+    assert any("Не удалось сохранить судебный акт" in x for x in first)
+    assert any("PDF пока не сохранён" in x for x in first)
+    assert not any("сохранён в папку дела" in x for x in first)
+    assert not any("Не удалось сохранить судебный акт" in x for x in second)
+    assert db.arb_act_known(c["id"], "new")
+    assert next(r for r in db.arb_acts(c["id"]) if r["ext_id"] == "new")["saved_path"] == ""
+
+
+def test_kad_destination_is_stable_and_distinct_and_recovers_existing_pdf(tmp_path):
+    a = kad.ArbAct(ext_id="one", name="Определение", date="23.12.2026", url="https://kad.arbitr.ru/Document/Pdf/c/one/a.pdf")
+    b = kad.ArbAct(ext_id="two", name=a.name, date=a.date, url="https://kad.arbitr.ru/Document/Pdf/c/two/a.pdf")
+    dest1, dest2 = kad.act_destination(tmp_path, a), kad.act_destination(tmp_path, b)
+    assert dest1 != dest2 and dest1 == kad.act_destination(tmp_path, a)
+    dest1.write_bytes(b"%PDF-1.4\n%%EOF")
+    # Повтор после сбоя записи реестра не требует нового сетевого запроса.
+    assert kad.download_act(None, a, tmp_path, None) == dest1
+    dest2.write_bytes(b"%PDF-1.4\npartial")
+    cached, free = kad._cached_act_or_free(dest2)
+    assert cached is None and free != dest2 and dest2.read_bytes() == b"%PDF-1.4\npartial"

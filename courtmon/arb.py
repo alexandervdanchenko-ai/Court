@@ -66,22 +66,34 @@ def _analyze_acts(db, c, card, session, port):
     с актами (раньше текст не извлекался, и анализ был пустым даже при скачанном файле)."""
     from . import inbox as IB
     cid = c["id"]
-    folder = IB.acts_dir(db, db.case(cid))
+    from pathlib import Path
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
     for act in card.acts:
         known = db.arb_act_known(cid, act.ext_id)
         spath = _arb_saved_path(db, cid, act.ext_id)
+        try:
+            present = bool(spath) and Path(spath).is_file()
+        except OSError:
+            present = False
+        if not present:
+            spath = ""  # наличие записи в реестре ещё не доказывает наличие самого файла
         if act.url and not spath:
             try:
+                folder = IB.acts_dir(db, db.case(cid))
                 spath = str(kad.download_act(session, act, folder, port))
                 saved[act.ext_id] = spath
                 if known:                    # акт уже в реестре, но в прошлый раз не скачался - докачан
                     db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
                                     (spath, cid, act.ext_id))
                     db.conn.commit()
-            except kad.KadError as ex:
-                if not known:                # об ошибке - один раз; повторные попытки - молча при каждой проверке
-                    changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
+                    changes.append((M.KIND_ARB_ACT, f"Судебный акт «{act.name}» восстановлен в папке дела"))
+            except (kad.KadError, OSError) as ex:
+                # Повторный отказ должен быть видимым, но не засорять журнал при каждом цикле.
+                # Сохраняем старый путь в БД до успешного восстановления; чужие файлы не удаляем.
+                name = f"{act.name} [КАД {act.ext_id}]"
+                note = M._act_save_note(db, cid, name, ex, disk=isinstance(ex, OSError))
+                if note:
+                    changes.append((M.KIND_ERROR, note))
         text = act.text or _pdf_text(spath)
         # Фоновый мониторинг не передаёт текст акта внешнему ИИ.
         # Отдельное явное согласие необходимо до включения облачного разбора.
@@ -202,8 +214,9 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
             subject=analysis.subject, subtype=analysis.subtype, applicant=analysis.applicant,
             respondent=analysis.respondent, amount_kop=analysis.amount_kop)
         if not first_load:
+            result = "сохранён в папку дела" if saved.get(act.ext_id) else "PDF пока не сохранён"
             changes.append((M.KIND_ARB_ACT, f"Опубликован судебный акт «{act.name}»"
-                            + (f" от {act.date}" if act.date else "") + " - сохранён в папку дела"))
+                            + (f" от {act.date}" if act.date else "") + f" - {result}"))
 
     # ближайшее заседание дела; в журнал - только когда оно изменилось (иначе запись при каждой проверке)
     future = kad.upcoming_hearings(card)
