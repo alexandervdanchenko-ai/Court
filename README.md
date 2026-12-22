@@ -144,7 +144,8 @@ source-contract. На macOS 15 / Xcode 16.4 выполнены **49 XCTest, 0 fa
 без подписи. Подписанный TDLib framework, реальный чат, фоновая доставка, Keychain/Data Protection и iPhone не
 проверены; это не готовый мобильный релиз. В `android/` добавлен первый нативный core-срез К4: совместимые QR/AES-GCM/
 DEFLATE-модели и anti-rollback, минимальный launcher, JVM-тесты/lint/debug APK в CI. Keystore, сетевые адаптеры, постоянная
-очередь, рабочий реестр, лицензия и устройственная приёмка Android ещё обязательны.
+очередь, рабочий реестр, лицензия и устройственная приёмка Android ещё обязательны. В Ubuntu CI выполнены
+**15 JVM-тестов**, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор текущего среза — **424 passed**.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

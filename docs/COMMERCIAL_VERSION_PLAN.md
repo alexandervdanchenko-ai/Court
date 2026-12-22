@@ -38,6 +38,7 @@ QR содержит только публичный ID бота; исходящ�
 моделей снимка, shared fixtures и anti-rollback; минимальный launcher и CI для JVM-тестов/lint/debug APK. Выбраны
 JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 26. Android Keystore, постоянная очередь,
 сетевые каналы, рабочий реестр, лицензия и устройственная приёмка остаются отдельными обязательными этапами.
+В Ubuntu CI выполнены **15 JVM-тестов**, lint и debug APK — `BUILD SUCCESSFUL`; полный Python/Flask-набор — **424 passed**.
 
 ## 1. Цель
 
@@ -391,3 +392,5 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
     имеет пакет `ru.danchenko.courtmonitor`, target SDK 36 и не имитирует подключение/реестр. Workflow собирает debug APK,
     запускает JVM-тесты и lint, не публикует release. Keystore, persistent state, сетевые адаптеры, рабочий UI, проверка
     лицензии/роли, фоновая работа и устройства пока не реализованы; исходный срез не закрывает К4 или К5.
+    В Ubuntu CI прошли **15 JVM-тестов**, Android lint и debug APK (`BUILD SUCCESSFUL`); полный коммерческий
+    Python/Flask-набор — **424 passed**. Следующий срез — Android Keystore и постоянное состояние pairing.

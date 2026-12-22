@@ -424,4 +424,5 @@ sync API их не вызывает и не получает. Подписанн
     `node/snapshot_seq/generated_utc` проверяются после расшифровки; transport seq не заменяет anti-rollback. Добавлены
     модели дел и подтверждения pending только действительным v2-снимком. `android/app` — статический launcher без
     фиктивных controls. Keystore, persistent outbox/high-water, pinned HTTPS, relay/Telegram, QR scanner, лицензия/роль
-    и рабочий реестр ещё отсутствуют; до устройственной проверки это не готовый Android-канал.
+    и рабочий реестр ещё отсутствуют; до устройственной проверки это не готовый Android-канал. В Ubuntu CI выполнены
+    **15 JVM-тестов**, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор — **424 passed**.

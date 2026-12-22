@@ -18,6 +18,10 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
 Google Play для новых приложений и обновлений с 31.08.2026. Локальные JDK/SDK на текущем ПК не установлены;
 сборка проверяется в `.github/workflows/android.yml` на Ubuntu.
 
+**Проверено 22.12.2026 в CI:** 15 JVM-тестов `core` прошли, `:app:lintDebug` и `:app:assembleDebug` завершились
+`BUILD SUCCESSFUL`, debug APK создан и опубликован как artifact. Полный коммерческий Python/Flask-набор с пятью
+Android source-contract проверками — **424 passed**. Визуальная и интерактивная проверка на устройстве не выполнялась.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
