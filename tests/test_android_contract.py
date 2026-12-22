@@ -1,5 +1,6 @@
 """Контракт исходников Android; не заменяет Gradle, JVM-тесты, lint и приёмку на устройстве."""
 import hashlib
+import json
 from pathlib import Path
 import tomllib
 
@@ -172,6 +173,43 @@ def test_android_apply_is_encrypted_atomic_and_coordinated():
     ):
         assert test_name in tests
     assert "atomicEncryptedSnapshotRestoresAcrossInstancesAndRejectsRollback" in instrumented
+
+
+def test_android_signed_access_uses_shared_ed25519_fixtures_and_mandatory_gate():
+    from courtmon import license as license_module
+
+    fixtures = ROOT / "tests" / "fixtures" / "signed_access"
+    manifest = json.loads((fixtures / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["now"] == "2026-12-23 12:00:00"
+    for name, expected in manifest["documents"].items():
+        payload = license_module.verify_blob((fixtures / name).read_text(encoding="utf-8"))
+        assert payload == expected, name
+
+    signed = (CORE / "SignedDocuments.kt").read_text(encoding="utf-8")
+    relay = (CORE / "RelayClient.kt").read_text(encoding="utf-8")
+    state = (CORE / "PairingState.kt").read_text(encoding="utf-8")
+    store = (CORE / "PairingStore.kt").read_text(encoding="utf-8")
+    coordinator = (CORE / "SyncCoordinator.kt").read_text(encoding="utf-8")
+    catalog = (ANDROID / "gradle" / "libs.versions.toml").read_text(encoding="utf-8")
+    for marker in (
+        "Ed25519PublicKeyParameters", "Ed25519Signer", "PersistentJson.bytes(payload)",
+        "StrictBase64.decode(signatureElement.content, 64)", '!= "courtmon-license/1"',
+        '!= "courtmon-role/1"', "GRACE_SECONDS", "FUTURE_SKEW_SECONDS",
+    ):
+        assert marker in signed
+    assert "org.bouncycastle:bcprov-jdk18on" in catalog and 'bouncycastle = "1.87"' in catalog
+    for marker in ("fun activate(", "fun refreshLicense(", '"/api/activate"', '"/api/license"', '"platform", "Android"'):
+        assert marker in relay
+    assert "licenseBlob" in state and "roleBlob" in state and "SignedDocuments.verifyAccess" in store
+    for marker in (
+        "private val access: AccessGate", "access.require(AccessOperation.VIEW)",
+        "access.require(AccessOperation.SYNC)",
+    ):
+        assert marker in coordinator
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+    assert "androidEd25519VerifiesSharedLicenseAndRoleAndRejectsTampering" in instrumented
 
 
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():

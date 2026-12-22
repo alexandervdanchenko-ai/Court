@@ -1,6 +1,7 @@
 package ru.danchenko.courtmonitor.core
 
 import java.io.IOException
+import java.time.Instant
 import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -11,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairingStoreTest {
+    private val fixtureInstallId = "00000000-0000-4000-8000-000000000001"
     private val encodedKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
     private val oneTimeCode = "00112233445566778899aabbccddeeff"
     private val wifiToken = "wifi-pair-token-" + "x".repeat(40)
@@ -139,6 +141,71 @@ class PairingStoreTest {
             assertFalse(state.toString().contains(secret))
         }
         assertTrue(state.toString().contains("paired=true"))
+    }
+
+    @Test
+    fun `signed access survives encrypted restore and role is reevaluated by current time`() {
+        val storage = MemoryStorage()
+        val cipher = TestCipher(SyncKey(ByteArray(32) { 14 }))
+        seedFixtureIdentity(storage, cipher)
+        val store = EncryptedPairingStore(storage, cipher)
+        val now = Instant.parse("2026-12-23T12:00:00Z")
+        val access = SignedDocuments.verifyAccess(
+            Fixtures.signed("license_active.json").readText(),
+            Fixtures.signed("role.json").readText(),
+            fixtureInstallId,
+            now,
+        )
+        store.saveAccess(access, now)
+
+        val restoredStore = EncryptedPairingStore(storage, cipher)
+        val restored = restoredStore.load()!!.access(now)
+        assertEquals(fixtureInstallId, restored.license.installId)
+        assertEquals(fixtureInstallId, restored.role!!.primary)
+        val gate = SignedAccessGate(restoredStore) { now }
+        gate.require(AccessOperation.VIEW)
+        gate.require(AccessOperation.SYNC)
+        val expired = Instant.parse("2026-12-30T12:00:00Z")
+        assertThrows(ChannelException::class.java) {
+            SignedAccessGate(restoredStore) { expired }.require(AccessOperation.SYNC)
+        }
+        val plaintext = String(cipher.open(storage.blob!!), Charsets.UTF_8)
+        assertTrue(plaintext.contains("courtmon-license/1"))
+        assertFalse(String(storage.blob!!, Charsets.ISO_8859_1).contains("courtmon-license/1"))
+    }
+
+    @Test
+    fun `invalid access update or failed write retains prior signed role`() {
+        val storage = MemoryStorage()
+        val cipher = TestCipher(SyncKey(ByteArray(32) { 15 }))
+        seedFixtureIdentity(storage, cipher)
+        val store = EncryptedPairingStore(storage, cipher)
+        val now = Instant.parse("2026-12-23T12:00:00Z")
+        val license = Fixtures.signed("license_active.json").readText()
+        val role = Fixtures.signed("role.json").readText()
+        val original = SignedDocuments.verifyAccess(license, role, fixtureInstallId, now)
+        store.saveAccess(original, now)
+        val before = storage.blob!!.copyOf()
+        val mismatched = VerifiedAccess(
+            original.license,
+            original.role,
+            license,
+            Fixtures.signed("role_other_firm.json").readText(),
+        )
+        assertThrows(ChannelException::class.java) { store.saveAccess(mismatched, now) }
+        assertArrayEquals(before, storage.blob)
+
+        storage.failNextWrite = true
+        val withoutRole = SignedDocuments.verifyAccess(license, null, fixtureInstallId, now)
+        assertThrows(CoreException::class.java) { store.saveAccess(withoutRole, now) }
+        assertArrayEquals(before, storage.blob)
+        assertEquals(fixtureInstallId, store.load()!!.access(now).role!!.primary)
+    }
+
+    private fun seedFixtureIdentity(storage: MemoryStorage, cipher: TestCipher) {
+        val state = PairingState(fixtureInstallId, "android-test01", encodedFirmKey = encodedKey)
+        val plaintext = MobileJson.encodeToString(PairingStateData.serializer(), state.data()).toByteArray()
+        storage.write(cipher.seal(plaintext))
     }
 
     private class TestCipher(private val key: SyncKey) : PairingCipher {

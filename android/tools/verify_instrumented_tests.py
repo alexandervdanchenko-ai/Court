@@ -15,6 +15,7 @@ REQUIRED = {
     "pinnedHttpsPairSucceedsWithoutSan",
     "wrongSpkiPinIsRejectedByRealTlsHandshake",
     "redirectWithPairingCredentialsIsRejected",
+    "androidEd25519VerifiesSharedLicenseAndRoleAndRejectsTampering",
 }
 
 cases = []

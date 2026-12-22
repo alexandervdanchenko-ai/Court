@@ -12,6 +12,7 @@ enum class ChannelErrorKind(internal val publicMessage: String) {
     UNAUTHORIZED("Ключ или pairing отклонён. Локальные данные и очередь сохранены."),
     ACCESS_DENIED("Доступ запрещён. Локальные данные и очередь сохранены."),
     LICENSE_LOCKED("Лицензия заблокирована. Смена канала не обходит блокировку."),
+    INVALID_LICENSE("Сервер вернул недействительную лицензию или роль."),
     JOURNAL_BASE_MISMATCH("Relay сообщил journal_base_mismatch. Пакет остановлен без изменения base_seq."),
     INVALID_RESPONSE("Сервер вернул недействительный ответ."),
     INVALID_SNAPSHOT("Снимок не прошёл проверку SHA-256, AES-GCM или внутренних v2-полей."),

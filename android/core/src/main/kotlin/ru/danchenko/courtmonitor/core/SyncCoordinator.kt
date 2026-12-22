@@ -15,13 +15,18 @@ class SyncPass(
 class SyncCoordinator(
     private val outbox: RelayOutbox,
     private val progress: SyncProgressStore,
+    private val access: AccessGate,
 ) {
     @Synchronized
-    fun current(): VerifiedSnapshot? = progress.applied()
+    fun current(): VerifiedSnapshot? {
+        access.require(AccessOperation.VIEW)
+        return progress.applied()
+    }
 
     /** Relay server_seq не смешивается с внутренним high-water; anti-rollback выполняется после расшифровки. */
     @Synchronized
     fun relay(client: RelayClient): SyncPass {
+        access.require(AccessOperation.SYNC)
         val candidates = client.readSnapshots().map { VerifiedSnapshot(it.snapshot, it.stamp) }
         return pass(candidates, viaWifi = false) { client.sendNext(outbox) != null }
     }
@@ -29,6 +34,7 @@ class SyncCoordinator(
     /** Wi-Fi after — внутренний snapshot_seq ПК, не relay cursor и не HTTP ACK. */
     @Synchronized
     fun wifi(client: WifiChannel): SyncPass {
+        access.require(AccessOperation.SYNC)
         val snapshot = client.readSnapshot(progress.wifiAfter(client.pcNode))
         return pass(listOfNotNull(snapshot), viaWifi = true) { client.sendNext(outbox) != null }
     }

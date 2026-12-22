@@ -1,0 +1,117 @@
+{
+  "documents": {
+    "license_active.json": {
+      "firm": "ООО Ромашка",
+      "firm_id": 7,
+      "format": "courtmon-license/1",
+      "install_id": "00000000-0000-4000-8000-000000000001",
+      "issued_at": "2026-12-23 12:00:00",
+      "lock_mode": "hard",
+      "nonce": "android-signed-access-fixture",
+      "paid_until": "2027-01-22 12:00:00",
+      "status": "active",
+      "tariff": {
+        "blocks": [
+          "civil",
+          "writs"
+        ],
+        "seats": 3
+      }
+    },
+    "license_blocked.json": {
+      "firm": "ООО Ромашка",
+      "firm_id": 7,
+      "format": "courtmon-license/1",
+      "install_id": "00000000-0000-4000-8000-000000000001",
+      "issued_at": "2026-12-23 12:00:00",
+      "lock_mode": "hard",
+      "nonce": "android-signed-access-fixture",
+      "paid_until": "2027-01-22 12:00:00",
+      "status": "blocked",
+      "tariff": {
+        "blocks": [
+          "civil",
+          "writs"
+        ],
+        "seats": 3
+      }
+    },
+    "license_hard_expired.json": {
+      "firm": "ООО Ромашка",
+      "firm_id": 7,
+      "format": "courtmon-license/1",
+      "install_id": "00000000-0000-4000-8000-000000000001",
+      "issued_at": "2026-12-23 12:00:00",
+      "lock_mode": "hard",
+      "nonce": "android-signed-access-fixture",
+      "paid_until": "2026-12-17 12:00:00",
+      "status": "active",
+      "tariff": {
+        "blocks": [
+          "civil",
+          "writs"
+        ],
+        "seats": 3
+      }
+    },
+    "license_soft_expired.json": {
+      "firm": "ООО Ромашка",
+      "firm_id": 7,
+      "format": "courtmon-license/1",
+      "install_id": "00000000-0000-4000-8000-000000000001",
+      "issued_at": "2026-12-23 12:00:00",
+      "lock_mode": "soft",
+      "nonce": "android-signed-access-fixture",
+      "paid_until": "2026-12-17 12:00:00",
+      "status": "active",
+      "tariff": {
+        "blocks": [
+          "civil",
+          "writs"
+        ],
+        "seats": 3
+      }
+    },
+    "role.json": {
+      "backup": [
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "expires": "2026-12-30 12:00:00",
+      "firm_id": 7,
+      "format": "courtmon-role/1",
+      "issued_at": "2026-12-23 12:00:00",
+      "nonce": "role-android-fixture-1",
+      "primary": "00000000-0000-4000-8000-000000000001",
+      "worker": "00000000-0000-4000-8000-000000000004"
+    },
+    "role_duplicate.json": {
+      "backup": [
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000002"
+      ],
+      "expires": "2026-12-30 12:00:00",
+      "firm_id": 7,
+      "format": "courtmon-role/1",
+      "issued_at": "2026-12-23 12:00:00",
+      "nonce": "role-android-fixture-1",
+      "primary": "00000000-0000-4000-8000-000000000001",
+      "worker": "00000000-0000-4000-8000-000000000004"
+    },
+    "role_other_firm.json": {
+      "backup": [
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "expires": "2026-12-30 12:00:00",
+      "firm_id": 8,
+      "format": "courtmon-role/1",
+      "issued_at": "2026-12-23 12:00:00",
+      "nonce": "role-android-fixture-1",
+      "primary": "00000000-0000-4000-8000-000000000001",
+      "worker": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  "install_id": "00000000-0000-4000-8000-000000000001",
+  "now": "2026-12-23 12:00:00"
+}
