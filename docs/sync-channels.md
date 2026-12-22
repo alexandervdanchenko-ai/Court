@@ -1,6 +1,6 @@
 # CourtMonitor. Каналы обновления данных телефона — проектное решение
 
-**Версия 1.13 от 23.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
+**Версия 1.14 от 23.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
 Документ раскрывает раздел 3 `docs/COMMERCIAL_VERSION_PLAN.md`. Он описывает целевое устройство; фактическое
 состояние и ограничения текущей реализации перечислены в разделе 8. Существующие OneDrive и секретный gist
 сохраняются на время миграции.
@@ -465,3 +465,11 @@ sync API их не вызывает и не получает. Подписанн
     **429 passed, 5 warnings**. Это не рабочий activation/UI или pending overlay/staging: Telegram,
     реальные LAN/VPS/устройства, background, миграция raw progress и release остаются обязательными; пп. 89–94 и статус
     **BLOCKED / PENDING MANUAL** сохраняются.
+24. **Android encrypted pending overlay/staging:** `PendingOverlayStore` атомарно сохраняет локальные правки дел, плана,
+    сроков, исполнительных листов и команды в firm-key AES-GCM state в `noBackupFilesDir`. `reconcile` восстанавливает
+    отсутствующий overlay из sealed outbox после сбоя между двумя atomic blob, отклоняя конфликты q/eid/ts и чужой узел.
+    `SyncCoordinator` возвращает проверенный снимок с overlay после recovery/prune. Transport ACK не удаляет pending;
+    очистка происходит только по applied q/command_id действительного v2-снимка ПК. В Ubuntu CI прошли **68 JVM-тестов**
+    и **11 instrumented-тестов** на API 35, lint/APK успешны; полный Python/Flask-набор — **430 passed, 5 warnings**.
+    Это не рабочий UI/activation flow: Telegram, реальные LAN/VPS/устройства, background, миграция raw progress и release
+    остаются обязательными; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.

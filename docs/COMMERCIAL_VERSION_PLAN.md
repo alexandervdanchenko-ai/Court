@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.16 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.17 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -49,6 +49,12 @@ relay activation/refresh и fail-closed обработка недействит�
 **10 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **429 passed, 5 warnings**.
 Pending overlay/staging, рабочий UI/activation flow, Telegram, реальные LAN/VPS/устройства, background, миграция raw progress
 и signed release остаются обязательными; пп. 89–94 не закрыты.
+Изменение 1.17: Android получил encrypted persistent `PendingOverlayStore` для дел, плана, сроков, исполнительных листов
+и команд. Разрыв между двумя atomic blob устраняется через `reconcile`; transport ACK не удаляет overlay, а applied q/command_id
+в действительном v2-снимке подтверждают очистку. В Ubuntu CI прошли **68 JVM-тестов** и **11 instrumented-тестов** на
+API 35, lint/debug APK успешны; полный Python/Flask-набор — **430 passed, 5 warnings**. Рабочий UI/activation flow,
+Telegram, реальные LAN/VPS/устройства, background, миграция raw progress и signed release остаются обязательными;
+пп. 89–94 не закрыты.
 
 ## 1. Цель
 
@@ -438,3 +444,11 @@ Pending overlay/staging, рабочий UI/activation flow, Telegram, реаль
     Python/Flask-набор — **428 passed, 5 warnings**. Persistent pending overlay/staging, рабочий UI, подписанные license/role,
     Telegram, реальные LAN/VPS/устройства, миграция raw state и release остаются обязательными; пп. 89–94 и общий статус
     **BLOCKED / PENDING MANUAL** сохраняются. Следующий срез — Android license/role и обязательный access gate.
+    **Android pending overlay/staging 23.12.2026:** `PendingOverlayStore` хранит зашифрованные firm-key правки и команды
+    отдельным атомарным state в `noBackupFilesDir`; `reconcile` восстанавливает разрыв между outbox/overlay по прежним
+    sealed entries. Координатор проецирует pending поверх проверенного applied snapshot, не меняя хранимый high-water.
+    Transport ACK не считается прикладным подтверждением: удаление выполняется только по applied q/command_id валидного
+    v2-снимка ПК. В Ubuntu CI прошли **68 JVM-тестов** и **11 instrumented-тестов** на API 35, lint/APK успешны; полный
+    Python/Flask-набор — **430 passed, 5 warnings**. Рабочий UI/activation flow, Telegram, реальные LAN/VPS/устройства,
+    background, миграция raw progress и signed release остаются обязательными; пп. 89–94 и статус **BLOCKED / PENDING
+    MANUAL** сохраняются. Следующий срез — Android activation/refresh и рабочий access flow без фиктивного UI.
