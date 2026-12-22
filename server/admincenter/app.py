@@ -240,6 +240,8 @@ def _license_response(st, firm, install_id):
 
 # диагностика: убрать с сервера всё, что похоже на персональные данные (защита «в глубину»)
 _DIAG_PATTERNS = [
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "<токен>"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"), "<токен>"),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "<почта>"),
     (re.compile(r"\+?\d[\d\s()-]{9,}\d"), "<телефон>"),
     (re.compile(r"\b\d{10,12}\b"), "<число>"),
@@ -460,16 +462,29 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
 
     @app.post("/api/diag")
     def diag():
-        data = request.get_json(silent=True) or {}
-        install_id = (data.get("install_id") or "").strip()
-        st = store()
-        inst = st.installation(install_id) if install_id else None
-        firm_id = inst["firm_id"] if inst else None
-        if not firm_id and data.get("key"):
-            kinfo = st.key_firm((data.get("key") or "").strip())
-            firm_id = kinfo["firm_id"] if kinfo else None
-        st.add_diag(firm_id, install_id, _sanitize(data.get("app_version"), 50),
-                    _sanitize(data.get("kind"), 200), _sanitize(data.get("message"), 8000))
+        # Лимит только этого маршрута: достаточен для существующего отчёта
+        # в 8000 символов в UTF-8/JSON, не затрагивает платежи и синхронизацию.
+        request.max_content_length = 128 * 1024
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Некорректный отчёт."}), 400
+        install_id, key = data.get("install_id"), data.get("key")
+        if (not isinstance(install_id, str) or not isinstance(key, str)
+                or not install_id.strip() or len(install_id) > 256 or len(key) > 256
+                or not valid_key_format(key)):
+            return jsonify({"error": "Отчёт не авторизован."}), 403
+        install_id, key = install_id.strip(), key.strip()
+        fields = {}
+        for name, limit in (("app_version", 50), ("kind", 200), ("message", 8000)):
+            value = data.get(name, "")
+            if not isinstance(value, str):
+                return jsonify({"error": "Некорректный отчёт."}), 400
+            # В дополнение к шаблонам удаляем сам ключ аутентификации, если
+            # он случайно оказался в свободном тексте.
+            fields[name] = _sanitize(value.replace(key, "<ключ скрыт>"), limit)
+        if not store().add_bound_diag(install_id, key, fields["app_version"],
+                                      fields["kind"], fields["message"]):
+            return jsonify({"error": "Отчёт не авторизован."}), 403
         return jsonify({"ok": True})
 
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
