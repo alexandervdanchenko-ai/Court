@@ -44,7 +44,7 @@ class RelayOutboxTest {
         assertArrayEquals(frozen.body, retry.body)
         assertTrue(String(retry.body, Charsets.UTF_8).startsWith("{\"base_seq\":0,\"entries\":"))
 
-        val body = Json.parseToJsonElement(retry.body).jsonObject
+        val body = Json.parseToJsonElement(String(retry.body, Charsets.UTF_8)).jsonObject
         assertEquals(NODE, body["node_id"]!!.jsonPrimitive.content)
         assertEquals(0, body["base_seq"]!!.jsonPrimitive.long)
         assertEquals(first.eid, body["entries"]!!.jsonArray.single().jsonObject["entry_id"]!!.jsonPrimitive.content)
@@ -102,7 +102,7 @@ class RelayOutboxTest {
         assertEquals(RelayPacketKind.COMMAND, packet.kind)
         assertEquals(1, packet.baseSeq)
         assertEquals(commandId, packet.idempotencyKey)
-        val body = Json.parseToJsonElement(packet.body).jsonObject
+        val body = Json.parseToJsonElement(String(packet.body, Charsets.UTF_8)).jsonObject
         assertEquals(commandId, body["command_id"]!!.jsonPrimitive.content)
         assertFalse("base_seq" in body)
         assertFalse("entries" in body)
