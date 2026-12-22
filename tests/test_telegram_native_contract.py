@@ -133,3 +133,17 @@ def test_receive_snapshot_policy_and_reset_serialization_contract():
         assert "NSLog" not in source
         assert "try!" not in source
     assert "localizedDescription" not in RUNTIME
+
+
+def test_macos_ci_builds_and_tests_working_branches_without_publishing_releases():
+    workflow = (ROOT / ".github" / "workflows" / "ios.yml").read_text(encoding="utf-8")
+    assert 'branches: [main, develop/commercial, "feature/k4-*"]' in workflow
+    assert "cd ios/CourtCore && swift test" in workflow
+    assert "brew install xcodegen" in workflow
+    assert "xcodebuild -project CourtMobile.xcodeproj" in workflow
+    assert "CODE_SIGNING_ALLOWED=NO" in workflow
+    assert "build > ../xcodebuild.log 2>&1 || true" not in workflow
+    assert workflow.count("if: success() && github.ref == 'refs/heads/main'") >= 2
+    assert "if: failure() && github.ref == 'refs/heads/main'" in workflow
+    assert "if: github.ref == 'refs/heads/main'" in workflow
+    assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in workflow

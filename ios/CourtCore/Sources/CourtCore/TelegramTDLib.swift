@@ -175,8 +175,8 @@ public enum TDLibUpdateCodec {
               let code = tdlibInteger(error["code"]) else {
             throw TelegramTransportError(.invalidResponse, temporary: false)
         }
-        let message = error["message"] as? String ?? ""
-        return .failure(TDLibErrorMapper.error(code: Int(code), message: message))
+        let errorMessage = error["message"] as? String ?? ""
+        return .failure(TDLibErrorMapper.error(code: Int(code), message: errorMessage))
     }
 }
 

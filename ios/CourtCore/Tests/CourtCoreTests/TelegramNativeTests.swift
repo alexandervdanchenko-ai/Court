@@ -29,7 +29,7 @@ private actor NativeAuthMockConnection: TDLibJSONConnection {
     }
 
     func request(_ request: Data) async throws -> Data {
-        var object = try JSONSerialization.jsonObject(with: request) as? [String: Any] ?? [:]
+        let object = try JSONSerialization.jsonObject(with: request) as? [String: Any] ?? [:]
         requests.append(object)
         let extra = object["@extra"] as? String ?? ""
         let type = object["@type"] as? String ?? ""
@@ -184,9 +184,9 @@ final class TelegramNativeTests: XCTestCase {
 
     func testAuthorizationErrorDoesNotLeakServerMessageOrPassword() async throws {
         let connection = NativeAuthMockConnection(initialState: "authorizationStateWaitPassword")
-        await connection.setFailure()
         let authenticator = try TDLibAuthenticator(connection: connection, configuration: configuration(root: root("error")))
         _ = try await authenticator.start()
+        await connection.setFailure()
         do {
             _ = try await authenticator.submitPassword("private-password")
             XCTFail("401 должен быть отклонён")

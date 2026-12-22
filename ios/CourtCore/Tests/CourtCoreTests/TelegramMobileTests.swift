@@ -233,6 +233,7 @@ final class TelegramMobileTests: XCTestCase {
 
     func testTDLibReceivesOnlyBoundPrivateOwnerAndPersistsBothDocuments() async throws {
         let root = directory("tdlib-receive")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let item = try transfer()
         let manifest = try item.document(0)
         let part = try item.document(1)

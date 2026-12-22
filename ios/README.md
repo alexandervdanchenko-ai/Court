@@ -57,8 +57,11 @@
 ## Сборка
 
 GitHub Actions (`.github/workflows/ios.yml`, macOS): проверки общей части (`ios/CourtCore`, `swift test`),
-проект Xcode из `ios/project.yml` (XcodeGen), сборка без подписи, `.ipa` — в предварительный выпуск `ios-buildN`
-(предварительные выпуски не мешают автообновлению программы на компьютере).
+проект Xcode из `ios/project.yml` (XcodeGen), сборка без подписи. Workflow запускается на `main`,
+`develop/commercial` и feature-ветках К4. На рабочих ветках `swift test` и `xcodebuild` блокируют успех, журналы
+сохраняются как artifact, но IPA и issues не публикуются. Только `main` создаёт `.ipa` и предварительный выпуск
+`ios-buildN` (предварительные выпуски не мешают автообновлению программы на компьютере). Проверено на macOS 15 /
+Xcode 16.4: 49 XCTest и Release-сборка проходят; это не заменяет TDLib framework и приёмку на iPhone.
 
 ### Сборка на своём компьютере через xtool (необязательно)
 

@@ -346,23 +346,23 @@ private enum WifiCertificateDER {
         guard sequence.tag == 0x30, sequence.end == explicit.content.upperBound else { return false }
         var cursor = sequence.content.lowerBound
         while cursor < sequence.content.upperBound {
-            let extension = try element(in: bytes, at: cursor, limit: sequence.content.upperBound)
-            guard extension.tag == 0x30 else { return false }
-            var fieldCursor = extension.content.lowerBound
-            let oid = try element(in: bytes, at: fieldCursor, limit: extension.content.upperBound)
+            let extensionElement = try element(in: bytes, at: cursor, limit: sequence.content.upperBound)
+            guard extensionElement.tag == 0x30 else { return false }
+            var fieldCursor = extensionElement.content.lowerBound
+            let oid = try element(in: bytes, at: fieldCursor, limit: extensionElement.content.upperBound)
             guard oid.tag == 0x06 else { return false }
             fieldCursor = oid.end
-            if fieldCursor < extension.content.upperBound {
-                var next = try element(in: bytes, at: fieldCursor, limit: extension.content.upperBound)
+            if fieldCursor < extensionElement.content.upperBound {
+                var next = try element(in: bytes, at: fieldCursor, limit: extensionElement.content.upperBound)
                 if next.tag == 0x01 { // optional critical BOOLEAN
                     fieldCursor = next.end
-                    next = try element(in: bytes, at: fieldCursor, limit: extension.content.upperBound)
+                    next = try element(in: bytes, at: fieldCursor, limit: extensionElement.content.upperBound)
                 }
-                guard next.tag == 0x04, next.end == extension.content.upperBound else { return false }
+                guard next.tag == 0x04, next.end == extensionElement.content.upperBound else { return false }
                 if Array(bytes[oid.content]) == extensionEKU,
                    try extendedKeyUsageContainsServerAuth(in: bytes, octets: next) { return true }
             }
-            cursor = extension.end
+            cursor = extensionElement.end
         }
         return false
     }

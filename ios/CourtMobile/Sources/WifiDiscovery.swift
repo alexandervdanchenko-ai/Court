@@ -14,13 +14,16 @@ enum WifiDiscoveryError: Error, LocalizedError {
 }
 
 /// mDNS даёт только неподтверждённый адрес. Доверие по-прежнему возникает из QR SPKI pin при TLS handshake.
-final class WifiDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+/// Состояние и все delegate-вызовы закреплены за main run loop. Это позволяет безопасно захватить объект
+/// в @Sendable timeout closure, не изолируя требования NetServiceBrowserDelegate к главному актору.
+final class WifiDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate, @unchecked Sendable {
     private var browser: NetServiceBrowser?
     private var services: [NetService] = []
     private var expectedNode = ""
     private var continuation: CheckedContinuation<URL, Error>?
 
     func discover(expectedNode: String, timeout: TimeInterval = 4) async throws -> URL {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard PairInfo.validNode(expectedNode), continuation == nil else { throw WifiDiscoveryError.failed }
         self.expectedNode = expectedNode
         return try await withCheckedThrowingContinuation { continuation in
@@ -28,7 +31,8 @@ final class WifiDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelega
             let browser = NetServiceBrowser()
             self.browser = browser
             browser.delegate = self
-            browser.searchForServices(ofType: "_courtmon._tcp", domain: "local.")
+            browser.schedule(in: .main, forMode: .common)
+            browser.searchForServices(ofType: "_courtmon._tcp", inDomain: "local.")
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, timeout)) { [weak self] in
                 self?.finish(.failure(WifiDiscoveryError.notFound))
             }
@@ -36,36 +40,48 @@ final class WifiDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelega
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard !services.contains(where: { $0 === service }) else { return }
         services.append(service)
         service.delegate = self
+        service.schedule(in: .main, forMode: .common)
         service.resolve(withTimeout: 3)
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        dispatchPrecondition(condition: .onQueue(.main))
         services.removeAll { $0 === service }
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        dispatchPrecondition(condition: .onQueue(.main))
         finish(.failure(WifiDiscoveryError.failed))
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {
+        dispatchPrecondition(condition: .onQueue(.main))
         if let url = Self.validEndpoint(sender, expectedNode: expectedNode) {
             finish(.success(url))
         }
     }
 
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        dispatchPrecondition(condition: .onQueue(.main))
         services.removeAll { $0 === sender }
     }
 
     private func finish(_ result: Result<URL, Error>) {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard let continuation = continuation else { return }
         self.continuation = nil
         browser?.stop()
+        browser?.remove(from: .main, forMode: .common)
         browser = nil
-        for service in services { service.delegate = nil }
+        for service in services {
+            service.delegate = nil
+            service.stop()
+            service.remove(from: .main, forMode: .common)
+        }
         services.removeAll()
         continuation.resume(with: result)
     }

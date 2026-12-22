@@ -2,9 +2,13 @@ name: Сборка приложения для iPhone
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop/commercial, "feature/k4-*"]
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -38,11 +42,12 @@ jobs:
           xcodebuild -project CourtMobile.xcodeproj -scheme CourtMobile -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} build > ../xcodebuild.log 2>&1 || true
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | tee ../xcodebuild.log
           grep -E "error:|BUILD (SUCCEEDED|FAILED)" ../xcodebuild.log | head -60 || true
           test -f build/Build/Products/Release-iphoneos/CourtMobile.app/CourtMobile
 
       - name: Пакет .ipa
+        if: success() && github.ref == 'refs/heads/main'
         run: |
           mkdir -p Payload
           cp -R ios/build/Build/Products/Release-iphoneos/CourtMobile.app Payload/
@@ -50,8 +55,18 @@ jobs:
           ls -l CourtMobile.ipa
           test $(stat -f%z CourtMobile.ipa) -gt 200000
 
+      - name: Журналы нативной проверки
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-validation-${{ github.run_number }}
+          path: |
+            swift-test.log
+            xcodebuild.log
+          if-no-files-found: ignore
+
       - name: Отчёт о сбое (заявка в репозитории)
-        if: failure()
+        if: failure() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -59,6 +74,7 @@ jobs:
           gh issue create --title "Сбой сборки приложения для iPhone: ${{ github.run_number }}" --body-file report.txt || true
 
       - name: Публикация (предварительный выпуск — не мешает обновлению программы на компьютере)
+        if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -69,6 +85,7 @@ jobs:
   # Проверка проекта xtool (ios/Package.swift, ios/xtool.yml): тот же код должен собираться через xtool,
   # которым приложение ставится на iPhone из Windows без Mac. Сбой здесь не мешает выпуску сборки.
   xtool:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     continue-on-error: true
     steps:

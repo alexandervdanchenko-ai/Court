@@ -110,7 +110,7 @@ extension Store {
             try await operation()
         } catch {
             // Server message, API hash, phone, code, password и ciphertext наружу не передаются.
-            error = Self.safeTelegramError(error)
+            self.error = Self.safeTelegramError(error)
         }
     }
 

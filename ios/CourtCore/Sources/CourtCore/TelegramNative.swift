@@ -18,6 +18,15 @@ public enum TDLibNativeError: Error, Sendable {
     case invalidClient
 }
 
+#if canImport(Darwin)
+/// Sendable-обёртка не делает pointer потокобезопасным сама по себе: unload вызывает только receive-loop после Closed.
+private struct TDLibLibraryHandle: @unchecked Sendable {
+    let raw: UnsafeMutableRawPointer
+
+    func unload() { dlclose(raw) }
+}
+#endif
+
 /// Единственный receive-loop и реестр @extra. Ответы запросов не смешиваются с update-очередью адаптера.
 public final class TDLibNativeConnection: TDLibJSONConnection, @unchecked Sendable {
     private static let receiveGate = NSLock()
@@ -68,6 +77,7 @@ public final class TDLibNativeConnection: TDLibJSONConnection, @unchecked Sendab
             let create = try symbol("td_create_client_id", as: Create.self)
             let send = try symbol("td_send", as: Send.self)
             let receive = try symbol("td_receive", as: Receive.self)
+            let library = TDLibLibraryHandle(raw: handle)
             let api = TDLibNativeAPI(
                 create: { create() },
                 send: { clientID, request in request.withCString { send(clientID, $0) } },
@@ -75,7 +85,7 @@ public final class TDLibNativeConnection: TDLibJSONConnection, @unchecked Sendab
                     guard let pointer = receive(timeout) else { return nil }
                     return Data(bytes: pointer, count: strlen(pointer))
                 },
-                unload: { dlclose(handle) })
+                unload: { library.unload() })
             return try TDLibNativeConnection(api: api)
         } catch {
             // symbol() уже закрыл handle при отсутствии символа; повторный dlclose здесь не нужен.
@@ -161,17 +171,20 @@ public final class TDLibNativeConnection: TDLibJSONConnection, @unchecked Sendab
     /// current TDLib API закрывает client через запрос close и автоматически освобождает его после state Closed.
     /// Возврат означает именно authorizationStateClosed: вызывающий код может безопасно удалить каталоги сессии.
     public func close() async throws {
-        lock.lock()
-        let alreadyTerminated = terminated
-        let unavailable = closed && !terminated
-        lock.unlock()
-        if alreadyTerminated { return }
-        if unavailable { throw TelegramTransportError(.invalidResponse, temporary: false) }
+        let state = terminationState()
+        if state.terminated { return }
+        if state.unavailable { throw TelegramTransportError(.invalidResponse, temporary: false) }
         let data = try JSONSerialization.data(withJSONObject: [
             "@type": "close", "@extra": UUID().uuidString.lowercased(),
         ], options: [.sortedKeys])
         _ = try await request(data)
         try await waitForTermination()
+    }
+
+    private func terminationState() -> (terminated: Bool, unavailable: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (terminated, closed && !terminated)
     }
 
     private func waitForTermination() async throws {
@@ -422,8 +435,8 @@ public actor TDLibAuthenticator {
     private func waitForRequiredStep() async throws -> TDLibAuthorizationPhase {
         while phase == .initializing {
             let update = try await connection.nextUpdate()
-            _ = try tdlibObject(update)
-            try await process(update)
+            let object = try tdlibObject(update)
+            try await process(object)
         }
         return phase
     }

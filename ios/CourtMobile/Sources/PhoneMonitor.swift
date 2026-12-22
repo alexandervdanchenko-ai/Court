@@ -80,7 +80,7 @@ final class PhoneMonitor: ObservableObject {
             let news = diffRows(rows, watch: &w, known: known)
             if let h = SitePage.nextHearing(rows) {
                 let text = DateParse.ru(h.0)
-                if w.siteHearing != nil && w.siteHearing != text && c.hearingDate.map { DateParse.ru($0) } != text {
+                if w.siteHearing != nil && w.siteHearing != text && c.hearingDate.map({ DateParse.ru($0) }) != text {
                     notify(c, "Назначено заседание: \(text)")
                     w.news.insert("\(DateParse.ru(Date())): назначено заседание \(text)", at: 0)
                 }
