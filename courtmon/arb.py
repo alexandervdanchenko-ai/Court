@@ -23,16 +23,6 @@ def _browser_port(db):
     return M._browser_port(db)
 
 
-def _ai_cfg(db):
-    """Настройки ИИ для определения предмета/типа спора, если ИИ включён; иначе None (эвристика)."""
-    try:
-        from . import ai
-        cfg = ai.settings(db)
-        return cfg if (cfg.get("key") or cfg.get("web")) else None
-    except Exception:  # noqa
-        return None
-
-
 def _pdf_text(path, max_pages=200, max_chars=2_000_000):
     """Текстовый слой скачанного PDF акта (pypdf, как casefiles.py). Скан без текстового слоя даёт
     пустую строку - такой акт распознаётся позже общим OCR конвейером документов (index_osr/kensaku),
@@ -76,7 +66,6 @@ def _analyze_acts(db, c, card, session, port):
     с актами (раньше текст не извлекался, и анализ был пустым даже при скачанном файле)."""
     from . import inbox as IB
     cid = c["id"]
-    cfg = _ai_cfg(db)
     folder = IB.acts_dir(db, db.case(cid))
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
     for act in card.acts:
@@ -94,7 +83,9 @@ def _analyze_acts(db, c, card, session, port):
                 if not known:                # об ошибке - один раз; повторные попытки - молча при каждой проверке
                     changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
         text = act.text or _pdf_text(spath)
-        analysis = AX.analyze_act(text, cfg=cfg) if text else AX.ActAnalysis()
+        # Фоновый мониторинг не передаёт текст акта внешнему ИИ.
+        # Отдельное явное согласие необходимо до включения облачного разбора.
+        analysis = AX.analyze_act(text) if text else AX.ActAnalysis()
         acts_with_analysis.append((act, analysis))
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
@@ -219,11 +210,12 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     if future:
         nf = future[0]
         subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
-        nh = f"{_iso(nf.date)} {nf.time}".strip()
+        clock = kad.hearing_time(nf.time)
+        nh = f"{_iso(nf.date)} {clock}".strip()
         if nh != (c["next_hearing"] or ""):
             db.update_case_fields(cid, next_hearing=nh)
             if not first_load:
-                changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {nf.time}"
+                changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {clock or '(время не указано)'}"
                                 f"{', ' + nf.place if nf.place else ''}"
                                 f"{' (' + nf.instance + ')' if nf.instance else ''}"))
                 if subj == "предмет не установлен":
