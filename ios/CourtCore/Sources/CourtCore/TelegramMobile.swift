@@ -31,7 +31,7 @@ func telegramReadLimited(_ url: URL, maxBytes: Int) throws -> Data {
     }
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
-    let data = try handle.readData(upToCount: maxBytes + 1) ?? Data()
+    let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
     guard data.count <= maxBytes else { throw CoreError.badData("размер локального Telegram-файла") }
     return data
 }
@@ -127,7 +127,8 @@ public final class TelegramIncomingStore: @unchecked Sendable {
             if record.rejected { throw CoreError.badData("отклонённый Telegram-объект") }
             if let manifestData = record.manifestData {
                 let manifest = try TelegramManifest.decode(manifestData, expectedTransferID: transferID)
-                guard data.count == try expectedPartSize(manifest, index) else {
+                let expectedSize = try expectedPartSize(manifest, index)
+                guard data.count == expectedSize else {
                     try reject(transferID, previous: record, now: now)
                     throw CoreError.badData("размер части Telegram")
                 }
@@ -175,7 +176,8 @@ public final class TelegramIncomingStore: @unchecked Sendable {
                         throw CoreError.badData("лишняя часть Telegram-объекта")
                     }
                     let part = try telegramReadLimited(file, maxBytes: TelegramLimits.partSize)
-                    guard part.count == try expectedPartSize(manifest, index) else {
+                    let expectedSize = try expectedPartSize(manifest, index)
+                    guard part.count == expectedSize else {
                         throw CoreError.badData("размер части Telegram")
                     }
                 }
@@ -219,7 +221,8 @@ public final class TelegramIncomingStore: @unchecked Sendable {
         result.reserveCapacity(manifest.size)
         for index in 1...manifest.parts {
             let data = try telegramReadLimited(partFile(transferID, index), maxBytes: TelegramLimits.partSize)
-            guard data.count == try expectedPartSize(manifest, index) else {
+            let expectedSize = try expectedPartSize(manifest, index)
+            guard data.count == expectedSize else {
                 throw CoreError.badData("размер части Telegram")
             }
             result.append(data)
@@ -246,7 +249,8 @@ public final class TelegramIncomingStore: @unchecked Sendable {
             record.applied = true
             record.updatedAt = now
             try save(record, transferID: transferID)
-            for index in 1...manifest(forUnlocked: record, transferID: transferID).parts {
+            let appliedManifest = try manifest(forUnlocked: record, transferID: transferID)
+            for index in 1...appliedManifest.parts {
                 try? FileManager.default.removeItem(at: partFile(transferID, index))
             }
             return true

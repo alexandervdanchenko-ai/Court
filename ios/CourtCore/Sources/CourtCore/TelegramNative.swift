@@ -422,8 +422,8 @@ public actor TDLibAuthenticator {
     private func waitForRequiredStep() async throws -> TDLibAuthorizationPhase {
         while phase == .initializing {
             let update = try await connection.nextUpdate()
-            _ = try tdlibObject(update)
-            try await process(update)
+            let object = try tdlibObject(update)
+            try await process(object)
         }
         return phase
     }
