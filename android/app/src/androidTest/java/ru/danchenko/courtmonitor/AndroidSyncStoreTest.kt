@@ -17,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import ru.danchenko.courtmonitor.core.MobileSnapshot
 import ru.danchenko.courtmonitor.core.RelayOutbox
 import ru.danchenko.courtmonitor.core.SnapshotStamp
 import ru.danchenko.courtmonitor.core.SyncKey
@@ -81,6 +82,39 @@ class AndroidSyncStoreTest {
         assertFalse(restored.recordApplied(SnapshotStamp("pc-a", 5, 1_700_000_000_001), viaWifi = true))
         assertEquals(5, AndroidSyncStoreFactory.createProgressAt(file).highWater("pc-a"))
         assertTrue(AtomicFile(file).baseFile.isFile)
+    }
+
+    @Test
+    fun atomicEncryptedSnapshotRestoresAcrossInstancesAndRejectsRollback() {
+        val file = File(root, "encrypted-progress.json")
+        val snapshot = MobileSnapshot(
+            v = 2,
+            generated = "23.12.2026 12:00",
+            node = "pc-a",
+            nodeName = "Зашифрованный ПК",
+            cases = listOf(MobileSnapshot.CaseRecord(
+                g = "case-secret", number = "А40-12345/2026", notes = "секретные сведения дела",
+            )),
+            snapshotSeq = 7,
+            generatedUtc = 1_798_000_000_000,
+        )
+        val progress = AndroidSyncStoreFactory.createProgressAt(file, key)
+        assertTrue(progress.apply(snapshot, viaWifi = true))
+        val encrypted = file.readBytes()
+        val raw = String(encrypted, Charsets.ISO_8859_1)
+        assertFalse(raw.contains("Зашифрованный ПК"))
+        assertFalse(raw.contains("секретные сведения дела"))
+        assertFalse(raw.contains("case-secret"))
+
+        val restored = AndroidSyncStoreFactory.createProgressAt(file, key)
+        assertEquals(7, restored.highWater("pc-a"))
+        assertEquals(7, restored.wifiAfter("pc-a"))
+        assertEquals("Зашифрованный ПК", restored.applied()!!.snapshot.nodeName)
+        assertEquals("А40-12345/2026", restored.applied()!!.snapshot.cases.single().number)
+        assertFalse(restored.apply(snapshot.copy(generatedUtc = 1_798_000_000_001), viaWifi = true))
+        assertFalse(restored.apply(snapshot.copy(snapshotSeq = 6, generatedUtc = 1_798_000_000_002), viaWifi = true))
+        assertArrayEquals(encrypted, file.readBytes())
+        assertEquals(7, AndroidSyncStoreFactory.createProgressAt(file, key).applied()!!.stamp.sequence)
     }
 
     companion object {

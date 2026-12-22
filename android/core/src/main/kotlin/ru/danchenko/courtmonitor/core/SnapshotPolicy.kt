@@ -1,6 +1,9 @@
 package ru.danchenko.courtmonitor.core
 
+import kotlinx.serialization.Serializable
+
 /** Доверенная позиция получена только из расшифрованного v2-снимка, не из transport seq. */
+@Serializable
 data class SnapshotStamp(val nodeId: String, val sequence: Long, val generatedUtc: Long)
 
 object SnapshotPolicy {

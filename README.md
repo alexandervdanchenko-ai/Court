@@ -11,7 +11,7 @@ CourtMonitor - программа для Windows и сопутствующие �
 
 ## Текущее состояние
 
-Актуализировано 22.12.2026.
+Актуализировано 23.12.2026.
 
 - Стабильная ветка `main`: **версия 0.69.3, сборка 211 от 21.12.2026**.
 - Ветка `develop/commercial`: активная коммерческая разработка по этапам К0-К5. Её новые функции не считаются
@@ -163,6 +163,12 @@ redirect запрещён, ACK и SHA/AES-GCM/v2-поля снимков про�
 не продвигает relay base_seq. В CI прошли **43 JVM-теста** и **8 instrumented-тестов** на API 35, включая реальный
 loopback pairing без SAN, wrong-pin и redirect; lint/debug APK успешны, полный Python/Flask-набор — **427 passed**,
 5 warnings. Это ещё не рабочий Android-канал: apply/staging/UI, license/role и реальные LAN/staging/устройства не проверены.
+В Android добавлены encrypted persistent apply и `SyncCoordinator`: применённый v2-снимок атомарно сохраняется вместе с
+per-author high-water/Wi-Fi after под firm-key AES-GCM, а сбой записи оставляет прежние снимок и курсоры. Координатор
+выполняет последовательный `read → apply → send`, выбирает freshest среди действительных авторов и отправляет не более
+одного persistent packet без скрытого fallback. В CI прошли **53 JVM-теста** и **9 instrumented-тестов** на API 35,
+lint/debug APK успешны; полный Python/Flask-набор — **428 passed, 5 warnings**. Pending overlay/staging, рабочий UI,
+license/role, Telegram и реальные LAN/VPS/устройства остаются обязательными; пп. 89–94 и release gate не закрыты.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.
