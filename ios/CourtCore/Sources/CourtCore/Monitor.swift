@@ -156,12 +156,15 @@ public struct PairInfo {
     public let relay: URL?
     public let activationKey: String?
     public let wifi: WifiPairing?
+    /// Публичный user_id бота, не bot token. TDLib создаёт приватный чат с этим peer после авторизации.
+    public let telegramBotUserID: Int64?
 
     public init(_ code: String) throws {
         let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: text), components.scheme != nil else {
             key = try SyncKey(pairCode: text)
             gist = nil; token = nil; version = 1; relay = nil; activationKey = nil; wifi = nil
+            telegramBotUserID = nil
             return
         }
         guard components.scheme?.lowercased() == "courtmon", components.host?.lowercased() == "pair",
@@ -170,7 +173,7 @@ public struct PairInfo {
         var criticalNames = Set<String>()
         for item in items {
             // URLComponents выполняет percent decoding значения, а не только его поиск по подстроке.
-            if ["k", "r", "a", "v", "h", "o", "fp", "n"].contains(item.name) {
+            if ["k", "r", "a", "v", "h", "o", "fp", "n", "tg"].contains(item.name) {
                 guard criticalNames.insert(item.name).inserted else { throw CoreError.badKey }
             }
             if let value = item.value { values[item.name] = value }
@@ -183,11 +186,12 @@ public struct PairInfo {
         var parsedRelay: URL?
         var parsedActivation: String?
         var parsedWifi: WifiPairing?
+        let parsedTelegram = values["tg"].flatMap(Self.validTelegramUserID)
 
         switch parsedVersion {
         case 1:
             guard values["r"] == nil, values["a"] == nil, values["h"] == nil, values["o"] == nil,
-                  values["fp"] == nil, values["n"] == nil else { throw CoreError.badKey }
+                  values["fp"] == nil, values["n"] == nil, values["tg"] == nil else { throw CoreError.badKey }
         case 2:
             let wifiNames = ["h", "o", "fp", "n"]
             let present = wifiNames.filter { values[$0] != nil }
@@ -215,8 +219,9 @@ public struct PairInfo {
                 parsedRelay = relayURL
                 parsedActivation = activation
             }
-            // Прежний relay-only v2 и новый Wi-Fi-only v2 остаются двумя самостоятельными формами.
-            guard parsedWifi != nil || parsedRelay != nil else { throw CoreError.badKey }
+            if values["tg"] != nil, parsedTelegram == nil { throw CoreError.badKey }
+            // Relay-only, Wi-Fi-only и Telegram-only — самостоятельные v2-формы.
+            guard parsedWifi != nil || parsedRelay != nil || parsedTelegram != nil else { throw CoreError.badKey }
         default:
             throw CoreError.badKey
         }
@@ -228,6 +233,15 @@ public struct PairInfo {
         relay = parsedRelay
         activationKey = parsedActivation
         wifi = parsedWifi
+        telegramBotUserID = parsedTelegram
+    }
+
+    public static func validTelegramUserID(_ text: String) -> Int64? {
+        let bytes = Array(text.utf8)
+        guard (1...19).contains(bytes.count), bytes.first != 48,
+              bytes.allSatisfy({ (48...57).contains($0) }),
+              let value = Int64(text), value > 0 else { return nil }
+        return value
     }
 
     public static func validNode(_ node: String) -> Bool {

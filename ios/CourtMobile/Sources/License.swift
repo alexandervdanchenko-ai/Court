@@ -146,6 +146,7 @@ enum MobileSnapshotChannel {
     case legacy
     case relay
     case wifi
+    case telegram
 }
 
 struct MobileSnapshot {

@@ -359,8 +359,14 @@ def pair_code(db, wifi=None):
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
         code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
     bootstrap = relay_bootstrap(db, wifi=wifi is not None)
+    from . import telegram_channel
+    telegram = telegram_channel.pair_bootstrap(db)
     if bootstrap:
         code += f"&v=2&r={quote(bootstrap['r'], safe='')}&a={quote(bootstrap['a'], safe='')}"
+    if telegram and not bootstrap and wifi is None:
+        code += "&v=2"
+    if telegram:
+        code += f"&tg={telegram['tg']}"
     if wifi is not None:
         import ipaddress
         import re

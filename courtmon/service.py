@@ -555,6 +555,8 @@ class Service(QObject):
         if wifi_snapshot.latest(self.db, 0) is None:
             wifi_snapshot.publish(self.db, force=True)
         extra = mobile.relay_bootstrap(self.db, wifi=True)
+        from . import telegram_channel
+        extra.update(telegram_channel.pair_bootstrap(self.db))
         return self._wifi.issue_qr(extra=extra)
 
     def wifi_pairs(self):

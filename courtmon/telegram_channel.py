@@ -63,6 +63,17 @@ def ready(db):
     return True
 
 
+def pair_bootstrap(db):
+    """Только публичный user_id бота для TDLib pairing; токен в QR не попадает."""
+    if not enabled(db):
+        return {}
+    token = "".join((db.get_setting("tg_token", "") or "").split())
+    bot_id, separator, _secret = token.partition(":")
+    if not separator or not re.fullmatch(r"[1-9][0-9]{0,18}", bot_id) or not _secret:
+        raise ValueError("Некорректный токен Telegram-бота: невозможно определить публичный ID бота.")
+    return {"tg": bot_id}
+
+
 def install(db):
     """Установка вызывается только после явного выбора/включения Telegram."""
     relay_sync.install(db.conn)

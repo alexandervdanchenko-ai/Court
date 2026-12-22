@@ -216,6 +216,7 @@ struct SettingsView: View {
                     Picker("Режим", selection: Binding(get: { store.selection }, set: { store.selectTransport($0) })) {
                         if store.canSelect(.wifi) { Text("Wi-Fi").tag(TransportSelection.wifi) }
                         if store.canSelect(.relay) { Text("Relay").tag(TransportSelection.relay) }
+                        if store.canSelect(.telegram) { Text("Telegram").tag(TransportSelection.telegram) }
                         if store.canSelect(.auto) { Text("Автоматически").tag(TransportSelection.auto) }
                         if store.canSelect(.legacy) { Text("OneDrive / gist").tag(TransportSelection.legacy) }
                     }
@@ -228,7 +229,7 @@ struct SettingsView: View {
                     if store.relay != nil {
                         LabeledContent("Relay", value: store.relay?.host ?? "—")
                     }
-                    if store.wifiURL != nil || store.relay != nil {
+                    if store.wifiURL != nil || store.relay != nil || store.telegramBotUserID != nil {
                         LabeledContent("Пакетов в общей очереди", value: "\(store.syncQueueCount)")
                     }
                     LabeledContent("Папка", value: store.folderURL?.lastPathComponent ?? "—")
@@ -239,6 +240,7 @@ struct SettingsView: View {
                     Button("Выбрать другую папку") { picking = true }
                     Button("Отключить телефон", role: .destructive) { confirmReset = true }
                 }
+                TelegramSetupSection()
             }
             .navigationTitle("Ещё")
             .sheet(isPresented: $picking) { FolderPicker { store.setFolder($0) } }

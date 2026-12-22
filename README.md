@@ -19,10 +19,10 @@ CourtMonitor - программа для Windows и сопутствующие �
 - Ветка `develop/commercial` также содержит исходники Wi-Fi-канала: локальный HTTPS/mDNS, QR-pairing, отзыв
   сопряжений, gateway-пересылку и iOS pinned TLS. Windows loopback проверен автотестами; реальные LAN/Firewall,
   Bonjour и iPhone, Swift build и XCTest ещё требуют приёмки.
-- В разработке К4 готова ПК-интеграция Telegram: существующий бот принимает документы, а `mobile.py`, фоновая служба,
-  настройки и `auto` используют постоянные очереди. В `CourtCore` добавлены исходники iOS persistent staging,
-  send checkpoints, persistent pacing и TDLib JSON-адаптера; нативная TDLib-привязка, подключение к `Store`,
-  авторизация и реальный обмен остаются впереди.
+- В разработке К4 готова ПК-интеграция Telegram и добавлены исходники нативного iOS-среза: QR v2 переносит только
+  публичный ID бота, текущий TDLib C API выполняет авторизацию, секреты и ключ базы хранятся в Keychain, а `Store`
+  использует постоянные staging/outbox/checkpoints. Подписанный TDLib framework, Swift build/XCTest и реальный обмен
+  не проверены и не входят в текущий бинарный артефакт.
 - История выпусков и протоколы проверок: `docs/releases/` и вкладка **Releases** репозитория.
 
 ## Основные возможности
@@ -130,14 +130,18 @@ LAN/Firewall/Bonjour и ПК ↔ iPhone без интернета, Swift build �
 приёмка Wi-Fi остаётся обязательной.
 
 Добавлен Telegram-резерв: строгий manifest v2, части до 45 МиБ, сборка с SHA-256, постоянные очереди и входящий
-staging ПК, последовательная отправка с учётом `retry_after`/`FLOOD_WAIT` и iOS-контракт. На ПК канал подключён
-к `mobile.py`, фоновой службе, настройкам/UI и `auto`; существующий бот принимает документы в привязанном приватном
-чате, а восстановление ретранслятора использует прежние sealed bytes без дублей. В iOS-исходниках добавлены
-persistent staging с receipt, неизменяемые send checkpoints, файл pacing и TDLib JSON-адаптер с проверкой приватного
-чата и финального `updateMessageSendSucceeded`. Нативный TDLib bootstrap, авторизация/Keychain и подключение к `Store`
-ещё не реализованы; реальный чат и устройства не проверены. Полный коммерческий Python/Flask-набор того среза —
-**385 passed**, но Swift build и XCTest не выполнялись. Подключение мобильного адаптера и Android-приложение относятся
-к следующим задачам этапа К4.
+staging ПК, последовательная отправка с учётом `retry_after`/`FLOOD_WAIT`. На ПК канал подключён к `mobile.py`,
+фоновой службе, настройкам/UI и `auto`; существующий бот принимает документы в привязанном приватном чате, а
+восстановление ретранслятора использует прежние sealed bytes без дублей.
+
+В iOS-исходниках теперь есть `TDLibNativeConnection` на текущем `td_create_client_id`/`td_send`/`td_receive`, полный
+phone → code → password flow и автоматическое открытие приватного чата с ботом из QR. `Store+Telegram.swift` связывает
+Keychain, защищённые каталоги, persistent staging, send checkpoint и pacing с общим `Store`; добавлены ручной Telegram
+и fallback в `auto` после двух временных relay-сбоев. Telegram ACK не меняет relay cursor. Для запуска необходимо
+отдельно встроить подписанный TDLib framework: репозиторий не содержит бинарную зависимость и не скачивает её runtime.
+Полный коммерческий Python/Flask-набор текущего среза — **418 passed**, включая pairing и нативный
+source-contract. Swift build, все новые XCTest, реальный чат, фоновая доставка и iPhone не проверены; это не готовый
+мобильный релиз. Android-приложение остаётся следующей задачей К4.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.
