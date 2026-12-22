@@ -25,6 +25,7 @@ MAX_OBJECT_BYTES = 64 * 1024 * 1024
 MAX_PARTS = 8
 MAX_MANIFEST_BYTES = 16 * 1024
 RETENTION_SECONDS = 24 * 60 * 60
+RECEIVED_RETENTION = 30 * 24 * 60 * 60
 DOCUMENT_INTERVAL = 1.0
 DOCUMENTS_PER_MINUTE = 20
 MAX_BACKOFF = 300
@@ -62,6 +63,41 @@ CREATE TABLE IF NOT EXISTS telegram_send_times (
     PRIMARY KEY(chat_id, sent_at)
 );
 CREATE INDEX IF NOT EXISTS telegram_send_times_age ON telegram_send_times(sent_at);
+CREATE TABLE IF NOT EXISTS telegram_completed (
+    transfer_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    upload_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    parts INTEGER NOT NULL,
+    manifest BLOB NOT NULL,
+    completed_at REAL NOT NULL,
+    UNIQUE(node_id, kind, upload_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_incoming (
+    transfer_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    upload_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    parts INTEGER NOT NULL,
+    manifest BLOB NOT NULL,
+    state TEXT NOT NULL DEFAULT 'collecting',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    applied_at REAL,
+    UNIQUE(node_id, kind, upload_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_parts (
+    transfer_id TEXT NOT NULL,
+    part_no INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    received_at REAL NOT NULL,
+    PRIMARY KEY(transfer_id, part_no)
+);
+CREATE INDEX IF NOT EXISTS telegram_parts_transfer ON telegram_parts(transfer_id);
 """
 _FLUSH_LOCK = threading.Lock()
 
@@ -253,9 +289,177 @@ def cleanup(assemblies, now=None):
     return len(expired)
 
 
+def receive_manifest(db, transfer_id, raw, now=None):
+    """Сохранить строгий manifest до приёма частей; одинаковый повтор безопасен."""
+    transfer_id = _uuid(transfer_id)
+    manifest = parse_manifest(raw, transfer_id)
+    manifest_raw = bytes(raw)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    cleanup_incoming(conn, current)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is not None:
+            if bytes(row["manifest"]) != manifest_raw:
+                raise TelegramError("Повтор manifest имеет другие bytes.", "manifest_conflict")
+            if row["state"] == "collecting":
+                conn.execute("UPDATE telegram_incoming SET updated_at=? WHERE transfer_id=?",
+                             (current, transfer_id))
+            conn.commit()
+            return "duplicate"
+        other = conn.execute(
+            "SELECT transfer_id FROM telegram_incoming WHERE node_id=? AND kind=? AND upload_id=?",
+            (manifest["node_id"], manifest["kind"], manifest["upload_id"])).fetchone()
+        if other is not None:
+            raise TelegramError("upload_id повторён с другим transfer_id.", "idempotency_conflict")
+        conn.execute(
+            "INSERT INTO telegram_incoming(transfer_id,kind,node_id,upload_id,size,sha256,parts,manifest,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (transfer_id, manifest["kind"], manifest["node_id"], manifest["upload_id"],
+             manifest["size"], manifest["sha256"], manifest["parts"], manifest_raw, current, current))
+        conn.commit()
+        return "created"
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def receive_part(db, transfer_id, index, payload, now=None):
+    """Сохранить часть только после manifest; конфликтный повтор не заменяет исходные bytes."""
+    transfer_id = _uuid(transfer_id)
+    _integer(index, "part_index", 1)
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TelegramError("Часть Telegram-объекта должна быть байтовой строкой.")
+    raw = bytes(payload)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    cleanup_incoming(conn, current)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Manifest для части не найден.", "manifest_required")
+        if row["state"] == "applied":
+            conn.commit()
+            return "applied"
+        manifest = parse_manifest(bytes(row["manifest"]), transfer_id)
+        raw = validate_part(manifest, index, raw)
+        previous = conn.execute("SELECT data FROM telegram_parts WHERE transfer_id=? AND part_no=?",
+                                (transfer_id, index)).fetchone()
+        if previous is not None:
+            if bytes(previous["data"]) != raw:
+                raise TelegramError("Повтор части имеет другие bytes.", "part_conflict")
+            conn.commit()
+            return "duplicate"
+        conn.execute("INSERT INTO telegram_parts(transfer_id,part_no,data,received_at) VALUES(?,?,?,?)",
+                     (transfer_id, index, raw, current))
+        conn.execute("UPDATE telegram_incoming SET updated_at=? WHERE transfer_id=?", (current, transfer_id))
+        conn.commit()
+        return "created"
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _verified_incoming(conn, row):
+    manifest = parse_manifest(bytes(row["manifest"]), row["transfer_id"])
+    stored = conn.execute("SELECT part_no,data FROM telegram_parts WHERE transfer_id=? ORDER BY part_no",
+                          (row["transfer_id"],)).fetchall()
+    expected = list(range(1, manifest["parts"] + 1))
+    if [int(part["part_no"]) for part in stored] != expected:
+        raise TelegramError("Набор частей неполный.", "incomplete_transfer")
+    raw = b"".join(validate_part(manifest, int(part["part_no"]), bytes(part["data"])) for part in stored)
+    if len(raw) != manifest["size"] or hashlib.sha256(raw).hexdigest() != manifest["sha256"]:
+        raise TelegramError("Собранный объект не прошёл размер/SHA-256.", "object_mismatch")
+    return raw, manifest
+
+
+def assemble_incoming(db, transfer_id):
+    """Вернуть bytes только после полной проверки; состояние набора не меняется."""
+    transfer_id = _uuid(transfer_id)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Telegram-набор не найден.", "not_found")
+        if row["state"] == "applied":
+            raise TelegramError("Telegram-набор уже применён.", "already_applied")
+        raw, _ = _verified_incoming(conn, row)
+        conn.commit()
+        return raw
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def apply_incoming(db, transfer_id, apply_callback, now=None):
+    """Атомарно применить проверенный объект. Callback не должен делать commit/rollback."""
+    transfer_id = _uuid(transfer_id)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Telegram-набор не найден.", "not_found")
+        if row["state"] == "applied":
+            conn.commit()
+            return None
+        raw, manifest = _verified_incoming(conn, row)
+        apply_callback(raw, manifest)
+        conn.execute("UPDATE telegram_incoming SET state='applied',applied_at=?,updated_at=? WHERE transfer_id=?",
+                     (current, current, transfer_id))
+        conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (transfer_id,))
+        conn.commit()
+        return manifest
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def cleanup_incoming(db, now=None):
+    """Удалить просроченные наборы и старые технические отметки одной транзакцией."""
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute("SELECT transfer_id FROM telegram_incoming "
+                            "WHERE state='collecting' AND updated_at<=?",
+                            (current - RETENTION_SECONDS,)).fetchall()
+        for row in rows:
+            conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (row["transfer_id"],))
+            conn.execute("DELETE FROM telegram_incoming WHERE transfer_id=?", (row["transfer_id"],))
+        conn.execute("DELETE FROM telegram_incoming WHERE state='applied' AND applied_at<=?",
+                     (current - RECEIVED_RETENTION,))
+        conn.execute("DELETE FROM telegram_completed WHERE completed_at<=?",
+                     (current - RECEIVED_RETENTION,))
+        conn.commit()
+        return len(rows)
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def install(conn):
+    if conn.row_factory is None:
+        conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     conn.commit()
+
+
+def _connection(value):
+    return value.conn if hasattr(value, "conn") else value
 
 
 def enqueue(db, transfer, now=None):
@@ -276,6 +480,19 @@ def enqueue(db, transfer, now=None):
                 raise TelegramError("Идентификатор объекта уже занят другими bytes.", "idempotency_conflict")
             conn.commit()
             return False
+        completed = conn.execute(
+            "SELECT * FROM telegram_completed WHERE node_id=? AND kind=? AND upload_id=?",
+            (transfer.node_id, transfer.kind, transfer.upload_id)).fetchone()
+        if completed is not None:
+            if bytes(completed["manifest"]) != transfer.manifest_bytes:
+                raise TelegramError("Подтверждённый идентификатор занят другими bytes.", "idempotency_conflict")
+            conn.commit()
+            return False
+        if conn.execute("SELECT 1 FROM telegram_outbox WHERE transfer_id=?",
+                        (transfer.transfer_id,)).fetchone() is not None or conn.execute(
+                            "SELECT 1 FROM telegram_completed WHERE transfer_id=?",
+                            (transfer.transfer_id,)).fetchone() is not None:
+            raise TelegramError("transfer_id уже использован другим объектом.", "idempotency_conflict")
         conn.execute(
             "INSERT INTO telegram_outbox(transfer_id,kind,node_id,upload_id,payload,size,sha256,parts,manifest,"
             "created_at,updated_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",
@@ -455,6 +672,11 @@ def flush(db, chat_id=None, sender=None, limiter=None, max_documents=20, now=Non
             db.conn.execute("BEGIN IMMEDIATE")
             try:
                 if complete:
+                    db.conn.execute(
+                        "INSERT INTO telegram_completed(transfer_id,kind,node_id,upload_id,size,sha256,parts,"
+                        "manifest,completed_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (transfer.transfer_id, transfer.kind, transfer.node_id, transfer.upload_id,
+                         transfer.size, transfer.sha256, transfer.parts, transfer.manifest_bytes, current))
                     db.conn.execute("DELETE FROM telegram_outbox WHERE id=?", (row["id"],))
                 else:
                     db.conn.execute(

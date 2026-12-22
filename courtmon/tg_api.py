@@ -37,6 +37,23 @@ def explain(status, description):
     return d or f"ошибка Telegram (код {status})"
 
 
+def _response_error(response, result):
+    result = result if isinstance(result, dict) else {}
+    parameters = result.get("parameters") if isinstance(result.get("parameters"), dict) else {}
+    retry_after = parameters.get("retry_after")
+    if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or retry_after < 0:
+        retry_after = None
+    status = response.status_code
+    description = scrub(str(result.get("description") or ""))
+    code = "rate_limited" if status == 429 or retry_after is not None else {
+        401: "auth_required",
+        403: "access_denied",
+        409: "request_conflict",
+    }.get(status, "api_error")
+    return TgError(explain(status, description), status=status, code=code,
+                   retry_after=retry_after, description=description)
+
+
 class TgApi:
     def __init__(self, token: str, proxy: str = "", api_base: str = ""):
         # токен иногда копируется с пробелами, переносами или префиксом «bot»
@@ -73,14 +90,7 @@ class TgApi:
             raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"),
                           status=r.status_code, code="invalid_response")
         if not res.get("ok"):
-            description = str(res.get("description") or "")
-            parameters = res.get("parameters") if isinstance(res.get("parameters"), dict) else {}
-            retry_after = parameters.get("retry_after")
-            if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or retry_after < 0:
-                retry_after = None
-            code = "rate_limited" if r.status_code == 429 or retry_after is not None else "api_error"
-            raise TgError(explain(r.status_code, scrub(description)), status=r.status_code,
-                          code=code, retry_after=retry_after, description=scrub(description))
+            raise _response_error(r, res)
         return res["result"]
 
     def _url(self, method):
@@ -105,10 +115,12 @@ class TgApi:
             r = self.s.post(self._url("getUpdates"),
                             data={k: v for k, v in data.items() if v is not None}, timeout=(12, timeout + 15))
             res = r.json()
-        except (requests.RequestException, ValueError) as e:
-            raise TgError(scrub(f"Нет связи с Telegram: {e}"))
+        except requests.RequestException as e:
+            raise TgError(scrub(f"Нет связи с Telegram: {e}"), code="network_error") from None
+        except ValueError:
+            raise TgError("Сервер Telegram ответил не в формате JSON.", code="invalid_response") from None
         if not res.get("ok"):
-            raise TgError(explain(r.status_code, res.get("description")))
+            raise _response_error(r, res)
         return res["result"]
 
     def send(self, chat_id, text, buttons=None, reply_to=None, force_reply=False):

@@ -128,10 +128,10 @@ LAN/Firewall/Bonjour и ПК ↔ iPhone без интернета, Swift build �
 приёмка Wi-Fi остаётся обязательной.
 
 Добавлено ядро Telegram-резерва: строгий manifest v2, части до 45 МиБ, сборка с SHA-256, постоянная исходящая
-очередь ПК, последовательная отправка с учётом `retry_after`/`FLOOD_WAIT` и transport-independent iOS-контракт.
+очередь и входящий staging ПК, последовательная отправка с учётом `retry_after`/`FLOOD_WAIT` и iOS-контракт.
 Оно ещё не подключено к рабочему циклу, настройкам/UI и общему `auto`; TDLib, реальный чат и устройства не проверены.
-Поэтому это не завершённый пользовательский Telegram-канал. Полный коммерческий Python/Flask-набор этого среза —
-**356 passed**, но Swift build и XCTest не выполнялись. Production-интеграция Telegram, server-worker и
+Поэтому это не завершённый пользовательский Telegram-канал. Полный коммерческий Python/Flask-набор —
+**361 passed**, но Swift build и XCTest не выполнялись. Production-интеграция Telegram, server-worker и
 Android-приложение относятся к следующим задачам этапа К4.
 
 ## Коммерческая разработка
