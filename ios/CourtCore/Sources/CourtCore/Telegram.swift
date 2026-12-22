@@ -213,7 +213,7 @@ public enum TelegramPacketPolicy {
     }
 }
 
-/// Сборка одного transfer_id в памяти. Постоянный файловый staging подключается отдельным адаптером.
+/// Сборка одного transfer_id в памяти для простых сценариев; production использует TelegramIncomingStore.
 public final class TelegramAssembly {
     public let transferID: String
     public let manifestData: Data
@@ -283,7 +283,7 @@ public final class TelegramAssembly {
     }
 }
 
-/// Реализация Bot API/TDLib находится вне CourtCore и не раскрывает ядру токены или описания ошибок.
+/// Нативный Bot API/TDLib connection не раскрывает ядру токены или описания ошибок; протокол TDLib реализован отдельно.
 public protocol TelegramTransport: Sendable {
     func sendDocument(chatID: String, name: String, data: Data) async throws
 }
@@ -323,10 +323,11 @@ public struct TelegramTransportError: Error, Equatable, Sendable {
     }
 }
 
-/// История отправок actor'а живёт между вызовами; постоянную историю обеспечивает production-адаптер.
+/// История отправок живёт между вызовами; historyFile дополнительно сохраняет слоты атомарно до сети.
 public actor TelegramPacer {
     private let clock: @Sendable () -> TimeInterval
     private let sleeper: @Sendable (TimeInterval) async throws -> Void
+    private let historyFile: URL?
     private var events: [TimeInterval] = []
 
     public init(clock: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 },
@@ -335,6 +336,27 @@ public actor TelegramPacer {
                 }) {
         self.clock = clock
         self.sleeper = sleeper
+        historyFile = nil
+    }
+
+    /// История слотов сохраняется до сети. После crash pacing может стать только строже, но не чаще.
+    public init(historyFile: URL,
+                clock: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 },
+                sleeper: @escaping @Sendable (TimeInterval) async throws -> Void = { delay in
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }) throws {
+        self.clock = clock
+        self.sleeper = sleeper
+        self.historyFile = historyFile
+        if FileManager.default.fileExists(atPath: historyFile.path) {
+            let saved = try JSONDecoder().decode([TimeInterval].self,
+                                                 from: try telegramReadLimited(historyFile, maxBytes: 64 * 1024))
+            guard saved.count <= TelegramLimits.documentsPerMinute,
+                  saved.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+                throw CoreError.badData("история Telegram pacing")
+            }
+            events = saved
+        }
     }
 
     public var sendTimes: [TimeInterval] { events }
@@ -360,11 +382,23 @@ public actor TelegramPacer {
             let delay = currentDelay()
             if delay <= 0 {
                 events.append(clock())
+                do {
+                    try persistHistory()
+                } catch {
+                    events.removeLast()
+                    throw error
+                }
                 return waited
             }
             try await sleeper(delay)
             waited += delay
         }
+    }
+
+    private func persistHistory() throws {
+        guard let historyFile = historyFile else { return }
+        let data = try JSONEncoder().encode(events)
+        try telegramAtomicWrite(data, to: historyFile)
     }
 }
 

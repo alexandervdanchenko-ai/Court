@@ -1,7 +1,7 @@
 import Foundation
 
 /// Подтверждённая внутренними полями v2 позиция автора снимка. Поля конверта server_seq/received_at не используются.
-public struct RelaySnapshotStamp: Codable, Equatable {
+public struct RelaySnapshotStamp: Codable, Equatable, Sendable {
     public var nodeID: String
     public var sequence: Int64
     public var generatedUTC: Int64
@@ -78,7 +78,7 @@ public enum RelayPendingPolicy {
     }
 }
 
-public struct RelayQueuedEntry: Codable, Equatable {
+public struct RelayQueuedEntry: Codable, Equatable, Sendable {
     public var q: Int64
     public var eid: String
     public var ts: Int64
@@ -96,13 +96,13 @@ public struct RelayQueuedEntry: Codable, Equatable {
     }
 }
 
-public enum RelayPacketKind: String, Codable {
+public enum RelayPacketKind: String, Codable, Sendable {
     case journal
     case command
 }
 
 /// Неизменяемый пакет из одной записи. body сохраняется, поэтому retry не зависит от версии JSONEncoder.
-public struct RelayPacket: Codable, Equatable {
+public struct RelayPacket: Codable, Equatable, Sendable {
     public var id: String
     public var kind: RelayPacketKind
     public var entry: RelayQueuedEntry

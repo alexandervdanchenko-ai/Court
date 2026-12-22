@@ -1,6 +1,6 @@
 # CourtMonitor. Каналы обновления данных телефона — проектное решение
 
-**Версия 1.6 от 22.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
+**Версия 1.7 от 22.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
 Документ раскрывает раздел 3 `docs/COMMERCIAL_VERSION_PLAN.md`. Он описывает целевое устройство; фактическое
 состояние и ограничения текущей реализации перечислены в разделе 8. Существующие OneDrive и секретный gist
 сохраняются на время миграции.
@@ -367,11 +367,18 @@ sync API их не вызывает и не получает. Подписанн
     прежние bytes/eid/q, пропуск q и отклонённый набор не применяются. Временный relay-сбой открывает Telegram в
     `auto` после двух циклов; 401/403 и license lock fallback не открывают. Telegram-only выполняет удалённую команду
     только на явно назначенном primary. iOS `Telegram.swift` содержит совместимый manifest/transfer/assembly,
-    преобразование неизменного `RelayPacket`, `TelegramPacer`, протокол транспорта и actor-sender; входящие наборы
-    в iOS-ядре пока в памяти. TDLib-зависимости и реального обмена с чатом нет.
-14. **Границы Telegram-приёмки:** отдельный набор production-интеграции ПК — **20 passed**, полный коммерческий
-    набор — **381 passed**. Swift/Xcode отсутствуют, поэтому Swift build и новые XCTest не выполнялись. Bot API/TDLib,
-    реальный чат, persistent incoming staging iOS, перезапуск iOS-очереди, фоновая доставка и устройства не проверены.
-    Это готовая ПК-интеграция, а не завершённый пользовательский мобильный Telegram-канал. Server-worker и Android
-    остаются следующими задачами; итоговый статус выпуска — **BLOCKED / PENDING MANUAL**, M01–M10, production keys,
-    VPS, платежи и устройства остаются обязательными блокерами.
+    преобразование неизменного `RelayPacket`, `TelegramPacer`, протокол транспорта и actor-sender.
+    `TelegramMobile.swift` добавляет persistent incoming staging с приёмом частей до manifest, SHA-256, TTL,
+    applied receipt на 30 суток и неизменяемые packet→transfer/nextDocument checkpoints; pacing history тоже
+    сохраняется атомарно. `TelegramTDLib.swift` реализует TDLib JSON-протокол: `getChat`/`chatTypePrivate`, фильтр
+    владельца и чужих чатов, `downloadFile(synchronous:true)`, лимиты чтения, текущий `inputMessageDocument` и
+    ожидание `updateMessageSendSucceeded`/`Failed`. Нативный `td_json_client`, авторизация/Keychain и подключение
+    адаптера к `Store` ещё не реализованы; реального обмена с чатом нет.
+14. **Границы Telegram-приёмки:** отдельный набор production-интеграции ПК — **20 passed**, четыре мобильных
+    source-contract проверки и весь прежний Telegram-набор вместе — **40 passed**, полный коммерческий набор —
+    **385 passed**. Добавлены шесть XCTest для iOS restart/reorder/conflict/checkpoint/pacing/TDLib, но Swift/Xcode
+    отсутствуют, поэтому Swift build и все новые XCTest не выполнялись. Нативный TDLib bootstrap, авторизация/Keychain,
+    подключение к `Store`, реальный чат, фоновая доставка и устройства не проверены. Это готовые исходники адаптера,
+    а не завершённый пользовательский мобильный Telegram-канал. Server-worker и Android остаются следующими задачами;
+    итоговый статус выпуска — **BLOCKED / PENDING MANUAL**, M01–M10, production keys, VPS, платежи и устройства
+    остаются обязательными блокерами.
