@@ -1,0 +1,79 @@
+package ru.danchenko.courtmonitor.core
+
+/** Шифрование состояния отделено от Android Keystore, чтобы policy и сбои проверялись JVM-тестами. */
+interface PairingCipher {
+    fun seal(plaintext: ByteArray): ByteArray
+    fun open(blob: ByteArray): ByteArray
+}
+
+/** Реализация обязана атомарно заменять blob и не сообщать об успехе до синхронизации с диском. */
+interface PairingBlobStorage {
+    fun read(): ByteArray?
+    fun write(blob: ByteArray)
+}
+
+/**
+ * Единственный формат persistent pairing. Повреждённый или нечитаемый blob не удаляется и не заменяется пустым.
+ * Синхронизация защищает AtomicFile от конкурентных операций внутри процесса; приложение использует один процесс.
+ */
+class EncryptedPairingStore(
+    private val storage: PairingBlobStorage,
+    private val cipher: PairingCipher,
+) {
+    @Synchronized
+    fun load(): PairingState? = readState()
+
+    @Synchronized
+    fun loadOrCreate(): PairingState = readState() ?: PairingState.fresh().also(::writeState)
+
+    @Synchronized
+    fun savePairing(pair: PairInfo, wifiPairToken: String? = null): PairingState {
+        val next = loadOrCreate().withPairing(pair, wifiPairToken)
+        writeState(next)
+        return next
+    }
+
+    @Synchronized
+    fun reset(): PairingState {
+        val next = loadOrCreate().reset()
+        writeState(next)
+        return next
+    }
+
+    private fun readState(): PairingState? {
+        try {
+            val blob = storage.read() ?: return null
+            if (blob.isEmpty() || blob.size > MAX_SEALED_BYTES) throw CoreException.badData("размер состояния")
+            val plaintext = cipher.open(blob)
+            if (plaintext.size > MAX_PLAINTEXT_BYTES) throw CoreException.badData("размер состояния")
+            val data = MobileJson.decodeFromString(
+                PairingStateData.serializer(),
+                String(plaintext, Charsets.UTF_8),
+            )
+            return PairingState.from(data)
+        } catch (error: CoreException) {
+            throw error
+        } catch (_: Exception) {
+            throw CoreException.badData("защищённое хранилище подключения")
+        }
+    }
+
+    private fun writeState(state: PairingState) {
+        try {
+            val plaintext = MobileJson.encodeToString(PairingStateData.serializer(), state.data()).toByteArray()
+            if (plaintext.size > MAX_PLAINTEXT_BYTES) throw CoreException.badData("размер состояния")
+            val blob = cipher.seal(plaintext)
+            if (blob.size > MAX_SEALED_BYTES) throw CoreException.badData("размер состояния")
+            storage.write(blob)
+        } catch (error: CoreException) {
+            throw error
+        } catch (_: Exception) {
+            throw CoreException.badData("сохранение защищённого подключения")
+        }
+    }
+
+    companion object {
+        const val MAX_PLAINTEXT_BYTES = 64 * 1024
+        const val MAX_SEALED_BYTES = MAX_PLAINTEXT_BYTES + 1024
+    }
+}

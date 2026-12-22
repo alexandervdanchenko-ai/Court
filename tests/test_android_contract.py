@@ -6,6 +6,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 ANDROID = ROOT / "android"
 CORE = ANDROID / "core" / "src" / "main" / "kotlin" / "ru" / "danchenko" / "courtmonitor" / "core"
+APP = ANDROID / "app" / "src" / "main" / "java" / "ru" / "danchenko" / "courtmonitor"
 
 
 def test_android_project_pins_supported_toolchain_and_real_package():
@@ -71,3 +72,37 @@ def test_android_launcher_has_no_fake_controls_or_unneeded_sensitive_permissions
     assert "android.permission.CAMERA" not in manifest
     assert "Button(" not in activity and "setOnClickListener" not in activity
     assert "WindowInsetsCompat.Type.systemBars()" in activity
+
+
+def test_android_pairing_uses_keystore_atomic_encryption_and_real_device_tests():
+    state = (CORE / "PairingState.kt").read_text(encoding="utf-8")
+    store = (CORE / "PairingStore.kt").read_text(encoding="utf-8")
+    cipher = (APP / "AndroidKeystorePairingCipher.kt").read_text(encoding="utf-8")
+    android_store = (APP / "AndroidPairingStore.kt").read_text(encoding="utf-8")
+    instrumented = (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    instrumented_source = "\n".join(path.read_text(encoding="utf-8") for path in instrumented)
+    workflow = (ROOT / ".github" / "workflows" / "android.yml").read_text(encoding="utf-8")
+
+    assert 'KeyStore.getInstance(PROVIDER)' in cipher and 'PROVIDER = "AndroidKeyStore"' in cipher
+    for marker in (
+        "KeyProperties.KEY_ALGORITHM_AES", ".setKeySize(256)", "KeyProperties.BLOCK_MODE_GCM",
+        ".setRandomizedEncryptionRequired(true)", ".setUserAuthenticationRequired(false)",
+        'Cipher.getInstance(TRANSFORMATION)', "GCMParameterSpec(TAG_BITS",
+    ):
+        assert marker in cipher
+    assert "setIsStrongBoxBacked" not in cipher and "setUnlockedDeviceRequired" not in cipher
+    assert "noBackupFilesDir" in android_store and "AtomicFile" in android_store
+    for marker in ("startWrite()", "finishWrite(stream)", "failWrite(stream)"):
+        assert marker in android_store
+    assert "SharedPreferences" not in state + store + cipher + android_store
+    assert "oneTimeCode" not in state and "PairingStateData" in state
+    assert "readState() ?: PairingState.fresh()" in store
+    assert "PairingState.fresh().also(::writeState)" in store
+    for test_name in (
+        "realKeystorePersistsEncryptedPairingAcrossInstances", "wrongKeyAndTamperingFailClosed",
+        "resetKeepsOnlyTechnicalIdentity",
+    ):
+        assert test_name in instrumented_source
+    assert "ReactiveCircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a" in workflow
+    assert ":app:connectedDebugAndroidTest" in workflow
+    assert "python3 tools/verify_instrumented_tests.py" in workflow

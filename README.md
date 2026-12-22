@@ -145,7 +145,12 @@ source-contract. На macOS 15 / Xcode 16.4 выполнены **49 XCTest, 0 fa
 проверены; это не готовый мобильный релиз. В `android/` добавлен первый нативный core-срез К4: совместимые QR/AES-GCM/
 DEFLATE-модели и anti-rollback, минимальный launcher, JVM-тесты/lint/debug APK в CI. Keystore, сетевые адаптеры, постоянная
 очередь, рабочий реестр, лицензия и устройственная приёмка Android ещё обязательны. В Ubuntu CI выполнены
-**15 JVM-тестов**, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор текущего среза — **424 passed**.
+**15 JVM-тестов**, lint и debug APK (`BUILD SUCCESSFUL`); полный Python/Flask-набор того среза — **424 passed**.
+Добавлены зашифрованное persistent pairing в `noBackupFilesDir`, неэкспортируемый AES-256-GCM ключ Android Keystore,
+атомарный `AtomicFile`, устойчивые `install_id/node_id` и fail-closed сброс. Одноразовый Wi-Fi code не сохраняется;
+SharedPreferences для секретов не используется. В CI прошли **21 JVM-тест** и **3 instrumented-теста** реального
+Keystore на эмуляторе API 35, lint и debug APK; полный Python/Flask-набор — **425 passed**. Физические устройства,
+другие поддерживаемые API и отзыв/смена ключа не проверены; это не закрывает пп. 89–94 или готовность релиза.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

@@ -394,3 +394,11 @@ JDK 17, AGP 8.13.2, Gradle 8.13, Kotlin 2.3.20, compile/target SDK 36, min SDK 2
     лицензии/роли, фоновая работа и устройства пока не реализованы; исходный срез не закрывает К4 или К5.
     В Ubuntu CI прошли **15 JVM-тестов**, Android lint и debug APK (`BUILD SUCCESSFUL`); полный коммерческий
     Python/Flask-набор — **424 passed**. Следующий срез — Android Keystore и постоянное состояние pairing.
+    **Android persistent pairing 22.12.2026, исходный срез:** добавлены `PairingState`/`EncryptedPairingStore`,
+    AES-256-GCM с неэкспортируемым ключом Android Keystore и атомарный blob в `noBackupFilesDir`. Секреты не попадают
+    в SharedPreferences/log API, одноразовый Wi-Fi code не сохраняется. `install_id/node_id` переживают пересоздание
+    store и полный сброс pairing; повреждённый/чужой ciphertext не перезаписывается пустым состоянием. Hardware backing
+    не заявляется без KeyInfo/attestation. В CI прошли **21 JVM-тест** и **3 instrumented-теста** реального Keystore
+    на API 35, lint и debug APK; полный Python/Flask-набор — **425 passed**. Persistent outbox/high-water, сеть, UI,
+    лицензия/роль, отзыв/смена
+    ключа и физические устройства остаются обязательными; пп. 89–94 и общий release gate не закрыты.

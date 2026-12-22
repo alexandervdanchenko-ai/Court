@@ -77,7 +77,7 @@ class PairInfo private constructor(
             throw CoreException.badKey()
         }
 
-        private fun validHttpsUrl(value: String): URI {
+        internal fun validHttpsUrl(value: String): URI {
             val uri = try {
                 URI(value)
             } catch (_: Exception) {
@@ -98,6 +98,9 @@ class PairInfo private constructor(
 
         fun validSpkiPin(text: String): String? =
             text.takeIf { it.matches(Regex("[0-9A-Fa-f]{64}")) }?.lowercase()
+
+        fun validPairToken(text: String): Boolean =
+            text.length in 32..512 && text.all { it.code in 33..126 }
 
         fun validOneTimeCode(text: String): Boolean {
             if (text.length >= 32 && text.length % 2 == 0 && text.matches(Regex("[0-9A-Fa-f]+"))) return true
