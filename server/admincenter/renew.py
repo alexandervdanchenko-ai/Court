@@ -37,9 +37,9 @@ def renew_idempotence_key(firm_id, period_end, attempt=1):
 
 def _price_and_period(firm):
     tariff = _tariff(firm)
-    amount = Decimal(str(tariff.get("price"))).quantize(Decimal("0.01"))
+    amount = Decimal(str(tariff.get("price")))
     period = int(tariff.get("period_days", 30))
-    if not amount.is_finite() or amount <= 0 or period <= 0:
+    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")) or period <= 0:
         raise ValueError("Некорректная цена или период тарифа")
     return f"{amount:.2f}", period
 
@@ -65,7 +65,7 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
     secret_key = os.environ.get("YOOKASSA_SECRET_KEY", "")
     results = []
     for firm in store.firms():
-        if not firm.get("auto_renew") or not firm.get("saved_payment_method_id"):
+        if firm.get("status") != "active" or not firm.get("auto_renew") or not firm.get("saved_payment_method_id"):
             continue
         period = Storage._parse(firm.get("paid_until"))
         if not period or period > moment + timedelta(days=int(days)):
@@ -153,6 +153,9 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
         amount = payment.get("amount")
         if not payment_id or not isinstance(amount, dict) or amount.get("value") in (None, ""):
             results.append(failed("Успешный ответ ЮKassa не содержит id и сумму платежа"))
+            continue
+        if amount.get("currency") != "RUB":
+            results.append(failed("Валюта подтверждённого автоплатежа не соответствует RUB"))
             continue
         new_until, error = _record_tariff_payment(
             store, firm, {"amount": amount["value"]}, "yookassa", str(payment_id))

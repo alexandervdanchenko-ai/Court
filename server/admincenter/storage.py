@@ -400,18 +400,43 @@ class Storage:
 
     # ---- оплаты ----
     def record_payment(self, firm_id, provider, ext_id, amount, period_days):
-        """Записать оплату и продлить подписку. Идемпотентно по (provider, ext_id). Возвращает новый конец периода."""
-        dup = self.conn.execute("SELECT new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
-                                (provider, ext_id)).fetchone()
-        if dup:
-            return dup[0]           # этот платёж уже учтён
-        new_until = self.extend(firm_id, period_days)
-        self.conn.execute(
-            "INSERT INTO payments(firm_id, provider, ext_id, amount, period_days, received_at, new_paid_until) "
-            "VALUES (?,?,?,?,?,?,?)", (firm_id, provider, ext_id, str(amount), int(period_days),
-                                       _iso(_utcnow()), new_until))
-        self.conn.commit()
-        return new_until
+        """Атомарно учесть оплату и продлить срок ровно один раз.
+
+        Блокировка BEGIN IMMEDIATE охватывает проверку дубликата, расчёт срока и запись платежа.
+        Платёж другой фирмы не является допустимым повтором. Ручная блокировка сохраняется:
+        оплата подтверждает сумму, но не отменяет решение администратора.
+        """
+        provider, ext_id = str(provider or "").strip(), str(ext_id or "").strip()
+        if not provider or not ext_id:
+            raise ValueError("Не указан платёжный провайдер или идентификатор платежа.")
+        period_days = int(period_days)
+        if period_days <= 0:
+            raise ValueError("Некорректный период продления.")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            dup = self.conn.execute("SELECT firm_id, new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
+                                    (provider, ext_id)).fetchone()
+            if dup:
+                if dup["firm_id"] != firm_id:
+                    raise ValueError("Платёж уже учтён для другой подписки.")
+                self.conn.commit()
+                return dup["new_paid_until"]
+            firm = self.firm(firm_id)
+            if not firm:
+                raise ValueError("Подписка не найдена.")
+            moment = _utcnow()
+            current_end = self._parse(firm["paid_until"])
+            new_until = _iso(max(moment, current_end or moment) + timedelta(days=period_days))
+            self.conn.execute("UPDATE firms SET paid_until = ? WHERE id = ?", (new_until, firm_id))
+            self.conn.execute(
+                "INSERT INTO payments(firm_id, provider, ext_id, amount, period_days, received_at, new_paid_until) "
+                "VALUES (?,?,?,?,?,?,?)", (firm_id, provider, ext_id, str(amount), period_days,
+                                            _iso(moment), new_until))
+            self.conn.commit()
+            return new_until
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     # ---- журналы диагностики ----
     def add_diag(self, firm_id, install_id, app_version, kind, message):
