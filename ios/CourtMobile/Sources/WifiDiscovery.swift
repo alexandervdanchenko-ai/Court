@@ -14,6 +14,7 @@ enum WifiDiscoveryError: Error, LocalizedError {
 }
 
 /// mDNS даёт только неподтверждённый адрес. Доверие по-прежнему возникает из QR SPKI pin при TLS handshake.
+@MainActor
 final class WifiDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private var browser: NetServiceBrowser?
     private var services: [NetService] = []

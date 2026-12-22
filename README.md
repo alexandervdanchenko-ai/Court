@@ -18,11 +18,11 @@ CourtMonitor - программа для Windows и сопутствующие �
   опубликованным стабильным выпуском, пока соответствующий выпуск не собран и не прошёл обязательные проверки.
 - Ветка `develop/commercial` также содержит исходники Wi-Fi-канала: локальный HTTPS/mDNS, QR-pairing, отзыв
   сопряжений, gateway-пересылку и iOS pinned TLS. Windows loopback проверен автотестами; реальные LAN/Firewall,
-  Bonjour и iPhone, Swift build и XCTest ещё требуют приёмки.
+  Bonjour и iPhone ещё требуют приёмки. macOS CI выполняет Swift build и 49 XCTest.
 - В разработке К4 готова ПК-интеграция Telegram и добавлены исходники нативного iOS-среза: QR v2 переносит только
   публичный ID бота, текущий TDLib C API выполняет авторизацию, секреты и ключ базы хранятся в Keychain, а `Store`
-  использует постоянные staging/outbox/checkpoints. Подписанный TDLib framework, Swift build/XCTest и реальный обмен
-  не проверены и не входят в текущий бинарный артефакт.
+  использует постоянные staging/outbox/checkpoints. Release-сборка iOS и 49 XCTest проходят на macOS; подписанный
+  TDLib framework, реальный обмен и устройственная приёмка остаются обязательными.
 - История выпусков и протоколы проверок: `docs/releases/` и вкладка **Releases** репозитория.
 
 ## Основные возможности
@@ -118,16 +118,16 @@ CourtMonitor - программа для Windows и сопутствующие �
 и блокировка интерфейса по правилам подписки.
 
 Действующие каналы стабильной версии: OneDrive и наследуемый секретный gist. В `develop/commercial` дополнительно
-реализованы API интернет-ретранслятора, рабочий цикл ПК и исходники iOS relay-адаптера. До сборки Swift, XCTest и
-приёмки на устройстве iOS relay-адаптер не считается проверенной готовой функцией.
+реализованы API интернет-ретранслятора, рабочий цикл ПК и исходники iOS relay-адаптера. Swift build и XCTest проходят
+в macOS CI; до приёмки на устройстве iOS relay-адаптер не считается проверенной готовой функцией.
 
 Wi-Fi-канал включает QR-pairing с одноразовым кодом и отзывом сопряжений, локальный HTTPS/mDNS, постоянные v2-
 снимки, идемпотентные журналы/команды и общую дедупликацию relay. Реализованы production snapshot provider,
 независимые ACK при пересылке в OneDrive/relay, повтор неизменного пакета после потери ACK и восстановление
 частичного JSONL-хвоста. В iOS-исходниках добавлены Bonjour, pinned TLS, Keychain и общий persistent outbox.
-Windows HTTPS loopback и Python/Flask-сценарии проверены, общий коммерческий набор — **307 passed**; реальные
-LAN/Firewall/Bonjour и ПК ↔ iPhone без интернета, Swift build и XCTest не выполнялись, поэтому устройственная
-приёмка Wi-Fi остаётся обязательной.
+Windows HTTPS loopback и Python/Flask-сценарии проверены, коммерческий набор того среза — **307 passed**; реальные
+LAN/Firewall/Bonjour и ПК ↔ iPhone без интернета не проверялись. Нынешние Swift build и 49 XCTest выполняются в
+macOS CI, но устройственная приёмка Wi-Fi остаётся обязательной.
 
 Добавлен Telegram-резерв: строгий manifest v2, части до 45 МиБ, сборка с SHA-256, постоянные очереди и входящий
 staging ПК, последовательная отправка с учётом `retry_after`/`FLOOD_WAIT`. На ПК канал подключён к `mobile.py`,
@@ -139,9 +139,10 @@ phone → code → password flow и автоматическое открыти�
 Keychain, защищённые каталоги, persistent staging, send checkpoint и pacing с общим `Store`; добавлены ручной Telegram
 и fallback в `auto` после двух временных relay-сбоев. Telegram ACK не меняет relay cursor. Для запуска необходимо
 отдельно встроить подписанный TDLib framework: репозиторий не содержит бинарную зависимость и не скачивает её runtime.
-Полный коммерческий Python/Flask-набор текущего среза — **418 passed**, включая pairing и нативный
-source-contract. Swift build, все новые XCTest, реальный чат, фоновая доставка и iPhone не проверены; это не готовый
-мобильный релиз. Android-приложение остаётся следующей задачей К4.
+Полный коммерческий Python/Flask-набор текущего среза — **419 passed**, включая pairing и нативный
+source-contract. На macOS 15 / Xcode 16.4 выполнены **49 XCTest, 0 failures** и успешная Release-сборка `CourtMobile`
+без подписи. Подписанный TDLib framework, реальный чат, фоновая доставка, Keychain/Data Protection и iPhone не
+проверены; это не готовый мобильный релиз. Android-приложение остаётся следующей задачей К4.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.
