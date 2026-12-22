@@ -142,6 +142,37 @@ def test_android_outbox_persists_exact_packets_and_per_author_progress():
         assert test_name in instrumented_source
 
 
+def test_android_apply_is_encrypted_atomic_and_coordinated():
+    progress = (CORE / "SyncProgressStore.kt").read_text(encoding="utf-8")
+    coordinator = (CORE / "SyncCoordinator.kt").read_text(encoding="utf-8")
+    factory = (APP / "AndroidSyncStoreFactory.kt").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+
+    for marker in (
+        "fun apply(snapshot: MobileSnapshot", "SnapshotPolicy.preferred(stamp, current)",
+        "val plaintext = key?.open(blob) ?: blob", "val blob = key?.seal(plaintext) ?: plaintext",
+        "persist(updated)\n        state = updated", "if (key == null) return@let false",
+    ):
+        assert marker in progress
+    for marker in (
+        "client.readSnapshots()", "progress.wifiAfter(client.pcNode)",
+        "SnapshotPolicy.stamp(candidate.snapshot, candidate.stamp.nodeId)",
+        "progress.apply(it.snapshot, viaWifi)", "val sent = send()",
+    ):
+        assert marker in coordinator
+    assert "fun progress(context: Context, key: SyncKey)" in factory
+    for test_name in (
+        "encrypted snapshot and both cursors survive store recreation atomically",
+        "failed apply write retains previous snapshot and both cursors",
+        "relay reads applies and sends exactly one frozen journal packet",
+        "invalid snapshot stops pass before send and preserves retry state",
+    ):
+        assert test_name in tests
+    assert "atomicEncryptedSnapshotRestoresAcrossInstancesAndRejectsRollback" in instrumented
+
 
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():
     transport = (CORE / "HttpsTransport.kt").read_text(encoding="utf-8")

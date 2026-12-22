@@ -20,6 +20,7 @@ class WifiChannel(
     private val pairToken = state.wifiPairToken ?: throw ChannelException(ChannelErrorKind.UNAUTHORIZED)
     private val firmKey = state.firmKey() ?: throw ChannelException(ChannelErrorKind.UNAUTHORIZED)
     private val nodeId = state.nodeId
+    val pcNode: String get() = endpoint.pcNode
 
     init {
         if (!PairInfo.validPairToken(pairToken)) throw ChannelException(ChannelErrorKind.UNAUTHORIZED)

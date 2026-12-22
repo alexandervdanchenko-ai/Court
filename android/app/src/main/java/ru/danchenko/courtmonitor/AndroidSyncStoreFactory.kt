@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import ru.danchenko.courtmonitor.core.RelayOutbox
+import ru.danchenko.courtmonitor.core.SyncKey
 import ru.danchenko.courtmonitor.core.SyncProgressStore
 
 /** Очередь и курсоры не попадают в Auto Backup и не разделяются между разными авторами. */
@@ -13,9 +14,9 @@ object AndroidSyncStoreFactory {
         return createOutboxAt(File(root, "sync/$nodeId/outbox-v1.json"), nodeId)
     }
 
-    fun progress(context: Context): SyncProgressStore {
+    fun progress(context: Context, key: SyncKey): SyncProgressStore {
         val root = context.applicationContext.noBackupFilesDir
-        return createProgressAt(File(root, "sync/progress-v1.json"))
+        return createProgressAt(File(root, "sync/progress-v1.json"), key)
     }
 
     internal fun createOutboxAt(file: File, nodeId: String): RelayOutbox = RelayOutbox(
@@ -23,7 +24,7 @@ object AndroidSyncStoreFactory {
         nodeId,
     )
 
-    internal fun createProgressAt(file: File): SyncProgressStore = SyncProgressStore(
-        AtomicFileBlobStorage(AtomicFile(file), SyncProgressStore.MAX_STATE_BYTES),
+    internal fun createProgressAt(file: File, key: SyncKey? = null): SyncProgressStore = SyncProgressStore(
+        AtomicFileBlobStorage(AtomicFile(file), SyncProgressStore.MAX_STATE_BYTES), key,
     )
 }
