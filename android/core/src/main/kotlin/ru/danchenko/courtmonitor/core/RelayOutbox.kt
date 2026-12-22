@@ -214,6 +214,19 @@ class RelayOutbox(
         state = updated
     }
 
+    /** Wi-Fi ACK удаляет только transport packet: relay base_seq меняет исключительно ACK relay. */
+    @Synchronized
+    fun acknowledgeWifi(packetId: String) {
+        val packet = state.packet
+        if (packet == null || packet.id != packetId) throw CoreException.badData("подтверждение Wi-Fi")
+        val updated = state.copy(
+            entries = state.entries.filterNot { it.eid == packet.entry.eid },
+            packet = null,
+        )
+        persist(updated)
+        state = updated
+    }
+
     /** Очередь очищается, но технические q/base_seq/timestamp того же автора не переиспользуются. */
     @Synchronized
     fun reset() {
