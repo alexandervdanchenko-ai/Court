@@ -14,16 +14,12 @@ def scrub(text):
 
 
 class TgError(Exception):
-    """Ошибка Bot API с машинными полями для очередей и повторов.
-
-    Первый позиционный аргумент и текст исключения остаются прежними для существующего UI.
-    """
-
-    def __init__(self, message, status=None, code=None, retry_after=None):
+    def __init__(self, message, status=None, code="", retry_after=None, description=""):
         super().__init__(message)
         self.status = status
-        self.code = code or ("network_error" if status is None else "telegram_error")
+        self.code = code
         self.retry_after = retry_after
+        self.description = description
 
 
 def explain(status, description):
@@ -42,25 +38,25 @@ def explain(status, description):
 
 
 def _response_error(response, result):
-    parameters = result.get("parameters") if isinstance(result, dict) else None
-    retry_after = parameters.get("retry_after") if isinstance(parameters, dict) else None
-    try:
-        retry_after = max(0, float(retry_after)) if retry_after is not None else None
-    except (TypeError, ValueError):
+    result = result if isinstance(result, dict) else {}
+    parameters = result.get("parameters") if isinstance(result.get("parameters"), dict) else {}
+    retry_after = parameters.get("retry_after")
+    if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or retry_after < 0:
         retry_after = None
     status = response.status_code
-    description = result.get("description") if isinstance(result, dict) else ""
-    code = "rate_limited" if status == 429 else {
+    description = scrub(str(result.get("description") or ""))
+    code = "rate_limited" if status == 429 or retry_after is not None else {
         401: "auth_required",
         403: "access_denied",
         409: "request_conflict",
-    }.get(status, "telegram_error")
-    return TgError(explain(status, description), status=status, code=code, retry_after=retry_after)
+    }.get(status, "api_error")
+    return TgError(explain(status, description), status=status, code=code,
+                   retry_after=retry_after, description=description)
 
 
 class TgApi:
     def __init__(self, token: str, proxy: str = "", api_base: str = ""):
-        # токен иногда копируют с пробелами, переносами или префиксом «bot»
+        # токен иногда копируется с пробелами, переносами или префиксом «bot»
         t = "".join((token or "").split())
         if t.lower().startswith("bot") and ":" in t[3:]:
             t = t[3:]
@@ -92,7 +88,7 @@ class TgApi:
             res = r.json()
         except ValueError:
             raise TgError(explain(r.status_code, f"сервер ответил не в формате Telegram (код {r.status_code})"),
-                          status=r.status_code, code="invalid_response") from None
+                          status=r.status_code, code="invalid_response")
         if not res.get("ok"):
             raise _response_error(r, res)
         return res["result"]
@@ -134,7 +130,7 @@ class TgApi:
         elif force_reply:
             markup = {"force_reply": True, "selective": True}
         # ограничение Telegram — 4096 символов
-        # делим по строкам, чтобы не разрезать HTML-разметку (как ссылки «ДЕЛО»)
+        # делим по строкам, чтобы не разрезать HTML-разметку (в том числе ссылки «ДЕЛО»)
         chunks, cur = [], ""
         for line in text.split("\n"):
             if len(cur) + len(line) + 1 > 3900 and cur:
@@ -166,4 +162,4 @@ class TgApi:
             pass
 
     def set_commands(self, commands):
-        return self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])
+        self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])

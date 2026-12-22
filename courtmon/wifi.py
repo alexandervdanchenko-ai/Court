@@ -169,6 +169,12 @@ def _node(value, field="node_id"):
 def _uuid(value, field="Idempotency-Key"):
     if not isinstance(value, str):
         _invalid(f"Поле {field} должно быть UUID.")
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError):
+        _invalid(f"Поле {field} должно быть UUID.")
+    if str(parsed).casefold() != value.casefold():
+        _invalid(f"Поле {field} должно быть UUID с дефисами.")
     # iOS UUID(uuidString:) сохраняет регистр: не менять ни persisted eid, ни ключ идемпотентности.
     return value
 

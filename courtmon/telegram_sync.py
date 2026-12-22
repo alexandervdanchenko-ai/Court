@@ -1,69 +1,79 @@
-"""Резервный Telegram-канал: manifest, части и постоянная очередь.
+"""Telegram-резерв: неизменные manifest/части, строгая сборка и persistent outbox.
 
-Первый срез К4. Модуль передаёт только уже зашифрованные snapshot/JSONL/command
-bytes и не получает ключ фирмы. Формат прикладных объектов не меняется. Здесь нет
-MTProto/TDLib-сессии телефона, привязки чата, приёма Bot API updates и выбора auto.
-
-Импорт не создаёт таблицы и не выполняет сеть. ``install(conn)`` вызывается только
-при явном использовании канала. Отправка выполняется последовательно через
-``send_next``: manifest, затем части с сохранением прогресса после каждого документа.
+Канал видит только заранее зашифрованные bytes. Модуль не шифрует, не расшифровывает
+и не применяет снимки/журналы. Сетевое подтверждение означает лишь отправку документа;
+прикладное подтверждение по-прежнему приходит снимком/курсором ПК.
 """
+from __future__ import annotations
+
 import hashlib
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 
-from . import tg_api
+from . import relay_sync
+from .tg_api import TgApi, TgError
 
-PROTOCOL = 2
-KINDS = frozenset(("snapshot", "journal", "command"))
-MAX_OBJECT = 64 * 1024 * 1024
+VERSION = 2
 PART_SIZE = 45 * 1024 * 1024
+MAX_OBJECT_BYTES = 64 * 1024 * 1024
 MAX_PARTS = 8
-MAX_MANIFEST = 16 * 1024
-PART_TTL = 24 * 60 * 60
+MAX_MANIFEST_BYTES = 16 * 1024
+RETENTION_SECONDS = 24 * 60 * 60
 RECEIVED_RETENTION = 30 * 24 * 60 * 60
-RATE_INTERVAL = 1.0
-RATE_WINDOW = 60.0
-RATE_LIMIT = 20
+DOCUMENT_INTERVAL = 1.0
+DOCUMENTS_PER_MINUTE = 20
 MAX_BACKOFF = 300
-LEASE_SECONDS = 180
-NODE_RE = re.compile(r"[A-Za-z0-9_-]{3,40}")
-SHA256_RE = re.compile(r"[0-9a-f]{64}")
-DOCUMENT_RE = re.compile(r"courtmon-([0-9a-fA-F-]{36})(?:\.json|-[0-9]{4}\.bin)")
+LEASE_SECONDS = 900
+KINDS = {"snapshot", "journal", "command"}
+COMMAND_ID_RE = re.compile(r"[0-9a-f]{32}\Z")
+HEX256_RE = re.compile(r"[0-9a-f]{64}\Z")
+FLOOD_RE = re.compile(r"FLOOD(?:_WAIT)?[_ ](\d{1,9})(?:\D|\Z)", re.IGNORECASE)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS telegram_outbox (
-    transfer_id TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY,
+    transfer_id TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     node_id TEXT NOT NULL,
-    upload_id TEXT NOT NULL UNIQUE,
+    upload_id TEXT NOT NULL,
+    payload BLOB NOT NULL,
     size INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
-    parts_count INTEGER NOT NULL,
-    payload BLOB NOT NULL,
-    manifest_sent INTEGER NOT NULL DEFAULT 0,
-    next_part INTEGER NOT NULL DEFAULT 1,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    available_at REAL,
-    lease_until REAL,
+    parts INTEGER NOT NULL,
+    manifest BLOB NOT NULL,
+    next_document INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
-    last_error TEXT NOT NULL DEFAULT ''
+    updated_at REAL NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt REAL,
+    lease_until REAL,
+    last_error TEXT NOT NULL DEFAULT '',
+    UNIQUE(node_id, kind, upload_id)
 );
-CREATE INDEX IF NOT EXISTS telegram_outbox_due
-    ON telegram_outbox(available_at, lease_until, created_at);
+CREATE INDEX IF NOT EXISTS telegram_outbox_order ON telegram_outbox(id);
+CREATE TABLE IF NOT EXISTS telegram_send_times (
+    chat_id TEXT NOT NULL,
+    sent_at REAL NOT NULL,
+    PRIMARY KEY(chat_id, sent_at)
+);
+CREATE INDEX IF NOT EXISTS telegram_send_times_age ON telegram_send_times(sent_at);
 CREATE TABLE IF NOT EXISTS telegram_completed (
     transfer_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     node_id TEXT NOT NULL,
-    upload_id TEXT NOT NULL UNIQUE,
+    upload_id TEXT NOT NULL,
     size INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
-    parts_count INTEGER NOT NULL,
-    completed_at REAL NOT NULL
+    parts INTEGER NOT NULL,
+    manifest BLOB NOT NULL,
+    completed_at REAL NOT NULL,
+    UNIQUE(node_id, kind, upload_id)
 );
 CREATE TABLE IF NOT EXISTS telegram_incoming (
     transfer_id TEXT PRIMARY KEY,
@@ -72,12 +82,13 @@ CREATE TABLE IF NOT EXISTS telegram_incoming (
     upload_id TEXT NOT NULL,
     size INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
-    parts_count INTEGER NOT NULL,
+    parts INTEGER NOT NULL,
+    manifest BLOB NOT NULL,
     state TEXT NOT NULL DEFAULT 'collecting',
     created_at REAL NOT NULL,
-    expires_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
     applied_at REAL,
-    UNIQUE(kind, node_id, upload_id)
+    UNIQUE(node_id, kind, upload_id)
 );
 CREATE TABLE IF NOT EXISTS telegram_parts (
     transfer_id TEXT NOT NULL,
@@ -87,47 +98,357 @@ CREATE TABLE IF NOT EXISTS telegram_parts (
     PRIMARY KEY(transfer_id, part_no)
 );
 CREATE INDEX IF NOT EXISTS telegram_parts_transfer ON telegram_parts(transfer_id);
-CREATE TABLE IF NOT EXISTS telegram_send_log (
-    id INTEGER PRIMARY KEY,
-    sent_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS telegram_send_log_time ON telegram_send_log(sent_at);
 """
+_FLUSH_LOCK = threading.Lock()
 
 
 class TelegramError(Exception):
-    """Безопасная для очереди ошибка без тела, token и ciphertext."""
+    """Ошибка без ciphertext, токена и содержимого документа."""
 
-    def __init__(self, message, status=None, code="telegram_error", retry_after=None):
+    def __init__(self, message, code="invalid_transfer", retry_after=None):
         super().__init__(message)
-        self.status = status
         self.code = code
         self.retry_after = retry_after
+
+
+def _uuid(value, field_name="transfer_id"):
+    if not isinstance(value, str):
+        raise TelegramError(f"Поле {field_name} должно быть UUID.")
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError):
+        raise TelegramError(f"Поле {field_name} должно быть UUID.") from None
+    if str(parsed).casefold() != value.casefold():
+        raise TelegramError(f"Поле {field_name} должно быть UUID с дефисами.")
+    return value
+
+
+def _integer(value, field_name, minimum=0):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise TelegramError(f"Поле {field_name} имеет неверный формат.")
+    return value
+
+
+def _object_id(value, kind):
+    if kind == "command" and isinstance(value, str) and COMMAND_ID_RE.fullmatch(value):
+        return value
+    return _uuid(value, "upload_id")
+
+
+def _node(value):
+    if not isinstance(value, str) or relay_sync.NODE_RE.fullmatch(value) is None:
+        raise TelegramError("Некорректный node_id.")
+    return value
+
+
+def _digest(value):
+    if not isinstance(value, str) or HEX256_RE.fullmatch(value) is None:
+        raise TelegramError("Некорректный SHA-256.")
+    return value
 
 
 @dataclass(frozen=True)
 class Transfer:
     transfer_id: str
-    manifest: dict
-    manifest_bytes: bytes
-    parts: tuple
+    kind: str
+    node_id: str
+    upload_id: str
+    payload: bytes = field(repr=False)
+    size: int
+    sha256: str
+    parts: int
 
     @property
-    def manifest_name(self):
-        return manifest_name(self.transfer_id)
+    def manifest(self):
+        return {"v": VERSION, "kind": self.kind, "node_id": self.node_id,
+                "upload_id": self.upload_id, "size": self.size,
+                "sha256": self.sha256, "parts": self.parts}
 
-    def part_name(self, part_no):
-        return part_name(self.transfer_id, part_no)
+    @property
+    def manifest_bytes(self):
+        return json.dumps(self.manifest, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":")).encode("utf-8")
+
+    @property
+    def document_count(self):
+        return self.parts + 1
+
+    def document(self, index):
+        """0 — manifest, 1..parts — части; те же bytes при каждом повторе."""
+        _integer(index, "document_index")
+        if index == 0:
+            return f"courtmon-{self.transfer_id}.json", self.manifest_bytes
+        if index > self.parts:
+            raise TelegramError("Номер части выходит за пределы manifest.")
+        start = (index - 1) * PART_SIZE
+        return (f"courtmon-{self.transfer_id}-{index:04d}.bin",
+                self.payload[start:start + PART_SIZE])
 
 
-@dataclass(frozen=True)
-class SendResult:
-    status: str
-    transfer_id: str = ""
-    filename: str = ""
-    completed: bool = False
-    retry_after: float = 0
-    error: str = ""
+def make_transfer(kind, node_id, upload_id, payload, transfer_id=None):
+    if kind not in KINDS:
+        raise TelegramError("Недопустимый kind Telegram-объекта.")
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TelegramError("Telegram-объект должен быть байтовой строкой.")
+    raw = bytes(payload)
+    if not raw or len(raw) > MAX_OBJECT_BYTES:
+        raise TelegramError("Размер Telegram-объекта должен быть от 1 до 64 МиБ.", "payload_too_large")
+    parts = (len(raw) + PART_SIZE - 1) // PART_SIZE
+    if parts > MAX_PARTS:
+        raise TelegramError("Telegram-объект требует слишком много частей.", "payload_too_large")
+    return Transfer(_uuid(transfer_id or str(uuid.uuid4())), kind, _node(node_id),
+                    _object_id(upload_id, kind), raw, len(raw), hashlib.sha256(raw).hexdigest(), parts)
+
+
+def parse_manifest(raw, expected_transfer_id=None):
+    if not isinstance(raw, (bytes, bytearray, memoryview)) or not raw or len(raw) > MAX_MANIFEST_BYTES:
+        raise TelegramError("Некорректный размер manifest.")
+    try:
+        value = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise TelegramError("Manifest должен быть JSON UTF-8.") from None
+    fields = {"v", "kind", "node_id", "upload_id", "size", "sha256", "parts"}
+    if not isinstance(value, dict) or set(value) != fields or value.get("v") != VERSION \
+            or isinstance(value.get("v"), bool):
+        raise TelegramError("Некорректная схема manifest.")
+    kind = value["kind"]
+    if kind not in KINDS:
+        raise TelegramError("Недопустимый kind manifest.")
+    _node(value["node_id"])
+    _object_id(value["upload_id"], kind)
+    size = _integer(value["size"], "size", 1)
+    parts = _integer(value["parts"], "parts", 1)
+    if size > MAX_OBJECT_BYTES or parts > MAX_PARTS or parts != (size + PART_SIZE - 1) // PART_SIZE:
+        raise TelegramError("Размер и число частей manifest не совпадают.", "payload_too_large")
+    _digest(value["sha256"])
+    if expected_transfer_id is not None:
+        _uuid(expected_transfer_id)
+    return value
+
+
+def expected_part_size(manifest, index):
+    parts = _integer(index, "part_index", 1)
+    if parts > manifest["parts"]:
+        raise TelegramError("Лишняя часть Telegram-объекта.")
+    return min(PART_SIZE, manifest["size"] - (parts - 1) * PART_SIZE)
+
+
+def validate_part(manifest, index, payload):
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TelegramError("Часть Telegram-объекта должна быть байтовой строкой.")
+    raw = bytes(payload)
+    if len(raw) != expected_part_size(manifest, index):
+        raise TelegramError("Размер части не соответствует manifest.", "part_mismatch")
+    return raw
+
+
+class Assembly:
+    """Части одного transfer_id; готовый объект возвращается только после полной сверки."""
+
+    def __init__(self, transfer_id, manifest_raw, now=None):
+        self.transfer_id = _uuid(transfer_id)
+        self.manifest_raw = bytes(manifest_raw)
+        self.manifest = parse_manifest(self.manifest_raw, transfer_id)
+        self.created_at = time.time() if now is None else float(now)
+        self.updated_at = self.created_at
+        self.parts = {}
+
+    def add_manifest(self, raw, now=None):
+        if bytes(raw) != self.manifest_raw:
+            raise TelegramError("Повтор manifest имеет другие bytes.", "manifest_conflict")
+        self.updated_at = time.time() if now is None else float(now)
+        return False
+
+    def add_part(self, index, payload, now=None):
+        raw = validate_part(self.manifest, index, payload)
+        previous = self.parts.get(index)
+        if previous is not None:
+            if previous != raw:
+                raise TelegramError("Повтор части имеет другие bytes.", "part_conflict")
+            return False
+        self.parts[index] = raw
+        self.updated_at = time.time() if now is None else float(now)
+        return True
+
+    def assemble(self):
+        if set(self.parts) != set(range(1, self.manifest["parts"] + 1)):
+            raise TelegramError("Набор частей неполный.", "incomplete_transfer")
+        raw = b"".join(self.parts[index] for index in range(1, self.manifest["parts"] + 1))
+        if len(raw) != self.manifest["size"] or hashlib.sha256(raw).hexdigest() != self.manifest["sha256"]:
+            raise TelegramError("Собранный объект не прошёл размер/SHA-256.", "object_mismatch")
+        return raw
+
+
+def cleanup(assemblies, now=None):
+    """Удалить просроченные неполные наборы; возвращает число удалённых transfer_id."""
+    current = time.time() if now is None else float(now)
+    expired = [key for key, item in assemblies.items()
+               if current - item.updated_at > RETENTION_SECONDS]
+    for key in expired:
+        del assemblies[key]
+    return len(expired)
+
+
+def receive_manifest(db, transfer_id, raw, now=None):
+    """Сохранить строгий manifest до приёма частей; одинаковый повтор безопасен."""
+    transfer_id = _uuid(transfer_id)
+    manifest = parse_manifest(raw, transfer_id)
+    manifest_raw = bytes(raw)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    cleanup_incoming(conn, current)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is not None:
+            if bytes(row["manifest"]) != manifest_raw:
+                raise TelegramError("Повтор manifest имеет другие bytes.", "manifest_conflict")
+            if row["state"] == "collecting":
+                conn.execute("UPDATE telegram_incoming SET updated_at=? WHERE transfer_id=?",
+                             (current, transfer_id))
+            conn.commit()
+            return "duplicate"
+        other = conn.execute(
+            "SELECT transfer_id FROM telegram_incoming WHERE node_id=? AND kind=? AND upload_id=?",
+            (manifest["node_id"], manifest["kind"], manifest["upload_id"])).fetchone()
+        if other is not None:
+            raise TelegramError("upload_id повторён с другим transfer_id.", "idempotency_conflict")
+        conn.execute(
+            "INSERT INTO telegram_incoming(transfer_id,kind,node_id,upload_id,size,sha256,parts,manifest,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (transfer_id, manifest["kind"], manifest["node_id"], manifest["upload_id"],
+             manifest["size"], manifest["sha256"], manifest["parts"], manifest_raw, current, current))
+        conn.commit()
+        return "created"
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def receive_part(db, transfer_id, index, payload, now=None):
+    """Сохранить часть только после manifest; конфликтный повтор не заменяет исходные bytes."""
+    transfer_id = _uuid(transfer_id)
+    _integer(index, "part_index", 1)
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TelegramError("Часть Telegram-объекта должна быть байтовой строкой.")
+    raw = bytes(payload)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    cleanup_incoming(conn, current)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Manifest для части не найден.", "manifest_required")
+        if row["state"] == "applied":
+            conn.commit()
+            return "applied"
+        manifest = parse_manifest(bytes(row["manifest"]), transfer_id)
+        raw = validate_part(manifest, index, raw)
+        previous = conn.execute("SELECT data FROM telegram_parts WHERE transfer_id=? AND part_no=?",
+                                (transfer_id, index)).fetchone()
+        if previous is not None:
+            if bytes(previous["data"]) != raw:
+                raise TelegramError("Повтор части имеет другие bytes.", "part_conflict")
+            conn.commit()
+            return "duplicate"
+        conn.execute("INSERT INTO telegram_parts(transfer_id,part_no,data,received_at) VALUES(?,?,?,?)",
+                     (transfer_id, index, raw, current))
+        conn.execute("UPDATE telegram_incoming SET updated_at=? WHERE transfer_id=?", (current, transfer_id))
+        conn.commit()
+        return "created"
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _verified_incoming(conn, row):
+    manifest = parse_manifest(bytes(row["manifest"]), row["transfer_id"])
+    stored = conn.execute("SELECT part_no,data FROM telegram_parts WHERE transfer_id=? ORDER BY part_no",
+                          (row["transfer_id"],)).fetchall()
+    expected = list(range(1, manifest["parts"] + 1))
+    if [int(part["part_no"]) for part in stored] != expected:
+        raise TelegramError("Набор частей неполный.", "incomplete_transfer")
+    raw = b"".join(validate_part(manifest, int(part["part_no"]), bytes(part["data"])) for part in stored)
+    if len(raw) != manifest["size"] or hashlib.sha256(raw).hexdigest() != manifest["sha256"]:
+        raise TelegramError("Собранный объект не прошёл размер/SHA-256.", "object_mismatch")
+    return raw, manifest
+
+
+def assemble_incoming(db, transfer_id):
+    """Вернуть bytes только после полной проверки; состояние набора не меняется."""
+    transfer_id = _uuid(transfer_id)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Telegram-набор не найден.", "not_found")
+        if row["state"] == "applied":
+            raise TelegramError("Telegram-набор уже применён.", "already_applied")
+        raw, _ = _verified_incoming(conn, row)
+        conn.commit()
+        return raw
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def apply_incoming(db, transfer_id, apply_callback, now=None):
+    """Атомарно применить проверенный объект. Callback не должен делать commit/rollback."""
+    transfer_id = _uuid(transfer_id)
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?",
+                           (transfer_id,)).fetchone()
+        if row is None:
+            raise TelegramError("Telegram-набор не найден.", "not_found")
+        if row["state"] == "applied":
+            conn.commit()
+            return None
+        raw, manifest = _verified_incoming(conn, row)
+        apply_callback(raw, manifest)
+        conn.execute("UPDATE telegram_incoming SET state='applied',applied_at=?,updated_at=? WHERE transfer_id=?",
+                     (current, current, transfer_id))
+        conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (transfer_id,))
+        conn.commit()
+        return manifest
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def cleanup_incoming(db, now=None):
+    """Удалить просроченные наборы и старые технические отметки одной транзакцией."""
+    current = time.time() if now is None else float(now)
+    conn = _connection(db)
+    install(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute("SELECT transfer_id FROM telegram_incoming "
+                            "WHERE state='collecting' AND updated_at<=?",
+                            (current - RETENTION_SECONDS,)).fetchall()
+        for row in rows:
+            conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (row["transfer_id"],))
+            conn.execute("DELETE FROM telegram_incoming WHERE transfer_id=?", (row["transfer_id"],))
+        conn.execute("DELETE FROM telegram_incoming WHERE state='applied' AND applied_at<=?",
+                     (current - RECEIVED_RETENTION,))
+        conn.execute("DELETE FROM telegram_completed WHERE completed_at<=?",
+                     (current - RECEIVED_RETENTION,))
+        conn.commit()
+        return len(rows)
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def install(conn):
@@ -137,470 +458,240 @@ def install(conn):
     conn.commit()
 
 
-def _uuid(value, field):
-    if not isinstance(value, str):
-        raise TelegramError(f"Поле {field} должно быть UUID.", code="invalid_request")
-    try:
-        return str(uuid.UUID(value))
-    except (ValueError, AttributeError):
-        raise TelegramError(f"Поле {field} должно быть UUID.", code="invalid_request") from None
+def _connection(value):
+    return value.conn if hasattr(value, "conn") else value
 
 
-def _kind(value):
-    if value not in KINDS:
-        raise TelegramError("Некорректный тип Telegram-объекта.", code="invalid_request")
-    return value
-
-
-def _node(value):
-    if not isinstance(value, str) or not NODE_RE.fullmatch(value):
-        raise TelegramError("Некорректный node_id.", code="invalid_request")
-    return value
-
-
-def manifest_name(transfer_id):
-    return f"courtmon-{_uuid(transfer_id, 'transfer_id')}.json"
-
-
-def part_name(transfer_id, part_no):
-    if isinstance(part_no, bool) or not isinstance(part_no, int) or not 1 <= part_no <= MAX_PARTS:
-        raise TelegramError("Некорректный номер части.", code="invalid_part")
-    return f"courtmon-{_uuid(transfer_id, 'transfer_id')}-{part_no:04d}.bin"
-
-
-def transfer_id_from_name(filename):
-    if not isinstance(filename, str):
-        raise TelegramError("Некорректное имя документа.", code="invalid_request")
-    # Имя разбирается строго, без basename-путей и произвольных suffix.
-    match = DOCUMENT_RE.fullmatch(filename)
-    if not match:
-        raise TelegramError("Некорректное имя документа CourtMonitor.", code="invalid_request")
-    return _uuid(match.group(1), "transfer_id")
-
-
-def _manifest_bytes(manifest):
-    return json.dumps(manifest, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
-
-
-def _part_count(size):
-    return (size + PART_SIZE - 1) // PART_SIZE
-
-
-def create_transfer(kind, node_id, upload_id, blob, transfer_id=None):
-    """Создать неизменяемый manifest и части точных ciphertext bytes."""
-    _kind(kind)
-    _node(node_id)
-    upload_id = _uuid(upload_id, "upload_id")
-    transfer_id = _uuid(transfer_id or str(uuid.uuid4()), "transfer_id")
-    if not isinstance(blob, (bytes, bytearray, memoryview)):
-        raise TelegramError("Объект должен быть байтовой строкой.", code="invalid_request")
-    raw = bytes(blob)
-    if not raw or len(raw) > MAX_OBJECT:
-        raise TelegramError("Размер объекта не допускается.", status=413, code="payload_too_large")
-    count = _part_count(len(raw))
-    if count > MAX_PARTS:
-        raise TelegramError("Объект требует слишком много частей.", status=413, code="payload_too_large")
-    manifest = {
-        "v": PROTOCOL,
-        "kind": kind,
-        "node_id": node_id,
-        "upload_id": upload_id,
-        "size": len(raw),
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "parts": count,
-    }
-    parts = tuple(raw[offset:offset + PART_SIZE] for offset in range(0, len(raw), PART_SIZE))
-    return Transfer(transfer_id, manifest, _manifest_bytes(manifest), parts)
-
-
-def parse_manifest(value, expected_transfer_id=None):
-    """Проверить все транспортные поля до сохранения частей."""
-    if expected_transfer_id is not None:
-        _uuid(expected_transfer_id, "transfer_id")
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        raw = bytes(value)
-        if len(raw) > MAX_MANIFEST:
-            raise TelegramError("Manifest превышает лимит.", status=413, code="payload_too_large")
-        try:
-            value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise TelegramError("Некорректный JSON manifest.", code="invalid_manifest") from None
-    if not isinstance(value, dict):
-        raise TelegramError("Manifest должен быть объектом.", code="invalid_manifest")
-    required = {"v", "kind", "node_id", "upload_id", "size", "sha256", "parts"}
-    if set(value) != required or value.get("v") != PROTOCOL or isinstance(value.get("v"), bool):
-        raise TelegramError("Неподдерживаемый manifest CourtMonitor.", code="invalid_manifest")
-    _kind(value.get("kind"))
-    _node(value.get("node_id"))
-    value["upload_id"] = _uuid(value.get("upload_id"), "upload_id")
-    size, count = value.get("size"), value.get("parts")
-    if (isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_OBJECT
-            or isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_PARTS):
-        raise TelegramError("Некорректные размер или число частей.", code="invalid_manifest")
-    if count != _part_count(size):
-        raise TelegramError("Число частей не соответствует размеру.", code="invalid_manifest")
-    if not isinstance(value.get("sha256"), str) or not SHA256_RE.fullmatch(value["sha256"]):
-        raise TelegramError("Некорректный SHA-256 manifest.", code="invalid_manifest")
-    return dict(value)
-
-
-def _metadata(row):
-    return {"v": PROTOCOL, "kind": row["kind"], "node_id": row["node_id"], "upload_id": row["upload_id"],
-            "size": int(row["size"]), "sha256": row["sha256"], "parts": int(row["parts_count"])}
-
-
-def _same_metadata(row, manifest):
-    return _metadata(row) == {key: manifest[key] for key in ("v", "kind", "node_id", "upload_id", "size", "sha256", "parts")}
-
-
-def enqueue(conn, kind, node_id, upload_id, blob, transfer_id=None, now=None):
-    """Сохранить точные bytes до сети; повтор upload_id не меняет очередь."""
-    requested_transfer_id = transfer_id
-    transfer = create_transfer(kind, node_id, upload_id, blob, transfer_id)
-    now = time.time() if now is None else float(now)
-    install(conn)
+def enqueue(db, transfer, now=None):
+    """Сохранить объект и manifest до сети. Повтор допускается только с теми же bytes."""
+    if not isinstance(transfer, Transfer):
+        raise TelegramError("Нужен проверенный Transfer.")
+    current = time.time() if now is None else float(now)
+    install(db.conn)
+    conn = db.conn
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT * FROM telegram_outbox WHERE upload_id=?",
-                           (transfer.manifest["upload_id"],)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM telegram_outbox WHERE node_id=? AND kind=? AND upload_id=?",
+            (transfer.node_id, transfer.kind, transfer.upload_id)).fetchone()
         if row is not None:
-            if not _same_metadata(row, transfer.manifest) or bytes(row["payload"]) != b"".join(transfer.parts):
-                raise TelegramError("upload_id уже использован с другим объектом.", status=409,
-                                    code="idempotency_conflict")
+            if row["transfer_id"] != transfer.transfer_id or bytes(row["payload"]) != transfer.payload \
+                    or bytes(row["manifest"]) != transfer.manifest_bytes:
+                raise TelegramError("Идентификатор объекта уже занят другими bytes.", "idempotency_conflict")
             conn.commit()
-            return row["transfer_id"]
-        row = conn.execute("SELECT * FROM telegram_completed WHERE upload_id=? OR transfer_id=?",
-                           (transfer.manifest["upload_id"], transfer.transfer_id)).fetchone()
-        if row is not None:
-            if ((requested_transfer_id is not None and row["transfer_id"] != transfer.transfer_id)
-                    or not _same_metadata(row, transfer.manifest)):
-                raise TelegramError("Идентификатор уже подтверждён для другого объекта.", status=409,
-                                    code="idempotency_conflict")
+            return False
+        completed = conn.execute(
+            "SELECT * FROM telegram_completed WHERE node_id=? AND kind=? AND upload_id=?",
+            (transfer.node_id, transfer.kind, transfer.upload_id)).fetchone()
+        if completed is not None:
+            if bytes(completed["manifest"]) != transfer.manifest_bytes:
+                raise TelegramError("Подтверждённый идентификатор занят другими bytes.", "idempotency_conflict")
             conn.commit()
-            return row["transfer_id"]
-        if conn.execute("SELECT 1 FROM telegram_outbox WHERE transfer_id=?", (transfer.transfer_id,)).fetchone():
-            raise TelegramError("transfer_id уже использован.", status=409, code="idempotency_conflict")
+            return False
+        if conn.execute("SELECT 1 FROM telegram_outbox WHERE transfer_id=?",
+                        (transfer.transfer_id,)).fetchone() is not None or conn.execute(
+                            "SELECT 1 FROM telegram_completed WHERE transfer_id=?",
+                            (transfer.transfer_id,)).fetchone() is not None:
+            raise TelegramError("transfer_id уже использован другим объектом.", "idempotency_conflict")
         conn.execute(
-            "INSERT INTO telegram_outbox(transfer_id,kind,node_id,upload_id,size,sha256,parts_count,payload,"
-            "created_at,available_at) VALUES (?,?,?,?,?,?,?,?,?,0)",
-            (transfer.transfer_id, kind, node_id, transfer.manifest["upload_id"], len(b"".join(transfer.parts)),
-             transfer.manifest["sha256"], len(transfer.parts), sqlite3.Binary(b"".join(transfer.parts)), now),
-        )
+            "INSERT INTO telegram_outbox(transfer_id,kind,node_id,upload_id,payload,size,sha256,parts,manifest,"
+            "created_at,updated_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",
+            (transfer.transfer_id, transfer.kind, transfer.node_id, transfer.upload_id,
+             transfer.payload, transfer.size, transfer.sha256, transfer.parts,
+             transfer.manifest_bytes, current, current))
         conn.commit()
-        return transfer.transfer_id
+        return True
     except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
+        conn.rollback()
         raise
 
 
-def pending(conn):
-    install(conn)
-    return conn.execute("SELECT COUNT(*) FROM telegram_outbox").fetchone()[0]
+def _transfer(row):
+    raw = bytes(row["payload"])
+    if len(raw) != row["size"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+        raise TelegramError("Локальная Telegram-очередь повреждена.", "outbox_corrupted")
+    transfer = Transfer(row["transfer_id"], row["kind"], row["node_id"], row["upload_id"],
+                        raw, row["size"], row["sha256"], row["parts"])
+    # Конструктор из SQLite тоже проходит валидацию; manifest не пересоздаётся при retry.
+    make_transfer(transfer.kind, transfer.node_id, transfer.upload_id, raw, transfer.transfer_id)
+    if bytes(row["manifest"]) != transfer.manifest_bytes:
+        raise TelegramError("Manifest локальной очереди изменён.", "outbox_corrupted")
+    return transfer
 
 
-def _rate_delay(conn, now):
-    rows = conn.execute("SELECT sent_at FROM telegram_send_log WHERE sent_at>? ORDER BY sent_at",
-                        (now - RATE_WINDOW,)).fetchall()
-    delay = 0.0
-    if rows:
-        delay = max(delay, float(rows[-1]["sent_at"]) + RATE_INTERVAL - now)
-    if len(rows) >= RATE_LIMIT:
-        delay = max(delay, float(rows[0]["sent_at"]) + RATE_WINDOW - now)
-    return max(0.0, delay)
+class DocumentRateLimiter:
+    """Один документ/с и 20/мин; при db история сохраняется между перезапусками."""
+
+    def __init__(self, db=None, chat_id="", clock=None, sleep=None):
+        self.db = db
+        self.chat_id = str(chat_id)
+        self.clock = clock or time.time
+        self.sleep = sleep or time.sleep
+        self.events = deque()
+
+    def _rows(self, now):
+        if self.db is None:
+            while self.events and now - self.events[0] >= 60:
+                self.events.popleft()
+            return list(self.events)
+        conn = self.db.conn
+        conn.execute("DELETE FROM telegram_send_times WHERE chat_id=? AND sent_at<=?", (self.chat_id, now - 60))
+        conn.commit()
+        return [float(row[0]) for row in conn.execute(
+            "SELECT sent_at FROM telegram_send_times WHERE chat_id=? ORDER BY sent_at", (self.chat_id,))]
+
+    def _record(self, now):
+        if self.db is None:
+            self.events.append(now)
+            return
+        self.db.conn.execute("INSERT INTO telegram_send_times(chat_id,sent_at) VALUES(?,?)",
+                             (self.chat_id, now))
+        self.db.conn.commit()
+
+    def wait(self):
+        """Зарезервировать слот до сети; при crash пауза будет консервативной, не более быстрой."""
+        while True:
+            now = float(self.clock())
+            rows = self._rows(now)
+            delay = 0.0
+            if rows:
+                delay = max(delay, DOCUMENT_INTERVAL - (now - rows[-1]))
+            if len(rows) >= DOCUMENTS_PER_MINUTE:
+                delay = max(delay, 60.0 - (now - rows[0]))
+            if delay <= 0:
+                self._record(now)
+                return 0.0
+            self.sleep(delay)
+
+
+def retry_after(error):
+    value = getattr(error, "retry_after", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return max(1, int(value))
+    match = FLOOD_RE.search(str(getattr(error, "description", "") or str(error)))
+    if match:
+        return max(1, int(match.group(1)))
+    if getattr(error, "status", None) == 429:
+        return 1
+    return None
+
+
+def _temporary(error):
+    if retry_after(error) is not None or getattr(error, "status", None) in (408, 429):
+        return True
+    status = getattr(error, "status", None)
+    return getattr(error, "code", None) in {
+        "network_error", "proxy_error", "temporarily_unavailable", "rate_limited", "timeout",
+    } or (isinstance(status, int) and 500 <= status <= 599)
+
+
+def _error_code(error):
+    return str(getattr(error, "code", None) or "telegram_error")[:60]
 
 
 def _claim(conn, now, force):
     conn.execute("BEGIN IMMEDIATE")
     try:
-        due = "((available_at IS NOT NULL AND available_at<=?) OR ?)"
-        row = conn.execute(
-            "SELECT * FROM telegram_outbox WHERE " + due +
-            " AND (lease_until IS NULL OR lease_until<=?) ORDER BY created_at,transfer_id LIMIT 1",
-            (now, int(bool(force)), now),
-        ).fetchone()
-        if row is None:
+        row = conn.execute("SELECT * FROM telegram_outbox ORDER BY id LIMIT 1").fetchone()
+        if row is None or (not force and (row["next_attempt"] is None or row["next_attempt"] > now)) \
+                or (row["lease_until"] is not None and row["lease_until"] > now):
             conn.commit()
             return None
-        conn.execute("UPDATE telegram_outbox SET lease_until=? WHERE transfer_id=?",
-                     (now + LEASE_SECONDS, row["transfer_id"]))
+        conn.execute("UPDATE telegram_outbox SET lease_until=?,updated_at=? WHERE id=?",
+                     (now + LEASE_SECONDS, now, row["id"]))
         conn.commit()
-        return conn.execute("SELECT * FROM telegram_outbox WHERE transfer_id=?", (row["transfer_id"],)).fetchone()
+        return conn.execute("SELECT * FROM telegram_outbox WHERE id=?", (row["id"],)).fetchone()
     except BaseException:
         conn.rollback()
         raise
 
 
-def _temporary(error):
-    if error.status in (401, 403) or error.code in ("auth_required", "access_denied", "license_locked"):
-        return False
-    return (error.code in ("network_error", "proxy_error", "rate_limited", "invalid_response",
-                           "temporarily_unavailable")
-            or error.status in (408, 429)
-            or (isinstance(error.status, int) and 500 <= error.status <= 599))
-
-
-def _error_label(error):
-    code = error.code or "telegram_error"
-    return f"HTTP {error.status} {code}" if error.status is not None else code
-
-
-def _finish_failure(conn, row, error, now):
-    attempts = int(row["attempts"]) + 1
+def _failure(conn, row, error, now):
     temporary = _temporary(error)
-    if temporary:
-        delay = error.retry_after if error.retry_after is not None else min(MAX_BACKOFF, 2 ** min(attempts - 1, 8))
-        available_at = now + max(0.0, float(delay))
-        status = "retry"
-        retry_after = max(0.0, float(delay))
+    server_delay = retry_after(error)
+    if server_delay is not None:
+        delay = server_delay                 # retry_after/FLOOD_WAIT важнее локального backoff
+    elif temporary:
+        delay = min(MAX_BACKOFF, 2 ** min(int(row["attempts"]), 8))
     else:
-        available_at = None
-        status = "blocked"
-        retry_after = 0.0
-    label = _error_label(error)
+        delay = None
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute("UPDATE telegram_outbox SET attempts=?,available_at=?,lease_until=NULL,last_error=? "
-                     "WHERE transfer_id=?", (attempts, available_at, label, row["transfer_id"]))
+        conn.execute(
+            "UPDATE telegram_outbox SET attempts=attempts+1,next_attempt=?,lease_until=NULL,"
+            "last_error=?,updated_at=? WHERE id=?",
+            (None if delay is None else now + delay, _error_code(error), now, row["id"]))
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    return SendResult(status, row["transfer_id"], retry_after=retry_after, error=label)
+    return delay
 
 
-def _finish_success(conn, row, filename, is_manifest, now):
-    completed = False
-    conn.execute("BEGIN IMMEDIATE")
+def _sender(db):
+    from . import license as LIC
+    if LIC.is_blocked(db):
+        raise TgError("Лицензия заблокирована.", status=403, code="license_locked")
+    token = db.get_setting("tg_token", "")
+    api = TgApi(token, db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
+
+    def send(chat_id, filename, payload):
+        return api.document(chat_id, payload, filename, caption="")
+    return send
+
+
+def flush(db, chat_id=None, sender=None, limiter=None, max_documents=20, now=None, force=False):
+    """Последовательно отправить документы головы очереди; сбой не пропускает её."""
+    if not _FLUSH_LOCK.acquire(blocking=False):
+        return {"sent": 0, "transfers": 0, "pending": None, "busy": True, "error": ""}
     try:
-        if is_manifest:
-            conn.execute("UPDATE telegram_outbox SET manifest_sent=1,next_part=1,attempts=0,"
-                         "available_at=0,lease_until=NULL,last_error='' WHERE transfer_id=?",
-                         (row["transfer_id"],))
-        else:
-            next_part = int(row["next_part"]) + 1
-            completed = next_part > int(row["parts_count"])
-            if completed:
-                conn.execute("INSERT INTO telegram_completed(transfer_id,kind,node_id,upload_id,size,sha256,"
-                             "parts_count,completed_at) VALUES (?,?,?,?,?,?,?,?)",
-                             (row["transfer_id"], row["kind"], row["node_id"], row["upload_id"],
-                              row["size"], row["sha256"], row["parts_count"], now))
-                conn.execute("DELETE FROM telegram_outbox WHERE transfer_id=?", (row["transfer_id"],))
-            else:
-                conn.execute("UPDATE telegram_outbox SET next_part=?,attempts=0,available_at=0,"
-                             "lease_until=NULL,last_error='' WHERE transfer_id=?",
-                             (next_part, row["transfer_id"]))
-        conn.execute("INSERT INTO telegram_send_log(sent_at) VALUES (?)", (now,))
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    return SendResult("sent", row["transfer_id"], filename, completed)
-
-
-def send_next(conn, send_document, now=None, force=False):
-    """Отправить не более одного документа с учётом rate limit и retry_after."""
-    install(conn)
-    now = time.time() if now is None else float(now)
-    delay = _rate_delay(conn, now)
-    if delay > 0:
-        return SendResult("waiting", retry_after=delay)
-    row = _claim(conn, now, force)
-    if row is None:
-        return SendResult("empty")
-    raw = bytes(row["payload"])
-    if len(raw) != int(row["size"]) or hashlib.sha256(raw).hexdigest() != row["sha256"]:
-        error = TelegramError("Локальная Telegram-очередь повреждена.", code="outbox_corrupted")
-        return _finish_failure(conn, row, error, now)
-    is_manifest = not bool(row["manifest_sent"])
-    if is_manifest:
-        transfer = create_transfer(row["kind"], row["node_id"], row["upload_id"], raw, row["transfer_id"])
-        filename = transfer.manifest_name
-        document = transfer.manifest_bytes
-    else:
-        part_no = int(row["next_part"])
-        filename = part_name(row["transfer_id"], part_no)
-        start = (part_no - 1) * PART_SIZE
-        document = raw[start:start + PART_SIZE]
-    try:
-        send_document(filename, document)
-    except TelegramError as error:
-        return _finish_failure(conn, row, error, now)
-    return _finish_success(conn, row, filename, is_manifest, now)
-
-
-class BotSender:
-    """Адаптер существующего ``TgApi.document`` без caption и plaintext."""
-
-    def __init__(self, api, chat_id):
-        self.api = api
-        self.chat_id = chat_id
-
-    def __call__(self, filename, document):
-        try:
-            return self.api.document(self.chat_id, document, filename, caption="")
-        except tg_api.TgError as error:
-            raise TelegramError(str(error), status=error.status, code=error.code,
-                                retry_after=error.retry_after) from None
-
-
-def receive_manifest(conn, transfer_id, value, now=None):
-    transfer_id = _uuid(transfer_id, "transfer_id")
-    manifest = parse_manifest(value, transfer_id)
-    now = time.time() if now is None else float(now)
-    install(conn)
-    cleanup(conn, now)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?", (transfer_id,)).fetchone()
-        if row is not None:
-            if not _same_metadata(row, manifest):
-                raise TelegramError("transfer_id повторён с другим manifest.", status=409,
-                                    code="manifest_conflict")
-            conn.commit()
-            return "duplicate"
-        duplicate = conn.execute("SELECT * FROM telegram_incoming WHERE kind=? AND node_id=? AND upload_id=?",
-                                 (manifest["kind"], manifest["node_id"], manifest["upload_id"])).fetchone()
-        if duplicate is not None:
-            if not _same_metadata(duplicate, manifest):
-                raise TelegramError("upload_id повторён с другим manifest.", status=409,
-                                    code="manifest_conflict")
-            conn.commit()
-            return "duplicate"
-        conn.execute("INSERT INTO telegram_incoming(transfer_id,kind,node_id,upload_id,size,sha256,parts_count,"
-                     "created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                     (transfer_id, manifest["kind"], manifest["node_id"], manifest["upload_id"],
-                      manifest["size"], manifest["sha256"], manifest["parts"], now, now + PART_TTL))
-        conn.commit()
-        return "created"
-    except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
-
-
-def _expected_part_size(row, part_no):
-    count = int(row["parts_count"])
-    if part_no < count:
-        return PART_SIZE
-    return int(row["size"]) - PART_SIZE * (count - 1)
-
-
-def receive_part(conn, transfer_id, part_no, data, now=None):
-    transfer_id = _uuid(transfer_id, "transfer_id")
-    if isinstance(part_no, bool) or not isinstance(part_no, int):
-        raise TelegramError("Некорректный номер части.", code="invalid_part")
-    if not isinstance(data, (bytes, bytearray, memoryview)):
-        raise TelegramError("Часть должна быть байтовой строкой.", code="invalid_part")
-    raw = bytes(data)
-    now = time.time() if now is None else float(now)
-    install(conn)
-    cleanup(conn, now)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?", (transfer_id,)).fetchone()
-        if row is None:
-            raise TelegramError("Manifest для части не найден.", status=409, code="manifest_required")
-        if row["state"] == "applied":
-            conn.commit()
-            return "applied"
-        if not 1 <= part_no <= int(row["parts_count"]):
-            raise TelegramError("Неожиданный номер части.", code="invalid_part")
-        if len(raw) != _expected_part_size(row, part_no):
-            raise TelegramError("Размер части не соответствует manifest.", code="invalid_part")
-        previous = conn.execute("SELECT data FROM telegram_parts WHERE transfer_id=? AND part_no=?",
-                                (transfer_id, part_no)).fetchone()
-        if previous is not None:
-            if bytes(previous["data"]) != raw:
-                raise TelegramError("Часть повторена с другим содержимым.", status=409, code="part_conflict")
-            conn.commit()
-            return "duplicate"
-        conn.execute("INSERT INTO telegram_parts(transfer_id,part_no,data,received_at) VALUES (?,?,?,?)",
-                     (transfer_id, part_no, sqlite3.Binary(raw), now))
-        conn.commit()
-        return "created"
-    except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
-
-
-def _verified_blob(conn, row):
-    transfer_id = row["transfer_id"]
-    parts = conn.execute("SELECT part_no,data FROM telegram_parts WHERE transfer_id=? ORDER BY part_no",
-                         (transfer_id,)).fetchall()
-    expected = int(row["parts_count"])
-    if len(parts) != expected or [int(part["part_no"]) for part in parts] != list(range(1, expected + 1)):
-        raise TelegramError("Набор частей неполный.", status=409, code="incomplete_transfer")
-    for part in parts:
-        if len(bytes(part["data"])) != _expected_part_size(row, int(part["part_no"])):
-            raise TelegramError("Часть повреждена.", code="invalid_part")
-    raw = b"".join(bytes(part["data"]) for part in parts)
-    if len(raw) != int(row["size"]) or hashlib.sha256(raw).hexdigest() != row["sha256"]:
-        raise TelegramError("Собранный объект не прошёл проверку SHA-256.", code="integrity_failed")
-    return raw
-
-
-def assemble(conn, transfer_id):
-    """Вернуть bytes только после полной проверки; состояние не меняется."""
-    transfer_id = _uuid(transfer_id, "transfer_id")
-    install(conn)
-    row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?", (transfer_id,)).fetchone()
-    if row is None:
-        raise TelegramError("Transfer не найден.", status=404, code="not_found")
-    if row["state"] == "applied":
-        raise TelegramError("Transfer уже применён.", status=409, code="already_applied")
-    return _verified_blob(conn, row)
-
-
-def apply_incoming(conn, transfer_id, apply_callback, now=None):
-    """Атомарно применить проверенный объект и удалить его части.
-
-    Callback получает ``(blob, manifest)`` и выполняется в той же SQLite-транзакции.
-    Он должен проверять v2/eid/q и применять прикладной формат обычным кодом sync.py.
-    """
-    transfer_id = _uuid(transfer_id, "transfer_id")
-    now = time.time() if now is None else float(now)
-    install(conn)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute("SELECT * FROM telegram_incoming WHERE transfer_id=?", (transfer_id,)).fetchone()
-        if row is None:
-            raise TelegramError("Transfer не найден.", status=404, code="not_found")
-        if row["state"] == "applied":
-            conn.commit()
-            return None
-        raw = _verified_blob(conn, row)
-        manifest = _metadata(row)
-        apply_callback(raw, manifest)
-        conn.execute("UPDATE telegram_incoming SET state='applied',applied_at=? WHERE transfer_id=?",
-                     (now, transfer_id))
-        conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (transfer_id,))
-        conn.commit()
-        return manifest
-    except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
-
-
-def cleanup(conn, now=None):
-    """Удалить просроченные неполные части и старые технические отметки."""
-    now = time.time() if now is None else float(now)
-    install(conn)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        rows = conn.execute("SELECT transfer_id FROM telegram_incoming "
-                            "WHERE state='collecting' AND expires_at<=?", (now,)).fetchall()
-        for row in rows:
-            conn.execute("DELETE FROM telegram_parts WHERE transfer_id=?", (row["transfer_id"],))
-            conn.execute("DELETE FROM telegram_incoming WHERE transfer_id=?", (row["transfer_id"],))
-        conn.execute("DELETE FROM telegram_incoming WHERE state='applied' AND applied_at<=?",
-                     (now - RECEIVED_RETENTION,))
-        conn.execute("DELETE FROM telegram_completed WHERE completed_at<=?", (now - RECEIVED_RETENTION,))
-        conn.execute("DELETE FROM telegram_send_log WHERE sent_at<=?", (now - RATE_WINDOW,))
-        conn.commit()
-        return len(rows)
-    except BaseException:
-        conn.rollback()
-        raise
+        install(db.conn)
+        chat_id = str(chat_id if chat_id is not None else db.get_setting("tg_sync_chat_id", "")).strip()
+        if not chat_id:
+            raise TelegramError("Не настроен приватный чат Telegram-резерва.", "not_configured")
+        sender = sender or _sender(db)
+        limiter = limiter or DocumentRateLimiter(db, chat_id)
+        out = {"sent": 0, "transfers": 0, "pending": 0, "busy": False,
+               "error": "", "retry_after": None}
+        for _ in range(max(0, int(max_documents))):
+            current = time.time() if now is None else float(now)
+            row = _claim(db.conn, current, force)
+            if row is None:
+                break
+            try:
+                transfer = _transfer(row)
+                name, payload = transfer.document(int(row["next_document"]))
+                limiter.wait()
+                sender(chat_id, name, payload)
+            except (TgError, TelegramError, OSError, sqlite3.Error) as error:
+                delay = _failure(db.conn, row, error, current)
+                out["error"] = _error_code(error)
+                out["retry_after"] = delay
+                break
+            complete = int(row["next_document"]) + 1 >= transfer.document_count
+            db.conn.execute("BEGIN IMMEDIATE")
+            try:
+                if complete:
+                    db.conn.execute(
+                        "INSERT INTO telegram_completed(transfer_id,kind,node_id,upload_id,size,sha256,parts,"
+                        "manifest,completed_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (transfer.transfer_id, transfer.kind, transfer.node_id, transfer.upload_id,
+                         transfer.size, transfer.sha256, transfer.parts, transfer.manifest_bytes, current))
+                    db.conn.execute("DELETE FROM telegram_outbox WHERE id=?", (row["id"],))
+                else:
+                    db.conn.execute(
+                        "UPDATE telegram_outbox SET next_document=next_document+1,attempts=attempts+1,"
+                        "lease_until=NULL,next_attempt=0,last_error='',updated_at=? WHERE id=?",
+                        (current, row["id"]))
+                db.conn.commit()
+            except BaseException:
+                db.conn.rollback()
+                raise
+            out["sent"] += 1
+            if complete:
+                out["transfers"] += 1
+            # Постоянный ``now`` используется только тестами; в production время реальное.
+        out["pending"] = db.conn.execute("SELECT COUNT(*) FROM telegram_outbox").fetchone()[0]
+        return out
+    finally:
+        _FLUSH_LOCK.release()

@@ -1,329 +1,400 @@
-"""Telegram-ядро: точные bytes, persistent outbox и защищённая сборка."""
+"""Telegram manifest/chunks, persistent outbox и pacing; внешняя сеть не используется."""
 import hashlib
 import json
 import sqlite3
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
 from courtmon import telegram_sync as ts
-from courtmon import tg_api
-
-UPLOAD = "11111111-1111-4111-8111-111111111111"
-TRANSFER = "22222222-2222-4222-8222-222222222222"
+from courtmon.db import Database
+from courtmon.tg_api import TgApi, TgError
 
 
-@pytest.fixture(autouse=True)
-def small_parts(monkeypatch):
-    monkeypatch.setattr(ts, "PART_SIZE", 8)
+class Clock:
+    def __init__(self, value=1000.0):
+        self.value = float(value)
+        self.sleeps = []
+
+    def __call__(self):
+        return self.value
+
+    def sleep(self, delay):
+        assert delay > 0
+        self.sleeps.append(delay)
+        self.value += delay
 
 
-@pytest.fixture()
-def conn():
-    connection = sqlite3.connect(":memory:")
-    connection.row_factory = sqlite3.Row
-    yield connection
-    connection.close()
+def transfer(payload=b"encrypted", kind="snapshot", upload=None, transfer_id=None):
+    return ts.make_transfer(kind, "pc-node", upload or str(uuid.uuid4()), payload, transfer_id)
 
 
-def _enqueue(conn, payload=b"abcdefghijklmnopqrst", upload=UPLOAD, transfer=TRANSFER, now=0):
-    return ts.enqueue(conn, "snapshot", "pc-node", upload, payload, transfer, now=now)
-
-
-def _send_all(conn, documents, start=0):
-    now = start
-    while ts.pending(conn):
-        now += 1
-        result = ts.send_next(conn, lambda name, data: documents.append((name, data)), now=now)
-        assert result.status == "sent", result
-    return now
-
-
-def test_manifest_chunking_names_and_hash(conn):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, b"abcdefghijklmnopqrst", TRANSFER)
-    assert transfer.manifest == {
-        "v": 2, "kind": "snapshot", "node_id": "pc-node", "upload_id": UPLOAD,
-        "size": 20, "sha256": hashlib.sha256(b"abcdefghijklmnopqrst").hexdigest(), "parts": 3,
+def test_exact_manifest_parts_and_repeated_document_bytes(monkeypatch):
+    monkeypatch.setattr(ts, "PART_SIZE", 4)
+    monkeypatch.setattr(ts, "MAX_OBJECT_BYTES", 16)
+    item = transfer(b"0123456789", transfer_id=str(uuid.uuid4()).upper())
+    assert item.parts == 3 and item.document_count == 4
+    assert item.manifest == {
+        "v": 2, "kind": "snapshot", "node_id": "pc-node", "upload_id": item.upload_id,
+        "size": 10, "sha256": hashlib.sha256(b"0123456789").hexdigest(), "parts": 3,
     }
-    assert [len(part) for part in transfer.parts] == [8, 8, 4]
-    assert b"".join(transfer.parts) == b"abcdefghijklmnopqrst"
-    assert transfer.manifest_name == f"courtmon-{TRANSFER}.json"
-    assert transfer.part_name(3) == f"courtmon-{TRANSFER}-0003.bin"
-    assert ts.transfer_id_from_name(transfer.manifest_name) == TRANSFER
-    assert ts.transfer_id_from_name(transfer.part_name(1)) == TRANSFER
-    assert ts.parse_manifest(transfer.manifest_bytes, TRANSFER) == transfer.manifest
+    name, manifest = item.document(0)
+    assert name == f"courtmon-{item.transfer_id}.json"
+    assert ts.parse_manifest(manifest, item.transfer_id) == item.manifest
+    assert [item.document(i) for i in range(4)] == [item.document(i) for i in range(4)]
+    assert [item.document(i)[1] for i in range(1, 4)] == [b"0123", b"4567", b"89"]
+    assert item.document(2)[0].endswith("-0002.bin")
+    assert "0123456789" not in repr(item)
 
 
-def test_manifest_rejects_extra_fields_bad_parts_and_oversize():
-    transfer = ts.create_transfer("journal", "phone", UPLOAD, b"ciphertext", TRANSFER)
-    bad = dict(transfer.manifest, plaintext="case name")
-    with pytest.raises(ts.TelegramError) as caught:
-        ts.parse_manifest(bad)
-    assert caught.value.code == "invalid_manifest"
-    bad = dict(transfer.manifest, parts=1)
+def test_manifest_rejects_unknown_fields_bad_numbers_node_and_ids(monkeypatch):
+    item = transfer()
+    good = item.manifest
+    bad_values = [
+        {"extra": 1}, {"v": 1}, {"v": True}, {"kind": "text"}, {"node_id": "bad node"},
+        {"upload_id": "not-uuid"}, {"size": 0}, {"size": True}, {"parts": 0},
+        {"parts": 2}, {"sha256": "AB" * 32}, {"sha256": "x"},
+    ]
+    for patch in bad_values:
+        value = dict(good)
+        value.update(patch)
+        with pytest.raises(ts.TelegramError):
+            ts.parse_manifest(json.dumps(value).encode())
+    value = dict(good)
+    value.pop("size")
     with pytest.raises(ts.TelegramError):
-        ts.parse_manifest(bad)
+        ts.parse_manifest(json.dumps(value).encode())
+    with pytest.raises(ts.TelegramError):
+        ts.parse_manifest(b"not-json")
+
+
+def test_object_limits_and_command_identifier(monkeypatch):
+    monkeypatch.setattr(ts, "MAX_OBJECT_BYTES", 4)
     with pytest.raises(ts.TelegramError) as caught:
-        ts.create_transfer("snapshot", "pc-node", UPLOAD, b"")
+        transfer(b"12345")
     assert caught.value.code == "payload_too_large"
     with pytest.raises(ts.TelegramError):
-        ts.transfer_id_from_name("../courtmon-not-a-transfer.json")
-
-
-def test_enqueue_survives_restart_and_reuses_upload(tmp_path):
-    path = tmp_path / "telegram.db"
-    first = sqlite3.connect(path)
-    first.row_factory = sqlite3.Row
-    transfer_id = _enqueue(first)
-    assert _enqueue(first) == transfer_id
-    assert ts.pending(first) == 1
-    first.close()
-    second = sqlite3.connect(path)
-    second.row_factory = sqlite3.Row
-    assert ts.pending(second) == 1
-    documents = []
-    result = ts.send_next(second, lambda name, data: documents.append((name, data)), now=1)
-    assert result.status == "sent" and documents[0][0] == f"courtmon-{TRANSFER}.json"
-    row = second.execute("SELECT payload,manifest_sent FROM telegram_outbox").fetchone()
-    assert bytes(row["payload"]) == b"abcdefghijklmnopqrst" and row["manifest_sent"] == 1
-    with pytest.raises(ts.TelegramError) as caught:
-        ts.enqueue(second, "snapshot", "pc-node", UPLOAD, b"different", TRANSFER)
-    assert caught.value.code == "idempotency_conflict"
-    second.close()
-
-
-def test_outbox_sends_manifest_then_exact_parts_and_completed_is_idempotent(conn):
-    documents = []
-    _enqueue(conn)
-    _send_all(conn, documents)
-    assert [name for name, _ in documents] == [
-        f"courtmon-{TRANSFER}.json",
-        f"courtmon-{TRANSFER}-0001.bin",
-        f"courtmon-{TRANSFER}-0002.bin",
-        f"courtmon-{TRANSFER}-0003.bin",
-    ]
-    assert json.loads(documents[0][1])["upload_id"] == UPLOAD
-    assert b"".join(data for _, data in documents[1:]) == b"abcdefghijklmnopqrst"
-    assert ts.pending(conn) == 0
-    assert conn.execute("SELECT COUNT(*) FROM telegram_completed").fetchone()[0] == 1
-    assert _enqueue(conn) == TRANSFER
-    assert ts.pending(conn) == 0
-
-
-def test_restart_resumes_after_manifest_without_repeating_it(tmp_path):
-    path = tmp_path / "telegram.db"
-    first = sqlite3.connect(path)
-    first.row_factory = sqlite3.Row
-    _enqueue(first)
-    documents = []
-    assert ts.send_next(first, lambda n, d: documents.append((n, d)), now=1).status == "sent"
-    first.close()
-    second = sqlite3.connect(path)
-    second.row_factory = sqlite3.Row
-    result = ts.send_next(second, lambda n, d: documents.append((n, d)), now=2)
-    assert result.filename == f"courtmon-{TRANSFER}-0001.bin"
-    assert [name for name, _ in documents] == [f"courtmon-{TRANSFER}.json", f"courtmon-{TRANSFER}-0001.bin"]
-    second.close()
-
-
-def test_temporary_failure_repeats_same_part_and_bytes(conn):
-    _enqueue(conn)
-    documents = []
-    ts.send_next(conn, lambda n, d: documents.append((n, d)), now=1)
-
-    def fail(_name, _data):
-        raise ts.TelegramError("network down", code="network_error")
-
-    failure = ts.send_next(conn, fail, now=2)
-    assert failure.status == "retry" and failure.retry_after == 1
-    assert ts.send_next(conn, lambda n, d: documents.append((n, d)), now=2.5).status == "empty"
-    assert ts.send_next(conn, lambda n, d: documents.append((n, d)), now=3).status == "sent"
-    assert documents[-1] == (f"courtmon-{TRANSFER}-0001.bin", b"abcdefgh")
-
-
-def test_rate_limit_is_persistent_and_429_retry_after_has_priority(conn):
-    conn.execute("PRAGMA foreign_keys=ON")
-    _enqueue(conn)
-    documents = []
-    assert ts.send_next(conn, lambda n, d: documents.append((n, d)), now=1).status == "sent"
-
-    def flood(_name, _data):
-        raise ts.TelegramError("secret-token-and-ciphertext", status=429, code="rate_limited", retry_after=17)
-
-    limited = ts.send_next(conn, flood, now=2)
-    assert limited.status == "retry" and limited.retry_after == 17
-    assert ts.send_next(conn, lambda n, d: documents.append((n, d)), now=18.9).status == "empty"
-    assert ts.send_next(conn, lambda n, d: documents.append((n, d)), now=19).status == "sent"
-    row = conn.execute("SELECT * FROM telegram_outbox").fetchone()
-    assert row["attempts"] == 0
-    assert "secret" not in row["last_error"] and "ciphertext" not in row["last_error"]
-
-
-def test_permanent_auth_failure_blocks_until_explicit_force(conn):
-    _enqueue(conn)
-
-    def denied(_name, _data):
-        raise ts.TelegramError("token must not be logged", status=401, code="auth_required")
-
-    result = ts.send_next(conn, denied, now=1)
-    assert result.status == "blocked"
-    assert ts.send_next(conn, lambda n, d: None, now=1000).status == "empty"
-    row = conn.execute("SELECT * FROM telegram_outbox").fetchone()
-    assert row["available_at"] is None and "token" not in row["last_error"]
-    documents = []
-    forced = ts.send_next(conn, lambda n, d: documents.append((n, d)), now=1001, force=True)
-    assert forced.status == "sent" and documents[0][0].endswith(".json")
-
-
-def test_one_per_second_and_twenty_per_minute(conn, monkeypatch):
-    monkeypatch.setattr(ts, "RATE_LIMIT", 2)
-    _enqueue(conn)
-    documents = []
-    sender = lambda n, d: documents.append((n, d))
-    assert ts.send_next(conn, sender, now=1).status == "sent"
-    waiting = ts.send_next(conn, sender, now=1.2)
-    assert waiting.status == "waiting" and waiting.retry_after == pytest.approx(0.8)
-    assert ts.send_next(conn, sender, now=2).status == "sent"
-    limited = ts.send_next(conn, sender, now=3)
-    assert limited.status == "waiting" and limited.retry_after == 58
-    assert len(documents) == 2
-
-
-def _receive_all(conn, payload=b"abcdefghijklmnopqrst"):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, payload, TRANSFER)
-    assert ts.receive_manifest(conn, TRANSFER, transfer.manifest_bytes, now=0) == "created"
-    for number in range(len(transfer.parts), 0, -1):
-        ts.receive_part(conn, TRANSFER, number, transfer.parts[number - 1], now=1)
-    return transfer
-
-
-def test_incoming_reverse_order_duplicate_and_atomic_apply(conn):
-    transfer = _receive_all(conn)
-    assert ts.receive_manifest(conn, TRANSFER, transfer.manifest_bytes, now=2) == "duplicate"
-    assert ts.receive_part(conn, TRANSFER, 1, transfer.parts[0], now=2) == "duplicate"
-    assert ts.assemble(conn, TRANSFER) == b"abcdefghijklmnopqrst"
-    applied = []
-    manifest = ts.apply_incoming(conn, TRANSFER, lambda blob, meta: applied.append((blob, meta)), now=3)
-    assert manifest["upload_id"] == UPLOAD and applied[0][0] == b"abcdefghijklmnopqrst"
-    assert ts.apply_incoming(conn, TRANSFER, lambda *_: pytest.fail("повторное применение"), now=4) is None
-    assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == 0
-    assert conn.execute("SELECT state FROM telegram_incoming").fetchone()[0] == "applied"
-
-
-def test_missing_part_never_calls_application(conn):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, b"abcdefghijklmnopqrst", TRANSFER)
-    ts.receive_manifest(conn, TRANSFER, transfer.manifest, now=0)
-    ts.receive_part(conn, TRANSFER, 1, transfer.parts[0], now=0)
-    ts.receive_part(conn, TRANSFER, 3, transfer.parts[2], now=0)
-    called = []
-    with pytest.raises(ts.TelegramError) as caught:
-        ts.apply_incoming(conn, TRANSFER, lambda *args: called.append(args))
-    assert caught.value.code == "incomplete_transfer" and not called
-
-
-def test_changed_duplicate_part_is_rejected_without_replacing_original(conn):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, b"abcdefghijklmnopqrst", TRANSFER)
-    ts.receive_manifest(conn, TRANSFER, transfer.manifest, now=0)
-    ts.receive_part(conn, TRANSFER, 1, transfer.parts[0], now=0)
-    with pytest.raises(ts.TelegramError) as caught:
-        ts.receive_part(conn, TRANSFER, 1, b"XXXXXXXX", now=1)
-    assert caught.value.code == "part_conflict"
-    ts.receive_part(conn, TRANSFER, 2, transfer.parts[1], now=1)
-    ts.receive_part(conn, TRANSFER, 3, transfer.parts[2], now=1)
-    assert ts.assemble(conn, TRANSFER) == b"abcdefghijklmnopqrst"
-
-
-def test_full_size_and_sha_are_checked_before_callback(conn):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, b"abcdefghijklmnopqrst", TRANSFER)
-    manifest = dict(transfer.manifest, sha256="0" * 64)
-    ts.receive_manifest(conn, TRANSFER, manifest, now=0)
-    for number, part in enumerate(transfer.parts, 1):
-        ts.receive_part(conn, TRANSFER, number, part, now=0)
-    called = []
-    with pytest.raises(ts.TelegramError) as caught:
-        ts.apply_incoming(conn, TRANSFER, lambda *args: called.append(args))
-    assert caught.value.code == "integrity_failed" and not called
-    assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == 3
-
-
-def test_unexpected_part_number_and_wrong_size_are_rejected(conn):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, b"abcdefghijklmnopqrst", TRANSFER)
-    ts.receive_manifest(conn, TRANSFER, transfer.manifest, now=0)
-    with pytest.raises(ts.TelegramError) as caught:
-        ts.receive_part(conn, TRANSFER, 4, b"1234", now=0)
-    assert caught.value.code == "invalid_part"
+        transfer(b"")
+    monkeypatch.setattr(ts, "MAX_OBJECT_BYTES", 100)
+    command_id = uuid.uuid4().hex
+    command = transfer(b"sealed-command", kind="command", upload=command_id)
+    assert command.upload_id == command_id
     with pytest.raises(ts.TelegramError):
-        ts.receive_part(conn, TRANSFER, 1, b"short", now=0)
-    orphan = str(uuid.uuid4())
+        transfer(b"sealed", upload=uuid.uuid4().hex)
+
+
+def test_assembly_dedup_missing_extra_conflict_digest_and_retention():
+    item = transfer(b"complete-ciphertext")
+    assembly = ts.Assembly(item.transfer_id, item.manifest_bytes, now=100)
+    assert assembly.add_part(1, item.payload, now=101) is True
+    assert assembly.add_part(1, item.payload, now=102) is False
+    assert assembly.add_manifest(item.manifest_bytes, now=102) is False
+    assert assembly.assemble() == item.payload
+    with pytest.raises(ts.TelegramError):
+        assembly.add_part(1, b"different-ciphertext")
+    with pytest.raises(ts.TelegramError):
+        assembly.add_part(2, b"extra")
+    with pytest.raises(ts.TelegramError):
+        assembly.add_manifest(b"{}")
+
+    incomplete = ts.Assembly(str(uuid.uuid4()), transfer().manifest_bytes, now=100)
     with pytest.raises(ts.TelegramError) as caught:
-        ts.receive_part(conn, orphan, 1, b"12345678", now=0)
-    assert caught.value.code == "manifest_required"
+        incomplete.assemble()
+    assert caught.value.code == "incomplete_transfer"
+    damaged = ts.Assembly(str(uuid.uuid4()), item.manifest_bytes, now=100)
+    damaged.add_part(1, item.payload)
+    damaged.manifest["sha256"] = "0" * 64
+    with pytest.raises(ts.TelegramError) as caught:
+        damaged.assemble()
+    assert caught.value.code == "object_mismatch"
+
+    values = {"old": incomplete, "fresh": assembly}
+    incomplete.updated_at = 100
+    assembly.updated_at = 200
+    assert ts.cleanup(values, now=100 + ts.RETENTION_SECONDS + 1) == 1
+    assert set(values) == {"fresh"}
 
 
-def test_cleanup_removes_only_expired_incomplete_transfer(conn):
-    transfer = ts.create_transfer("snapshot", "pc-node", UPLOAD, b"abcdefghijklmnopqrst", TRANSFER)
-    ts.receive_manifest(conn, TRANSFER, transfer.manifest, now=0)
-    ts.receive_part(conn, TRANSFER, 1, transfer.parts[0], now=0)
-    assert ts.cleanup(conn, now=ts.PART_TTL - 1) == 0
-    assert ts.cleanup(conn, now=ts.PART_TTL) == 1
-    assert conn.execute("SELECT COUNT(*) FROM telegram_incoming").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == 0
+def test_part_size_must_match_manifest_even_before_whole_digest():
+    item = transfer(b"1234")
+    assembly = ts.Assembly(item.transfer_id, item.manifest_bytes)
+    with pytest.raises(ts.TelegramError) as caught:
+        assembly.add_part(1, b"123")
+    assert caught.value.code == "part_mismatch"
 
 
-def test_callback_exception_rolls_back_application_and_keeps_parts(conn):
-    _receive_all(conn)
-    conn.execute("CREATE TABLE applied_marker(value TEXT)")
-    conn.commit()
+def test_rate_limiter_one_per_second_twenty_per_minute_and_persistent_history(tmp_path):
+    clock = Clock()
+    limiter = ts.DocumentRateLimiter(clock=clock, sleep=clock.sleep)
+    for _ in range(22):
+        limiter.wait()
+    times = list(limiter.events)
+    assert all(b - a >= 1 for a, b in zip(times, times[1:]))
+    assert len([t for t in times if clock.value - t < 60]) <= 20
+    assert max(clock.sleeps) >= 40
 
-    def fail(_blob, _manifest):
-        conn.execute("INSERT INTO applied_marker(value) VALUES ('must rollback')")
-        raise RuntimeError("application failed")
-
-    with pytest.raises(RuntimeError):
-        ts.apply_incoming(conn, TRANSFER, fail, now=2)
-    assert conn.execute("SELECT COUNT(*) FROM applied_marker").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == 3
-    assert ts.assemble(conn, TRANSFER) == b"abcdefghijklmnopqrst"
-
-
-def test_corrupted_outbox_is_blocked_without_network(conn):
-    _enqueue(conn)
-    conn.execute("UPDATE telegram_outbox SET payload=?", (sqlite3.Binary(b"corrupted"),))
-    conn.commit()
-    called = []
-    result = ts.send_next(conn, lambda *args: called.append(args), now=1)
-    assert result.status == "blocked" and result.error == "outbox_corrupted"
-    assert not called
+    db = Database(tmp_path / "rate.db")
+    try:
+        ts.install(db.conn)
+        clock = Clock()
+        first = ts.DocumentRateLimiter(db, "private-chat", clock, clock.sleep)
+        for _ in range(20):
+            first.wait()
+        second = ts.DocumentRateLimiter(db, "private-chat", clock, clock.sleep)
+        second.wait()
+        assert clock.value >= 1060
+        assert db.conn.execute("SELECT COUNT(*) FROM telegram_send_times").fetchone()[0] <= 20
+    finally:
+        db.conn.close()
 
 
-def test_tg_api_preserves_status_and_retry_after_and_bot_sender_maps_it():
-    class Response:
-        status_code = 429
+def test_outbox_survives_restart_and_resumes_same_documents(tmp_path):
+    path = tmp_path / "outbox.db"
+    db = Database(path)
+    item = transfer()
+    assert ts.enqueue(db, item, now=10) is True
+    assert ts.enqueue(db, item, now=11) is False
+    sent = []
+    clock = Clock()
+    limiter = ts.DocumentRateLimiter(clock=clock, sleep=clock.sleep)
+    first = ts.flush(db, "private", lambda chat, name, data: sent.append((chat, name, data)),
+                     limiter, max_documents=1, now=20)
+    assert first["sent"] == 1 and first["pending"] == 1
+    assert db.conn.execute("SELECT next_document FROM telegram_outbox").fetchone()[0] == 1
+    db.conn.close()
 
-        @staticmethod
-        def json():
-            return {"ok": False, "description": "Too Many Requests", "parameters": {"retry_after": 23}}
+    reopened = Database(path)
+    try:
+        result = ts.flush(reopened, "private", lambda chat, name, data: sent.append((chat, name, data)),
+                          limiter, max_documents=1, now=30)
+        assert result["sent"] == 1 and result["transfers"] == 1 and result["pending"] == 0
+        assert sent[0][1:] == item.document(0) and sent[1][1:] == item.document(1)
+    finally:
+        reopened.conn.close()
 
-    class Session:
-        @staticmethod
-        def post(*_args, **_kwargs):
-            return Response()
 
-    api = tg_api.TgApi.__new__(tg_api.TgApi)
-    api.token = "123456:abcdefghijklmnopqrstuvwx"
-    api.base = "https://api.telegram.org"
-    api.s = Session()
-    with pytest.raises(tg_api.TgError) as caught:
+def test_lost_http_ack_repeats_same_name_and_bytes(tmp_path):
+    db = Database(tmp_path / "lost.db")
+    item = transfer()
+    ts.enqueue(db, item, now=1)
+    sent = []
+    fail = [True]
+
+    def sender(_chat, name, data):
+        sent.append((name, data))
+        if fail and fail.pop(0):
+            raise TgError("timeout after Telegram commit", code="network_error")
+
+    clock = Clock()
+    limiter = ts.DocumentRateLimiter(clock=clock, sleep=clock.sleep)
+    failed = ts.flush(db, "private", sender, limiter, now=100)
+    assert failed["error"] == "network_error" and failed["pending"] == 1
+    recovered = ts.flush(db, "private", sender, limiter, max_documents=1, now=101)
+    assert recovered["sent"] == 1
+    assert sent[0] == sent[1] == item.document(0)
+    db.conn.close()
+
+
+def test_retry_after_and_flood_wait_block_head_without_tight_retry(tmp_path):
+    db = Database(tmp_path / "retry.db")
+    first, second = transfer(), transfer()
+    ts.enqueue(db, first, now=1)
+    ts.enqueue(db, second, now=2)
+    calls = []
+
+    def limited(_chat, name, _data):
+        calls.append(name)
+        raise TgError("Too Many Requests", status=429, code="rate_limited", retry_after=17)
+
+    clock = Clock()
+    limiter = ts.DocumentRateLimiter(clock=clock, sleep=clock.sleep)
+    result = ts.flush(db, "private", limited, limiter, now=100)
+    assert result["error"] == "rate_limited" and result["retry_after"] == 17
+    row = db.conn.execute("SELECT next_attempt,next_document FROM telegram_outbox ORDER BY id").fetchone()
+    assert tuple(row) == (117, 0)
+    assert ts.flush(db, "private", limited, limiter, now=116)["sent"] == 0
+    assert len(calls) == 1 and second.upload_id not in calls[0]
+    assert ts.retry_after(TgError("FLOOD_WAIT_9")) == 9
+    db.conn.close()
+
+
+def test_order_is_strict_and_permanent_error_does_not_skip_head(tmp_path):
+    db = Database(tmp_path / "order.db")
+    first, second = transfer(), transfer()
+    ts.enqueue(db, first, now=1)
+    ts.enqueue(db, second, now=2)
+    sent = []
+    clock = Clock()
+    ts.flush(db, "private", lambda _chat, name, data: sent.append((name, data)),
+             ts.DocumentRateLimiter(clock=clock, sleep=clock.sleep), now=100)
+    assert sent == [first.document(0), first.document(1), second.document(0), second.document(1)]
+
+    ts.enqueue(db, transfer(), now=3)
+    denied = ts.flush(db, "private", lambda *_args: (_ for _ in ()).throw(
+        TgError("Unauthorized", status=401, code="unauthorized")), now=200)
+    assert denied["error"] == "unauthorized" and denied["retry_after"] is None
+    row = db.conn.execute("SELECT next_attempt,next_document FROM telegram_outbox").fetchone()
+    assert row["next_attempt"] is None and row["next_document"] == 0
+    assert ts.flush(db, "private", lambda *_args: None, now=1000)["sent"] == 0
+    db.conn.close()
+
+
+def test_bot_api_exposes_retry_after_without_leaking_token():
+    token = "123456:" + "a" * 20
+    api = TgApi(token, api_base="https://telegram.test")
+    response = SimpleNamespace(status_code=429, json=lambda: {
+        "ok": False, "description": "Too Many Requests", "parameters": {"retry_after": 23},
+    })
+    api.s = SimpleNamespace(post=lambda *_args, **_kwargs: response)
+    with pytest.raises(TgError) as caught:
+        api.call("sendDocument", chat_id="private")
+    assert caught.value.status == 429 and caught.value.retry_after == 23
+    assert caught.value.code == "rate_limited" and ts.retry_after(caught.value) == 23
+    assert token not in str(caught.value)
+
+
+def test_completed_transfer_is_not_enqueued_again(tmp_path):
+    db = Database(tmp_path / "completed.db")
+    item = transfer()
+    try:
+        assert ts.enqueue(db, item, now=1) is True
+        clock = Clock()
+        result = ts.flush(db, "private", lambda *_args: None,
+                          ts.DocumentRateLimiter(clock=clock, sleep=clock.sleep), now=2)
+        assert result["transfers"] == 1 and result["pending"] == 0
+        assert db.conn.execute("SELECT COUNT(*) FROM telegram_completed").fetchone()[0] == 1
+        assert ts.enqueue(db, item, now=3) is False
+        assert db.conn.execute("SELECT COUNT(*) FROM telegram_outbox").fetchone()[0] == 0
+        changed = ts.make_transfer(item.kind, item.node_id, item.upload_id, b"changed", item.transfer_id)
+        with pytest.raises(ts.TelegramError) as caught:
+            ts.enqueue(db, changed, now=4)
+        assert caught.value.code == "idempotency_conflict"
+    finally:
+        db.conn.close()
+
+
+def test_persistent_incoming_reverse_order_restart_and_idempotent_apply(tmp_path, monkeypatch):
+    monkeypatch.setattr(ts, "PART_SIZE", 4)
+    monkeypatch.setattr(ts, "MAX_OBJECT_BYTES", 16)
+    path = tmp_path / "incoming.db"
+    item = transfer(b"0123456789")
+    conn = sqlite3.connect(path)
+    ts.install(conn)
+    assert ts.receive_manifest(conn, item.transfer_id, item.manifest_bytes, now=1) == "created"
+    assert ts.receive_manifest(conn, item.transfer_id, item.manifest_bytes, now=2) == "duplicate"
+    for index in range(item.parts, 0, -1):
+        assert ts.receive_part(conn, item.transfer_id, index, item.document(index)[1], now=3) == "created"
+    assert ts.receive_part(conn, item.transfer_id, 1, item.document(1)[1], now=4) == "duplicate"
+    conn.close()
+
+    conn = sqlite3.connect(path)
+    ts.install(conn)
+    try:
+        assert ts.assemble_incoming(conn, item.transfer_id) == item.payload
+        conn.execute("CREATE TABLE applied_marker(value TEXT)")
+        conn.commit()
+        applied = []
+        manifest = ts.apply_incoming(
+            conn, item.transfer_id,
+            lambda raw, meta: (conn.execute("INSERT INTO applied_marker(value) VALUES(?)", (meta["upload_id"],)),
+                               applied.append(raw)), now=5)
+        assert manifest == item.manifest and applied == [item.payload]
+        assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM applied_marker").fetchone()[0] == 1
+        assert ts.apply_incoming(conn, item.transfer_id,
+                                 lambda *_: pytest.fail("повторное применение"), now=6) is None
+        with pytest.raises(ts.TelegramError) as caught:
+            ts.assemble_incoming(conn, item.transfer_id)
+        assert caught.value.code == "already_applied"
+    finally:
+        conn.close()
+
+
+def test_persistent_incoming_rejects_conflicts_missing_and_bad_digest(tmp_path, monkeypatch):
+    monkeypatch.setattr(ts, "PART_SIZE", 4)
+    monkeypatch.setattr(ts, "MAX_OBJECT_BYTES", 16)
+    conn = sqlite3.connect(tmp_path / "incoming-errors.db")
+    ts.install(conn)
+    item = transfer(b"0123456789")
+    try:
+        ts.receive_manifest(conn, item.transfer_id, item.manifest_bytes, now=1)
+        changed_manifest = json.dumps(item.manifest, ensure_ascii=False, indent=2).encode()
+        with pytest.raises(ts.TelegramError) as caught:
+            ts.receive_manifest(conn, item.transfer_id, changed_manifest, now=2)
+        assert caught.value.code == "manifest_conflict"
+        with pytest.raises(ts.TelegramError):
+            ts.receive_part(conn, item.transfer_id, item.parts + 1, b"extra", now=2)
+        with pytest.raises(ts.TelegramError):
+            ts.receive_part(conn, item.transfer_id, 1, b"bad", now=2)
+        ts.receive_part(conn, item.transfer_id, 1, item.document(1)[1], now=2)
+        with pytest.raises(ts.TelegramError) as caught:
+            ts.receive_part(conn, item.transfer_id, 1, b"XXXX", now=3)
+        assert caught.value.code == "part_conflict"
+        called = []
+        with pytest.raises(ts.TelegramError) as caught:
+            ts.apply_incoming(conn, item.transfer_id, lambda *args: called.append(args), now=4)
+        assert caught.value.code == "incomplete_transfer" and not called
+
+        bad = dict(item.manifest, sha256="0" * 64)
+        other = transfer(b"abcdefghij", upload=str(uuid.uuid4()), transfer_id=str(uuid.uuid4()))
+        bad["upload_id"] = other.upload_id
+        bad["sha256"] = "0" * 64
+        raw = json.dumps(bad, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        other_id = other.transfer_id
+        ts.receive_manifest(conn, other_id, raw, now=5)
+        for index in range(1, other.parts + 1):
+            ts.receive_part(conn, other_id, index, other.document(index)[1], now=5)
+        with pytest.raises(ts.TelegramError) as caught:
+            ts.apply_incoming(conn, other_id, lambda *args: called.append(args), now=6)
+        assert caught.value.code == "object_mismatch" and not called
+    finally:
+        conn.close()
+
+
+def test_persistent_cleanup_ttl_and_callback_rollback(tmp_path, monkeypatch):
+    monkeypatch.setattr(ts, "PART_SIZE", 4)
+    monkeypatch.setattr(ts, "MAX_OBJECT_BYTES", 16)
+    conn = sqlite3.connect(tmp_path / "incoming-ttl.db")
+    ts.install(conn)
+    item = transfer(b"0123456789")
+    try:
+        ts.receive_manifest(conn, item.transfer_id, item.manifest_bytes, now=100)
+        ts.receive_part(conn, item.transfer_id, 1, item.document(1)[1], now=200)
+        assert ts.cleanup_incoming(conn, now=200 + ts.RETENTION_SECONDS - 1) == 0
+        assert ts.cleanup_incoming(conn, now=200 + ts.RETENTION_SECONDS) == 1
+        assert conn.execute("SELECT COUNT(*) FROM telegram_incoming").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == 0
+
+        ts.receive_manifest(conn, item.transfer_id, item.manifest_bytes, now=1000)
+        for index in range(1, item.parts + 1):
+            ts.receive_part(conn, item.transfer_id, index, item.document(index)[1], now=1001)
+        conn.execute("CREATE TABLE rollback_marker(value TEXT)")
+        conn.commit()
+
+        def fail(_raw, _manifest):
+            conn.execute("INSERT INTO rollback_marker(value) VALUES('must rollback')")
+            raise RuntimeError("application failed")
+
+        with pytest.raises(RuntimeError):
+            ts.apply_incoming(conn, item.transfer_id, fail, now=1002)
+        assert conn.execute("SELECT COUNT(*) FROM rollback_marker").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM telegram_parts").fetchone()[0] == item.parts
+        assert ts.assemble_incoming(conn, item.transfer_id) == item.payload
+    finally:
+        conn.close()
+
+
+def test_bot_api_maps_permanent_status_without_exposing_description():
+    api = TgApi.__new__(TgApi)
+    api.token = "123456:" + "a" * 20
+    api.base = "https://telegram.test"
+    response = SimpleNamespace(status_code=401, json=lambda: {
+        "ok": False, "description": "Unauthorized " + api.token,
+    })
+    api.s = SimpleNamespace(post=lambda *_args, **_kwargs: response)
+    with pytest.raises(TgError) as caught:
         api.call("sendDocument")
-    assert caught.value.status == 429
-    assert caught.value.code == "rate_limited"
-    assert caught.value.retry_after == 23
-
-    class DeniedApi:
-        @staticmethod
-        def document(*_args, **_kwargs):
-            raise caught.value
-
-    with pytest.raises(ts.TelegramError) as mapped:
-        ts.BotSender(DeniedApi(), 123)("file.bin", b"ciphertext")
-    assert mapped.value.status == 429 and mapped.value.retry_after == 23
+    assert caught.value.status == 401 and caught.value.code == "auth_required"
+    assert caught.value.retry_after is None
+    assert api.token not in caught.value.description
