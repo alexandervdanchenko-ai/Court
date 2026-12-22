@@ -3,6 +3,7 @@ package ru.danchenko.courtmonitor.core
 import java.io.IOException
 import java.time.Instant
 import java.util.ArrayDeque
+import java.util.Base64
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertArrayEquals
@@ -37,7 +38,7 @@ class RelayActivationFlowTest {
         assertEquals(WIFI_TOKEN, saved.wifiPairToken)
         assertEquals(1, storage.writes)
         assertEquals(1, clockCalls)
-        assertEquals(listOf("/api/activate"), transport.calls)
+        assertEquals(listOf("/root/api/activate"), transport.calls)
 
         val restoredStore = EncryptedPairingStore(storage, cipher)
         val restored = restoredStore.load()!!
@@ -73,7 +74,7 @@ class RelayActivationFlowTest {
         assertEquals(WIFI_TOKEN, refreshed.wifiPairToken)
         assertEquals(1, storage.writes)
         assertEquals(1, clockCalls)
-        assertEquals(listOf("/api/license"), transport.calls)
+        assertEquals(listOf("/root/api/license"), transport.calls)
         assertNull(EncryptedPairingStore(storage, cipher).load()!!.access(NOW).role)
     }
 
@@ -148,6 +149,31 @@ class RelayActivationFlowTest {
         assertEquals(fixtureInstallId, store.load()!!.access(NOW).role!!.primary)
         assertEquals(0, storage.writes)
         assertEquals(3, clockCalls)
+    }
+
+    @Test
+    fun `refresh cannot transfer signed access to pairing replaced during network call`() {
+        val storage = MemoryStorage()
+        val cipher = TestCipher(SyncKey(ByteArray(32) { 25 }))
+        val store = seedActivated(storage, cipher)
+        val otherKey = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 9 })
+        val otherPair = PairInfo.parse(
+            "courtmon://pair?k=$otherKey&v=2&r=https%3A%2F%2Fother.example&a=other-secret",
+        )
+        val transport = FakeTransport().also {
+            it.beforeExecute = { store.savePairing(otherPair) }
+            it.reply(200, licenseResponse(license(), role()))
+        }
+        val flow = RelayActivationFlow(store, clock = { NOW }) { RelayClient(it, transport) }
+
+        assertThrows(CoreException::class.java) { flow.refresh() }
+
+        val replaced = store.load()!!
+        assertEquals("other-secret", replaced.activationKey)
+        assertArrayEquals(ByteArray(32) { 9 }, replaced.firmKey()!!.raw)
+        val cleared = assertThrows(ChannelException::class.java) { replaced.access(NOW) }
+        assertEquals(ChannelErrorKind.UNAUTHORIZED, cleared.kind)
+        assertEquals(listOf("/api/license"), transport.calls)
     }
 
     @Test
@@ -227,6 +253,7 @@ class RelayActivationFlowTest {
         val calls = mutableListOf<String>()
         val responses = ArrayDeque<HttpResponse>()
         var error: ChannelException? = null
+        var beforeExecute: () -> Unit = {}
 
         fun reply(status: Int, body: String) {
             responses += HttpResponse(status, emptyMap(), body.toByteArray())
@@ -234,6 +261,7 @@ class RelayActivationFlowTest {
 
         override fun execute(request: HttpRequest, maxResponseBytes: Int): HttpResponse {
             calls += request.url.path
+            beforeExecute()
             error?.let { throw it }
             return responses.removeFirst()
         }

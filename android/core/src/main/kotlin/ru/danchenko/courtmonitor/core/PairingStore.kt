@@ -65,8 +65,15 @@ class EncryptedPairingStore(
 
     /** Лицензия и роль принимаются или отклоняются вместе; старое состояние сохраняется при любой ошибке. */
     @Synchronized
-    fun saveAccess(access: VerifiedAccess, now: Instant = Instant.now()): PairingState {
+    fun saveAccess(
+        access: VerifiedAccess,
+        now: Instant = Instant.now(),
+        expectedPairing: PairingState? = null,
+    ): PairingState {
         val current = loadOrCreate()
+        if (expectedPairing != null && !current.samePairing(expectedPairing)) {
+            throw CoreException.badData("подключение изменилось во время обновления доступа")
+        }
         val verified = SignedDocuments.verifyAccess(
             access.licenseBlob,
             access.roleBlob,

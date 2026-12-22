@@ -28,7 +28,7 @@ class RelayActivationFlow(
         val now = clock()
         val current = store.load() ?: throw ChannelException(ChannelErrorKind.UNAUTHORIZED)
         val access = clientFactory(current).refreshLicense(now)
-        return store.saveAccess(access, now)
+        return store.saveAccess(access, now, expectedPairing = current)
     }
 
     fun accessGate(): AccessGate = SignedAccessGate(store, clock)
