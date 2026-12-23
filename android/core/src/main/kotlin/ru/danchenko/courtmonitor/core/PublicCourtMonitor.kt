@@ -49,23 +49,23 @@ private fun fail(status:PublicCourtStatus):Nothing=throw PublicFailure(status)
 
 /** One bounded GET, no cookies, credentials, proxy, redirects or persisted response. */
 private object DirectPublicCourtTransport:PublicCourtTransport {
-    // Same-host courtesy interval for SUDRF, matching the desktop adapter.
+    // Same-host courtesy interval for SUDRF and VSRF direct public cards.
     // Bounded metadata cache, not a limit on the number of cases/hosts.
-    private val lastSudrf=object:LinkedHashMap<String,Long>(32,0.75f,true) {
+    private val lastPublic=object:LinkedHashMap<String,Long>(32,0.75f,true) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Long>?)=size>256
     }
     @Synchronized override fun get(url:URI):PublicCourtResponse {
-        if ((PublicCourtMonitor.canonicalUrl(url.toString())==null && SudrfPublicAdapter.canonicalUrl(url.toString())==null) || CookieHandler.getDefault()!=null)
+        if ((PublicCourtMonitor.canonicalUrl(url.toString())==null && SudrfPublicAdapter.canonicalUrl(url.toString())==null && VsrfPublicAdapter.canonicalUrl(url.toString())==null) || CookieHandler.getDefault()!=null)
             fail(PublicCourtStatus.UNAVAILABLE)
-        val sudrf=SudrfPublicAdapter.canonicalUrl(url.toString())!=null
-        if(sudrf) {
-            val last=lastSudrf[url.host]
+        val paced=SudrfPublicAdapter.canonicalUrl(url.toString())!=null || VsrfPublicAdapter.canonicalUrl(url.toString())!=null
+        if(paced) {
+            val last=lastPublic[url.host]
             if(last!=null) {
                 val delay=(3_000_000_000L-(System.nanoTime()-last))/1_000_000L
                 if(delay>0)try{Thread.sleep(delay)}catch(_:InterruptedException){Thread.currentThread().interrupt();fail(PublicCourtStatus.UNAVAILABLE)}
             }
             if(Thread.currentThread().isInterrupted)fail(PublicCourtStatus.UNAVAILABLE)
-            lastSudrf[url.host]=System.nanoTime()
+            lastPublic[url.host]=System.nanoTime()
         }
         val c=url.toURL().openConnection(Proxy.NO_PROXY) as? HttpsURLConnection
             ?: fail(PublicCourtStatus.UNAVAILABLE)
@@ -130,7 +130,7 @@ private object DirectPublicCourtTransport:PublicCourtTransport {
         } finally {
             done.countDown()
             c.disconnect()
-            if(sudrf)lastSudrf[url.host]=System.nanoTime()
+            if(paced)lastPublic[url.host]=System.nanoTime()
         }
     }
 }
@@ -179,6 +179,7 @@ object PublicCourtMonitor {
             else -> "Первая инстанция" }
     }
     fun support(case:PersonalReaderCase):Boolean {
+        if(VsrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)return VsrfPublicAdapter.support(case)
         if(SudrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)
             return SudrfPublicAdapter.support(case,SudrfPublicAdapter.verifiedCourtZone(case))
         val url=canonicalUrl(case.publicUrl) ?: return false
@@ -191,6 +192,7 @@ object PublicCourtMonitor {
     fun check(case:PersonalReaderCase,previous:PublicCourtObservation?=null,
               transport:PublicCourtTransport=DirectPublicCourtTransport,
               now:Long=System.currentTimeMillis()/1000):PublicCourtResult {
+        if(VsrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)return VsrfPublicAdapter.check(case,transport,previous,now)
         if(SudrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)
             return SudrfPublicAdapter.check(case,SudrfPublicAdapter.verifiedCourtZone(case),transport,previous,now)
         val url=canonicalUrl(case.publicUrl)
