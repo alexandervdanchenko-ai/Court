@@ -7,13 +7,14 @@
 import os
 
 from admincenter import create_app
+from admincenter.mailer import mailer_from_env
 
 os.environ.setdefault("COURTMON_LICENSE_MODE", "development" if __name__ == "__main__" else "production")
 
 DB_PATH = os.environ.get("ADMINCENTER_DB", "admincenter.db")
 
 # объект WSGI для gunicorn: gunicorn "run:app"
-app = create_app(DB_PATH)
+app = create_app(DB_PATH, account_mailer=mailer_from_env())
 
 
 if __name__ == "__main__":
