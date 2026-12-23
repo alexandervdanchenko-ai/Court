@@ -59,7 +59,14 @@ def log(text):
 
 
 # ====================================================================== настройки
+def _commercial():
+    from . import license as LIC
+    return LIC.COMMERCIAL_BUILD
+
+
 def cfg(db):
+    if _commercial():
+        return {"enabled": False, "password": "", "tunnel": False, "lan": False, "port": DEFAULT_PORT}
     g = db.get_setting
     try:
         port = int(g("web_port", str(DEFAULT_PORT)) or DEFAULT_PORT)
@@ -176,6 +183,8 @@ class Tunnel:
         return path
 
     def start(self):
+        if _commercial():
+            raise RuntimeError("Устаревший веб-канал недоступен в коммерческой версии.")
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -399,6 +408,9 @@ class WebServer:
 
     # ---------------------------------------------------------------- управление
     def status(self):
+        if _commercial():
+            return {"running": False, "port": 0, "local": "", "url": "", "stable": "",
+                    "error": "Устаревший веб-канал недоступен в коммерческой версии."}
         stable = ""
         try:
             stable = _db().get_setting("web_stable_url", "")
@@ -412,6 +424,9 @@ class WebServer:
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
         db = db or _db()
         from . import license as LIC
+        if _commercial():
+            self.stop(keep_tunnel=False)
+            return self.status()
         if not LIC.background_allowed(db):
             self.stop()
             self.error = "Доступ заблокирован: проверьте лицензию."
@@ -430,6 +445,8 @@ class WebServer:
     def start(self, c):
         """Запуск в фоне. Пока порт занят (например, новая копия программы запущена, а прежняя ещё работает),
         попытки повторяются каждые 5 секунд."""
+        if _commercial():
+            raise RuntimeError("Устаревший веб-канал недоступен в коммерческой версии.")
         with self._lock:
             self._gen += 1
             gen = self._gen
@@ -568,6 +585,8 @@ class WebServer:
 
     # ---------------------------------------------------------------- вход
     def check_login(self, db, password, now=None):
+        if _commercial():
+            return None, "Веб-вход недоступен."
         now = now or time.time()
         self._fails = [t for t in self._fails if now - t < 600]
         if len(self._fails) >= 8:
@@ -579,6 +598,8 @@ class WebServer:
         return token(db), None
 
     def authed(self, db, cookie_header):
+        if _commercial():
+            return False
         c = SimpleCookie()
         try:
             c.load(cookie_header or "")
@@ -669,6 +690,8 @@ def _handler(server):
 
         # ------------------------------------------------ GET
         def do_GET(self):
+            if _commercial():
+                return self._send(403, "Веб-канал недоступен.", "text/plain; charset=utf-8")
             u = urlparse(self.path)
             p = u.path
             if p in ("/", "/index.html"):
@@ -735,6 +758,8 @@ def _handler(server):
 
         # ------------------------------------------------ POST
         def do_POST(self):
+            if _commercial():
+                return self._json(403, {"error":"Веб-канал недоступен."})
             p = urlparse(self.path).path
             try:
                 data = self._body()

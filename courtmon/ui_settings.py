@@ -410,6 +410,8 @@ class SettingsTab(QWidget):
         whint.setWordWrap(True)
         fw.addRow("", whint)
         self._pages["sync"].addWidget(gw)
+        if LIC.COMMERCIAL_BUILD:
+            gw.hide()
         from .ui_perf import VisibleTimer
         # состояние веб-версии - раз в 3 с, только пока раздел «Синхронизация» открыт (W5-C, блок 24)
         self._web_timer = VisibleTimer(gw, 3000, self._web_status)
@@ -1047,6 +1049,9 @@ class SettingsTab(QWidget):
         QMessageBox.information(self, "Календарь по ссылке", "Календарь опубликован. Ссылка:\n\n" + url + "\n\n" + CAL.IPHONE_HOWTO)
 
     def _web_save(self):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         self.db.set_setting("web_enabled", "1" if self.web_on.isChecked() else "0")
         self.db.set_setting("web_password", self.web_pw.text().strip())
         self.db.set_setting("web_pages_token", self.web_pages_token.text().strip())
@@ -1056,6 +1061,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("web_port", port if port.isdigit() and 1024 <= int(port) <= 65000 else "8912")
 
     def web_apply(self):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         if self.web_on.isChecked() and len(self.web_pw.text().strip()) < 8:
             QMessageBox.warning(self, "Веб-версия", "Задайте пароль для входа не короче 8 знаков: по адресу веб-версии "
                                                      "страница входа открывается из интернета.")
@@ -1088,6 +1096,9 @@ class SettingsTab(QWidget):
         self.web_state.setText("; ".join(parts) or "не запущена")
 
     def web_stable_setup(self):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         from . import cfworker
         tok = self.cf_token.text().strip()
         if not tok:

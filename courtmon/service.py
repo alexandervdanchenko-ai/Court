@@ -438,7 +438,7 @@ class Service(QObject):
         from . import web as webmod
         self.web = webmod.WebServer(self)
         self.web_check.connect(lambda ids, source: self.run_check(ids, source=source))
-        if db.get_setting("web_enabled", "0") == "1":
+        if not lic.COMMERCIAL_BUILD and db.get_setting("web_enabled", "0") == "1":
             QTimer.singleShot(3000, self.web_apply)
         if db.get_setting("wifi_enabled", "0") == "1":
             QTimer.singleShot(3000, self.wifi_apply)
@@ -580,6 +580,9 @@ class Service(QObject):
         return count
 
     def web_apply(self):
+        if lic.COMMERCIAL_BUILD:
+            self.web.stop(keep_tunnel=False)
+            return self.web.status()
         if lic.is_blocked(self.db):   # нет действующей подписки: веб-версия не поднимается
             self.web_stop()
             return self.web.status()
@@ -591,7 +594,7 @@ class Service(QObject):
 
     def web_stop(self):
         try:
-            self.web.stop(keep_tunnel=getattr(self, "web_keep_tunnel", False))
+            self.web.stop(keep_tunnel=not lic.COMMERCIAL_BUILD and getattr(self, "web_keep_tunnel", False))
         except Exception:  # noqa
             pass
 
