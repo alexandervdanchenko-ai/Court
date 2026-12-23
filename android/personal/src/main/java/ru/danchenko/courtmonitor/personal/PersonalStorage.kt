@@ -113,3 +113,11 @@ internal fun localMonitorStore(context:Context):EncryptedLocalMonitorStore {
     val cipher=AndroidPersonalCipher("courtmonitor.local-monitor.v1",max)
     return EncryptedLocalMonitorStore(AndroidPersonalStorage(context,cipher,"local-monitor-v1","monitor.bin",max),cipher)
 }
+
+/** LAN owner's last-good registry cache. Distinct from pairing and selected
+ * autonomous records, so clearing one never exposes or decrypts another. */
+internal fun localSnapshotStorage(context:Context):Pair<PersonalReaderStorage,PairingCipher> {
+    val max=4*1024*1024
+    val cipher=AndroidPersonalCipher("courtmonitor.local-snapshot.v1",max)
+    return AndroidPersonalStorage(context,cipher,"local-snapshot-v1","snapshot.bin",max) to cipher
+}

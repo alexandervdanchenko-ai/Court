@@ -183,6 +183,7 @@ data class PersonalReaderCase(val number:String,val courtName:String,val instanc
     val caseRef:String?=null,val publicUrl:String?=null,val uid:String?=null) {
     override fun toString() = "PersonalReaderCase(redacted)"
 }
+@Serializable
 data class PersonalReaderSnapshot(val generated:Long,val cases:List<PersonalReaderCase>) {
     override fun toString() = "PersonalReaderSnapshot(redacted)"
 }
@@ -350,6 +351,65 @@ object PersonalReaderProtocol {
         } catch (error:PersonalReadException) { throw error }
         catch (_:Exception) { invalidResponse() }
     }
+}
+
+/** Personal LAN's encrypted local copy is not a live lease or paid entitlement.
+ * The owner's authenticated local authorization has an outer 2-hour ceiling.
+ * Never grant offline use to the commercial relay or beyond that ceiling.
+ */
+@Serializable
+data class PersonalLanOfflineSnapshot(val binding:String,val syncedAt:Long,val offlineUntil:Long,
+    val snapshot:PersonalReaderSnapshot) {
+    override fun toString()="PersonalLanOfflineSnapshot(redacted)"
+}
+
+object PersonalLanOfflinePolicy {
+    const val MAX_SECONDS=7200L
+    private const val MAX_EPOCH=4_102_444_800L
+    fun current(copy:PersonalLanOfflineSnapshot,now:Long):Boolean =
+        PublicMonitorLink.validRef(copy.binding) &&
+        copy.syncedAt in 1..MAX_EPOCH && copy.offlineUntil in 1..MAX_EPOCH &&
+        copy.offlineUntil>copy.syncedAt && copy.offlineUntil-copy.syncedAt<=MAX_SECONDS &&
+        now in copy.syncedAt until copy.offlineUntil &&
+        copy.snapshot.generated in 1..(copy.syncedAt+300)
+
+    fun capture(pair:PersonalReaderPair,result:PersonalReaderResult,now:Long):PersonalLanOfflineSnapshot? {
+        val binding=pair.monitorBinding() ?: return null
+        val snapshot=result.snapshot ?: return null
+        if(!pair.isLan || !result.localOnly || !PersonalReaderDisplayPolicy.accessCurrent(result.access,now))return null
+        return PersonalLanOfflineSnapshot(binding,now,minOf(result.access.subscriptionUntil,now+MAX_SECONDS),snapshot)
+            .takeIf{current(it,now)}
+    }
+}
+
+/** Separate protected file/key; never stores an access token or a live lease. */
+class EncryptedPersonalLanSnapshotStore(private val storage:PersonalReaderStorage,private val cipher:PairingCipher) {
+    private val json=Json{ignoreUnknownKeys=false;isLenient=false}
+    @Synchronized fun load(binding:String,now:Long):PersonalLanOfflineSnapshot? {
+        val blob=storage.read() ?: return null
+        require(blob.size in 28..MAX_ENCRYPTED_BYTES)
+        val plaintext=cipher.open(blob)
+        require(plaintext.size<=MAX_ENCRYPTED_BYTES-28)
+        val raw=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(plaintext)).toString()
+        val copy=json.decodeFromString(PersonalLanOfflineSnapshot.serializer(),raw)
+        // Different pairing, an expired ceiling or a backwards clock never
+        // revives another account's data; remove the obsolete local copy.
+        if(copy.binding!=binding || !PersonalLanOfflinePolicy.current(copy,now)){
+            disconnect();return null
+        }
+        return copy
+    }
+    @Synchronized fun save(copy:PersonalLanOfflineSnapshot) {
+        require(PersonalLanOfflinePolicy.current(copy,copy.syncedAt))
+        val data=json.encodeToString(PersonalLanOfflineSnapshot.serializer(),copy).toByteArray(Charsets.UTF_8)
+        require(data.size<=MAX_ENCRYPTED_BYTES-28)
+        val blob=cipher.seal(data)
+        require(blob.size in 28..MAX_ENCRYPTED_BYTES)
+        storage.write(blob)
+    }
+    @Synchronized fun disconnect(){storage.delete()}
+    companion object { const val MAX_ENCRYPTED_BYTES=4*1024*1024 }
 }
 
 /** Atomically sealed code + cursor, no plaintext snapshot. Storage stays app-local. */

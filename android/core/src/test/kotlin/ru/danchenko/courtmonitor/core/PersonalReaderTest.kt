@@ -277,6 +277,57 @@ class PersonalReaderTest {
             HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),"{}".toByteArray()))
     }
 
+    @Test fun localOfflineCopyIsNotLiveAndIsBoundToAuthenticatedLanCeiling() {
+        val lan=PersonalReaderPair.parse(lanCode(),"")
+        val snapshot=PersonalReaderSnapshot(now,listOf(PersonalReaderCase("SYN_CASE","SYN_COURT","","")))
+        val access=PersonalReaderAccess(now,now+7200,now+60)
+        val result=PersonalReaderResult(access,null,snapshot,localOnly=true)
+        val copy=PersonalLanOfflinePolicy.capture(lan,result,now)!!
+        assertEquals(lan.monitorBinding(),copy.binding)
+        assertEquals(now+7200,copy.offlineUntil)
+        assertFalse(PersonalReaderDisplayPolicy.accessCurrent(access,now+60))
+        assertTrue(PersonalLanOfflinePolicy.current(copy,now+60))
+        assertTrue(PersonalLanOfflinePolicy.current(copy,now+7199))
+        assertFalse(PersonalLanOfflinePolicy.current(copy,now+7200))
+        assertFalse(PersonalLanOfflinePolicy.current(copy,now-1))
+        assertFalse(PersonalLanOfflinePolicy.current(copy.copy(offlineUntil=now+7201),now))
+        assertNull(PersonalLanOfflinePolicy.capture(lan,result,now+60))
+        assertNull(PersonalLanOfflinePolicy.capture(lan,result.copy(localOnly=false),now))
+        assertNull(PersonalLanOfflinePolicy.capture(pair(),result,now))
+        assertEquals(now+300,PersonalLanOfflinePolicy.capture(lan,
+            result.copy(access=access.copy(subscriptionUntil=now+300)),now)!!.offlineUntil)
+    }
+
+    @Test fun encryptedLocalOfflineCopyRejectsOtherPairExpiryAndExplicitRemoval() {
+        val lan=PersonalReaderPair.parse(lanCode(),"")
+        val snapshot=PersonalReaderSnapshot(now,listOf(PersonalReaderCase("SYN_CASE","SYN_COURT","","")))
+        val result=PersonalReaderResult(PersonalReaderAccess(now,now+7200,now+60),null,snapshot,localOnly=true)
+        val cached=PersonalLanOfflinePolicy.capture(lan,result,now)!!
+        val key=SyncKey(ByteArray(32){it.toByte()})
+        val cipher=object:PairingCipher{
+            override fun seal(plaintext:ByteArray)=key.seal(plaintext)
+            override fun open(blob:ByteArray)=key.open(blob)
+        }
+        var disk:ByteArray?=null
+        val storage=object:PersonalReaderStorage {
+            override fun read()=disk?.copyOf()
+            override fun write(blob:ByteArray){disk=blob.copyOf()}
+            override fun delete(){disk=null}
+        }
+        val store=EncryptedPersonalLanSnapshotStore(storage,cipher)
+        store.save(cached)
+        assertFalse(String(disk!!,Charsets.UTF_8).contains("SYN_CASE"))
+        assertFalse(cached.toString().contains("SYN_CASE"))
+        assertEquals(cached,store.load(cached.binding,now+100))
+        val other=PersonalReaderPair.parse(lanCode("192.168.10.3"),"")
+        assertNull(store.load(other.monitorBinding()!!,now+100));assertNull(disk)
+        store.save(cached)
+        assertNull(store.load(cached.binding,now+7200));assertNull(disk)
+        store.save(cached)
+        assertNull(store.load(cached.binding,now-1));assertNull(disk)
+        store.save(cached);store.disconnect();assertNull(disk)
+    }
+
     @Test fun negotiatedLanSchema4IsStrictAndRelayRejectsIt() {
         val lan=PersonalReaderPair.parse(lanCode(),"").claimed("pl1_"+"A".repeat(43))
         assertEquals("4",PersonalReaderProtocol.request(lan).headers["X-CourtMon-Snapshot-Schema"])

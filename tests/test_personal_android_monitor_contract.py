@@ -47,5 +47,29 @@ def test_selection_requires_confirmed_lan_and_off_preserves_saved_data():
     assert "copy(enabled=false)" in toggle
     assert 'setPositiveButton("Включить")' in toggle
     assert "copy(enabled=true)" in toggle
-    assert "monitorStore().disconnect();store().disconnect()" in source
+    disconnect = section(source, "private fun disconnect()", "private fun dp(")
+    assert "monitorStore().disconnect()" in disconnect and "store().disconnect()" in disconnect
+    assert "copyStore().disconnect()" in disconnect
     assert "wipe=true" in source
+
+
+def test_local_personal_refresh_retains_bounded_copy_without_live_claim():
+    source = A.read_text(encoding="utf-8")
+    refresh = section(source, "private fun refresh()", "private fun startQrScanner()")
+    assert "begin(preservePersonal=true)" in refresh
+    assert "copyStore().load(" in refresh
+    begin = section(source, "private fun begin(", "private fun refresh()")
+    assert "!preservePersonal" in begin and "!localOnly" in begin and "copyCurrent()" in begin
+    display = section(source, "private fun visibleSnapshot(", "private fun begin(")
+    assert "liveCurrent(now)" in display and "copyCurrent(now)" in display
+    assert "Последняя синхронизация" in display
+    assert "Локальная копия" in display
+    read = section(source, "private fun loadRecord(", "private fun accept(")
+    assert "PersonalLanOfflinePolicy.capture" in read and "copyStore().save(captured)" in read
+    assert "LAN_SNAPSHOT_REJECTED" in read and "copyStore().disconnect()" in read
+    assert "if(copyGranted(binding))PersonalLanOfflinePolicy.capture" in read
+    assert "copyPreferences.getString(\"binding\",null)" in source
+    assert "private fun enableLocalCopy()" in source and "private fun disableLocalCopy()" in source
+    assert "retainLive" in read
+    accept = section(source, "private fun accept(", "private fun disconnect()")
+    assert "accessUntil-now-15" in accept

@@ -50,6 +50,9 @@ import ru.danchenko.courtmonitor.core.PersonalReaderProtocol
 import ru.danchenko.courtmonitor.core.PersonalReaderRecord
 import ru.danchenko.courtmonitor.core.PersonalReaderResult
 import ru.danchenko.courtmonitor.core.PersonalReaderSnapshot
+import ru.danchenko.courtmonitor.core.EncryptedPersonalLanSnapshotStore
+import ru.danchenko.courtmonitor.core.PersonalLanOfflineSnapshot
+import ru.danchenko.courtmonitor.core.PersonalLanOfflinePolicy
 
 /** Independent commercial native UI. No legacy activation, writes, payments or remote commands. */
 class PersonalActivity:Activity() {
@@ -59,7 +62,13 @@ class PersonalActivity:Activity() {
     private var active=false
     private var epoch=0L
     private var savedStore:EncryptedPersonalReaderStore?=null // accessed only on worker
-    private var snapshot:PersonalReaderSnapshot?=null
+    private var snapshot:PersonalReaderSnapshot?=null // only currently verified live data
+    private var offlineCopy:PersonalLanOfflineSnapshot?=null
+    private var savedCopyStore:EncryptedPersonalLanSnapshotStore?=null // serial worker only
+    private val copyPreferences by lazy{getSharedPreferences("personal-local-copy-consent",MODE_PRIVATE)}
+    private var highestCopyClock=0L
+    @Volatile private var offlineBlocked=false // explicit rejection until successful reauthentication
+    private val offlineExpiry=Runnable { if(isActive())render() }
     private var access:PersonalReaderAccess?=null
     private var paired=false
     private var loading=false
@@ -116,7 +125,8 @@ class PersonalActivity:Activity() {
         main.removeCallbacks(refreshTimer)
         codeInput?.text?.clear();query=""
         pairingDialog?.dismiss();pairingDialog=null
-        hideData();loading=false;message=null
+        hideData();offlineCopy=null;loading=false;message=null
+        main.removeCallbacks(offlineExpiry)
         render()
         super.onPause()
     }
@@ -132,6 +142,12 @@ class PersonalActivity:Activity() {
 
     private fun store():EncryptedPersonalReaderStore =
         savedStore ?: personalStore(applicationContext).also { savedStore=it }
+    private fun copyConsent():String?=copyPreferences.getString("binding",null)
+    private fun copyGranted(binding:String?):Boolean=binding!=null && copyConsent()==binding
+    private fun copyStore():EncryptedPersonalLanSnapshotStore = savedCopyStore ?: run {
+        val (storage,cipher)=localSnapshotStorage(applicationContext)
+        EncryptedPersonalLanSnapshotStore(storage,cipher).also{savedCopyStore=it}
+    }
     private fun isActive()=synchronized(gate){active}
     private fun current(id:Long)=synchronized(gate){active && epoch==id}
     private fun hideData() {
@@ -139,25 +155,60 @@ class PersonalActivity:Activity() {
         detail?.dismiss();detail=null
         snapshot=null;access=null;localOnly=false;monitorBinding=null
     }
-    private fun begin():Long? {
+    private fun liveCurrent(now:Long=System.currentTimeMillis()/1000)=
+        access?.let{PersonalReaderDisplayPolicy.accessCurrent(it,now)}==true
+    private fun copyCurrent(now:Long=System.currentTimeMillis()/1000):Boolean {
+        if(offlineBlocked || now<highestCopyClock){offlineCopy=null;return false}
+        highestCopyClock=now
+        val copy=offlineCopy ?: return false
+        if(!copyGranted(copy.binding) || !PersonalLanOfflinePolicy.current(copy,now)){offlineCopy=null;return false}
+        return true
+    }
+    private fun visibleSnapshot(now:Long=System.currentTimeMillis()/1000):PersonalReaderSnapshot? =
+        if(liveCurrent(now))snapshot else if(copyCurrent(now))offlineCopy?.snapshot else null
+    private fun offlineNotice(now:Long=System.currentTimeMillis()/1000):String? =
+        if(!liveCurrent(now) && copyCurrent(now))offlineCopy?.let{
+            "Локальная копия · не проверена сейчас\nПоследняя синхронизация: "+epochText(it.syncedAt)+
+                "\nДоступна до "+epochText(it.offlineUntil)
+        } else null
+    private fun scheduleCopyExpiry() {
+        main.removeCallbacks(offlineExpiry)
+        val now=System.currentTimeMillis()/1000
+        val until=listOfNotNull(offlineCopy?.offlineUntil,access?.accessUntil).filter{it>now}.minOrNull() ?: return
+        if(isActive())main.postDelayed(offlineExpiry,(until-now)*1000)
+    }
+    private fun begin(preservePersonal:Boolean=false):Long? {
         val id=synchronized(gate){if(!active)null else ++epoch} ?: return null
-        hideData();loading=true;message=null
+        main.removeCallbacks(refreshTimer)
+        if(!preservePersonal || (!localOnly && !copyCurrent()))hideData()
+        loading=true;message=null
         render();return id
     }
 
     private fun refresh() {
-        val id=begin() ?: return
+        val id=begin(preservePersonal=true) ?: return
         worker.execute {
             try {
                 val record=store().load()
                 if(record==null) {
-                    main.post{if(current(id)){paired=false;loading=false;render()}}
+                    try{copyStore().disconnect()}catch(_:Exception){}
+                    main.post{if(current(id)){paired=false;offlineCopy=null;hideData();loading=false;render()}}
                     return@execute
                 }
+                val localPair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
+                val binding=localPair.monitorBinding()
+                val saved=if(offlineBlocked || !copyGranted(binding))null else binding?.let{
+                    try{copyStore().load(it,System.currentTimeMillis()/1000)}catch(_:Exception){null}
+                }
+                main.post { if(current(id)) {
+                    if(saved!=null)offlineCopy=saved
+                    else if(offlineBlocked || offlineCopy?.binding!=binding || !copyCurrent())offlineCopy=null
+                    paired=true;render()
+                } }
                 loadRecord(id,record,false)
             } catch (_:Exception) {
                 main.post { if(current(id)) {
-                    paired=true;loading=false;message="Не удалось прочитать защищённое подключение. Данные не показаны."
+                    paired=true;offlineCopy=null;hideData();loading=false;message="Не удалось прочитать защищённое подключение. Данные не показаны."
                     render()
                 } }
             }
@@ -241,8 +292,10 @@ class PersonalActivity:Activity() {
 
     private fun loadRecord(id:Long,record:PersonalReaderRecord,replacement:Boolean) {
         if(!current(id))return
+        var localRequest=false
         try {
             val pair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
+            localRequest=pair.isLan
             val previous=if(replacement)try {
                 PersonalReaderProtocol.replacementCursor(pair,store().load(),BuildConfig.PERSONAL_ORIGIN)
             } catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_READ)} else record.cursor
@@ -250,6 +303,8 @@ class PersonalActivity:Activity() {
             val result=PersonalReaderProtocol.fetch(pair,previous)
             val binding=pair.monitorBinding()
             var local:LocalMonitorState?=null
+            var newCopy:PersonalLanOfflineSnapshot?=null
+            var copySaveFailed=false
             synchronized(gate) {
                 if(!active || epoch!=id)return
                 val now=System.currentTimeMillis()/1000
@@ -276,43 +331,78 @@ class PersonalActivity:Activity() {
                 // The authenticated cursor is committed before showing a snapshot.
                 try {store().save(PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor))}
                 catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_SAVE)}
+                // Save only after the new authenticated pairing/cursor is durable.
+                // A failed new QR therefore cannot overwrite the previous copy.
+                try {
+                    // Temporary owner-test policy for :personal and the own-PC
+                    // sidecar only. Commercial production LAN must negotiate
+                    // an authenticated explicit retention grant before enabling.
+                    if(replacement && !copyGranted(binding))copyPreferences.edit().remove("binding").commit()
+                    newCopy=if(copyGranted(binding))PersonalLanOfflinePolicy.capture(pair,result,now) else null
+                    val captured=newCopy
+                    if(captured!=null)copyStore().save(captured)
+                    else if(replacement || copyGranted(binding))copyStore().disconnect()
+                }catch(_:Exception){newCopy=null;copySaveFailed=true}
             }
-            main.post { if(current(id)) { if(replacement || local!=null) monitorState=local;accept(result,binding) } }
+            main.post { if(current(id)) {
+                if(replacement || local!=null) monitorState=local
+                offlineBlocked=false
+                if(newCopy!=null || !copySaveFailed || offlineCopy?.binding!=binding)offlineCopy=newCopy
+                accept(result,binding,copySaveFailed)
+            } }
         } catch(error:Exception) {
             var removed=false
-            if(!replacement && (error as? PersonalReadException)?.kind==PersonalReadKind.ACCESS_DENIED) {
+            val typed=error as? PersonalReadException
+            val denied=typed?.kind==PersonalReadKind.ACCESS_DENIED &&
+                (!localRequest || typed?.diagnostic==PersonalReadDiagnostic.LAN_SNAPSHOT_REJECTED)
+            // Explicit HTTP rejection revokes the existing local copy. A
+            // failed attempt to pair another device never revokes the old one.
+            if(!replacement && denied) {
                 synchronized(gate) {
                     if(active && epoch==id) {
+                        offlineBlocked=true
+                        copyPreferences.edit().remove("binding").commit()
+                        try { copyStore().disconnect() } catch(_:Exception) { }
                         try { store().disconnect();removed=true } catch(_:Exception) { }
                     }
                 }
             }
             main.post { if(current(id)) {
                 if(!replacement)paired=!removed
-                hideData(); loading=false
-                val reason=(error as? PersonalReadException)?.message ?: PersonalReadKind.UNAVAILABLE.message
+                val retainLive=!replacement && localRequest && typed?.kind==PersonalReadKind.UNAVAILABLE && liveCurrent()
+                if(!retainLive)hideData()
+                loading=false
+                if(!replacement && (denied || (typed?.kind!=PersonalReadKind.UNAVAILABLE &&
+                    !(localRequest && typed?.kind==PersonalReadKind.ACCESS_DENIED))))offlineCopy=null
+                val reason=typed?.message ?: PersonalReadKind.UNAVAILABLE.message
                 message=if(replacement) reason+" Новое подключение не сохранено. Если повторяете подключение по Wi-Fi, получите новый QR. Данные скрыты."
                     else reason
                 render()
             } }
         }
     }
-    private fun accept(result:PersonalReaderResult,binding:String?) {
+    private fun accept(result:PersonalReaderResult,binding:String?,copySaveFailed:Boolean=false) {
         val now=System.currentTimeMillis()/1000
         if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now)) {
             hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
-        paired=true;loading=false;message=null
+        highestCopyClock=now
+        paired=true;loading=false;message=if(copySaveFailed)"Локальная копия не сохранена. Доступны текущие сведения." else null
         snapshot=result.snapshot;access=result.access;localOnly=result.localOnly;monitorBinding=binding;render()
-        val delay=(result.access.accessUntil-now).coerceIn(1,60)*1000
+        val delay=(result.access.accessUntil-now-15).coerceIn(1,45)*1000
         if(tab!=3)main.postDelayed(refreshTimer,delay)
     }
     private fun disconnect() {
+        offlineBlocked=true;offlineCopy=null
+        copyPreferences.edit().remove("binding").commit()
         val id=begin() ?: return
         synchronized(gate){monitorGeneration++}
-        monitorRunning=false;monitorState=null
+        monitorRunning=false;monitorState=null;offlineCopy=null
         worker.execute {
-            val ok=try { monitorStore().disconnect();store().disconnect();true } catch(_:Exception) { false }
+            var ok=true
+            try{copyStore().disconnect()}catch(_:Exception){ok=false}
+            try{monitorStore().disconnect()}catch(_:Exception){ok=false}
+            try{store().disconnect()}catch(_:Exception){ok=false}
             main.post { if(current(id)) {
                 paired=!ok;loading=false
                 message=if(ok) "Локальный код удалён. Для отзыва серверного доступа используйте ПК."
@@ -343,15 +433,15 @@ class PersonalActivity:Activity() {
     private fun showCaseDetail(c:PersonalReaderCase) {
         // A detached ListView row must not revive data after the access lease.
         val now=System.currentTimeMillis()/1000
-        val currentSnapshot=snapshot
-        if(!isActive() || currentSnapshot==null || access?.let{PersonalReaderDisplayPolicy.accessCurrent(it,now)}!=true) {
+        val currentSnapshot=visibleSnapshot(now)
+        if(!isActive() || currentSnapshot==null) {
             hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
         if(currentSnapshot.cases.none{it===c})return
         detail?.dismiss()
         val dialog=AlertDialog.Builder(this).setTitle("№ "+c.number.ifEmpty{"не указан"}).setMessage(
             listOfNotNull(c.courtName,c.instance,hearing(c.nextHearing),
-                CalendarAgenda.BASIS_NOTICE,CalendarAgenda.snapshotNotice(currentSnapshot,now))
+                CalendarAgenda.BASIS_NOTICE,CalendarAgenda.snapshotNotice(currentSnapshot,now),offlineNotice(now))
                 .filter{it.isNotEmpty()}.joinToString("\n"))
             .setPositiveButton("Закрыть",null).create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -364,17 +454,26 @@ class PersonalActivity:Activity() {
         if(loading)values.add("Проверяем доступ и снимок")
         message?.let{values.add(it)}
         access?.let { values.add("Доступ подтверждён: "+epochText(it.checkedAt)) }
-        snapshot?.let{values.add(CalendarAgenda.snapshotNotice(it,System.currentTimeMillis()/1000))}
+        visibleSnapshot()?.let{values.add(CalendarAgenda.snapshotNotice(it,System.currentTimeMillis()/1000))}
+        offlineNotice()?.let{values.add(it)}
         if(access!=null && snapshot==null)values.add("Компьютер пока не передал снимок. Это не означает отсутствия дел.")
-        if(access==null&&!loading)values.add("Подтверждённого доступа нет")
+        if(access==null&&!loading && !copyCurrent())values.add("Подтверждённого доступа к ПК нет. Обновите подключение.")
         if(access!=null && snapshot==null)values.add("Отсутствие снимка не подтверждает работу мониторинга.")
         return values.joinToString("\n")
     }
 
     private fun render() {
         // A foreground click after the access lease expires must not re-render data.
-        if(access?.let{!PersonalReaderDisplayPolicy.accessCurrent(it,System.currentTimeMillis()/1000)}==true) {
-            hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус."
+        val now=System.currentTimeMillis()/1000
+        if(access!=null && !liveCurrent(now)) {
+            detail?.dismiss();detail=null
+            snapshot=null;access=null;localOnly=false;monitorBinding=null
+            if(!loading && message==null)message="Актуальное подключение к ПК не подтверждено."
+        }
+        val hadCopy=offlineCopy!=null
+        if(hadCopy && !copyCurrent(now) && !liveCurrent(now)) {
+            detail?.dismiss();detail=null
+            if(!loading)message="Срок доступа к локальной копии истёк. Подключитесь к ПК, чтобы получить сведения снова."
         }
         val draft=if(isActive() && tab==2)codeInput?.text?.toString().orEmpty() else ""
         codeInput=null
@@ -415,6 +514,7 @@ class PersonalActivity:Activity() {
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
+        scheduleCopyExpiry()
     }
 
     // The autonomous mode is intentionally separate from temporary PC leases.
@@ -697,8 +797,9 @@ class PersonalActivity:Activity() {
         box.addView(text("Поиск по номеру или суду",13f,muted,true).apply{pad(this,16,6)})
         box.addView(search,LinearLayout.LayoutParams(-1,-2).apply{setMargins(dp(12),0,dp(12),dp(4))})
         box.addView(button("Обновить"){refresh()})
-        val data=snapshot?.cases.orEmpty()
-        if(access==null || snapshot==null) {
+        val confirmed=visibleSnapshot()
+        val data=confirmed?.cases.orEmpty()
+        if(confirmed==null) {
             box.addView(label("Сведения не показаны. Подключите телефон в разделе «Аккаунт» и дождитесь подтверждённого снимка."))
             return box
         }
@@ -757,8 +858,8 @@ class PersonalActivity:Activity() {
     /** Native day/week/month agenda using only the already authenticated v3 snapshot. */
     private fun calendar():View {
         val box=vertical()
-        val data=snapshot?.cases
-        val available=access!=null && data!=null
+        val data=visibleSnapshot()?.cases
+        val available=data!=null
         if(!available) {
             box.addView(button("Обновить"){refresh()}.apply{isEnabled=!loading})
             box.addView(label("Календарь не показан без подтверждённого доступа и снимка с компьютера."))
@@ -944,6 +1045,37 @@ class PersonalActivity:Activity() {
             }
     }
 
+    private fun enableLocalCopy() {
+        val binding=monitorBinding
+        if(!localOnly || !liveCurrent() || binding==null || snapshot==null || loading)return
+        AlertDialog.Builder(this).setTitle("Сохранять локальную копию?")
+            .setMessage("Для вашего личного ПК: зашифрованная копия выбранного реестра на этом телефоне, максимум до разрешённого ПК срока (до двух часов). Без ПК сведения не обновляются. Это не продление доступа. При отключении телефона или отказе ПК копия удаляется.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Включить"){_,_->
+                if(isActive() && localOnly && liveCurrent() && monitorBinding==binding) {
+                    if(copyPreferences.edit().putString("binding",binding).commit())refresh()
+                    else {message="Не удалось сохранить разрешение на локальную копию.";render()}
+                }
+            }.show()
+    }
+
+    private fun disableLocalCopy() {
+        if(!isActive())return
+        offlineCopy=null
+        val changed=copyPreferences.edit().remove("binding").commit()
+        if(!changed)offlineBlocked=true
+        val id=synchronized(gate){epoch}
+        worker.execute {
+            val deleted=try{copyStore().disconnect();true}catch(_:Exception){false}
+            main.post{if(current(id)){
+                message=if(changed && deleted)"Хранение локальной копии выключено."
+                    else "Удаление локальной копии не подтверждено. Отключите телефон."
+                render()
+            }}
+        }
+        render()
+    }
+
     private fun account(draft:String):View {
         val body=vertical()
         val status=vertical().apply { setBackgroundColor(surface);pad(this) }
@@ -958,8 +1090,14 @@ class PersonalActivity:Activity() {
                 status.addView(text("Действует до "+epochText(a.subscriptionUntil),14f,muted))
             }
             status.addView(text("Разрешение телефона до "+epochText(a.accessUntil),14f,muted))
-        }else status.addView(text("Доступ пока не подтверждён",15f,muted))
+        }else status.addView(text("Актуальный доступ к ПК пока не подтверждён",15f,muted))
+        offlineCopy?.takeIf{copyCurrent()}?.let {
+            status.addView(text("Локальная защищённая копия до "+epochText(it.offlineUntil),14f,muted))
+            status.addView(text("Сведения на телефоне не обновляются без ПК. Отключение телефона удаляет копию.",13f,muted))
+        }
         body.addView(status)
+        if(copyConsent()!=null)body.addView(button("Выключить хранение локальной копии",CourtUi.Action.SECONDARY){disableLocalCopy()})
+        else if(localOnly && liveCurrent() && snapshot!=null)body.addView(button("Сохранять локальную копию",CourtUi.Action.SECONDARY){enableLocalCopy()}.apply{isEnabled=!loading})
         body.addView(label("Подключение телефона"))
         body.addView(label("На ПК откройте компонент локального подключения CourtMonitor. Подключите телефон к той же сети Wi-Fi."))
         if(BuildConfig.PERSONAL_ORIGIN.isEmpty()) {
