@@ -70,6 +70,26 @@ if (!csrf) {
     });
   }
 } else {
+  // The fragment links have no network effect. Close the flyout after a
+  // selection and retain a useful keyboard focus target at the heading.
+  const menu = get("sections-menu");
+  menu.addEventListener("click", event => {
+    const link = event.target.closest("a[href^='#section-']");
+    if (!link || !menu.contains(link)) return;
+    const target = get(link.hash.slice(1));
+    if (!target) return;
+    event.preventDefault();
+    menu.open = false;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"start"});
+  });
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Escape" && menu.open) {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+      event.preventDefault();
+    }
+  });
   const states = {"pending":"Ожидает подтверждения","credited":"Зачислен","canceled":"Отменён","refunded":"Возврат"};
   const date = value => {
     if (!value) return "—";

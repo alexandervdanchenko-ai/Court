@@ -48,7 +48,18 @@ def test_authenticated_cabinet_modular_layout(tmp_path):
     cards = {attrs.get("class") for _, attrs in page.tags}
     assert {"card subscription-card", "card renewal-card", "card auto-card",
             "card history-card", "card support-card", "card device-card"} <= cards
-    assert not any(tag == "a" for tag, _ in page.tags)
+    menu_targets = {"section-subscription", "section-renewal", "section-auto",
+                    "section-history", "section-support", "section-devices"}
+    links = [attrs for tag, attrs in page.tags if tag == "a"]
+    assert {attrs["href"] for attrs in links} == {"#" + name for name in menu_targets}
+    assert len(links) == len(menu_targets)
+    for name in menu_targets:
+        tag, attrs = page.node(name)
+        assert tag == "h2" and attrs["tabindex"] == "-1"
+    tag, attrs = page.node("sections-menu")
+    assert tag == "details" and "open" not in attrs
+    assert sum(tag == "summary" for tag, _ in page.tags) == 1
+    assert any(tag == "nav" and attrs.get("aria-label") for tag, attrs in page.tags)
     assert not any("style" in attrs for _, attrs in page.tags)
     profile = client.get("/api/account/me", base_url=BASE).json
     assert profile["email"] == EMAIL
@@ -71,5 +82,5 @@ def test_unauthed_cabinet_and_challenge_keep_existing_controls(tmp_path):
         assert not any("account-shell" in attrs.get("class", "") for _, attrs in page.tags)
     css = client.get("/static/account.css", base_url=BASE).text
     assert all(token in css for token in ("#F6F7FA", "#252A34", "#5B3980",
-                                         ".account-shell", "max-width:680px",
+                                         ".account-shell", "max-width:680px", "system-ui", ".section-menu nav",
                                          "grid-template-columns:minmax(0,1fr)"))
