@@ -1,23 +1,24 @@
-name: Сборка CourtMonitor.exe
+name: CourtMonitor – изолированная коммерческая Windows-проверка (без релиза)
 
 on:
   push:
-    # выпуск публикуется только с main; на ветках оптимизации сборка и все проверки идут без публикации
-    branches: [main, "optimization/v2", "optimization/v2-wave-*", "perf/w3a2", "perf/w3a3"]
-    paths-ignore: ["README.md", "ios/**", ".github/workflows/ios.yml"]
+    branches: ["test/audit-commercial-windows-v2"]
   workflow_dispatch:
 
-# Права токена — только те, что нужны: публикация выпуска и заявка о сбое проверок.
 permissions:
-  contents: write
-  issues: write
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: audit-commercial-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/test/audit-commercial-windows-v2'
     runs-on: windows-latest
     steps:
       # Сторонние действия закреплены по полному хешу коммита (тег можно переставить на другой код)
@@ -32,14 +33,14 @@ jobs:
       - name: Установка зависимостей
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller==6.11.1 pytest==9.1.1 pytest-timeout==2.4.0
+          pip install -r requirements.txt -r server/requirements.txt pyinstaller==6.11.1 pytest==9.1.1 pytest-timeout==2.4.0
           pip install pip-audit==2.10.1
 
       - name: Проверка зависимостей на известные уязвимости — при находке выпуск не публикуется
         shell: bash
         run: |
           set -o pipefail
-          pip-audit -r requirements.txt --progress-spinner off 2>&1 | tee audit.log
+          pip-audit -r requirements.txt -r server/requirements.txt --progress-spinner off 2>&1 | tee audit.log
 
       - name: Проверки (тесты) — при ошибке выпуск не публикуется
         shell: bash
@@ -47,24 +48,16 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -o pipefail
-          python -m pytest -q tests --timeout=300 --timeout-method=thread -p no:cacheprovider 2>&1 | tee pytest.log
-
-      - name: Отчёт о сбое проверок (заявка в репозитории)
-        if: failure() && github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          { [ -f audit.log ] && { echo "## Проверка зависимостей (pip-audit)"; tail -c 15000 audit.log; echo; }; \
-            [ -f pytest.log ] && { echo "## Проверки"; tail -c 45000 pytest.log; }; } > report.txt || true
-          [ -s report.txt ] || echo "журнал проверок отсутствует" > report.txt
-          gh issue create --title "Сбой проверок: сборка ${{ github.run_number }}" --body-file report.txt || true
+          python -m pytest -q tests server/tests --timeout=300 --timeout-method=thread -p no:cacheprovider 2>&1 | tee pytest.log
 
       - name: Номер сборки и идентификатор версии
         id: ver
         shell: bash
         run: |
-          echo "BUILD = ${{ github.run_number }}" > courtmon/_build.py
+          # Separate disposable keys. Never upload private material.
+          python -c "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from cryptography.hazmat.primitives import serialization as s; from pathlib import Path; import os; k=Ed25519PrivateKey.generate(); Path('synthetic-public.pem').write_bytes(Ed25519PrivateKey.generate().public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo)); Path('synthetic-update-public.pem').write_bytes(k.public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo)); (Path(os.environ['RUNNER_TEMP'])/'synthetic-update-private.pem').write_bytes(k.private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.NoEncryption()))"
+          python tools/packaging/generate_build_config.py --commercial --public-key synthetic-public.pem --server https://license.example.invalid --build ${{ github.run_number }} --update-public-key synthetic-update-public.pem --update-manifest https://updates.example.invalid/latest.json
+          python -c "from courtmon.build_config import COMMERCIAL_BUILD, DEFAULT_SERVER; assert COMMERCIAL_BUILD and DEFAULT_SERVER == 'https://license.example.invalid'"
           python -m courtmon.author ${{ github.run_number }}
           VER=$(python -c "import courtmon; print(courtmon.__version__)")
           VID=$(python -c "from courtmon import layout; print(layout.vid_for('$VER', ${{ github.run_number }}))")
@@ -82,7 +75,7 @@ jobs:
           mkdir dist\launcher
           cd launcher
           rc /nologo /fo ..\dist\launcher\launcher.res launcher.rc || exit /b 1
-          cl /nologo /O1 /GS- /W4 /WX /Fe:..\dist\launcher\CourtMonitor.exe /Fo:..\dist\launcher\ launcher.c ..\dist\launcher\launcher.res /link /SUBSYSTEM:WINDOWS /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
+          cl /nologo /O1 /GS- /W4 /WX /DCM_COMMERCIAL /Fe:..\dist\launcher\CourtMonitor.exe /Fo:..\dist\launcher\ launcher.c ..\dist\launcher\launcher.res /link /SUBSYSTEM:WINDOWS /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
           cl /nologo /O1 /GS- /Fe:..\dist\launcher\probe.exe /Fo:..\dist\launcher\ probe.c /link /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
           cd ..
           dir dist\launcher
@@ -91,18 +84,13 @@ jobs:
           findstr /i /c:".dll" dist\launcher\deps.txt | findstr /v /i "kernel32.dll" && (echo запускатель зависит не только от KERNEL32.dll & exit /b 1)
           exit /b 0
 
-      # Одиночный exe (старая схема): нужен установкам прежних версий - их updater ищет в выпуске файл ровно с именем
-      # CourtMonitor.exe (updater.py до 0.69: ASSET, latest, download). Публикуется, пока переход не завершён.
-      - name: Сборка одиночного exe (старая схема, --onefile)
-        run: pyinstaller --noconfirm --onefile --windowed --collect-data docx --collect-submodules zeroconf --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name CourtMonitor main.py
-
       # Папка версии (новая раскладка, --onedir): те же данные и скрытые импорты; имя exe - CourtMonitor-<vid>.exe
       - name: Сборка папки версии (--onedir) и пакета обновления
         shell: bash
         run: |
           set -e
           VID="${{ steps.ver.outputs.vid }}"
-          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-submodules zeroconf --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
           python tools/packaging/make_package.py --onedir "dist/onedir/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --out dist/package
 
       - name: Сборка установщика (новая раскладка в %LOCALAPPDATA%\CourtMonitor)
@@ -110,121 +98,48 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           $vid = "${{ steps.ver.outputs.vid }}"
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=${{ steps.ver.outputs.ver }} /DMyAppVid=$vid "/DMyAppVersionDir=..\dist\package\$vid" installer\CourtMonitor.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DCommercialBuild=1 /DMyAppVersion=${{ steps.ver.outputs.ver }} /DMyAppVid=$vid "/DMyAppVersionDir=..\dist\package\$vid" installer\CourtMonitor.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # Packaging: собранный exe запускается как три сервера инструментов Claude Desktop (--mcp, --mcp-consultant,
-      # --mcp-flash) по stdio - initialize, tools/list (список не пуст), для --mcp вызов list_cases на пустой базе,
-      # затем закрытие stdin и самостоятельное завершение. Рабочая папка - временная (COURTMON_HOME задаёт скрипт),
-      # реальные данные не затрагиваются. При ошибке выпуск не публикуется (шаги ниже не выполняются).
-      # Новая раскладка: установщик ставится тихо во временную папку раннера; три сервера MCP запускаются ЧЕРЕЗ
-      # запускатель установленной копии; проверяются запускатель (probe), раскладка и манифест, запись Claude
-      # Desktop (только запускатель, без каталога версии), замок версии, Job Object и многократный выход окна с
-      # передачей работы (сбой 0xC0000005, рецензия W3-A1 С2).
-      - name: Packaging - проверка собранной программы (серверы MCP, установщик, запускатель) - при ошибке выпуск не публикуется
+      - name: Проверка коммерческой установки, изоляции и подписи архива
         id: packaging
         shell: bash
         timeout-minutes: 45
         env:
-          PYTHONIOENCODING: utf-8
           COURTMON_NONINTERACTIVE: "1"
         run: |
-          set -o pipefail
-          # установка в путь с кириллицей и пробелом, LOCALAPPDATA и APPDATA подменены (рецензия W3-A2, С4)
-          BASE="$(cygpath -w "$RUNNER_TEMP")\\Проверка Данченко"
-          INST="$BASE\\CourtMonitor"
-          echo "CM_BASE=$BASE" >> "$GITHUB_ENV"
-          {
-            echo "=== одиночный exe (старая схема)"
-            python tools/packaging/smoke.py dist/CourtMonitor.exe --timeout 180
-            echo "=== запускатель (probe, корень с кириллицей и пробелом)"
-            python tools/packaging/launcher_check.py --launcher dist/launcher/CourtMonitor.exe --probe dist/launcher/probe.exe
-            echo "=== установщик: прежняя установка, перевод записей, прерванная и повторная установка"
-            python tools/packaging/install_check.py install --setup installer_out/CourtMonitorSetup.exe --base "$BASE"
-            echo "=== три сервера MCP через запускатель установленной копии ($INST)"
-            python tools/packaging/smoke.py "$INST\\CourtMonitor.exe" --timeout 180
-            echo "=== раскладка, манифест, Claude Desktop, замок версии, Job Object"
-            python tools/packaging/layout_check.py "$INST"
-            echo "=== окно через запускатель: 25 запусков и выход с передачей работы"
-            python tools/packaging/window_exit_check.py --runs 25 --label launcher -- "$INST\\CourtMonitor.exe"
-            echo "=== окно, одиночный exe: 10 запусков и выход с передачей работы"
-            python tools/packaging/window_exit_check.py --runs 10 --label onefile -- "$(cygpath -w "$(pwd)/dist/CourtMonitor.exe")"
-            echo "=== удаление: свой автозапуск и свои записи Claude Desktop снимаются"
-            python tools/packaging/install_check.py uninstall --base "$BASE"
-          } 2>&1 | tee smoke.log
+          set -eo pipefail
+          python tools/packaging/sign_update_manifest.py --private-key "$RUNNER_TEMP/synthetic-update-private.pem" --license-public-key synthetic-public.pem --manifest-url https://updates.example.invalid/latest.json --exe "dist/onedir/CourtMonitor-${{ steps.ver.outputs.vid }}/CourtMonitor-${{ steps.ver.outputs.vid }}.exe" --exe-url https://updates.example.invalid/app.exe --package dist/package/CourtMonitor-win64.zip --package-url https://updates.example.invalid/app.zip --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --output dist/package/synthetic-manifest.json
+          rm -f "$RUNNER_TEMP/synthetic-update-private.pem"
+          python tools/packaging/commercial_ci_check.py "${{ steps.ver.outputs.vid }}" 2>&1 | tee smoke.log
 
-      # Update (K2, автоматическая часть; план 7.1, 9.1; W3-A3): обновление N -> N+1 при работающих трёх серверах MCP
-      # через запускатель с COURTMON_NO_PRELOAD=1 и вызовы инструментов с ещё не загруженными модулями (перечень по
-      # графу импортов), снятие процесса на каждом шаге обновления и перевода, откат (ручной и автоматический),
-      # переход с последнего выпуска 0.68.x при работающих старых серверах. При ошибке выпуск не публикуется.
-      - name: Update - обновление, прерывания, откат, переход с 0.68.x (K2) - при ошибке выпуск не публикуется
-        id: update
-        if: success()
-        shell: bash
-        timeout-minutes: 60
-        env:
-          PYTHONIOENCODING: utf-8
-          COURTMON_NONINTERACTIVE: "1"
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -o pipefail
-          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.tag_name | test("^v0[.]68[.]"))][0].tag_name')
-          echo "последний выпуск 0.68.x: $TAG"
-          mkdir -p old068
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p CourtMonitor.exe -D old068 --clobber
-          {
-            python tools/packaging/update_check.py plan --out plan.json
-            python tools/packaging/update_check.py all --plan plan.json --package dist/package \
-              --onefile dist/CourtMonitor.exe --probe dist/launcher/probe.exe --old-exe old068/CourtMonitor.exe \
-              --base "$(cygpath -w "$RUNNER_TEMP")"
-          } 2>&1 | tee update.log
-
-      - name: Сведения о сбоях приложений Windows (журнал Application, событие 1000)
+      - name: Идентификатор тестовой сборки
         if: always()
-        shell: pwsh
-        run: |
-          try { Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 20 -ErrorAction Stop | Format-List TimeCreated, Message } catch { "событий 1000 нет" }
-          Get-ChildItem -Path "$env:CM_BASE" -Filter "setup-*.log" -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 25 }
-
-      # Справочно (рецензия W3-A1, п. 7): время до готовности окна при включённой защите Microsoft Defender в реальном
-      # времени. На раннере это может быть запрещено; результат не влияет на публикацию.
-      - name: Справочно - окно при включённом Defender
-        if: success()
-        continue-on-error: true
-        shell: pwsh
-        timeout-minutes: 15
-        env:
-          PYTHONIOENCODING: utf-8
-          COURTMON_NONINTERACTIVE: "1"
-        run: |
-          try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop } catch { "Set-MpPreference: $_" }
-          $st = Get-MpComputerStatus
-          $st | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, IsTamperProtected | Format-List
-          if (-not $st.RealTimeProtectionEnabled) { "защиту в реальном времени на раннере включить не удалось - замер не выполняется"; exit 0 }
-          # установленная копия к этому шагу удалена проверкой удаления; ставится заново для замера
-          & installer_out\CourtMonitorSetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$env:CM_BASE\Defender\CourtMonitor" | Out-Null
-          python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "launcher-defender" -- "$env:CM_BASE\Defender\CourtMonitor\CourtMonitor.exe"
-          python tools/packaging/window_exit_check.py --runs 5 --no-fail --label "onefile-defender" -- "$PWD\dist\CourtMonitor.exe"
-
-      - name: Отчёт о сбое Packaging (заявка в репозитории)
-        if: failure() && (steps.packaging.outcome == 'failure' || steps.update.outcome == 'failure') && github.ref == 'refs/heads/main'
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          { echo "## Packaging (проверка собранной программы)"; tail -c 30000 smoke.log 2>/dev/null || echo "журнал отсутствует"; \
-            echo "## Update (K2)"; tail -c 15000 update.log 2>/dev/null || echo "журнал отсутствует"; } > report.txt
-          gh issue create --title "Сбой Packaging: сборка ${{ github.run_number }}" --body-file report.txt || true
+          printf 'TEST ONLY - SYNTHETIC COMMERCIAL PUBLIC KEY\nSource: %s\nRun: %s\nCannot activate. No live server. No Release. Disposable Windows only.\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > TEST-BUILD.txt
 
-      - name: Публикация выпуска
-        # только после успешной проверки Packaging (явно, а не только порядком шагов) и только с main
-        if: success() && steps.packaging.outcome == 'success' && steps.update.outcome == 'success' && github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VER=$(python -c "import courtmon; print(courtmon.__version__)")
-          TAG="v${VER}-build${{ github.run_number }}"
-          gh release create "$TAG" dist/CourtMonitor.exe installer_out/CourtMonitorSetup.exe dist/package/CourtMonitor-win64.zip \
-            --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
-            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}. Установщик CourtMonitorSetup.exe ставит программу в %LOCALAPPDATA%\CourtMonitor (папка на версию, постоянный запускатель); CourtMonitor-win64.zip - пакет обновления этой установки; CourtMonitor.exe - одиночный файл для обновления установок прежних версий и переносимого запуска."
+      - name: Журналы тестов и упаковки
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: courtmonitor-commercial-test-logs-${{ github.run_number }}
+          path: |
+            TEST-BUILD.txt
+            audit.log
+            pytest.log
+            smoke.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Тестовый EXE и установщик (только artifact)
+        if: success() && steps.packaging.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: CourtMonitor-COMMERCIAL-LOCK-TEST-ONLY-${{ github.run_number }}
+          path: |
+            TEST-BUILD.txt
+            installer_out/CourtMonitorCommercialSetup.exe
+            dist/package/synthetic-manifest.json
+          retention-days: 7
+          if-no-files-found: error
