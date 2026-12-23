@@ -68,7 +68,7 @@ TASK_LIMITS = {
     "check": ("check", 60, 2 * 3600, False),
     "alert": ("urgent", 60, 300, True),               # срочное сообщение владельцу в Telegram (зависла проверка)
     "cmd": ("urgent", 60, 900, True),                 # команда с телефона (добавление дела)
-    "summary": ("urgent", 120, 600, True),            # утренняя сводка в Telegram
+    "summary": ("urgent", 120, 600, False),            # утренняя сводка в Telegram
     "greeting": ("urgent", 60, 600, True),            # суммы в Telegram по команде из программы
     "bot_start": ("urgent", 60, 600, True),           # подключение Telegram-бота
     "sync": ("long", 120, 1800, False),               # синхронизация: две одновременно не запускаются никогда
@@ -2283,29 +2283,70 @@ class Service(QObject):
             if not ids or self.run_check(ids, source=f"по расписанию {pending[-1]}"):
                 for t in pending:
                     self.db.set_setting(f"done_check_{t}", today)
+        self._schedule_summary(hm, today, mono)
+
+    def _schedule_summary(self, hm, today, mono):
+        """Schedule one non-interactive Telegram attempt; never construct its API in a Qt timer."""
+        from . import build_config
+        if getattr(build_config, "LOCAL_PILOT_BUILD", False):
+            return False
+        # A missing token is a normal unconfigured integration, not an error.
+        # Leave the daily marker untouched so configuring Telegram later works.
+        if not (self.token() or "").strip():
+            return False
         st = parse_times(setting(self.db, "summary_time"))
-        if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
-                and self.db.get_setting("done_summary") != today and not (self._running_check and not self._check_hung()) \
-                and self._claim(f"summary_{today}") != "wait":
-            token = self.token() if self._claim(f"summary_{today}") == "won" else ""
-            api = self.tg_api()
-            # служебные предупреждения этого компьютера (синхронизация, фоновые задачи) - отдельным сообщением
-            # после сводки, и на компьютере, который сводку не отправляет
-            notes = self.summary_notes() if self.token() else []
-            queued = True
-            if token or notes:
-                def send():
-                    db = Database(db_path())
-                    if token:
-                        try:
-                            botmod.broadcast_summary(api, db)
-                        except Exception as ex:  # noqa
-                            botmod.log(f"Ошибка сводки: {ex}")
-                    if notes and self._send_notes(api, db, notes):
-                        self._incidents_drop(notes)      # стираются только доставленные
-                queued = self._submit("summary", send, "Утренняя сводка")
-            if queued:                                   # не поставлена - повтор на следующем шаге tick
-                self.db.set_setting("done_summary", today)
+        if (not st or setting(self.db, "summary_enabled") != "1" or hm < st[0]
+                or self.db.get_setting("done_summary") == today
+                or (self._running_check and not self._check_hung())
+                or mono < getattr(self, "_summary_retry_mono", 0.0)):
+            return False
+        verdict = self._claim(f"summary_{today}")
+        if verdict == "wait":
+            return False
+        notes = self.summary_notes()
+        if verdict != "won" and not notes:
+            self.db.set_setting("done_summary", today)
+            return True
+
+        # No timer retry storm even if construction fails before any network call.
+        # Keep the marker pending until the worker has actually attempted delivery.
+        self._summary_retry_mono = mono + 300.0
+
+        def send():
+            db = None
+            try:
+                db = Database(db_path())
+                if (not (db.get_setting("tg_token", "") or "").strip()
+                        or setting(db, "summary_enabled") != "1"):
+                    return
+                api = self.tg_api(db)
+                if getattr(self, "_summary_sent_day", None) != today:
+                    self._summary_sent_day, self._summary_sent = today, set()
+                delivered = verdict != "won" or botmod.broadcast_summary(api, db, sent=self._summary_sent)
+                if notes and self._send_notes(api, db, notes):
+                    self._incidents_drop(notes)
+                if not delivered:
+                    raise TgError("Утренняя сводка доставлена не всем получателям", code="summary_incomplete")
+                db.set_setting("done_summary", today)
+                self._summary_warning_day = None
+            except Exception:
+                # The connection exception may contain a private proxy URL or token.
+                # A fixed actionable status is enough; never open a modal dialog here.
+                if getattr(self, "_summary_warning_day", None) != today:
+                    self._summary_warning_day = today
+                    message = ("Утренняя сводка Telegram не отправлена. Проверьте подключение "
+                               "в настройках; повтор не раньше чем через 5 минут.")
+                    botmod.log(message)
+                    self.status.emit(message)
+                    self.toast.emit("Telegram", message)
+            finally:
+                if db is not None:
+                    db.conn.close()
+
+        if not self._submit("summary", send, "Утренняя сводка"):
+            # Queue congestion is not a connection error; retry later.
+            return False
+        return True
 
     def _send_notes(self, api, db, notes):
         """Служебные предупреждения - в личные чаты получателей сводки. True - доставлено хотя бы в один чат."""
