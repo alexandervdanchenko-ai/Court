@@ -3,6 +3,25 @@ const get=id=>document.getElementById(id);
 const csrf=document.querySelector('meta[name="court-staff-csrf"]')?.content;
 const notify=text=>{get("message").textContent=text;};
 let busy=false,role="",selected=null,cursor=0,emailFilter="",paymentCursor=null;
+// Read-only presentation of server-issued permission state; never infer online
+// status or the number of phones. Unknown or older API versions fail visibly.
+function renderDeviceAccess(access,time){
+  const desktop=access?.desktop;
+  const states={issued:"Подписанное разрешение выдано",
+    previous_session:"Ранее выданное разрешение ещё действует",
+    awaiting_desktop:"Ожидается разрешение для компьютера",
+    blocked:"Учётная запись заблокирована",review:"Требуется сверка платежа",
+    inactive:"Срок подписки не действует"};
+  const state=Object.prototype.hasOwnProperty.call(states,desktop?.state)?desktop.state:null;
+  get("device-desktop-state").textContent=state?states[state]:"Состояние не подтверждено";
+  get("device-desktop-state").dataset.state=state||"unknown";
+  get("device-desktop-until").textContent=Number.isSafeInteger(desktop?.lease_until)&&desktop.lease_until>0
+    ?"Ранее выданное разрешение до "+time(desktop.lease_until):"";
+  get("device-mobile-state").textContent=access?.mobile?.visibility==="local_only"
+    ?"Локальные устройства не отображаются на сервере":"Сведения о телефонах не подтверждены";
+  get("device-access-checked").textContent=Number.isSafeInteger(access?.checked_at)&&access.checked_at>0
+    ?"Проверено сервером: "+time(access.checked_at):"Время проверки не подтверждено";
+}
 async function api(path,body){
   const init={headers:{"Accept":"application/json"},credentials:"same-origin",cache:"no-store"};
   if(body!==undefined){
@@ -72,7 +91,15 @@ if(!csrf){
     field("Сверка возврата",data.payment_review?"Требуется":"Нет");
     get("owner-tools").hidden=role!=="owner";
     get("block").textContent=data.status==="active"?"Заблокировать":"Разблокировать";
-    displayList("permits",data.desktop_permits,p=>"Разрешение до "+time(p.lease_until)+" · "+(p.released_at?"Завершено":p.revoked_at?"Отозвано":"Сессия до "+time(p.expires_at)));
+    renderDeviceAccess(data.device_access,time);
+    displayList("permits",data.desktop_permits,p=>{
+      const now=data.device_access?.checked_at;
+      const outstanding=Number.isSafeInteger(now)&&p.lease_until>now&&!p.released_at;
+      const label=p.released_at?"Завершено":p.revoked_at&&outstanding
+        ?"Сессия отозвана; ранее выданное разрешение ещё действует"
+        :p.revoked_at?"Сессия отозвана":outstanding?"Разрешение выдано":"Разрешение не действует";
+      return label+(p.lease_until?" · до "+time(p.lease_until):"");
+    });
     displayList("payments",data.orders,p=>time(p.created_at)+" · "+p.amount+" ₽ · "+(p.credited_until?"Зачислен":p.provider_status||"Ожидает")+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
     const reports=get("reports");reports.replaceChildren();
     if(!data.reports.length){const p=document.createElement("p");p.textContent="Нет обращений.";reports.append(p);}
