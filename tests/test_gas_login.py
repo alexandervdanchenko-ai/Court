@@ -308,7 +308,7 @@ ROLE = """<html><body><h1>Войдите как</h1>
 LK_HOME = """<html><body><a href="/lk/logout">Выход</a><h1>Личный кабинет</h1></body></html>"""
 
 
-def test_mos_lk_login_through_gosuslugi_and_role(browser):
+def test_mos_lk_login_through_gosuslugi_and_role(browser, monkeypatch):
     """Личный кабинет mos-gorsud.ru: вход через Госуслуги (логин, пароль, код) и выбор роли."""
     from courtmon import moslk
     pages = {"/lk": "<html><body><a href='/lk/login'>Войти</a></body></html>",
@@ -334,6 +334,7 @@ def test_mos_lk_login_through_gosuslugi_and_role(browser):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
+    monkeypatch.setattr(moslk, "_MOS_ORIGINS", frozenset({base}))
     cfg = {"method": "password", "login": "user@example.ru", "password": "secret pass",
            "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "auto": True, "mos_role": "Юридическое лицо"}
     try:

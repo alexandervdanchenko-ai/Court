@@ -238,7 +238,7 @@ def login_config(db):
             "password": db.get_setting("esia_password", "") or "",
             "totp": (db.get_setting("esia_totp", "") or "").strip(),
             "auto": db.get_setting("gas_autologin", "1") == "1",
-            "mos_role": db.get_setting("mos_role", "Частное лицо") or "Частное лицо"}
+            "mos_role": db.get_setting("mos_role", "") or ""}
 
 
 def totp(secret, now=None, step=30, digits=6):
