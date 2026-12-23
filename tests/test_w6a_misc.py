@@ -125,7 +125,8 @@ def test_public_atomic_write(tmp_path, monkeypatch):
 def test_monitor_and_kad_use_public_names():
     src = {n: (ROOT / "courtmon" / f"{n}.py").read_text(encoding="utf-8") for n in ("monitor", "kad")}
     assert "MG.write_atomic(" in src["monitor"] and "MG._write_atomic(" not in src["monitor"]
-    assert "MG.tmp_beside(" in src["kad"] and "MG.replace_file(" in src["kad"]
+    # The PDF path must publish atomically without replacing an existing act.
+    assert "MG.tmp_beside(" in src["kad"] and "_publish_pdf(tmp, dest)" in src["kad"]
     assert "MG._tmp_beside(" not in src["kad"] and "MG._replace(" not in src["kad"]
 
 

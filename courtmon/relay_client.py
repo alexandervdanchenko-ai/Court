@@ -54,6 +54,8 @@ def _node(db, node_id=None):
 
 
 def _settings(db, transport=None):
+    if LIC.COMMERCIAL_BUILD:
+        raise RelayError("Коммерческий ретранслятор требует отдельного токена устройства.", code="scoped_token_required")
     server = (db.get_setting(LIC.SETTING_SERVER, "") or "").rstrip("/")
     key = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
     if not server:

@@ -92,7 +92,7 @@ class _Sess:
             self.content = kw["json"]["files"][CAL.FEED_FILE]["content"]
             if method == "POST":
                 assert kw["json"]["public"] is False
-            return _Resp(201 if method == "POST" else 200, {"id": "abc123", "owner": {"login": "user"}})
+            return _Resp(201 if method == "POST" else 200, {"id": "abc123", "owner": {"login": "user"}, "public": False})
         return _Resp(204, {})
 
 
@@ -105,17 +105,22 @@ def test_calendar_feed(tmp_path, monkeypatch):
     assert CAL.webcal_url(db).startswith("webcal://gist.githubusercontent.com/")
     assert "REFRESH-INTERVAL" in s.content and "2-100/2026" in s.content
     assert "Сидоров" not in s.content                                    # по умолчанию без ФИО доверителя
-    assert "Заседание: Ромашка — 2-100/2026" in s.content                 # ответчик (без «ООО») — в заголовке
+    assert "Заседание: 2-100/2026" in s.content and "Ромашка" not in s.content
     assert CAL.publish_feed(db, s) == (url, False) and len(s.calls) == 1   # без изменений — не отправляется
     db.set_setting("cal_feed_full", "1"); db.set_setting("cal_feed_digest", "")
     CAL.publish_feed(db, s)
-    assert s.calls[-1][0] == "PATCH" and "Сидоров" in s.content.replace("\r\n ", "")
+    assert s.calls[-1][0] == "PATCH" and "Сидоров" not in s.content.replace("\r\n ", "")
+    db.update_case_fields(a, url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777",
+                          site_snapshot=json.dumps({"parties": [["Истец", "Сидоров"], ["Ответчик", "ООО «Ромашка»"]]}))
+    db.set_setting(CAL.public_party_setting(), "1")
+    CAL.publish_feed(db, s)
+    assert "Ромашка" in s.content.replace("\r\n ", "") and "Сидоров" not in s.content.replace("\r\n ", "")
     CAL.rotate_feed(db, s)
     assert [c[0] for c in s.calls[-2:]] == ["DELETE", "POST"]
 
 
 def test_feed_titles_for_appeal_and_cassation(tmp_path):
-    """Заседания апелляции и кассации: «Апелляция: <ответчик> — <номер>» (в том числе в сокращённом календаре)."""
+    """В публичной подписке сохраняется стадия и номер без ручного ответчика."""
     from courtmon import calendar_sync as CAL
     from courtmon.db import Database
     db = Database(tmp_path / "t.db")
@@ -127,10 +132,10 @@ def test_feed_titles_for_appeal_and_cassation(tmp_path):
     db.conn.commit()
     for minimal in (True, False):
         titles = sorted(e["summary"] for e in CAL.feed_events(db, minimal=minimal) if e["uid"].startswith("hearing-"))
-        assert "Апелляция: Ромашка — 33-100/2026" in titles
-        assert "Кассация: Ромашка — 8Г-200/2026" in titles
-        assert "Заседание: Ромашка — 2-300/2026" in titles
-        assert "ВС РФ: Ромашка — 5-КГ26-1" in titles
+        assert "Апелляция: 33-100/2026" in titles
+        assert "Кассация: 8Г-200/2026" in titles
+        assert "Заседание: 2-300/2026" in titles
+        assert "ВС РФ: 5-КГ26-1" in titles
 
 
 def test_short_org():
@@ -146,7 +151,7 @@ def test_short_org():
 
 
 def test_feed_title_talk(tmp_path):
-    """Подготовка дела (беседа, собеседование) — в календаре «Беседа: <ответчик> — <номер>»."""
+    """Подготовка дела (беседа, собеседование) — без ручного ответчика в публичной подписке."""
     from courtmon import calendar_sync as CAL
     from courtmon.db import Database
     db = Database(tmp_path / "t.db")
@@ -162,6 +167,147 @@ def test_feed_title_talk(tmp_path):
         ids.append(cid)
     db.conn.commit()
     titles = sorted(e["summary"] for e in CAL.feed_events(db) if e["uid"].startswith("hearing-"))
-    assert titles == ["Беседа: Ромашка — 02-500/2026", "Беседа: Ромашка — 2-400/2026", "Заседание: Ромашка — 2-600/2026"]
+    assert titles == ["Беседа: 02-500/2026", "Беседа: 2-400/2026", "Заседание: 2-600/2026"]
     assert not CAL.is_talk("Вынесено определение о подготовке дела к судебному разбирательству")
     assert CAL.is_talk("Подготовка к судебному разбирательству (беседа)")
+
+
+def test_calendar_requires_dedicated_token_and_preserves_old_link(tmp_path, monkeypatch):
+    import pytest
+    db, _ = _db(tmp_path, monkeypatch)
+    db.set_setting("gh_token", "synthetic-update-token")
+    db.set_setting("cal_feed_gist", "existing-gist")
+    db.set_setting("cal_feed_digest", "existing-digest")
+    s = _Sess()
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db, s)
+    with pytest.raises(CAL.FeedError):
+        CAL.rotate_feed(db, s)
+    assert not s.calls and db.get_setting("cal_feed_gist") == "existing-gist"
+    assert db.get_setting("cal_feed_digest") == "existing-digest"
+    db.set_setting("cal_feed_token", "synthetic-update-token")
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db, s)
+    assert not s.calls
+    db.set_setting("cal_feed_token", "synthetic-calendar-token")
+    assert CAL.publish_feed(db, s, force=True)[1]
+    assert s.calls[-1][0] == "PATCH"
+
+
+def test_date_only_hearing_calendar_is_not_fake_hour(tmp_path,monkeypatch):
+    db,cid=_db(tmp_path,monkeypatch)
+    db.update_case_fields(cid,next_hearing="2099-01-10")
+    events=[e for e in CAL.collect(db) if e["uid"].startswith("hearing-")]
+    assert len(events)==1
+    assert "start" not in events[0] and "время не указано" in events[0]["summary"]
+    lines=CAL.vevent(events[0])
+    assert "DTSTART;VALUE=DATE:20990110" in lines
+    assert "DTEND;VALUE=DATE:20990111" in lines
+    assert not any(line.startswith("DTSTART:") for line in lines)
+    assert not any(line.startswith("URL:") for line in CAL.vevent(dict(events[0],url="https://example/\r\nX-BAD:1")))
+
+
+def test_commercial_gist_private_fields_and_legacy_optin_not_used(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,cid=_db(tmp_path,monkeypatch)
+    db.update_case_fields(cid,opponent="ЧАСТНЫЙ КОММЕНТАРИЙ",client="ЗАКРЫТЫЙ ДОВЕРИТЕЛЬ",
+                          url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777",
+                          site_snapshot=json.dumps({"parties": [["Истец", "Сидоров"], ["Ответчик","ООО «Ромашка»"]]}))
+    db.set_setting("cal_feed_full","1")
+    events=CAL.feed_events(db)
+    text=CAL.calendar_text(events).replace("\r\n ","")
+    assert "2-100/2026" in text and "https://kad.arbitr.ru/Card/" in text
+    assert "Ромашка" not in text and "Сидоров" not in text and "ЧАСТНЫЙ" not in text and "ЗАКРЫТЫЙ" not in text
+    db.set_setting("cal_feed_commercial_parties","1")
+    text=CAL.calendar_text(CAL.feed_events(db)).replace("\r\n ","")
+    assert "Ромашка" in text and "ЧАСТНЫЙ" not in text and "ЗАКРЫТЫЙ" not in text
+
+
+def test_commercial_gist_url_rejects_nonpublic_or_credential_urls():
+    assert not CAL._public_case_url("https://example.com/case")
+    assert not CAL._public_case_url("https://private@kad.arbitr.ru/Card/1")
+    assert not CAL._public_case_url("https://kad.arbitr.ru/Card/1?token=secret")
+    assert CAL._public_case_url("https://krasnogorsk.mo.sudrf.ru/modules.php?name=sud_delo&case_id=123")
+
+
+def test_kad_act_date_not_mistaken_for_hearing(tmp_path,monkeypatch):
+    db,cid=_db(tmp_path,monkeypatch)
+    db.update_case_fields(cid,url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777")
+    db.conn.execute("INSERT INTO events(case_id,event_date,event_time,name) VALUES (?, '05.01.2099', '', 'Определение: назначение заседания')",(cid,))
+    db.conn.commit()
+    events=[e for e in CAL.collect(db) if e["uid"].startswith("hearing-")]
+    assert len(events)==1 and events[0]["start"].day==10
+
+
+def test_gist_rotation_requires_confirmed_deletion(tmp_path,monkeypatch):
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_gist","abc123")
+    db.set_setting("cal_feed_login","user")
+    class Denied(_Sess):
+        def request(self,method,url,**kw):
+            assert method=="DELETE"
+            return _Resp(500,{})
+    import pytest
+    with pytest.raises(CAL.FeedError):
+        CAL.rotate_feed(db,Denied())
+    assert CAL.feed_url(db).endswith("/abc123/raw/court-calendar.ics")
+
+
+def test_commercial_gist_refuses_public_existing_before_upload(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_commercial_enabled","1")
+    db.set_setting("cal_feed_commercial_gist","abc123")
+    db.set_setting("cal_feed_commercial_login","user")
+    class Public(_Sess):
+        def request(self,method,url,**kw):
+            self.calls.append(method)
+            assert method=="GET"
+            return _Resp(200,{"id":"abc123","public":True,"owner":{"login":"user"},"files":{CAL.FEED_FILE:{}}})
+    import pytest
+    sess=Public()
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db,sess,force=True)
+    assert sess.calls==["GET"]
+
+
+def test_commercial_gist_rotation_does_not_delete_other_files(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_commercial_enabled","1")
+    db.set_setting("cal_feed_commercial_gist","abc123")
+    db.set_setting("cal_feed_commercial_login","user")
+    class OtherFiles(_Sess):
+        def request(self,method,url,**kw):
+            assert method=="GET"
+            return _Resp(200,{"id":"abc123","public":False,"owner":{"login":"user"},"files":{CAL.FEED_FILE:{},"private.txt":{}}})
+    import pytest
+    with pytest.raises(CAL.FeedError):
+        CAL.rotate_feed(db,OtherFiles())
+    assert db.get_setting("cal_feed_commercial_gist")=="abc123"
+
+def test_commercial_gist_legacy_enable_and_url_not_migrated(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_enabled","1")
+    db.set_setting("cal_feed_gist","abc123")
+    db.set_setting("cal_feed_login","user")
+    assert not CAL.feed_enabled(db) and not CAL.feed_url(db)
+    import pytest
+    sess=_Sess()
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db,sess,force=True)
+    assert not sess.calls
+    db.set_setting("cal_feed_commercial_enabled","1")
+    url,_=CAL.publish_feed(db,sess,force=True)
+    assert sess.calls[0][0]=="POST" and url
+    assert db.get_setting("cal_feed_gist")=="abc123"
+    assert db.get_setting("cal_feed_commercial_gist")=="abc123"

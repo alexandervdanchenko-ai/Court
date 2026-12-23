@@ -17,14 +17,18 @@
 по правому краю, правая (значение) — по ширине, Times New Roman 12 пт; обязательный реквизит выводится всегда,
 неизвестное значение — «НЕТ СВЕДЕНИЙ»; необязательные строки — только при наличии значения.
 """
+import hashlib
+import json
 import re
+from collections import Counter
 from datetime import datetime
 
 NO_DATA = "НЕТ СВЕДЕНИЙ"
 ROLES = ["Истец", "Ответчик", "Третье лицо", "Заявитель", "Заинтересованное лицо", "Административный истец",
-         "Административный ответчик", "Представитель", "Прокурор", "Иное"]
-PLAINTIFF = {"Истец", "Заявитель", "Административный истец"}
-DEFENDANT = {"Ответчик", "Административный ответчик"}
+         "Административный ответчик", "Истец/заявитель", "Кредитор (заявитель)", "Ответчик/должник", "Должник",
+         "Представитель", "Прокурор", "Иное лицо", "Иное"]
+PLAINTIFF = {"Истец", "Заявитель", "Административный истец", "Истец/заявитель", "Кредитор (заявитель)"}
+DEFENDANT = {"Ответчик", "Административный ответчик", "Ответчик/должник", "Должник"}
 THIRD = {"Третье лицо", "Заинтересованное лицо"}
 KINDS = {"person": "Гражданин", "ip": "Индивидуальный предприниматель", "org": "Организация",
          "gov": "Орган власти / должностное лицо"}
@@ -70,6 +74,7 @@ CREATE TABLE IF NOT EXISTS case_parties (
     passport TEXT, passport_issued TEXT, ogrnip TEXT, ogrn TEXT, kpp TEXT, driver_license TEXT, vehicle_cert TEXT,
     phone TEXT, email TEXT, power_of_attorney TEXT, note TEXT, source TEXT, created_at TEXT, updated_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_case_parties_case ON case_parties(case_id);
 """
 
 ORG_RE = re.compile(r"^(ООО|АО|ПАО|ЗАО|ОАО|НАО|ГУП|МУП|ФГУП|ГБУ|ГКУ|ГАУ|МБУ|МКУ|ФГБУ|ФКУ|АНО|НКО|ТСЖ|СНТ|ЖСК|ФОНД)\b|"
@@ -96,7 +101,7 @@ def get(db, pid):
     return db.conn.execute("SELECT * FROM case_parties WHERE id = ?", (pid,)).fetchone()
 
 
-def save(db, case_id, data, pid=None, source="вручную"):
+def save(db, case_id, data, pid=None, source="вручную", confirmed_client=False):
     """Создать или изменить запись. data — {поле: значение}; возвращает id."""
     ensure(db)
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -110,8 +115,15 @@ def save(db, case_id, data, pid=None, source="вручную"):
                               (case_id, *vals.values(), source, now, now))
         pid = cur.lastrowid
     elif vals:
-        db.conn.execute(f"UPDATE case_parties SET {', '.join(k + ' = ?' for k in vals)}, updated_at = ? WHERE id = ?",
-                        (*vals.values(), now, pid))
+        if confirmed_client and source == "вручную" and vals.get("is_client"):
+            old = db.conn.execute("SELECT source FROM case_parties WHERE id = ? AND case_id = ?", (pid, case_id)).fetchone()
+            if old and old["source"] == "сайт суда":
+                vals["source"] = "сайт суда (доверитель подтверждён)"
+        cur = db.conn.execute(f"UPDATE case_parties SET {', '.join(k + ' = ?' for k in vals)}, updated_at = ? WHERE id = ? AND case_id = ?",
+                              (*vals.values(), now, pid, case_id))
+        if cur.rowcount != 1:
+            db.conn.rollback()
+            raise ValueError("Участник не относится к выбранному делу.")
     db.conn.commit()
     return pid
 
@@ -162,7 +174,7 @@ def _norm_role(role):
         return "Ответчик"
     if "заинтерес" in r:
         return "Заинтересованное лицо"
-    if "третье" in r:
+    if "треть" in r:
         return "Третье лицо"
     if "заявител" in r:
         return "Заявитель"
@@ -177,36 +189,95 @@ def _key(name):
     return re.sub(r"[^a-zа-я0-9]", "", (name or "").lower().replace("ё", "е"))
 
 
-def import_from_case(db, c):
-    """Участники из сведений карточки дела (сайт суда): создаются записи, которых ещё нет. Возвращает число новых."""
-    from .display import HIDDEN_RE, _split_roles
-    from .groups import client_key
-    have = {(_norm_role(r["role"]), _key(display_name(r))) for r in items(db, c["id"])}
-    n = 0
-    for role, name in _split_roles(c["parties"] or ""):
-        name = name.strip()
-        if not name or HIDDEN_RE.search(name):
+def site_rows(c):
+    """Точные опубликованные строки (роль, наименование, ИНН), включая совпадающие имена."""
+    from . import arb_participants as AP
+    raw = AP.snapshot_rows(c)
+    if raw is not None:
+        return raw
+    snap = AP.snapshot(c)
+    if isinstance(snap.get("parties"), list):
+        return [(p[0], p[1], "") for p in snap["parties"] if isinstance(p, list) and len(p) == 2
+                and all(isinstance(v, str) for v in p) and p[0].strip() and p[1].strip()]
+    # Наследуемые карточки: данные ещё хранятся строкой. В ролях КАД встречается '/'.
+    out = []
+    is_arb = ("url" in c.keys() and "kad.arbitr.ru" in (c["url"] or "")) or ("category" in c.keys() and "арбитраж" in (c["category"] or "").lower())
+    for part in re.split(r"\s*;\s*|\n", c["parties"] or ""):
+        m = re.match(r"^\s*([А-ЯЁа-яё().,\s/\-]+?)\s*:\s*(.+)$", part)
+        if not m:
             continue
-        kind0 = guess_kind(name)
-        names = [x.strip() for x in name.split(",")] if kind0 == "person" else [name]
-        for one in [x for x in names if x]:
-            role_n = _norm_role(role)
-            kind = guess_kind(one)
-            if (role_n, _key(one)) in have or (role_n, _key(IP_RE.sub("", one))) in have:
+        role, name = m.group(1).strip(), m.group(2).strip()
+        names = [name] if is_arb or guess_kind(name) != "person" else [x.strip() for x in name.split(",")]
+        out.extend((role, n, "") for n in names if n)
+    return out
+
+
+def _occurrence_key(role, name, inn):
+    from .arb_participants import identity_text
+    # Это ключ строки источника, не идентификатор лица. Не склеиваем по фамилии/наименованию.
+    raw = json.dumps([identity_text(role), identity_text(name), inn or ""], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def import_from_case(db, c):
+    """Импортируем каждое опубликованное вхождение отдельно, не меняем локальные сведения.
+    Повторный импорт той же строки идемпотентен; одинаковые имена или даже полностью одинаковые
+    строки сохраняются с разными порядковыми номерами. Доверителя всегда отмечает пользователь.
+    Старые ручные записи и ранее импортированные без идентификатора источника не объединяются.
+    """
+    from .display import HIDDEN_RE
+    if c is None:
+        return 0
+    ensure(db)
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        existing = {r["source"] for r in db.conn.execute("SELECT source FROM case_parties WHERE case_id = ?",
+                                                         (c["id"],)).fetchall() if r["source"]}
+        occurrences = Counter()
+        to_add = []
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        for role, name, inn in site_rows(c):
+            name = name.strip()
+            if not name or HIDDEN_RE.search(name):
                 continue
-            data = {"role": role_n, "kind": kind}
+            key = _occurrence_key(role, name, inn)
+            occurrences[key] += 1
+            source = f"сайт суда:{key}:{occurrences[key]}"
+            if source in existing:
+                continue
+            kind = guess_kind(name)
+            role_n = _norm_role(role)
+            data = {"role": role_n, "kind": kind, "is_client": 0, "inn": inn or None}
             if kind in ("org", "gov"):
-                data["org_name"] = one
+                data["org_name"] = name
             else:
-                data.update(split_fio(one))
-            ck = client_key(c["client"] or "").split()
-            ok = client_key(IP_RE.sub("", one)).split()
-            if ck and ok and ck[0] == ok[0] and role_n in PLAINTIFF | DEFENDANT | THIRD:
-                data["is_client"] = 1
-            save(db, c["id"], data, source="сайт суда")
-            have.add((role_n, _key(one)))
-            n += 1
-    return n
+                data.update(split_fio(name))
+            to_add.append((c["id"], *(data.get(k) for k in ("role", "kind", "is_client", "inn", "org_name", "last_name",
+                                                           "first_name", "middle_name")), source, now, now))
+        if to_add:
+            db.conn.executemany("INSERT INTO case_parties(case_id,role,kind,is_client,inn,org_name,last_name,first_name,middle_name,"
+                                "source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", to_add)
+        db.conn.commit()
+        return len(to_add)
+    except Exception:
+        db.conn.rollback()
+        raise
+
+
+def marked_clients(db, case_id):
+    """Только явно отмеченные пользователем доверители, не совпадения имени."""
+    # Таблица создаётся основной миграцией Database; фоновому чтению не нужен DDL/commit.
+    return db.conn.execute("SELECT * FROM case_parties WHERE case_id = ? AND is_client = 1 "
+                           "AND COALESCE(source, '') NOT IN ('сайт суда', 'ИИ') ORDER BY id", (case_id,)).fetchall()
+
+
+def matches_filter(row, query="", role=""):
+    """Поиск локального участника: роль, наименование, ИНН и ID записи; не обращаемся к сети."""
+    from .arb_participants import identity_text
+    if role and (row["role"] or "Иное") != role:
+        return False
+    q = identity_text(query)
+    return not q or q in identity_text(" ".join((row["role"] or "", display_name(row), row["inn"] or "", str(row["id"]))))
 
 
 # ---------------------------------------------------------------- проверка полноты
@@ -450,10 +521,14 @@ def save_shapka(db, c, path):
     return path
 
 
-def mos_applicant(db, c):
-    """Сведения о доверителе-заявителе для формы «Подать документ» на mos-gorsud.ru."""
-    ps = [dict(p) for p in items(db, c["id"])]
-    p = next((x for x in ps if x.get("is_client")), None) or next((x for x in ps if x.get("role") in PLAINTIFF), None)
+def mos_applicant(db, c, party_id=None):
+    """Сведения о выбранном заявителе. Не выбираем первого истца или одного из нескольких доверителей."""
+    if party_id is not None:
+        row = get(db, party_id)
+        p = dict(row) if row is not None and row["case_id"] == c["id"] else None
+    else:
+        marked = marked_clients(db, c["id"])
+        p = dict(marked[0]) if len(marked) == 1 else None
     if p is None:
         return None
     kind = p.get("kind") or "person"

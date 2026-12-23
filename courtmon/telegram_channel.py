@@ -41,10 +41,14 @@ def mode(db):
 
 
 def selected(db):
-    return mode(db) == "telegram"
+    from . import license as LIC
+    return not LIC.COMMERCIAL_BUILD and mode(db) == "telegram"
 
 
 def enabled(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return False
     return selected(db) or (db.get_setting("tg_sync_enabled", "0") or "0") == "1"
 
 
@@ -57,6 +61,8 @@ def configured_chat_id(db):
 
 
 def ready(db):
+    if LIC.COMMERCIAL_BUILD:
+        raise relay_client.RelayError("Устаревшая синхронизация недоступна.", code="scoped_token_required")
     configured_chat_id(db)
     if not (db.get_setting("tg_token", "") or "").strip():
         raise relay_client.RelayError("Не настроен токен Telegram-бота.", code="not_configured")
@@ -96,14 +102,40 @@ def _flush_error(result):
         "network_error": "Временно недоступен Telegram.",
         "proxy_error": "Временно недоступен прокси Telegram.",
         "rate_limited": "Telegram временно ограничил частоту документов.",
+        "consent_required": "Обмен Telegram не разрешён или был отключён.",
     }
     return relay_client.RelayError(messages.get(code, f"Ошибка Telegram: {code}."),
                                    status=status, code=code)
 
 
-def flush(db, sender=None, limiter=None, now=None, force=False):
+def _allowed(db, kind):
+    if not enabled(db):
+        return False
+    return kind == "snapshot" or (kind in ("journal", "command") and sync.enabled(db))
+
+
+def _require_snapshot(db):
+    if not _allowed(db, "snapshot"):
+        raise sync.SyncError("Сначала включите обмен снимками Telegram на этом компьютере.")
+
+
+def _require_shared(db):
+    sync._require_legacy_export(db.conn)
+    if not enabled(db):
+        raise sync.SyncError("Сначала включите совместную работу через Telegram.")
+
+
+def flush(db, sender=None, limiter=None, now=None, force=False, snapshot_only=False):
+    # Snapshot publication is not permission to send a stale shared-work queue.
+    if snapshot_only:
+        _require_snapshot(db)
+        kinds = {"snapshot"}
+    else:
+        _require_shared(db)
+        kinds = {"journal", "command"}
     result = ts.flush(db, chat_id=configured_chat_id(db), sender=sender,
-                      limiter=limiter, now=now, force=force)
+                      limiter=limiter, now=now, force=force, kinds=kinds,
+                      authorize=lambda kind: kind in kinds and _allowed(db, kind))
     if result.get("error"):
         raise _flush_error(result)
     return result
@@ -144,6 +176,7 @@ def _journal_payload(row):
 
 
 def _enqueue_journals(db):
+    _require_shared(db)
     count = 0
     rows = db.conn.execute(
         "SELECT * FROM relay_journal_packets WHERE telegram_confirmed=0 ORDER BY id").fetchall()
@@ -155,6 +188,7 @@ def _enqueue_journals(db):
 
 def _confirm_journals(db):
     """Отметить только полный Telegram ACK; relay_authors.confirmed_seq не меняется."""
+    _require_shared(db)
     rows = db.conn.execute(
         "SELECT * FROM telegram_completed WHERE kind='journal' ORDER BY completed_at,transfer_id").fetchall()
     confirmed = 0
@@ -287,6 +321,7 @@ def _apply_command_tx(conn, key, payload, manifest):
 
 def drain(db, key=None, now=None):
     """Разобрать все полные наборы; q-gap не отклоняет и не применяет часть пакета."""
+    _require_shared(db)
     install(db)
     key = key or sync.key_of(db)
     sync._prepare(db.conn)
@@ -301,6 +336,7 @@ def drain(db, key=None, now=None):
         box = []
 
         def callback(raw, manifest):
+            _require_shared(db)
             if manifest["kind"] == "journal":
                 box.append(_apply_journal_tx(db.conn, key, raw, manifest))
             elif manifest["kind"] == "command":
@@ -331,7 +367,7 @@ def drain(db, key=None, now=None):
 
 def receive_document(bot, message):
     """Принять CourtMonitor-документ в уже работающем Bot.handle."""
-    if not isinstance(message, dict) or not enabled(bot.db):
+    if not isinstance(message, dict) or not _allowed(bot.db, "journal"):
         return False
     chat, sender = message.get("chat") or {}, message.get("from") or {}
     try:
@@ -358,8 +394,12 @@ def receive_document(bot, message):
                                    (transfer_id,)).fetchone()
     if existing is not None and existing["state"] in ("applied", "rejected"):
         return True
+    if not _allowed(bot.db, "journal"):
+        return False
     if manifest_match is not None:
         raw = bot.api.download_file(document["file_id"], ts.MAX_MANIFEST_BYTES)
+        if not _allowed(bot.db, "journal"):
+            return False
         ts.receive_manifest(bot.db.conn, transfer_id, raw)
     else:
         if existing is None or existing["state"] != "collecting":
@@ -367,6 +407,8 @@ def receive_document(bot, message):
         index = int(part_match.group(2))
         manifest = ts.parse_manifest(bytes(existing["manifest"]), transfer_id)
         raw = bot.api.download_file(document["file_id"], ts.expected_part_size(manifest, index))
+        if not _allowed(bot.db, "journal"):
+            return False
         ts.receive_part(bot.db.conn, transfer_id, index, raw)
     drain(bot.db)
     return True
@@ -419,13 +461,14 @@ def _record_completed_snapshots(db):
 
 
 def publish_snapshot(db, key=None, force=False, sender=None, limiter=None):
-    """Сначала отправить сохранённую очередь, затем создать не более одного снимка."""
+    """Сначала отправить сохранённые снимки, затем создать не более одного снимка."""
+    _require_snapshot(db)
     install(db)
     ready(db)
     key = key or sync.key_of(db)
     node = sync.node_id(db)
     _recover_snapshot_meta(db, key)
-    result = flush(db, sender=sender, limiter=limiter, force=force)
+    result = flush(db, sender=sender, limiter=limiter, force=force, snapshot_only=True)
     _record_completed_snapshots(db)
     if db.conn.execute("SELECT 1 FROM telegram_outbox WHERE kind='snapshot' LIMIT 1").fetchone():
         return True if result["transfers"] else None
@@ -439,29 +482,32 @@ def publish_snapshot(db, key=None, force=False, sender=None, limiter=None):
     snap["generated_utc"] = int(time.time() * 1000)
     blob = mobile.pack(key, snap)
     transfer = ts.make_transfer("snapshot", node, str(__import__("uuid").uuid4()), blob)
+    _require_snapshot(db)
     ts.enqueue(db, transfer)
     _save_snapshot_meta(db, transfer, digest, snap["generated"])
     db.set_setting("mobile_digest", digest)
-    result = flush(db, sender=sender, limiter=limiter, force=force)
+    result = flush(db, sender=sender, limiter=limiter, force=force, snapshot_only=True)
     _record_completed_snapshots(db)
     return True if result["transfers"] else None
 
 
 def publish_delivery(db, item, key=None, sender=None, limiter=None):
     """Fallback теми же payload/upload_id, которые получены от relay Delivery."""
+    _require_snapshot(db)
     install(db)
     ready(db)
     key = key or sync.key_of(db)
     _recover_snapshot_meta(db, key)
-    result = flush(db, sender=sender, limiter=limiter)
+    result = flush(db, sender=sender, limiter=limiter, snapshot_only=True)
     _record_completed_snapshots(db)
     if db.conn.execute("SELECT 1 FROM telegram_outbox WHERE kind='snapshot' LIMIT 1").fetchone():
         return True if result["transfers"] else None
     transfer = ts.make_transfer("snapshot", item.node, item.upload_id, item.payload)
+    _require_snapshot(db)
     ts.enqueue(db, transfer)
     _save_snapshot_meta(db, transfer, item.digest, item.generated)
     db.set_setting("mobile_digest", item.digest)
-    result = flush(db, sender=sender, limiter=limiter)
+    result = flush(db, sender=sender, limiter=limiter, snapshot_only=True)
     _record_completed_snapshots(db)
     complete = db.conn.execute(
         "SELECT 1 FROM telegram_completed WHERE kind='snapshot' AND upload_id=? AND node_id=?",
@@ -475,6 +521,7 @@ def publish_delivery(db, item, key=None, sender=None, limiter=None):
 
 def run_once(db, sender=None, limiter=None, now=None, force=False):
     """Исходящий журнал и приём сохранённых документов без relay/legacy вызовов."""
+    _require_shared(db)
     install(db)
     ready(db)
     key = sync.key_of(db)
@@ -487,6 +534,7 @@ def run_once(db, sender=None, limiter=None, now=None, force=False):
     flush(db, sender=sender, limiter=limiter, now=now, force=force)
     _confirm_journals(db)
     applied += drain(db, key=key, now=now)
+    _require_shared(db)
     done, _stats = sync._retry_pending(db.conn)
     applied += done
     pending = db.conn.execute("SELECT COUNT(*) FROM sync_pending").fetchone()[0]
@@ -499,7 +547,7 @@ def run_once(db, sender=None, limiter=None, now=None, force=False):
 
 def claim(db, slot):
     """Без heartbeat lease выполняет команду только явно назначенный primary."""
-    if not selected(db):
+    if not selected(db) or not _allowed(db, "journal"):
         return "wait"
     if LIC.enabled(db):
         from . import role as ROLE

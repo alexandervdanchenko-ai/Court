@@ -6,11 +6,11 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
     QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
-from . import ai, ai_tasks, casefiles
+from . import ai, ai_tasks, casefiles, ai_policy as P
 from .db import Database
 from .monitor import case_folder, safe_name
 from .paths import db_path
@@ -19,15 +19,24 @@ from .paths import db_path
 class _Runner(QObject):
     done = Signal(str, str, str)   # текст, ошибка, сведения о расходе
 
-    def run(self, cfg, messages):
+    def run(self, cfg, messages, grant=None):
         def work():
             try:
-                text, usage = ai.chat(cfg, messages)
+                if P.commercial():
+                    db = Database(db_path())
+                    try:
+                        with P.operation(db, cfg, grant):
+                            text, usage = ai.chat(cfg, messages)
+                    finally:
+                        db.conn.close()
+                else:
+                    text, usage = ai.chat(cfg, messages)
                 u = f"модель {cfg['model']}; токенов: запрос {usage.get('prompt_tokens', '?')}, ответ {usage.get('completion_tokens', '?')}" if usage else ""
                 self.done.emit(text, "", u)
             except Exception as ex:  # noqa
-                self.done.emit("", str(ex), "")
-        threading.Thread(target=work, daemon=True).start()
+                self.done.emit("", "Запрос остановлен или модель недоступна." if P.commercial() else str(ex), "")
+        from . import ui_jobs
+        ui_jobs.start(work)
 
 
 class AIDialog(QDialog):
@@ -42,7 +51,10 @@ class AIDialog(QDialog):
         head = QLabel(f"<b>{self.c['number'] or ''}</b> — {self.c['court_name'] or ''}; доверитель: {self.c['client'] or '—'}<br>"
                       f"Папка дела: {self.folder}<br>Модель: {ai.PROVIDERS.get(self.cfg['provider'], {}).get('title', '')}, "
                       f"{self.cfg['model'] or 'не указана'}")
-        head.setTextFormat(Qt.RichText); head.setWordWrap(True)
+        if P.commercial():
+            head.setText(f"Дело {self.c['number'] or ''}; {self.c['court_name'] or ''}. "
+                         "Передача только после предпросмотра запроса.")
+        head.setTextFormat(Qt.PlainText if P.commercial() else Qt.RichText); head.setWordWrap(True)
 
         self.task = QComboBox(); self.task.setMaxVisibleItems(30)
         self.task_text = QPlainTextEdit()
@@ -58,7 +70,7 @@ class AIDialog(QDialog):
         for f in casefiles.list_files(self.folder):
             it = QListWidgetItem(f"{f.relative_to(self.folder)}   ({datetime.fromtimestamp(f.stat().st_mtime):%d.%m.%Y}, "
                                  f"{max(1, f.stat().st_size // 1024)} КБ)")
-            it.setData(Qt.UserRole, str(f)); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Checked)
+            it.setData(Qt.UserRole, str(f)); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Unchecked if P.commercial() else Qt.Checked)
             self.files.addItem(it)
         fb = QHBoxLayout()
         for text, on in (("Отметить все", True), ("Снять все", False)):
@@ -75,8 +87,12 @@ class AIDialog(QDialog):
         ll.addWidget(QLabel("Задача (шаблон можно править):")); ll.addWidget(self.task); ll.addWidget(self.task_text, 2)
         ll.addLayout(tb)
         ll.addWidget(QLabel("Дополнительные сведения:")); ll.addWidget(self.extra)
-        ll.addWidget(QLabel(f"Материалы из папки дела ({self.files.count()} файлов; сведения программы и судебные акты "
-                            "включаются всегда):"))
+        ll.addWidget(QLabel(
+            f"Материалы из папки дела ({self.files.count()} файлов; выберите нужные вручную):"
+            if P.commercial() else f"Материалы из папки дела ({self.files.count()} файлов; сведения программы и судебные акты включаются всегда):"))
+        self.include_metadata = QCheckBox("Включить сведения о деле и цепочке инстанций, реквизиты представителя")
+        if P.commercial():
+            ll.addWidget(self.include_metadata)
         ll.addLayout(fb); ll.addWidget(self.files, 3)
 
         self.result = QPlainTextEdit(); self.result.setPlaceholderText("Здесь появится результат. Его можно править.")
@@ -152,13 +168,21 @@ class AIDialog(QDialog):
         return "\n".join(rows) if rows else "не заполнены (оставь места в квадратных скобках)"
 
     def run(self):
+        if not self.go.isEnabled():
+            return
         task = self.task_text.toPlainText().strip()
         if not task:
             QMessageBox.information(self, "Задача", "Опишите задачу."); return
         files = [self.files.item(i).data(Qt.UserRole) for i in range(self.files.count())
                  if self.files.item(i).checkState() == Qt.Checked]
+        if P.commercial():
+            self._commercial_run(task, files)
+            return
         db = Database(db_path())
-        context, used, cut = casefiles.build_context(db, self.c, files, self.cfg["context"])
+        try:
+            context, used, cut = casefiles.build_context(db, self.c, files, self.cfg["context"])
+        finally:
+            db.conn.close()
         user = (f"ЗАДАЧА:\n{task}\n\nДОПОЛНИТЕЛЬНЫЕ СВЕДЕНИЯ ОТ ПРЕДСТАВИТЕЛЯ:\n{self.extra.toPlainText().strip() or 'нет'}\n\n"
                 f"СВЕДЕНИЯ О ПРЕДСТАВИТЕЛЕ (для реквизитов документа):\n{self._rep()}\n\n"
                 f"СЕГОДНЯШНЯЯ ДАТА: {datetime.now():%d.%m.%Y}\n\nМАТЕРИАЛЫ ДЕЛА:\n{context}")
@@ -166,6 +190,64 @@ class AIDialog(QDialog):
         self.info.setText(f"Отправлено материалов: {len(used)} (≈{len(context) // 1000} тыс. знаков)"
                           + (f"; не вошли из-за ограничения объёма: {len(cut)}" if cut else "") + ". Ожидание ответа…")
         self.runner.run(self.cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}])
+
+    def _commercial_run(self, task, files):
+        from .mcp_server import _inside_case_folders
+        cfg = ai.settings(self.db)  # don't send to an old provider after settings change
+        try:
+            notice = P.consent_text(cfg, "Ниже точный текст запроса, который будет отправлен. "
+                                    "Удалите лишние сведения до передачи, вернувшись к выбору материалов.")
+            if not P.LIC.background_allowed(self.db):
+                raise P.Denied("Доступ заблокирован.")
+            session_before = P.approve(self.db, cfg, "case")
+            limit = max(1000, min(int(cfg["context"]), 400000))
+            pieces = []
+            if self.include_metadata.isChecked():
+                pieces.append(casefiles.case_summary(self.db, self.c))
+                pieces.append("Сведения о представителе:\n" + self._rep())
+            root = Path(self.folder).resolve()
+            for item in files:
+                p = Path(item).resolve(strict=True)
+                if (not p.is_relative_to(root) or not _inside_case_folders(self.db, p)
+                        or not p.is_file() or p.stat().st_size > 20 * 1024 * 1024):
+                    raise P.Denied("Выбранный файл вне разрешённой папки, не поддерживается или превышает 20 МБ.")
+                part = casefiles.extract(p)
+                if part.startswith("[не удалось прочитать файл:"):
+                    raise P.Denied("Не удалось прочитать выбранный файл.")
+                pieces.append(p.name + "\n" + part)
+            context = "\n\n".join(pieces)
+            if len(context) > limit:
+                context = context[:limit] + "\n[Материалы сокращены из-за лимита контекста.]"
+            user = ("ЗАДАЧА:\n" + task + "\n\nДОПОЛНИТЕЛЬНЫЕ СВЕДЕНИЯ:\n" +
+                    self.extra.toPlainText().strip() + "\n\nМАТЕРИАЛЫ:\n" + context)
+            messages = [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}]
+            preview = QDialog(self)
+            preview.setWindowTitle("Подтверждение отправки материалов")
+            layout = QVBoxLayout(preview)
+            label = QLabel(notice); label.setWordWrap(True); label.setTextFormat(Qt.PlainText); layout.addWidget(label)
+            body = QPlainTextEdit(); body.setReadOnly(True)
+            body.setPlainText("\n\n".join(m["role"] + ":\n" + m["content"] for m in messages))
+            layout.addWidget(body)
+            check = QCheckBox("Разрешаю передачу именно этого текста указанной модели.")
+            layout.addWidget(check)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            send = buttons.button(QDialogButtonBox.Ok); send.setText("Отправить"); send.setEnabled(False); send.setAutoDefault(False)
+            buttons.button(QDialogButtonBox.Cancel).setDefault(True)
+            check.toggled.connect(send.setEnabled); buttons.accepted.connect(preview.accept)
+            buttons.rejected.connect(preview.reject); layout.addWidget(buttons)
+            preview.resize(780, 560)
+            if preview.exec() != QDialog.Accepted or not check.isChecked():
+                return
+            grant = P.approve(self.db, cfg, "case")
+            if grant != session_before:
+                raise P.Denied("Сеанс изменился. Повторите подтверждение.")
+        except P.Denied as ex:
+            QMessageBox.warning(self, "ИИ-помощник", str(ex)); return
+        except Exception:
+            QMessageBox.warning(self, "ИИ-помощник", "Не удалось подготовить безопасный запрос."); return
+        self.go.setEnabled(False)
+        self.info.setText("Запрос подтверждён. Ожидание ответа…")
+        self.runner.run(cfg, messages, grant)
 
     def _done(self, text, err, usage):
         self.go.setEnabled(True)

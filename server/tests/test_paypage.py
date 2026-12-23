@@ -30,7 +30,9 @@ def env(tmp_path, monkeypatch):
             "secret_key": secret_key,
             "idempotence_key": idempotence_key,
         })
-        return {"id": "pay-created", "confirmation": {"confirmation_url": "https://yookassa.test/confirm"}}
+        return {"id": "pay-created-" + str(len(calls)), "confirmation": {"confirmation_url": "https://yookassa.test/confirm"},
+                "amount": payment_data["amount"], "metadata": payment_data["metadata"],
+                "recipient": {"account_id": shop_id}, "status": "pending", "paid": False}
 
     app = create_app(db, yookassa_create=fake_create, public_base_url="https://license.example.test/")
     monkeypatch.setenv("YOOKASSA_SHOP_ID", "shop-1")
@@ -104,7 +106,7 @@ def test_create_uses_tariff_and_redirects_to_yookassa(env):
         },
         "capture": True,
         "description": "CourtMonitor: подписка ООО Ромашка (45 дн.)",
-        "metadata": {"firm_id": firm_id},
+        "metadata": {"firm_id": str(firm_id), "order_id": call["idempotence_key"]},
     }
     assert uuid.UUID(call["idempotence_key"]).version == 4
     assert st.firm(firm_id)["paid_until"] == before and _payments(st) == []
@@ -138,24 +140,27 @@ def test_create_payment_adapter_uses_basic_auth_timeout_and_idempotence(monkeypa
     calls = []
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
         def json(self):
-            return {"id": "pay-1", "confirmation": {"confirmation_url": "https://yookassa.test/pay"}}
+            return {"id": "pay-1", "test": True, "confirmation": {"confirmation_url": "https://yookassa.test/pay"}}
 
-    def fake_post(url, json, auth, headers, timeout):
+    def fake_post(session, method, url, json, auth, headers, timeout, allow_redirects):
+        assert method == "POST" and session.trust_env is False and allow_redirects is False
         calls.append((url, json, auth, headers, timeout))
         return Response()
 
-    monkeypatch.setattr("admincenter.yookassa.requests.post", fake_post)
+    monkeypatch.setattr("admincenter.yookassa.requests.Session.request", fake_post)
     payload = {"amount": {"value": "1990.00", "currency": "RUB"}}
-    result = create_payment(payload, "shop-1", "secret-1", "idem-1")
+    result = create_payment(payload, "shop-1", "test_synthetic", "idem-1")
     assert result["id"] == "pay-1"
     assert calls == [(
         "https://api.yookassa.ru/v3/payments",
         payload,
-        ("shop-1", "secret-1"),
+        ("shop-1", "test_synthetic"),
         {"Idempotence-Key": "idem-1"},
         12,
     )]
@@ -252,3 +257,32 @@ def test_create_saves_payment_method_only_with_explicit_checkbox_or_consent(env)
     st.set_auto_renew(firm_id, True)
     assert client.post(f"/pay/{token}/create").status_code == 302
     assert calls[-1]["payment_data"]["save_payment_method"] is True
+
+
+def test_same_checkout_nonce_reuses_order_and_idempotence_key(env):
+    client, st, firm_id, token, calls = env
+    # Provider returns the same object for the same idempotency key.
+    def fake_create(data, shop, secret, key):
+        calls.append(key)
+        return {"id": "same-provider-payment", "status": "pending", "paid": False,
+                "amount": data["amount"], "recipient": {"account_id": shop},
+                "metadata": data["metadata"], "confirmation": {"confirmation_url": "https://yookassa.test/confirm"}}
+    client.application.config["YOOKASSA_CREATE"] = fake_create
+    nonce = str(uuid.uuid4())
+    assert client.post(f"/pay/{token}/create", data={"checkout_nonce": nonce}).status_code == 302
+    assert client.post(f"/pay/{token}/create", data={"checkout_nonce": nonce, "price": "0.01"}).status_code == 302
+    assert calls == [nonce, nonce]
+    assert st.payment_order(nonce)["amount"] == "1990.00"
+    assert st.payment_order(nonce)["provider_payment_id"] == "same-provider-payment"
+    assert not _payments(st)
+
+
+def test_checkout_refuses_insecure_confirmation_url(env):
+    client, st, _, token, _ = env
+
+    def fake_create(data, shop, secret, key):
+        return {"id": "p", "amount": data["amount"], "recipient": {"account_id": shop},
+                "metadata": data["metadata"], "confirmation": {"confirmation_url": "http://example.test/checkout"}}
+    client.application.config["YOOKASSA_CREATE"] = fake_create
+    r = client.post(f"/pay/{token}/create")
+    assert r.status_code == 200 and "Location" not in r.headers and not _payments(st)

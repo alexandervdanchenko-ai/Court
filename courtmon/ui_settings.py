@@ -32,10 +32,15 @@ class SettingsTab(QWidget):
         self.db, self.svc = db, service
         self.subtabs = QTabWidget()
         self._pages = {}
+        self._page_widgets = {}
+        from . import license as LIC
         for key, title in SETTINGS_PAGES:
             page = QWidget(); pl = QVBoxLayout(page)
             sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(page)
             self._pages[key] = pl
+            self._page_widgets[key] = sc
+            if key == "license" and LIC.COMMERCIAL_BUILD:
+                title = "Личный кабинет CourtMonitor"
             self.subtabs.addTab(sc, title)
         lay = self._pages["cases"]        # «неразобранные» группы попадают сюда
 
@@ -308,7 +313,7 @@ class SettingsTab(QWidget):
         self.mobile_gist.setChecked(db.get_setting("mobile_gist_enabled", "0") == "1")
         f11.addRow("", self.mobile_gist)
         self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
-        self.mobile_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен календаря)")
+        self.mobile_token.setPlaceholderText("отдельный токен iPhone: «gist» или Account permissions → Gists")
         f11.addRow("Токен для iPhone:", self.mobile_token)
         self.wifi_on = QCheckBox("Прямое подключение iPhone по Wi-Fi: локальный HTTPS, одноразовый QR и Bonjour; "
                                  "интернет для обмена с этим телефоном не нужен")
@@ -338,6 +343,15 @@ class SettingsTab(QWidget):
         hint.setWordWrap(True)
         f11.addRow("", hint)
         self._pages["sync"].addWidget(g11)
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            g11.hide()
+            self._pages["sync"].addWidget(QLabel("Совместная работа нескольких ПК отключена. Личный календарь на телефоне настраивается отдельно."))
+            from .ui_personal_phone import PersonalPhonePanel
+            self._pages["sync"].addWidget(PersonalPhonePanel(db,self.svc,self))
+
+            self.tg_sync_on.setChecked(False)
+            self.wifi_on.setChecked(False)
         self.svc.synced.connect(lambda _r: self._sync_state())
         self._sync_state()
 
@@ -383,6 +397,9 @@ class SettingsTab(QWidget):
                      "компьютер. Это бесплатно.")
         cfh.setWordWrap(True)
         fw.addRow("", cfh)
+        self.web_pages_token = QLineEdit(db.get_setting("web_pages_token", "")); self.web_pages_token.setEchoMode(QLineEdit.Password)
+        self.web_pages_token.setPlaceholderText("отдельный токен GitHub Pages (не токен обновлений или Gist)")
+        fw.addRow("Токен GitHub Pages:", self.web_pages_token)
         self.web_state = QLabel("")
         fw.addRow("", self.web_state)
         wb = QHBoxLayout()
@@ -401,6 +418,8 @@ class SettingsTab(QWidget):
         whint.setWordWrap(True)
         fw.addRow("", whint)
         self._pages["sync"].addWidget(gw)
+        if LIC.COMMERCIAL_BUILD:
+            gw.hide()
         from .ui_perf import VisibleTimer
         # состояние веб-версии - раз в 3 с, только пока раздел «Синхронизация» открыт (W5-C, блок 24)
         self._web_timer = VisibleTimer(gw, 3000, self._web_status)
@@ -413,10 +432,15 @@ class SettingsTab(QWidget):
         self.feed_on.setChecked(CAL.feed_enabled(db))
         f9.addRow("", self.feed_on)
         self.feed_token = QLineEdit(db.get_setting("cal_feed_token", "")); self.feed_token.setEchoMode(QLineEdit.Password)
-        self.feed_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен обновлений)")
+        self.feed_token.setPlaceholderText("отдельный токен календаря: «gist» или Account permissions → Gists")
         f9.addRow("Токен GitHub:", self.feed_token)
-        self.feed_full = QCheckBox("Показывать в календаре стороны и доверителя (по умолчанию — только номер дела, суд, зал, судья)")
-        self.feed_full.setChecked(db.get_setting("cal_feed_full", "0") == "1")
+        self.feed_full = QCheckBox("Добавить одного ответчика с сайта суда (виден любому, у кого есть ссылка)")
+        self.feed_full.setChecked(db.get_setting(CAL.public_party_setting(), "0") == "1")
+        self.feed_full.setToolTip("Полные списки участников, доверитель и личные сроки в календарь по ссылке не попадают. "
+                                  "При нескольких ответчиках или непроверенной карточке имя пропускается.")
+        if not LIC.COMMERCIAL_BUILD and db.get_setting("cal_feed_full", "0") == "1" and not self.feed_full.isChecked():
+            self.feed_full.setToolTip(self.feed_full.toolTip() + " Старое общее разрешение не перенесено; "
+                                      "при желании включите эту настройку заново на этом компьютере.")
         f9.addRow("", self.feed_full)
         self.feed_link = QLineEdit(CAL.feed_url(db)); self.feed_link.setReadOnly(True)
         self.feed_link.setPlaceholderText("ссылка появится после первой публикации")
@@ -431,6 +455,11 @@ class SettingsTab(QWidget):
                       "по ссылке. Одну ссылку могут добавить вы и коллеги; ссылку также присылает Telegram-бот по команде "
                       "/ics. Если ссылка попала к посторонним — нажмите «Новая ссылка».\n" + CAL.IPHONE_HOWTO)
         hint.setWordWrap(True)
+        if LIC.COMMERCIAL_BUILD:
+            hint.setText("Календарь хранится в вашем GitHub Gist. Любой, кому попадёт ссылка, сможет его читать. "
+                         "По умолчанию публикуются только заседания, без доверителей, заметок, сроков и сторон. "
+                         "При утечке отзовите прежнюю ссылку.\n" + CAL.IPHONE_HOWTO)
+            self.feed_on.setText("Публиковать заседания по незакрытой ссылке-подписке")
         f9.addRow("", hint)
         self._pages["sync"].addWidget(g9)
 
@@ -490,6 +519,10 @@ class SettingsTab(QWidget):
         gh = QGroupBox("Рабочая папка программы"); fh = QFormLayout(gh)
         self.home_label = QLabel(str(app_dir())); self.home_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         b_move = QPushButton("Перенести…"); b_move.clicked.connect(self.move_home)
+        from .product_scope import commercial
+        if commercial():
+            b_move.setEnabled(False)
+            b_move.setToolTip("Перенос коммерческой рабочей папки пока недоступен. Данные не изменяются.")
         b_home = QPushButton("Открыть")
         b_home.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
         hh = QHBoxLayout(); hh.addWidget(self.home_label, 1); hh.addWidget(b_move); hh.addWidget(b_home)
@@ -569,11 +602,32 @@ class SettingsTab(QWidget):
 
         # --- Claude Desktop ---
         g11 = QGroupBox("Claude Desktop (настольное приложение Claude)"); f11 = QFormLayout(g11)
-        f11.addRow("", QLabel("Программа подключается к Claude Desktop как набор инструментов (MCP): в чате Claude видит "
-                              "реестр дел, движение, сроки, судебные акты, обращения ГАС «Правосудие» и документы "
-                              "личного кабинета mos-gorsud.ru, сохраняет подготовленные документы в папку дела и заполняет "
-                              "формы обращений и подачи документов в окне браузера программы. Отправляете вы сами — "
-                              "программа кнопку «Отправить» не нажимает. Сведения о делах при этом передаются Claude."))
+        from .product_scope import commercial
+        if commercial():
+            from . import mcp_policy as MP
+            scope,consultant=MP.current(db)
+            info=QLabel("MCP передаёт выбранные сведения внешнему ИИ-клиенту. По умолчанию доступ выключен; "
+                        "изменение дел, заполнение форм, управление программой и произвольные вызовы API запрещены. "
+                        "Разрешение привязано к текущему входу в личный кабинет.")
+            info.setWordWrap(True);f11.addRow("",info)
+            self.mcp_scope=QComboBox()
+            for title,key in (("Запрещено","off"),("Реестр и сведения о делах","metadata"),
+                              ("Реестр и материалы документов","documents")):
+                self.mcp_scope.addItem(title,key)
+            self.mcp_scope.setCurrentIndex(self.mcp_scope.findData(scope))
+            self.mcp_consultant=QCheckBox("Разрешить поиск в КонсультантПлюс")
+            self.mcp_consultant.setChecked(consultant)
+            f11.addRow("Доступ к делам:",self.mcp_scope)
+            f11.addRow("",self.mcp_consultant)
+            mcp_save=QPushButton("Применить разрешения MCP")
+            mcp_save.clicked.connect(self._apply_mcp_policy)
+            f11.addRow("",mcp_save)
+        else:
+            f11.addRow("", QLabel("Программа подключается к Claude Desktop как набор инструментов (MCP): в чате Claude видит "
+                                  "реестр дел, движение, сроки, судебные акты, обращения ГАС «Правосудие» и документы "
+                                  "личного кабинета mos-gorsud.ru, сохраняет подготовленные документы в папку дела и заполняет "
+                                  "формы обращений и подачи документов в окне браузера программы. Отправляете вы сами — "
+                                  "программа кнопку «Отправить» не нажимает. Сведения о делах при этом передаются Claude."))
         self.cd_state = QLabel("")
         f11.addRow("Состояние:", self.cd_state)
         cb = QHBoxLayout()
@@ -648,6 +702,15 @@ class SettingsTab(QWidget):
         f4.addRow("Токен GitHub:", self.gh_token)
         ub = QPushButton("Проверить обновления"); ub.clicked.connect(self.check_updates)
         f4.addRow("", ub)
+        if LIC.COMMERCIAL_BUILD:
+            # The private release token never reaches a commercial customer's settings.
+            self.gh_token.hide()
+            if f4.labelForField(self.gh_token):
+                f4.labelForField(self.gh_token).hide()
+            self.gh_token.setText("")
+            rb = QPushButton("Откат на предыдущую подписанную версию…")
+            rb.clicked.connect(lambda: __import__("courtmon.ui_maintenance", fromlist=["rollback_now"]).rollback_now(self.window()))
+            f4.addRow("", rb)
         lay.addWidget(g4)
 
         info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
@@ -724,8 +787,16 @@ class SettingsTab(QWidget):
         v.addWidget(holder)
         self._pages["notify"].addWidget(g)
 
+    def open_personal_cabinet(self):
+        """Navigate to the single existing account panel; no network or new form."""
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            self.subtabs.setCurrentWidget(self._page_widgets["license"])
+            self.license_panel.refresh_panel()
+
     def _build_license_page(self):
-        g = QGroupBox("Лицензия"); v = QVBoxLayout(g)
+        from . import license as LIC
+        g = QGroupBox("Личный кабинет CourtMonitor" if LIC.COMMERCIAL_BUILD else "Лицензия"); v = QVBoxLayout(g)
         from .ui_license import LicensePanel
         self.license_panel = LicensePanel(self.db)
         v.addWidget(self.license_panel)
@@ -756,8 +827,10 @@ class SettingsTab(QWidget):
             self.sync_dir.setText(d)
 
     def _sync_state(self):
-        from . import sync as SY
+        from . import sync as SY, license as LIC
         from datetime import datetime
+        if LIC.COMMERCIAL_BUILD:
+            return
         try:
             st = SY.status(self.db)
         except Exception as ex:  # noqa
@@ -783,8 +856,10 @@ class SettingsTab(QWidget):
 
     def _tg_sync_save(self):
         """Сохранить opt-in и переходы канала до обработки Wi-Fi."""
-        from . import sync as SY
+        from . import sync as SY, license as LIC
         from . import telegram_channel
+        if LIC.COMMERCIAL_BUILD:
+            return
         on = self.tg_sync_on.isChecked()
         chat_id = self.tg_sync_chat.text().strip()
         if on and not telegram_channel.CHAT_RE.fullmatch(chat_id):
@@ -801,7 +876,9 @@ class SettingsTab(QWidget):
 
     def _wifi_save(self):
         """Сохранить явный выбор Wi-Fi, не отключая существующий PC↔PC канал."""
-        from . import sync as SY
+        from . import sync as SY, license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         on = self.wifi_on.isChecked()
         self.db.set_setting("wifi_enabled", "1" if on else "0")
         mode = (self.db.get_setting("sync_channel", "") or "").strip().lower()
@@ -994,11 +1071,13 @@ class SettingsTab(QWidget):
         self._sync_state()
 
     def _feed_save(self):
-        self.db.set_setting("cal_feed_enabled", "1" if self.feed_on.isChecked() else "0")
+        from . import calendar_sync as CAL
+        self.db.set_setting(CAL._feed_key("enabled"), "1" if self.feed_on.isChecked() else "0")
         self.db.set_setting("cal_feed_token", self.feed_token.text().strip())
         full = "1" if self.feed_full.isChecked() else "0"
-        if self.db.get_setting("cal_feed_full", "0") != full:
-            self.db.set_setting("cal_feed_full", full); self.db.set_setting("cal_feed_digest", "")
+        key = CAL.public_party_setting()
+        if self.db.get_setting(key, "0") != full:
+            self.db.set_setting(key, full); self.db.set_setting(CAL._feed_key("digest"), "")
 
     def feed_publish(self):
         from . import calendar_sync as CAL
@@ -1011,14 +1090,21 @@ class SettingsTab(QWidget):
         QMessageBox.information(self, "Календарь по ссылке", "Календарь опубликован. Ссылка:\n\n" + url + "\n\n" + CAL.IPHONE_HOWTO)
 
     def _web_save(self):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         self.db.set_setting("web_enabled", "1" if self.web_on.isChecked() else "0")
         self.db.set_setting("web_password", self.web_pw.text().strip())
+        self.db.set_setting("web_pages_token", self.web_pages_token.text().strip())
         self.db.set_setting("web_tunnel", "1" if self.web_tunnel.isChecked() else "0")
         self.db.set_setting("web_lan", "1" if self.web_lan.isChecked() else "0")
         port = self.web_port.text().strip()
         self.db.set_setting("web_port", port if port.isdigit() and 1024 <= int(port) <= 65000 else "8912")
 
     def web_apply(self):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         if self.web_on.isChecked() and len(self.web_pw.text().strip()) < 8:
             QMessageBox.warning(self, "Веб-версия", "Задайте пароль для входа не короче 8 знаков: по адресу веб-версии "
                                                      "страница входа открывается из интернета.")
@@ -1046,11 +1132,14 @@ class SettingsTab(QWidget):
         elif self.web_tunnel.isChecked() and not url and st.get("running"):
             parts.append("туннель запускается…")
         perr = self.db.get_setting("web_pages_error", "")
-        if perr and not self.db.get_setting("web_pages_url", ""):
-            parts.append("постоянный адрес на GitHub не создан: " + perr)
+        if perr:
+            parts.append("GitHub Pages: " + perr)
         self.web_state.setText("; ".join(parts) or "не запущена")
 
     def web_stable_setup(self):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         from . import cfworker
         tok = self.cf_token.text().strip()
         if not tok:
@@ -1148,6 +1237,10 @@ class SettingsTab(QWidget):
         from pathlib import Path
         from PySide6.QtWidgets import QFileDialog
         from . import datamove
+        from .product_scope import commercial
+        if commercial():
+            QMessageBox.warning(self, "Перенос рабочей папки", "Перенос коммерческой рабочей папки пока недоступен. Данные не изменены.")
+            return
         from .paths import app_dir
         src = app_dir()
         start = "D:\\" if Path("D:\\").exists() else str(src.parent)
@@ -1195,7 +1288,36 @@ class SettingsTab(QWidget):
         if QMessageBox.question(self, "Восстановление базы",
                                 f"Восстановить базу из копии «{Path(path).name}»?\n\nВсе изменения после создания этой копии "
                                 "будут утеряны (текущая база предварительно сохранится в копию «перед восстановлением»). "
+                                "Документы в папках дел и отдельный календарь эта копия не восстанавливает. "
                                 "Программа перезапустится.") != QMessageBox.Yes:
+            return
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from . import commercial_install, layout, maintenance, selfproc
+            from .paths import launcher_path
+            from .ui_maintenance import begin
+            source, database_path = Path(path).resolve(), self.db.path
+            owner = []
+
+            def action(token):
+                maintenance.stage_restore(database_path, source, token)
+                owner.append(token)
+
+            def launch():
+                try:
+                    commercial_install.verify_active_history(layout.version_root())
+                    selfproc.spawn([str(launcher_path()), "--restart"])
+                except Exception:
+                    if owner:
+                        maintenance.cancel_restore_request(source, owner[0])
+                    raise
+
+            if not begin(self.window(), action,
+                         lambda error: QMessageBox.warning(self, "Восстановление", error),
+                         launch=launch):
+                QMessageBox.information(self, "Восстановление",
+                                        "Завершите фоновые операции и закройте другие окна, затем повторите. "
+                                        "Заявка на восстановление не создана.")
             return
         backup.request_restore(Path(path))
         self.window().restart_app()
@@ -1394,7 +1516,10 @@ class SettingsTab(QWidget):
         self.db.set_setting("ai_context", self.ai_context.text().strip())
 
     def ai_web_open(self):
-        from . import gas, webchat
+        from . import gas, webchat, ai_policy as P
+        if P.commercial():
+            QMessageBox.information(self, "DeepSeek", "Браузерный ИИ пока недоступен в коммерческой версии.")
+            return
         try:
             webchat.open_window(gas.port_of(self.db))
         except Exception as ex:  # noqa
@@ -1402,16 +1527,29 @@ class SettingsTab(QWidget):
 
     def ai_test(self):
         from PySide6.QtWidgets import QApplication
-        from . import ai
-        self._ai_save()
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        from . import ai, ai_policy as P
         try:
-            ans = ai.test(ai.settings(self.db))
-            QApplication.restoreOverrideCursor()
-            QMessageBox.information(self, "ИИ-помощник", f"Модель ответила: «{ans}». Подключение работает.")
-        except ai.AIError as ex:
-            QApplication.restoreOverrideCursor()
+            self._ai_save()
+            cfg = ai.settings(self.db)
+            grant = None
+            if P.commercial():
+                notice = P.consent_text(cfg, "Проверка отправит только тестовую фразу, без материалов дела. "
+                                        "Для API используется ваш ключ доступа.")
+                if QMessageBox.question(self, "Проверка подключения", notice, QMessageBox.Yes | QMessageBox.No,
+                                        QMessageBox.No) != QMessageBox.Yes:
+                    return
+                grant = P.approve(self.db, cfg, "test")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                with P.operation(self.db, cfg, grant):
+                    ans = ai.test(cfg)
+            finally:
+                QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "ИИ-помощник", "Подключение работает." if grant else f"Модель ответила: «{ans}». Подключение работает.")
+        except (ai.AIError, P.Denied) as ex:
             QMessageBox.warning(self, "ИИ-помощник", str(ex))
+        except Exception:
+            QMessageBox.warning(self, "ИИ-помощник", "Не удалось проверить подключение.")
 
     def check_updates(self):
         self.db.set_setting("gh_token", self.gh_token.text().strip())
@@ -1480,6 +1618,12 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "Claude Desktop", f"Не удалось записать настройки Claude Desktop: {ex}"); return
         self.db.set_setting("claude_desktop", "1")
         self._claude_state()
+        from .product_scope import commercial
+        if commercial():
+            QMessageBox.information(self,"Claude Desktop","Коммерческие коннекторы добавлены. "
+                "Перезапустите Claude Desktop. Выберите и примените разрешения чтения MCP в этой вкладке; "
+                "до этого доступ к делу запрещён.")
+            return
         QMessageBox.information(self, "Claude Desktop",
                                 "Программа добавлена в настройки Claude Desktop:\n" + "\n".join(str(p) for p in paths) +
                                 "\n\nПолностью закройте Claude Desktop (значок в трее → Выход) и запустите снова. В чате "
@@ -1490,7 +1634,39 @@ class SettingsTab(QWidget):
                                 "• «Подготовь ходатайство об ознакомлении по делу 2-7201/2026 и сохрани в папку дела»\n"
                                 "• «Составь обращение в Люберецкий суд о выдаче решения и заполни форму в ГАС «Правосудие»».")
 
+    def _apply_mcp_policy(self):
+        from . import mcp_policy as MP
+        scope=self.mcp_scope.currentData()
+        consultant=self.mcp_consultant.isChecked()
+        prior=MP.current(self.db)
+        level={"off":0,"metadata":1,"documents":2}
+        if level[scope]>level[prior[0]] or (consultant and not prior[1]):
+            if QMessageBox.question(self,"Разрешить внешний MCP?",
+                "Внешний ИИ-клиент сможет получить сведения дел и/или документы выбранного уровня, "
+                "включая персональные данные, и передать их своему провайдеру. Запросы к КонсультантПлюс "
+                "могут обращаться к внешней системе. Разрешение действует до его отзыва или нового входа. Продолжить?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                self.mcp_scope.setCurrentIndex(self.mcp_scope.findData(prior[0]))
+                self.mcp_consultant.setChecked(prior[1])
+                return
+        try:
+            MP.set_policy(self.db,scope,consultant)
+        except Exception:
+            QMessageBox.warning(self,"MCP","Не удалось сохранить разрешение. Проверьте вход в личный кабинет.")
+            return
+        QMessageBox.information(self,"MCP","Разрешение сохранено. Следующие вызовы будут проверяться по нему.")
+
     def claude_disconnect(self):
+        from .product_scope import commercial
+        if commercial():
+            from . import mcp_policy as MP
+            try:
+                MP.set_policy(self.db,"off",False)
+                self.mcp_scope.setCurrentIndex(self.mcp_scope.findData("off"))
+                self.mcp_consultant.setChecked(False)
+            except Exception:
+                QMessageBox.warning(self,"MCP","Не удалось отозвать разрешение в базе.")
+                return
         from . import claude_desktop as CD
         try:
             CD.uninstall()
@@ -1500,6 +1676,14 @@ class SettingsTab(QWidget):
         self._claude_state()
 
     def save(self):
+        from .secretstore import SecretProtectionError
+        try:
+            return self._save_impl()
+        except SecretProtectionError as ex:
+            QMessageBox.warning(self, "Защита настроек", f"{ex}\nЧасть обычных настроек могла быть сохранена.")
+            return None
+
+    def _save_impl(self):
         from .service import parse_times
         from . import telegram_channel
         if self.tg_sync_on.isChecked() and not telegram_channel.CHAT_RE.fullmatch(self.tg_sync_chat.text().strip()):

@@ -92,7 +92,7 @@ def test_diag_sanitized(env):
     client, st, firm_id, key = env
     client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
     msg = "Ошибка у клиента Иванов И.И., тел +7 930 088-69-11, почта test@example.ru, токен 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
-    r = client.post("/api/diag", json={"install_id": "inst-1", "app_version": "0.54.0", "kind": "error", "message": msg})
+    r = client.post("/api/diag", json={"install_id": "inst-1", "key": key, "app_version": "0.54.0", "kind": "error", "message": msg})
     assert r.status_code == 200
     logs = st.diag_logs(firm_id)
     assert logs and "example.ru" not in logs[0]["message"]
@@ -222,3 +222,103 @@ def test_rejected_payment_does_not_lock_ext_id(env):
     assert st.firm(firm_id)["paid_until"] > before
     payments = _payments(st)
     assert len(payments) == 1 and payments[0]["amount"] == "1990.00"
+
+
+# Диагностика не доверяет переданным клиентом firm_id и install_id без ключа.
+def test_diag_requires_bound_key_and_rejects_foreign_installation(env):
+    client, st, firm_id, key = env
+    other = st.create_firm("other")
+    other_key = st.issue_key(other)
+    client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
+    client.post("/api/activate", json={"key": other_key, "install_id": "inst-2"})
+    for body in ({"install_id": "inst-1"}, {"install_id": "inst-1", "key": other_key},
+                 {"install_id": "inst-2", "key": key}, {"install_id": "unknown", "key": key},
+                 {"install_id": "inst-1", "key": "z"}, {"install_id": 1, "key": key}):
+        assert client.post("/api/diag", json=body).status_code == 403
+    assert st.diag_logs() == []
+    r = client.post("/api/diag", json={"install_id": "inst-1", "key": key,
+                                     "firm_id": other, "message": "synthetic " + key})
+    assert r.status_code == 200
+    assert len(st.diag_logs(firm_id)) == 1 and not st.diag_logs(other)
+    assert key not in st.diag_logs(firm_id)[0]["message"]
+    st.revoke_key(key)
+    assert client.post("/api/diag", json={"install_id": "inst-1", "key": key}).status_code == 403
+    assert len(st.diag_logs(firm_id)) == 1
+
+
+def test_diag_accepts_support_from_blocked_subscription(env):
+    client, st, firm_id, key = env
+    client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
+    st.set_status(firm_id, "blocked")
+    assert client.post("/api/diag", json={"install_id": "inst-1", "key": key,
+                                       "message": "test report"}).status_code == 200
+    assert len(st.diag_logs(firm_id)) == 1
+
+
+def test_diag_rejects_malformed_and_oversized_body(env):
+    client, st, firm_id, key = env
+    client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
+    assert client.post("/api/diag", json=[]).status_code == 400
+    assert client.post("/api/diag", json={"install_id": "inst-1", "key": key,
+                                       "message": {"secret": "not text"}}).status_code == 400
+    assert client.post("/api/diag", json={"install_id": "inst-1", "key": key,
+                                       "message": "x" * 140000}).status_code == 413
+    assert not st.diag_logs()
+
+
+def test_activation_cannot_reassign_foreign_installation_or_bypass_seats(env):
+    client, st, firm_id, key = env
+    other_id = st.create_firm("other", seats=1)
+    other_key = st.issue_key(other_id)
+    assert client.post("/api/activate", json={"key": key, "install_id": "victim"}).status_code == 200
+    assert client.post("/api/activate", json={"key": other_key, "install_id": "own"}).status_code == 200
+    assert client.post("/api/activate", json={"key": other_key, "install_id": "victim"}).status_code == 403
+    assert st.installation("victim")["firm_id"] == firm_id
+    assert st.seats_used(other_id) == 1
+    assert client.post("/api/license", json={"key": key, "install_id": "victim"}).status_code == 200
+
+
+def test_license_uses_bound_key_and_rejects_revoked_key(env):
+    client, st, firm_id, key = env
+    new_key = st.issue_key(firm_id)
+    assert client.post("/api/activate", json={"key": key, "install_id": "i"}).status_code == 200
+    assert client.post("/api/license", json={"key": new_key, "install_id": "i"}).status_code == 403
+    assert client.post("/api/activate", json={"key": new_key, "install_id": "i"}).status_code == 200
+    assert client.post("/api/license", json={"key": key, "install_id": "i"}).status_code == 403
+    st.revoke_key(new_key)
+    assert client.post("/api/license", json={"key": new_key, "install_id": "i"}).status_code == 403
+
+
+def test_activation_concurrent_last_seat(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    db = tmp_path / "concurrent.db"
+    st = Storage(db)
+    firm = st.create_firm("one seat", seats=1)
+    key = st.issue_key(firm)
+    barrier = Barrier(2)
+
+    def try_activate(name):
+        local = Storage(db)
+        try:
+            barrier.wait(timeout=10)
+            try:
+                local.activate_installation(name, key)
+                return True
+            except ValueError:
+                return False
+        finally:
+            local.conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = [pool.submit(try_activate, name) for name in ("one", "two")]
+        assert sorted((a.result(timeout=15), b.result(timeout=15))) == [False, True]
+    assert st.seats_used(firm) == 1
+
+
+@pytest.mark.parametrize("body", [[], {"key": 123, "install_id": "x"},
+                                     {"key": "x", "install_id": []}])
+def test_activation_rejects_malformed_identity(env, body):
+    client, _, _, _ = env
+    assert client.post("/api/activate", json=body).status_code == 400
+    assert client.post("/api/license", json=body).status_code == 403

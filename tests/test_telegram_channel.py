@@ -643,3 +643,85 @@ def test_mobile_does_not_hide_permanent_telegram_failure(tmp_path, monkeypatch):
         assert caught.value.code == "access_denied"
     finally:
         db.conn.close()
+
+
+def test_snapshot_scope_does_not_send_or_apply_stale_shared_work(tmp_path):
+    db = configure(tmp_path / "revoked.db")
+    try:
+        # Existing encrypted queue rows predate revocation; no payload discarded.
+        out = ts.make_transfer("journal", "pc-node", str(uuid.uuid4()), b"sealed-fixture\n")
+        command = ts.make_transfer("command", "pc-node", uuid.uuid4().hex, b"sealed-command")
+        ts.enqueue(db, out)
+        ts.enqueue(db, command)
+        incoming = journal_transfer([entry()])
+        receive(db, incoming)
+        sync._set_flag(db.conn, "on", None)
+        db.conn.commit()
+        sent = []
+        sender = lambda _c, name, raw: sent.append((name, raw))
+        with pytest.raises(sync.SyncError):
+            tc.run_once(db, sender=sender, limiter=NoLimit(), force=True)
+        with pytest.raises(sync.SyncError):
+            tc.drain(db)
+        assert not sent
+        assert db.conn.execute("SELECT state FROM telegram_incoming WHERE transfer_id=?",
+                               (incoming.transfer_id,)).fetchone()[0] == "collecting"
+        assert tc.publish_snapshot(db, key=KEY, force=True, sender=sender, limiter=NoLimit()) is True
+        assert len(sent) == 2
+        assert ts.parse_manifest(sent[0][1])["kind"] == "snapshot"
+        queued = db.conn.execute("SELECT kind,next_document,lease_until FROM telegram_outbox ORDER BY id").fetchall()
+        assert [tuple(row) for row in queued] == [("journal", 0, None), ("command", 0, None)]
+        sync._set_flag(db.conn, "on", 1)
+        db.conn.commit()
+        sent.clear()
+        tc.flush(db, sender=sender, limiter=NoLimit(), force=True)
+        assert [ts.parse_manifest(raw)["kind"] for name,raw in sent if name.endswith(".json")] == ["journal", "command"]
+        assert tc.drain(db) == 1
+    finally:
+        db.conn.close()
+
+
+def test_shared_revoke_during_rate_limit_stops_before_send(tmp_path):
+    db = configure(tmp_path / "revoke-during-limit.db")
+    try:
+        out = ts.make_transfer("journal", "pc-node", str(uuid.uuid4()), b"sealed-fixture\n")
+        ts.enqueue(db, out)
+        class Revoke:
+            def wait(self):
+                sync._set_flag(db.conn, "on", None)
+                db.conn.commit()
+        sent = []
+        with pytest.raises(relay_client.RelayError) as err:
+            tc.flush(db, sender=lambda *_: sent.append(1), limiter=Revoke(), force=True)
+        assert err.value.code == "consent_required"
+        assert not sent
+        row = db.conn.execute("SELECT next_document,attempts,lease_until FROM telegram_outbox").fetchone()
+        assert tuple(row) == (0, 0, None)
+    finally:
+        db.conn.close()
+
+
+def test_disabled_and_commercial_never_download_telegram_documents(tmp_path, monkeypatch):
+    from courtmon import license as LIC
+    db = configure(tmp_path / "no-download.db")
+    try:
+        downloads = []
+        bot = SimpleNamespace(db=db, is_owner=lambda _: True,
+                              api=SimpleNamespace(download_file=lambda *_: downloads.append(1)))
+        message = {"chat": {"type": "private", "id": int(CHAT)}, "from": {"id": 1},
+                   "document": {"file_id": "file", "file_name": f"courtmon-{uuid.uuid4()}.json"}}
+        sync._set_flag(db.conn, "on", None)
+        db.conn.commit()
+        assert tc.receive_document(bot, message) is False
+        assert not downloads
+        sync._set_flag(db.conn, "on", 1)
+        db.conn.commit()
+        monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+        assert tc.receive_document(bot, message) is False
+        with pytest.raises(sync.SyncError):
+            tc.publish_snapshot(db, key=KEY, sender=lambda *_: downloads.append(1))
+        with pytest.raises(sync.SyncError):
+            tc.run_once(db, sender=lambda *_: downloads.append(1))
+        assert not downloads
+    finally:
+        db.conn.close()

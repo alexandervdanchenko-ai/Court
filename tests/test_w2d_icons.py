@@ -131,3 +131,34 @@ def test_default_cache_limit_covers_normal_window():
     """Предел выше рабочего набора окна (около 35 записей по замеру), чтобы не перерисовывать значки по кругу."""
     from courtmon import icons
     assert icons.CACHE_MAX >= 4 * 35
+
+
+def test_commercial_icon_uses_exact_ico_and_preserves_unread_badge(app, monkeypatch):
+    from PySide6.QtGui import QIcon
+    from courtmon import icons, product_scope
+    monkeypatch.setattr(icons, "_cache", type(icons._cache)())
+    monkeypatch.setattr(product_scope, "commercial", lambda: True)
+    source = icons._commercial_icon_path()
+    assert source.name == "app_commercial.ico" and source.is_file()
+    expected = QIcon(str(source))
+    actual = icons.app_icon()
+    assert not expected.isNull() and not actual.isNull()
+    assert not _same(actual, expected, sizes=(16, 24, 32, 48, 64, 128, 256))
+    assert not icons.logo_pixmap(64).isNull()
+    assert _same(icons.app_icon(3), expected, sizes=(32, 64, 256))
+    assert icons.app_icon() is actual
+    # Personal remains the previous SVG even when the commercial asset is cached.
+    monkeypatch.setattr(product_scope, "commercial", lambda: False)
+    assert not _same(icons.app_icon(), _old_app_icon(None), sizes=(16, 32, 256))
+    assert _same(icons.app_icon(), expected, sizes=(32, 64))
+
+
+def test_commercial_icon_missing_asset_never_falls_back_to_personal(app, monkeypatch, tmp_path):
+    from courtmon import icons, product_scope
+    monkeypatch.setattr(icons, "_cache", type(icons._cache)())
+    monkeypatch.setattr(product_scope, "commercial", lambda: True)
+    monkeypatch.setattr(icons, "_commercial_icon_path", lambda: tmp_path / "asset-does-not-exist.ico")
+    with pytest.raises(RuntimeError, match="app_commercial.ico"):
+        icons.app_icon()
+    monkeypatch.setattr(product_scope, "commercial", lambda: False)
+    assert not icons.app_icon().isNull()

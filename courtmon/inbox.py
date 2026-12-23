@@ -348,9 +348,10 @@ def apply_plan(pl, db=None):
 def update_act_paths(db, done):
     n = 0
     for src, dst in done:
-        cur = db.conn.execute("UPDATE acts SET saved_path = ? WHERE saved_path = ? OR LOWER(saved_path) = LOWER(?)",
-                              (dst, src, src))
-        n += cur.rowcount
+        for table in ("acts", "arb_acts"):
+            cur = db.conn.execute(f"UPDATE {table} SET saved_path = ? WHERE saved_path = ? OR LOWER(saved_path) = LOWER(?)",
+                                  (dst, src, src))
+            n += cur.rowcount
     if n:
         db.conn.commit()
     return n

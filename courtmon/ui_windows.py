@@ -45,8 +45,31 @@ def make_free(dlg):
 
 def show_info(parent, title, text, selectable=True):
     """Немодальное сообщение (не мешает работать с другими окнами)."""
+    if len(text) > 200 or any(len(word) > 80 for word in text.split()):
+        from PySide6.QtGui import QTextOption
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QDialogButtonBox
+        from .ui_common import fit_to_screen
+        msg = QDialog(parent); msg.setWindowTitle(title)
+        layout = QVBoxLayout(msg)
+        body = QPlainTextEdit(); body.setReadOnly(True)
+        body.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        body.setPlainText(text)
+        if not selectable:
+            body.setTextInteractionFlags(Qt.NoTextInteraction)
+        layout.addWidget(body, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText("Закрыть")
+        buttons.rejected.connect(msg.reject)
+        layout.addWidget(buttons)
+        make_free(msg)
+        fit_to_screen(msg, 620, 340)
+        msg.setAttribute(Qt.WA_DeleteOnClose)
+        _open.add(msg)
+        msg.finished.connect(lambda *_: _open.discard(msg))
+        msg.show()
+        return msg
     from PySide6.QtWidgets import QMessageBox
-    msg = QMessageBox(parent); msg.setWindowTitle(title); msg.setText(text)
+    msg = QMessageBox(parent); msg.setWindowTitle(title); msg.setTextFormat(Qt.PlainText); msg.setText(text)
     msg.setIcon(QMessageBox.Information)
     if selectable:
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -73,6 +96,9 @@ def show_window(dlg, on_accept=None, on_close=None, key=None):
     except Exception:  # noqa
         pass
     make_free(dlg)
+    from .ui_common import fit_to_screen
+    size = dlg.size() if dlg.testAttribute(Qt.WA_Resized) else None
+    fit_to_screen(dlg, size.width() if size else None, size.height() if size else None)
     _open.add(dlg)
     if key is not None:
         _by_key[key] = dlg

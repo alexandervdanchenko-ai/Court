@@ -20,7 +20,7 @@ def test_import_and_requirements(tmp_path, monkeypatch):
     assert P.import_from_case(db, c) == 3 and P.import_from_case(db, c) == 0
     ps = {p["role"]: p for p in P.items(db, cid)}
     ist = ps["Истец"]
-    assert ist["is_client"] == 1 and ist["kind"] == "person" and ist["first_name"] == "Олег"
+    assert ist["is_client"] == 0 and ist["kind"] == "person" and ist["first_name"] == "Олег"
     assert "Дата рождения" in P.missing(ist)
     P.save(db, cid, {"birth_date": "01.02.1980", "birth_place": "г. Москва", "reg_address": "г. Москва, ул. Тестовая, д. 1",
                      "snils": "112-233-445 95"}, pid=ist["id"])
@@ -59,6 +59,9 @@ def test_mcp_tools(tmp_path, monkeypatch):
     r2 = tools["set_party"](db, {"case_id": cid, "fields": {"role": "Ответчик", "kind": "person", "last_name": "Петров",
                                                             "first_name": "Пётр", "reg_address": "г. Москва"}})
     assert r2["missing_required"] == [] and r2["name"] == "Петров Пётр"
+    assert P.mos_applicant(db, db.case(cid)) is None  # импорт не выбирает заявителя сам
+    claimant = next(p for p in P.items(db, cid) if p["role"] == "Истец")
+    P.save(db, cid, {"is_client": 1}, pid=claimant["id"])
     app = P.mos_applicant(db, db.case(cid))
     assert app["last"] == "Сидоров" and app["applicant_type"] == "Физическое лицо"
 

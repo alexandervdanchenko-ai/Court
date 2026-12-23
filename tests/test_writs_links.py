@@ -74,10 +74,10 @@ def test_appeal_linking(tmp_path, monkeypatch):
                       "monitored": 1, "url": "https://x.sudrf.ru/case/2"})
     hist = json.dumps([{"time": "01.10.2026", "status": "Зарегистрировано", "comment": "Присвоен номер дела 2-999/2026"}],
                       ensure_ascii=False)
-    db.conn.executemany("INSERT INTO gas_appeals(number, reg_date, court, case_number, kind, status, history) VALUES (?,?,?,?,?,?,?)",
-                        [("A1", "01.09.2026", "Люберецкий городской суд", "М-55/2026", "Заявление", "Зарегистрировано", "[]"),
-                         ("A2", "01.09.2026", "Люберецкий городской суд", "", "Исковое заявление", "Зарегистрировано", hist),
-                         ("A3", "01.09.2026", "Люберецкий городской суд", "50RS0026-01-2026-000001-11", "Ходатайство", "", "[]")])
+    db.conn.executemany("INSERT INTO gas_appeals(number, reg_date, court, region, case_number, kind, status, history) VALUES (?,?,?,?,?,?,?,?)",
+                        [("A1", "01.09.2026", "Люберецкий городской суд", "Московская область", "М-55/2026", "Заявление", "Зарегистрировано", "[]"),
+                         ("A2", "01.09.2026", "Люберецкий городской суд", "Московская область", "", "Исковое заявление", "Зарегистрировано", hist),
+                         ("A3", "01.09.2026", "Люберецкий городской суд", "Московская область", "50RS0026-01-2026-000001-11", "Ходатайство", "", "[]")])
     db.conn.commit()
     assert gas.relink(db) == 3
     links = {r["number"]: r["case_id"] for r in db.conn.execute("SELECT number, case_id FROM gas_appeals")}

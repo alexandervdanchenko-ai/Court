@@ -59,7 +59,14 @@ def log(text):
 
 
 # ====================================================================== настройки
+def _commercial():
+    from . import license as LIC
+    return LIC.COMMERCIAL_BUILD
+
+
 def cfg(db):
+    if _commercial():
+        return {"enabled": False, "password": "", "tunnel": False, "lan": False, "port": DEFAULT_PORT}
     g = db.get_setting
     try:
         port = int(g("web_port", str(DEFAULT_PORT)) or DEFAULT_PORT)
@@ -176,6 +183,8 @@ class Tunnel:
         return path
 
     def start(self):
+        if _commercial():
+            raise RuntimeError("Устаревший веб-канал недоступен в коммерческой версии.")
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -399,6 +408,9 @@ class WebServer:
 
     # ---------------------------------------------------------------- управление
     def status(self):
+        if _commercial():
+            return {"running": False, "port": 0, "local": "", "url": "", "stable": "",
+                    "error": "Устаревший веб-канал недоступен в коммерческой версии."}
         stable = ""
         try:
             stable = _db().get_setting("web_stable_url", "")
@@ -411,6 +423,14 @@ class WebServer:
     def apply(self, db=None):
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
         db = db or _db()
+        from . import license as LIC
+        if _commercial():
+            self.stop(keep_tunnel=False)
+            return self.status()
+        if not LIC.background_allowed(db):
+            self.stop()
+            self.error = "Доступ заблокирован: проверьте лицензию."
+            return self.status()
         c = cfg(db)
         want = c["enabled"] and bool(c["password"].strip()) and c["tunnel"]
         self.stop(keep_tunnel=want)          # работающий туннель подхватывается снова — адрес не меняется
@@ -425,6 +445,8 @@ class WebServer:
     def start(self, c):
         """Запуск в фоне. Пока порт занят (например, новая копия программы запущена, а прежняя ещё работает),
         попытки повторяются каждые 5 секунд."""
+        if _commercial():
+            raise RuntimeError("Устаревший веб-канал недоступен в коммерческой версии.")
         with self._lock:
             self._gen += 1
             gen = self._gen
@@ -511,6 +533,12 @@ class WebServer:
         """Постоянный адрес на GitHub Pages: текущий адрес туннеля — в gist, страница создаётся при первом запуске."""
         from . import ghpages
         if not ghpages.token(db):
+            old = ghpages.pages_url(db)
+            if old or db.get_setting("web_pages_token", ""):
+                db.set_setting("web_pages_error", "Для GitHub Pages нужен отдельный токен; токены обновлений и Gist не используются.")
+                # Старый адрес остаётся в web_pages_url. Не рекламируем устаревший redirect как рабочий.
+                if old and db.get_setting("web_stable_url", "") == old and db.get_setting("web_pages_target", "") != url:
+                    db.set_setting("web_stable_url", "")
             return
         try:
             if db.get_setting("web_pages_target", "") != url and ghpages.update_target(db, url):
@@ -525,6 +553,11 @@ class WebServer:
                     self.tell_owner(db, "🌐 <b>Веб-версия: постоянный адрес</b>\n" + purl + "\n\nНа iPhone: откройте "
                                     "ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес больше не меняется; "
                                     "первые 1-2 минуты страница может ещё не открываться.")
+            # Восстановление ранее сохранённой страницы после задания отдельного токена.
+            purl = ghpages.pages_url(db)
+            if purl and db.get_setting("web_pages_target", "") == url and not db.get_setting("web_stable_url", ""):
+                db.set_setting("web_stable_url", purl)
+            db.set_setting("web_pages_error", "")
         except ghpages.PagesError as ex:
             db.set_setting("web_pages_error", str(ex))
             log(f"постоянный адрес (GitHub Pages): {ex}")
@@ -552,6 +585,8 @@ class WebServer:
 
     # ---------------------------------------------------------------- вход
     def check_login(self, db, password, now=None):
+        if _commercial():
+            return None, "Веб-вход недоступен."
         now = now or time.time()
         self._fails = [t for t in self._fails if now - t < 600]
         if len(self._fails) >= 8:
@@ -563,6 +598,8 @@ class WebServer:
         return token(db), None
 
     def authed(self, db, cookie_header):
+        if _commercial():
+            return False
         c = SimpleCookie()
         try:
             c.load(cookie_header or "")
@@ -653,6 +690,8 @@ def _handler(server):
 
         # ------------------------------------------------ GET
         def do_GET(self):
+            if _commercial():
+                return self._send(403, "Веб-канал недоступен.", "text/plain; charset=utf-8")
             u = urlparse(self.path)
             p = u.path
             if p in ("/", "/index.html"):
@@ -673,6 +712,16 @@ def _handler(server):
             db = _db()
             if not server.authed(db, self.headers.get("Cookie")):
                 return self._send(401, "Требуется вход", "text/plain; charset=utf-8")
+            from . import license as LIC
+            if not LIC.background_allowed(db):
+                return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
+            try:
+                with LIC.paid_operation(db):
+                    return self._protected_get(db, p, u)
+            except LIC.LicenseDenied:
+                return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
+
+        def _protected_get(self, db, p, u):
             q = parse_qs(u.query)
             if p == "/file":
                 return self._file(db, (q.get("p") or [""])[0], (q.get("dl") or [""])[0] == "1")
@@ -709,6 +758,8 @@ def _handler(server):
 
         # ------------------------------------------------ POST
         def do_POST(self):
+            if _commercial():
+                return self._json(403, {"error":"Веб-канал недоступен."})
             p = urlparse(self.path).path
             try:
                 data = self._body()
@@ -716,6 +767,9 @@ def _handler(server):
                 return self._json(413, {"error": str(ex)})
             db = _db()
             if p == "/login":
+                from . import license as LIC
+                if not LIC.background_allowed(db):
+                    return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
                 tok, err = server.check_login(db, data.get("password"))
                 if err:
                     time.sleep(1.0)
@@ -729,12 +783,18 @@ def _handler(server):
                 return self._json(404, {"error": "не найдено"})
             if not server.authed(db, self.headers.get("Cookie")):
                 return self._json(401, {"error": "auth"})
+            from . import license as LIC
+            if not LIC.background_allowed(db):
+                return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
             action = p[5:]
             fn = API.get(action)
             if fn is None:
                 return self._json(404, {"error": "неизвестное действие"})
             try:
-                return self._json(200, fn(server, db, data or {}))
+                with LIC.paid_operation(db):
+                    return self._json(200, fn(server, db, data or {}))
+            except LIC.LicenseDenied:
+                return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
             except (ValueError, KeyError) as ex:
                 return self._json(400, {"error": str(ex).strip("'")})
             except Exception as ex:  # noqa

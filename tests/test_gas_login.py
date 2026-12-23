@@ -1,6 +1,7 @@
 """Вход в ГАС «Правосудие» по логину и паролю Госуслуг: одноразовые коды и пошаговое заполнение форм входа
 (на упрощённых копиях страниц ej.sudrf.ru и esia.gosuslugi.ru, в браузере без окна)."""
 import http.server
+import os
 import json
 import shutil
 import socket
@@ -105,8 +106,11 @@ def browser(tmp_path):
     from courtmon.cdp import CdpError
     for attempt in range(3):          # на сервере сборки Chrome иногда запускается дольше обычного
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-        ch = Chrome(tmp_path / f"profile{attempt}", port, exe=exe,
-                    extra_args=["--headless=new", "--no-sandbox", "--disable-gpu"])
+        args=["--headless=new","--no-sandbox","--disable-gpu"]
+        if os.environ.get("COURTMON_ACCEPTANCE_OFFLINE")=="1":
+            args += ["--disable-background-networking","--disable-component-update","--no-proxy-server",
+                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]
+        ch = Chrome(tmp_path / f"profile{attempt}", port, exe=exe, extra_args=args)
         try:
             ch.launch("about:blank", wait=45)
             break

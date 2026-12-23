@@ -346,3 +346,39 @@ def test_probe_against_local_tls_server(monkeypatch):
     """_probe разбирает ответ: 200 ok — True, другой код — False, нет адресов — None."""
     monkeypatch.setattr(W.Tunnel, "_resolve", staticmethod(lambda host, timeout=10: []))
     assert W.Tunnel._probe("https://nobody.trycloudflare.com") is None
+
+
+def test_licensed_web_existing_session_is_blocked_without_touching_cases(site):
+    from courtmon import license as LIC
+    c = Client(site["base"])
+    assert c.req("/login", {"password": "секрет-123"})[0] == 200
+    assert c.api("overview")[0] == 200
+    site["db"].set_setting(LIC.SETTING_ENABLED, "1")
+    assert c.api("overview")[0] == 403
+    assert c.req("/ics")[0] == 403
+    assert c.req("/login", {"password": "секрет-123"})[0] == 403
+    assert c.req("/logout", {})[0] == 200
+    assert site["db"].case(site["case"]) is not None
+
+
+def test_commercial_web_fails_closed_even_with_personal_cookie(site, monkeypatch):
+    from courtmon import license as LIC
+    client=Client(site["base"])
+    assert client.req("/login", {"password":"секрет-123"})[0]==200
+    assert client.api("overview")[0]==200
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    # A running legacy server must reject even previously valid cookie and no DB read.
+    monkeypatch.setattr(W,"_db",lambda: (_ for _ in ()).throw(AssertionError("no commercial web DB")))
+    assert client.req("/ping")[0]==403
+    assert client.api("overview")[0]==403
+    assert client.req("/ics")[0]==403
+    assert client.req("/login", {"password":"секрет-123"})[0]==403
+    assert W.cfg(site["db"])["enabled"] is False
+    fresh=W.WebServer()
+    assert not fresh.authed(site["db"], "cmweb=anything")
+    assert fresh.check_login(site["db"], "секрет-123")[0] is None
+    with pytest.raises(RuntimeError):
+        fresh.start({"port":0,"lan":True,"tunnel":False})
+    with pytest.raises(RuntimeError):
+        fresh.tunnel.start()
+    assert not fresh.apply(site["db"])["running"]

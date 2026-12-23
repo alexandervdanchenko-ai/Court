@@ -246,3 +246,268 @@ def test_enable_disable_reversible_with_backup(db, tmp_path):
 def test_diag_sanitize():
     t = DIAG.sanitize("Иванов И.И., +7 930 088-69-11, mail@test.ru, 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ0")
     assert "test.ru" not in t and "930 088" not in t and "123456:ABCDEFG" not in t
+
+
+@pytest.fixture
+def commercial(db, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    key = Ed25519PrivateKey.generate()
+    from courtmon import secretstore
+    # Synthetic DPAPI fixture, real Windows DPAPI test stays separate.
+    monkeypatch.setattr(secretstore, "available", lambda: True)
+    def fake_dpapi(operation, data):
+        if operation == "CryptProtectData":
+            return b"fixture:" + data
+        assert data.startswith(b"fixture:")
+        return data[len(b"fixture:"):]
+    monkeypatch.setattr(secretstore, "_call", fake_dpapi)
+    monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+    monkeypatch.setattr(LIC, "DEFAULT_SERVER", "https://license.example.test")
+    monkeypatch.setattr(LIC, "SERVER_PUBLIC_KEY_PEM", key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    def sign(payload):
+        return json.dumps({"payload": payload, "sig": base64.b64encode(key.sign(LIC.canonical(payload))).decode("ascii")})
+    db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "A" * 43)
+    db.set_setting(LIC.SETTING_ACCOUNT_EMAIL, "lawyer@example.invalid")
+    return db, sign
+
+
+def _personal_payload(db, issued=None, paid=None, until=None):
+    import hashlib
+    issued = issued or _now()
+    paid = paid or issued + timedelta(days=30)
+    until = until or min(paid, issued + timedelta(hours=72))
+    payload = _license(db, _utc(paid), lock_mode="hard")
+    payload.update(account_kind="personal", session_tag=hashlib.sha256(LIC._secure_account_token(db).encode()).hexdigest(),
+                   issued_at=_utc(issued), lease_until=_utc(until))
+    return payload
+
+
+def test_commercial_license_cannot_be_turned_off_locally(commercial):
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_ENABLED, "0")
+    db.set_setting(LIC.SETTING_LOCK_MODE, "soft")
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    assert LIC.enabled(db) and LIC.hard_locked(db)
+    assert not LIC.background_allowed(db) and not block_enabled(db, "civil")
+    assert LIC.server_url(db) == "https://license.example.test"
+
+
+def test_commercial_lease_age_and_paid_expiry_not_local_cache(commercial):
+    db, sign = commercial
+    now = _now()
+    payload = _personal_payload(db, issued=now - timedelta(hours=73), paid=now + timedelta(days=30))
+    assert LIC.apply_license(db, sign(payload))[0]
+    db.conn.execute("UPDATE license_state SET last_ok=? WHERE id=1", (_utc(now),))
+    db.conn.commit()
+    assert LIC.block_details(db)["reason"] == "lease_expired" and LIC.hard_locked(db)
+    payload = _personal_payload(db, issued=now, paid=now + timedelta(days=30))
+    assert LIC.apply_license(db, sign(payload))[0] and not LIC.hard_locked(db)
+    payload = _personal_payload(db, issued=now - timedelta(days=1), paid=now - timedelta(seconds=1))
+    assert LIC.apply_license(db, sign(payload))[0] and LIC.hard_locked(db)
+    assert LIC.block_details(db)["reason"] == "expired"
+
+
+def test_commercial_rejects_unbound_or_wrong_format_license(commercial):
+    db, sign = commercial
+    payload = _personal_payload(db)
+    payload["install_id"] = ""
+    assert not LIC.apply_license(db, sign(payload))[0]
+    payload["install_id"] = LIC.install_id(db)
+    payload["format"] = "courtmon-role/1"
+    assert not LIC.apply_license(db, sign(payload))[0]
+    assert LIC.hard_locked(db)
+
+
+def test_commercial_network_failure_keeps_lease_but_explicit_refusal_locks(commercial, monkeypatch):
+    import requests
+    db, sign = commercial
+    db.set_setting(LIC.SETTING_ACCOUNT_STATUS, "active")
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    def offline(*a, **k):
+        raise requests.ConnectionError("synthetic")
+    monkeypatch.setattr(LIC, "_account_post", offline)
+    assert not LIC.refresh(db)[0] and not LIC.hard_locked(db)
+    monkeypatch.setattr(LIC, "_account_post", lambda *a, **k: (403, {"state": "replaced"}))
+    assert not LIC.refresh(db)[0] and LIC.hard_locked(db)
+    assert LIC.block_details(db)["reason"] == "replaced"
+
+
+def test_commercial_request_has_fixed_destination_and_no_redirect(commercial, monkeypatch):
+    import requests
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    def fake(session, url, **kwargs):
+        assert session.trust_env is False
+        assert url == "https://license.example.test/api/account/desktop/lease"
+        assert kwargs["allow_redirects"] is False
+        return type("Response", (), {"status_code": 307})()
+    monkeypatch.setattr(requests.Session, "post", fake)
+    with pytest.raises(ValueError, match="Переадресация"):
+        LIC._account_post(db, "/api/account/desktop/lease", {}, token="synthetic")
+
+
+def test_commercial_relay_destination_pinned_and_master_key_not_in_qr(commercial):
+    from courtmon import mobile, relay_client
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    db.set_setting(LIC.SETTING_KEY, "A" * 25 + "b" * 25 + "7")
+    with pytest.raises(relay_client.RelayError, match="отдельного токена"):
+        relay_client._settings(db, transport=object())
+    assert mobile.relay_bootstrap(db, wifi=True) == {}
+
+
+def test_commercial_diagnostics_cannot_redirect_key_to_untrusted_host(commercial, monkeypatch):
+    import requests
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    db.set_setting(LIC.SETTING_KEY, "A" * 25 + "b" * 25 + "7")
+    db.set_setting(DIAG.SETTING_SEND, "1")
+    def fake(*a, **kwargs):
+        pytest.fail("Legacy diagnostic token may not be sent")
+    monkeypatch.setattr(requests, "post", fake)
+    assert not DIAG.report(db, "test", "synthetic")[0]
+
+
+def test_personal_desktop_login_pending_then_active_and_replaced(commercial, monkeypatch):
+    db, sign = commercial
+    db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "")
+    token = "B" * 43
+    calls = []
+    def api(database, endpoint, body, token=None):
+        calls.append(endpoint)
+        if endpoint.endswith("/login"):
+            assert body["email"] == "lawyer@example.invalid" and body["password"] == "synthetic password"
+            return 200, {"token": "B" * 43, "state": "waiting_for_previous", "wait_until": "2099-01-01 11:00:00"}
+        assert token == "B" * 43
+        return 200, {"state": "active", "license": sign(_personal_payload(database))}
+    monkeypatch.setattr(LIC, "_account_post", api)
+    assert not LIC.desktop_login(db, "lawyer@example.invalid", "synthetic password")[0]
+    assert LIC.block_details(db)["reason"] == "waiting_for_previous"
+    stored = db.conn.execute("SELECT value FROM settings WHERE key=?", (LIC.SETTING_ACCOUNT_TOKEN,)).fetchone()[0]
+    assert stored.startswith("dpapi:v1:") and token not in stored
+    assert "synthetic password" not in repr(db.conn.execute("SELECT key,value FROM settings").fetchall())
+    assert LIC.refresh(db)[0] and not LIC.hard_locked(db)
+    assert calls == ["/api/account/desktop/login", "/api/account/desktop/lease"]
+    monkeypatch.setattr(LIC, "_account_post", lambda *a, **k: (403, {"state": "replaced", "release_required": True}))
+    assert not LIC.refresh(db)[0] and LIC.hard_locked(db)
+    assert LIC.block_details(db)["reason"] == "replaced"
+    assert LIC._secure_account_token(db) == token
+
+
+def test_desktop_token_must_be_dpapi_and_bound_to_signed_permit(commercial):
+    db, sign = commercial
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    assert not LIC.hard_locked(db)
+    db.conn.execute("UPDATE settings SET value=? WHERE key=?", ("A"*43, LIC.SETTING_ACCOUNT_TOKEN))
+    db.conn.commit()
+    assert LIC.hard_locked(db)
+    db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "C"*43)
+    assert LIC.hard_locked(db)
+
+
+def test_logout_revokes_without_release_claim_and_old_response_cannot_clear_new_session(commercial, monkeypatch):
+    db, sign = commercial
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    old = LIC._secure_account_token(db)
+    calls = []
+    def revoke(database, endpoint, body, token=None):
+        assert LIC.hard_locked(database)
+        assert LIC._secure_account_token(database) == old
+        calls.append((endpoint, token))
+        return 200, {"ok": True}
+    monkeypatch.setattr(LIC, "_account_post", revoke)
+    assert LIC.desktop_logout(db)[0] and LIC.hard_locked(db)
+    assert calls == [("/api/account/desktop/revoke", old)]
+    assert not LIC._apply_desktop_state(db, {"state": "active", "license": sign(_personal_payload(db))}, old)[0]
+    assert LIC.hard_locked(db)
+    assert LIC.release_after_drain(db)
+    assert not LIC._secure_account_token(db)
+    assert calls[-1] == ("/api/account/desktop/release", old)
+    db.set_setting(LIC.SETTING_ACCOUNT_STATUS, "connecting")
+    db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "D"*43)
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    assert not LIC._apply_desktop_state(db, {"state": "replaced"}, old)[0]
+    assert not LIC.hard_locked(db)
+
+
+def test_release_waits_for_registered_operation(commercial, monkeypatch):
+    db, sign = commercial
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    calls = []
+    def post(database, endpoint, body, token=None):
+        calls.append(endpoint)
+        return 200, {"ok": True}
+    monkeypatch.setattr(LIC, "_account_post", post)
+    with LIC.paid_operation(db):
+        LIC._clear_permit(db, "replaced")
+        assert not LIC.release_after_drain(db)
+        assert not calls
+        with pytest.raises(LIC.LicenseDenied):
+            with LIC.paid_operation(db):
+                pytest.fail("revoked operation admitted")
+    assert LIC.release_after_drain(db)
+    assert calls == ["/api/account/desktop/release"]
+    assert LIC.hard_locked(db)
+
+
+def test_profile_owner_blocks_different_login_and_keeps_same_account(commercial, monkeypatch):
+    db, sign = commercial
+    # An authenticated pre-upgrade email remains the owner even before a v1 marker.
+    db.set_setting("synthetic_local_case_reference", "private")
+    db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "")
+    calls = []
+
+    def api(database, endpoint, body, token=None):
+        calls.append(endpoint)
+        assert endpoint.endswith("/login")
+        assert body["email"] == "lawyer@example.invalid"
+        return 200, {"token": "B" * 43, "state": "waiting_for_previous"}
+
+    monkeypatch.setattr(LIC, "_account_post", api)
+    assert not LIC.desktop_login(db, "other@example.invalid", "synthetic password")[0]
+    assert not calls and LIC.hard_locked(db)
+    assert not LIC.desktop_login(db, "LAWYER@EXAMPLE.INVALID", "synthetic password")[0]
+    assert len(calls) == 1
+    assert LIC._profile_matches(db, "lawyer@example.invalid")
+    owner = db.get_setting(LIC.SETTING_PROFILE_OWNER, "")
+    assert owner == LIC._profile_owner("lawyer@example.invalid")
+    assert LIC.forget_desktop_session(db)
+    assert db.get_setting(LIC.SETTING_PROFILE_OWNER, "") == owner
+    assert db.get_setting("synthetic_local_case_reference", "") == "private"
+    assert not LIC.desktop_login(db, "other@example.invalid", "synthetic password")[0]
+    assert len(calls) == 1
+
+
+def test_forget_and_relogin_wait_for_active_operations(commercial, monkeypatch):
+    db, sign = commercial
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    calls = []
+    monkeypatch.setattr(LIC, "_account_post", lambda *a, **k: calls.append(a) or (403, {}))
+    old = LIC._secure_account_token(db)
+    with LIC.paid_operation(db):
+        LIC._clear_permit(db, "replaced")
+        assert not LIC.forget_desktop_session(db)
+        assert LIC._secure_account_token(db) == old
+        # Simulate another state transition that removed the token but did
+        # not prove the old operation had finished.
+        db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "")
+        assert not LIC.desktop_login(db, "lawyer@example.invalid", "synthetic password")[0]
+        assert not calls
+        assert LIC.hard_locked(db)
+    assert not LIC.desktop_login(db, "lawyer@example.invalid", "synthetic password")[0]
+    assert len(calls) == 1
+
+
+def test_marked_profile_rejects_mismatched_email_and_lease(commercial):
+    db, sign = commercial
+    db.set_setting(LIC.SETTING_PROFILE_OWNER, LIC._profile_owner("lawyer@example.invalid"))
+    payload = _personal_payload(db)
+    assert LIC.apply_license(db, sign(payload))[0]
+    assert not LIC.hard_locked(db)
+    db.set_setting(LIC.SETTING_ACCOUNT_EMAIL, "other@example.invalid")
+    assert LIC.hard_locked(db)
+    assert not LIC.background_allowed(db)
+    assert not LIC.ui_allowed(db)
+    assert not LIC.block_allowed(db, "civil")

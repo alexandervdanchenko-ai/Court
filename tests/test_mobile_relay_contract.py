@@ -41,7 +41,9 @@ def _configure(path, install_id, node, activation):
     db = Database(path)
     db.set_setting("install_id", install_id)
     db.set_setting("sync_node", node)
-    db.set_setting("sync_name", node)
+    # Opt in via the public legacy sync action. The fixed fixture key and
+    # relay channel below intentionally replace its derived local test key.
+    sync.enable_local(db, "synthetic fixture passphrase", name=node)
     db.set_setting("sync_key", base64.b64encode(FIRM_KEY).decode("ascii"))
     db.set_setting("sync_channel", "relay")
     db.set_setting(LIC.SETTING_SERVER, "https://admin.test")
@@ -288,3 +290,51 @@ def test_fixture_api_dedup_and_relay_peers_follow_local_apply(relay_env):
         assert relay_env["activation"] not in plaintext
         assert "install-pc-fixture" not in plaintext
         assert "license_key" not in snap and "install_id" not in snap
+
+@pytest.mark.parametrize("commercial", [False, True])
+def test_relay_disabled_prevents_heartbeat_and_persisted_packet_transmission(relay_env, monkeypatch, commercial):
+    pc, transport = relay_env["pc"], relay_env["transport"]
+    pc.set_setting("summary_time", "10:15")
+    assert relay_sync._enqueue(pc, sync.key_of(pc)) > 0
+    before_queue = pc.conn.execute(
+        "SELECT packet_id,entries_json,sha256,attempts FROM relay_journal_packets ORDER BY id"
+    ).fetchall()
+    assert before_queue
+    if commercial:
+        monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+    else:
+        sync.disable(pc)
+    assert not sync.enabled(pc)
+    # Even if the old transport settings still select relay and the node
+    # needs a fresh heartbeat, revoked consent must stop before any dispatch.
+    pc.set_setting("relay_node_registered", "")
+    calls = len(transport.calls)
+    with pytest.raises(sync.SyncError):
+        relay_sync.run_once(pc, transport=transport, retries=0)
+    assert len(transport.calls) == calls
+    assert [tuple(row) for row in pc.conn.execute(
+        "SELECT packet_id,entries_json,sha256,attempts FROM relay_journal_packets ORDER BY id"
+    )] == [tuple(row) for row in before_queue]
+
+def test_relay_revocation_after_claim_stops_packet_before_send(relay_env, monkeypatch):
+    pc, transport = relay_env["pc"], relay_env["transport"]
+    pc.set_setting("summary_time", "10:15")
+    assert relay_sync._enqueue(pc, sync.key_of(pc)) > 0
+    before_queue = pc.conn.execute(
+        "SELECT packet_id,entries_json,sha256 FROM relay_journal_packets ORDER BY id"
+    ).fetchall()
+    packet_items = relay_sync._packet_items
+
+    def revoke(row):
+        items = packet_items(row)
+        sync.disable(pc)
+        return items
+
+    monkeypatch.setattr(relay_sync, "_packet_items", revoke)
+    calls = len(transport.calls)
+    with pytest.raises(sync.SyncError):
+        relay_sync.run_once(pc, transport=transport, retries=0)
+    assert len(transport.calls) == calls
+    assert [tuple(row) for row in pc.conn.execute(
+        "SELECT packet_id,entries_json,sha256 FROM relay_journal_packets ORDER BY id"
+    )] == [tuple(row) for row in before_queue]

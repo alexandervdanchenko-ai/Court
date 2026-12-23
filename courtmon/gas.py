@@ -170,6 +170,22 @@ def _hold(ch, reason):
     return hold(key, reason) if key else contextlib.nullcontext()
 
 
+def _manual_pending(ch):
+    """Не начинаем новый вход поверх формы/кода, уже переданных пользователю."""
+    from urllib.parse import urlparse
+    from .cdp import handoffs
+    key = getattr(ch, "key", None)
+    if not key:
+        return False
+    try:
+        pages = ch.pages()
+        # Даже без явной отметки уже открытая страница Госуслуг может быть входом другого портала.
+        return bool(handoffs(key, pages)) or any(
+            urlparse(p.get("url") or "").hostname == "esia.gosuslugi.ru" for p in pages)
+    except Exception:  # noqa - состояние не подтверждено: не трогаем чужой сеанс
+        return True
+
+
 def keep_browser_reason(db):
     """Причина держать браузер программы открытым по настройкам (для cdp.close_idle(busy=...)) или пустая строка:
     при чтении ГАС «Правосудие» и личного кабинета «по интервалу» фоновая служба читает порталы, только если окно
@@ -331,15 +347,23 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
     ask_tries = 0
     entered_at = 0.0
     other_since = None
+    read_failures = 0
     while time.time() - t0 < timeout:
         try:
-            if logged_js and t.eval(f"(() => {{ try {{ return !!({logged_js}); }} catch (e) {{ return false; }} }})()"):
+            if logged_js and t.eval(f"(() => {{ try {{ return !!({logged_js}); }} catch (e) {{ return false; }} }})()",
+                                    timeout=10):
                 say(done_text)
                 return True, done_text
-            st = t.eval(STAGE_JS) or {}
-        except Exception:  # noqa — страница перезагружается
+            st = t.eval(STAGE_JS, timeout=10) or {}
+            if not isinstance(st, dict) or not st.get("stage"):
+                raise RuntimeError("Этап входа не определён")
+        except Exception:  # noqa - перезагрузка страницы, но не бесконечные обращения к потерянной вкладке
+            read_failures += 1
+            if read_failures >= 3:
+                return False, "Связь со страницей входа потеряна после трёх попыток. Повторите вход позже."
             time.sleep(1)
             continue
+        read_failures = 0
         stage = st.get("stage")
         if logged_js and stage == "logged":
             stage = "other"          # признак входа другого сайта (ГАС) здесь не применяется
@@ -428,6 +452,8 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                     t.call("Page.bringToFront")
                 except Exception:  # noqa
                     pass
+                from .cdp import handoff
+                handoff(t, "вход через Госуслуги ждёт одноразового кода")
                 say("Введите в окне браузера одноразовый код из приложения-аутентификатора.")
                 if stop_at_otp:
                     return False, "Госуслуги ждут одноразовый код: введите его в окне ГАС «Правосудие»."
@@ -461,7 +487,8 @@ def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
         with _hold(ch, "вход в ГАС «Правосудие»"):
             if not ch.running():
                 ch.launch(APPEALS_URL)
-            with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
+            # История и страница авторизации, но не произвольная вкладка ГАС с черновиком.
+            with ch.tab((APPEALS_URL, ESIA), APPEALS_URL) as t:
                 return login_loop(t, cfg, status, timeout, stop_at_otp)
     except CdpError as ex:
         return False, f"Нет связи с окном браузера: {ex}"
@@ -479,17 +506,37 @@ LOGGED_JS = r"""(() => {
 
 
 def state(db=None):
-    """Состояние: {'browser': bool, 'loggedIn': bool, 'user': str, 'url': str}."""
+    """Состояние уже открытых страниц, без запуска браузера и новых вкладок."""
+    from urllib.parse import urlparse
+    from .cdp import Tab
+    result = {"browser": False, "loggedIn": False, "user": "", "url": ""}
     ch = chrome(db)
     if not ch.running():
-        return {"browser": False, "loggedIn": False, "user": "", "url": ""}
+        return result
+    result["browser"] = True
     try:
-        with ch.tab(EJ, APPEALS_URL) as t:
-            r = t.eval(LOGGED_JS) or {}
+        is_ego = getattr(ch, "kind", "") == "ego"
+        pages = ch.rpc("pages", timeout=10, _activity=False) if is_ego else ch.pages()
+        # Неограниченный обход открытых страниц не нужен для индикатора состояния.
+        own_pages = [p for p in (pages or []) if urlparse(p.get("url") or "").hostname == "ej.sudrf.ru"]
+        own_pages.sort(key=lambda p: not (p.get("url") or "").startswith(HISTORY_URLS))
+        for page in own_pages[:3]:
+            try:
+                if is_ego:
+                    r = ch.rpc("cdp", timeout=15, _activity=False, label=page["label"],
+                               method="Runtime.evaluate",
+                               params={"expression": LOGGED_JS, "returnByValue": True}, timeout_ms=10000)
+                    st = ((r or {}).get("result") or {}).get("value")
+                else:
+                    with Tab(page["webSocketDebuggerUrl"], timeout=10, activity=False) as t:
+                        st = t.eval(LOGGED_JS, timeout=10)
+                if isinstance(st, dict) and st.get("loggedIn"):
+                    return {**result, **st, "browser": True}
+            except Exception:  # noqa - вкладку могли закрыть во время чтения
+                continue
     except Exception as ex:  # noqa
-        return {"browser": True, "loggedIn": False, "user": "", "url": "", "error": str(ex)}
-    r["browser"] = True
-    return r
+        result["error"] = str(ex)
+    return result
 
 
 EXPAND_JS = """(async () => {
@@ -676,54 +723,95 @@ def _collect(t, max_pages, out, seen):
 
 
 def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
-    """Обращения из раздела «Обращения» вместе с историей рассмотрения. Поиск на сайте выполняется кнопкой «Найти»
-    за период не более шести месяцев: без period_list — за последние шесть месяцев (как предлагает сайт),
-    иначе — по каждому периоду [(с, по)] из списка. Возвращает (список, None) или ([], причина)."""
+    """Чтение истории в своих временных вкладках, не касаясь черновиков.
+    Возвращает (список, None) или (сохранённые результаты, причина)."""
     ch = chrome(db)
     if not ch.running():
         return [], "окно ГАС «Правосудие» не открыто"
     say = status or (lambda _m: None)
-    with ch.tab(EJ, APPEALS_URL) as t:
-        t.call("Network.enable")
-        out, seen, problems = [], set(), []
-        for url in HISTORY_URLS:
-            part = "обращения граждан" if url == LETTERS_HISTORY_URL else "процессуальные обращения"
-            problem = _open_appeals(t, cfg, status, url)
-            if problem:
-                snapshot(t, f"{part} — " + problem.split(":")[0])
-                if problem.startswith("требуется вход"):
-                    return out, problem
-                problems.append(f"{part}: {problem}")
-                continue
-            for i, per in enumerate(period_list or [None]):
-                if per is not None:
-                    say(f"{part.capitalize()} за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
-                    if not _set_period(t, *per):
-                        snapshot(t, "период поиска не установлен")
-                        problems.append(f"{part}: не удалось установить период поиска {per[0]:%d.%m.%Y} — "
-                                        f"{per[1]:%d.%m.%Y}; архив не загружен")
-                        if i == 0:                   # хотя бы последние шесть месяцев (период сайта по умолчанию)
-                            t.navigate(url)
-                            t.wait(PAGE_LOADED_JS, 40)
-                            if _api_call(t, FIND_JS) != 0:
-                                _collect(t, pages, out, seen)
-                        break
-                if _api_call(t, FIND_JS) == 0:
+    out, seen, problems = [], set(), []
+    login_attempted = False
+    for url in HISTORY_URLS:
+        part = "обращения граждан" if url == LETTERS_HISTORY_URL else "процессуальные обращения"
+        while True:
+            # При необходимости входа временная вкладка сначала закрывается.
+            # Иначе ch.tab(...) может захватить эту же вкладку, и её finally закроет введённый пользователем OTP.
+            with ch.background_tab() as t:
+                t.call("Network.enable")
+                problem = _open_appeals(t, None, status, url)
+                if not problem:
+                    for i, per in enumerate(period_list or [None]):
+                        if per is not None:
+                            say(f"{part.capitalize()} за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
+                            if not _set_period(t, *per):
+                                snapshot(t, "период поиска не установлен")
+                                problems.append(f"{part}: не удалось установить период поиска {per[0]:%d.%m.%Y} — "
+                                                f"{per[1]:%d.%m.%Y}; архив не загружен")
+                                if i == 0:  # хотя бы последние шесть месяцев (период сайта по умолчанию)
+                                    t.navigate(url)
+                                    t.wait(PAGE_LOADED_JS, 40)
+                                    if _api_call(t, FIND_JS) != 0:
+                                        _collect(t, pages, out, seen)
+                                break
+                        if _api_call(t, FIND_JS) != 0:
+                            _collect(t, pages, out, seen)
+                elif not problem.startswith("требуется вход"):
+                    snapshot(t, f"{part} — " + problem.split(":")[0])
+                    problems.append(f"{part}: {problem}")
+            if not problem or not problem.startswith("требуется вход"):
+                break
+            if (cfg and cfg.get("method") == "password" and cfg.get("password") and not login_attempted
+                    and not _manual_pending(ch)):
+                login_attempted = True
+                ok, msg = auto_login(ch.port, cfg, status, timeout=300 if cfg.get("interactive") else 120,
+                                     stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
+                if ok:
                     continue
-                _collect(t, pages, out, seen)
-        if problems and not out:
-            return [], "; ".join(problems)
-        return out, ("; ".join(problems) or None)
+                return out, f"требуется вход в ГАС «Правосудие»: {msg}"
+            return out, problem
+    return out, ("; ".join(problems) or None)
+
+
+def receipt_url(url):
+    """Только подтверждённый разметкой истории ГАС endpoint получения приложенного файла.
+    Не открываем произвольные адреса в авторизованной вкладке и не следуем перенаправлениям.
+    """
+    from urllib.parse import parse_qs, urljoin, urlsplit
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        # Не допускаем браузерной неоднозначности с обратной косой чертой и управляющими символами.
+        if "\\" in url or any(ord(c) < 32 or ord(c) == 127 for c in url):
+            return None
+        full = urljoin(EJ + "/", url)
+        p = urlsplit(full)
+        values = parse_qs(p.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return None
+    if (p.scheme != "https" or p.netloc.lower() != "ej.sudrf.ru" or p.fragment
+            or p.path != "/api/appealsHistory/getFile" or set(values) != {"fileId"}
+            or len(values["fileId"]) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", values["fileId"][0])):
+        return None
+    return full
 
 
 def download(db, url, target: Path):
-    """Скачивание файла из истории обращения в открытом сеансе (через браузер)."""
+    """Файл истории из того же официального origin; неизвестный формат ссылки — только ручное открытие."""
+    url = receipt_url(url)
+    if url is None:
+        return None
     ch = chrome(db)
-    js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
+    js = ("(async () => { const u = new URL(%s); if (u.origin !== location.origin) return {error:'origin'};"
+          " let r; try { r = await fetch(u.href, {credentials: 'same-origin', mode: 'same-origin', redirect: 'error'}); } catch (e) { return {error:'fetch'}; }"
+          " if (!r.ok || r.redirected || new URL(r.url).origin !== location.origin) return {error: r.status};"
           " const cd = r.headers.get('content-disposition') || ''; const b = new Uint8Array(await r.arrayBuffer());"
           " let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
           " return {data: btoa(s), cd: cd, type: r.headers.get('content-type') || ''}; })()") % json.dumps(url)
-    with ch.tab(EJ, APPEALS_URL) as t:
+    if not ch.running():
+        return None
+    with ch.background_tab(APPEALS_URL) as t:
+        if not t.wait("document.readyState === 'complete' && location.origin === " + json.dumps(EJ), 20):
+            return None
         r = t.eval(js, timeout=120) or {}
     if r.get("error") or not r.get("data"):
         return None
@@ -744,53 +832,19 @@ def download(db, url, target: Path):
 
 
 # ---------- сохранение и изменения ----------
-NUM_RE = re.compile(r"\b\d{1,2}[а-яa-z]{0,3}-\d{1,6}/\d{4}\b|\b[мm]-\d{1,6}/\d{4}\b", re.I)
-UID_RE = re.compile(r"\b\d{2}[A-ZА-Я]{2}\d{4}-\d{2}-\d{4}-\d{6}-\d{2}\b", re.I)
-
-
-def _texts(a):
-    """Номер дела из обращения и номера / УИД из истории рассмотрения (суд часто указывает присвоенный номер)."""
-    out = [a.get("case_number") or ""]
-    hist = a.get("history") or []
-    if isinstance(hist, str):
-        try:
-            hist = json.loads(hist)
-        except ValueError:
-            hist = []
-    for h in hist if isinstance(hist, list) else []:
-        if isinstance(h, dict):
-            out.append(h.get("comment") or "")
-            out += [f.get("name") or "" for f in h.get("files", []) if isinstance(f, dict)]
-    return out
-
-
 def _link_case(db, a):
-    """Дело реестра, к которому относится обращение: по номеру дела (в том числе номеру материала «М-…» и номеру
-    дела первой инстанции), по номерам и УИД из истории рассмотрения; при нескольких совпадениях — дело того же суда."""
-    from .chains import court_stem, numbers
-    a = dict(a)
-    texts = _texts(a)
-    nums = set()
-    for t in texts:
-        nums |= numbers(t) if t else set()
-        nums |= {x.lower() for x in NUM_RE.findall(t or "")}
-    uids = {u.upper() for t in texts for u in UID_RE.findall(t or "")}
-    raw = (a.get("case_number") or "").strip().lower()
-    if not nums and not raw and not uids:
+    """Только однозначная связь по официальным реквизитам, никогда первый совпавший номер."""
+    from .cabinet_links import gas_candidate
+    return gas_candidate(db, a)
+
+
+def _for_existing(db, row, proposed):
+    """Новая неоднозначность/противоречие не переводит старую запись в другое дело молча."""
+    if row is not None and row["case_manual"]:
+        return db.case(row["case_id"]) if row["case_id"] else None
+    if row is not None and row["case_id"] and proposed is not None and proposed["id"] != row["case_id"]:
         return None
-    best = None
-    for c in db.cases():
-        cn = numbers(c["number"] or "") | {x.lower() for x in NUM_RE.findall(c["number"] or "")}
-        hit = (nums and (cn & nums or numbers(c["fi_number"] or "") & nums)) or \
-              (raw and raw == (c["number"] or "").split("~")[0].strip().lower()) or \
-              (uids and (c["uid"] or "").upper() in uids)
-        if not hit:
-            continue
-        same_court = court_stem(c["court_name"] or "") == court_stem(a.get("court") or "")
-        if same_court:
-            return c
-        best = best or c
-    return best
+    return proposed
 
 
 def relink(db, full=False):
@@ -799,9 +853,10 @@ def relink(db, full=False):
     n = 0
     q = "SELECT * FROM gas_appeals WHERE COALESCE(case_manual, 0) = 0" + ("" if full else " AND case_id IS NULL")
     for r in db.conn.execute(q).fetchall():
-        c = _link_case(db, r)
-        if c and c["id"] != r["case_id"]:
-            db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (c["id"], r["id"]))
+        c = _for_existing(db, r, _link_case(db, r))
+        cid = c["id"] if c is not None else None
+        if cid != r["case_id"]:
+            db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (cid, r["id"]))
             n += 1
     db.conn.commit()
     return n
@@ -809,6 +864,10 @@ def relink(db, full=False):
 
 def link_manual(db, appeal_id, case_id):
     """Связать обращение с делом вручную (case_id=None — отвязать и вернуть автоматическую привязку)."""
+    if db.conn.execute("SELECT id FROM gas_appeals WHERE id = ?", (appeal_id,)).fetchone() is None:
+        raise ValueError("Обращение не найдено.")
+    if case_id is not None and db.case(case_id) is None:
+        raise ValueError("Выбранное дело не найдено.")
     if case_id is None:
         db.conn.execute("UPDATE gas_appeals SET case_id = NULL, case_manual = 0 WHERE id = ?", (appeal_id,))
         db.conn.commit()
@@ -830,7 +889,14 @@ def _mark_deadlines(db, c, a, log):
         return
     filed = DL.parse_date(a["date"])
     ms, _ = CH.members(db, c["id"])
+    from .cabinet_links import uid
+    own_uid = uid(c["uid"] or "")
+    own_link = c["chain_override"] or ""
     for m in ms:
+        # Не закрываем сроки предположительной цепочки по сходству фамилий/номеров.
+        if m["id"] != c["id"] and not ((own_uid and own_uid == uid(m["uid"] or ""))
+                or (own_link.startswith("LINK:") and own_link == m["chain_override"])):
+            continue
         for d in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind = ? AND done = 0", (m["id"], kind)):
             base = DL.parse_date(d["base_date"])
             if filed and base and filed >= base:
@@ -844,15 +910,26 @@ def sync(db, appeals, download_files=True, quiet=False):
     """Сохраняет обращения; возвращает изменения [(номер обращения, case_id или None, текст)].
     quiet — загрузка архива: о ранее поданных обращениях не сообщается как о новых."""
     first = quiet or db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0] == 0
+    # Единожды проверяем старые автоматические связи по строгим правилам, без скачивания файлов/сроков.
+    if db.get_setting("gas_link_rules_v2_checked", "0") != "1":
+        relink(db, full=True)
+        db.set_setting("gas_link_rules_v2_checked", "1")
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     changes = []
     for a in appeals:
         row = db.conn.execute("SELECT * FROM gas_appeals WHERE number = ?", (a["number"],)).fetchone()
-        if row is not None and row["case_manual"]:
-            cid = row["case_id"]                     # связано вручную
-        else:
-            c = _link_case(db, dict(a, history=a["history"] if a["history"] is not None else (row["history"] if row else None)))
-            cid = c["id"] if c else (row["case_id"] if row else None)
+        # Каждый цикл использует только текущее обращение. Вручную связанная строка
+        # раньше оставляла c от предыдущего обращения — риск записи квитанции в чужую папку.
+        evidence = dict(a)
+        if row is not None:
+            for field in ("court", "region", "case_number"):
+                if not evidence.get(field):
+                    evidence[field] = row[field] or ""
+            if evidence.get("history") is None:
+                evidence["history"] = row["history"]
+        proposed = None if row is not None and row["case_manual"] else _link_case(db, evidence)
+        c = _for_existing(db, row, proposed)
+        cid = c["id"] if c is not None else None
         hist = a["history"]
         if hist is None and row is not None:
             hist = json.loads(row["history"] or "[]")
@@ -876,10 +953,10 @@ def sync(db, appeals, download_files=True, quiet=False):
                                 + (f". {comment}" if comment else "")))
             elif new_items and old_hist:
                 changes.append((a["number"], cid, f"{label}: " + "; ".join(h["status"] for h in new_items)))
-            db.conn.execute("UPDATE gas_appeals SET status = ?, history = ?, case_id = COALESCE(?, case_id), court = ?, "
+            db.conn.execute("UPDATE gas_appeals SET status = ?, history = ?, case_id = ?, court = ?, "
                             "region = ?, case_number = ?, kind = ?, updated_at = ? WHERE id = ?",
-                            (a["status"], json.dumps(hist, ensure_ascii=False), cid, a["court"], a["region"],
-                             a["case_number"], a["kind"], now if (row["status"] != a["status"] or new_items) else row["updated_at"],
+                            (a["status"], json.dumps(hist, ensure_ascii=False), cid, evidence["court"], evidence["region"],
+                             evidence["case_number"], a["kind"], now if (row["status"] != a["status"] or new_items) else row["updated_at"],
                              row["id"]))
         db.conn.commit()
         if c is not None:
@@ -914,9 +991,11 @@ def _save_files(db, a, c, items):
         folder = files_dir() / safe_name(a["number"])
     for h in items:
         for f in h.get("files", []):
-            if not re.match(r"Квитанция|Протокол проверки", f["name"]):
+            if not isinstance(f, dict) or not isinstance(f.get("name"), str) or not re.match(r"Квитанция|Протокол проверки", f["name"]):
                 continue
-            url = f["url"] if f["url"].startswith("http") else EJ + f["url"]
+            url = receipt_url(f.get("url"))
+            if not url:
+                continue  # неподтверждённая ссылка остаётся доступной пользователю в истории
             name = safe_name(f"{a['date'][:10]} {a['number']} {f['name']}")[:150]
             try:
                 download(db, url, folder / name)

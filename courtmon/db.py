@@ -191,6 +191,13 @@ CREATE TABLE IF NOT EXISTS arb_acts (
     detected_at TEXT,
     UNIQUE(case_id, ext_id)
 );
+CREATE TABLE IF NOT EXISTS arb_analysis_cache (
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    ext_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    analysis_json TEXT NOT NULL,
+    PRIMARY KEY(case_id, ext_id)
+);
 CREATE TABLE IF NOT EXISTS arb_respondent_watch (
     id INTEGER PRIMARY KEY,
     inn TEXT NOT NULL,             -- ИНН организации-ответчика, по которому ведётся поиск
@@ -282,6 +289,7 @@ CREATE TABLE IF NOT EXISTS mos_lk (
     url TEXT,
     history TEXT,
     case_id INTEGER REFERENCES cases(id) ON DELETE SET NULL,
+    case_manual INTEGER NOT NULL DEFAULT 0,  -- явно подтверждённая пользователем связь
     first_seen TEXT,
     updated_at TEXT,
     UNIQUE(kind, ext_id)
@@ -326,6 +334,12 @@ CREATE TABLE IF NOT EXISTS license_state (
     last_ok     TEXT,      -- время последней успешной проверки на сервере (для льготного периода), ISO UTC
     updated_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS personal_active_ops (
+    op_id TEXT PRIMARY KEY,
+    session_tag TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS personal_active_ops_session ON personal_active_ops(session_tag);
 """
 
 CASE_FIELDS = [
@@ -529,22 +543,40 @@ class Database:
             raise _incompatible(found, min_reader)
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA busy_timeout = 30000")
-        # журнал WAL: чтение (окно программы, бот) не ждёт завершения записи (проверка дел).
-        # Если база лежит в папке, синхронизируемой OneDrive (например, «Документы» перенесены в OneDrive),
-        # WAL не включается: служба синхронизации может скопировать основной файл без журнала.
-        if "onedrive" not in str(path).lower():
+        from .build_config import COMMERCIAL_BUILD
+        opened_id = None
+        if COMMERCIAL_BUILD:
+            from . import maintenance
             try:
-                self.conn.execute("PRAGMA journal_mode = WAL")
-            except sqlite3.OperationalError:
-                pass
-        self._migrate_all()
-        from . import secretstore
+                opened_id = maintenance.register_db_open(self.conn)
+            except BaseException:
+                self.conn.close()
+                raise
         try:
-            secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
-        except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
-            pass
-        self._stamp_schema(found)
-        self.conn.commit()
+            # журнал WAL: чтение (окно программы, бот) не ждёт завершения записи (проверка дел).
+            # Если база лежит в папке, синхронизируемой OneDrive (например, «Документы» перенесены в OneDrive),
+            # WAL не включается: служба синхронизации может скопировать основной файл без журнала.
+            if "onedrive" not in str(path).lower():
+                try:
+                    self.conn.execute("PRAGMA journal_mode = WAL")
+                except sqlite3.OperationalError:
+                    pass
+            self._migrate_all()
+            from . import secretstore
+            try:
+                secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
+            except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
+                pass
+            self._stamp_schema(found)
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            if COMMERCIAL_BUILD:
+                maintenance.finish_db_open(self.conn, opened_id)
+            self.conn.close()
+            raise
+        if COMMERCIAL_BUILD:
+            maintenance.finish_db_open(self.conn, opened_id)
 
     RACE_ERRORS = ("duplicate column", "already exists", "unique constraint failed: courts.name", "database is locked")
 
@@ -675,6 +707,8 @@ class Database:
         if "case_manual" not in {r[1] for r in self.conn.execute("PRAGMA table_info(gas_appeals)")}:
             # обращение связано с делом пользователем вручную — автоматическая привязка его не меняет
             self.conn.execute("ALTER TABLE gas_appeals ADD COLUMN case_manual INTEGER NOT NULL DEFAULT 0")
+        if "case_manual" not in {r[1] for r in self.conn.execute("PRAGMA table_info(mos_lk)")}:
+            self.conn.execute("ALTER TABLE mos_lk ADD COLUMN case_manual INTEGER NOT NULL DEFAULT 0")
         for table in ("tg_users", "tg_invites"):     # доступ доверителей к боту: к каким делам (доверитель)
             if "client" not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN client TEXT")

@@ -616,10 +616,20 @@ def _error_code(error):
     return str(getattr(error, "code", None) or "telegram_error")[:60]
 
 
-def _claim(conn, now, force):
+def _claim(conn, now, force, kinds=None):
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT * FROM telegram_outbox ORDER BY id LIMIT 1").fetchone()
+        if kinds is None:
+            row = conn.execute("SELECT * FROM telegram_outbox ORDER BY id LIMIT 1").fetchone()
+        else:
+            kinds = tuple(sorted(set(kinds)))
+            if not kinds or not set(kinds) <= KINDS:
+                conn.commit()
+                return None
+            placeholders = ",".join("?" for _ in kinds)
+            row = conn.execute(
+                f"SELECT * FROM telegram_outbox WHERE kind IN ({placeholders}) ORDER BY id LIMIT 1",
+                kinds).fetchone()
         if row is None or (not force and (row["next_attempt"] is None or row["next_attempt"] > now)) \
                 or (row["lease_until"] is not None and row["lease_until"] > now):
             conn.commit()
@@ -667,8 +677,16 @@ def _sender(db):
     return send
 
 
-def flush(db, chat_id=None, sender=None, limiter=None, max_documents=20, now=None, force=False):
-    """Последовательно отправить документы головы очереди; сбой не пропускает её."""
+def flush(db, chat_id=None, sender=None, limiter=None, max_documents=20, now=None, force=False,
+          kinds=None, authorize=None):
+    """Отправить документы головы выбранной очереди; сбой не пропускает её.
+
+    Прикладной канал задаёт допустимые kinds и повторно проверяет consent
+    через authorize непосредственно перед каждой отправкой, даже после limiter.wait.
+    """
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD or (sender is None and authorize is None):
+        raise TelegramError("Обмен Telegram не разрешён.", "consent_required")
     if not _FLUSH_LOCK.acquire(blocking=False):
         return {"sent": 0, "transfers": 0, "pending": None, "busy": True, "error": ""}
     try:
@@ -682,13 +700,20 @@ def flush(db, chat_id=None, sender=None, limiter=None, max_documents=20, now=Non
                "error": "", "retry_after": None}
         for _ in range(max(0, int(max_documents))):
             current = time.time() if now is None else float(now)
-            row = _claim(db.conn, current, force)
+            row = _claim(db.conn, current, force, kinds)
             if row is None:
                 break
             try:
                 transfer = _transfer(row)
                 name, payload = transfer.document(int(row["next_document"]))
                 limiter.wait()
+                if authorize is not None and not authorize(transfer.kind):
+                    # Consent may have changed while waiting. Preserve document
+                    # position and retry state, release only our unsent lease.
+                    db.conn.execute("UPDATE telegram_outbox SET lease_until=NULL WHERE id=?", (row["id"],))
+                    db.conn.commit()
+                    out["error"] = "consent_required"
+                    break
                 sender(chat_id, name, payload)
             except (TgError, TelegramError, OSError, sqlite3.Error) as error:
                 delay = _failure(db.conn, row, error, current)

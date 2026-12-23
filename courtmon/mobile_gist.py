@@ -22,17 +22,20 @@ class GistError(Exception):
 
 
 def enabled(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return False
     return db.get_setting("mobile_gist_enabled", "0") == "1"
 
 
 def token(db):
-    return (db.get_setting("mobile_token", "") or db.get_setting("cal_feed_token", "")
-            or db.get_setting("gh_token", ""))
+    from .github_tokens import dedicated_token
+    return dedicated_token(db, "mobile_token")
 
 
 def _req(session, tok, method, path, **kw):
     if not tok:
-        raise GistError("Не указан токен GitHub с разрешением «Gists: Read and write» (Настройки → «Совместная работа»).")
+        raise GistError("Укажите отдельный токен GitHub для iPhone с правом «Gists: Read and write» (Настройки → «Совместная работа»). Токен обновлений или Pages не используется.")
     r = session.request(method, GH_API + path, timeout=60, headers={
         "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "CourtMonitor"}, **kw)
@@ -43,6 +46,9 @@ def _req(session, tok, method, path, **kw):
 
 def publish(db, blob: bytes, session=None):
     """Положить зашифрованный снимок в gist (создаётся при первом обращении). Возвращает id gist."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise GistError("Устаревшая синхронизация недоступна.")
     session = session or requests.Session()
     tok = token(db)
     gid = db.get_setting("mobile_gist", "")
@@ -65,6 +71,9 @@ def publish(db, blob: bytes, session=None):
 
 def pull_journals(db, rootp, session=None):
     """Перенести журналы телефонов из gist в общую папку синхронизации. Возвращает число обновлённых журналов."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise GistError("Устаревшая синхронизация недоступна.")
     gid = db.get_setting("mobile_gist", "")
     if not gid:
         return 0

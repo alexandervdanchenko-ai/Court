@@ -180,10 +180,10 @@ def service_busy(svc):
     return busy
 
 
-SEARCH_TEXT = {"none": "Поиск по документам (kensaku-cli): не запущен.",
+SEARCH_TEXT = {"none": "Поиск по документам: не запущен.",
                "busy": "Поиск по документам: идёт запрос - оставлен.",
                "idle": "Поиск по документам: запросы были недавно - оставлен.",
-               "closed": "Поиск по документам: kensaku-cli закрыт (запустится снова при следующем поиске)."}
+               "closed": "Поиск по документам: закрыт (запустится снова при следующем поиске)."}
 
 
 def close_search_idle(idle_s=FREE_IDLE_S):
@@ -292,7 +292,7 @@ class PerfPanel(QObject):
         self.b_free.setToolTip("Закрыть то, что программа запускала и что сейчас не используется: окно браузера "
                                "программы (если в нём нет капчи, заполненной формы и работы программы; если программа читает "
                                "порталы со входом - только после подтверждения) и "
-                               "поиск по документам (kensaku-cli) после 2 минут без запросов. Индексатор Kensaku в "
+                               "поиск по документам после 2 минут без запросов. Фоновый индексатор в "
                                "трее, браузер ego lite и копии для Claude Desktop не затрагиваются.")
         self.b_free.clicked.connect(self.free)
         self.free_label = QLabel(""); self.free_label.setWordWrap(True)
@@ -373,7 +373,8 @@ class PerfPanel(QObject):
                 bus.load.emit(text)
             except RuntimeError:        # окно закрыто
                 pass
-        threading.Thread(target=work, daemon=True, name="Замер нагрузки").start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Замер нагрузки")
         return True
 
     def _show_load(self, text):
@@ -423,7 +424,8 @@ class PerfPanel(QObject):
                 bus.freed.emit(text)
             except RuntimeError:
                 pass
-        threading.Thread(target=work, daemon=True, name="Освободить память").start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Освободить память")
 
     def _show_freed(self, text):
         self._freeing = False

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CourtPersonal" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#F5A5B9</item>
+        <item name="android:windowBackground">#39404B</item>
+        <item name="android:statusBarColor">#39404B</item>
+        <item name="android:navigationBarColor">#39404B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

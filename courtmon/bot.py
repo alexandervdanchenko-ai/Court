@@ -13,7 +13,7 @@ from pathlib import Path
 from . import kartoteki as K
 from . import chains, monitor, sudrf
 from .bot_views import (link, grouped_changes, hearing_lines, case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
-                        events_text, group_chains, hearings,
+                        events_text, group_chains, hearings, hearing_time_label,
                         msk_now, parse_period, search_cases, summary_text, xlsx_cases,
                         xlsx_rows)
 from .constants import CATEGORIES
@@ -216,9 +216,16 @@ class Bot:
                 conflicts = 0
                 self.on_status(self.status_text())
             for u in ups:
+                if self.stop_flag.is_set():
+                    break
                 offset = u["update_id"] + 1
+                from . import license as LIC
                 try:
-                    self.handle(u)
+                    with LIC.paid_operation(self.db):
+                        self.handle(u)
+                except LIC.LicenseDenied:
+                    self.stop_flag.set()
+                    break
                 except Exception:
                     log(traceback.format_exc())
                     try:
@@ -534,7 +541,7 @@ class Bot:
             return self.api.send(cid, f"Заседаний {label} нет.")
         if len(hs) > 25:
             self.api.document(cid, xlsx_rows(["Дата и время", "Номер дела", "Доверитель", "Суд", "Судья", "Событие", "Ссылка"],
-                                             [(f"{dt:%d.%m.%Y %H:%M}", c["number"], c["client"], c["court_name"], c["judge"], n, c["url"])
+                                             [(hearing_time_label(dt, include_year=True), c["number"], c["client"], c["court_name"], c["judge"], n, c["url"])
                                               for dt, c, n, _ in hs], "Заседания"),
                               f"Заседания {label}.xlsx", caption=f"Заседаний: {len(hs)}")
         lines = [f"<b>Заседания {label}</b> ({len(hs)})"] + hearing_lines(self.db, hs[:25])
@@ -1139,7 +1146,8 @@ def _check_group(ids, cancel=None, checkpoint=None):
     from .kad_captcha import KadManualRequired, KadQueueAdapter, decode_checkpoint
     db = Database(db_path())
     session = sudrf.Session()
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0, "waiting": []}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0, "waiting": [],
+           "browser_errors": 0}
     existing = [db.case(cid) for cid in ids]
     is_kad = False
     for c in existing:
@@ -1178,14 +1186,17 @@ def _check_group(ids, cancel=None, checkpoint=None):
             res["manual_site"] = ex.site
             break
         except monitor.NeedsCaptcha as ex:
+            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["need_card"].append(cid)
             _fail(db, res, cid, label, c, monitor.NO_CARD_TEXT)
         except sudrf.SudrfError as ex:
+            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: {ex}")
             _fail(db, res, cid, label, c, str(ex))
         except Exception as ex:  # noqa
+            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
             _fail(db, res, cid, label, c, f"непредвиденная ошибка — {ex}")
@@ -1225,7 +1236,8 @@ def run_checks(ids, workers=6, cancel=None, checkpoint=None):
         c = db.case(cid)
         if c:
             groups.setdefault(_site_of(db, c), []).append(cid)
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups), "waiting": []}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups), "waiting": [],
+           "browser_errors": 0}
     if not groups:
         return res
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
@@ -1233,6 +1245,7 @@ def run_checks(ids, workers=6, cancel=None, checkpoint=None):
             for k in ("changes", "errors", "need_card", "waiting"):
                 res[k].extend(part[k])
             res["checked"] += part["checked"]
+            res["browser_errors"] += part.get("browser_errors", 0)
             if part.get("manual_site"):
                 res["manual_site"] = part["manual_site"]
             if part.get("cancelled"):

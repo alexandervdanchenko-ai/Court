@@ -10,9 +10,10 @@ from decimal import Decimal, InvalidOperation
 
 import requests
 
-from .app import _record_tariff_payment, _tariff
+from .app import _tariff
 from .storage import Storage
 from .yookassa import YooKassaFetchError, create_payment
+from .fiscal_contract import new_payment_creation_allowed
 
 MAX_RENEW_FAILURES = 5
 RENEW_WINDOW_DAYS = 3
@@ -37,9 +38,9 @@ def renew_idempotence_key(firm_id, period_end, attempt=1):
 
 def _price_and_period(firm):
     tariff = _tariff(firm)
-    amount = Decimal(str(tariff.get("price"))).quantize(Decimal("0.01"))
+    amount = Decimal(str(tariff.get("price")))
     period = int(tariff.get("period_days", 30))
-    if not amount.is_finite() or amount <= 0 or period <= 0:
+    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")) or period <= 0:
         raise ValueError("Некорректная цена или период тарифа")
     return f"{amount:.2f}", period
 
@@ -65,10 +66,15 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
     secret_key = os.environ.get("YOOKASSA_SECRET_KEY", "")
     results = []
     for firm in store.firms():
-        if not firm.get("auto_renew") or not firm.get("saved_payment_method_id"):
+        if (firm.get("status") != "active" or not firm.get("auto_renew") or not firm.get("saved_payment_method_id")
+                or store.payment_review_pending(firm["id"])):
             continue
         period = Storage._parse(firm.get("paid_until"))
-        if not period or period > moment + timedelta(days=int(days)):
+        personal = store.is_personal_firm(firm["id"])
+        if not period or period > moment + timedelta(days=0 if personal else int(days)):
+            continue
+        if not new_payment_creation_allowed():
+            results.append({"firm_id": firm["id"], "status": "fiscal_policy_required"})
             continue
         period_end = firm["paid_until"]
         existing = store.renew_payment(firm["id"], period_end)
@@ -101,6 +107,12 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
             results.append({"firm_id": firm["id"], "status": "failed", "fail_count": count})
             continue
 
+        method_fingerprint = hashlib.sha256(firm["saved_payment_method_id"].encode("utf-8")).hexdigest()
+        terms = (price, period_days, method_fingerprint)
+        if personal and not store.personal_renew_authorized(firm, *terms):
+            results.append({"firm_id": firm["id"], "status": "consent_required"})
+            continue
+
         if existing and existing.get("idempotence_key"):
             key = existing["idempotence_key"]
         else:
@@ -109,40 +121,69 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
                 and str(firm.get("last_renew_error") or "").startswith("Автоплатёж отклонён ЮKassa")):
             # Повторять canceled с прежним ключом бессмысленно: ЮKassa вернёт тот же отказ.
             key = renew_idempotence_key(firm["id"], period_end, fail_count + 1)
-        if not store.begin_renew_payment(firm["id"], period_end, key, moment):
+        if not store.begin_renew_payment(firm["id"], period_end, key, moment, terms=terms):
             # Другой worker занял период между чтением и атомарным началом операции.
             results.append({"firm_id": firm["id"], "status": "pending", "skipped": True})
             continue
-        payment_data = {
-            "amount": {"value": price, "currency": "RUB"},
-            "payment_method_id": firm["saved_payment_method_id"],
-            "capture": True,
-            "description": f"CourtMonitor: автопродление {firm['name']} ({period_days} дн.)",
-            "metadata": {"firm_id": firm["id"]},
-        }
         payment_id = None
 
         def failed(message):
+            completed = store.payment_order(key)
+            if completed and completed["credited_until"]:
+                return {"firm_id": firm["id"], "status": "succeeded", "paid_until": completed["credited_until"]}
             store.finish_renew_payment(firm["id"], period_end, "failed", payment_id, moment)
             count = store.record_renew_failure(firm["id"], message, moment)
             return {"firm_id": firm["id"], "status": "failed", "fail_count": count, "error": str(message)}
 
         try:
+            order = store.payment_order(key)
+            if order:
+                if order["firm_id"] != firm["id"] or order["shop_id"] != shop_id or order["mode"] != "renew":
+                    raise ValueError("Заказ автоплатежа не соответствует подписке.")
+                # ЮKassa дедуплицирует POST только 24 часа. После 23h не
+                # повторять неопределённое списание: нужна сверка оператором.
+                # https://yookassa.ru/developers/using-api/interaction-format
+                if moment - Storage._parse(order["created_at"]) >= timedelta(hours=23):
+                    raise ValueError("Истёк безопасный срок повтора; требуется сверка платежа.")
+                if (order["method_fingerprint"] != method_fingerprint or order["amount"] != price
+                        or order["period_days"] != period_days):
+                    raise ValueError("Условия заказа изменились; требуется сверка платежа.")
+            else:
+                order = store.create_payment_order(key, firm["id"], shop_id, price, period_days, mode="renew",
+                                                   method_fingerprint=method_fingerprint, now=moment)
+            payment_data = {
+                "amount": {"value": order["amount"], "currency": order["currency"]},
+                "payment_method_id": firm["saved_payment_method_id"],
+                "capture": True,
+                "description": f"CourtMonitor: автопродление {firm['name']} ({order['period_days']} дн.)",
+                "metadata": {"firm_id": str(order["firm_id"]), "order_id": key},
+            }
+            # Recheck after claim/order creation, immediately before external
+            # call. Cancellation before this point prevents dispatch. A request
+            # already submitted may finish and is reconciled, not reissued.
+            if not store.renew_admission_valid(firm["id"], period_end, *terms, moment, key):
+                store.finish_renew_payment(firm["id"], period_end, "failed", order["provider_payment_id"], moment)
+                results.append({"firm_id": firm["id"], "status": "authorization_changed"})
+                continue
             payment = create(payment_data, shop_id, secret_key, key)
             if not isinstance(payment, dict):
                 raise ValueError("API ЮKassa вернул некорректный ответ")
-            payment_id = payment.get("id")
             status = payment.get("status")
-        except (YooKassaFetchError, requests.RequestException, TypeError, ValueError) as exc:
+            order = store.observe_order_payment(key, shop_id, payment)
+            payment_id = order["provider_payment_id"]
+        except (YooKassaFetchError, requests.RequestException, TypeError, ValueError, OverflowError) as exc:
             results.append(failed(f"Ошибка создания автоплатежа: {exc}"))
             continue
 
+        if order["refunded_amount"] != "0.00":
+            results.append(failed("Автоплатёж возвращён, требуется сверка."))
+            continue
         if status == "canceled":
             details = payment.get("cancellation_details")
             reason = details.get("reason") if isinstance(details, dict) else None
             results.append(failed(f"Автоплатёж отклонён ЮKassa: {reason or 'canceled'}"))
             continue
-        if status != "succeeded":
+        if status != "succeeded" and not order["credited_until"]:
             if not payment_id:
                 results.append(failed("API ЮKassa не вернул id ожидающего платежа"))
                 continue
@@ -150,22 +191,8 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
             store.finish_renew_payment(firm["id"], period_end, "pending", payment_id, moment)
             results.append({"firm_id": firm["id"], "status": "pending", "payment_id": payment_id})
             continue
-        amount = payment.get("amount")
-        if not payment_id or not isinstance(amount, dict) or amount.get("value") in (None, ""):
-            results.append(failed("Успешный ответ ЮKassa не содержит id и сумму платежа"))
-            continue
-        new_until, error = _record_tariff_payment(
-            store, firm, {"amount": amount["value"]}, "yookassa", str(payment_id))
-        if error:
-            results.append(failed(error))
-            continue
+        new_until = order["credited_until"]
         store.finish_renew_payment(firm["id"], period_end, "succeeded", str(payment_id), moment)
-        payment_method = payment.get("payment_method")
-        method_id = None
-        if (isinstance(payment_method, dict) and payment_method.get("saved") is True
-                and payment_method.get("id")):
-            method_id = str(payment_method["id"])
-        store.payment_succeeded(firm["id"], method_id)
         results.append({
             "firm_id": firm["id"], "status": "succeeded", "payment_id": str(payment_id),
             "paid_until": new_until,

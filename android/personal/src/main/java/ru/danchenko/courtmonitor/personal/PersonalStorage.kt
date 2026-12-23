@@ -1,0 +1,105 @@
+package ru.danchenko.courtmonitor.personal
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import ru.danchenko.courtmonitor.core.EncryptedPersonalReaderStore
+import ru.danchenko.courtmonitor.core.PairingCipher
+import ru.danchenko.courtmonitor.core.PersonalReaderStorage
+
+/** Dedicated commercial app identity and key alias. No shared legacy files. */
+private class AndroidPersonalCipher : PairingCipher {
+    private val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    private val alias="courtmonitor.personal.v3.reader"
+
+    private fun existing():SecretKey=(store.getKey(alias,null) as? SecretKey)
+        ?: throw IOException("personal key unavailable")
+
+    @Synchronized private fun keyForSeal():SecretKey {
+        if (store.containsAlias(alias)) return existing()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true).build())
+        }.generateKey()
+    }
+
+    override fun seal(plaintext:ByteArray):ByteArray {
+        val c=Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE,keyForSeal())
+        if (c.iv.size!=12) throw IOException("unexpected IV")
+        return c.iv+c.doFinal(plaintext)
+    }
+
+    override fun open(blob:ByteArray):ByteArray {
+        if(blob.size !in 28..8192) throw IOException("invalid encrypted record")
+        val c=Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE,existing(),GCMParameterSpec(128,blob.copyOfRange(0,12)))
+        return c.doFinal(blob,12,blob.size-12)
+    }
+
+    @Synchronized fun deleteKey() {
+        if(store.containsAlias(alias))store.deleteEntry(alias)
+        if(store.containsAlias(alias)) throw IOException("key deletion unconfirmed")
+    }
+}
+
+private class AndroidPersonalStorage(context:Context,private val cipher:AndroidPersonalCipher):PersonalReaderStorage {
+    private val root=File(context.noBackupFilesDir,"personal-v3").apply {
+        if(!isDirectory && !mkdirs()) throw IOException("private directory unavailable")
+    }
+    private val file=AtomicFile(File(root,"reader.bin"))
+
+    override fun read():ByteArray? {
+        val path=file.baseFile
+        if(!path.exists() && !File(path.path+".bak").exists())return null
+        file.openRead().use { input ->
+            val output=ByteArrayOutputStream()
+            val buffer=ByteArray(4096)
+            while(true) {
+                val n=input.read(buffer)
+                if(n<0)break
+                if(output.size()+n>8192)throw IOException("record too large")
+                output.write(buffer,0,n)
+            }
+            return output.toByteArray()
+        }
+    }
+
+    override fun write(blob:ByteArray) {
+        if(blob.size !in 28..8192)throw IOException("record too large")
+        val stream=file.startWrite()
+        try {
+            stream.write(blob);stream.fd.sync()
+            file.finishWrite(stream)
+        } catch(error:Exception) {
+            file.failWrite(stream);throw error
+        }
+    }
+
+    override fun delete() {
+        // Revoke local decryptability first, but still try both operations if
+        // Keystore reports an error. Never present an unconfirmed disconnect.
+        var keyRemoved=false
+        try { cipher.deleteKey();keyRemoved=true } catch(_:Exception) { }
+        file.delete()
+        val path=file.baseFile
+        if(!keyRemoved || path.exists() || File(path.path+".bak").exists() || File(path.path+".new").exists())
+            throw IOException("personal deletion unconfirmed")
+    }
+}
+
+internal fun personalStore(context:Context):EncryptedPersonalReaderStore {
+    val cipher=AndroidPersonalCipher()
+    return EncryptedPersonalReaderStore(AndroidPersonalStorage(context,cipher),cipher)
+}

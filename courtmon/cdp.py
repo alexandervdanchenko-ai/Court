@@ -189,34 +189,47 @@ class ChromeWindow:
             t.close()
         return True
 
-    def background_tab(self, url="about:blank"):
-        """Вкладка в фоне (не выходит на передний план и не мешает работе в окне); закрывается по завершении."""
-        import contextlib
+    def _close_background_target(self, browser, tid):
+        """Close only the fresh target created by background_tab (two bounded attempts)."""
+        try:
+            if browser.call("Target.closeTarget", targetId=tid, timeout=10).get("success"):
+                own_remove(self.key, tid)
+                return True
+        except Exception:  # noqa - cleanup must not mask the original check error
+            pass
+        try:
+            # Browser-level websocket may be broken, but the HTTP endpoint can still respond.
+            # Do not remove the ownership marker unless the target is actually gone.
+            if tid in {p.get("id") for p in self.pages()}:
+                requests.get(f"{self.base}/json/close/{quote(tid, safe='')}", timeout=5)
+            if tid not in {p.get("id") for p in self.pages()}:
+                own_remove(self.key, tid)
+                return True
+        except Exception:  # noqa - keep ownership for the next idle check
+            pass
+        return False
 
+    def background_tab(self, url="about:blank"):
+        """Вкладка в фоне; отдельная вкладка закрывается даже при сбое проверки."""
         @contextlib.contextmanager
         def ctx():
-            try:
-                ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
-            except (requests.RequestException, ValueError, KeyError) as ex:
-                raise CdpError(f"Нет связи с окном браузера: {ex}")
-            browser = Tab(ws)
-            try:
-                tid = browser.call("Target.createTarget", url=url, background=True)["targetId"]
-                own_add(self.key, tid)
+            # Cross-process protection while a monitoring tab is in use.
+            with hold(self.key, "фоновая вкладка проверки"):
                 try:
-                    tab = Tab(f"ws://127.0.0.1:{self.port}/devtools/page/{tid}")
+                    ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+                except (requests.RequestException, ValueError, KeyError) as ex:
+                    raise CdpError(f"Нет связи с окном браузера: {ex}")
+                browser = Tab(ws)
+                try:
+                    tid = browser.call("Target.createTarget", url=url, background=True)["targetId"]
+                    own_add(self.key, tid)
                     try:
-                        yield tab
+                        with Tab(f"ws://127.0.0.1:{self.port}/devtools/page/{tid}") as tab:
+                            yield tab
                     finally:
-                        tab.close()
+                        self._close_background_target(browser, tid)
                 finally:
-                    try:
-                        browser.call("Target.closeTarget", targetId=tid, timeout=10)
-                        own_remove(self.key, tid)
-                    except CdpError:
-                        pass
-            finally:
-                browser.close()
+                    browser.close()
         return ctx()
 
     def pages(self):
@@ -731,7 +744,7 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
         if why:
             say(f"Окно браузера программы не закрыто: {why} ({(st or {}).get('url', p.get('url', ''))[:80]})")
             return False
-    foreign = [p for p in pages if p.get("id") not in own and not _is_blank(p.get("url"))]
+    foreign = [p for p in pages if p.get("id") not in own]  # even a user's blank tab is not ours
     # повторная проверка перед действием: за время осмотра вкладок могла начаться работа (другой процесс)
     why = idle_reason(key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
     if why:

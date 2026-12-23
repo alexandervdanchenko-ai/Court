@@ -73,7 +73,8 @@ def test_download_act_streams_and_replaces(browser, site, tmp_path, monkeypatch)
     finally:
         cdp.set_engine(None)
     assert path.read_bytes() == PDF
-    assert [p.name for p in folder.iterdir()] == [path.name]           # ни одного .part
+    assert sorted(p.name for p in folder.iterdir()) == sorted([path.name,kad._receipt_path(path).name])
+    assert not list(folder.glob("*.part"))
     assert sum(1 for c in calls if c.startswith("((k, o, n)")) == 4     # 3 полных порции и остаток
     assert any(c.startswith("((k) => { if (window.__cmActs) delete") for c in calls)   # буфер вкладки освобождён
 

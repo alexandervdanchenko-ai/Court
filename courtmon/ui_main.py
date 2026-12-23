@@ -17,6 +17,7 @@ from . import __version__
 from . import blocks
 from .constants import CATEGORIES, PLATFORMS
 from .paths import app_dir
+from .product_scope import display_name
 from .ui_windows import show_window
 from .service import Service, setting
 # диалоги (карточка дела, поиск, события), выгрузка, вкладки «Настройки», «ГАС», «Мосгорсуд», «Суды» и их библиотеки
@@ -178,7 +179,7 @@ class CasesTab(QWidget):
                                  ("Удалить", self.delete_case, "delete"), (None, None, None),
                                  ("Проверить все", self.check_all, "refresh"),
                                  ("Поиск", self.search_cases, "search"),
-                                 ("Поиск по документам", self.doc_search, "search"),
+                                 ("Векторный поиск", self.doc_search, "search"),
                                  ("ИИ-помощник", self.ai_helper, "ai"), (None, None, None),
                                  ("Папка дела", self.open_folder, "folder"),
                                  ("На сайте суда", self.open_url, "web"),
@@ -221,7 +222,7 @@ class CasesTab(QWidget):
         from . import docsearch
         if not docsearch.available() and not docsearch.installable():   # компонент недоступен на этой системе
             for a in tb.actions():
-                if a.text() == "Поиск по документам":
+                if a.text() == "Векторный поиск":
                     a.setVisible(False)
         if not blocks.block_enabled(db, "ai"):          # блок «ИИ-помощник» отключён — кнопка скрыта
             for a in tb.actions():
@@ -1239,6 +1240,14 @@ class CasesTab(QWidget):
         cid = self.current_id()
         if cid is None:
             QMessageBox.information(self, "Анализ дела", "Выберите дело в списке."); return
+        from . import ai_policy
+        if ai_policy.commercial():
+            from .ui_ai import AIDialog
+            w = show_window(AIDialog(self.db, cid, self), key=("ai", cid))
+            w.task_text.setPlainText("Подготовь проект сводки по делу на основании выбранных материалов. "
+                                     "Выдели хронологию, позиции сторон, сроки и план к заседанию. "
+                                     "Не выдумывай отсутствующие сведения. Сохранение и изменения выполнит пользователь.")
+            return
         c = self.db.case(cid)
         from .ui_assistant import AssistantWindow
         w = show_window(AssistantWindow(self.db, self, self), key="assistant")
@@ -1348,7 +1357,7 @@ class CasesTab(QWidget):
                 self, "Поиск по документам",
                 "Компонент «Поиск по документам» ещё не установлен.\n\n"
                 f"Он ищет по содержимому всех документов в папках дел, распознаёт сканы на русском языке и "
-                f"даёт Claude полный текст документов. Размер загрузки - около {docsearch.BUNDLE_SIZE_MB} МБ "
+                f"поддерживает смысловой поиск. Размер загрузки - около {docsearch.BUNDLE_SIZE_MB} МБ "
                 "(программы, распознавание текста и модель поиска по смыслу), файл проверяется по контрольной "
                 "сумме. Индекс хранится на этом компьютере вне OneDrive; в интернет компонент не обращается.\n\n"
                 "Скачать и установить?")
@@ -1362,7 +1371,6 @@ class CasesTab(QWidget):
             QMessageBox.warning(self, "Поиск по документам", str(ex))
 
     def _install_docsearch(self):
-        import threading
         from PySide6.QtCore import QEventLoop, QTimer
         from PySide6.QtWidgets import QProgressDialog
         from . import docsearch
@@ -1377,7 +1385,8 @@ class CasesTab(QWidget):
                 state["error"] = ex
             state["finished"] = True
 
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work)
         loop = QEventLoop()
         timer = QTimer(); timer.setInterval(200)
 
@@ -1393,13 +1402,9 @@ class CasesTab(QWidget):
         if state["error"] is not None:
             QMessageBox.warning(self, "Поиск по документам", f"Компонент не установлен: {state['error']}")
             return False
-        try:
-            docsearch.start(self.db)              # папки дел и первый запуск индексатора
-        except Exception:  # noqa
-            pass
-        QMessageBox.information(self, "Поиск по документам",
-                                "Компонент установлен. Первичная индексация папок дел идёт в фоне: распознавание "
-                                "сканов может занять несколько часов, искать можно уже сейчас.")
+        QMessageBox.information(self, "Векторный поиск",
+                                "Компонент установлен. Индексация начнётся только при открытии векторного поиска; "
+                                "первое распознавание сканов может занять продолжительное время.")
         return True
 
     def search_cases(self):
@@ -1902,6 +1907,111 @@ class MainWindow(QMainWindow):
             t.state.setText(self._last_text["mos"])
         return t
 
+    def _make_calendar_tab(self):
+        from .ui_calendar_tab import CalendarTab
+        from PySide6.QtWidgets import QApplication
+        t = CalendarTab(self.db, self._open_case_from_calendar)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(t.close_calendar)
+        return t
+
+    def _calendar_widget_visibility(self, visible):
+        action = getattr(self, "calendar_widget_action", None)
+        if action is not None:
+            old = action.blockSignals(True)
+            action.setChecked(bool(visible))
+            action.blockSignals(old)
+        calendar = self._lazy_built("calendar")
+        if getattr(self, "_quit", False) or (calendar is not None and calendar._closed):
+            return
+        try:
+            value = "1" if visible else "0"
+            if visible:
+                from .calendar_local import unlocked_owner
+                owner = unlocked_owner(self.db)
+                if self.db.get_setting("calendar_widget_owner", "") != owner:
+                    self.db.set_setting("calendar_widget_owner", owner)
+            if self.db.get_setting("calendar_widget_visible", "0") != value:
+                self.db.set_setting("calendar_widget_visible", value)
+        except Exception:
+            pass
+
+    def _open_calendar_from_widget(self):
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db) or getattr(self, "_commercial_switch", None) is not None:
+            return
+        self.show_normal()
+        self.tabs.setCurrentWidget(self._lazy_tabs["calendar"])
+
+    def _toggle_calendar_widget(self, visible):
+        """One optional top-level QWidget, sharing the lazy calendar controller."""
+        widget = getattr(self, "_calendar_widget", None)
+        if not visible:
+            if widget is not None:
+                widget.hide()
+            self._calendar_widget_visibility(False)
+            return
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db) or getattr(self, "_commercial_switch", None) is not None:
+            self._calendar_widget_visibility(False)
+            return
+        try:
+            if widget is None:
+                from .ui_calendar_widget import DesktopCalendarWidget
+                from PySide6.QtWidgets import QApplication
+                calendar = self._lazy_tab("calendar")
+                widget = DesktopCalendarWidget(calendar, self.db, self._open_calendar_from_widget)
+                self._calendar_widget = widget
+                widget.visibilityChanged.connect(self._calendar_widget_visibility)
+                app = QApplication.instance()
+                if app is not None:
+                    app.aboutToQuit.connect(widget.shutdown)
+            widget.showNormal()
+            self._calendar_widget_visibility(True)
+        except Exception:
+            self._calendar_widget_visibility(False)
+            self.statusBar().showMessage("Не удалось открыть виджет календаря.")
+
+    def _calendar_dirty(self, *_):
+        t = self._lazy_built("calendar")
+        if t is not None:
+            t.mark_dirty()
+
+    def _calendar_synced(self, result):
+        if result.get("applied"):
+            self._calendar_dirty()
+
+    def _open_case_from_calendar(self, cid, identity):
+        # Do not reuse the journal helper: it may continue after a failed
+        # row selection. A calendar action must never open the previous case.
+        from .ui_calendar_tab import exact_case_id
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db) or exact_case_id(self.db, str(cid), identity) != cid:
+            self.statusBar().showMessage("Карточка дела недоступна. Обновите календарь.")
+            return
+        self.show_normal()
+        ct = self.cases_tab
+        self.tabs.setCurrentWidget(ct)
+        if (not ct.select_case(cid) or ct.current_id() != cid or
+                exact_case_id(self.db, str(cid), identity) != cid):
+            self.statusBar().showMessage("Не удалось точно выбрать дело. Карточка не открыта.")
+            return
+        ct.edit_case()
+
+    def open_personal_cabinet(self):
+        """Shortcut to the existing native account panel (not the browser)."""
+        from . import license as LIC
+        if not LIC.COMMERCIAL_BUILD:
+            return
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        self.tabs.setCurrentWidget(self._lazy_tabs["settings"])
+        panel = self.settings_tab
+        if panel is not None:
+            panel.open_personal_cabinet()
+
     def _make_settings_tab(self):
         from .ui_settings import SettingsTab
         t = SettingsTab(self.db, self.svc)
@@ -1912,7 +2022,7 @@ class MainWindow(QMainWindow):
     def __init__(self, db):
         super().__init__()
         self.db = db
-        self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
+        self.setWindowTitle(f"{display_name()} — {__version__}")
         self.svc = Service(db)
         try:                                   # окно ввода одноразового кода Госуслуг при входе на порталы
             from . import ui_otp
@@ -1947,6 +2057,20 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            self.b_personal_cabinet = QPushButton("Личный кабинет")
+            self.b_personal_cabinet.setToolTip("Открыть личный кабинет CourtMonitor внутри программы")
+            self.b_personal_cabinet.clicked.connect(self.open_personal_cabinet)
+            self.tabs.setCornerWidget(self.b_personal_cabinet, Qt.TopRightCorner)
+        # Existing Alt+ indexes remain unchanged. No calendar module/DB until opened.
+        self._lazy_tabs["calendar"] = LazyTab(self._make_calendar_tab)
+        self.tabs.addTab(self._lazy_tabs["calendar"], "Календарь")
+        self.svc.checked.connect(self._calendar_dirty)
+        self.svc.deadlines_done.connect(self._calendar_dirty)
+        self.svc.mos_done.connect(self._calendar_dirty)
+        self.svc.gas_done.connect(self._calendar_dirty)
+        self.svc.synced.connect(self._calendar_synced)
         self.tabs.currentChanged.connect(self._tab_changed)
         from . import hotkeys as HK
         for i in range(min(self.tabs.count(), 9)):       # Alt+1 … Alt+9 — вкладки главного окна
@@ -1959,7 +2083,7 @@ class MainWindow(QMainWindow):
         brand = theme.is_branded()
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
-                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
+                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings", "Календарь": "calendar"}.get(self.tabs.tabText(i))
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(16, 16))
@@ -1999,10 +2123,20 @@ class MainWindow(QMainWindow):
         if LIC.enabled(db):                    # контроль подписки: жёсткая блокировка при неоплате (К1)
             from PySide6.QtCore import QTimer
             self._license_timer = QTimer(self)
-            self._license_timer.setInterval(300_000)   # проверка каждые 5 минут во время работы
+            self._license_timer.setInterval(1000 if LIC.COMMERCIAL_BUILD else 300_000)
             self._license_timer.timeout.connect(self.enforce_license_lock)
             self._license_timer.start()
             QTimer.singleShot(0, self.enforce_license_lock)   # и сразу после показа окна при запуске
+        # Default is off. Only an explicitly enabled widget is restored.
+        if db.get_setting("calendar_widget_visible", "0") == "1":
+            try:
+                from .calendar_local import unlocked_owner
+                if LIC.ui_allowed(db) and db.get_setting("calendar_widget_owner", "") == unlocked_owner(db):
+                    self._toggle_calendar_widget(True)
+                else:
+                    self._calendar_widget_visibility(False)
+            except Exception:
+                self._calendar_widget_visibility(False)
 
     def _make_captcha_ui(self):
         from .ui_captcha import CaptchaDialog, CaptchaQueueButton
@@ -2078,6 +2212,23 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(text, 20000)
         return True
 
+    def _hide_owned_license_windows(self):
+        """Hide this profile's secondary windows, never other applications.
+
+        A modal dialog alone does not conceal modeless windows on another
+        monitor. Do not delete any widget or terminate its running worker.
+        Hidden dialogs are deliberately not reopened after unlocking.
+        """
+        from PySide6.QtWidgets import QApplication
+        for window in QApplication.topLevelWidgets():
+            if window is self or not window.isVisible():
+                continue
+            parent = window.parent()
+            while parent is not None and parent is not self:
+                parent = parent.parent()
+            if parent is self:
+                window.hide()
+
     def enforce_license_lock(self):
         """Жёсткая блокировка (lock_mode=hard): вместо реестра - экран активации/оплаты.
 
@@ -2085,13 +2236,30 @@ class MainWindow(QMainWindow):
         лицензировании ничего не делает. Данные и папки дел не удаляются; выход без разблокировки - обычное
         завершение программы (мониторинг и бот при блокировке остановлены service.py)."""
         from . import license as LIC
-        if self._lock_dlg_open or not LIC.hard_locked(self.db):
+        if getattr(self, "_commercial_switch", None) is not None:
+            calendar = self._lazy_built("calendar")
+            if calendar is not None and (calendar.store is not None or calendar._widget_active):
+                calendar.invalidate("Личный календарь закрыт на время смены версии.")
+            return
+        if self._lock_dlg_open:
+            return
+        locked = LIC.hard_locked(self.db)
+        calendar = self._lazy_built("calendar")
+        if calendar is not None:
+            calendar.recheck_access(locked)
+        if not locked:
             return
         from .ui_license import LockDialog
         self._lock_dlg_open = True
         self.hide()                          # реестр и карточки дел не видны за экраном блокировки
+        if LIC.COMMERCIAL_BUILD:
+            self._hide_owned_license_windows()
+            self.svc.begin_license_drain()
         try:
-            LockDialog(self.db, self).exec()
+            dialog = LockDialog(self.db, self)
+            if LIC.COMMERCIAL_BUILD:
+                dialog.showFullScreen()
+            dialog.exec()
         finally:
             self._lock_dlg_open = False
         if LIC.hard_locked(self.db):         # пользователь вышел без разблокировки - данные сохранены
@@ -2108,7 +2276,7 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
-        title = QLabel("Мониторинг судебных дел"); title.setObjectName("brandTitle")
+        title = QLabel(display_name()); title.setObjectName("brandTitle")
         title.setProperty("nowrap", True); title.setWordWrap(False)
         h.addWidget(title)
         from . import author
@@ -2239,9 +2407,13 @@ class MainWindow(QMainWindow):
         from . import icons
         self.tray = QSystemTrayIcon(icons.app_icon(), self)
         from . import author
-        self.tray.setToolTip(f"Мониторинг судебных дел - {author.CREDIT}")
+        self.tray.setToolTip(f"{display_name()} - {author.CREDIT}")
         m = QMenu()
         m.addAction(icons.icon("open"), "Открыть", self.show_normal)
+        self.calendar_widget_action = m.addAction(icons.icon("calendar"), "Виджет календаря")
+        self.calendar_widget_action.setCheckable(True)
+        self.calendar_widget_action.setChecked(False)
+        self.calendar_widget_action.toggled.connect(self._toggle_calendar_widget)
         m.addAction(icons.icon("refresh"), "Проверить все дела", self.cases_tab.check_all)
         m.addAction(icons.icon("update"), "Проверить обновления", self.check_updates)
         m.addSeparator()
@@ -2310,6 +2482,9 @@ class MainWindow(QMainWindow):
                     "pending_update": pend.get("version") if isinstance(pend, dict) else None,
                     "restarting": bool(getattr(self, "_handover", False)),
                     "checking_cases": bool(self.svc.busy())}
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD and cmd in ("update", "restart"):
+            return {"error": "Переключение версии доступно только из локального интерфейса."}
         if cmd == "update":
             if getattr(self, "_auto_updating", False):
                 return {"message": "Обновление уже выполняется: " + getattr(self, "_upd_state", "")}
@@ -2348,7 +2523,8 @@ class MainWindow(QMainWindow):
                 self._remote_sig.done.emit(updater.latest(token), "")
             except Exception as ex:  # noqa
                 self._remote_sig.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Проверка обновлений")
 
     # ---------- автоматическое обновление ----------
     def _auto_update(self, info):
@@ -2356,6 +2532,8 @@ class MainWindow(QMainWindow):
         import threading
         from PySide6.QtCore import QObject, Signal
         from . import updater
+        if getattr(self, "_commercial_switch", None) is not None:
+            return
         self._auto_updating = True
         self._upd(f"Загружается обновление до версии {info['version']}…")
 
@@ -2370,7 +2548,8 @@ class MainWindow(QMainWindow):
                 self._upd_sig.done.emit(updater.download(info, token), "")
             except Exception as ex:  # noqa
                 self._upd_sig.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Загрузка обновления")
 
     def _auto_downloaded(self, info, path, err):
         from . import updater
@@ -2394,11 +2573,22 @@ class MainWindow(QMainWindow):
                                                                      "WritDialog", "DeadlineDialog", "LetterDialog",
                                                                      "PartiesWindow", "AIDialog", "AssistantWindow")]
         waited = getattr(self, "_install_waits", 0)
-        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and waited < 30:
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from . import updater
+            from .ui_maintenance import begin
+            if begin(self, lambda token: updater.install_and_restart(path, launch=False, maintenance_token=token),
+                     lambda error: self._auto_installed(info, error), automatic=True):
+                self._upd(f"Подготавливается безопасное обновление {info['version']}…")
+            else:
+                self._upd(f"Обновление {info['version']} загружено. Ожидаю завершения операций и сохранения изменений.")
+                QTimer.singleShot(60_000, self._try_install)
+            return
+        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and (COMMERCIAL_BUILD or waited < 30):
             self._install_waits = waited + 1
             self._upd(f"Обновление {info['version']} загружено и будет установлено, "
-                      "как только закроются окна редактирования и завершится проверка дел "
-                      "(не позднее чем через полчаса).")
+                      "как только закроются окна редактирования и завершится проверка дел " +
+                      ("(без принудительного закрытия)." if COMMERCIAL_BUILD else "(не позднее чем через полчаса)."))
             QTimer.singleShot(60_000, self._try_install)
             return
         # установка - в фоновом потоке (распаковка и проверка пакета новой схемы), окно продолжает работать
@@ -2434,6 +2624,8 @@ class MainWindow(QMainWindow):
     def show_normal(self):
         """Показать окно (из трея, при повторном запуске): развёрнутое окно остаётся развёрнутым."""
         from . import license as LIC
+        if getattr(self, "_commercial_switch", None) is not None:
+            return
         if LIC.hard_locked(self.db):         # неоплата: вместо окна - экран активации/оплаты
             self.enforce_license_lock()
             return
@@ -2444,6 +2636,9 @@ class MainWindow(QMainWindow):
         else:
             self.showNormal()
         self.raise_(); self.activateWindow()
+        calendar = self._lazy_built("calendar")
+        if calendar is not None and self.tabs.currentWidget() is self._lazy_tabs.get("calendar"):
+            calendar.refresh()
 
     # ---------- размер и положение главного окна ----------
     def _restore_window(self):
@@ -2469,6 +2664,17 @@ class MainWindow(QMainWindow):
     def restart_app(self):
         """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
         from . import selfproc
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from . import updater, commercial_install, layout
+            from .paths import launcher_path
+            from .ui_maintenance import begin
+            def launch():
+                commercial_install.verify_active_history(layout.version_root())
+                selfproc.spawn([str(launcher_path()), "--restart"])
+            if not begin(self, lambda token: None, lambda error: self.statusBar().showMessage(error), launch=launch):
+                self.statusBar().showMessage("Сохраните изменения и дождитесь окончания операций перед перезапуском.")
+            return
         self.handover(lambda: selfproc.spawn(selfproc.self_args(["--restart"])), "Перезапуск программы…")
 
     def handover(self, launch, text="Запускается новая версия программы…"):
@@ -2509,25 +2715,123 @@ class MainWindow(QMainWindow):
             self._hard_exit = True
             self.quit_app()
 
-    def quit_app(self):
+    def _quit_ready(self):
+        try:
+            if not self.svc.quit_preflight_drained():
+                return False
+            # Some modal workers (for example technical support) use QThread
+            # rather than ui_jobs. Never quit during their active operation.
+            from PySide6.QtCore import QThread
+            from PySide6.QtWidgets import QApplication
+            return not any(thread.isRunning() for window in QApplication.topLevelWidgets()
+                           for thread in window.findChildren(QThread))
+        except Exception:
+            return False
+
+    def _finish_quit(self):
         self._quit = True
-        # при передаче работы новой копии (обновление, перезапуск) туннель веб-версии не закрывается — адрес сохраняется
+        # The legacy handover keeps its existing Cloudflare address.
         self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
         self.svc.stop_bot()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 
+    def _poll_quit_preflight(self):
+        dlg = getattr(self, "_quit_wait_dialog", None)
+        if dlg is None or not self._quit_ready():
+            return
+        self._quit_wait_timer.stop()
+        self._quit_wait_timer = None
+        self._quit_wait_dialog = None
+        dlg.accept()
+        dlg.deleteLater()
+        self._finish_quit()
+
+    def _cancel_quit_preflight(self):
+        dlg = getattr(self, "_quit_wait_dialog", None)
+        if dlg is None or self._quit:
+            return
+        self._quit_wait_timer.stop()
+        self._quit_wait_timer = None
+        self._quit_wait_dialog = None
+        self.svc.cancel_quit_preflight()
+        dlg.deleteLater()
+        self.statusBar().showMessage("Выход отменён. Мониторинг продолжает работу.")
+
+    def quit_app(self):
+        if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
+            return
+        if self._quit:
+            return
+        # Commercial maintenance has already verified the full drain;
+        # the legacy successor handshake retains its original exit semantics.
+        if getattr(self, "_commercial_switch_exiting", False) or getattr(self, "_hard_exit", False):
+            self._finish_quit()
+            return
+        dlg = getattr(self, "_quit_wait_dialog", None)
+        if dlg is not None:
+            dlg.raise_(); dlg.activateWindow()
+            return
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QDialogButtonBox, QMessageBox
+        try:
+            if not self.svc.begin_quit_preflight(keep_tunnel=False):
+                self.statusBar().showMessage("Завершите обслуживание программы и повторите выход.")
+                return
+            if self._quit_ready():
+                self._finish_quit()
+                return
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Подготовка к выходу")
+            dlg.setModal(True)
+            layout = QVBoxLayout(dlg)
+            notice = QLabel("Завершаются уже начатые операции. Новые задачи не запускаются. "
+                            "Чтобы не прерывать запись или отправку документов, программа выйдет, "
+                            "когда операции завершатся. Можно отменить выход и продолжить работу.")
+            notice.setWordWrap(True)
+            layout.addWidget(notice)
+            buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+            cancel = buttons.button(QDialogButtonBox.Cancel); cancel.setText("Отменить выход")
+            retry = buttons.addButton("Проверить снова", QDialogButtonBox.ActionRole)
+            layout.addWidget(buttons)
+            self._quit_wait_dialog = dlg
+            timer = self._quit_wait_timer = QTimer(dlg)
+            timer.setInterval(250)
+            timer.timeout.connect(self._poll_quit_preflight)
+            retry.clicked.connect(self._poll_quit_preflight)
+            buttons.rejected.connect(dlg.reject)
+            dlg.rejected.connect(self._cancel_quit_preflight)
+            from .ui_common import fit_to_screen
+            fit_to_screen(dlg, 520, 200)
+            dlg.show(); dlg.raise_(); dlg.activateWindow()
+            timer.start()
+        except Exception:
+            timer = getattr(self, "_quit_wait_timer", None)
+            if timer is not None:
+                timer.stop()
+            self._quit_wait_timer = None
+            self._quit_wait_dialog = None
+            if dlg is not None:
+                dlg.deleteLater()
+            self.svc.cancel_quit_preflight()
+            QMessageBox.information(self, "Выход", "Не удалось безопасно проверить завершение операций. Повторите позже.")
+
     def closeEvent(self, ev):
+        if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
+            ev.ignore()
+            return
         self._save_window()
-        if not self._quit and setting(self.db, "close_to_tray") == "1":
+        if self._quit:
+            ev.accept()
+            return
+        if setting(self.db, "close_to_tray") == "1":
             ev.ignore(); self.hide()
             self._toast("Программа продолжает работать",
                         "Мониторинг и Telegram-бот работают в фоне. Выход — через значок в трее.")
             return
-        self.svc.stop_bot()
-        ev.accept()
-        from PySide6.QtWidgets import QApplication
-        QApplication.quit()
+        # The actual close is accepted only after the voluntary quit preflight.
+        ev.ignore()
+        self.quit_app()
 
     def open_case_from_journal(self, cid, what="card"):
         """Переход из журнала изменений к делу: карточка, строка реестра, движение, цепочка, сайт, папка."""

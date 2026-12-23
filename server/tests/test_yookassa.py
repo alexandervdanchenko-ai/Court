@@ -17,9 +17,10 @@ from admincenter.yookassa import fetch_payment  # noqa: E402
 def api_payment():
     return {
         "id": "pay-1",
-        "status": "succeeded",
+        "status": "succeeded", "paid": True,
+        "recipient": {"account_id": "shop-1"},
         "amount": {"value": "1990.00", "currency": "RUB"},
-        "metadata": {"firm_id": "1"},
+        "metadata": {"firm_id": "1", "order_id": "order-1"},
     }
 
 
@@ -28,6 +29,7 @@ def env(tmp_path, monkeypatch, api_payment):
     db = tmp_path / "yookassa.db"
     st = Storage(db)
     firm_id = st.create_firm("ООО Ромашка", days=10, period_days=45, price="1990.00")
+    st.create_payment_order("order-1", firm_id, "shop-1", "1990.00", 45, save_method=True)
     calls = []
 
     def fake_fetch(payment_id, shop_id, secret_key):
@@ -139,17 +141,20 @@ def test_yookassa_default_fetch_uses_basic_auth_and_timeout(monkeypatch):
     calls = []
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
         def json(self):
             return {"id": "pay/1", "status": "succeeded"}
 
-    def fake_get(url, auth, timeout):
+    def fake_get(session, method, url, auth, timeout, allow_redirects):
+        assert method == "GET" and session.trust_env is False and allow_redirects is False
         calls.append((url, auth, timeout))
         return Response()
 
-    monkeypatch.setattr("admincenter.yookassa.requests.get", fake_get)
+    monkeypatch.setattr("admincenter.yookassa.requests.Session.request", fake_get)
     assert fetch_payment("pay/1", "shop-1", "secret-1")["id"] == "pay/1"
     assert calls == [("https://api.yookassa.ru/v3/payments/pay%2F1", ("shop-1", "secret-1"), 12)]
 
@@ -176,3 +181,106 @@ def test_yookassa_does_not_save_unsaved_payment_method(env, api_payment):
     api_payment["payment_method"] = {"id": "pm-new", "saved": False, "type": "bank_card"}
     assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
     assert st.firm(firm_id)["saved_payment_method_id"] == "pm-old"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("amount", {"value": "1990.00", "currency": "USD"}),
+    ("amount", {"value": "1990.00"}),
+    ("amount", {"value": "1990.001", "currency": "RUB"}),
+    ("amount", {"currency": "RUB"}),
+    ("id", "not-the-requested-payment"),
+])
+def test_yookassa_rejects_bad_verified_identity_or_amount(env, api_payment, field, value):
+    client, st, firm_id, _ = env
+    before = st.firm(firm_id)["paid_until"]
+    api_payment[field] = value
+    response = client.post("/api/webhook/yookassa", json=_notification())
+    assert response.status_code in (400, 502)
+    assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
+
+
+def test_yookassa_rejects_unpriced_tariff(env, api_payment):
+    client, st, _, _ = env
+    firm_id = st.create_firm("unpriced")
+    api_payment["metadata"]["firm_id"] = str(firm_id)
+    before = st.firm(firm_id)["paid_until"]
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
+
+
+@pytest.mark.parametrize("change", ["unknown_order", "other_shop", "other_firm", "not_paid", "refunded"])
+def test_yookassa_requires_matching_local_order(env, api_payment, change):
+    client, st, firm_id, _ = env
+    before = st.firm(firm_id)["paid_until"]
+    if change == "unknown_order":
+        api_payment["metadata"]["order_id"] = "missing"
+    elif change == "other_shop":
+        api_payment["recipient"]["account_id"] = "someone-else"
+    elif change == "other_firm":
+        api_payment["metadata"]["firm_id"] = str(st.create_firm("other"))
+    elif change == "not_paid":
+        api_payment["paid"] = False
+    else:
+        api_payment["refunded_amount"] = {"currency": "RUB", "value": "1.00"}
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
+    order = st.payment_order("order-1")
+    if change == "refunded":
+        # Provider returned a matching already-refunded payment; record its
+        # identity/refund but never credit it. A later stale event cannot grant access.
+        assert order["provider_payment_id"] == "pay-1" and order["refunded_amount"] == "1.00"
+    else:
+        assert order["provider_payment_id"] is None
+
+
+def test_yookassa_immutable_order_survives_tariff_change(env):
+    client, st, firm_id, _ = env
+    before = datetime.fromisoformat(st.firm(firm_id)["paid_until"])
+    st.conn.execute("UPDATE firms SET tariff=? WHERE id=?",
+                    ('{"price":"999.00","period_days":30}', firm_id))
+    st.conn.commit()
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    assert datetime.fromisoformat(st.firm(firm_id)["paid_until"]) == before + timedelta(days=45)
+    assert _payments(st)[0]["amount"] == "1990.00"
+
+
+def test_yookassa_second_payment_id_for_same_order_is_rejected(env, api_payment):
+    client, st, firm_id, _ = env
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    before = st.firm(firm_id)["paid_until"]
+    api_payment["id"] = "pay-2"
+    note = _notification()
+    note["object"]["id"] = "pay-2"
+    assert client.post("/api/webhook/yookassa", json=note).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and len(_payments(st)) == 1
+
+
+def test_yookassa_replayed_event_does_not_replace_newer_payment_method(env, api_payment):
+    client, st, firm_id, _ = env
+    api_payment["payment_method"] = {"id": "old-method", "saved": True}
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    st.payment_succeeded(firm_id, "new-method")
+    st.record_renew_failure(firm_id, "later error")
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    assert st.firm(firm_id)["saved_payment_method_id"] == "new-method"
+    assert st.firm(firm_id)["renew_fail_count"] == 1
+
+
+def test_provider_redirect_is_rejected_without_second_request(monkeypatch):
+    from admincenter.yookassa import create_payment, fetch_payment, YooKassaFetchError
+    calls = []
+    class Redirect:
+        status_code = 307
+        def json(self):
+            pytest.fail("redirect body must not be used")
+    def fake(session,method,url,**kwargs):
+        assert session.trust_env is False
+        assert kwargs["allow_redirects"] is False
+        calls.append((method,url))
+        return Redirect()
+    monkeypatch.setattr("admincenter.yookassa.requests.Session.request",fake)
+    with pytest.raises(YooKassaFetchError):
+        fetch_payment("synthetic","shop","secret")
+    with pytest.raises(YooKassaFetchError):
+        create_payment({},"shop","test_synthetic","key")
+    assert len(calls) == 2

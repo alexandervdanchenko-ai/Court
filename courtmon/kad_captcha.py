@@ -101,6 +101,10 @@ def classify_html(html, expected_number=""):
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "html.parser")
     number = _card_number(soup)
+    # A meaningful visible challenge overrides even a stale valid card behind it.
+    if any(_visible(el) and (el.get_text(" ",strip=True) or el.find()) for selector in _CHALLENGE_SELECTORS
+           for el in soup.select(selector)):
+        return CAPTCHA
     if _is_card(soup):
         expected = _normalized_number(expected_number)
         if expected and number != expected:

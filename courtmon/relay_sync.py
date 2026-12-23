@@ -327,6 +327,9 @@ def _finish_failure(conn, row, error, now):
 
 
 def _push(db, row, items, transport, retries):
+    # A user may revoke consent after this packet was claimed or between retries.
+    # No SQLite transaction is held across the network call.
+    sync._require_legacy_export(db.conn)
     return relay_client.push_journal(
         db, [{"entry_id": x["entry_id"], "data": x["data"]} for x in items],
         row["base_seq"], node_id=row["node"], packet_id=row["packet_id"],
@@ -395,6 +398,7 @@ def _release_dual_lease(conn, row_id, code):
 
 def _write_dual(db, row, items, rootp):
     """Дописать прежние sealed bytes, затем атомарно отметить и удалить пакет."""
+    sync._require_legacy_export(db.conn)
     if rootp is None:
         _release_dual_lease(db.conn, row["id"], "dual_write_root_required")
         raise RelayError("Для dual_write нужен доступный файловый root.", code="dual_write_root_required")
@@ -457,6 +461,7 @@ def _reconcile(db, key, row, items, transport, retries):
     after = int(row["base_seq"])
     position = 0
     while True:
+        sync._require_legacy_export(db.conn)
         page = relay_client.pull_journal(
             db, row["node"], after=after, limit=PAGE_LIMIT, **_kwargs(transport, retries))
         raw_entries, next_cursor, has_more = _page_shape(page, "entries", after)
@@ -484,6 +489,9 @@ def _reconcile(db, key, row, items, transport, retries):
 def _flush(db, key, rootp, transport, retries):
     exported = 0
     for _ in range(MAX_PACKETS_PER_RUN):
+        # Recheck between queued packets so a revoked consent stops later sends.
+        # Leave unsent packets intact for explicit authorized recovery.
+        sync._require_legacy_export(db.conn)
         now = time.time()
         row = _claim_packet(
             db.conn, now,
@@ -761,6 +769,9 @@ def run_once(db, rootp=None, transport=None, retries=None):
     """
     if not relay_channel.selected(db):
         return _result(db)
+    # A configured transport/key is not consent. Enforce before heartbeat,
+    # persisted packet flush or pull, not just when collecting fresh entries.
+    sync._require_legacy_export(db.conn)
     install(db.conn)
     key = sync.key_of(db)
     if db.get_setting("relay_node_registered", "") != sync.node_id(db):
@@ -769,8 +780,10 @@ def run_once(db, rootp=None, transport=None, retries=None):
         heartbeat(db, rootp=rootp, transport=transport, retries=retries)
     out = _result(db)
     exported = _flush(db, key, rootp, transport, retries)
+    sync._require_legacy_export(db.conn)
     _enqueue(db, key)
     exported += _flush(db, key, rootp, transport, retries)
+    sync._require_legacy_export(db.conn)
     sync._prepare(db.conn)
     applied, stats = _pull_journals(db, key, transport, retries)
     done, part = _pull_commands(db, key, transport, retries)

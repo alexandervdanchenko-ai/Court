@@ -26,8 +26,8 @@ BACKUP_TIMEOUT_S = 1800    # предел копирования базы: ба�
 
 
 def config_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "CourtMonitor"
+    from .product_scope import local_root
+    return local_root()
 
 
 def pointer_file() -> Path:
@@ -208,6 +208,9 @@ def _skip_db_files(src: Path):
 
 
 def schedule(src: Path, dst: Path):
+    from .product_scope import commercial
+    if commercial():
+        raise OSError("Перенос коммерческой рабочей папки пока недоступен. Данные не изменены.")
     config_dir().mkdir(parents=True, exist_ok=True)
     plan_file().write_text(json.dumps({"from": str(src), "to": str(dst)}, ensure_ascii=False), encoding="utf-8")
 
@@ -260,6 +263,11 @@ def apply_pending():
     pf = plan_file()
     if not pf.exists():
         return ""
+    from .product_scope import commercial
+    if commercial():
+        # Old or unconfirmed move requests must not copy/delete any database.
+        # Retain the request for explicit recovery; never silently apply it.
+        return "Перенос коммерческой рабочей папки не выполнен. Данные не изменены."
     try:
         plan = json.loads(pf.read_text(encoding="utf-8"))
         src, dst = Path(plan["from"]), Path(plan["to"])

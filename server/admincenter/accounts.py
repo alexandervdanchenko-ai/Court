@@ -1,0 +1,629 @@
+"""Личный аккаунт: подтверждённая почта, пароль, trial и отзывные web-сессии.
+
+Платёжная сторона временно использует внутренний firm_id (один аккаунт —
+одна подписка); клиент не видит этот ID и не получает activation key.
+Доставка почты внедряется отдельно через account_mailer(email, purpose, token);
+без настроенного transport выдача challenge не включается.
+"""
+import hashlib
+import json
+import re
+import secrets
+import time
+from datetime import datetime, timezone
+
+from flask import jsonify, request
+from werkzeug.security import check_password_hash, generate_password_hash
+
+TRIAL_DAYS = 7
+PRICE_RUB = "999.00"
+PERIOD_DAYS = 30
+PASSWORD_MIN = 12
+PASSWORD_MAX = 128
+CHALLENGE_TTL = 30 * 60
+SESSION_TTL = 12 * 60 * 60
+DESKTOP_TTL = 30 * 86400
+OFFLINE_LEASE = 72 * 60 * 60
+WINDOW = 15 * 60
+LOGIN_FAILURES = 5
+
+ACCOUNT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS personal_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    firm_id INTEGER NOT NULL UNIQUE REFERENCES firms(id),
+    created_at INTEGER NOT NULL,
+    trial_until INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_challenges (
+    token_hash TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK(purpose IN ('register','reset')),
+    expires_at INTEGER NOT NULL,
+    UNIQUE(email,purpose)
+);
+CREATE TABLE IF NOT EXISTS account_sessions (
+    token_hash TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES personal_accounts(id),
+    kind TEXT NOT NULL CHECK(kind IN ('web','desktop')),
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS account_sessions_owner ON account_sessions(account_id);
+CREATE TABLE IF NOT EXISTS desktop_permits (
+    token_hash TEXT PRIMARY KEY REFERENCES account_sessions(token_hash) ON DELETE CASCADE,
+    install_id TEXT NOT NULL,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    released_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS desktop_permits_live ON desktop_permits(lease_until,released_at);
+
+CREATE TABLE IF NOT EXISTS account_throttle (
+    subject TEXT PRIMARY KEY,
+    hits INTEGER NOT NULL,
+    window_started INTEGER NOT NULL,
+    locked_until INTEGER NOT NULL
+);
+"""
+
+
+class AuthError(ValueError):
+    pass
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def normalize_email(value):
+    # Один ASCII local-part и IDNA-домен, без комментариев/адресов отображения.
+    # SMTPUTF8 local-parts пока не поддерживаются явно.
+    if not isinstance(value, str) or len(value) > 254:
+        raise AuthError("Некорректный адрес электронной почты.")
+    value = value.strip()
+    if value.count("@") != 1:
+        raise AuthError("Некорректный адрес электронной почты.")
+    local, domain = value.rsplit("@", 1)
+    if (not 1 <= len(local) <= 64 or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+", local)
+            or local.startswith(".") or local.endswith(".") or ".." in local):
+        raise AuthError("Некорректный адрес электронной почты.")
+    try:
+        domain = domain.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise AuthError("Некорректный адрес электронной почты.") from None
+    labels = domain.split(".")
+    if len(labels) < 2 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+        raise AuthError("Некорректный адрес электронной почты.")
+    result = local.lower() + "@" + domain
+    if len(result) > 254:
+        raise AuthError("Некорректный адрес электронной почты.")
+    return result
+
+
+def _password(value):
+    if (not isinstance(value, str) or not PASSWORD_MIN <= len(value) <= PASSWORD_MAX
+            or len(value.encode("utf-8", errors="replace")) > 256 or "\0" in value):
+        raise AuthError("Пароль должен содержать 12–128 символов (не более 256 байт).")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise AuthError("Некорректный пароль.") from None
+    return value
+
+
+def _token(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        raise AuthError("Недействительный или просроченный токен.")
+    return _digest(value)
+
+
+class Accounts:
+    def __init__(self, storage, clock=None):
+        self.st = storage
+        self.clock = clock or time.time
+        self.db.executescript(ACCOUNT_SCHEMA)
+        self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
+
+    @property
+    def db(self):
+        return self.st.conn
+
+    def now(self):
+        return int(self.clock())
+
+    def _account(self, email):
+        return self.db.execute("SELECT * FROM personal_accounts WHERE email=?", (email,)).fetchone()
+
+    def _throttle(self, subject):
+        return self.db.execute("SELECT * FROM account_throttle WHERE subject=?", (_digest(subject),)).fetchone()
+
+    def _locked(self, subject, now):
+        row = self._throttle(subject)
+        return bool(row and row["locked_until"] > now)
+
+    def _bump(self, subject, limit, now, window=WINDOW):
+        """Вызывать внутри BEGIN IMMEDIATE. Возвращает True для исходно разрешённой попытки."""
+        key = _digest(subject)
+        old = self._throttle(subject)
+        if old and old["locked_until"] > now:
+            return False
+        reset = not old or old["window_started"] + window <= now or old["locked_until"] > 0
+        hits = 1 if reset else old["hits"] + 1
+        start = now if reset else old["window_started"]
+        locked = now + window if hits >= limit else 0
+        self.db.execute(
+            "INSERT INTO account_throttle(subject,hits,window_started,locked_until) VALUES(?,?,?,?) "
+            "ON CONFLICT(subject) DO UPDATE SET hits=excluded.hits,window_started=excluded.window_started,"
+            "locked_until=excluded.locked_until", (key, hits, start, locked))
+        return True
+
+    def _reserve(self, subject, limit):
+        now = self.now()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("DELETE FROM account_throttle WHERE window_started < ? AND locked_until <= ?",
+                            (now - 2*WINDOW, now))
+            allowed = self._bump(subject, limit, now)
+            self.db.commit()
+            return allowed
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def challenge(self, email, purpose, ip):
+        email = normalize_email(email)
+        if purpose not in ("register", "reset"):
+            raise AuthError("Некорректная операция.")
+        now = self.now()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            # Лимит адреса и IP учитывается независимо от существования аккаунта.
+            a = self._bump("challenge:ip:" + ip, 20, now)
+            b = self._bump("challenge:email:" + email, 3, now) if a else False
+            existing = self._account(email)
+            self.db.execute("DELETE FROM account_challenges WHERE expires_at <= ?", (now,))
+            if not (a and b) or (purpose == "register" and existing) or (purpose == "reset" and not existing):
+                self.db.commit()
+                return None
+            raw = secrets.token_urlsafe(32)
+            self.db.execute("DELETE FROM account_challenges WHERE email=? AND purpose=?", (email, purpose))
+            self.db.execute("INSERT INTO account_challenges(token_hash,email,purpose,expires_at) VALUES(?,?,?,?)",
+                            (_digest(raw), email, purpose, now + CHALLENGE_TTL))
+            self.db.commit()
+            return email, raw
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def complete_challenge(self, raw, password, purpose, ip):
+        if not self._reserve("complete:ip:" + ip, 30):
+            raise AuthError("Слишком много попыток. Повторите позже.")
+        digest = _token(raw)
+        password = _password(password)
+        now = self.now()
+        found = self.db.execute(
+            "SELECT * FROM account_challenges WHERE token_hash=? AND purpose=? AND expires_at>?",
+            (digest, purpose, now)).fetchone()
+        if not found:
+            raise AuthError("Недействительный или просроченный токен.")
+        hashed = generate_password_hash(password, method="scrypt")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now = self.now()
+            row = self.db.execute(
+                "SELECT * FROM account_challenges WHERE token_hash=? AND purpose=? AND expires_at>?",
+                (digest, purpose, now)).fetchone()
+            if not row:
+                raise AuthError("Недействительный или просроченный токен.")
+            email = row["email"]
+            account = self._account(email)
+            if purpose == "register":
+                if account:
+                    raise AuthError("Недействительный или просроченный токен.")
+                # Trial стартует только после проверки владения почтой; создание подписки и аккаунта атомарно.
+                firm_id = self.st._create_firm_locked(
+                    "Личная подписка", seats=1, days=TRIAL_DAYS, lock_mode="hard",
+                    period_days=PERIOD_DAYS, price=PRICE_RUB,
+                    now=datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
+                self.db.execute("INSERT INTO personal_accounts(email,password_hash,firm_id,created_at,trial_until) "
+                                "VALUES(?,?,?,?,?)", (email, hashed, firm_id, now, now + TRIAL_DAYS*86400))
+            elif purpose == "reset":
+                if not account:
+                    raise AuthError("Недействительный или просроченный токен.")
+                self.db.execute("UPDATE personal_accounts SET password_hash=? WHERE id=?", (hashed, account["id"]))
+                self.db.execute("UPDATE account_sessions SET revoked_at=? WHERE account_id=? AND revoked_at IS NULL",
+                                (now, account["id"]))
+                self.db.execute("DELETE FROM account_throttle WHERE subject=?", (_digest("login:email:" + email),))
+            else:
+                raise AuthError("Некорректная операция.")
+            self.db.execute("DELETE FROM account_challenges WHERE email=? AND purpose=?", (email, purpose))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def login(self, email, password, ip, kind="web", install_id=None):
+        if kind == "desktop":
+            self.validate_install_id(install_id)
+        elif kind != "web":
+            raise AuthError("Некорректный тип сессии.")
+        now = self.now()
+        if not self._reserve("login:ip:" + ip, 60):
+            return None, True
+        try:
+            email = normalize_email(email)
+        except AuthError:
+            return None, False
+        if self._locked("login:email:" + email, now):
+            return None, True
+        account = self._account(email)
+        check_hash = account["password_hash"] if account else self.dummy_hash
+        try:
+            password = _password(password)
+            valid = check_password_hash(check_hash, password)
+        except (AuthError, ValueError):
+            # Считаем даже примитивные неверные пароли (короткие, неправильный тип).
+            valid = False
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now = self.now()
+            # Перепроверка состояния после дорогого хеша: reset мог сменить пароль.
+            fresh = self._account(email)
+            if self._locked("login:email:" + email, now):
+                self.db.commit()
+                return None, True
+            if not valid or not account or not fresh or fresh["password_hash"] != check_hash:
+                self._bump("login:email:" + email, LOGIN_FAILURES, now)
+                self.db.commit()
+                return None, False
+            self.db.execute("DELETE FROM account_throttle WHERE subject=?", (_digest("login:email:" + email),))
+            self.db.execute("DELETE FROM account_sessions WHERE expires_at <= ?", (now,))
+            token = secrets.token_urlsafe(32)
+            digest = _digest(token)
+            if kind == "desktop":
+                # Новый вход отзывает старые токены, но не уничтожает срок уже
+                # выданного офлайн-разрешения. Новый ПК ждёт подтверждения выхода
+                # старого или истечения этого срока.
+                self.db.execute("UPDATE account_sessions SET revoked_at=? "
+                                "WHERE account_id=? AND kind='desktop' AND revoked_at IS NULL",
+                                (now, fresh["id"]))
+            self.db.execute("INSERT INTO account_sessions(token_hash,account_id,kind,expires_at) VALUES(?,?,?,?)",
+                            (digest, fresh["id"], kind, now + (DESKTOP_TTL if kind == "desktop" else SESSION_TTL)))
+            if kind == "desktop":
+                self.db.execute("INSERT INTO desktop_permits(token_hash,install_id) VALUES(?,?)",
+                                (digest, install_id))
+            self.db.commit()
+            return token, False
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    @staticmethod
+    def validate_install_id(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", value):
+            raise AuthError("Некорректный идентификатор компьютера.")
+        return value
+
+    def _desktop(self, digest, install_id):
+        return self.db.execute(
+            "SELECT s.account_id,s.expires_at,s.revoked_at,p.lease_until,p.released_at,a.firm_id "
+            "FROM account_sessions s JOIN desktop_permits p ON p.token_hash=s.token_hash "
+            "JOIN personal_accounts a ON a.id=s.account_id "
+            "WHERE s.kind='desktop' AND s.token_hash=? AND p.install_id=?", (digest, install_id)).fetchone()
+
+    def desktop_payment_owner(self, raw, install_id):
+        """A valid desktop session may check its own payment even with no paid lease."""
+        install_id = self.validate_install_id(install_id)
+        row = self._desktop(_token(raw), install_id)
+        if not row:
+            raise AuthError("Сессия не авторизована.")
+        if (row["revoked_at"] is not None or row["expires_at"] <= self.now()
+                or row["released_at"] is not None):
+            return None
+        return row
+
+    @staticmethod
+    def _iso_time(moment):
+        return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    def desktop_lease(self, raw, install_id):
+        """Выдать подписанный lease только одному ПК. Не доверяет установке из произвольного запроса."""
+        from . import keys as KEYS
+        install_id = self.validate_install_id(install_id)
+        digest = _token(raw)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now = self.now()
+            row = self._desktop(digest, install_id)
+            if not row:
+                raise AuthError("Сессия не авторизована.")
+            if row["revoked_at"] is not None or row["expires_at"] <= now or row["released_at"] is not None:
+                self.db.commit()
+                return {"state": "replaced", "release_required": row["released_at"] is None
+                        and row["lease_until"] > now}
+            firm = self.st.firm(row["firm_id"])
+            paid = self.st._parse(firm["paid_until"]) if firm else None
+            paid_end = int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0
+            if (not firm or firm["status"] != "active" or paid_end <= now
+                    or self.st.payment_review_pending(firm["id"])):
+                self.db.commit()
+                return {"state": "subscription_inactive", "paid_until": firm["paid_until"] if firm else None}
+            blocker = self.db.execute(
+                "SELECT MAX(p.lease_until) FROM desktop_permits p JOIN account_sessions s ON s.token_hash=p.token_hash "
+                "WHERE s.account_id=? AND p.token_hash!=? AND p.released_at IS NULL AND p.lease_until>?",
+                (row["account_id"], digest, now)).fetchone()[0]
+            if blocker:
+                self.db.commit()
+                return {"state": "waiting_for_previous", "wait_until": self._iso_time(blocker),
+                        "retry_after": min(30, max(1, blocker - now))}
+            # Session TTL продлевается онлайн; подписанный офлайн-lease всегда ограничен оплатой и 72 часами.
+            until = min(now + OFFLINE_LEASE, paid_end)
+            token_expiry = now + DESKTOP_TTL
+            self.db.execute("UPDATE account_sessions SET expires_at=? WHERE token_hash=?", (token_expiry, digest))
+            self.db.execute("UPDATE desktop_permits SET lease_until=MAX(lease_until,?) WHERE token_hash=?", (until, digest))
+            payload = {"format": "courtmon-license/1", "account_kind": "personal",
+                       "firm": "Личная подписка", "install_id": install_id,
+                       "session_tag": digest, "paid_until": firm["paid_until"], "status": "active",
+                       "issued_at": self._iso_time(now), "lease_until": self._iso_time(until),
+                       "lock_mode": "hard", "tariff": {"blocks": [], "seats": 1, "period_days": PERIOD_DAYS},
+                       "nonce": secrets.token_hex(8)}
+            license_blob = KEYS.sign_license(payload)
+            self.db.commit()
+            return {"state": "active", "license": license_blob, "lease_until": payload["lease_until"]}
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def desktop_revoke(self, raw, install_id):
+        """Отзыв локального выхода без заявления, что фоновые задачи уже остановились."""
+        install_id = self.validate_install_id(install_id)
+        digest = _token(raw)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if not self._desktop(digest, install_id):
+                raise AuthError("Сессия не авторизована.")
+            self.db.execute("UPDATE account_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE token_hash=?",
+                            (self.now(), digest))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def desktop_release(self, raw, install_id):
+        """Подтверждение клиента после остановки фоновой работы и удаления локального permit.
+        Принимается для отозванной сессии, но только с её собственным токеном и install_id.
+        """
+        install_id = self.validate_install_id(install_id)
+        digest = _token(raw)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._desktop(digest, install_id)
+            if not row:
+                raise AuthError("Сессия не авторизована.")
+            now = self.now()
+            self.db.execute("UPDATE desktop_permits SET released_at=COALESCE(released_at,?) WHERE token_hash=?",
+                            (now, digest))
+            self.db.execute("UPDATE account_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE token_hash=?",
+                            (now, digest))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def session(self, raw):
+        try:
+            digest = _token(raw)
+        except AuthError:
+            return None
+        return self.db.execute(
+            "SELECT a.id,a.email,a.firm_id,a.trial_until,s.kind,s.expires_at FROM account_sessions s "
+            "JOIN personal_accounts a ON a.id=s.account_id "
+            "WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND s.kind='web'",
+            (digest, self.now())).fetchone()
+
+    def logout(self, raw):
+        try:
+            digest = _token(raw)
+        except AuthError:
+            return
+        self.db.execute("UPDATE account_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
+                        (self.now(), digest))
+        self.db.commit()
+
+    def profile(self, account):
+        firm = self.st.firm(account["firm_id"])
+        paid = self.st._parse(firm["paid_until"])
+        review = self.st.payment_review_pending(firm["id"])
+        active = not review and firm["status"] == "active" and paid is not None and paid > datetime.fromtimestamp(
+            self.now(), timezone.utc).replace(tzinfo=None)
+        tariff = json.loads(firm["tariff"])
+        try:
+            terms = self.st._renew_terms(firm)
+            auto = self.st.personal_renew_authorized(firm, *terms)
+        except (ValueError, TypeError, ArithmeticError):
+            auto = False
+        return {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
+                "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
+                "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
+                "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True,
+                "auto_renew": auto, "saved_payment_method": bool(self.st.valid_payment_method_id(firm["saved_payment_method_id"]) and firm.get("saved_payment_method_type")=="sbp"),
+                "next_charge_at": paid.replace(tzinfo=timezone.utc).isoformat() if paid and auto else None}
+
+
+
+def register_accounts(app, storage, mailer=None, clock=None):
+    service = Accounts(storage, clock=clock)
+    app.config["ACCOUNTS"] = service
+
+    def ip():
+        # Не доверяем произвольному X-Forwarded-For; reverse proxy должен позже
+        # выставлять проверенный remote_addr через строгую ProxyFix конфигурацию.
+        return request.remote_addr or "unknown"
+
+    def body():
+        request.max_content_length = 8 * 1024
+        value = request.get_json(silent=True)
+        return value if isinstance(value, dict) else {}
+
+    def auth():
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer ") or len(header) > 100:
+            return ""
+        return header[7:]
+
+    from .web_auth import (authenticated_token, browser_token, trusted_origin,
+                           set_browser_cookie, clear_browser_cookie)
+
+    @app.after_request
+    def account_no_store(response):
+        if request.path.startswith("/api/account/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def send_challenge(purpose):
+        if mailer is None:
+            return jsonify({"error": "Подтверждение почты пока не настроено."}), 503
+        data = body()
+        try:
+            result = service.challenge(data.get("email"), purpose, ip())
+        except AuthError:
+            return jsonify({"error": "Некорректный адрес электронной почты."}), 400
+        if result:
+            try:
+                mailer(result[0], purpose, result[1])
+            except Exception:
+                # Не выдаём адрес, токен или текст исключения наружу.
+                app.logger.warning("Account challenge delivery failed.")
+        return jsonify({"ok": True, "message": "Если действие доступно, письмо будет отправлено."}), 202
+
+    @app.post("/api/account/register")
+    def account_register():
+        return send_challenge("register")
+
+    @app.post("/api/account/reset")
+    def account_reset():
+        return send_challenge("reset")
+
+    def complete(purpose):
+        data = body()
+        try:
+            service.complete_challenge(data.get("token"), data.get("password"), purpose, ip())
+        except AuthError as ex:
+            return jsonify({"error": str(ex)}), 400
+        return jsonify({"ok": True})
+
+    @app.post("/api/account/verify")
+    def account_verify():
+        return complete("register")
+
+    @app.post("/api/account/reset/complete")
+    def account_reset_complete():
+        return complete("reset")
+
+    @app.post("/api/account/login")
+    def account_login():
+        data = body()
+        token, throttled = service.login(data.get("email"), data.get("password"), ip())
+        if throttled:
+            return jsonify({"error": "Слишком много попыток. Повторите через 15 минут или восстановите пароль."}), 429, {"Retry-After": str(WINDOW)}
+        if not token:
+            return jsonify({"error": "Неверная почта или пароль."}), 401
+        return jsonify({"token": token, "token_type": "Bearer", "expires_in": SESSION_TTL})
+
+    @app.post("/api/account/browser/login")
+    def browser_login():
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]) or not request.is_json:
+            return jsonify({"error": "Недопустимый источник запроса."}), 403
+        data = body()
+        token, throttled = service.login(data.get("email"), data.get("password"), ip())
+        if throttled:
+            return jsonify({"error": "Слишком много попыток. Повторите через 15 минут."}), 429, {"Retry-After": str(WINDOW)}
+        if not token:
+            return jsonify({"error": "Неверная почта или пароль."}), 401
+        previous = browser_token()
+        if previous and service.session(previous):
+            service.logout(previous)
+        return set_browser_cookie(jsonify({"ok": True}), token, SESSION_TTL)
+
+    @app.post("/api/account/desktop/login")
+    def desktop_login():
+        data = body()
+        install_id = data.get("install_id")
+        try:
+            token, throttled = service.login(data.get("email"), data.get("password"), ip(),
+                                             kind="desktop", install_id=install_id)
+        except AuthError as ex:
+            return jsonify({"error": str(ex)}), 400
+        if throttled:
+            return jsonify({"error": "Слишком много попыток. Повторите через 15 минут."}), 429, {"Retry-After": str(WINDOW)}
+        if not token:
+            return jsonify({"error": "Неверная почта или пароль."}), 401
+        result = service.desktop_lease(token, install_id)
+        return jsonify({"token": token, "token_type": "Bearer", **result})
+
+    @app.post("/api/account/desktop/lease")
+    def desktop_lease():
+        try:
+            result = service.desktop_lease(auth(), body().get("install_id"))
+        except AuthError:
+            return jsonify({"error": "Сессия не авторизована."}), 403
+        return jsonify(result), 403 if result["state"] == "replaced" else 200
+
+    @app.post("/api/account/desktop/revoke")
+    def desktop_revoke():
+        try:
+            service.desktop_revoke(auth(), body().get("install_id"))
+        except AuthError:
+            return jsonify({"error": "Сессия не авторизована."}), 403
+        return jsonify({"ok": True})
+
+    @app.post("/api/account/desktop/release")
+    def desktop_release():
+        try:
+            service.desktop_release(auth(), body().get("install_id"))
+        except AuthError:
+            return jsonify({"error": "Сессия не авторизована."}), 403
+        return jsonify({"ok": True})
+
+    @app.get("/api/account/me")
+    def account_me():
+        account = service.session(authenticated_token())
+        if not account:
+            return jsonify({"error": "Требуется вход."}), 401
+        return jsonify(service.profile(account))
+
+    @app.post("/api/account/autorenew")
+    def account_autorenew():
+        owner = service.session(authenticated_token())
+        if not owner:
+            return jsonify({"error": "Требуется вход."}), 401
+        data = body()
+        enabled = data.get("enabled")
+        if type(enabled) is not bool:
+            return jsonify({"error": "Укажите согласие на автопродление."}), 400
+        if enabled:
+            if (set(data) != {"enabled", "amount", "period_days", "paid_until"}
+                    or not isinstance(data["amount"], str) or type(data["period_days"]) is not int
+                    or not isinstance(data["paid_until"], str)):
+                return jsonify({"error": "Требуется подтверждение суммы, периода и даты списания."}), 400
+        elif set(data) != {"enabled"}:
+            return jsonify({"error": "Некорректный запрос отказа."}), 400
+        try:
+            service.st.set_personal_auto_renew(owner["firm_id"], enabled,
+                data.get("amount"), data.get("period_days"), data.get("paid_until"),
+                now=datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None))
+        except (ValueError, TypeError, ArithmeticError):
+            return jsonify({"error": "Условия изменились или способ оплаты не сохранён. Обновите кабинет."}), 409
+        return jsonify(service.profile(owner))
+
+    @app.post("/api/account/logout")
+    def account_logout():
+        raw = authenticated_token()
+        if not service.session(raw):
+            return jsonify({"error": "Требуется вход."}), 401
+        service.logout(raw)
+        response = jsonify({"ok": True})
+        if "Authorization" not in request.headers:
+            clear_browser_cookie(response)
+        return response

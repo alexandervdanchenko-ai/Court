@@ -1,11 +1,10 @@
 """Окно «Установить приложение на iPhone» (через xtool): загрузка свежей сборки и запуск установщика."""
-import threading
-
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton,
                                QVBoxLayout)
 
 from . import iphone_xtool as X
+from . import ui_jobs
 
 
 class _Loader(QObject):
@@ -23,7 +22,7 @@ class _Loader(QObject):
                 self.done.emit((path, info), "")
             except Exception as ex:  # noqa
                 self.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        ui_jobs.start(work, name="Загрузка приложения iPhone")
 
 
 class IphoneInstallDialog(QDialog):

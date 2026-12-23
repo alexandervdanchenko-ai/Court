@@ -349,6 +349,17 @@ static BOOL usable(HANDLE h)
     return h != NULL && h != INVALID_HANDLE_VALUE && GetHandleInformation(h, &flags);
 }
 
+/* Commercial launcher never enters the legacy, unsigned previous-pointer fallback.
+ * A verified rollback explicitly changes current in the commercial installer. */
+static BOOL allow_legacy_fallback(void)
+{
+#ifdef CM_COMMERCIAL
+    return FALSE;
+#else
+    return TRUE;
+#endif
+}
+
 int run(void)
 {
     wchar_t *self, *target = NULL, *cmd;
@@ -374,13 +385,17 @@ int run(void)
     vid[0] = 0;
     rc = read_pointer(L"current", &target);
     if (rc) {
+        if (!allow_legacy_fallback()) {
+            log_error("commercial current pointer unusable; no legacy fallback", rc, 0);
+            return rc;
+        }
         int rc2 = read_pointer(L"previous", &target);
         log_error(rc2 ? "pointer current and previous unusable" : "pointer current unusable, using previous", rc, 0);
         if (rc2) return rc;
     } else {
         from_current = TRUE;
         vid_of(target, vid);
-        if (vid[0] && count_failures(vid) >= FAIL_LIMIT) {
+        if (allow_legacy_fallback() && vid[0] && count_failures(vid) >= FAIL_LIMIT) {
             wchar_t *prev = NULL;
             if (read_pointer(L"previous", &prev) == 0) {
                 wchar_t wvid[VID_MAX];

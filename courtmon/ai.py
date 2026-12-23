@@ -6,6 +6,8 @@ DeepSeek, OpenRouter (в том числе модели Hermes), локальн�
 сведения программы и вносит изменения через инструменты помощника (см. assistant.py)."""
 import requests
 
+from . import ai_policy as P
+
 PROVIDERS = {
     "deepseek_web": {"title": "DeepSeek — через браузер (chat.deepseek.com, без ключа API)", "base": "", "model": "веб-чат",
                      "key": False, "context": 90000, "web": True},
@@ -63,9 +65,27 @@ ANTHROPIC_VERSION = "2023-06-01"
 
 def _session(cfg):
     s = requests.Session()
+    if P.commercial():
+        s.trust_env = False
     if cfg.get("proxy"):
         s.proxies = {"http": cfg["proxy"], "https": cfg["proxy"]}
     return s
+
+
+def _post(cfg, suffix, **kwargs):
+    if not P.commercial():
+        return _session(cfg).post((cfg["base"] or ("https://api.anthropic.com" if suffix == "/v1/messages" else "")).rstrip("/") + suffix, **kwargs)
+    P.require(cfg)
+    base, _ = P.destination(cfg)
+    try:
+        with _session(cfg) as session:
+            r = session.post(base + suffix, allow_redirects=False, **kwargs)
+    except requests.exceptions.RequestException:
+        raise AIError("Не удалось безопасно подключиться к модели.") from None
+    if not 200 <= r.status_code < 300:
+        raise AIError(f"Сервис модели отклонил запрос (HTTP {r.status_code}).")
+    P.require(cfg)
+    return r
 
 
 def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, max_tokens=16000):
@@ -79,7 +99,7 @@ def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, 
         body["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools]
     headers = {"x-api-key": cfg["key"].strip(), "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
     try:
-        r = _session(cfg).post(f"{cfg['base'] or 'https://api.anthropic.com'}/v1/messages", headers=headers,
+        r = _post(cfg, "/v1/messages", headers=headers,
                                json=body, timeout=(15, timeout))
     except requests.exceptions.ConnectionError:
         raise AIError("Нет связи с Claude API; проверьте интернет или укажите прокси в настройках.")
@@ -102,6 +122,9 @@ def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, 
 
 
 def chat(cfg, messages, temperature=0.2, timeout=300):
+    grant = P.require(cfg, ("text", "case", "test"))
+    if grant and grant.scope == "test" and messages != TEST_MESSAGES:
+        raise AIError("Тест подключения не должен содержать материалы дела.")
     if cfg.get("web"):
         from . import webchat
         text, _url = _web(cfg, webchat.messages_prompt(messages), timeout=180 if timeout <= 60 else max(timeout, 900))
@@ -120,9 +143,8 @@ def chat(cfg, messages, temperature=0.2, timeout=300):
         headers["Authorization"] = f"Bearer {cfg['key'].strip()}"
     if cfg["provider"] == "openrouter":
         headers["X-Title"] = "CourtMonitor"
-    s = _session(cfg)
     try:
-        r = s.post(f"{cfg['base']}/chat/completions", headers=headers, timeout=(15, timeout),
+        r = _post(cfg, "/chat/completions", headers=headers, timeout=(15, timeout),
                    json={"model": cfg["model"], "messages": messages, "temperature": temperature})
     except requests.exceptions.ConnectionError:
         local = "localhost" in cfg["base"] or "127.0.0.1" in cfg["base"]
@@ -140,12 +162,14 @@ def chat(cfg, messages, temperature=0.2, timeout=300):
         raise AIError("На счёте сервиса недостаточно средств (402).")
     if r.status_code >= 400 or "choices" not in d:
         msg = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error")
-        raise AIError(f"Ошибка сервиса ({r.status_code}): {msg or d}")
+        raise AIError("Некорректный ответ модели." if P.commercial() else f"Ошибка сервиса ({r.status_code}): {msg or d}")
     return d["choices"][0]["message"]["content"], d.get("usage", {})
 
 
+TEST_MESSAGES = [{"role": "user", "content": "Ответь одним словом: работает?"}]
+
 def test(cfg):
-    text, _ = chat(cfg, [{"role": "user", "content": "Ответь одним словом: работает?"}], timeout=60)
+    text, _ = chat(cfg, TEST_MESSAGES, timeout=60)
     return text.strip()[:100]
 
 
@@ -172,6 +196,9 @@ class Conversation:
 
     def step(self, timeout=300):
         """Один ответ модели: (текст, [(id, имя инструмента, аргументы)]). Пустой список вызовов — ответ окончательный."""
+        grant = P.require(self.cfg, ("text", "metadata"))
+        if grant and any(grant.scope != "metadata" or t.get("name") not in P.METADATA for t in self.tools):
+            raise AIError("Каталог инструментов не соответствует разрешению.")
         if self.web:
             from . import webchat
             body = "\n\n".join(self._pending)
@@ -195,6 +222,7 @@ class Conversation:
 
     def results(self, results):
         """Результаты инструментов: [(id, текст, ошибка)]."""
+        P.require(self.cfg, ("text", "metadata"))
         if self.web:
             self._pending.append("РЕЗУЛЬТАТЫ ИНСТРУМЕНТОВ:\n" + "\n\n".join(
                 f"[{getattr(self, '_names', {}).get(i, i)}]{' ОШИБКА' if err else ''}: {text[:20000]}" for i, text, err in results)
@@ -216,8 +244,10 @@ class Conversation:
         body = {"model": cfg["model"], "messages": list(self.messages), "temperature": 0.2,
                 "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                             "parameters": t["schema"]}} for t in self.tools]}
+        if P.commercial() and not self.tools:
+            body.pop("tools")
         try:
-            r = _session(cfg).post(f"{cfg['base']}/chat/completions", headers=headers, json=body, timeout=(15, timeout))
+            r = _post(cfg, "/chat/completions", headers=headers, json=body, timeout=(15, timeout))
             d = r.json()
         except requests.exceptions.RequestException as ex:
             raise AIError(f"Нет связи с сервисом модели: {ex}")
@@ -225,7 +255,7 @@ class Conversation:
             raise AIError(f"Сервис ответил кодом {r.status_code} не в ожидаемом формате.")
         if r.status_code >= 400 or "choices" not in d:
             msg = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error")
-            raise AIError(f"Ошибка сервиса ({r.status_code}): {msg or d}. Возможно, модель не поддерживает инструменты.")
+            raise AIError("Некорректный ответ модели." if P.commercial() else f"Ошибка сервиса ({r.status_code}): {msg or d}. Возможно, модель не поддерживает инструменты.")
         m = d["choices"][0]["message"]
         u = d.get("usage") or {}
         self.usage["in"] += u.get("prompt_tokens") or 0; self.usage["out"] += u.get("completion_tokens") or 0

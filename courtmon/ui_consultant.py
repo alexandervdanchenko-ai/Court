@@ -125,7 +125,8 @@ class ConsultantWindow(QWidget):
                 self.bridge.done.emit([], str(ex))
             except Exception as ex:  # noqa — сбой сообщается в окне, программа продолжает работу
                 self.bridge.done.emit([], f"{type(ex).__name__}: {ex}")
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, paid=True, denied=lambda: self.bridge.done.emit([], "Работа остановлена или недоступна."))
 
     def _done(self, docs, err):
         self.btn.setEnabled(True)
@@ -192,7 +193,8 @@ class ConsultantWindow(QWidget):
                                              else ""}, "")
                 except Exception as ex:  # noqa
                     self.bridge.opened.emit(None, f"{type(ex).__name__}: {ex}")
-            threading.Thread(target=work_online, daemon=True).start()
+            from . import ui_jobs
+            ui_jobs.start(work_online, paid=True, denied=lambda: self.bridge.opened.emit(None, "Работа остановлена или недоступна."))
             return
         if d.origin != "local":
             if d.link:
@@ -211,7 +213,8 @@ class ConsultantWindow(QWidget):
                 self.bridge.opened.emit(None, str(ex))
             except Exception as ex:  # noqa
                 self.bridge.opened.emit(None, f"{type(ex).__name__}: {ex}")
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, paid=True, denied=lambda: self.bridge.opened.emit(None, "Работа остановлена или недоступна."))
 
     def _opened(self, doc, err):
         if err:

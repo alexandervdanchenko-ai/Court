@@ -51,6 +51,20 @@ class UpdateError(Exception):
     pass
 
 
+def _commercial_mode():
+    from .build_config import COMMERCIAL_BUILD
+    return COMMERCIAL_BUILD
+
+
+def _require_legacy_update_channel():
+    """Пока подписанный коммерческий канал не настроен, не используем personal GitHub.
+    У клиента нет vendor PAT, а старые метаданные GitHub не являются подписью владельца.
+    """
+    if _commercial_mode():
+        raise UpdateError("Коммерческие обновления требуют подписанного сервиса обновлений. "
+                          "До настройки этого сервиса скачивание и установка обновлений недоступны.")
+
+
 def current_build() -> int:
     try:
         from ._build import BUILD
@@ -79,6 +93,14 @@ def _headers(token, binary=False):
 
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
+    if _commercial_mode():
+        from . import signed_updates
+        try:
+            info = signed_updates.latest(current_build())
+            _refuse_rejected(info["version"], info["build"])
+            return info
+        except signed_updates.SignedUpdateError as ex:
+            raise UpdateError(str(ex)) from None
     import time
     import requests
     r = None
@@ -197,6 +219,15 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     """Загружает новую версию в локальную папку обновлений (не в папку программы): в новой раскладке - пакет
     версии (zip), в старой схеме - CourtMonitor.exe; package=True - пакет и в старой схеме (перевод на новую
     раскладку). Контрольная сумма считается потоком при записи."""
+    if _commercial_mode():
+        from . import signed_updates
+        try:
+            # Only the isolated, versioned commercial installer can activate a signed package.
+            if package is False or (package is None and not versioned()):
+                raise UpdateError("Обновление из подписанного сервиса требует отдельной установки CourtMonitor-commercial.")
+            return signed_updates.download(info, current_build(), True, progress)
+        except signed_updates.SignedUpdateError as ex:
+            raise UpdateError(str(ex)) from None
     if package is None:
         check_writable()
         package = versioned()
@@ -253,12 +284,43 @@ def launch_new(extra_args=()):
     выберет активную версию; в старой схеме на месте файла уже новая версия)."""
     from .paths import launcher_path
     from .selfproc import spawn
+    if _commercial_mode():
+        from . import commercial_install, layout
+        try:
+            commercial_install.verify_active_history(layout.version_root())
+        except (ValueError, OSError, TypeError, layout.LayoutError):
+            raise UpdateError("Запуск обновления не разрешён: активная версия не подтверждена.") from None
     spawn([str(launcher_path()), "--after-update", *extra_args])
 
 
-def install_and_restart(new_file: Path, extra_args=(), launch=True):
+def install_and_restart(new_file: Path, extra_args=(), launch=True, maintenance_token=None):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
+    if _commercial_mode():
+        import sqlite3
+        from . import __version__, commercial_install, layout, maintenance
+        from .paths import db_path
+        from .product_scope import is_own_root
+        if not is_frozen() or not versioned() or not is_own_root(layout.version_root()):
+            raise UpdateError("Установка из подписанного сервиса требует отдельной коммерческой раскладки.")
+        root = layout.version_root()
+        current_vid = layout.vid_for(__version__, current_build())
+        if layout.version_dir().name != current_vid:
+            raise UpdateError("Исполняемый файл не совпадает с текущей коммерческой сборкой.")
+        try:
+            maintenance.require(db_path(), maintenance_token)
+        except (maintenance.MaintenanceBusy, OSError, ValueError, sqlite3.Error):
+            raise UpdateError("Сначала завершите операции и подготовьте безопасное переключение.") from None
+        try:
+            vid = commercial_install.activate(Path(new_file), root, current_vid, current_build(),
+                                               [commercial_db_schema_check, backup_before_switch])
+        except (ValueError, OSError, layout.LayoutError):
+            raise UpdateError("Коммерческое обновление не активировано. Проверьте подпись, "
+                              "целостность пакета и резервную копию; прежняя версия не заменена.") from None
+        if launch:
+            launch_new(extra_args)
+        return vid
+    _require_legacy_update_channel()
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
     if versioned():
@@ -298,6 +360,45 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
         spawn([str(cur), "--after-update", *extra_args])
 
 
+def commercial_current_matches():
+    """Only the running active commercial executable can request a version switch."""
+    from . import __version__, layout
+    from .product_scope import is_own_root
+    if not _commercial_mode() or not is_frozen() or not versioned():
+        return False
+    root = layout.version_root()
+    if not is_own_root(root):
+        return False
+    vid = layout.vid_for(__version__, current_build())
+    return layout.version_dir().name == vid and layout.read_pointer(root) == vid
+
+
+def commercial_previous():
+    from . import layout
+    if not commercial_current_matches():
+        raise UpdateError("Текущая коммерческая сборка не подтверждена.")
+    root = layout.version_root()
+    cur, prev = layout.read_pointer(root), layout.read_pointer(root, layout.PREVIOUS)
+    if not prev or cur == prev or not layout.valid_vid(prev):
+        raise UpdateError("Нет предыдущей сборки для отката.")
+    return cur, prev
+
+
+def rollback_commercial(expected, maintenance_token):
+    """Manual GUI only; signed historical archive and current DB verified by core."""
+    import sqlite3
+    from . import commercial_install, maintenance, layout
+    from .paths import db_path
+    try:
+        maintenance.require(db_path(), maintenance_token)
+        if commercial_previous() != tuple(expected):
+            raise UpdateError("Выбранная предыдущая версия изменилась.")
+        return commercial_install.rollback(layout.version_root(),
+                                          [commercial_db_schema_check, backup_before_switch], expected)
+    except (maintenance.MaintenanceBusy, ValueError, OSError, layout.LayoutError, sqlite3.Error):
+        raise UpdateError("Откат не выполнен: требуется подтверждённая история и совместимая резервная копия.") from None
+
+
 def _journal(text):
     try:
         from . import actionlog
@@ -309,6 +410,7 @@ def _journal(text):
 def _install_package(zip_path, extra_args=(), launch=True):
     """Новая раскладка: пакет -> versions\\<vid>, проверка манифеста и PRE_SWITCH_CHECKS, переключение указателя.
     При любой ошибке указатель не меняется и установка остаётся рабочей."""
+    _require_legacy_update_channel()
     from . import layout
     try:
         vid = layout.install_package(zip_path, layout.version_root(), checks=PRE_SWITCH_CHECKS)
@@ -332,6 +434,9 @@ def cleanup_old():
     версии и брошенные распаковки (новая раскладка; занятые процессами версии не удаляются). В старой схеме -
     перевод установки на новую раскладку (W3-A3): передача работы запускателю, если раскладка уже есть, иначе
     перевод в фоне (migrate_or_handover)."""
+    if _commercial_mode():
+        # Never run personal migration, legacy cleanup/retarget or unverified pruning.
+        return
     if versioned():
         from . import layout
         try:
@@ -370,7 +475,7 @@ def _setting(key, default=""):
     if not p.exists():
         return default
     try:
-        con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=30)
+        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
         try:
             row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         finally:
@@ -409,6 +514,32 @@ def db_schema_check(vdir, manifest):
     if need > dbmod.SCHEMA_VERSION:
         _journal(f"Версия {manifest.get('vid')} изменит схему базы несовместимо с этой версией: работающие процессы "
                  "прежней версии (серверы Claude Desktop) завершатся с записью в журнал и будут запущены заново.")
+    return None
+
+
+def commercial_db_schema_check(vdir, manifest):
+    """Commercial switch fails closed on unreadable database or unknown compatibility."""
+    import sqlite3
+    from . import db as dbmod
+    from .paths import db_path
+    p = db_path()
+    if not p.exists():
+        return None
+    try:
+        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                return "Проверка базы не пройдена."
+            found = con.execute("PRAGMA user_version").fetchone()[0]
+            code = manifest["db_schema"]
+            if found > code:
+                row = con.execute("SELECT value FROM settings WHERE key=?", (dbmod.MIN_READER_KEY,)).fetchone()
+                if not row or not 1 <= int(row[0]) <= code:
+                    return "Совместимость схемы базы не подтверждена."
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        return "Не удалось безопасно проверить базу."
     return None
 
 
@@ -462,6 +593,10 @@ def migrate_or_handover(root=None, delay=None, wait=False):
     старше этой версии - перевести внешние записи на запускатель и передать ему работу; иначе в фоне поставить пакет
     версии в %LOCALAPPDATA%\\CourtMonitor и перевести записи (работа продолжается в старой схеме с preload, со
     следующего запуска - новая). Прерывание на любом шаге оставляет рабочей старую или новую установку."""
+    if _commercial_mode():
+        # Не переходим из commercial onefile в возможную personal раскладку.
+        # Нужен отдельный проверенный коммерческий установщик.
+        return "commercial-migration-disabled"
     from . import layout
     root = Path(root) if root is not None else layout.default_root()
     ready = layout_ready(root)
@@ -514,6 +649,7 @@ def _sha256_file(path):
 def _migration_package(token):
     """Пакет версии для перевода: файл из PACKAGE_ENV (проверки; сумма PACKAGE_SHA_ENV обязательна) или пакет
     последнего выпуска (не старше этой версии; сумма от GitHub)."""
+    _require_legacy_update_channel()
     env = os.environ.get(PACKAGE_ENV)
     if env:
         want = (os.environ.get(PACKAGE_SHA_ENV) or "").strip().lower()
@@ -535,6 +671,7 @@ def migrate(root):
     """Перевод: пакет -> %LOCALAPPDATA%\\CourtMonitor (layout.install_package: распаковка, манифест, проверки
     PRE_SWITCH_CHECKS, запускатель, указатель последним), затем внешние записи. Возвращает vid или None (уже
     переведено, перевод отложен или его выполняет другой процесс)."""
+    _require_legacy_update_channel()
     import time
     from . import layout
     root = Path(root)
@@ -729,6 +866,7 @@ def _handover_done(root):
 def handover(root, terminate=True):
     """Запустить окно через запускатель новой раскладки и завершить эту копию (старая схема, до открытия базы).
     Новая копия (--restart) дожидается, пока эта освободит канал программы."""
+    _require_legacy_update_channel()
     import json
     import time
     from . import layout

@@ -90,7 +90,10 @@ def cmd_autorenew(args):
     st = _store()
     if not st.firm(args.firm_id):
         sys.exit(f"Фирма id={args.firm_id} не найдена")
-    st.set_auto_renew(args.firm_id, args.value == "on")
+    try:
+        st.set_auto_renew(args.firm_id, args.value == "on")
+    except ValueError as ex:
+        sys.exit(str(ex))
     firm = st.firm(args.firm_id)
     print(f"Автопродление фирмы id={args.firm_id}: {'включено' if firm['auto_renew'] else 'отключено'}; "
           f"способ оплаты: {'сохранён' if firm['saved_payment_method_id'] else 'не сохранён'}")
@@ -156,6 +159,23 @@ def cmd_logs(args):
               f"{r['kind']}: {r['message'][:200]}")
 
 
+def cmd_reconcile(args):
+    from admincenter.reconciliation import reconcile_batch
+    print(json.dumps(reconcile_batch(_store(), limit=args.limit), ensure_ascii=False))
+
+
+def cmd_payment_reviews(args):
+    rows = _store().conn.execute("SELECT * FROM payment_review_holds WHERE resolved_at IS NULL ORDER BY created_at")
+    for row in rows:
+        print(f"order={row['order_id']} firm={row['firm_id']} refund={row['refunded_amount']} RUB, {row['updated_at']}")
+
+
+def cmd_resolve_payment_review(args):
+    if not _store().resolve_payment_review(args.order_id, args.note):
+        sys.exit("Открытая сверка не найдена.")
+    print("Сверка отмечена завершённой. Срок и ручной статус подписки не изменены.")
+
+
 def cmd_pubkey(args):
     sys.stdout.buffer.write(KEYS.public_pem())
 
@@ -165,6 +185,89 @@ def cmd_sign_webhook(args):
     secret = (args.secret or os.environ.get("WEBHOOK_SECRET", "")).encode("utf-8")
     body = sys.stdin.read().encode("utf-8") if args.body == "-" else args.body.encode("utf-8")
     print(hmac.new(secret, body, hashlib.sha256).hexdigest())
+
+
+def _support():
+    from admincenter.accounts import Accounts
+    from admincenter.support_reports import Reports
+    return Reports(Accounts(_store()))
+
+
+def cmd_support_import(args):
+    # JSON is read only after the operator has selected the attachment.
+    # Never accept an address or account ID from the email.
+    raw = sys.stdin.buffer.read(16385)
+    if len(raw) > 16384:
+        sys.exit("Отчёт слишком велик.")
+    try:
+        envelope = json.loads(raw)
+        if not isinstance(envelope, dict) or set(envelope) != {"ticket", "report"}:
+            raise ValueError()
+        result = _support().import_mail(envelope["ticket"], envelope["report"])
+    except (ValueError, TypeError):
+        sys.exit("Некорректный отчёт или номер обращения.")
+    print(json.dumps({"report_id":result["report_id"],"status":result["status"]},ensure_ascii=False))
+
+
+def cmd_support_prune(args):
+    print(json.dumps(_support().prune(),ensure_ascii=False))
+
+
+def _staff():
+    from admincenter.staff import Staff
+    reports = _support()
+    return Staff(reports.service,reports)
+
+
+def cmd_staff_create(args):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("Запустите команду в защищённом интерактивном терминале.")
+    import getpass
+    import sqlite3
+    password = getpass.getpass("Пароль сотрудника: ")
+    repeat = getpass.getpass("Повторите пароль: ")
+    if password != repeat:
+        sys.exit("Пароли не совпадают.")
+    try:
+        seed = _staff().create_staff(args.email,password,args.role)
+    except (ValueError,sqlite3.IntegrityError):
+        sys.exit("Некорректные данные или сотрудник уже существует.")
+    print("Сотрудник создан. Добавьте этот одноразово отображаемый секрет TOTP в приложение-аутентификатор:")
+    print(seed)
+    print("Не записывайте секрет в логи или переписку.")
+
+
+def cmd_staff_password(args):
+    import getpass
+    password = getpass.getpass("Новый пароль сотрудника: ")
+    repeat = getpass.getpass("Повторите пароль: ")
+    if password != repeat:
+        sys.exit("Пароли не совпадают.")
+    try:
+        _staff().reset_staff_password(args.email,password)
+    except ValueError:
+        sys.exit("Некорректный пароль или сотрудник не найден.")
+    print("Пароль изменён, прежние сессии отозваны.")
+
+
+def cmd_staff_mfa_reset(args):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("Запустите команду в защищённом интерактивном терминале.")
+    try:
+        seed = _staff().reset_staff_mfa(args.email)
+    except ValueError:
+        sys.exit("Сотрудник не найден или ключ защиты второго фактора не настроен.")
+    print("Старый второй фактор и сессии отозваны. Введите новый секрет TOTP в приложение-аутентификатор:")
+    print(seed)
+    print("Не записывайте секрет в логи или переписку.")
+
+
+def cmd_staff_disable(args):
+    try:
+        _staff().disable_staff(args.email)
+    except ValueError:
+        sys.exit("Сотрудник не найден.")
+    print("Доступ сотрудника отключён.")
 
 
 def main():
@@ -225,6 +328,27 @@ def main():
     s = sub.add_parser("logs", help="журналы диагностики")
     s.add_argument("--firm-id", type=int, dest="firm_id", default=None)
     s.add_argument("--limit", type=int, default=50); s.set_defaults(func=cmd_logs)
+
+    s = sub.add_parser("reconcile", help="сверка известных платежей через API, без списаний")
+    s.add_argument("--limit", type=int, default=50); s.set_defaults(func=cmd_reconcile)
+    s = sub.add_parser("payment-reviews", help="открытые сверки возвратов"); s.set_defaults(func=cmd_payment_reviews)
+    s = sub.add_parser("resolve-payment-review", help="закрыть сверку после проверки права на оставшийся срок")
+    s.add_argument("order_id"); s.add_argument("--note", required=True); s.set_defaults(func=cmd_resolve_payment_review)
+
+    s = sub.add_parser("support-import", help="импорт проверенного JSON-отчёта из stdin")
+    s.set_defaults(func=cmd_support_import)
+    s = sub.add_parser("support-prune", help="удалить просроченные отчёты и почтовые номера")
+    s.set_defaults(func=cmd_support_prune)
+
+    s = sub.add_parser("staff-create", help="создать сотрудника через интерактивный ввод пароля")
+    s.add_argument("email"); s.add_argument("--role",choices=("owner","support"),required=True)
+    s.set_defaults(func=cmd_staff_create)
+    s = sub.add_parser("staff-password", help="сменить пароль сотрудника и отозвать сессии")
+    s.add_argument("email"); s.set_defaults(func=cmd_staff_password)
+    s = sub.add_parser("staff-mfa-reset", help="сменить второй фактор сотрудника и завершить сессии")
+    s.add_argument("email"); s.set_defaults(func=cmd_staff_mfa_reset)
+    s = sub.add_parser("staff-disable", help="отозвать доступ сотрудника и его сессии")
+    s.add_argument("email"); s.set_defaults(func=cmd_staff_disable)
 
     s = sub.add_parser("pubkey", help="печать открытого ключа для генерации конфигурации клиента"); s.set_defaults(func=cmd_pubkey)
 

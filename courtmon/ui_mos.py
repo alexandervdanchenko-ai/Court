@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QMenu, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -52,6 +52,9 @@ class MosTab(QWidget):
                            ("Добавить дела из личного кабинета…", self.import_cases),
                            ("Поиск дел на портале…", self.search_portal)):
             b = QPushButton(text); b.clicked.connect(slot); top.addWidget(b)
+        verify_links = QPushButton("Перепроверить связи")
+        verify_links.clicked.connect(self.relink_all)
+        top.addWidget(verify_links)
         top.addStretch()
         top2 = QHBoxLayout()
         for text, slot in (("Подать ходатайство об ознакомлении…", self.new_access), ("Подать документ…", self.new_document),
@@ -98,6 +101,8 @@ class MosTab(QWidget):
             t.setColumnWidth(i, w)
         t.itemSelectionChanged.connect(lambda tt=t: self.show_details(tt))
         t.doubleClicked.connect(lambda _i, tt=t: self.open_linked(tt))
+        t.setContextMenuPolicy(Qt.CustomContextMenu)
+        t.customContextMenuRequested.connect(lambda pos, tt=t: self.link_menu(tt, pos))
         return t
 
     # ---------- данные ----------
@@ -114,9 +119,9 @@ class MosTab(QWidget):
             for i, r in enumerate(data):
                 if kind == "doc":
                     vals = [r["filed"], r["number"], r["court"], r["party"], r["case_number"], r["status"], r["updated_at"],
-                            r["reg_number"] or ""]
+                            (r["reg_number"] or "") + (" ✎" if r["case_manual"] and r["case_id"] else "")]
                 else:
-                    vals = [r["filed"], r["number"], r["case_number"], r["status"], r["comment"], r["updated_at"], r["reg_number"] or ""]
+                    vals = [r["filed"], r["number"], r["case_number"], r["status"], r["comment"], r["updated_at"], (r["reg_number"] or "") + (" ✎" if r["case_manual"] and r["case_id"] else "")]
                 for col, v in enumerate(vals):
                     it = _Item(v, _date_key(v) if col == 0 else (v or ""), r["id"])
                     status_col = 5 if kind == "doc" else 3
@@ -150,6 +155,10 @@ class MosTab(QWidget):
             parts.append(f"В интересах: {_h(r['party'])}")
         if r["case_number"]:
             parts.append(f"Дело: {_h(r['case_number'])}")
+        if r["case_manual"]:
+            parts.append("Связь подтверждена вручную.")
+        elif not r["case_id"]:
+            parts.append("Однозначная связь с реестром не установлена. Правой кнопкой → «Связать с делом…».")
         if r["comment"]:
             parts.append(f"Комментарий: {_h(r['comment'])}")
         parts.append("<b>История статусов (по сведениям программы):</b>")
@@ -174,6 +183,55 @@ class MosTab(QWidget):
         elif r["status_url"] or r["url"]:
             from .browser import open_link
             open_link(r["status_url"] or r["url"], self.db, allow_local=False)
+
+    def link_menu(self, table, pos):
+        index = table.indexAt(pos)
+        if not index.isValid():
+            return
+        table.selectRow(index.row())
+        row = self.current(table)
+        if row is None:
+            return
+        menu = QMenu(self)
+        menu.addAction("Связать с делом…", lambda: self.link_case(table))
+        if row["case_id"]:
+            menu.addAction("Открыть дело", lambda: self.open_linked(table))
+        if row["case_id"] or row["case_manual"]:
+            menu.addAction("Отвязать (проверить автоматически)", lambda: self.unlink_case(row["id"]))
+        menu.exec(table.viewport().mapToGlobal(pos))
+
+    def link_case(self, table):
+        row = self.current(table)
+        if row is None:
+            return
+        from .ui_pick import pick_case
+
+        def picked(cid):
+            fresh = self.db.conn.execute("SELECT * FROM mos_lk WHERE id = ?", (row["id"],)).fetchone()
+            if fresh is None or any(fresh[k] != row[k] for k in ("court", "party", "case_number", "status_url")):
+                QMessageBox.warning(self, "Запись изменилась", "Обновите список и подтвердите связь заново.")
+                return
+            try:
+                moslk.link_manual(self.db, row["id"], cid)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Не удалось связать", str(exc))
+                return
+            self.refresh()
+
+        pick_case(self.db, self, "Связать запись Мосгорсуда с делом",
+                  f"Запись № {row['number']} ({row['court'] or 'суд не указан'}), "
+                  f"дело {row['case_number'] or 'не указано'}, лицо {row['party'] or 'не указано'}. "
+                  "Выберите нужное дело реестра вручную:",
+                  (row["case_number"] or "").split("~")[0].strip(), on_pick=picked, require_explicit=True)
+
+    def unlink_case(self, item_id):
+        moslk.link_manual(self.db, item_id, None)
+        self.refresh()
+
+    def relink_all(self):
+        n = moslk.relink(self.db, full=True)
+        self.state.setText(f"Связи перепроверены: изменено {n}. Неопознанные записи можно связать вручную.")
+        self.refresh()
 
     def open_site(self):
         from .gas import login_config, port_of
@@ -231,11 +289,7 @@ class MosTab(QWidget):
             tdb = Database(db_path())
             res = batch.add_many(tdb, [{"url": x["url"], "client": x["client"], "status": ""} for x in chosen],
                                  {"status": "", "client": "", "monitored": True})
-            for x in tdb.conn.execute("SELECT id, status_url, case_number, court FROM mos_lk WHERE case_id IS NULL").fetchall():
-                cid = moslk._link_case(tdb, dict(x))
-                if cid:
-                    tdb.conn.execute("UPDATE mos_lk SET case_id = ? WHERE id = ?", (cid, x["id"]))
-            tdb.conn.commit()
+            moslk.relink(tdb)
             return batch.summary(res)
 
         def done(text, err):

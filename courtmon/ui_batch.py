@@ -24,7 +24,11 @@ class _Worker(QObject):
             db = Database(db_path())
             res = batch.add_many(db, items, defaults, progress=self.progress.emit, stop=lambda: self._stop)
             self.finished.emit(res)
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        def denied():
+            self.progress.emit(0, len(items), "Работа остановлена или недоступна.")
+            self.finished.emit([])
+        ui_jobs.start(work, paid=True, denied=denied)
 
     def stop(self):
         self._stop = True

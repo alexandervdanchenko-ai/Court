@@ -54,11 +54,49 @@ def _clean(d):
 
 
 def _case_brief(c, groups=None):
-    return _clean({"case_id": c["id"], "number": c["number"], "uid": c["uid"], "court": c["court_name"],
-                   "instance": c["instance"], "client": c["client"], "opponent": c["opponent"],
-                   "parties": c["parties"], "category": c["category"], "state": c["state"],
-                   "next_hearing": c["next_hearing"], "result": c["result"], "decision_date": c["decision_date"],
-                   "judge": c["judge"], "groups": groups or None})
+    fields={"case_id":c["id"],"number":c["number"],"uid":c["uid"],"court":c["court_name"],
+            "instance":c["instance"],"client":c["client"],"opponent":c["opponent"],"category":c["category"],
+            "state":c["state"],"next_hearing":c["next_hearing"],"result":c["result"],"decision_date":c["decision_date"],
+            "judge":c["judge"],"groups":groups or None}
+    if not _commercial():
+        fields["parties"]=c["parties"]
+    return _clean(fields)
+
+
+def _public_link(value):
+    """Keep normal public case links, never userinfo or token-bearing URLs."""
+    from urllib.parse import urlsplit, parse_qsl
+    try:
+        if not isinstance(value,str) or len(value)>2048:
+            return None
+        parsed=urlsplit(value)
+        if parsed.scheme not in ("http","https") or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+            return None
+        if any(any(word in key.casefold() for word in ("token","secret","password","auth","session","cookie","signature","credential"))
+               or key.casefold() in ("code","key","jwt","otp") for key,_ in parse_qsl(parsed.query,keep_blank_values=True,max_num_fields=50)):
+            return None
+        return value
+    except (ValueError,TypeError):
+        return None
+
+
+def _bounded(a,key,default,low,high):
+    value=a.get(key)
+    if value is None:
+        return default
+    if type(value) is not int:
+        raise ValueError("Некорректное ограничение запроса.")
+    return max(low,min(value,high))
+
+
+def _plan_view(PL,row):
+    value=PL.as_dict(row)
+    if not _commercial():
+        return value
+    return {k:value[k] for k in ("item_id","hearing","kind","due","done")}
+
+
+_LOCAL_REDACTION="Закрытые реквизиты, свободные примечания, внутренние ссылки и технические данные остаются локально."
 
 
 def _find_case(db, args):
@@ -86,6 +124,18 @@ def _find_case(db, args):
 # Папка дела и безопасное имя - из лёгкого модуля без сетевого стека (OPT-W5D-01, backlog №9); прежде здесь была копия
 # monitor.case_folder (OPT-W4C-01), потому что monitor.py при импорте загружал requests, bs4 и lxml.
 from .monitor_base import case_folder as _case_folder, safe_name as _safe_name  # noqa: E402
+
+
+def _read_case_folder(case):
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        return _case_folder(case)
+    own=(case["folder"] if "folder" in case.keys() else "") or ""
+    if own and Path(own).is_dir():
+        return Path(own)
+    from .paths import cases_root
+    return cases_root()/_safe_name(case["client"] or "Без доверителя")/_safe_name(
+        case["number"] or case["uid"] or f"дело {case['id']}")
 
 
 def _text_of(path: Path):
@@ -150,12 +200,13 @@ def t_list_cases(db, a):
         names = [n for _i, n in gm.get(c["id"], [])]
         if group and not any(group in n.lower() for n in names):
             continue
-        hay = " ".join(str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
-                                                 "result", "opponent")).lower() + " " + " ".join(names).lower()
+        fields=("client","number","uid","court_name","result","opponent") if _commercial() else (
+            "client","number","uid","court_name","parties","notes","result","opponent")
+        hay = " ".join(str(c[k] or "") for k in fields).lower() + " " + " ".join(names).lower()
         if text and text not in hay:
             continue
         out.append(_case_brief(c, names))
-    limit = int(a.get("limit") or 200)
+    limit = _bounded(a,"limit",200,1,200) if _commercial() else int(a.get("limit") or 200)
     return {"total": len(out), "cases": out[:limit]}
 
 
@@ -164,29 +215,42 @@ def t_get_case(db, a):
     c = _find_case(db, a)
     gm = db.groups_by_case()
     d = _case_brief(c, [n for _i, n in gm.get(c["id"], [])])
-    d.update(_clean({"url": c["url"], "notes": c["notes"], "entry_date": c["entry_date"], "status": c["status"],
-                     "first_instance_number": c["fi_number"], "first_instance_court": c["fi_court"],
-                     "last_checked": c["last_checked"], "check_error": c["check_error"]}))
-    try:
-        d["folder"] = str(_case_folder(c))
-    except Exception:  # noqa
-        pass
-    ev = db.events(c["id"])
-    n = int(a.get("events") or 40)
+    d.update(_clean({"url":_public_link(c["url"]) if _commercial() else c["url"],
+                     "entry_date":c["entry_date"],"status":c["status"],"first_instance_number":c["fi_number"],
+                     "first_instance_court":c["fi_court"],"last_checked":c["last_checked"]}))
+    if _commercial():
+        d["privacy_note"]=_LOCAL_REDACTION+" Для документов используйте case_files/read_act с разрешением на материалы."
+    else:
+        d.update(_clean({"notes":c["notes"],"check_error":c["check_error"]}))
+        try:
+            d["folder"]=str(_read_case_folder(c))
+        except Exception:
+            pass
+    ev=db.events(c["id"])
+    n=_bounded(a,"events",40,1,100) if _commercial() else int(a.get("events") or 40)
     d["events"] = [_clean({"date": e["event_date"], "time": e["event_time"], "name": e["name"], "result": e["result"],
                            "place": e["place"] if "place" in e.keys() else None}) for e in ev[-n:]]
     if len(ev) > n:
         d["events_note"] = f"показаны последние {n} из {len(ev)} событий"
-    d["deadlines"] = [_clean({"deadline_id": r["id"], "title": r["title"], "due_date": r["due_date"], "base_date": r["base_date"],
-                              "basis": r["basis"], "done": bool(r["done"]), "note": r["note"]})
-                      for r in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? ORDER BY due_date", (c["id"],))]
-    d["acts"] = [_clean({"act_id": r["id"], "name": r["name"], "file": r["saved_path"], "url": r["url"],
-                         "detected_at": r["detected_at"]})
-                 for r in db.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (c["id"],))]
-    # арбитражные дела (КАД): акты хранятся в отдельном реестре arb_acts
-    d["acts"] += [_clean({"arb_act_id": r["id"], "name": r["name"], "date": r["act_date"], "file": r["saved_path"],
-                          "detected_at": r["detected_at"]})
-                  for r in db.conn.execute("SELECT * FROM arb_acts WHERE case_id = ? ORDER BY id", (c["id"],))]
+    if _commercial():
+        d["deadlines"]=[_clean({"deadline_id":r["id"],"title":r["title"],"due_date":r["due_date"],
+                                "base_date":r["base_date"],"done":bool(r["done"])})
+                        for r in db.conn.execute("SELECT id,title,due_date,base_date,done FROM deadlines WHERE case_id=? ORDER BY due_date LIMIT 200",(c["id"],))]
+        d["acts"]=[_clean({"act_id":r["id"],"name":r["name"],"url":_public_link(r["url"]),"detected_at":r["detected_at"]})
+                   for r in db.conn.execute("SELECT id,name,url,detected_at FROM acts WHERE case_id=? ORDER BY id DESC LIMIT 200",(c["id"],))]
+        d["acts"] += [_clean({"arb_act_id":r["id"],"name":r["name"],"date":r["act_date"],"detected_at":r["detected_at"]})
+                      for r in db.conn.execute("SELECT id,name,act_date,detected_at FROM arb_acts WHERE case_id=? ORDER BY id DESC LIMIT 200",(c["id"],))]
+    else:
+        d["deadlines"] = [_clean({"deadline_id": r["id"], "title": r["title"], "due_date": r["due_date"], "base_date": r["base_date"],
+                                  "basis": r["basis"], "done": bool(r["done"]), "note": r["note"]})
+                          for r in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? ORDER BY due_date", (c["id"],))]
+        d["acts"] = [_clean({"act_id": r["id"], "name": r["name"], "file": r["saved_path"], "url": r["url"],
+                             "detected_at": r["detected_at"]})
+                     for r in db.conn.execute("SELECT * FROM acts WHERE case_id = ? ORDER BY id", (c["id"],))]
+        # арбитражные дела (КАД): акты хранятся в отдельном реестре arb_acts
+        d["acts"] += [_clean({"arb_act_id": r["id"], "name": r["name"], "date": r["act_date"], "file": r["saved_path"],
+                              "detected_at": r["detected_at"]})
+                      for r in db.conn.execute("SELECT * FROM arb_acts WHERE case_id = ? ORDER BY id", (c["id"],))]
     ga = db.conn.execute("SELECT * FROM gas_appeals WHERE case_id = ? ORDER BY id DESC", (c["id"],)).fetchall()
     if ga:
         d["gas_appeals"] = [_clean({"number": r["number"], "date": r["reg_date"], "kind": r["kind"], "status": r["status"]})
@@ -198,13 +262,13 @@ def t_get_case(db, a):
     from . import plan as PL
     pl = PL.items(db, c["id"])
     if pl:
-        d["hearing_plan"] = [PL.as_dict(r) for r in pl]
+        d["hearing_plan"] = [_plan_view(PL,r) for r in (pl[:200] if _commercial() else pl)]
     d["writs"] = _writs_of(db, c)
     try:
         from . import sums
         ss = sums.summary(db, c)
         if ss:
-            d["sums_summary"] = ss             # подробно — get_sums
+            d["sums_summary"] = {k:v for k,v in ss.items() if k!="source"} if _commercial() else ss
     except Exception:  # noqa — сводка сумм не должна мешать карточке дела
         pass
     chain, basis = CH.members(db, c["id"])
@@ -217,7 +281,7 @@ def t_get_case(db, a):
 
 def t_upcoming(db, a):
     from . import deadlines as DL
-    days = int(a.get("days") or 14)
+    days = _bounded(a,"days",14,1,365) if _commercial() else int(a.get("days") or 14)
     now = datetime.now()
     till = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
     hearings = [_clean({"when": c["next_hearing"], "case_id": c["id"], "number": c["number"], "court": c["court_name"],
@@ -228,11 +292,14 @@ def t_upcoming(db, a):
                   "legal_due": (r["legal_due"] if r["legal_due"] != r["due_date"] else None), "title": r["title"],
                   "case_id": r["case_id"], "number": r["number"], "court": r["court_name"], "client": r["client"],
                   "basis": r["basis"]}) for r in DL.open_deadlines(db, days)]
+    if _commercial():
+        dl=[{k:v for k,v in item.items() if k!="basis"} for item in dl[:200]]
+        hearings=hearings[:200]
     return {"period_days": days, "hearings": hearings, "deadlines": dl}
 
 
 def t_list_changes(db, a):
-    days = int(a.get("days") or 7)
+    days = _bounded(a,"days",7,1,365) if _commercial() else int(a.get("days") or 7)
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     q = ("SELECT changes.*, cases.number, cases.client, courts.name AS court_name FROM changes "
          "LEFT JOIN cases ON cases.id = changes.case_id LEFT JOIN courts ON courts.id = cases.court_id "
@@ -246,17 +313,27 @@ def t_list_changes(db, a):
         q += " AND COALESCE(changes.kind, '') NOT IN (" + ",".join("?" * len(SERVICE_KINDS)) + ")"
         params += list(SERVICE_KINDS)
     q += " ORDER BY changes.detected_at DESC LIMIT ?"
-    params.append(int(a.get("limit") or 200))
-    return {"changes": [_clean({"when": r["detected_at"], "kind": r["kind"], "text": r["description"],
-                                "case_id": r["case_id"], "number": r["number"], "court": r["court_name"],
-                                "client": r["client"]}) for r in db.conn.execute(q, params)]}
+    params.append(_bounded(a,"limit",200,1,200) if _commercial() else int(a.get("limit") or 200))
+    changes=[_clean({"when":r["detected_at"],"kind":r["kind"],
+                     "text":None if _commercial() else r["description"],"case_id":r["case_id"],
+                     "number":r["number"],"court":r["court_name"],"client":r["client"]})
+             for r in db.conn.execute(q,params)]
+    return dict(changes=changes,note=_LOCAL_REDACTION) if _commercial() else {"changes":changes}
 
 
 def t_read_act(db, a):
     r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
     if r is None:
         raise ValueError("судебный акт не найден")
-    if r["saved_path"] and not Path(r["saved_path"]).exists():
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        c=db.case(r["case_id"])
+        if c is None:
+            raise ValueError("Акт не связан с делом.")
+        if (a.get("case_id") or a.get("number")) and _find_case(db,a)["id"]!=c["id"]:
+            raise ValueError("Акт относится к другому делу.")
+        p=_require_case_document(db,{"case_id":c["id"],"path":r["saved_path"] or ""})
+    if not LIC.COMMERCIAL_BUILD and r["saved_path"] and not Path(r["saved_path"]).exists():
         from . import inbox as IB             # файл перенесён внутри папки дела — найти по имени
         if IB.relocate_acts(db):
             r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
@@ -268,14 +345,44 @@ def t_read_act(db, a):
 
 def t_case_files(db, a):
     c = _find_case(db, a)
-    root = _case_folder(c)
-    files = []
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        roots=_document_roots(db,c)
+        if not roots:
+            raise ValueError("Привяжите к делу отдельную папку материалов.")
+        files,seen=[],set()
+        examined=0
+        for root in roots:
+            for parent,dirs,names in os.walk(root,followlinks=False):
+                # Prevent a symlink/junction directory from broadening the walk.
+                dirs[:]=[name for name in dirs if _local_path(Path(parent)/name) is not None]
+                examined+=len(dirs)+len(names)
+                for name in names:
+                    if examined>5000 or len(files)>=500:
+                        break
+                    p=Path(parent)/name
+                    if p in seen or not _inside_case_folders(db,p,roots) or not p.is_file():
+                        continue
+                    st=p.stat()
+                    if st.st_size>40*1024*1024:
+                        continue
+                    seen.add(p)
+                    files.append({"path":str(p),"name":str(p.relative_to(root)),"size":st.st_size,
+                                  "modified":datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+                if examined>5000 or len(files)>=500:
+                    break
+            if examined>5000 or len(files)>=500:
+                break
+        return {"case_id":c["id"],"folder":str(roots[0]),"folders":[str(r) for r in roots],"files":files,
+                "limited":examined>5000 or len(files)>=500}
+    root=_read_case_folder(c)
+    files=[]
     for p in sorted(root.rglob("*")):
-        if p.is_file() and len(files) < 500:
-            st = p.stat()
-            files.append({"path": str(p), "name": str(p.relative_to(root)), "size": st.st_size,
-                          "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
-    return {"folder": str(root), "files": files}
+        if p.is_file() and len(files)<500:
+            st=p.stat()
+            files.append({"path":str(p),"name":str(p.relative_to(root)),"size":st.st_size,
+                          "modified":datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+    return {"folder":str(root),"files":files}
 
 
 def _own_folder(db, a):
@@ -344,30 +451,15 @@ def t_search_files(db, a):
     upd = fileindex.refresh(db, case_ids=ids, time_budget=budget)
     hits, engine, _ = docsearch.search_all(db, a["query"], folders, int(a.get("limit") or 20), time_budget=0)
     return {"query": a["query"], "results": hits, "engine": engine, "index": upd,
-            "hint": "полный текст найденного документа (включая распознанные сканы) - read_document"}
+            "hint": "текст найденного документа - read_document; сканы без текстового слоя требуют явного распознавания"}
 
 
 def t_read_document(db, a):
-    """Полный текст документа из папок дел постранично: из индекса «Поиск по документам» (сканы уже распознаны),
-    а если документа там ещё нет - извлечением из файла."""
-    from . import docsearch
-    p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
-        raise ValueError("читать можно только файлы документов из папок дел")
+    """Текст сохранённого файла постранично, без запуска векторного движка."""
+    p=_require_case_document(db,a)
     offset = max(0, int(a.get("offset") or 0))
     limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
-    if docsearch.setting_on(db) and docsearch.available():
-        try:
-            page = docsearch.read_document(p, offset, limit)
-            page["file"] = str(p)
-            page["note"] = ("текст сканов получен распознаванием (OCR) и может содержать ошибки - цитаты сверяйте "
-                            "с оригиналом")
-            return page
-        except Exception:
-            pass                                  # документа ещё нет в индексе - извлечь из файла
-    if not p.exists() or not p.is_file():
-        raise ValueError("файл не найден")
-    text = _text_of(p)
+    text = _text_or_index(db, p)
     page = text[offset:offset + limit]
     end = offset + len(page)
     return {"file": str(p), "offset": offset, "total_chars": len(text), "source": "file",
@@ -392,75 +484,252 @@ def _norm(p: Path) -> Path:
     return Path(os.path.normcase(str(p.resolve())))
 
 
-def _inside_case_folders(db, path: Path):
-    """Файл лежит в «Папке для дел» или в папке одного из дел (проверка по полному пути, а не по началу строки:
-    папка «Дела-2» не считается вложенной в «Дела»). Папка программы целиком не входит: там база с настройками
-    и профиль браузера со входом в Госуслуги; из неё доступна только папка файлов ГАС «Правосудие»."""
-    from .paths import app_dir, cases_root
-    roots = [cases_root(), app_dir() / "ГАС Правосудие"]     # ответы и файлы обращений ГАС «Правосудие»
+def _local_path(path):
+    """Absolute local path without traversal, UNC, ADS or symlink/junction redirection."""
+    try:
+        p=Path(path)
+        raw=str(p)
+        if not p.is_absolute() or raw.startswith(("\\\\","//")) or ".." in p.parts:
+            return None
+        if any(":" in part or "\x00" in part for part in p.parts[1:]):
+            return None
+        resolved=_norm(p)
+        # Do not silently follow an alias/junction even if its target is under
+        # another case root. Lexical and resolved ownership must agree.
+        if os.path.normcase(os.path.abspath(p))!=str(resolved):
+            return None
+        return resolved
+    except (OSError,ValueError,TypeError,RuntimeError):
+        return None
+
+
+def _commercial_root(path):
+    from .paths import app_dir,cases_root,documents_dir
+    from .product_scope import local_root
+    p=_local_path(path)
+    if p is None or not p.is_dir():
+        return None
+    home=_norm(app_dir())
+    case_base=_norm(cases_root())
+    personal_home=_norm(Path.home())
+    broad=[home,case_base,personal_home,_norm(documents_dir())]
+    broad += [personal_home/name for name in ("Documents","Desktop","Downloads","OneDrive",
+                                              "Документы","Рабочий стол","Загрузки")]
+    for key in ("OneDrive","OneDriveConsumer","OneDriveCommercial"):
+        if os.environ.get(key):
+            broad.append(_norm(Path(os.environ[key])))
+    if p in (home/"ГАС Правосудие",Path(p.anchor)) or any(_within(container,p) for container in broad):
+        return None
+    protected=[local_root()]
+    for key in ("SystemRoot","WINDIR","ProgramFiles","ProgramFiles(x86)","ProgramData","APPDATA","LOCALAPPDATA"):
+        if os.environ.get(key):
+            protected.append(Path(os.environ[key]))
+    if any(_within(p,_norm(root)) or _within(_norm(root),p) for root in protected):
+        return None
+    if _within(p,home) and not any(_within(p,home/subdir) for subdir in ("Дела","ГАС Правосудие")):
+        return None
+    return p
+
+
+def _commercial_case_roots(db,case=None):
+    """Build only real per-case roots. A shared container, missing link or
+    ancestor of a different case's folder is not a permission grant.
+    Identically linked folders can legitimately be shared by case instances.
+    """
+    rows=db.conn.execute("SELECT id,folder,client,number,uid FROM cases").fetchall()
+    links={}
+    for row in db.conn.execute("SELECT case_id,path FROM case_folders WHERE COALESCE(path,'')!=''"):
+        links.setdefault(row["case_id"],[]).append(row["path"])
+    candidates=[]
+    seen=set()
+    for c in rows:
+        names=links.get(c["id"],[])+([c["folder"]] if c["folder"] else [])
+        if not names:
+            # Standard generated per-case folder is valid if it already exists,
+            # never grant the entire cases root and never create folders here.
+            names=[_read_case_folder(c)]
+        for name in names:
+            root=_commercial_root(name)
+            if root is not None and (c["id"],root) not in seen:
+                candidates.append((c["id"],root))
+                seen.add((c["id"],root))
+    out=[]
+    for cid,root in candidates:
+        if case is not None and cid!=case["id"]:
+            continue
+        if any(other_cid!=cid and other!=root and _within(other,root)
+               for other_cid,other in candidates):
+            continue
+        if root not in out:
+            out.append(root)
+    return out
+
+
+def _document_roots(db,case=None):
+    from .paths import app_dir,cases_root
+    if _commercial():
+        return _commercial_case_roots(db,case)
+    roots=[cases_root(),app_dir()/"ГАС Правосудие"]
     for c in db.cases():
-        for fp in db.case_folder_paths(c["id"]):     # все папки дела (к делу можно привязать несколько)
+        for fp in db.case_folder_paths(c["id"]):
             if fp:
                 roots.append(Path(fp))
-    rp = _norm(path)
-    if rp.suffix.lower() in _DENY_SUFFIXES or any(part.lower() in ("гас-браузер", "резервные копии")
-                                                   for part in rp.parts):
+    return [_norm(r) for r in roots if str(r).strip()]
+
+
+def _inside_case_folders(db,path: Path,roots=None):
+    """A commercial document must match an actual case folder and safe type."""
+    from .paths import app_dir
+    roots=_document_roots(db) if roots is None else roots
+    if _commercial():
+        rp=_local_path(path)
+        if rp is None or rp.suffix.lower() not in {".pdf",".docx",".txt",".md",".rtf",".html",".htm"}:
+            return False
+        from .product_scope import local_root
+        home=_norm(app_dir())
+        if _within(rp,_norm(local_root())):
+            return False
+        if _within(rp,home) and not any(_within(rp,home/name) for name in ("Дела","ГАС Правосудие")):
+            return False
+        forbidden={"cookies","login data","local state","preferences","web data",
+                   "credentials","tokens","token","secrets","secret","passwords","password","config","settings",
+                   "пароли","пароль","секреты","секрет","учетные данные","токены","токен",
+                   ".git",".ssh",".gnupg",".aws",".azure",".config","browser","user data","profile","profiles"}
+        if any(part.lower() in forbidden for part in rp.parts) or rp.stem.lower() in forbidden:
+            return False
+        if re.search(r"(^|[\W_])(credentials?|passwords?|secrets?|tokens?|api[_-]?keys?|парол[ьи]|токен[ы]?)([\W_]|$)",rp.stem,re.I):
+            return False
+    else:
+        rp=_norm(path)
+    if rp.suffix.lower() in _DENY_SUFFIXES or any(part.lower() in ("гас-браузер","резервные копии") for part in rp.parts):
         return False
-    return any(_within(rp, _norm(r)) for r in roots if str(r).strip())
+    return any(_within(rp,r) for r in roots)
+
+
+def _require_case_document(db,a):
+    """The user's current document permission is necessary but not a
+    path-wide grant. Commercial callers must identify the case as well.
+    """
+    p=Path(a["path"])
+    roots=None
+    if _commercial():
+        c=_find_case(db,a)
+        roots=_document_roots(db,c)
+    if not _inside_case_folders(db,p,roots):
+        raise ValueError("читать можно только файлы документов из папок выбранного дела" if _commercial()
+                         else "читать можно только файлы документов из папок дел")
+    if not p.exists() or not p.is_file():
+        raise ValueError("файл не найден")
+    if _commercial():
+        st=p.stat()
+        if st.st_size>40*1024*1024:
+            raise ValueError("Файл превышает лимит внешнего MCP (40 МБ).")
+        # No automatic OneDrive hydration or access through multiply-linked
+        # files. Re-check file availability immediately before extraction.
+        if getattr(st,"st_nlink",1)>1 or getattr(st,"st_file_attributes",0)&(0x1000|0x40000|0x400000):
+            raise ValueError("Файл недоступен для внешнего MCP.")
+    return p
 
 
 def t_read_file(db, a):
-    p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # сначала граница, затем существование: не раскрывать чужие пути
-        raise ValueError("читать можно только файлы документов из папок дел")
-    if not p.exists() or not p.is_file():
-        raise ValueError("файл не найден")
-    return {"file": str(p), "text": _cut(_text_or_index(db, p))}
+    p=_require_case_document(db,a)
+    return {"file":str(p),"text":_cut(_text_or_index(db,p))}
 
 
-def _indexed_doc(db, a):
-    from . import docsearch
-    p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
-        raise ValueError("читать можно только файлы документов из папок дел")
-    if not (docsearch.setting_on(db) and docsearch.available()):
-        raise ValueError("оглавление строится компонентом «Поиск по документам», он не установлен - "
-                         "используйте read_document")
-    return docsearch, p
+def _document_for_outline(db, a):
+    """Извлечение только из разрешённого локального файла, без индексатора."""
+    p=_require_case_document(db,a)
+    return p,_text_or_index(db,p)
+
+
+def _local_outline(text):
+    """Приблизительное оглавление по видимым заголовкам исходного текста, без OCR/векторов.
+    Идентификатор содержит хеш текста, поэтому при изменении файла старый id не применяется.
+    Ни страницы, ни разделы, которых нет в исходном тексте, не выдумываются.
+    """
+    import hashlib
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
+    marks = []
+    pos = 0
+    capped = False
+    for line in text.splitlines(keepends=True):
+        title = line.strip()
+        level = 0
+        if title and len(title) <= 180:
+            md = re.fullmatch(r"(#{1,6})\s+(.+)", title)
+            if md:
+                level = min(3, len(md.group(1)))
+                title = md.group(2)
+            elif re.fullmatch(r"(РЕШЕНИЕ|ОПРЕДЕЛЕНИЕ|ПОСТАНОВЛЕНИЕ|ПРИГОВОР|СУДЕБНЫЙ ПРИКАЗ)(?:\s*:)?", title,
+                              flags=re.I):
+                level = 1
+            elif re.fullmatch(r"(УСТАНОВИЛ(?:А)?|РЕШИЛ(?:А)?|ОПРЕДЕЛИЛ(?:А)?|ПОСТАНОВИЛ(?:А)?)(?:\s*:)?",
+                              title, flags=re.I):
+                level = 2
+            elif re.match(r"^(РАЗДЕЛ|ГЛАВА|ЧАСТЬ)\s+[\dIVXLCDM]+(?:[.\s]|$)", title, flags=re.I):
+                level = 1
+            elif re.match(r"^Статья\s+\d+(?:\.\d+)*(?:[.\s]|$)", title, flags=re.I):
+                level = 2
+            elif re.match(r"^\d+(?:\.\d+)*\.\s+\S", title):
+                level = min(3, 1 + title.partition(" ")[0].count("."))
+        if level:
+            if len(marks) >= 500:
+                capped = True
+                break
+            marks.append((pos, level, title))
+        pos += len(line)
+    if not marks or marks[0][0] > 0:
+        marks.insert(0, (0, 1, "Начало документа" if marks else "Документ"))
+    sections = []
+    for i, (start, level, title) in enumerate(marks):
+        # Секция включает свои подразделы, но не следующую секцию того же или более высокого уровня.
+        end = next((other[0] for other in marks[i + 1:] if other[1] <= level), len(text))
+        sections.append({"id": f"{digest}:{start}", "level": level, "title": title, "pages": None,
+                         "start": start, "end": end, "chars": end - start,
+                         "preview": text[start:min(end, start + 180)]})
+    if capped:
+        # Не приписывать последнему разделу всё содержимое после необработанного заголовка.
+        for section in sections:
+            if section["end"] > pos:
+                section["end"] = pos
+                section["chars"] = pos - section["start"]
+                section["preview"] = text[section["start"]:min(pos, section["start"] + 180)]
+    return sections, capped
 
 
 def t_document_outline(db, a):
-    docsearch, p = _indexed_doc(db, a)
-    out = docsearch.outline(p, a.get("max_level") or 3)
-    out["file"] = str(p)
-    return out
+    p, text = _document_for_outline(db, a)
+    sections, capped = _local_outline(text)
+    max_level = max(1, min(int(a.get("max_level") or 3), 3))
+    return {"file": str(p), "source": "file", "sections": [s for s in sections if s["level"] <= max_level],
+            "truncated": capped, "note": "оглавление по текстовым заголовкам; номера страниц недоступны"}
 
 
 def t_read_section(db, a):
-    docsearch, p = _indexed_doc(db, a)
-    out = docsearch.read_section(p, a["section"], a.get("offset") or 0, a.get("max_chars") or 30000)
-    out["file"] = str(p)
-    return out
+    p, text = _document_for_outline(db, a)
+    sections, _capped = _local_outline(text)
+    section = next((s for s in sections if s["id"] == a["section"]), None)
+    if section is None:
+        raise ValueError("раздел не найден или файл изменился — вызовите document_outline заново")
+    body = text[section["start"]:section["end"]]
+    offset = max(0, int(a.get("offset") or 0))
+    limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
+    page = body[offset:offset + limit]
+    end = offset + len(page)
+    return {"file": str(p), "source": "file", "section": section, "offset": offset,
+            "total_chars": len(body), "next_offset": end if end < len(body) else None,
+            "truncated": end < len(body), "text": page}
 
 
 def _text_or_index(db, path: Path):
-    """Текст файла; для сканов и изображений, где текста нет, - распознанный текст из «Поиска по документам»."""
+    """Обычное чтение текста. Не запускает векторный поиск даже для скана."""
     try:
         text = _text_of(path)
     except ValueError:
         text = ""
-    if len((text or "").strip()) >= 40:
-        return text
-    from . import docsearch
-    if docsearch.setting_on(db) and docsearch.available():
-        try:
-            page = docsearch.read_document(path, 0, MAX_TEXT)
-            if (page.get("text") or "").strip():
-                return page["text"] + ("\n\n[распознанный текст скана (OCR) - цитаты сверяйте с оригиналом]")
-        except Exception:
-            pass
-    if not text:
-        raise ValueError(f"текст из файлов {path.suffix.lower() or 'без расширения'} не извлекается")
+    if not (text or "").strip():
+        raise ValueError("текст из файла не извлекается; для сканов без текстового слоя "
+                         "откройте векторный поиск и распознавание вручную в CourtMonitor")
     return text
 
 
@@ -479,8 +748,8 @@ def t_list_gas_appeals(db, a):
                            "kind": r["kind"], "status": r["status"], "case_id": r["case_id"],
                            "registry_case_number": (reg["number"] or "").split("~")[0].strip() if reg else None,
                            "linked_manually": bool(r["case_manual"]) or None}))
-    lim = int(a.get("limit") or 100)
-    return {"total": len(out), "appeals": out[:lim]}
+    lim=_bounded(a,"limit",100,1,100) if _commercial() else int(a.get("limit") or 100)
+    return {"total":len(out),"appeals":out[:lim]}
 
 
 def t_link_appeal(db, a):
@@ -499,16 +768,18 @@ def t_link_appeal(db, a):
 def t_list_mos_lk(db, a):
     kind = "access" if (a.get("kind") or "docs").startswith("acc") else "doc"
     rows = db.conn.execute("SELECT * FROM mos_lk WHERE kind = ? ORDER BY filed DESC, id DESC", (kind,)).fetchall()
-    out = [_clean({"number": r["number"], "filed": r["filed"], "court": r["court"], "party": r["party"],
-                   "case_number": r["case_number"], "status": r["status"], "comment": r["comment"], "case_id": r["case_id"]})
-           for r in rows]
-    return {"kind": "ходатайства об ознакомлении" if kind == "access" else "поданные документы",
-            "total": len(out), "items": out[:int(a.get("limit") or 100)]}
+    out=[_clean({"number":r["number"],"filed":r["filed"],"court":r["court"],
+                 "party":None if _commercial() else r["party"],"case_number":r["case_number"],
+                 "status":r["status"],"comment":None if _commercial() else r["comment"],"case_id":r["case_id"]})
+         for r in rows]
+    lim=_bounded(a,"limit",100,1,100) if _commercial() else int(a.get("limit") or 100)
+    return {"kind":"ходатайства об ознакомлении" if kind=="access" else "поданные документы",
+            "total":len(out),"items":out[:lim]}
 
 
 def t_find_court(db, a):
     q = (a.get("query") or "").lower().replace("ё", "е")
-    out = [_clean({"court_id": c["id"], "name": c["name"], "region": c["region"], "site": c["url"], "platform": c["platform"]})
+    out = [_clean({"court_id": c["id"], "name": c["name"], "region": c["region"], "site": _public_link(c["url"]) if _commercial() else c["url"], "platform": c["platform"]})
            for c in db.courts() if q in (c["name"] or "").lower().replace("ё", "е")]
     return {"courts": out[:50]}
 
@@ -606,7 +877,13 @@ def t_save_brief(db, a):
 
 def _writs_of(db, c):
     from . import writs as WR
-    st = WR.state(db, c)
+    st=WR.state(db,c)
+    if _commercial():
+        return _clean({"state":st["title"],"entered_into_force":st["force"],"immediate_execution":st["immediate"],
+                       "template":st["template"],"records":[_clean({"writ_id":r["id"],
+                           "kind":WR.KINDS.get(r["kind"],r["kind"]),"requested":r["requested"],"issued":r["issued"],
+                           "sent":r["sent"],"received":r["received"]}) for r in WR.requests(db,c["id"])[:200]],
+                       "privacy_note":_LOCAL_REDACTION})
     return _clean({"state": st["title"] or None, "detail": st["detail"] or None, "entered_into_force": st["force"] or None,
                    "immediate_execution": st["immediate"] or None, "template": st["template"],
                    "records": [_clean({"writ_id": r["id"], "kind": WR.KINDS.get(r["kind"], r["kind"]), "source": r["source"],
@@ -620,12 +897,15 @@ def t_writs(db, a):
     from . import writs as WR
     if a.get("case_id") or a.get("number"):
         c = _find_case(db, a)
-        WR.refresh_case(db, c)
-        return dict(_writs_of(db, c), case_id=c["id"], number=c["number"])
-    WR.refresh_all(db)
+        if not _commercial():
+            WR.refresh_case(db,c)
+        return dict(_writs_of(db,c),case_id=c["id"],number=c["number"])
+    if not _commercial():
+        WR.refresh_all(db)
+    overview=WR.overview(db)
     return {"items": [_clean({"case_id": c["id"], "number": c["number"], "client": c["client"], "court": c["court_name"],
-                              "state": st["title"], "detail": st["detail"], "days": st["days"], "template": st["template"]})
-                      for c, st in WR.overview(db)],
+                              "state": st["title"], "detail": None if _commercial() else st["detail"], "days": st["days"], "template": st["template"]})
+                      for c, st in (overview[:200] if _commercial() else overview)],
             "note": "delayed — заявление подано, лист не выдан дольше 10 дней (ориентир): обращение по шаблону «Не выдан "
                     "исполнительный лист»; не запрошен — акт вступил в силу, учтённого заявления нет: шаблон «Заявление о "
                     "выдаче исполнительного листа». Листы на госпошлину в бюджет не считаются выдачей взыскателю."}
@@ -652,6 +932,27 @@ def t_set_writ(db, a):
 def t_case_parties(db, a):
     from . import case_parties as P
     c = _find_case(db, a)
+    if _commercial():
+        if a.get("import_from_site") not in (False,None):
+            raise ValueError("Импорт участников через MCP недоступен.")
+        # Explicit SQL columns: never SELECT * or migrate schemas in the read-only
+        # connector. Sensitive values are used locally only for missing/format checks.
+        fields=("id","role","kind","is_client","last_name","first_name","middle_name","org_name",
+                "birth_date","birth_place","reg_address","legal_address","stay_address","post_address",
+                "work_place","inn","snils","passport","passport_issued","ogrnip","ogrn","driver_license",
+                "vehicle_cert","phone","email","power_of_attorney")
+        before=_bounded(a,"after_party_id",0,0,2**63-1)
+        limit=_bounded(a,"limit",50,1,100)
+        rows=db.conn.execute("SELECT "+",".join(fields)+" FROM case_parties WHERE case_id=? AND id>? ORDER BY id LIMIT ?",
+                             (c["id"],before,limit+1)).fetchall()
+        parts=[_clean({"party_id":p["id"],"role":p["role"] if p["role"] in P.ROLES else "Иное",
+                       "kind":p["kind"] if p["kind"] in P.KINDS else "person","is_client":bool(p["is_client"]),
+                       "name":P.display_name(p),"missing_required":P.missing(p,c["category"] or ""),
+                       "problems":P.problems(p)}) for p in rows[:limit]]
+        return {"case_id":c["id"],"court":c["court_name"],"parties":parts,
+                "next_after_party_id":rows[limit-1]["id"] if len(rows)>limit else None,
+                "note":"ФИО/наименование, роль и проверка заполненности. Паспорт, идентификаторы, адреса, контакты, "
+                       "доверенности и примечания не передаются внешнему MCP. Их заполнение остаётся локальной операцией."}
     if a.get("import_from_site"):
         P.import_from_case(db, c)
     cat = c["category"] or ""
@@ -677,7 +978,18 @@ def t_set_party(db, a):
 
 def t_get_sums(db, a):
     from . import sums
-    return sums.get_sums(db, _find_case(db, a))
+    value=sums.get_sums(db,_find_case(db,a))
+    if not _commercial():
+        return value
+    allowed=("case_id","number","totals","totals_date","calc_date","totals_on_calc_date","totals_by_status","received_totals","kinds")
+    out={k:value[k] for k in allowed if k in value}
+    row_keys=("row_id","kind","kind_key","status","amount","amount_today","period_from","period_to",
+              "daily_increment","increment_unit","included_in_total","paid_on")
+    receipt_keys=("receipt_id","date","amount")
+    out["rows"]=[{k:r[k] for k in row_keys if k in r} for r in value.get("rows",[])[:200]]
+    out["received"]=[{k:r[k] for k in receipt_keys if k in r} for r in value.get("received",[])[:200]]
+    out["note"]=_LOCAL_REDACTION
+    return out
 
 
 def t_set_sums(db, a):
@@ -702,13 +1014,15 @@ def t_calc236(db, a):
 def t_hearing_plan(db, a):
     from . import plan as PL
     if a.get("case_id") or a.get("number"):
-        c = _find_case(db, a)
-        return {"case_id": c["id"], "number": c["number"], "next_hearing": PL.fmt(c["next_hearing"]),
-                "items": [PL.as_dict(r) for r in PL.items(db, c["id"], include_done=not a.get("open_only"))],
-                "kinds": PL.KINDS}
-    return {"cases": [{"case_id": c["id"], "number": c["number"], "client": c["client"], "court": c["court_name"],
-                       "hearing": PL.fmt(c["next_hearing"]), "items": [PL.as_dict(r) for r in rows]}
-                      for c, rows in PL.upcoming(db, int(a.get("days") or 7))], "kinds": PL.KINDS}
+        c=_find_case(db,a)
+        rows=PL.items(db,c["id"],include_done=not a.get("open_only"))
+        return {"case_id":c["id"],"number":c["number"],"next_hearing":PL.fmt(c["next_hearing"]),
+                "items":[_plan_view(PL,r) for r in (rows[:200] if _commercial() else rows)],"kinds":PL.KINDS}
+    days=_bounded(a,"days",7,1,365) if _commercial() else int(a.get("days") or 7)
+    cases=PL.upcoming(db,days)
+    return {"cases":[{"case_id":c["id"],"number":c["number"],"client":c["client"],"court":c["court_name"],
+                       "hearing":PL.fmt(c["next_hearing"]),"items":[_plan_view(PL,r) for r in (rows[:200] if _commercial() else rows)]}
+                      for c,rows in (cases[:200] if _commercial() else cases)],"kinds":PL.KINDS}
 
 
 def t_set_hearing_plan(db, a):
@@ -1077,14 +1391,12 @@ TOOLS = [
                      "(case_id/number) или по всем привязанным папкам действующих дел. Перед поиском индекс "
                      "обновляется (time_budget, с).", _s(dict(CASE, query=S, limit=I, time_budget=I), ["query"]),
      t_search_files, True),
-    ("read_document", "Полный текст документа из папки дела постранично (offset, max_chars до 100000): для сканов - "
-                      "уже распознанный текст из индекса «Поиск по документам», без повторного распознавания. Для "
-                      "анализа дела найдите документы (search_files) и читайте их целиком; цитаты из сканов сверяйте "
-                      "с оригиналом.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
-    ("document_outline", "Оглавление документа из папки дела: части судебного акта (РЕШЕНИЕ, УСТАНОВИЛ, РЕШИЛ), главы "
-                         "и статьи, пункты договора, заголовки, страницы - с id, страницами, размером и началом текста "
-                         "раздела. Для длинных документов (тома дела, заключения, кодексы): сначала оглавление, затем "
-                         "read_section нужных разделов. max_level 1-3.",
+    ("read_document", "Текст локального файла постранично (offset, max_chars до 100000), без запуска векторного "
+                      "поиска/OCR. Для сканов без текстового слоя требуется ручное распознавание. Для анализа дела "
+                      "найдите документы (search_files) и читайте их целиком.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
+    ("document_outline", "Приблизительное оглавление документа по текстовым заголовкам без векторного движка: "
+                         "части судебного акта, главы, статьи, нумерованные разделы. Для длинных документов сначала "
+                         "оглавление, затем read_section нужных разделов. max_level 1-3; номера страниц недоступны.",
      _s({"path": S, "max_level": I}, ["path"]), t_document_outline, True),
     ("read_section", "Текст раздела документа по id из document_outline (вместе с подразделами), постранично "
                      "(offset, max_chars).", _s({"path": S, "section": S, "offset": I, "max_chars": I},
@@ -1253,12 +1565,45 @@ TOOLS = [
 HANDLERS = {name: fn for name, _d, _s2, fn, _ro in TOOLS}
 
 
+def _visible_tools(tools):
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        return tools
+    from .mcp_policy import CATALOG
+    return [t for t in tools if t[0] in CATALOG]
+
+
+def _tool_entry(tool):
+    name,desc,schema,_fn,ro=tool
+    if _commercial():
+        schema={**schema,"properties":dict(schema.get("properties",{}))}
+        if name in ("case_parties","list_changes"):
+            field="import_from_site" if name=="case_parties" else "technical"
+            schema["properties"].pop(field,None)
+            if name=="case_parties":
+                schema["properties"].update(after_party_id=I,limit=I)
+                schema["anyOf"]=[{"required":["case_id"]},{"required":["number"]}]
+                desc="Участники выбранного дела: имя, роль, тип, проверка заполненности. Без паспорта, адресов, идентификаторов и контактов."
+            else:
+                desc="Журнал дат и видов изменений по делам, без приватных текстов и технических записей."
+        if name in ("read_file","read_document","document_outline","read_section"):
+            schema["properties"].update(CASE)
+            schema["anyOf"]=[{"required":["case_id"]},{"required":["number"]}]
+            desc+=" В коммерческой версии обязательно укажите case_id или number выбранного дела."
+        if name=="read_act":
+            schema["properties"].update(CASE)
+            desc+=" Акт должен быть связан с делом и находиться в разрешённой папке этого дела."
+        if name=="get_case":
+            desc+=" Закрытые реквизиты, свободные примечания, внутренние пути и технические данные не выводятся."
+        if name=="case_files":
+            schema["anyOf"]=[{"required":["case_id"]},{"required":["number"]}]
+            desc+=" Только реальные папки выбранного дела. Для чтения передайте case_id и полученный путь."
+    return {"name":name,"description":desc,"inputSchema":schema,
+             "annotations":{"readOnlyHint":ro,"destructiveHint":False,"openWorldHint":not ro}}
+
+
 def tools_list():
-    out = []
-    for name, desc, schema, _fn, ro in TOOLS:
-        out.append({"name": name, "description": desc, "inputSchema": schema,
-                    "annotations": {"readOnlyHint": ro, "destructiveHint": False, "openWorldHint": not ro}})
-    return out
+    return [_tool_entry(tool) for tool in _visible_tools(TOOLS)]
 
 
 # ---------------------------------------------------------------- протокол
@@ -1270,17 +1615,26 @@ class Server:
         self.handlers = {n: fn for n, _d, _s2, fn, _ro in tools}
 
     def tools_list(self):
-        return [{"name": n, "description": d, "inputSchema": sch,
-                 "annotations": {"readOnlyHint": ro, "destructiveHint": False, "openWorldHint": not ro}}
-                for n, d, sch, _fn, ro in self.tools]
+        return [_tool_entry(t) for t in _visible_tools(self.tools)]
 
 
 COURT = Server(SERVER_NAME, "Мониторинг судебных дел", INSTRUCTIONS, TOOLS)
 
 
+def _commercial():
+    from . import license as LIC
+    return LIC.COMMERCIAL_BUILD
+
+
+def _denied(mid,message):
+    return {"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":message}],"isError":True}}
+
+
 def handle(msg, db_factory=_db, srv=None):
     """Обработка одного сообщения JSON-RPC; возвращает ответ или None (для уведомлений)."""
     srv = srv or COURT
+    if not isinstance(msg,dict):
+        return {"jsonrpc":"2.0","id":None,"error":{"code":-32600,"message":"Некорректный запрос."}}
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if mid is None:
         return None                      # уведомления (notifications/initialized и др.) ответа не требуют
@@ -1291,7 +1645,9 @@ def handle(msg, db_factory=_db, srv=None):
                 "protocolVersion": params.get("protocolVersion") or PROTOCOL,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": srv.name, "title": srv.title, "version": __version__},
-                "instructions": srv.instructions}}
+                "instructions": ("Коммерческий MCP: только разрешённое пользователем чтение. "
+                                 "Изменения, произвольные API-вызовы и заполнение форм недоступны."
+                                 if _commercial() else srv.instructions)}}
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
@@ -1300,22 +1656,53 @@ def handle(msg, db_factory=_db, srv=None):
             return {"jsonrpc": "2.0", "id": mid, "result": {method.split("/")[0]: []}}
         if method == "tools/call":
             name = params.get("name")
-            fn = srv.handlers.get(name)
+            fn = srv.handlers.get(name) if isinstance(name,str) else None
             if fn is None:
-                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"неизвестный инструмент {name}"}}
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message":
+                        "неизвестный инструмент" if _commercial() else f"неизвестный инструмент {name}"}}
             try:
                 db = db_factory()
-                result = fn(db, params.get("arguments") or {})
+                # Общий вход для всех трёх MCP-коннекторов. Наличие процесса,
+                # ранее открытого окна или tools/list не даёт права вызвать инструмент.
+                from . import license as LIC
+                if LIC.COMMERCIAL_BUILD or hasattr(db, "get_setting"):
+                    try:
+                        allowed = LIC.background_allowed(db)
+                    except Exception:
+                        allowed = False
+                    if not allowed:
+                        return {"jsonrpc": "2.0", "id": mid, "result": {
+                            "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
+                            "isError": True}}
+                try:
+                    with LIC.paid_operation(db):
+                        args=params.get("arguments",{})
+                        if LIC.COMMERCIAL_BUILD:
+                            from . import mcp_policy as policy
+                            if not policy.allowed(db,name,args):
+                                return _denied(mid,"Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.")
+                            with policy.readonly(db):
+                                result=fn(db,args)
+                        else:
+                            result = fn(db, args or {})
+                except LIC.LicenseDenied:
+                    return {"jsonrpc": "2.0", "id": mid, "result": {
+                        "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
+                        "isError": True}}
                 text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
                                                                "isError": False}}
             except Exception as ex:  # noqa — ошибка инструмента сообщается модели, сервер продолжает работу
+                if _commercial():
+                    _log("MCP: ошибка разрешённого инструмента.")
+                    return _denied(mid,"Не удалось выполнить запрос MCP. Проверьте состояние программы.")
                 _log(f"{name}: {traceback.format_exc()}")
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"Ошибка: {ex}"}],
                                                                "isError": True}}
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"метод {method} не поддерживается"}}
     except Exception as ex:  # noqa
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(ex)}}
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603,
+                "message":"Некорректный запрос MCP." if _commercial() else str(ex)}}
 
 
 # Журнал сервера: у каждого коннектора свой файл (их одновременно запускает Claude Desktop), файл не держится
@@ -1570,7 +1957,11 @@ def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
         t0 = time.time()
         out = handle(msg, db_factory, srv)
         if msg.get("method") == "tools/call":
-            _log(f"{(msg.get('params') or {}).get('name')}: {time.time() - t0:.1f} с"
+            label=(msg.get('params') or {}).get('name')
+            if _commercial():
+                from .mcp_policy import CATALOG
+                label=label if isinstance(label,str) and label in CATALOG else "unknown"
+            _log(f"{label}: {time.time() - t0:.1f} с"
                  + (" (ошибка)" if out and (out.get("error") or (out.get("result") or {}).get("isError")) else ""))
         write(out)
 

@@ -1,13 +1,17 @@
 """Окно «Стороны спора»: сведения об участниках дела для искового заявления и форм подачи документов."""
 from pathlib import Path
+from collections import Counter
+from html import escape
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter,
-                               QVBoxLayout, QWidget)
+                               QVBoxLayout, QWidget, QTabWidget)
 
 from . import case_parties as P
+from . import arb_participants as AP
+from .ui_participants import SiteParticipantsWidget
 
 LEVEL_TITLES = {"закон": "ст. 131 ГПК РФ", "если известно": "ст. 131 ГПК РФ — если известно", "формы": "формы подачи",
                 "примечание": ""}
@@ -22,14 +26,27 @@ class PartiesWindow(QDialog):
         self.setWindowTitle(f"Стороны спора — № {num}")
         self.current = None
         self._dirty = False
+        self._client_confirmed = False
 
-        head = QLabel(f"<b>Дело № {num}</b> · {(self.c['court_name'] or '') if self.c else ''}<br>"
+        head = QLabel(f"<b>Дело № {escape(num)}</b> · {escape((self.c['court_name'] or '') if self.c else '')}<br>"
                       "Сведения об участниках — для искового заявления (ст. 131 ГПК РФ) и для форм подачи документов "
-                      "в личном кабинете mos-gorsud.ru и в ГАС «Правосудие». Вносите только достоверные сведения.")
+                      "в личном кабинете mos-gorsud.ru и в ГАС «Правосудие». Опубликованные сведения отдельно; "
+                      "доверителя всегда выбирает пользователь.")
         head.setWordWrap(True)
+        head.setProperty("boundedInfo", True)
 
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self._select)
+        self.role_filter = QComboBox()
+        self.role_filter.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.role_filter.setMinimumContentsLength(12)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("ФИО, организация, ИНН или ID")
+        self.local_status = QLabel("")
+        self.local_status.setTextFormat(Qt.PlainText)
+        self.local_status.setWordWrap(True)
+        self.local_status.setProperty("boundedInfo", True)
+        self._rows = []
         b_add = QPushButton("Добавить ▾")
         menu = QMenu(b_add)
         for role in P.ROLES:
@@ -38,8 +55,13 @@ class PartiesWindow(QDialog):
         b_del = QPushButton("Удалить"); b_del.setProperty("class", "danger"); b_del.clicked.connect(self.delete)
         b_imp = QPushButton("Из сведений суда"); b_imp.clicked.connect(self.import_site)
         lb = QHBoxLayout(); lb.addWidget(b_add); lb.addWidget(b_del); lb.addWidget(b_imp)
-        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(self.list, 1); ll.addLayout(lb)
+        local = QWidget(); ll = QVBoxLayout(local); ll.setContentsMargins(0, 0, 0, 0)
+        filters = QHBoxLayout(); filters.addWidget(self.role_filter); filters.addWidget(self.search, 1)
+        ll.addLayout(filters); ll.addWidget(self.list, 1); ll.addWidget(self.local_status); ll.addLayout(lb)
+        self.site = SiteParticipantsWidget()
+        left = QTabWidget(); left.addTab(local, "Локальные реквизиты"); left.addTab(self.site, "Сведения суда")
+        self.role_filter.currentIndexChanged.connect(self._filter_changed)
+        self.search.textChanged.connect(self._filter_changed)
 
         # форма
         self.role = QComboBox(); self.role.addItems(P.ROLES); self.role.setEditable(True)
@@ -61,7 +83,7 @@ class PartiesWindow(QDialog):
             self.form.addRow(label + ":", e)
         self.role.currentTextChanged.connect(self._changed)
         self.kind.currentIndexChanged.connect(self._kind_changed)
-        self.client.toggled.connect(self._changed)
+        self.client.toggled.connect(self._client_changed)
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(form)
         self.check = QLabel(); self.check.setWordWrap(True); self.check.setTextFormat(Qt.RichText)
         self.check.setAlignment(Qt.AlignTop | Qt.AlignLeft)
@@ -82,7 +104,9 @@ class PartiesWindow(QDialog):
         bl.addStretch(); bl.addWidget(b_close)
         lay = QVBoxLayout(self)
         lay.addWidget(head); lay.addWidget(split, 1); lay.addLayout(bl)
-        self.resize(1100, 720)
+        from .ui_common import wrap_rows, fit_to_screen
+        wrap_rows(self, min_width=300)
+        fit_to_screen(self, 1100, 720)
         self._loading = False
         self.reload()
         if self.list.count() == 0 and self.c is not None and (self.c["parties"] or "").strip():
@@ -91,30 +115,68 @@ class PartiesWindow(QDialog):
 
     # ---------- список ----------
     def reload(self, select=None):
+        self._rows = P.items(self.db, self.case_id)
+        self.c = self.db.case(self.case_id)
+        self.site.set_rows(P.site_rows(self.c) if self.c is not None else [], AP.snapshot_note(self.c) if self.c is not None else "")
+        selected_role = self.role_filter.currentData()
+        self.role_filter.blockSignals(True)
+        self.role_filter.clear(); self.role_filter.addItem(f"Все роли ({len(self._rows)})", "")
+        for role, count in sorted(Counter(p["role"] or "Иное" for p in self._rows).items()):
+            self.role_filter.addItem(f"{role} ({count})", role)
+        self.role_filter.setCurrentIndex(max(0, self.role_filter.findData(selected_role)))
+        self.role_filter.blockSignals(False)
+        self._draw(select)
+
+    def _filter_changed(self, *_):
+        if self._loading:
+            return
+        if self._dirty and self.current is not None:
+            self.save(quiet=True)
+        else:
+            self._draw()
+
+    def _draw(self, select=None):
         self._loading = True
+        self.list.setUpdatesEnabled(False)
         self.list.clear()
         cat = (self.c["category"] if self.c else "") or ""
-        for p in P.items(self.db, self.case_id):
+        role, query = self.role_filter.currentData() or "", self.search.text()
+        duplicates = Counter((p["role"], AP.identity_text(P.display_name(p))) for p in self._rows)
+        visible = []
+        for p in self._rows:
+            if not P.matches_filter(p, query, role):
+                continue
+            visible.append(p)
             miss = P.missing(p, cat)
             bad = P.problems(p)
             mark = "⚠ " if bad else ("● " if miss else "✓ ")
-            it = QListWidgetItem(f"{mark}{p['role'] or 'Участник'}: {P.display_name(p) or '(не заполнено)'}"
+            name = P.display_name(p) or "(не заполнено)"
+            extra = f" · ИНН {p['inn']}" if p["inn"] else ""
+            if duplicates[(p["role"], AP.identity_text(P.display_name(p)))] > 1:
+                extra += f" · запись № {p['id']}"
+            it = QListWidgetItem(f"{mark}{p['role'] or 'Участник'}: {name}{extra}"
                                  + (" — доверитель" if p["is_client"] else ""))
             it.setData(Qt.UserRole, p["id"])
             it.setForeground(QBrush(QColor("#B42318" if bad else "#B54708" if miss else "#067647")))
-            it.setToolTip("Не хватает: " + ", ".join(miss) if miss else "Обязательные сведения заполнены")
+            tip = "Не хватает: " + ", ".join(miss) if miss else "Обязательные сведения заполнены"
+            if p["is_client"] and p["source"] == "сайт суда":
+                tip += "\\nСтарая отметка доверителя не подтверждена: снимите и установите её вручную."
+            it.setToolTip(tip)
             self.list.addItem(it)
-        self._loading = False
-        target = select or self.current
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == target:
-                self.list.setCurrentRow(i); break
+        self.local_status.setText(f"Записей: {len(visible)} из {len(self._rows)}. Одноимённые лица не объединяются.")
+        target = select if select is not None else self.current
+        selected = next((i for i, p in enumerate(visible) if p["id"] == target), None)
+        if selected is None and visible and not role and not query.strip():
+            selected = 0
+        if selected is not None:
+            self.list.setCurrentRow(selected)
+            self.current = visible[selected]["id"]
+            self._fill(visible[selected])
         else:
-            if self.list.count():
-                self.list.setCurrentRow(0)
-            else:
-                self.current = None
-                self._fill(None)
+            self.current = None
+            self._fill(None)
+        self.list.setUpdatesEnabled(True)
+        self._loading = False
 
     def _select(self, item, prev):
         if self._loading:
@@ -136,6 +198,7 @@ class PartiesWindow(QDialog):
             e.setText(p.get(k) or "")
         self._loading = False
         self._dirty = False
+        self._client_confirmed = False
         self._kind_changed(refresh=False)
         self._show_check(p)
 
@@ -148,6 +211,11 @@ class PartiesWindow(QDialog):
             if lab is not None:
                 lab.setVisible(vis)
         if refresh:
+            self._changed()
+
+    def _client_changed(self, *_a):
+        if not self._loading:
+            self._client_confirmed = True
             self._changed()
 
     def _changed(self, *_a):
@@ -192,6 +260,10 @@ class PartiesWindow(QDialog):
             data.update(post_address=self.db.get_setting("rep_address", ""), phone=self.db.get_setting("rep_phone", ""),
                         email=self.db.get_setting("rep_email", ""))
         pid = P.save(self.db, self.case_id, data)
+        # Новая запись должна стать доступна даже при активном фильтре другой роли.
+        self._loading = True
+        self.role_filter.setCurrentIndex(0); self.search.clear()
+        self._loading = False
         self.current = pid
         self.reload(select=pid)
 
@@ -199,7 +271,7 @@ class PartiesWindow(QDialog):
         if self.current is None:
             return
         v = self._values()
-        P.save(self.db, self.case_id, v, pid=self.current)
+        P.save(self.db, self.case_id, v, pid=self.current, confirmed_client=self._client_confirmed)
         self._dirty = False
         if select is not None:
             self.current = select
@@ -224,7 +296,9 @@ class PartiesWindow(QDialog):
         n = P.import_from_case(self.db, self.db.case(self.case_id))
         self.reload()
         QMessageBox.information(self, "Стороны спора", f"Добавлено участников из сведений суда: {n}."
-                                + ("" if n else " Все участники из карточки уже есть в списке или сведения скрыты на сайте."))
+                                + ("" if n else " Все строки уже импортированы или сведения скрыты на сайте.")
+                                + "\\nРанее внесённые реквизиты не объединяются по имени и не перезаписываются. "
+                                  "Доверителя отметьте вручную.")
 
     def copy_one(self):
         if self.current is None:
@@ -260,9 +334,18 @@ class PartiesWindow(QDialog):
         if self._dirty:
             self.save(quiet=True)
         c = self.db.case(self.case_id)
-        app = P.mos_applicant(self.db, c)
+        party = P.get(self.db, self.current) if self.current is not None else None
+        if party is None or party["case_id"] != self.case_id or not P.display_name(party):
+            QMessageBox.information(self, "mos-gorsud.ru", "Выберите конкретного участника, который подаёт документ."); return
+        # Даже если текущая строка была выбрана по умолчанию, пользователь явно подтверждает лицо.
+        inn = f", ИНН {party['inn']}" if party["inn"] else ""
+        if QMessageBox.question(self, "Проверьте заявителя",
+                                f"Заполнить форму от имени: {party['role']} — {P.display_name(party)}{inn} "
+                                f"(запись № {party['id']})?") != QMessageBox.Yes:
+            return
+        app = P.mos_applicant(self.db, c, party_id=party["id"])
         if app is None:
-            QMessageBox.information(self, "mos-gorsud.ru", "Отметьте доверителя (или добавьте истца / заявителя)."); return
+            return
         from . import mosforms as F
         from .gas import port_of
         try:

@@ -241,6 +241,12 @@ def _request_id():
     g.relay_request_id = uuid.uuid4().hex
 
 
+@bp.after_request
+def no_cache(response):
+    response.headers["Cache-Control"]="no-store"
+    return response
+
+
 @bp.errorhandler(RelayApiError)
 def _api_error(exc):
     response = jsonify({
@@ -319,10 +325,13 @@ def _query_int(name, default, maximum=None):
     return value
 
 
-def _json_body():
+def _json_body(personal=False):
     if not request.is_json:
         raise RelayApiError(415, "unsupported_media_type", "Ожидалось тело application/json.")
     limit = int(_config("SYNC_MAX_BODY_BYTES", MAX_BODY_BYTES))
+    if personal:
+        limit=min(limit,6*MIB)
+        request.max_content_length=limit
     if request.content_length is not None and request.content_length > limit:
         raise RelayApiError(413, "payload_too_large", "Превышен максимальный размер запроса.")
     raw = request.get_data(cache=True)
@@ -341,6 +350,16 @@ def _authenticate():
         raise RelayApiError(401, "auth_required", "Требуются ключ активации и install_id.")
     key = header[7:].strip()
     store = current_app.config["STORE"]
+    if key.startswith("ps1_"):
+        from .personal_relay import TOKEN_RE,digest
+        if not _config("PERSONAL_RELAY_ENABLED",False) or not TOKEN_RE.fullmatch(key):
+            raise RelayApiError(403,"access_denied","Синхронизация не авторизована.")
+        service=current_app.config["PERSONAL_RELAY"]
+        try:
+            context=service.authorize(digest(key),install_id,request.method,request.path)
+        except PermissionError:
+            raise RelayApiError(403,"access_denied","Синхронизация не авторизована.") from None
+        return dict(context,store=store,conn=store.conn)
     inst = store.installation(install_id)
     kinfo = store.key_firm(key)
     if not inst or not kinfo or kinfo["firm_id"] != inst["firm_id"]:
@@ -371,7 +390,7 @@ def _read_context():
 
 def _write_context():
     ctx = _authenticate()
-    body, size = _json_body()
+    body, size = _json_body(personal=bool(ctx.get("personal_scope")))
     _rate(ctx, size)
     return ctx, body
 
@@ -466,6 +485,14 @@ def _mutate(ctx, body, key, operation, mark_duplicate=False):
     with _DB_LOCK:
         try:
             conn.execute("BEGIN IMMEDIATE")
+            if ctx.get("personal_scope"):
+                try:
+                    current=current_app.config["PERSONAL_RELAY"].authorize(
+                        ctx["token_hash"],ctx["device_id"],request.method,request.path)
+                    if any(current[k]!=ctx[k] for k in current):
+                        raise PermissionError()
+                except PermissionError:
+                    raise RelayApiError(403,"access_denied","Синхронизация не авторизована.") from None
             previous = conn.execute(
                 "SELECT * FROM sync_requests WHERE firm_id=? AND install_id=? AND idem_key=?",
                 (ctx["firm_id"], ctx["install_id"], key)).fetchone()
@@ -586,6 +613,8 @@ def prune_snapshots(conn, keep=None, grace_seconds=None):
 def put_node():
     ctx, body = _write_context()
     node_id = _node_id(body.get("node_id"))
+    if ctx.get("personal_scope") and node_id!=ctx["bound_node"]:
+        raise RelayApiError(403,"access_denied","Недопустимый узел.")
     heartbeat, _digest, size = _sealed(body.get("heartbeat"), "heartbeat",
                                       int(_config("SYNC_MAX_HEARTBEAT_BYTES", MAX_HEARTBEAT_BYTES)))
     key = _idem_key()
@@ -638,11 +667,15 @@ def get_nodes():
 def post_snapshot():
     ctx, body = _write_context()
     node_id, _via = _author(ctx, body)
+    if ctx.get("personal_scope") and node_id!=ctx["bound_node"]:
+        raise RelayApiError(403,"access_denied","Недопустимый узел.")
     upload_id = _idem_key(require_uuid=True)
     encoded = body.get("blob_b64")
     if not isinstance(encoded, str) or not encoded:
         _invalid("Поле blob_b64 должно содержать зашифрованный снимок в base64.")
     limit = int(_config("SYNC_MAX_SNAPSHOT_BYTES", MAX_SNAPSHOT_BYTES))
+    if ctx.get("personal_scope")=="desktop_publish":
+        limit=min(limit,4*MIB+28)
     if len(encoded) > 4 * ((limit + 2) // 3) + 4:
         raise RelayApiError(413, "payload_too_large", "Превышен максимальный размер снимка.")
     try:
@@ -696,6 +729,23 @@ def get_snapshot():
     ctx = _read_context()
     node_id = request.args.get("node_id")
     after = _query_int("after", 0)
+    if ctx.get("personal_scope")=="mobile_read":
+        if node_id not in (None,ctx["bound_node"]):
+            raise RelayApiError(404,"not_found","Узел не найден.")
+        rows=ctx["conn"].execute(
+            "SELECT * FROM sync_snapshots WHERE firm_id=? AND node_id=? ORDER BY server_seq DESC LIMIT 1",
+            (ctx["firm_id"],ctx["bound_node"])).fetchall()
+        # Recheck after the read, before returning authorization status; a
+        # concurrent account revoke must not be reported as a successful refresh.
+        try:
+            current=current_app.config["PERSONAL_RELAY"].authorize(
+                ctx["token_hash"],ctx["device_id"],request.method,request.path)
+            if any(current[k]!=ctx[k] for k in ("firm_id","bound_node","personal_scope","token_hash")):
+                raise PermissionError()
+        except PermissionError:
+            raise RelayApiError(403,"access_denied","Синхронизация не авторизована.") from None
+        return jsonify({"items":[_snapshot_item(row) for row in rows if row["server_seq"]>after],
+                        "access":current["access"]})
     if node_id is None:
         if "after" in request.args:
             _invalid("Параметр after требует node_id.")

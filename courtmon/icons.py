@@ -147,7 +147,63 @@ def _make_icon(name, color, icon_set):
     return QIcon()
 
 
+def _commercial_icon_path():
+    # PyInstaller --add-data places the ICO in _internal/assets next to
+    # courtmon; the same relative path works from source without cwd guessing.
+    from pathlib import Path
+    return Path(__file__).resolve().parents[1] / "assets" / "app_commercial.ico"
+
+
+def _commercial_base_icon():
+    from PySide6.QtGui import QIcon
+    path = _commercial_icon_path()
+    if not path.is_file():
+        raise RuntimeError("Отсутствует значок коммерческой версии: app_commercial.ico")
+    icon = QIcon(str(path))
+    if icon.isNull() or icon.pixmap(32, 32).isNull():
+        raise RuntimeError("Не удалось загрузить значок коммерческой версии: app_commercial.ico")
+    return icon
+
+
+def _commercial_icon(badge):
+    base = _cached(("commercial-logo-source",), _commercial_base_icon)
+    if not badge:
+        return base
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+    icon = QIcon()
+    text = "99+" if badge > 99 else str(badge)
+    for sz in (16, 20, 24, 32, 48, 64, 128, 256):
+        canvas = QPixmap(sz, sz)
+        canvas.fill(Qt.transparent)
+        p = QPainter(canvas)
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.drawPixmap(0, 0, sz, sz, base.pixmap(sz, sz))
+            rect = QRectF(sz * .50, sz * .035, sz * .46, sz * .46)
+            pen = QPen(QColor("#FFFFFF"))
+            pen.setWidthF(max(1.0, sz * .045))
+            p.setPen(pen)
+            p.setBrush(QColor(DANGER))
+            p.drawEllipse(rect)
+            p.setPen(QColor("#FFFFFF"))
+            font = QFont("Segoe UI")
+            font.setBold(True)
+            font.setPixelSize(max(4, round(sz * (.27 if len(text) == 1 else .21 if len(text) == 2 else .16))))
+            p.setFont(font)
+            p.drawText(rect, Qt.AlignCenter, text)
+        finally:
+            p.end()
+        icon.addPixmap(canvas)
+    return icon
+
+
 def app_icon(badge=None):
+    from .product_scope import commercial
+    # Cache commercial and personal independently (also useful in source tests).
+    if commercial():
+        return _cached(("commercial-logo", badge), lambda: _commercial_icon(badge))
     return _cached(("logo", badge), lambda: _make_app_icon(badge))
 
 
@@ -162,6 +218,9 @@ def _make_app_icon(badge):
 def logo_pixmap(size=32):
     """Эмблема «Da» - одна во всех оформлениях (фирменный знак). Пиксельный размер size; при показе с
     плотностью 2 (как в полосе и окне «О программе») до 64 px берётся упрощённый рисунок."""
+    from .product_scope import commercial
+    if commercial():
+        return app_icon().pixmap(size, size)
     return _pixmap(logo_svg(small=size <= 64), size)
 
 

@@ -143,13 +143,13 @@ def test_lk_documents_and_petitions(db):
     assert moslk.sync(db, "doc", docs) == [] and moslk.sync(db, "access", acc) == []
     court = db.conn.execute("SELECT id FROM courts WHERE name LIKE 'Тверской%'").fetchone()
     cid = db.save_case({"category": "Административное дело (КАС РФ)", "court_id": court["id"], "number": "02а-1053/2026",
-                        "monitored": 1})
+                        "url": d["status_url"], "monitored": 1})
     docs[1]["status"] = "Отказано в приобщении"
     ch = moslk.sync(db, "doc", docs)
     assert len(ch) == 1 and ch[0][1] == cid and "Отказано в приобщении" in ch[0][2]
     assert any("Личный кабинет" in r["kind"] for r in db.conn.execute("SELECT kind FROM changes WHERE case_id = ?", (cid,)))
     missing = moslk.missing_cases(db)
-    assert [m["number"] for m in missing] == ["3/12-0189/2026", "М-2064/2026"]      # дело 02а-1053/2026 уже в реестре (по номеру)
+    assert [m["number"] for m in missing] == ["3/12-0189/2026", "М-2064/2026"]      # дело 02а-1053/2026 уже в реестре (по точной ссылке)
     assert all(MG.is_card_url(m["url"]) for m in missing)
 
 

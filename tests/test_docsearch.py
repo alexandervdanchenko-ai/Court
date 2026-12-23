@@ -149,7 +149,7 @@ def test_search_and_read_through_mcp_channel(tmp_path, monkeypatch, bundle):
                                   str(case): "папка"}, ensure_ascii=False), encoding="utf-8")
     db, cid = _db(tmp_path, monkeypatch)
     db.update_case_fields(cid, folder=str(case))
-    assert DS.ready()
+    assert DS.ready()  # намеренный вызов низкоуровневого компонента в тесте
     hits = DS.search("приказ", limit=5)
     assert [h["file"] for h in hits] == [str(scan)]               # папки в выдачу не попадают
     assert hits[0]["source"] == "Поиск по документам"
@@ -157,20 +157,30 @@ def test_search_and_read_through_mcp_channel(tmp_path, monkeypatch, bundle):
     page = DS.read_document(scan)
     assert page["text"].startswith("ПРИКАЗ") and page["source"] == "index"
 
+    # При установленном, уже использованном компоненте обычные MCP/Telegram-запросы всё равно не
+    # должны обращаться к тяжёлому индексу. Запрещаем любые вызовы его протокола.
+    DS._mcp.close()
+    monkeypatch.setattr(DS, "_call", lambda *a, **k: pytest.fail("неявный запуск векторного поиска"))
+    db.set_setting("docsearch", "1")  # даже старое значение настройки не даёт разрешения
     from courtmon import mcp_server as M
     out = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "read_document", "arguments": {"path": str(scan)}}}, lambda: db)["result"]
-    data = json.loads(out["content"][0]["text"])
-    assert "прогул" in data["text"] and "OCR" in data["note"]
-    # read_file для скана (текста в файле нет) берёт распознанный текст из индекса
+    assert out["isError"] and "вручную" in out["content"][0]["text"]
     out = M.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                     "params": {"name": "read_file", "arguments": {"path": str(scan)}}}, lambda: db)["result"]
-    assert not out["isError"] and "Петрова" in json.loads(out["content"][0]["text"])["text"]
+    assert out["isError"] and "вручную" in out["content"][0]["text"]
 
+    # Полнотекстовый индекс по-прежнему находит электронные документы, сканы — по имени/описи.
+    (case / "заметка.txt").write_text("Доверенность сотрудника", encoding="utf-8")
+    from courtmon import fileindex
+    fileindex.refresh(db, time_budget=60)
     from courtmon.bot import docs_text
-    text = docs_text(db, "приказ")
-    assert "приказ.png" in text and "Петров" in text
+    text = docs_text(db, "доверенность")
+    assert "заметка.txt" in text
     assert "ничего не найдено" in docs_text(db, "алименты")
+    hits, engine, _ = DS.search_all(db, "доверенность", time_budget=0)
+    assert engine == "fileindex" and any(item["file"].endswith("заметка.txt") for item in hits)
+    assert DS._mcp.proc is None
 
 
 def test_read_document_keeps_program_boundary_and_falls_back_to_file(tmp_path, monkeypatch, bundle):
@@ -254,9 +264,10 @@ def test_bundle_dir_prefers_installed_component(tmp_path, monkeypatch):
 def test_outline_and_section_through_program_boundary(tmp_path, monkeypatch, bundle):
     case = tmp_path / "home" / "Дела" / "Петров"
     case.mkdir(parents=True)
-    doc = case / "решение.pdf"
-    doc.write_bytes(b"%PDF")
-    bundle.write_text(json.dumps({str(doc): "РЕШЕНИЕ РЕШИЛ"}, ensure_ascii=False), encoding="utf-8")
+    doc = case / "решение.txt"
+    doc.write_text("РЕШЕНИЕ\nРЕШИЛ\nВосстановить истца на работе.", encoding="utf-8")
+    bundle.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(DS, "_call", lambda *a, **k: pytest.fail("неявный запуск векторного поиска"))
     db, cid = _db(tmp_path, monkeypatch)
     db.update_case_fields(cid, folder=str(case))
     from courtmon import mcp_server as M
@@ -267,13 +278,17 @@ def test_outline_and_section_through_program_boundary(tmp_path, monkeypatch, bun
         return out["isError"], out["content"][0]["text"]
     err, text = call("document_outline", path=str(doc))
     assert not err and [s["title"] for s in json.loads(text)["sections"]] == ["РЕШЕНИЕ", "РЕШИЛ"]
-    err, text = call("read_section", path=str(doc), section="2")
+    section = json.loads(text)["sections"][1]
+    err, text = call("read_section", path=str(doc), section=section["id"])
     assert not err and "Восстановить" in json.loads(text)["text"]
+    doc.write_text("РЕШЕНИЕ\nРЕШИЛ\nИзменённый документ.", encoding="utf-8")
+    err, text = call("read_section", path=str(doc), section=section["id"])
+    assert err and "файл изменился" in text
     err, text = call("document_outline", path=str(tmp_path / "чужое.pdf"))
     assert err and "папок дел" in text
 
 
-def test_outline_without_component_points_to_read_document(tmp_path, monkeypatch):
+def test_outline_without_component_uses_file(tmp_path, monkeypatch):
     monkeypatch.setenv("COURTMON_INDEX_OSR", str(tmp_path / "нет"))
     db, cid = _db(tmp_path, monkeypatch)
     case = tmp_path / "home" / "Дела" / "Петров"
@@ -284,7 +299,7 @@ def test_outline_without_component_points_to_read_document(tmp_path, monkeypatch
     out = M.handle({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
                     "params": {"name": "document_outline", "arguments": {"path": str(case / "a.txt")}}},
                    lambda: db)["result"]
-    assert out["isError"] and "read_document" in out["content"][0]["text"]
+    assert not out["isError"] and json.loads(out["content"][0]["text"])["source"] == "file"
 
 
 def test_outdated_component_is_detected(tmp_path, monkeypatch):
@@ -297,3 +312,44 @@ def test_outdated_component_is_detected(tmp_path, monkeypatch):
     assert not DS.outdated()
     (b / DS.RELEASE_MARK).write_text("osr-build-1", encoding="utf-8")
     assert DS.outdated()
+
+@pytest.fixture
+def installed_placeholder(tmp_path,monkeypatch):
+    """Portable installed-layout stub; these P0 tests must never run the native CLI."""
+    installed=tmp_path/"index_osr"
+    installed.mkdir()
+    (installed/DS.GUI_EXE).write_bytes(b"")
+    (installed/DS.CLI_EXE).write_bytes(b"")
+    monkeypatch.setenv("COURTMON_INDEX_OSR",str(installed))
+    monkeypatch.setenv("COURTMON_INDEX_DATA",str(tmp_path/"osr-data"))
+    DS._mcp.close()
+    assert DS.available()
+    try:
+        yield installed
+    finally:
+        DS._mcp.close()
+
+
+def test_default_settings_and_start_do_not_launch_component(monkeypatch, installed_placeholder):
+    class EmptySettings:
+        def get_setting(self, key, default=""):
+            return default
+    assert not DS.setting_on(EmptySettings())
+    monkeypatch.setattr(DS, "_gui_running", lambda: pytest.fail("неявный запуск"))
+    assert not DS.start()
+
+def test_explicit_start_requires_successful_setup(monkeypatch, installed_placeholder):
+    launched = []
+    monkeypatch.setattr(DS, "_gui_running", lambda: False)
+    monkeypatch.setattr(DS, "_gui", None)
+    monkeypatch.setattr(DS, "child_env", lambda: {})
+    monkeypatch.setattr(DS.subprocess, "Popen", lambda *a, **k: launched.append(a) or object())
+    def error(_db):
+        raise RuntimeError("нет папок")
+    monkeypatch.setattr(DS, "configure", error)
+    with pytest.raises(RuntimeError, match="нет папок"):
+        DS.start(object(), explicit=True)
+    assert not launched
+    monkeypatch.setattr(DS, "configure", lambda db: True)
+    assert DS.start(object(), explicit=True)
+    assert len(launched) == 1

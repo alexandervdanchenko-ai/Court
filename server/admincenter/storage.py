@@ -5,9 +5,13 @@
 к фирме и считается рабочим местом - их число ограничено тарифом.
 """
 import json
+import hashlib
+import os
+import threading
 import secrets
 import sqlite3
 import string
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +26,7 @@ CREATE TABLE IF NOT EXISTS firms (
     pay_token  TEXT,                          -- случайный токен публичной ссылки оплаты
     auto_renew INTEGER NOT NULL DEFAULT 0,    -- автопродление только по явному согласию
     saved_payment_method_id TEXT,             -- payment_method.id, сохранённый ЮKassa
+    saved_payment_method_type TEXT,           -- подтверждённый тип метода, NULL для прежних привязок
     renew_fail_count INTEGER NOT NULL DEFAULT 0,
     last_renew_error TEXT,
     last_renew_attempt TEXT,
@@ -60,6 +65,48 @@ CREATE TABLE IF NOT EXISTS payments (
     new_paid_until TEXT,
     UNIQUE(provider, ext_id)
 );
+CREATE TABLE IF NOT EXISTS payment_orders (
+    order_id TEXT PRIMARY KEY,
+    firm_id INTEGER NOT NULL REFERENCES firms(id),
+    provider TEXT NOT NULL,
+    shop_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    period_days INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    save_method INTEGER NOT NULL DEFAULT 0,
+    method_fingerprint TEXT NOT NULL DEFAULT '',
+    provider_payment_id TEXT,
+    credited_until TEXT,
+    provider_status TEXT,
+    refunded_amount TEXT NOT NULL DEFAULT '0.00',
+    observed_at TEXT,
+    reconcile_attempt_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(provider, provider_payment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_orders_firm_mode_created ON payment_orders(firm_id,mode,created_at);
+CREATE TABLE IF NOT EXISTS payment_review_holds (
+    order_id TEXT PRIMARY KEY REFERENCES payment_orders(order_id),
+    firm_id INTEGER NOT NULL REFERENCES firms(id),
+    refunded_amount TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolution_note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_payment_review_firm ON payment_review_holds(firm_id,resolved_at);
+CREATE TABLE IF NOT EXISTS personal_renew_consents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    firm_id INTEGER NOT NULL REFERENCES firms(id),
+    amount TEXT NOT NULL,
+    period_days INTEGER NOT NULL,
+    method_fingerprint TEXT NOT NULL,
+    agreed_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_active_renew_consent
+    ON personal_renew_consents(firm_id) WHERE revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS renew_payments (
     firm_id      INTEGER NOT NULL REFERENCES firms(id),
     period_end   TEXT NOT NULL,                 -- paid_until, для которого создан автоплатёж
@@ -101,11 +148,19 @@ def _new_pay_token(conn):
             return token
 
 
-def connect(path):
-    conn = sqlite3.connect(str(path))
+def _open_connection(path):
+    conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
+    return conn
+
+
+def connect(path):
+    conn = _open_connection(path)
     conn.executescript(SCHEMA)
+    # Serialize read/check/ALTER across startup workers.
+    conn.execute("BEGIN IMMEDIATE")
     # Миграции существующих баз идемпотентны и не меняют уже назначенные primary/backup.
     role_cols = {r[1] for r in conn.execute("PRAGMA table_info(node_roles)")}
     if "worker_install_id" not in role_cols:
@@ -119,12 +174,18 @@ def connect(path):
     for name, definition in (
             ("auto_renew", "INTEGER NOT NULL DEFAULT 0"),
             ("saved_payment_method_id", "TEXT"),
+            ("saved_payment_method_type", "TEXT"),
             ("renew_fail_count", "INTEGER NOT NULL DEFAULT 0"),
             ("last_renew_error", "TEXT"),
             ("last_renew_attempt", "TEXT"),
             ("auto_renew_disabled_at", "TEXT")):
         if name not in cols:
             conn.execute(f"ALTER TABLE firms ADD COLUMN {name} {definition}")
+    order_cols = {r[1] for r in conn.execute("PRAGMA table_info(payment_orders)")}
+    for name, definition in (("provider_status", "TEXT"), ("refunded_amount", "TEXT NOT NULL DEFAULT '0.00'"),
+                             ("observed_at", "TEXT"), ("reconcile_attempt_at", "TEXT")):
+        if name not in order_cols:
+            conn.execute(f"ALTER TABLE payment_orders ADD COLUMN {name} {definition}")
     # Старые фирмы получают ссылку при открытии базы; уже выданные токены не меняются.
     for row in conn.execute("SELECT id FROM firms WHERE pay_token IS NULL OR pay_token = ''").fetchall():
         conn.execute("UPDATE firms SET pay_token = ? WHERE id = ?", (_new_pay_token(conn), row[0]))
@@ -151,26 +212,71 @@ def valid_key_format(key: str) -> bool:
     return len(k) >= 50 and any(c.islower() for c in k) and any(c.isupper() for c in k)
 
 
+class CheckoutRateLimit(ValueError):
+    """Too many new personal checkout orders."""
+
+
+class CheckoutPending(ValueError):
+    """An unresolved personal browser payment already exists."""
+
+
 class Storage:
     def __init__(self, path):
-        self.path = Path(path)
-        self.conn = connect(self.path)
+        self.path = Path(path).absolute() if str(path) != ":memory:" else Path(path)
+        self._local = threading.local()
+        self._local.conn = connect(self.path)
+        self._local.pid = os.getpid()
+        self._memory_owner = threading.get_ident() if str(path) == ":memory:" else None
+
+    @property
+    def conn(self):
+        # SQLite connections are thread-bound and cannot be shared across
+        # forked WSGI workers. Schema setup happens once, not on request.
+        old = getattr(self._local, "conn", None)
+        if old is not None and getattr(self._local, "pid", None) == os.getpid():
+            return old
+        if self._memory_owner is not None:
+            raise RuntimeError("In-memory database is confined to its creating thread/process.")
+        if old is not None:
+            old.close()
+        self._local.conn = _open_connection(self.path)
+        self._local.pid = os.getpid()
+        return self._local.conn
+
+    def close_current(self):
+        """Close only the current request/thread's connection; roll back abandoned writes."""
+        if self._memory_owner is not None:
+            return  # same-thread in-memory tests retain their database
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            finally:
+                self._local.conn = None
+                self._local.pid = None
 
     # ---- фирмы ----
-    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None):
+    def _create_firm_locked(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None, now=None):
         if lock_mode not in LOCK_MODES:
             raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
         tariff_data = {"blocks": blocks or [], "seats": int(seats), "period_days": int(period_days)}
         if price is not None:
             tariff_data["price"] = str(price)
         tariff = json.dumps(tariff_data, ensure_ascii=False)
-        paid_until = _iso(_utcnow() + timedelta(days=int(days)))
+        moment = now or _utcnow()
+        paid_until = _iso(moment + timedelta(days=int(days)))
         cur = self.conn.execute(
             "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, pay_token, created_at) "
             "VALUES (?,?,?,?,?,?,?)",
-            (name, tariff, paid_until, "active", lock_mode, _new_pay_token(self.conn), _iso(_utcnow())))
-        self.conn.commit()
+            (name, tariff, paid_until, "active", lock_mode, _new_pay_token(self.conn), _iso(moment)))
         return cur.lastrowid
+
+
+    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None):
+        firm_id = self._create_firm_locked(name, blocks=blocks, seats=seats, days=days, lock_mode=lock_mode,
+                                           period_days=period_days, price=price)
+        self.conn.commit()
+        return firm_id
 
     def firm(self, firm_id):
         row = self.conn.execute("SELECT * FROM firms WHERE id = ?", (firm_id,)).fetchone()
@@ -197,7 +303,7 @@ class Storage:
         if not token:
             return None
         row = self.conn.execute("SELECT * FROM firms WHERE pay_token = ?", (token,)).fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and not self.is_personal_firm(row["id"]) else None
 
     def set_status(self, firm_id, status):
         self.conn.execute("UPDATE firms SET status = ? WHERE id = ?", (status, firm_id))
@@ -210,8 +316,81 @@ class Storage:
         self.conn.execute("UPDATE firms SET lock_mode = ? WHERE id = ?", (lock_mode, firm_id))
         self.conn.commit()
 
+    def _revoke_personal_consent_locked(self, firm_id, now):
+        self.conn.execute("UPDATE personal_renew_consents SET revoked_at=? WHERE firm_id=? AND revoked_at IS NULL",
+                          (_iso(now), firm_id))
+
+    @staticmethod
+    def valid_payment_method_id(value):
+        return isinstance(value, str) and 0 < len(value) <= 256 and bool(value.strip())
+
+    @staticmethod
+    def _renew_terms(firm):
+        tariff = json.loads(firm["tariff"])
+        amount = Decimal(str(tariff.get("price")))
+        period = int(tariff.get("period_days", 30))
+        if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")) or period <= 0:
+            raise ValueError("Некорректный тариф.")
+        method = firm.get("saved_payment_method_id")
+        fingerprint = hashlib.sha256(method.encode("utf-8")).hexdigest() if Storage.valid_payment_method_id(method) else ""
+        return f"{amount:.2f}", period, fingerprint
+
+    def personal_renew_authorized(self, firm, amount, period, fingerprint):
+        """Read against current method, price and explicit personal consent."""
+        if (not firm or not firm["auto_renew"] or firm["status"] != "active"
+                or firm.get("saved_payment_method_type")!="sbp" or self.payment_review_pending(firm["id"])):
+            return False
+        try:
+            if self._renew_terms(firm) != (amount, period, fingerprint) or not fingerprint:
+                return False
+        except (ValueError, TypeError, InvalidOperation):
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM personal_renew_consents WHERE firm_id=? AND amount=? AND period_days=? "
+            "AND method_fingerprint=? AND revoked_at IS NULL",
+            (firm["id"], amount, period, fingerprint)).fetchone()
+        return row is not None
+
+    def set_personal_auto_renew(self, firm_id, enabled, amount=None, period=None, paid_until=None, now=None):
+        """Only authenticated personal-account route can grant consent.
+        Quote and saved method are bound atomically to the consent record.
+        """
+        moment = now or _utcnow()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            firm = self.firm(firm_id)
+            if not firm or not self.is_personal_firm(firm_id):
+                raise ValueError("Личный аккаунт не найден.")
+            if enabled:
+                terms = self._renew_terms(firm)
+                paid = self._parse(firm["paid_until"])
+                if (firm["status"] != "active" or self.payment_review_pending(firm_id)
+                        or not paid or paid <= moment or not terms[2] or firm.get("saved_payment_method_type")!="sbp"):
+                    raise ValueError("Сначала оплатите активную подписку и сохраните способ оплаты.")
+                if (amount, period) != terms[:2] or paid_until != paid.replace(tzinfo=timezone.utc).isoformat():
+                    raise ValueError("Условия подписки изменились. Обновите личный кабинет.")
+                if not self.personal_renew_authorized(firm, *terms):
+                    self._revoke_personal_consent_locked(firm_id, moment)
+                    self.conn.execute(
+                        "INSERT INTO personal_renew_consents(firm_id,amount,period_days,method_fingerprint,agreed_at) "
+                        "VALUES(?,?,?,?,?)", (firm_id,*terms,_iso(moment)))
+                    self.conn.execute("UPDATE firms SET auto_renew=1,renew_fail_count=0,last_renew_error=NULL,"
+                                      "last_renew_attempt=NULL,auto_renew_disabled_at=NULL WHERE id=?", (firm_id,))
+            else:
+                self._revoke_personal_consent_locked(firm_id, moment)
+                self.conn.execute("UPDATE firms SET auto_renew=0,auto_renew_disabled_at=? WHERE id=?",
+                                  (_iso(moment),firm_id))
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+
     def set_auto_renew(self, firm_id, enabled, by_user=False, now=None):
-        """Изменить согласие на автопродление; повторное включение сбрасывает dunning-паузу."""
+        """Legacy administration cannot opt a personal account into recurring charges."""
+        if self.is_personal_firm(firm_id):
+            if enabled:
+                raise ValueError("Включить автопродление может только владелец личного аккаунта.")
+            return self.set_personal_auto_renew(firm_id, False, now=now)
         disabled_at = _iso(now or _utcnow()) if by_user and not enabled else None
         if enabled:
             self.conn.execute(
@@ -225,6 +404,8 @@ class Storage:
 
     def payment_succeeded(self, firm_id, payment_method_id=None):
         """Зафиксировать успешную оплату и, если ЮKassa её вернула, сохранённую привязку способа."""
+        if self.is_personal_firm(firm_id) and payment_method_id:
+            raise ValueError("Личной подписке нужен подтверждённый СБП-метод.")
         self.conn.execute(
             "UPDATE firms SET saved_payment_method_id = COALESCE(?, saved_payment_method_id), "
             "renew_fail_count = 0, last_renew_error = NULL WHERE id = ?",
@@ -249,33 +430,66 @@ class Storage:
             (firm_id, period_end)).fetchone()
         return dict(row) if row else None
 
-    def begin_renew_payment(self, firm_id, period_end, idempotence_key, now=None):
-        """Атомарно занять период; pending/succeeded/creating запрещают второй запрос."""
-        moment = _iso(now or _utcnow())
-        existing = self.renew_payment(firm_id, period_end)
-        if existing:
-            if existing["status"] != "failed":
+    def renew_admission_valid(self, firm_id, period_end, amount, period_days, fingerprint, now, order_id=None):
+        firm = self.firm(firm_id)
+        if (not firm or firm["status"] != "active" or not firm["auto_renew"]
+                or firm["paid_until"] != period_end or self.payment_review_pending(firm_id)):
+            return False
+        try:
+            if self._renew_terms(firm) != (amount,period_days,fingerprint) or not fingerprint:
                 return False
-            cur = self.conn.execute(
-                "UPDATE renew_payments SET payment_id = NULL, idempotence_key = ?, status = 'creating', "
-                "updated_at = ? WHERE firm_id = ? AND period_end = ? AND status = 'failed'",
-                (idempotence_key, moment, firm_id, period_end))
-        else:
-            cur = self.conn.execute(
-                "INSERT OR IGNORE INTO renew_payments"
-                "(firm_id, period_end, payment_id, idempotence_key, status, created_at, updated_at) "
-                "VALUES (?,?,NULL,?,'creating',?,?)",
-                (firm_id, period_end, idempotence_key, moment, moment))
-        if cur.rowcount == 1:
-            self.conn.execute("UPDATE firms SET last_renew_attempt = ? WHERE id = ?", (moment, firm_id))
-        self.conn.commit()
-        return cur.rowcount == 1
+        except (ValueError, TypeError, InvalidOperation):
+            return False
+        if self.is_personal_firm(firm_id):
+            paid = self._parse(period_end)
+            if not (paid and paid <= now and self.personal_renew_authorized(firm,amount,period_days,fingerprint)):
+                return False
+            # Any other uncredited, not authoritatively canceled/refunded order
+            # can still settle. Don't create a competing auto-charge.
+            unsettled = self.conn.execute(
+                "SELECT 1 FROM payment_orders WHERE firm_id=? AND order_id!=? AND credited_until IS NULL "
+                "AND (provider_status IS NULL OR provider_status NOT IN ('canceled')) AND refunded_amount='0.00' LIMIT 1",
+                (firm_id, order_id or "")).fetchone()
+            return unsettled is None
+        return True
+
+    def begin_renew_payment(self, firm_id, period_end, idempotence_key, now=None, terms=None):
+        """Reserve an attempt under current authorization and paid deadline, across workers."""
+        now = now or _utcnow()
+        moment = _iso(now)
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if terms is None or not self.renew_admission_valid(firm_id, period_end, *terms, now, idempotence_key):
+                self.conn.commit()
+                return False
+            existing = self.renew_payment(firm_id, period_end)
+            if existing:
+                if existing["status"] != "failed":
+                    self.conn.commit()
+                    return False
+                cur = self.conn.execute(
+                    "UPDATE renew_payments SET payment_id = NULL, idempotence_key = ?, status = 'creating', "
+                    "updated_at = ? WHERE firm_id = ? AND period_end = ? AND status = 'failed'",
+                    (idempotence_key, moment, firm_id, period_end))
+            else:
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO renew_payments"
+                    "(firm_id, period_end, payment_id, idempotence_key, status, created_at, updated_at) "
+                    "VALUES (?,?,NULL,?,'creating',?,?)",
+                    (firm_id, period_end, idempotence_key, moment, moment))
+            if cur.rowcount == 1:
+                self.conn.execute("UPDATE firms SET last_renew_attempt = ? WHERE id = ?", (moment, firm_id))
+            self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     def finish_renew_payment(self, firm_id, period_end, status, payment_id=None, now=None):
         self.conn.execute(
             "UPDATE renew_payments SET status = ?, payment_id = ?, updated_at = ? "
-            "WHERE firm_id = ? AND period_end = ?",
-            (status, payment_id or None, _iso(now or _utcnow()), firm_id, period_end))
+            "WHERE firm_id = ? AND period_end = ? AND (status != 'succeeded' OR ? = 'succeeded')",
+            (status, payment_id or None, _iso(now or _utcnow()), firm_id, period_end, status))
         self.conn.commit()
 
     def mark_renew_payment_succeeded(self, payment_id, now=None):
@@ -300,7 +514,15 @@ class Storage:
         return new
 
     # ---- ключи ----
+    def is_personal_firm(self, firm_id):
+        # Старые standalone базы admin_tool до миграции personal_accounts.
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_accounts'").fetchone():
+            return False
+        return self.conn.execute("SELECT 1 FROM personal_accounts WHERE firm_id=?", (firm_id,)).fetchone() is not None
+
     def issue_key(self, firm_id, length=60):
+        if self.is_personal_firm(firm_id):
+            raise ValueError("Личная подписка использует вход по электронной почте, не ключ активации.")
         key = generate_key(length)
         self.conn.execute("INSERT INTO activation_keys(key, firm_id, status, created_at) VALUES (?,?,?,?)",
                           (key, firm_id, "active", _iso(_utcnow())))
@@ -309,7 +531,7 @@ class Storage:
 
     def key_firm(self, key):
         row = self.conn.execute("SELECT * FROM activation_keys WHERE key = ? AND status = 'active'", (key,)).fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and not self.is_personal_firm(row["firm_id"]) else None
 
     def revoke_key(self, key):
         self.conn.execute("UPDATE activation_keys SET status = 'revoked' WHERE key = ?", (key,))
@@ -334,6 +556,46 @@ class Storage:
                 "INSERT INTO installations(install_id, firm_id, key, machine_info, activated_at, last_seen) "
                 "VALUES (?,?,?,?,?,?)", (install_id, firm_id, key, machine_info, now, now))
         self.conn.commit()
+
+    def activate_installation(self, install_id, key, machine_info=""):
+        """Проверить ключ, владельца устройства и число мест единой транзакцией.
+
+        Параллельные WSGI-воркеры не могут оба занять последнее место.
+        Существующую установку нельзя перепривязать к другому владельцу
+        через публичную активацию; смена владельца требует отдельной процедуры.
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            kinfo = self.key_firm(key)
+            firm = self.firm(kinfo["firm_id"]) if kinfo else None
+            if not firm or firm["status"] != "active" or self.is_personal_firm(firm["id"]):
+                raise ValueError("Ключ или подписка не активны.")
+            inst = self.installation(install_id)
+            if inst and inst["firm_id"] != firm["id"]:
+                raise ValueError("Установка недоступна для активации.")
+            try:
+                tariff = json.loads(firm["tariff"] or "{}")
+                seats = int(tariff.get("seats", 1))
+                if seats <= 0:
+                    raise ValueError
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                raise ValueError("Некорректное число рабочих мест.") from None
+            if not inst and self.seats_used(firm["id"]) >= seats:
+                raise ValueError("Исчерпано число рабочих мест по тарифу.")
+            now = _iso(_utcnow())
+            if inst:
+                self.conn.execute(
+                    "UPDATE installations SET key=?, machine_info=?, last_seen=? WHERE install_id=?",
+                    (key, machine_info, now, install_id))
+            else:
+                self.conn.execute(
+                    "INSERT INTO installations(install_id, firm_id, key, machine_info, activated_at, last_seen) "
+                    "VALUES (?,?,?,?,?,?)", (install_id, firm["id"], key, machine_info, now, now))
+            self.conn.commit()
+            return firm
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     def installation(self, install_id):
         row = self.conn.execute("SELECT * FROM installations WHERE install_id = ?", (install_id,)).fetchone()
@@ -399,19 +661,256 @@ class Storage:
         return out
 
     # ---- оплаты ----
-    def record_payment(self, firm_id, provider, ext_id, amount, period_days):
-        """Записать оплату и продлить подписку. Идемпотентно по (provider, ext_id). Возвращает новый конец периода."""
-        dup = self.conn.execute("SELECT new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
+    def _record_payment_locked(self, firm_id, provider, ext_id, amount, period_days):
+        dup = self.conn.execute("SELECT firm_id, new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
                                 (provider, ext_id)).fetchone()
         if dup:
-            return dup[0]           # этот платёж уже учтён
-        new_until = self.extend(firm_id, period_days)
+            if dup["firm_id"] != firm_id:
+                raise ValueError("Платёж уже учтён для другой подписки.")
+            return dup["new_paid_until"]
+        firm = self.firm(firm_id)
+        if not firm:
+            raise ValueError("Подписка не найдена.")
+        moment = _utcnow()
+        current_end = self._parse(firm["paid_until"])
+        new_until = _iso(max(moment, current_end or moment) + timedelta(days=period_days))
+        self.conn.execute("UPDATE firms SET paid_until = ? WHERE id = ?", (new_until, firm_id))
         self.conn.execute(
             "INSERT INTO payments(firm_id, provider, ext_id, amount, period_days, received_at, new_paid_until) "
-            "VALUES (?,?,?,?,?,?,?)", (firm_id, provider, ext_id, str(amount), int(period_days),
-                                       _iso(_utcnow()), new_until))
-        self.conn.commit()
+            "VALUES (?,?,?,?,?,?,?)", (firm_id, provider, ext_id, str(amount), period_days,
+                                        _iso(moment), new_until))
         return new_until
+
+    def record_payment(self, firm_id, provider, ext_id, amount, period_days):
+        """Legacy-учёт оплаты одной транзакцией. Для ЮKassa используется заказ."""
+        provider, ext_id = str(provider or "").strip(), str(ext_id or "").strip()
+        if not provider or not ext_id:
+            raise ValueError("Не указан платёжный провайдер или идентификатор платежа.")
+        period_days = int(period_days)
+        if period_days <= 0:
+            raise ValueError("Некорректный период продления.")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            new_until = self._record_payment_locked(firm_id, provider, ext_id, amount, period_days)
+            self.conn.commit()
+            return new_until
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def payment_order(self, order_id):
+        row = self.conn.execute("SELECT * FROM payment_orders WHERE order_id=?", (order_id,)).fetchone()
+        return dict(row) if row else None
+
+    def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
+                             mode="manual", save_method=False, method_fingerprint="", now=None,
+                             personal_limit=False, browser_single_pending=False):
+        """Сохранить неизменяемые условия до запроса к платёжной системе."""
+        try:
+            price = Decimal(str(amount))
+            if not price.is_finite() or price <= 0 or price != price.quantize(Decimal("0.01")):
+                raise ValueError("Некорректная цена.")
+        except (InvalidOperation, TypeError):
+            raise ValueError("Некорректная цена.") from None
+        if not order_id or not shop_id or int(period_days) <= 0 or mode not in ("manual", "renew"):
+            raise ValueError("Некорректные данные заказа.")
+        fields = (firm_id, "yookassa", str(shop_id), f"{price:.2f}", "RUB",
+                  int(period_days), mode, int(bool(save_method)), str(method_fingerprint))
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            moment = now or _utcnow()
+            if personal_limit and not self.payment_order(order_id):
+                if mode != "manual" or not self.is_personal_firm(firm_id):
+                    raise ValueError("Личный заказ недоступен.")
+                if browser_single_pending and self.conn.execute(
+                        "SELECT 1 FROM payment_orders WHERE firm_id=? AND mode='manual' "
+                        "AND credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
+                        "AND refunded_amount='0.00' LIMIT 1", (firm_id,)).fetchone():
+                    raise CheckoutPending("Сначала завершите прежний платёж.")
+                # Проверка и INSERT в одной write-транзакции, также между
+                # WSGI workers. Повтор существующего ID не создаёт новый заказ.
+                count = self.conn.execute(
+                    "SELECT COUNT(*) FROM payment_orders WHERE firm_id=? AND mode='manual' AND created_at>=?",
+                    (firm_id, _iso(moment - timedelta(hours=1)))).fetchone()[0]
+                if count >= 5:
+                    raise CheckoutRateLimit("Слишком много новых заказов.")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,"
+                "period_days,mode,save_method,method_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (order_id, *fields, _iso(moment)))
+            order = self.payment_order(order_id)
+            if not order or tuple(order[k] for k in ("firm_id","provider","shop_id","amount","currency",
+                                                      "period_days","mode","save_method","method_fingerprint")) != fields:
+                raise ValueError("Условия заказа уже зафиксированы.")
+            self.conn.commit()
+            return order
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    @staticmethod
+    def verified_refund_amount(payment, order):
+        value = payment.get("refunded_amount")
+        if value is None:
+            return Decimal("0.00")
+        try:
+            if not isinstance(value, dict) or value.get("currency") != order["currency"]:
+                raise ValueError("Некорректная валюта возврата.")
+            amount = Decimal(str(value.get("value")))
+            if (not amount.is_finite() or amount < 0 or amount > Decimal(order["amount"])
+                    or amount != amount.quantize(Decimal("0.01"))):
+                raise ValueError("Некорректная сумма возврата.")
+            return amount
+        except (InvalidOperation, TypeError):
+            raise ValueError("Некорректная сумма возврата.") from None
+
+    def payment_review_pending(self, firm_id):
+        return self.conn.execute(
+            "SELECT 1 FROM payment_review_holds WHERE firm_id=? AND resolved_at IS NULL LIMIT 1",
+            (firm_id,)).fetchone() is not None
+
+    def resolve_payment_review(self, order_id, note, now=None):
+        """Operator acknowledges a verified refund after determining entitlement.
+        Does not extend, shorten, or unblock a manually blocked subscription.
+        A larger subsequent refund reopens the hold.
+        """
+        if not isinstance(note, str) or not note.strip() or len(note) > 500:
+            raise ValueError("Требуется причина сверки возврата.")
+        cur = self.conn.execute(
+            "UPDATE payment_review_holds SET resolved_at=?, resolution_note=? WHERE order_id=? AND resolved_at IS NULL",
+            (_iso(now or _utcnow()), note.strip(), order_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def observe_order_payment(self, order_id, shop_id, payment):
+        """Trusted provider GET observation; credit once, or record cancellation/refund.
+        Caller must check that the fetched payment ID is exactly the requested one.
+        """
+        order = self.payment_order(order_id)
+        if not order or not isinstance(payment, dict):
+            raise ValueError("Заказ не найден.")
+        status = payment.get("status")
+        if status not in ("pending", "waiting_for_capture", "succeeded", "canceled"):
+            raise ValueError("Неизвестный статус платежа.")
+        if status == "succeeded" and payment.get("paid") is not True:
+            raise ValueError("Платёж не завершён.")
+        refunded = self.verified_refund_amount(payment, order)
+        if refunded and status != "succeeded":
+            raise ValueError("Возврат не соответствует статусу платежа.")
+        return self.apply_order_payment(order_id, shop_id, payment,
+                                        credit=status == "succeeded" and refunded == 0,
+                                        observe=True)
+
+    def apply_order_payment(self, order_id, shop_id, payment, credit=False, observe=False):
+        """Проверка ответа провайдера и привязка ID/зачисление в одной транзакции.
+        Вызывать только после HTTPS API с credentials данного магазина.
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            order = self.payment_order(order_id)
+            if not order or order["shop_id"] != str(shop_id):
+                raise ValueError("Заказ не найден в данном магазине.")
+            if not isinstance(payment, dict):
+                raise ValueError("Некорректный ответ платёжного сервиса.")
+            pid = payment.get("id")
+            metadata, recipient, amount = (payment.get(k) for k in ("metadata", "recipient", "amount"))
+            if (not isinstance(pid, str) or not pid or len(pid) > 256
+                    or not isinstance(metadata, dict) or metadata.get("order_id") != order_id
+                    or str(metadata.get("firm_id")) != str(order["firm_id"])
+                    or not isinstance(recipient, dict) or str(recipient.get("account_id")) != order["shop_id"]
+                    or not isinstance(amount, dict) or amount.get("currency") != order["currency"]):
+                raise ValueError("Платёж не соответствует заказу.")
+            try:
+                price = Decimal(str(amount.get("value")))
+                if not price.is_finite() or price != Decimal(order["amount"]):
+                    raise ValueError("Сумма платежа не соответствует заказу.")
+            except (InvalidOperation, TypeError):
+                raise ValueError("Некорректная сумма платежа.") from None
+            personal=self.is_personal_firm(order["firm_id"])
+            method=payment.get("payment_method")
+            if personal:
+                # Historical credited orders from before the SBP-only policy may
+                # still need refund reconciliation. This exception can only
+                # record a refund/hold, never grant time or save a payment method.
+                historical_refund=(bool(order["credited_until"]) and observe and not credit
+                                   and self.verified_refund_amount(payment,order)>0)
+                if not historical_refund:
+                    if not isinstance(method,dict) or method.get("type")!="sbp":
+                        raise ValueError("Личная подписка оплачивается только подтверждённым платежом СБП.")
+                    if order["mode"]=="renew":
+                        method_id=method.get("id")
+                        if (not self.valid_payment_method_id(method_id) or
+                                hashlib.sha256(method_id.encode("utf-8")).hexdigest()!=order["method_fingerprint"]):
+                            raise ValueError("Способ автоплатежа не соответствует подтверждённой привязке.")
+            if order["provider_payment_id"] not in (None, pid):
+                raise ValueError("Заказ уже связан с другим платежом.")
+            other = self.conn.execute("SELECT order_id FROM payment_orders WHERE provider=? AND provider_payment_id=?",
+                                      ("yookassa", pid)).fetchone()
+            if other and other["order_id"] != order_id:
+                raise ValueError("Платёж уже связан с другим заказом.")
+            self.conn.execute("UPDATE payment_orders SET provider_payment_id=? WHERE order_id=?", (pid, order_id))
+            if observe or credit:
+                current_refund = self.verified_refund_amount(payment, order)
+                previous_refund = Decimal(order["refunded_amount"] or "0.00")
+                if current_refund < previous_refund:
+                    raise ValueError("Устаревшие данные о возврате.")
+                provider_status = payment.get("status")
+                if ((order["credited_until"] and provider_status != "succeeded") or
+                        (order["provider_status"] in ("succeeded", "canceled") and provider_status != order["provider_status"])):
+                    raise ValueError("Противоречащий конечный статус платежа.")
+                moment = _iso(_utcnow())
+                self.conn.execute("UPDATE payment_orders SET provider_status=?,refunded_amount=?,observed_at=? WHERE order_id=?",
+                                  (provider_status, f"{current_refund:.2f}", moment, order_id))
+                if current_refund > previous_refund and order["credited_until"]:
+                    # Не вычитаем произвольные 30 дней: после платежа могли быть
+                    # ручные продления/другие платежи. Удержание до сверки
+                    # отдельно от ручной блокировки. Повтор события не открывает
+                    # уже разрешённое удержание.
+                    self.conn.execute(
+                        "INSERT INTO payment_review_holds(order_id,firm_id,refunded_amount,created_at,updated_at) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(order_id) DO UPDATE SET refunded_amount=excluded.refunded_amount,updated_at=excluded.updated_at,"
+                        "resolved_at=NULL,resolution_note=NULL",
+                        (order_id, order["firm_id"], f"{current_refund:.2f}", moment, moment))
+            if credit:
+                if payment.get("status") != "succeeded" or payment.get("paid") is not True:
+                    raise ValueError("Платёж не завершён.")
+                if current_refund or previous_refund:
+                    raise ValueError("Платёж уже возвращён.")
+                if not order["credited_until"]:
+                    duplicate = self.conn.execute("SELECT 1 FROM payments WHERE provider=? AND ext_id=?",
+                                                  ("yookassa", pid)).fetchone()
+                    if duplicate:
+                        raise ValueError("Платёж уже учтён вне этого заказа.")
+                    new_until = self._record_payment_locked(order["firm_id"], "yookassa", pid,
+                                                            order["amount"], order["period_days"])
+                    self.conn.execute("UPDATE payment_orders SET credited_until=? WHERE order_id=?", (new_until, order_id))
+                    method_id = (method["id"] if order["save_method"] and isinstance(method, dict)
+                                 and method.get("saved") is True and self.valid_payment_method_id(method.get("id")) else None)
+                    method_type = method.get("type") if method_id else None
+                    if not isinstance(method_type, str) or not 0 < len(method_type) <= 64:
+                        method_type = None
+                    if personal and method_type != "sbp":
+                        method_id = None
+                    if method_id and personal:
+                        original=self.firm(order["firm_id"])
+                        if original["saved_payment_method_id"]!=method_id or original.get("saved_payment_method_type")!="sbp":
+                            self._revoke_personal_consent_locked(order["firm_id"], _utcnow())
+                            self.conn.execute("UPDATE firms SET auto_renew=0 WHERE id=?", (order["firm_id"],))
+                    self.conn.execute(
+                        "UPDATE firms SET saved_payment_method_type=CASE WHEN ? IS NOT NULL THEN ? ELSE saved_payment_method_type END, "
+                        "saved_payment_method_id=COALESCE(?,saved_payment_method_id), "
+                        "renew_fail_count=0,last_renew_error=NULL WHERE id=?",
+                        (method_id,method_type,method_id,order["firm_id"]))
+                    if order["mode"] == "renew":
+                        self.conn.execute(
+                            "UPDATE renew_payments SET status='succeeded',payment_id=?,updated_at=? "
+                            "WHERE firm_id=? AND idempotence_key=?",
+                            (pid, _iso(_utcnow()), order["firm_id"], order_id))
+            self.conn.commit()
+            return self.payment_order(order_id)
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     # ---- журналы диагностики ----
     def add_diag(self, firm_id, install_id, app_version, kind, message):
@@ -419,6 +918,23 @@ class Storage:
             "INSERT INTO diag_logs(firm_id, install_id, received_at, app_version, kind, message) VALUES (?,?,?,?,?,?)",
             (firm_id, install_id, _iso(_utcnow()), app_version, kind, message))
         self.conn.commit()
+
+    def add_bound_diag(self, install_id, key, app_version, kind, message):
+        """Привязать отчёт только к установке с действующим, соответствующим ключом.
+
+        Проверка и запись выполняются одним SQL-выражением: смена привязки между
+        запросом и записью не может записать отчёт от чужого аккаунта.
+        Истёкшая подписка или блокировка не лишают пользователя поддержки,
+        но отозванный ключ не даёт отправлять отчёты от имени установки.
+        """
+        cur = self.conn.execute(
+            "INSERT INTO diag_logs(firm_id, install_id, received_at, app_version, kind, message) "
+            "SELECT i.firm_id, i.install_id, ?, ?, ?, ? "
+            "FROM installations i JOIN activation_keys k ON k.key = i.key AND k.firm_id = i.firm_id "
+            "WHERE i.install_id = ? AND i.key = ? AND k.status = 'active'",
+            (_iso(_utcnow()), app_version, kind, message, install_id, key))
+        self.conn.commit()
+        return cur.rowcount == 1
 
     def diag_logs(self, firm_id=None, limit=200):
         if firm_id:

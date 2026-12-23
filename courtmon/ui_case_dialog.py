@@ -45,6 +45,10 @@ class _Fetcher(QObject):
                         raise sudrf.SudrfError("Для Верховного и Конституционного Суда укажите ссылку на карточку "
                                                "(обращение) или номер производства (обращения).")
                     card = HC.fetch(s, target)
+                    from . import highcourt_search as HS
+                    platform = HC.platform_of(target)
+                    if HS.number_matches(platform, number) and card.number.casefold() != number.strip().casefold():
+                        raise sudrf.SudrfError("Номер карточки высшего суда отличается от указанного. Проверьте ссылку.")
                 elif url and MG.is_card_url(url):
                     card = MG.fetch_card(s, url, port)
                 elif url and sudrf.is_card_url(url):
@@ -68,7 +72,8 @@ class _Fetcher(QObject):
                 self.done.emit(card, "")
             except Exception as ex:  # noqa
                 self.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, paid=True, denied=lambda: self.done.emit(None, "Работа остановлена или недоступна."))
 
 
 class CaseDialog(QDialog):
@@ -345,8 +350,13 @@ class CaseDialog(QDialog):
         court_id = self.court.currentData()
         court = self.db.court(court_id) if court_id else None
         uid = K.normalize_uid(self.uid.text())
-        if not url and not (uid and court):
-            self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд.")
+        high_number = False
+        if court and court["platform"] in ("vsrf", "ksrf"):
+            from . import highcourt_search as HS
+            high_number = HS.number_matches(court["platform"], self.number.text())
+        if not url and not (uid and court) and not high_number:
+            self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд. "
+                              "Для ВС РФ и КС РФ можно указать точный номер.")
             return
         self.fetch_btn.setEnabled(False)
         self.hint.setText("Загружаю карточку дела с сайта суда…")
@@ -529,7 +539,12 @@ class CaseDialog(QDialog):
             self.instance.setCurrentText(p["instance"])
         if p.get("client"):
             self.client.setText(p["client"])
-        if p.get("url"):
+        verified = p.get("verified_highcourt_card")
+        if verified is not None:
+            # Карточка уже загружена и подтверждена в отдельном диалоге; повторно сеть не вызываем.
+            self._verified_highcourt = (p["court_id"], verified.number, verified.url)
+            self._fetched(verified, "")
+        elif p.get("url"):
             self.fetch()
 
     def _load(self, c):
@@ -602,6 +617,18 @@ class CaseDialog(QDialog):
         if not (self.number.text().strip() or self.uid.text().strip() or url):
             QMessageBox.warning(self, "Проверьте данные", "Укажите номер дела, УИД или ссылку на карточку дела.")
             return
+        verified = getattr(self, "_verified_highcourt", None)
+        if verified is not None:
+            # Изменившиеся реквизиты нельзя сохранить под видом подтверждённой поиском карточки.
+            if (court_id, self.number.text().strip(), url) != verified:
+                QMessageBox.warning(self, "Выбор изменён", "Суд, номер или ссылка отличаются от подтверждённой карточки. "
+                                    "Закройте окно и выполните новый поиск.")
+                return
+            from . import highcourt_search as HS
+            from . import highcourts as HC
+            if HS.existing_duplicate(self.db, HC.platform_of(url), verified[1], url, self._case_id):
+                QMessageBox.warning(self, "Карточка уже существует", "Производство (обращение) уже есть в реестре.")
+                return
         if url.startswith("http"):
             court = self.db.court(court_id)
             host = urlparse(url).netloc
