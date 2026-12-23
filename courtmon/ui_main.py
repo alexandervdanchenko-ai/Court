@@ -5,7 +5,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, Qt, QUrl
+from PySide6.QtCore import QDateTime, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -165,6 +165,8 @@ def _calc_img():
 
 
 class CasesTab(QWidget):
+    calendarSourceChanged = Signal()  # only committed user edits, not filter refreshes
+
     def __init__(self, db, service, parent=None):
         super().__init__(parent)
         self.db = db
@@ -847,6 +849,7 @@ class CasesTab(QWidget):
                 return
             self.db.update_case_fields(cid, state="Архив", monitored=0)
             self.db.add_change(cid, f"Дело перенесено в архив (было «{c['state'] or 'не указано'}»)", "Состояние дела")
+        self.calendarSourceChanged.emit()
         self.refresh()
 
     # ---------- столбцы: выбор, порядок, ширина ----------
@@ -952,6 +955,7 @@ class CasesTab(QWidget):
                 folders.auto_link(self.db, cid)
             except Exception:  # noqa — подбор папки не должен мешать добавлению дела
                 pass
+            self.calendarSourceChanged.emit()
             self.refresh()
             if d.result_data["monitored"]:
                 self._check([cid])
@@ -977,6 +981,7 @@ class CasesTab(QWidget):
         def closed(d):
             self.refresh()
             if d.added_ids:
+                self.calendarSourceChanged.emit()
                 self.window().statusBar().showMessage(f"Добавлено дел: {len(d.added_ids)}")
         show_window(BatchDialog(self), on_close=closed, key="batch")
 
@@ -995,6 +1000,7 @@ class CasesTab(QWidget):
             return
         def save(d):
             self.db.save_case(d.result_data, cid)
+            self.calendarSourceChanged.emit()
             self.refresh()
         from .ui_case_dialog import CaseDialog
         dlg = CaseDialog(self.db, self.db.case(cid), parent=self)
@@ -1040,6 +1046,7 @@ class CasesTab(QWidget):
         if QMessageBox.question(self, "Удаление", f"Удалить дело {c['number'] or c['uid']} ({c['client'] or 'без доверителя'}) из программы?\n"
                                 "Файлы в папке дела не удаляются.") == QMessageBox.Yes:
             self.db.delete_case(cid)
+            self.calendarSourceChanged.emit()
             self.refresh()
 
     def open_url(self):
@@ -1387,6 +1394,7 @@ class CasesTab(QWidget):
     def _add_from_search(self, pre):
         def save(d):
             cid = self.db.save_case(d.result_data)
+            self.calendarSourceChanged.emit()
             self.refresh()
             self._check([cid])
         from .ui_case_dialog import CaseDialog
@@ -1885,6 +1893,110 @@ class MainWindow(QMainWindow):
             t.status.setText(self._last_text["status"])
         return t
 
+    def _calendar_access_allowed(self):
+        # Respect the pre-existing optional personal hard-lock only. No
+        # commercial account, remote request, new timer or license change.
+        if getattr(self,"_quit",False) or getattr(self,"_lock_dlg_open",False):
+            return False
+        try:
+            from . import license as LIC
+            return not LIC.hard_locked(self.db)
+        except Exception:
+            return False
+
+    def _make_calendar_tab(self):
+        from .ui_calendar_tab import CalendarTab
+        return CalendarTab(self.db,self._open_case_from_calendar,
+            access_allowed=self._calendar_access_allowed,
+            show_widget=lambda:self._toggle_calendar_widget(True))
+
+    def _calendar_widget_visibility(self,visible):
+        action=getattr(self,"calendar_widget_action",None)
+        if action is not None:
+            old=action.blockSignals(True)
+            action.setChecked(bool(visible))
+            action.blockSignals(old)
+
+    def _open_calendar_from_widget(self):
+        if not self._calendar_access_allowed():return
+        self.show_normal()
+        if self._calendar_access_allowed():
+            self.tabs.setCurrentWidget(self._lazy_tabs["calendar"])
+
+    def _toggle_calendar_widget(self,visible):
+        """One session-optional top-level widget, sharing the lazy local tab."""
+        widget=getattr(self,"_calendar_widget",None)
+        if not visible:
+            if widget is not None:widget.hide()
+            self._calendar_widget_visibility(False)
+            return
+        try:
+            if not self._calendar_access_allowed():
+                self._invalidate_calendar()
+                self._calendar_widget_visibility(False)
+                return
+            if widget is None:
+                from .ui_calendar_widget import DesktopCalendarWidget
+                calendar=self._lazy_tab("calendar")
+                widget=DesktopCalendarWidget(calendar,self.db,self._open_calendar_from_widget)
+                self._calendar_widget=widget
+                widget.visibilityChanged.connect(self._calendar_widget_visibility)
+            widget.showNormal()
+            self._calendar_widget_visibility(True)
+        except Exception:
+            if widget is not None:
+                try:widget.invalidate()
+                except Exception:pass
+            self._calendar_widget_visibility(False)
+            self.statusBar().showMessage("Не удалось открыть виджет календаря. Проверьте локальный календарь и часовой пояс.")
+
+    def _calendar_dirty(self,*_):
+        if getattr(self,"_quit",False):return
+        calendar=self._lazy_built("calendar")
+        if calendar is not None:calendar.mark_dirty()
+
+    def _calendar_synced(self,result):
+        if result.get("applied"):self._calendar_dirty()
+
+    def _invalidate_calendar(self):
+        calendar=self._lazy_built("calendar")
+        if calendar is not None:
+            calendar.invalidate("Личный календарь закрыт: основной интерфейс недоступен.")
+        self._calendar_widget_visibility(False)
+
+    def _close_calendar_surfaces(self):
+        """Real exit/profile handover only. Close-to-tray stays unchanged."""
+        widget=getattr(self,"_calendar_widget",None)
+        self._calendar_widget=None
+        if widget is not None:
+            try:widget.shutdown()
+            except Exception:pass
+            finally:
+                try:widget.deleteLater()
+                except RuntimeError:pass
+        calendar=self._lazy_built("calendar")
+        if calendar is not None and not calendar._closed:
+            try:calendar.close_calendar()
+            except Exception:pass
+
+    def _open_case_from_calendar(self,cid,identity):
+        # Do not reuse the journal helper: it may continue after a failed
+        # selection and open the previous record.
+        from .calendar_case_identity import exact_case_id
+        if not self._calendar_access_allowed() or exact_case_id(self.db,str(cid),identity)!=cid:
+            self.statusBar().showMessage("Карточка дела недоступна. Обновите календарь.")
+            return False
+        self.show_normal()
+        if not self._calendar_access_allowed():return False
+        ct=self.cases_tab
+        self.tabs.setCurrentWidget(ct)
+        if (not ct.select_case(cid) or ct.current_id()!=cid or
+                exact_case_id(self.db,str(cid),identity)!=cid):
+            self.statusBar().showMessage("Не удалось точно выбрать дело. Карточка не открыта.")
+            return False
+        ct.edit_case()
+        return True
+
     def __init__(self, db):
         super().__init__()
         self.db = db
@@ -1923,6 +2035,17 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
+        # Append to preserve existing Alt+ indexes. No module or DB until opened.
+        self._lazy_tabs["calendar"] = LazyTab(self._make_calendar_tab)
+        self.tabs.addTab(self._lazy_tabs["calendar"], "Календарь")
+        self.cases_tab.calendarSourceChanged.connect(self._calendar_dirty)
+        deadline_changes=getattr(self.deadlines_tab,"calendarSourceChanged",None)
+        if deadline_changes is not None:deadline_changes.connect(self._calendar_dirty)
+        self.svc.checked.connect(self._calendar_dirty)
+        self.svc.deadlines_done.connect(self._calendar_dirty)
+        self.svc.mos_done.connect(self._calendar_dirty)
+        self.svc.gas_done.connect(self._calendar_dirty)
+        self.svc.synced.connect(self._calendar_synced)
         self.tabs.currentChanged.connect(self._tab_changed)
         from . import hotkeys as HK
         for i in range(min(self.tabs.count(), 9)):       # Alt+1 … Alt+9 — вкладки главного окна
@@ -1935,7 +2058,7 @@ class MainWindow(QMainWindow):
         brand = theme.is_branded()
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
-                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
+                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings", "Календарь": "calendar"}.get(self.tabs.tabText(i))
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(16, 16))
@@ -1953,6 +2076,10 @@ class MainWindow(QMainWindow):
         self._theme_button()
         self._quit = False
         self._make_tray()
+        from PySide6.QtWidgets import QApplication
+        app=QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._close_calendar_surfaces)
         self.svc.toast.connect(self._toast)
         from .ui_common import fit_to_screen, wrap_rows
         wrap_rows(self)
@@ -1990,6 +2117,7 @@ class MainWindow(QMainWindow):
             return
         from .ui_license import LockDialog
         self._lock_dlg_open = True
+        self._invalidate_calendar()
         self.hide()                          # реестр и карточки дел не видны за экраном блокировки
         try:
             LockDialog(self.db, self).exec()
@@ -2152,6 +2280,10 @@ class MainWindow(QMainWindow):
         self.tray_notify_action.setCheckable(True)
         self.tray_notify_action.setChecked(self.tray_notify_on())
         self.tray_notify_action.toggled.connect(self._toggle_tray_notify)
+        self.calendar_widget_action=m.addAction(icons.icon("calendar"),"Виджет календаря")
+        self.calendar_widget_action.setCheckable(True)
+        self.calendar_widget_action.setChecked(False)
+        self.calendar_widget_action.toggled.connect(self._toggle_calendar_widget)
         m.addSeparator()
         m.addAction(icons.icon("exit"), "Выход", self.quit_app)
         self.tray.setContextMenu(m)
@@ -2345,6 +2477,9 @@ class MainWindow(QMainWindow):
         else:
             self.showNormal()
         self.raise_(); self.activateWindow()
+        calendar=self._lazy_built("calendar")
+        if calendar is not None and self.tabs.currentWidget() is self._lazy_tabs.get("calendar"):
+            calendar.refresh()
 
     # ---------- размер и положение главного окна ----------
     def _restore_window(self):
@@ -2412,6 +2547,7 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self._quit = True
+        self._close_calendar_surfaces()
         # при передаче работы новой копии (обновление, перезапуск) туннель веб-версии не закрывается — адрес сохраняется
         self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
         self.svc.stop_bot()
@@ -2425,6 +2561,7 @@ class MainWindow(QMainWindow):
             self._toast("Программа продолжает работать",
                         "Мониторинг и Telegram-бот работают в фоне. Выход — через значок в трее.")
             return
+        self._close_calendar_surfaces()
         self.svc.stop_bot()
         ev.accept()
         from PySide6.QtWidgets import QApplication

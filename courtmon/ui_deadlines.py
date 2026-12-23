@@ -1,7 +1,7 @@
 """Вкладка «Сроки»: процессуальные сроки обжалования (автоматические и внесённые вручную)."""
 from datetime import date, datetime
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
@@ -90,6 +90,8 @@ class DeadlineDialog(QDialog):
 
 
 class DeadlinesTab(QWidget):
+    calendarSourceChanged = Signal()  # only committed changes, not filtering
+
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
@@ -187,6 +189,7 @@ class DeadlinesTab(QWidget):
         self.db.conn.commit()
         self.db.add_change(v["case_id"], f"{v['title']}: срок истекает {DL.fmt(DL.parse_date(v['due_date']))} (внесён вручную)",
                            "Процессуальный срок")
+        self.calendarSourceChanged.emit()
         self.refresh()
 
     def edit(self):
@@ -202,6 +205,7 @@ class DeadlinesTab(QWidget):
         self.db.conn.execute("UPDATE deadlines SET title = ?, base_date = ?, due_date = ?, note = ?, auto = 0 WHERE id = ?",
                              (v["title"], v["base_date"], v["due_date"], v["note"], row["id"]))
         self.db.conn.commit()
+        self.calendarSourceChanged.emit()
         self.refresh()
 
     def toggle_done(self):
@@ -210,6 +214,7 @@ class DeadlinesTab(QWidget):
             return
         self.db.conn.execute("UPDATE deadlines SET done = ? WHERE id = ?", (0 if row["done"] else 1, row["id"]))
         self.db.conn.commit()
+        self.calendarSourceChanged.emit()
         self.refresh()
 
     def delete(self):
@@ -223,10 +228,12 @@ class DeadlinesTab(QWidget):
         if QMessageBox.question(self, "Удаление", f"Удалить срок «{row['title']}»?") == QMessageBox.Yes:
             self.db.conn.execute("DELETE FROM deadlines WHERE id = ?", (row["id"],))
             self.db.conn.commit()
+            self.calendarSourceChanged.emit()
             self.refresh()
 
     def recalc(self):
         DL.refresh_all(self.db)
+        self.calendarSourceChanged.emit()
         self.refresh()
 
     def _open(self, *_):
