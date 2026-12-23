@@ -539,6 +539,74 @@ CHUNK_JS = r"""((k, o, n) => {
 DROP_JS = "((k) => { if (window.__cmActs) delete window.__cmActs[k]; return true; })"
 
 
+def act_destination(folder, act):
+    """Имя акта по публичному идентификатору дела/документа КАД, а не дате скачивания.
+
+    Ссылка просмотра и та же ссылка прямого PDF дают одну идентичность.
+    Query (включая штамп) и fragment не входят в имя; URL не становится путём файла.
+    """
+    import hashlib
+    from pathlib import Path
+    from urllib.parse import unquote, urlsplit
+    from .monitor import safe_name
+    try:
+        p = urlsplit(act.url or "")
+        if (p.scheme != "https" or p.hostname != "kad.arbitr.ru" or
+                p.username is not None or p.password is not None or p.port is not None):
+            raise ValueError()
+        # Идентификаторы - отдельные безопасные сегменты публичной ссылки.
+        # Не принимаем неизвестный адрес за документ КАД и не включаем query в хеш.
+        m = re.fullmatch(r"/(?:Kad/PdfDocument|Document/Pdf)/([A-Za-z0-9_-]{1,128})/"
+                         r"([A-Za-z0-9_-]{1,128})/([^/\\]+)", p.path, re.I)
+        if not m or any(ord(ch) < 32 for ch in p.path):
+            raise ValueError()
+        filename = unquote(m.group(3), errors="strict")
+        if (not filename.lower().endswith(".pdf") or "/" in filename or "\\" in filename or
+                any(ord(ch) < 32 for ch in filename)):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise KadError("не распознан публичный адрес судебного акта КАД") from None
+    ids = tuple(value.lower() if re.fullmatch(r"[0-9a-fA-F-]+", value) else value
+                for value in m.groups()[:2])
+    identity = f"kad-doc-v1|{ids[0]}|{ids[1]}"
+    suffix = hashlib.sha256(identity.encode("ascii")).hexdigest()[:24]
+    stem = safe_name(f"{act.date or 'КАД'} {act.name or 'Судебный акт'}")
+    stem = re.sub(r"[\x00-\x1f\x7f]", "-", stem)[:90].rstrip(" .") or "КАД"
+    return Path(folder) / f"{stem} [{suffix}].pdf"
+
+
+def _complete_act_pdf(path):
+    """Небольшая проверка рамки PDF, не подмена полноценной проверки содержимого."""
+    from pathlib import Path
+    with Path(path).open("rb") as f:
+        if f.read(5) != b"%PDF-":
+            return False
+        size = f.seek(0, 2)
+        if size <= 5 or size > ACT_MAX:
+            return False
+        f.seek(max(0, size - 65536))
+        # Полный заявленный размер недостаточен: оборванный ответ может
+        # содержать заголовок, но не завершать последнюю редакцию PDF.
+        return f.read().rstrip(bytes((0, 9, 10, 12, 13, 32))).endswith(b"%%EOF")
+
+
+def _cached_act_or_free(dest):
+    """Готовый PDF того же акта можно использовать без повторного запроса.
+    Чужой/неполный файл или ссылка остаются нетронутыми, выбирается свободное имя.
+    """
+    from pathlib import Path
+    dest = Path(dest)
+    for i in range(1, 100):
+        candidate = dest if i == 1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+        if candidate.is_symlink():
+            continue
+        if not candidate.exists():
+            return None, candidate
+        if candidate.is_file() and _complete_act_pdf(candidate):
+            return candidate, candidate
+    raise OSError("Не найдено свободное имя судебного акта")
+
+
 def download_act(session, act: "ArbAct", folder, port=None):
     """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ») через окно браузера программы (fetch с credentials внутри
     вкладки КАД). Файл передаётся из вкладки порциями во временный файл и появляется под своим именем только
@@ -548,11 +616,13 @@ def download_act(session, act: "ArbAct", folder, port=None):
     TODO(сверка на живом сайте): ссылки на PDF в КАД отдаются только с валидной сессией браузера -
     проверить, что загрузка через окно браузера работает на живых документах."""
     from pathlib import Path
-    from datetime import datetime
-    from .monitor import safe_name, mark_downloaded
+    from .monitor import mark_downloaded
     folder = Path(folder)
+    dest = act_destination(folder, act)
     folder.mkdir(parents=True, exist_ok=True)
-    dest = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {act.name} {act.date}") + ".pdf")
+    cached, dest = _cached_act_or_free(dest)
+    if cached is not None:
+        return cached
     path = None
     why = "нужно окно браузера программы"
     if port:
@@ -652,6 +722,9 @@ def _fetch_pdf_to(tab, url, dest):
             if done != size:
                 MG._unlink(tmp)
                 return None, f"файл получен из окна браузера не полностью: {done} из {size} байт"
+            if not _complete_act_pdf(tmp):
+                MG._unlink(tmp)
+                return None, "PDF не завершён или имеет неверную рамку"
             return MG.replace_file(tmp, dest), ""
         except BaseException:
             MG._unlink(tmp)
