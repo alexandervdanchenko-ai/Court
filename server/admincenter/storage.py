@@ -787,8 +787,8 @@ class Storage:
         Caller must check that the fetched payment ID is exactly the requested one.
         """
         order = self.payment_order(order_id)
-        if not order or not isinstance(payment, dict):
-            raise ValueError("Заказ не найден.")
+        if not order or order["provider"] != "yookassa" or not isinstance(payment, dict):
+            raise ValueError("Заказ ЮKassa не найден.")
         status = payment.get("status")
         if status not in ("pending", "waiting_for_capture", "succeeded", "canceled"):
             raise ValueError("Неизвестный статус платежа.")
@@ -808,8 +808,8 @@ class Storage:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             order = self.payment_order(order_id)
-            if not order or order["shop_id"] != str(shop_id):
-                raise ValueError("Заказ не найден в данном магазине.")
+            if not order or order["provider"] != "yookassa" or order["shop_id"] != str(shop_id):
+                raise ValueError("Заказ ЮKassa не найден в данном магазине.")
             if not isinstance(payment, dict):
                 raise ValueError("Некорректный ответ платёжного сервиса.")
             pid = payment.get("id")
