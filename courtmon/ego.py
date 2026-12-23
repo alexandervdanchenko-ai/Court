@@ -22,7 +22,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .cdp import PAGE_STATE_JS, CdpError
+from .cdp import PAGE_STATE_JS, CdpError, _is_event, _remember_events
 from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 
 SPACE = "CourtMonitor"
@@ -541,14 +541,22 @@ class EgoTab:
         return self.ego.rpc("cdp", timeout=timeout + 10, label=self.label, method=method, params=params,
                             timeout_ms=int(timeout * 1000)) or {}
 
-    def _drain(self):
+    def _drain(self, pred=None):
         try:
             evs = self.ego.rpc("events", timeout=20, label=self.label) or []
         except CdpError:
-            return
-        self.events.extend(evs)
-        if len(self.events) > 2000:
-            del self.events[:1000]
+            return None
+        if not isinstance(evs, (list, tuple)):
+            return None
+        # A waiter must see the first matching event in the entire incoming
+        # batch, even when it predates the new bounded retained tail.
+        if pred is not None:
+            for i, ev in enumerate(evs):
+                if _is_event(ev) and pred(ev):
+                    _remember_events(self.events, evs, skip=i)
+                    return ev
+        _remember_events(self.events, evs)
+        return None
 
     eval = None              # заменяется ниже: та же логика, что у cdp.Tab
     navigate = None
@@ -560,10 +568,14 @@ class EgoTab:
     def wait_for(self, pred, timeout=15):
         t0 = time.time()
         while True:
-            self._drain()
+            # Previously queued events precede newly fetched bridge events.
+            # Consume a match before draining so a flood cannot evict it.
             for i, ev in enumerate(self.events):
                 if pred(ev):
                     return self.events.pop(i)
+            matched = self._drain(pred)
+            if matched is not None:
+                return matched
             if time.time() - t0 >= timeout:
                 return None
             time.sleep(0.3)

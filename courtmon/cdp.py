@@ -23,6 +23,7 @@ from urllib.parse import quote, urlparse
 from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 
 DEFAULT_PORT = 9223
+EVENT_BACKLOG_MAX = 2000
 
 
 class CdpError(Exception):
@@ -255,6 +256,30 @@ class ChromeWindow:
             raise CdpError(f"Не удалось открыть вкладку: {ex}")
 
 
+def _is_event(message):
+    """Only protocol events, not replies or malformed bridge payloads."""
+    return isinstance(message, dict) and isinstance(message.get("method"), str)
+
+
+def _remember_events(buffer, incoming, *, skip=None):
+    """Keep the most recent protocol events in arrival order, with a hard cap.
+
+    A bridge batch may already exceed the entire budget: slice before copying
+    so the Python backlog cannot grow with that batch. A selected waiter event
+    is consumed, not queued; allow one extra tail item when excluding it.
+    """
+    if not isinstance(incoming, (list, tuple)):
+        return
+    start = max(0, len(incoming) - EVENT_BACKLOG_MAX - (skip is not None))
+    tail = [ev for i, ev in enumerate(incoming[start:], start) if i != skip and _is_event(ev)]
+    if len(tail) > EVENT_BACKLOG_MAX:
+        tail = tail[-EVENT_BACKLOG_MAX:]
+    overflow = len(buffer) + len(tail) - EVENT_BACKLOG_MAX
+    if overflow > 0:
+        del buffer[:overflow]
+    buffer.extend(tail)
+
+
 class Tab:
     def __init__(self, ws_url, timeout=60, activity=True):
         """activity=False - обращения не считаются работой программы (осмотр вкладок в close_idle)."""
@@ -304,8 +329,7 @@ class Tab:
                 if "error" in msg:
                     raise CdpError(f"{method}: {msg['error'].get('message')}")
                 return msg.get("result", {})
-            if "method" in msg:
-                self.events.append(msg)
+            _remember_events(self.events, (msg,))
 
     def eval(self, js, timeout=60):
         """Выполняет JavaScript в странице; для async-функций дожидается результата. Возвращает значение."""
@@ -348,13 +372,11 @@ class Tab:
                 msg = json.loads(self.ws.recv())
             except Exception:  # noqa — таймаут чтения
                 continue
-            if "method" not in msg:
+            if not _is_event(msg):
                 continue
             if pred(msg):
                 return msg
-            self.events.append(msg)
-            if len(self.events) > 2000:
-                del self.events[:1000]
+            _remember_events(self.events, (msg,))
         return None
 
 
