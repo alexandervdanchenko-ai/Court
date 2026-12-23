@@ -82,10 +82,15 @@ class _Extractor(HTMLParser):
             # Browser-rendered HTML serializes ordinary HTML nodes with end tags.
             raise SnapshotError("Unexpected self-closed non-void node")
         inherited_skip = bool(self.stack and self.stack[-1][2])
+        inherited_hidden = bool(self.stack and self.stack[-1][3])
         skip = inherited_skip or tag in _SKIP or (tag == "input" and (attrs.get("type") or "").lower() == "hidden")
         emit = tag in _TAGS and not skip
+        # Unsupported wrappers are stripped, but their hidden state must not
+        # make descendants appear writable in the structural fixture.
+        dropped_hidden = inherited_hidden or (not emit and (
+            "hidden" in attrs or attrs.get("aria-hidden") == "true"))
         if emit:
-            safe = {}
+            safe = {"hidden": ""} if inherited_hidden else {}
             kind = (attrs.get("type") or "text").lower()
             if tag == "input":
                 safe["type"] = kind if kind in _TYPES else "text"
@@ -121,8 +126,12 @@ class _Extractor(HTMLParser):
                 safe["checked"] = ""
             attr_string = "".join(' '+key+'="'+escape(v, quote=True)+'"' for key, v in sorted(safe.items()))
             self.out.append("<"+tag+attr_string+">")
+        elif not inherited_skip and (identifier := attrs.get("id")) and self._value("id", identifier):
+            # Keep reviewed IDs of removed elements as inert markers so global
+            # ID ambiguity cannot disappear when an unsupported tag is stripped.
+            self.out.append('<span id="' + escape(identifier, quote=True) + '"></span>')
         if tag not in _VOID:
-            self.stack.append((tag, emit, skip))
+            self.stack.append((tag, emit, skip, dropped_hidden))
 
     def handle_starttag(self, tag, attrs):
         self._emit(tag, attrs)
@@ -138,14 +147,14 @@ class _Extractor(HTMLParser):
             return
         if not self.stack or self.stack[-1][0] != tag:
             raise SnapshotError("Unbalanced rendered HTML; export complete DOM instead")
-        _, emitted, _ = self.stack.pop()
+        _, emitted, _, _ = self.stack.pop()
         if emitted:
             self.out.append("</"+tag+">")
 
     def handle_data(self, data):
-        if not self.stack or self.stack[-1][2] or any(t == "textarea" for t, _, _ in self.stack):
+        if not self.stack or self.stack[-1][2] or any(t == "textarea" for t, _, _, _ in self.stack):
             return
-        tag, emit, _ = self.stack[-1]
+        tag, emit, _, _ = self.stack[-1]
         if emit and tag not in {"input", "select"}:
             value = data.strip()
             key = "option_text" if tag == "option" else "static_text"
@@ -194,14 +203,15 @@ class _FormInspector(HTMLParser):
         self.stack = []
         self.active = False
         self.forms = 0
-        self.owner_ids = 0
+        self.ids = {}
         self.controls = []
         self.options = {}
         self.select_index = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        self.owner_ids += int(a.get("id") == self.form_id)
+        if "id" in a:
+            self.ids[a["id"]] = self.ids.get(a["id"], 0) + 1
         if tag == "form":
             if any(t == "form" for t, _ in self.stack):
                 raise SnapshotError("Nested forms")
@@ -250,7 +260,7 @@ def validate_registry(sanitized_html: str, form_id: str, rules: Iterable[FieldRu
     inspector = _FormInspector(form_id)
     inspector.feed(sanitized_html)
     inspector.close()
-    if inspector.stack or inspector.forms != 1 or inspector.owner_ids != 1:
+    if inspector.stack or inspector.forms != 1 or inspector.ids.get(form_id) != 1:
         raise SnapshotError("Form missing or ambiguous")
     matched = set()
     seen_keys = set()
@@ -260,6 +270,8 @@ def validate_registry(sanitized_html: str, form_id: str, rules: Iterable[FieldRu
                 not rule.data_key or rule.data_key in seen_keys):
             raise SnapshotError("Invalid or duplicate field rule")
         seen_keys.add(rule.data_key)
+        if rule.attr == "id" and inspector.ids.get(rule.identifier) != 1:
+            raise SnapshotError("Registry field missing or ambiguous")
         candidates = [(i, t, a, inactive) for i, (t, a, inactive) in enumerate(inspector.controls) if a.get(rule.attr) == rule.identifier]
         if len(candidates) != 1:
             raise SnapshotError("Registry field missing or ambiguous")

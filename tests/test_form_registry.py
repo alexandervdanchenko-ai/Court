@@ -128,5 +128,44 @@ class FormRegistryTests(unittest.TestCase):
                 validate_registry(fixture, "caseForm", [changed])
 
 
+    def test_stripped_hidden_ancestors_do_not_make_controls_writable(self):
+        rule = FieldRule("court", "id", "court", "input", "text")
+        for wrapper in ("details", "custom-panel", "aside"):
+            for attrs in ("hidden", 'aria-hidden="true"'):
+                for nested in ('<div>{}</div>', '<custom-inner>{}</custom-inner>'):
+                    raw = ('<form id="caseForm"><' + wrapper + ' ' + attrs + '>' +
+                           nested.format('<input id="court" required>') +
+                           '</' + wrapper + '></form>')
+                    fixture = sanitize_snapshot(raw, APPROVED)
+                    with self.subTest(wrapper=wrapper, attrs=attrs, nested=nested):
+                        with self.assertRaisesRegex(SnapshotError, "changed or not writable"):
+                            validate_registry(fixture, "caseForm", [rule])
+        visible = '<form id="caseForm"><custom-panel><input id="court" required></custom-panel></form>'
+        self.assertEqual(len(validate_registry(sanitize_snapshot(visible, APPROVED), "caseForm", [rule])), 64)
+
+    def test_stripped_hidden_optgroup_wrapper_keeps_options_unavailable(self):
+        rule = FieldRule("court", "id", "court", "select", option_values=("civil",))
+        raw = ('<form id="caseForm"><select id="court" required>'
+               '<custom-panel hidden><option value="civil"></option></custom-panel>'
+               '</select></form>')
+        with self.assertRaisesRegex(SnapshotError, "options changed"):
+            validate_registry(sanitize_snapshot(raw, APPROVED), "caseForm", [rule])
+
+    def test_duplicate_field_id_outside_form_or_on_dropped_tag(self):
+        rule = FieldRule("court", "id", "court", "input", "text")
+        for marker in ('<input id="court">', '<div id="court"></div>',
+                       '<custom-panel id="court"></custom-panel>',
+                       '<img id="court" src="SECRET_URL">', '<script id="court">SECRET_JS</script>'):
+            for raw in (BASE + marker, marker + BASE):
+                fixture = sanitize_snapshot(raw, APPROVED)
+                self.assertNotIn("SECRET", fixture)
+                with self.subTest(marker=marker, raw_order=raw.startswith(BASE)):
+                    with self.assertRaisesRegex(SnapshotError, "missing or ambiguous"):
+                        validate_registry(fixture, "caseForm", [rule])
+        fixture = sanitize_snapshot('<custom-panel id="caseForm"></custom-panel>' + BASE, APPROVED)
+        with self.assertRaisesRegex(SnapshotError, "Form missing or ambiguous"):
+            validate_registry(fixture, "caseForm", [rule])
+
+
 if __name__ == "__main__":
     unittest.main()
