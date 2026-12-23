@@ -122,6 +122,9 @@ def code_name(code: str) -> str:
 # ---------------------------------------------------------------- установка и состояние
 def find_dir(db=None) -> Path:
     """Папка КонсультантПлюс: из настроек или поиском Consultant\\CONS.exe на всех дисках (буква флешки меняется)."""
+    from . import pilot_integrations as PI
+    if PI.active():
+        return None
     if db is not None:
         d = (db.get_setting("kplus_dir", "") or "").strip()
         if d and (Path(d) / "CONS.exe").is_file():
@@ -141,6 +144,9 @@ def find_dir(db=None) -> Path:
 
 def last_update(folder: Path) -> str:
     """Дата последнего успешного пополнения через интернет (по журналу CONS_INET.TXT)."""
+    from . import pilot_integrations as PI
+    if PI.active():
+        return ""
     f = Path(folder) / "CONS_INET.TXT" if folder else None
     if not f or not f.is_file():
         return ""
@@ -153,6 +159,9 @@ def last_update(folder: Path) -> str:
 
 
 def status(db=None) -> dict:
+    from . import pilot_integrations as PI
+    if PI.active():
+        return {"available": False, "folder": "", "last_update": "", "running": False, "simulated": True, "note": PI.NOTICE}
     d = find_dir(db)
     st = {"available": sys.platform == "win32", "folder": str(d) if d else "", "last_update": last_update(d)}
     if sys.platform == "win32":
@@ -173,6 +182,8 @@ class _W:
           "f24": 0x87}
 
     def __init__(self):
+        from . import pilot_integrations as PI
+        PI.require_real(LocalError)
         if sys.platform != "win32":
             raise LocalError("КонсультантПлюс на флешке доступен только в Windows.")
         import ctypes
@@ -399,6 +410,8 @@ def start_cons(folder: Path):
     """Запуск CONS.exe с рабочей папкой комплекта. Без неё (os.startfile из процесса, запущенного Claude Desktop,
     рабочая папка - C:\\Windows\\system32) КонсультантПлюс сообщает «Невозможно создать директорию
     C:\\WINDOWS\\system32\\CONS.CFG» и не открывает локальную версию."""
+    from . import pilot_integrations as PI
+    PI.require_real(LocalError)
     import subprocess
     subprocess.Popen([str(Path(folder) / "CONS.exe")], cwd=str(folder), close_fds=True,
                      creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) |
@@ -472,6 +485,8 @@ def find_launcher(w, folder: Path):
 def launcher_choose(which="online", db=None, timeout=40) -> bool:
     """Запустить CONS.exe с флешки и нажать в стартовом окне кнопку (online | local | update).
     Возвращает True, если кнопка нажата."""
+    from . import pilot_integrations as PI
+    PI.require_real(LocalError)
     if sys.platform != "win32":
         raise LocalError("КонсультантПлюс на флешке доступен только в Windows.")
     d = find_dir(db)
@@ -509,11 +524,15 @@ class KPlus:
     _last = {}                                         # последний поиск: окно вкладки, запрос, результаты
 
     def __init__(self, db=None, launch=True):
+        from . import pilot_integrations as PI
+        PI.require_real(LocalError)
         self.db, self.launch = db, launch
         self.w = _W()
 
     # --- окно программы
     def ensure(self, timeout=180):
+        from . import pilot_integrations as PI
+        PI.require_real(LocalError)
         h = self.w.find_main()
         if h:
             return h

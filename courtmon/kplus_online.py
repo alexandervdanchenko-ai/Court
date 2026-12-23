@@ -194,6 +194,8 @@ class Online:
     """КонсультантПлюс онлайн во вкладке программы в ego."""
 
     def __init__(self, browser=None, flash=True):
+        from . import pilot_integrations as PI
+        PI.require_real(OnlineError)
         self.flash = flash              # при отсутствии сеанса - вход через флешку (кнопка «Перейти в онлайн-версию»)
         if browser is None:
             from .ego import Ego
@@ -205,6 +207,8 @@ class Online:
 
     # --- вкладка и сессия
     def _session(self, tab):
+        from . import pilot_integrations as PI
+        PI.require_real(OnlineError)
         url = tab.eval("location.href") or ""
         if HOST_RE.match(url):
             u = urlparse(url)
@@ -214,6 +218,8 @@ class Online:
         return False
 
     def tab(self):
+        from . import pilot_integrations as PI
+        PI.require_real(OnlineError)
         if self._tab is not None:
             try:
                 if self._session(self._tab):
@@ -247,6 +253,8 @@ class Online:
         return tab
 
     def _flash_login(self, tab, timeout=60):
+        from . import pilot_integrations as PI
+        PI.require_real(OnlineError)
         """Вход через флешку: стартовое окно КонсультантПлюс → «Перейти в онлайн-версию». Онлайн-версия открывается в
         браузере по умолчанию; сеанс общий для профиля ego, поэтому вкладка программы после этого входит сама.
         Возвращает None при успехе или текст причины."""
@@ -273,6 +281,8 @@ class Online:
                 "браузер по умолчанию в Windows (онлайн-версия с флешки открывается в браузере по умолчанию).")
 
     def _fetch(self, path, data=None, timeout=60):
+        from . import pilot_integrations as PI
+        PI.require_real(OnlineError)
         tab = self.tab()
         url = self.origin + "/cgi/online.cgi" + path
         opts = {"credentials": "include", "headers": {"x-requested-with": "XMLHttpRequest"}}
@@ -409,6 +419,9 @@ class Online:
 
 def status(browser=None) -> dict:
     """Готовность онлайн-режима: есть ли ego, выполнен ли вход (без открытия окон на экране)."""
+    from . import pilot_integrations as PI
+    if PI.active():
+        return {"ego": False, "logged_in": False, "simulated": True, "note": PI.NOTICE}
     from . import ego
     st = {"ego": ego.available(), "logged_in": False}
     if not st["ego"]:

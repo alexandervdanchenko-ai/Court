@@ -50,6 +50,8 @@ class WebChatError(Exception):
 
 
 def _chrome(port):
+    from . import pilot_integrations as PI
+    PI.require_real(WebChatError)
     from .cdp import Chrome
     from .gas import profile_dir
     return Chrome(profile_dir(), port)

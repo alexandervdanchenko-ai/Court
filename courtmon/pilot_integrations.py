@@ -15,3 +15,17 @@ def notice(feature):
 def inform(parent, feature):
     from PySide6.QtWidgets import QMessageBox
     QMessageBox.information(parent, "Локальный пилот", notice(feature))
+
+
+NOTICE = "Локальный пилот: имитация. Реальное подключение и сохранение реквизитов недоступны."
+
+
+def require_real(error=RuntimeError):
+    if active():
+        raise error(NOTICE)
+
+
+def blocked_setting(key):
+    return key in {"ai_proxy", "cons_login", "cons_password", "cons_host",
+                   "cons_proto_dir", "kplus_dir"} or (
+                       isinstance(key, str) and key.startswith(("ai_key_", "ai_base_")))

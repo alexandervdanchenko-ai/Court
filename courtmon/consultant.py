@@ -16,6 +16,7 @@ import hashlib
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from . import pilot_integrations as PI
 
 DEFAULT_HOST = "consapi01.consultant.ru:443"
 SEARCH_METHOD = "ConsultPb.ConsExt/QuickSearchExt"
@@ -47,6 +48,8 @@ def default_proto_dir() -> Path:
 
 
 def settings(db) -> Settings:
+    if PI.active():
+        return Settings(host="", proto_dir=None)
     d = (db.get_setting("cons_proto_dir", "") or "").strip()
     return Settings(login=(db.get_setting("cons_login", "") or "").strip(),
                     password=db.get_setting("cons_password", "") or "",
@@ -57,6 +60,7 @@ def settings(db) -> Settings:
 def install_protos(files, dest: Path = None) -> list:
     """Копирует выбранные пользователем файлы .proto в папку программы (исходники в «Загрузках» могут быть удалены).
     Возвращает список скопированных имён."""
+    PI.require_real(ConsultantError)
     dest = Path(dest or default_proto_dir())
     dest.mkdir(parents=True, exist_ok=True)
     done = []
@@ -73,6 +77,8 @@ def install_protos(files, dest: Path = None) -> list:
 
 def proto_state(proto_dir: Path) -> str:
     """Короткое описание состояния папки с .proto для окна настроек."""
+    if PI.active():
+        return PI.NOTICE
     proto_dir = Path(proto_dir)
     have = sorted(p.name for p in proto_dir.glob("*.proto")) if proto_dir.is_dir() else []
     missing = [n for n in PROTO_FILES if n not in have]
@@ -222,6 +228,7 @@ def schema(proto_dir: Path) -> Schema:
 
 # ---------------------------------------------------------------- вызов методов
 def _channel(host: str):
+    PI.require_real(ConsultantError)
     import grpc
     host = (host or DEFAULT_HOST).strip()
     for pre in ("https://", "grpcs://"):
@@ -262,6 +269,7 @@ def _grpc_error(ex) -> ConsultantError:
 def call(cfg: Settings, method: str, request: dict = None, limit: int = 50, timeout: int = TIMEOUT) -> list:
     """Вызов метода API. request — словарь полей запроса (имена как в .proto или как в JSON grpcurl).
     Возвращает список ответов (словари в виде JSON grpcurl); у потоковых методов — не больше limit сообщений."""
+    PI.require_real(ConsultantError)
     if not cfg.configured:
         raise ConsultantError("Не указаны логин и пароль API КонсультантПлюс (Настройки → «КонсультантПлюс»).")
     import grpc
@@ -312,6 +320,7 @@ def _to_dict(msg):
 
 def methods(cfg: Settings, with_fields=True) -> list:
     """Перечень методов API из файлов .proto (для выбора метода и составления запроса)."""
+    PI.require_real(ConsultantError)
     sch = schema(cfg.proto_dir)
     out = []
     for name, info in sorted(sch.methods.items()):
@@ -444,6 +453,7 @@ def search(cfg: Settings, query: str, limit: int = 10, quotes: bool = True, cont
 
 def check(cfg: Settings) -> str:
     """Проверка подключения: описание API, логин и пароль, ответ сервера."""
+    PI.require_real(ConsultantError)
     sch = schema(cfg.proto_dir)
     if SEARCH_METHOD not in sch.methods:
         return (f"Файлы .proto прочитаны ({len(sch.methods)} методов), но метода быстрого поиска {SEARCH_METHOD} "
@@ -485,6 +495,7 @@ def search_any(db, query, section="all", limit=10, source=None):
     """Поиск в КонсультантПлюс по очереди источников (consultant_tools.order: флешка, онлайн через ego, API или один
     указанный). Возвращает (документы, источник: local|online|api). section: all, law, admin, court, consult, forms
     (в API разделы не выбираются)."""
+    PI.require_real(ConsultantError)
     from .consultant_tools import SOURCE_NAMES, order
     try:
         cfg = settings(db)

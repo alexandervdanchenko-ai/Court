@@ -168,6 +168,10 @@ class AIDialog(QDialog):
         return "\n".join(rows) if rows else "не заполнены (оставь места в квадратных скобках)"
 
     def run(self):
+        from . import pilot_integrations as PI
+        if PI.active():
+            QMessageBox.information(self, "ИИ — локальный пилот", PI.NOTICE)
+            return
         if not self.go.isEnabled():
             return
         task = self.task_text.toPlainText().strip()
@@ -192,6 +196,10 @@ class AIDialog(QDialog):
         self.runner.run(self.cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}])
 
     def _commercial_run(self, task, files):
+        from . import pilot_integrations as PI
+        if PI.active():
+            QMessageBox.information(self, "ИИ — локальный пилот", PI.NOTICE)
+            return
         from .mcp_server import _inside_case_folders
         cfg = ai.settings(self.db)  # don't send to an old provider after settings change
         try:

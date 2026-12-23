@@ -109,6 +109,10 @@ class AssistantWindow(QDialog):
         sb = self.view.verticalScrollBar(); sb.setValue(sb.maximum())
 
     def ask(self):
+        from . import pilot_integrations as PI
+        if PI.active():
+            QMessageBox.information(self, "ИИ — локальный пилот", PI.NOTICE)
+            return
         text = self.input.toPlainText().strip()
         if not text or self.busy:
             return

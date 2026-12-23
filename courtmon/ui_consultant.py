@@ -103,6 +103,10 @@ class ConsultantWindow(QWidget):
 
     # ---------- поиск ----------
     def run(self):
+        from . import pilot_integrations as PI
+        if PI.active():
+            self.state.setText(PI.NOTICE)
+            return
         q = self.query.text().strip()
         if not q or not self.btn.isEnabled():
             return
@@ -177,6 +181,10 @@ class ConsultantWindow(QWidget):
         self.view.setHtml("".join(parts))
 
     def open_doc(self):
+        from . import pilot_integrations as PI
+        if PI.active():
+            self.state.setText(PI.NOTICE)
+            return
         d = self.current()
         if d is None:
             return

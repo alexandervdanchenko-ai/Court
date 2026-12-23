@@ -58,6 +58,8 @@ def _last_file(scope="") -> Path:
 
 
 def save_last(source, query, section, docs, scope=""):
+    from . import pilot_integrations as PI
+    PI.require_real()
     data = {"source": source, "query": query, "section": section,
             "items": [{"index": d.index, "bank": d.bank, "num": d.num, "label": d.label, "title": d.title}
                       for d in docs]}
@@ -68,6 +70,8 @@ def save_last(source, query, section, docs, scope=""):
 
 
 def load_last(scope="") -> dict:
+    from . import pilot_integrations as PI
+    PI.require_real()
     try:
         return json.loads(_last_file(scope).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -94,6 +98,8 @@ def _fragments(text, needle, width=1500, limit=8):
 
 # ---------------------------------------------------------------- обработчики
 def t_search(db, a):
+    from . import pilot_integrations as PI
+    PI.require_real()
     from . import consultant as C
     query = (a.get("query") or "").strip()
     if not query:
@@ -157,6 +163,8 @@ def _target(a):
 
 
 def t_open(db, a):
+    from . import pilot_integrations as PI
+    PI.require_real()
     src, bank, num, label, title = _target(a)
     if src == "local":
         from . import kplus_local as KL
@@ -190,6 +198,8 @@ def t_open(db, a):
 
 
 def t_article(db, a):
+    from . import pilot_integrations as PI
+    PI.require_real()
     errors = []
     srcs = [s for s in order(db, a.get("source"), a.get("_allowed")) if s in ("local", "online")]
     if not srcs:
@@ -208,6 +218,8 @@ def t_article(db, a):
 
 
 def t_contents(db, a):
+    from . import pilot_integrations as PI
+    PI.require_real()
     from . import kplus_online as KO
     src, bank, num, _label, title = _target(a)
     if src == "local":
@@ -221,6 +233,8 @@ def t_contents(db, a):
 
 def t_launch(db, a):
     """Запуск приложения КонсультантПлюс с флешки и выбор в его стартовом окне."""
+    from . import pilot_integrations as PI
+    PI.require_real()
     from . import kplus_local as KL
     mode = a.get("mode") or "online"
     if mode not in KL.LAUNCHER_BUTTONS:
@@ -244,6 +258,11 @@ def t_launch(db, a):
 
 
 def t_status(db, a):
+    from . import pilot_integrations as PI
+    if PI.active():
+        allowed = a.get("_allowed") or SOURCES
+        return {"simulated": True, "note": PI.NOTICE,
+                **{src: {"available": False, "simulated": True, "note": PI.NOTICE} for src in allowed if src in SOURCES}}
     from . import consultant as C
     allowed = a.get("_allowed") or SOURCES
     st = {}
@@ -261,11 +280,15 @@ def t_status(db, a):
 
 
 def t_methods(db, a):
+    from . import pilot_integrations as PI
+    PI.require_real()
     from . import consultant as C
     return {"methods": C.methods(C.settings(db), with_fields=a.get("fields", True) is not False)}
 
 
 def t_call(db, a):
+    from . import pilot_integrations as PI
+    PI.require_real()
     from . import consultant as C
     req = a.get("request") or {}
     if isinstance(req, str):

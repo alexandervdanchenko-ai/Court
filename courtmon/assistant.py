@@ -423,6 +423,8 @@ WRITE_TOOLS = {"delete_case", "set_deadline_done", "export_calendar", "update_ca
 def run_turn(conv, tool_list, db, text, on_event=lambda kind, data: None, max_steps=20):
     """Один ход разговора: модель отвечает, при необходимости вызывая инструменты. on_event(вид, данные):
     'tool' — (имя, аргументы); 'text' — промежуточный текст. Возвращает окончательный текст ответа."""
+    from . import pilot_integrations as PI
+    PI.require_real()
     from . import ai_policy as P, mcp_policy
     grant = P.require(conv.cfg, ("text", "metadata")) if P.commercial() else None
     by_name = {t["name"]: t for t in tool_list

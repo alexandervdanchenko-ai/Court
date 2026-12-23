@@ -9,6 +9,7 @@ import threading
 from urllib.parse import urlsplit, urlunsplit
 
 from . import license as LIC
+from . import pilot_integrations as PI
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
 _current = threading.local()
@@ -81,6 +82,7 @@ class Grant:
 
 
 def approve(db, cfg, scope):
+    PI.require_real(Denied)
     if scope not in ("text","metadata","case","test"):
         raise Denied("Некорректное разрешение ИИ.")
     destination(cfg)
@@ -90,6 +92,7 @@ def approve(db, cfg, scope):
 
 
 def verify(db, cfg, grant):
+    PI.require_real(Denied)
     from . import ai
     if not isinstance(grant, Grant) or not LIC.background_allowed(db):
         raise Denied("Доступ к ИИ не разрешён.")
@@ -104,6 +107,7 @@ def verify(db, cfg, grant):
 
 @contextmanager
 def operation(db, cfg, grant):
+    PI.require_real(Denied)
     if not commercial():
         yield
         return
@@ -120,6 +124,7 @@ def operation(db, cfg, grant):
 
 
 def require(cfg, scopes=None):
+    PI.require_real(Denied)
     if not commercial():
         return None
     state = getattr(_current, "value", None)
@@ -133,6 +138,7 @@ def require(cfg, scopes=None):
 
 
 def consent_text(cfg, details):
+    PI.require_real(Denied)
     base, local = destination(cfg)
     return ("Получатель: " + base + "\nМодель: " + str(cfg["model"]) +
             ("\nЛокальный endpoint (проверьте настройки самого сервера)." if local

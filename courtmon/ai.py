@@ -7,6 +7,7 @@ DeepSeek, OpenRouter (в том числе модели Hermes), локальн�
 import requests
 
 from . import ai_policy as P
+from . import pilot_integrations as PI
 
 PROVIDERS = {
     "deepseek_web": {"title": "DeepSeek — через браузер (chat.deepseek.com, без ключа API)", "base": "", "model": "веб-чат",
@@ -31,6 +32,9 @@ class AIError(Exception):
 
 
 def settings(db):
+    if PI.active():
+        return {"provider": "custom", "base": "", "key": "", "model": "", "context": 60000,
+                "proxy": "", "web": False, "port": None}
     prov = db.get_setting("ai_provider", "anthropic")
     p = PROVIDERS.get(prov, PROVIDERS["custom"])
     return {
@@ -51,6 +55,7 @@ def _port(db):
 
 
 def _web(cfg, prompt, chat_url=None, timeout=900, status=None):
+    PI.require_real(AIError)
     from . import webchat
     try:
         return webchat.ask(cfg["port"], prompt, chat_url=chat_url, timeout=timeout, status=status)
@@ -64,6 +69,7 @@ ANTHROPIC_VERSION = "2023-06-01"
 
 
 def _session(cfg):
+    PI.require_real(AIError)
     s = requests.Session()
     if P.commercial():
         s.trust_env = False
@@ -73,6 +79,7 @@ def _session(cfg):
 
 
 def _post(cfg, suffix, **kwargs):
+    PI.require_real(AIError)
     if not P.commercial():
         return _session(cfg).post((cfg["base"] or ("https://api.anthropic.com" if suffix == "/v1/messages" else "")).rstrip("/") + suffix, **kwargs)
     P.require(cfg)
@@ -122,6 +129,7 @@ def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, 
 
 
 def chat(cfg, messages, temperature=0.2, timeout=300):
+    PI.require_real(AIError)
     grant = P.require(cfg, ("text", "case", "test"))
     if grant and grant.scope == "test" and messages != TEST_MESSAGES:
         raise AIError("Тест подключения не должен содержать материалы дела.")
@@ -169,6 +177,7 @@ def chat(cfg, messages, temperature=0.2, timeout=300):
 TEST_MESSAGES = [{"role": "user", "content": "Ответь одним словом: работает?"}]
 
 def test(cfg):
+    PI.require_real(AIError)
     text, _ = chat(cfg, TEST_MESSAGES, timeout=60)
     return text.strip()[:100]
 
@@ -179,6 +188,7 @@ class Conversation:
     сервиса (Anthropic — блоки content; OpenAI — tool_calls)."""
 
     def __init__(self, cfg, system, tools):
+        PI.require_real(AIError)
         self.cfg, self.system, self.tools = cfg, system, tools
         self.anthropic = cfg["provider"] == "anthropic"
         self.web = bool(cfg.get("web"))
@@ -196,6 +206,7 @@ class Conversation:
 
     def step(self, timeout=300):
         """Один ответ модели: (текст, [(id, имя инструмента, аргументы)]). Пустой список вызовов — ответ окончательный."""
+        PI.require_real(AIError)
         grant = P.require(self.cfg, ("text", "metadata"))
         if grant and any(grant.scope != "metadata" or t.get("name") not in P.METADATA for t in self.tools):
             raise AIError("Каталог инструментов не соответствует разрешению.")
