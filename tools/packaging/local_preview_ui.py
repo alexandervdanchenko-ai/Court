@@ -1,4 +1,4 @@
-"""Read-only, source-level interactive preview with a genuine synthetic lease.
+"""Source-level preview with genuine synthetic lease and local synthetic calendar editing.
 
 Run only in isolated checkout with issuer-generated build config. No production
 profile, no installed-release acceptance and no real credentials/documents.
@@ -147,12 +147,14 @@ def _service_preview():
 
 
 def _readonly_ui(app, main):
-    """Navigation/scrolling only; disable action controls including lazy dialogs."""
+    """Local calendar interactions only; other action controls remain read-only."""
     from PySide6.QtCore import QObject, QEvent, QTimer
     from PySide6.QtGui import QAction, QShortcut
     from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QLineEdit, QTextEdit,
-                                   QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QMenu)
+                                   QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QMenu,
+                                   QDialog, QMessageBox)
     from courtmon.ui_license import LockDialog
+    from courtmon.ui_internal_calendar import InternalCalendarView, PersonalEventDialog
 
     class Filter(QObject):
         pending = False
@@ -162,6 +164,75 @@ def _readonly_ui(app, main):
                 self.pending = True
                 QTimer.singleShot(0, self.refresh)
 
+        def calendar(self):
+            controller = main._lazy_built("calendar")
+            view = getattr(controller, "view", None)
+            return controller, view if isinstance(view, InternalCalendarView) else None
+
+        @staticmethod
+        def ancestors(obj):
+            while obj is not None:
+                yield obj
+                obj = obj.parent() if hasattr(obj, "parent") else None
+
+        def local_dialog(self, obj, view):
+            if view is None:
+                return False
+            for parent in self.ancestors(obj):
+                if isinstance(parent, PersonalEventDialog) and parent.parent() is view:
+                    return True
+                if isinstance(parent, QMessageBox) and parent.parent() is view:
+                    return (parent.windowTitle() == "Удаление"
+                            and parent.text() == "Удалить выбранную личную запись?"
+                            and parent.standardButtons() == (QMessageBox.StandardButton.Yes |
+                                                            QMessageBox.StandardButton.No))
+                if type(parent) is QDialog and parent.parent() is view:
+                    return parent.windowTitle() == "Сведения о событии"
+            return False
+
+        def local_control(self, obj, view=None):
+            if view is None:
+                _, view = self.calendar()
+            if view is None:
+                return False
+            if self.local_dialog(obj, view):
+                return True
+            # Exact widget identities only; CalendarTab actions (external data,
+            # backup/import), case link and other application tools excluded.
+            allowed = (view.prev, view.next, view.now, view.mode, view.filter, view.jump,
+                       view.new, view.edit, view.done, view.remove, view.details,
+                       view.grid, view.agenda)
+            return any(any(parent is control for control in allowed)
+                       for parent in self.ancestors(obj))
+
+        def disarm_calendar_routes(self):
+            controller, view = self.calendar()
+            if controller is None:
+                return
+            def external_controls_off(*_):
+                for button in (controller._backup, controller._restore, controller._update):
+                    button.setEnabled(False)
+            if not getattr(controller, "_preview_external_off", False):
+                controller._preview_external_off = True
+                # These controls can be re-enabled by a local snapshot update.
+                # Remove the preview-only file import/export/refresh callbacks.
+                for button in (controller._backup, controller._restore, controller._update):
+                    button.clicked.disconnect()
+                controller.snapshotChanged.connect(external_controls_off)
+            external_controls_off()
+            if view is not None:
+                def case_off(*_):
+                    view.case.setEnabled(False)
+                if not getattr(view, "_preview_case_off", False):
+                    view._preview_case_off = True
+                    view.case.clicked.disconnect()
+                    view.openCaseRequested.disconnect()
+                    for items in view.lists.values():
+                        items.itemSelectionChanged.connect(case_off)
+                    view.agenda.currentChanged.connect(case_off)
+                    view.grid.currentCellChanged.connect(case_off)
+                case_off()
+
         def protect(self, window):
             # Real license gate must remain usable for local re-login/logout.
             if isinstance(window, LockDialog):
@@ -169,9 +240,13 @@ def _readonly_ui(app, main):
                 if hasattr(window, "b_support"):
                     window.b_support.hide()
                 return
+            _, view = self.calendar()
+            if self.local_dialog(window, view):
+                return
             for obj in window.findChildren(QAbstractButton):
                 # Scrollbars/tabs do not derive from QAbstractButton.
-                obj.setEnabled(False)
+                if not self.local_control(obj, view):
+                    obj.setEnabled(False)
             for typ in (QAction,QShortcut):
                 for obj in window.findChildren(typ):
                     obj.setEnabled(False)
@@ -179,25 +254,33 @@ def _readonly_ui(app, main):
                 obj.setEditTriggers(QAbstractItemView.NoEditTriggers)
             for typ in (QLineEdit,QTextEdit,QPlainTextEdit):
                 for obj in window.findChildren(typ):
-                    obj.setReadOnly(True)
+                    if not self.local_control(obj, view):
+                        obj.setReadOnly(True)
             for typ in (QComboBox,QSpinBox,QDoubleSpinBox,QMenu):
                 for obj in window.findChildren(typ):
-                    obj.setEnabled(False)
+                    if not self.local_control(obj, view):
+                        obj.setEnabled(False)
 
         def eventFilter(self, obj, event):
             if event.type() in (QEvent.Show, QEvent.ChildAdded):
                 self.schedule()
+            if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick, QEvent.KeyPress):
+                if isinstance(obj, (QAbstractButton, QComboBox, QSpinBox, QDoubleSpinBox)):
+                    window = obj.window()
+                    if not isinstance(window, LockDialog) and not self.local_control(obj):
+                        return True
             if event.type() in (QEvent.ContextMenu, QEvent.Shortcut, QEvent.ShortcutOverride):
                 # Block command menus/shortcuts in the visual preview.
                 if isinstance(obj,QShortcut):
                     return True
                 window = obj.window() if hasattr(obj,"window") else None
-                if window is not None and not isinstance(window,LockDialog):
+                if window is not None and not isinstance(window,LockDialog) and not self.local_control(obj):
                     return True
             return False
 
         def refresh(self):
             self.pending = False
+            self.disarm_calendar_routes()
             for window in app.topLevelWidgets():
                 if window.isVisible():
                     try:
@@ -259,7 +342,7 @@ def main():
         return 2
     MainWindow._start_unpack_watch = lambda *_: None
     window = MainWindow(db)
-    window.setWindowTitle("CourtMonitor — локальный тест • только синтетические данные")
+    window.setWindowTitle("CourtMonitor — локальный тест • учебный календарь; только синтетические данные")
     app.setQuitOnLastWindowClosed(False)
     window.show_normal()
     filter_ref = _readonly_ui(app,window)

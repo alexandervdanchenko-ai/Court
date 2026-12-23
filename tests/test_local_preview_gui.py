@@ -70,9 +70,9 @@ def test_offscreen_preview_real_lease_and_readonly_main(tmp_path, monkeypatch):
         # Preserve the test runner's guard/launch functions for teardown. This
         # test is intentionally a separate pytest process, never an app launch.
         import socket,subprocess,webbrowser
-        from PySide6.QtCore import QProcess,QTimer
+        from PySide6.QtCore import QProcess,QTimer,Qt
         from PySide6.QtGui import QDesktopServices
-        from PySide6.QtWidgets import QApplication,QMessageBox,QAbstractItemView
+        from PySide6.QtWidgets import QApplication,QMessageBox,QAbstractItemView,QDialogButtonBox
         for obj,names in (
             (socket.socket,("connect","connect_ex","sendto","bind")),
             (socket,("getaddrinfo","gethostbyname","gethostbyname_ex")),
@@ -97,6 +97,7 @@ def test_offscreen_preview_real_lease_and_readonly_main(tmp_path, monkeypatch):
         def message(*_a,**_k):
             problems.append("unexpected modal message")
             return QMessageBox.No
+        real_question=QMessageBox.question
         for method in ("warning","critical","information","question"):
             monkeypatch.setattr(QMessageBox,method,staticmethod(message))
 
@@ -149,6 +150,102 @@ def test_offscreen_preview_real_lease_and_readonly_main(tmp_path, monkeypatch):
         assert lic.ui_allowed(db) and window.isVisible()
         views=window.findChildren(QAbstractItemView)
         assert views and all(v.editTriggers()==QAbstractItemView.NoEditTriggers for v in views if v.isVisible())
+        # Local calendar allowlist: exercise actual controls, modal editor,
+        # owner-scoped SQLite persistence and delete confirmation.
+        from PySide6.QtTest import QTest
+        from courtmon.ui_internal_calendar import PersonalEventDialog, ROLE
+        import sqlite3
+        cal_index=next(i for i in range(window.tabs.count()) if window.tabs.tabText(i)=="Календарь")
+        window.tabs.setCurrentIndex(cal_index)
+        app.processEvents();app.processEvents()
+        controller=window._lazy_built("calendar")
+        view=controller.view
+        assert view is not None
+        readonly.refresh()
+        assert all(w.isEnabled() for w in (view.new,view.mode,view.filter,view.jump,view.prev,view.next,view.now))
+        assert not any(w.isEnabled() for w in (controller._backup,controller._restore,controller._update,view.case))
+        QTest.mouseClick(view.next,Qt.MouseButton.LeftButton)
+        QTest.mouseClick(view.now,Qt.MouseButton.LeftButton)
+        view.mode.setCurrentIndex(view.mode.findData("day"))
+        view.filter.setCurrentIndex(view.filter.findData("task"))
+        app.processEvents()
+        assert view.mode.currentData()=="day" and view.grid.columnCount()==1
+        assert view.filter.currentData()=="task"
+
+        errors=[]
+        def modal_edit(button,title,kind="task"):
+            def fill():
+                dialog=app.activeModalWidget()
+                try:
+                    assert isinstance(dialog,PersonalEventDialog)
+                    readonly.refresh()
+                    assert dialog.title_edit.isEnabled() and not dialog.title_edit.isReadOnly()
+                    assert dialog.kind.isEnabled() and dialog.mode.isEnabled()
+                    dialog.kind.setCurrentIndex(dialog.kind.findData(kind))
+                    dialog.mode.setCurrentIndex(dialog.mode.findData("day"))
+                    dialog.title_edit.setText(title)
+                    dialog.notes.setPlainText("Synthetic local note")
+                    save=dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save)
+                    assert save.isEnabled()
+                    QTest.mouseClick(save,Qt.MouseButton.LeftButton)
+                except BaseException as ex:
+                    errors.append(type(ex).__name__)
+                    if dialog is not None:dialog.reject()
+            QTimer.singleShot(0,fill)
+            QTest.mouseClick(button,Qt.MouseButton.LeftButton)
+            assert not errors,errors
+            app.processEvents()
+        modal_edit(view.new,"Synthetic-calendar-task")
+        rows=list(view.store.for_projection(view.today,view.today,view.today))
+        record=next(r for r in rows if r.draft.title=="Synthetic-calendar-task")
+        rid=record.id
+        assert record.version==1
+        def select_record(record_id):
+            view.agenda.setCurrentIndex(0)
+            items=view.lists["day"]
+            row=next(i for i in range(items.count()) if items.item(i).data(ROLE)=="personal:"+record_id)
+            items.setCurrentRow(row)
+            app.processEvents()
+            readonly.refresh()
+        select_record(rid)
+        assert view.edit.isEnabled() and view.done.isEnabled() and view.remove.isEnabled()
+        assert not view.case.isEnabled()
+        modal_edit(view.edit,"Synthetic-calendar-edited")
+        assert view.store.get(rid).draft.title=="Synthetic-calendar-edited"
+        select_record(rid)
+        QTest.mouseClick(view.done,Qt.MouseButton.LeftButton)
+        assert view.store.get(rid).draft.status=="completed"
+        select_record(rid)
+        # Exercise the actual local deletion QMessageBox, not a bypass.
+        monkeypatch.setattr(QMessageBox,"question",real_question)
+        def confirm_delete():
+            dialog=app.activeModalWidget()
+            try:
+                assert isinstance(dialog,QMessageBox)
+                readonly.refresh()
+                yes=dialog.button(QMessageBox.StandardButton.Yes)
+                assert yes.isEnabled()
+                QTest.mouseClick(yes,Qt.MouseButton.LeftButton)
+            except BaseException as ex:
+                errors.append(type(ex).__name__)
+                if dialog is not None:dialog.reject()
+        QTimer.singleShot(0,confirm_delete)
+        QTest.mouseClick(view.remove,Qt.MouseButton.LeftButton)
+        assert not errors,errors
+        assert view.store.get(rid) is None
+        view.filter.setCurrentIndex(0)
+        modal_edit(view.new,"Synthetic-calendar-meeting","meeting")
+        rows=list(view.store.for_projection(view.today,view.today,view.today))
+        meeting=next(r for r in rows if r.draft.title=="Synthetic-calendar-meeting")
+        assert meeting.draft.kind=="meeting"
+        # Separate SQLite connection verifies committed records/tombstone.
+        conn=sqlite3.connect(view.store.path.as_uri()+"?mode=ro",uri=True)
+        try:
+            assert conn.execute("SELECT version,deleted,body FROM personal_calendar_v1 WHERE id=?",(rid,)).fetchone()==(4,1,"")
+            assert conn.execute("SELECT deleted,kind FROM personal_calendar_v1 WHERE id=?",(meeting.id,)).fetchone()==(0,"meeting")
+        finally:conn.close()
+        assert not any(w.isEnabled() for w in (controller._backup,controller._restore,controller._update,view.case))
+        print("PASS local preview calendar controls, real editor, local CRUD persistence")
         # Test actual graceful quit path, with an explicit bounded fallback.
         window.svc.timer.stop()
         timed_out=[]
