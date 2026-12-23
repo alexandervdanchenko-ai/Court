@@ -135,6 +135,25 @@ def _local_row_uid(case_id, row, index):
     return f"hearing-{case_id}-{label}-{digest}@courtmonitor-local", source
 
 
+def _procedural_type(name):
+    """Only assert a procedural type expressly named by this source row."""
+    text = " ".join((name or "").casefold().replace("ё", "е").split())
+    specific = []
+    if re.search(r"предварительн\w*[^.;]*заседан", text):
+        specific.append("preliminary")
+    if re.search(r"\bбесед\w*\b", text):
+        specific.append("conversation")
+    if "собеседовани" in text:
+        specific.append("interview")
+    if len(specific) == 1:
+        return specific[0]
+    if specific:
+        return "unknown"
+    if re.search(r"подготовк\w*\s+(?:дела|к судебному разбирательству)", text):
+        return "preparation"
+    return "hearing" if "заседан" in text else "unknown"
+
+
 def _collect(db, today=None, *, public_feed=False, public_parties=False,
              past_days=PAST_DAYS, internal=False):
     if type(past_days) is not int or not 0 <= past_days <= 366:
@@ -164,7 +183,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         # Only the explicit next_hearing is safe until hearing data is validated.
         rows = () if kad.is_card_url(c["url"] or "") else db.events(c["id"])
         for index, ev in enumerate(rows):
-            if not HEARING_RE.search(ev["name"] or ""):
+            if not HEARING_RE.search(ev["name"] or "") or (internal and re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I)):
                 continue
             try:
                 dt = datetime.strptime(ev["event_date"], "%d.%m.%Y")
@@ -236,14 +255,33 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
                 desc.append(url)
             side=html.unescape(who).split(": ",1)[-1].strip()
             stage=instance_label(c)
-            label="Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
-            summary=f"{label}: {side} — {num}" if side else f"{label}: {num}"
-            if source == "case_next_slot":
-                summary = "Ближайшее по карточке: " + summary
-                desc.append("Дата ближайшего заседания из карточки; идентификатор конкретного заседания отсутствует.")
-            if missing:
-                summary += " (требуется проверка)"
-                desc.append("Событие временно не найдено при проверке сайта; перенос или отмена не подтверждены.")
+            if internal:
+                from .internal_calendar import PROCEDURAL_LABELS
+                procedure = "hearing" if source == "case_next_slot" else _procedural_type(name)
+                label = PROCEDURAL_LABELS[procedure]
+                identity = f"{side} — {num}" if side else num
+                if stage:
+                    identity = f"{stage} · {identity}"
+                summary = f"{label}: {identity}"
+                uncertain = bool(missing or (source == "case_next_slot" and
+                                 "check_status" in c.keys() and c["check_status"] in ("partial", "error")))
+                if source == "case_next_slot":
+                    desc.append("Идентификатор конкретного заседания не передан.")
+                if missing:
+                    desc.append("Событие временно не найдено; отмена или перенос не подтверждены.")
+                elif uncertain:
+                    desc.append("Карточка проверена не полностью; назначение требует проверки.")
+                if uncertain:
+                    summary += " (требуется проверка)"
+            else:
+                label="Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
+                summary=f"{label}: {side} — {num}" if side else f"{label}: {num}"
+                if source == "case_next_slot":
+                    summary = "Ближайшее по карточке: " + summary
+                    desc.append("Дата ближайшего заседания из карточки; идентификатор конкретного заседания отсутствует.")
+                if missing:
+                    summary += " (требуется проверка)"
+                    desc.append("Событие временно не найдено при проверке сайта; перенос или отмена не подтверждены.")
             if unknown:
                 summary+=" (время не указано)"
             legacy_uid = (f"hearing-{c['id']}-{dt:%Y%m%d}-unknown@courtmonitor" if unknown
@@ -257,7 +295,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             }
             if internal:
                 item.update(kind="hearing",case_ref=str(c["id"]),source_identity=source,
-                            status="unconfirmed" if missing else "open",
+                            procedural_type=procedure,status="unconfirmed" if uncertain else "open",
                             last_checked=c["last_ok"] if "last_ok" in c.keys() else None,
                             check_status=c["check_status"] if "check_status" in c.keys() else None)
             if unknown:

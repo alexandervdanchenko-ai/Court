@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QTimeEdit, QVBoxLayout, QWidget, QHeaderView,
 )
 
-from .internal_calendar import CalendarConflict, PersonalDraft, project_calendar
+from .internal_calendar import CalendarConflict, PersonalDraft, project_calendar, PROCEDURAL_LABELS
 
 UTC = timezone.utc
 DAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -96,6 +96,21 @@ def _color(item):
     return QColor(COLORS.get(item.kind,"#39404B"))
 
 
+def _event_name(item):
+    if item.kind == "hearing" and item.source == "court":
+        return PROCEDURAL_LABELS.get(item.procedural_type, PROCEDURAL_LABELS["unknown"])
+    return NAMES.get(item.kind, item.kind)
+
+
+def _event_title(item, label):
+    # Local projection already includes the type in its plain summary. Avoid
+    # showing it twice; never infer a procedural type from a legacy title.
+    if item.kind != "hearing" or item.source != "court":
+        return item.title
+    title = item.title.removeprefix("Суд: ").removeprefix("Ближайшее по карточке: ")
+    return title.removeprefix(label + ": ")
+
+
 def _label(item):
     status="" if item.status=="open" else " ["+STATUSES.get(item.status,item.status)+"]"
     if item.time_unknown:
@@ -110,7 +125,8 @@ def _label(item):
         when="Срок"
     else:
         when="Весь день"
-    return f"{NAMES.get(item.kind,item.kind)} · {when} · {item.title}{status}"
+    name = _event_name(item)
+    return f"{name} · {when} · {_event_title(item, name)}{status}"
 
 
 def _count_label(n):
@@ -120,9 +136,9 @@ def _count_label(n):
 
 
 def _month_label(item):
-    short={"hearing":"Суд","deadline":"Срок","meeting":"Встреча","task":"Задача","note":"Заметка"}
+    name = _event_name(item)
     when="без часа " if item.time_unknown else item.start.strftime("%H:%M ") if item.start else ""
-    return when+short.get(item.kind,item.kind)+": "+item.title
+    return when+name+": "+_event_title(item, name)
 
 
 def _personal_id(item):
