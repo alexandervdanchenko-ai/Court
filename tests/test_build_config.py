@@ -144,3 +144,35 @@ def test_commercial_marker_is_generated_and_missing_fields_fail_closed(tmp_path)
         _load_generated(tmp_path, "COMMERCIAL_BUILD = True\n")
     with pytest.raises(RuntimeError, match="Коммерческая сборка"):
         _load_generated(tmp_path, f"COMMERCIAL_BUILD = True\nSERVER_PUBLIC_KEY_PEM = {CONFIG.DEV_SERVER_PUBLIC_KEY_PEM!r}\nDEFAULT_SERVER = 'https://license.example.test'\n")
+
+
+def test_separate_signed_update_key_and_url_required(tmp_path):
+    lic_key = tmp_path / "license.pem"
+    update_key = tmp_path / "update.pem"
+    lic_key.write_bytes(_ed25519_public_pem())
+    update_key.write_bytes(_ed25519_public_pem())
+    output = tmp_path / "build.py"
+    manifest = "https://updates.example.invalid/latest.json"
+    with pytest.raises(ValueError):
+        GEN.write_config(str(lic_key), "https://license.example.invalid", True, output, update_public_key=str(update_key))
+    with pytest.raises(ValueError, match="отличаться"):
+        GEN.write_config(str(lic_key), "https://license.example.invalid", True, output,
+                         update_public_key=str(lic_key), update_manifest=manifest)
+    with pytest.raises(ValueError):
+        GEN.write_config(str(lic_key), "https://license.example.invalid", True, output,
+                         update_public_key=str(update_key), update_manifest="http://updates.example.invalid/latest.json")
+    GEN.write_config(str(lic_key), "https://license.example.invalid", True, output,
+                     update_public_key=str(update_key), update_manifest=manifest)
+    data = {}
+    exec(output.read_text(), data)
+    assert data["UPDATE_PUBLIC_KEY_PEM"] == update_key.read_bytes()
+    assert data["UPDATE_MANIFEST_URL"] == manifest
+    _load_generated(tmp_path, output.read_text())
+
+
+def test_runtime_rejects_reused_update_key(tmp_path):
+    pem = _ed25519_public_pem()
+    text = GEN.render(pem, "https://license.example.invalid", commercial=True,
+                      update_pem=pem, update_manifest="https://updates.example.invalid/latest.json")
+    with pytest.raises(RuntimeError, match="отдельный Ed25519"):
+        _load_generated(tmp_path, text)

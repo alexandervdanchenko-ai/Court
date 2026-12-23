@@ -32,6 +32,8 @@ if type(COMMERCIAL_BUILD) is not bool:
     raise RuntimeError("Некорректный признак коммерческой сборки.")
 SERVER_PUBLIC_KEY_PEM = _generated_or("SERVER_PUBLIC_KEY_PEM", DEV_SERVER_PUBLIC_KEY_PEM)
 DEFAULT_SERVER = _generated_or("DEFAULT_SERVER", DEV_DEFAULT_SERVER)
+UPDATE_PUBLIC_KEY_PEM = _generated_or("UPDATE_PUBLIC_KEY_PEM", b"")
+UPDATE_MANIFEST_URL = _generated_or("UPDATE_MANIFEST_URL", "")
 
 if COMMERCIAL_BUILD:
     from urllib.parse import urlsplit
@@ -50,3 +52,19 @@ if COMMERCIAL_BUILD:
             raise ValueError
     except (TypeError, ValueError, AttributeError):
         raise RuntimeError("Коммерческая сборка требует рабочий открытый ключ и фиксированный HTTPS-сервер.") from None
+
+
+    if UPDATE_PUBLIC_KEY_PEM or UPDATE_MANIFEST_URL:
+        try:
+            update_key = serialization.load_pem_public_key(UPDATE_PUBLIC_KEY_PEM)
+            update_canonical = update_key.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+            update_url = urlsplit(UPDATE_MANIFEST_URL)
+            _ = update_url.port
+            if (not isinstance(update_key, Ed25519PublicKey) or update_canonical in (canonical, DEV_SERVER_PUBLIC_KEY_PEM)
+                    or update_url.scheme != "https" or not update_url.hostname or not update_url.path
+                    or update_url.path == "/" or update_url.username is not None or update_url.password is not None
+                    or update_url.query or update_url.fragment
+                    or any(ch.isspace() or ch == "\\" or ord(ch) < 32 for ch in UPDATE_MANIFEST_URL)):
+                raise ValueError
+        except (TypeError, ValueError, AttributeError):
+            raise RuntimeError("Коммерческий канал обновлений требует отдельный Ed25519 ключ и HTTPS-манифест.") from None
