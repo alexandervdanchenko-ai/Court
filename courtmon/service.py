@@ -1117,12 +1117,8 @@ class Service(QObject):
                 fileindex.refresh(db, time_budget=120)
             except Exception as ex:  # noqa
                 botmod.log(f"Индекс поиска по материалам дел: {ex}")
-        try:                                     # «Поиск по документам»: папки дел и запуск индексатора в трее
-            from . import docsearch
-            if docsearch.setting_on(db) and docsearch.available():
-                docsearch.start(db)
-        except Exception as ex:  # noqa
-            botmod.log(f"Поиск по документам: {ex}")
+        # Смысловой поиск запускается только по явной команде пользователя.
+        # Обычный полнотекстовый индекс выше не требует запуска отдельного движка.
         self.sync_calendar(db)
 
     def refresh_deadlines(self):
