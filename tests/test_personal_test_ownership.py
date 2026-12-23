@@ -1,6 +1,7 @@
 """Synthetic ownership fixtures; no directory or security descriptor is changed."""
 from contextlib import contextmanager
 import os
+import re
 import uuid
 from dataclasses import replace
 from pathlib import PureWindowsPath
@@ -140,6 +141,30 @@ class PersonalTestOwnershipNativeReadOnly(unittest.TestCase):
         with self.assertRaises(scope.PersonalTestScopeError):
             with own._native_directory(missing):
                 self.fail("Unexpected synthetic path exists")
+
+
+class PersonalTestOwnershipNativeFixture(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt" and bool(os.environ.get("COURTMON_OWNER_NATIVE_FIXTURE")),
+                         "explicit Windows synthetic fixture only")
+    def test_native_positive_protected_root_and_junction_refusal(self):
+        # The isolated disposable fixture must already have been created by
+        # an authorized user. This method only opens metadata handles.
+        base = os.environ["COURTMON_OWNER_NATIVE_FIXTURE"]
+        if not re.fullmatch(r"D:\\CourtMonitor-TEST-OwnershipFixture-[0-9a-f]{32}\\LocalAppData", base):
+            self.fail("Synthetic fixture path is outside the permitted D: namespace")
+        local = own._path(base)
+        root = local / scope.TEST_DIRECTORY
+        sid = scope._windows_user_sid()
+        with own._native_directory(root) as ev:
+            own._check_path_evidence(root, ev)
+            own._check_root_acl(ev, sid)
+        self.assertIsNone(own._verify_existing_reserved_root(root, local, sid))
+
+        junction = local.parent / "JunctionBase"
+        with own._native_directory(junction) as ev:
+            self.assertTrue(bool(ev.attributes & own.REPARSE))
+        with self.assertRaises(scope.PersonalTestScopeError):
+            own._verify_existing_reserved_root(junction / scope.TEST_DIRECTORY, junction, sid)
 
 
 if __name__ == "__main__":
