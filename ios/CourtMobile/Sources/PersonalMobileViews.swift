@@ -18,7 +18,8 @@ struct PersonalMobileRoot: View {
             PersonalAccountView(reader:reader)
                 .tabItem { Label("Аккаунт",systemImage:"person.crop.circle") }
         }
-        .tint(CourtDesign.burgundy)
+        .tint(CourtDesign.accent)
+        .preferredColorScheme(.light)
         .privacySensitive()
         // Cover the whole tab hierarchy in the app switcher/inactive scene,
         // including a search field containing a case number.
@@ -87,7 +88,7 @@ struct PersonalCaseList: View {
                 }
             } else {
                 CourtStatusLabel(icon:"calendar",title:c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ?
-                    "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",emphasis:!c.next_hearing.isEmpty)
+                    "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",warning:!c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }.padding(.horizontal,16).padding(.vertical,12)
             .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
@@ -142,8 +143,20 @@ struct PersonalCaseList: View {
                     CourtBrandHeader(title:hearingsOnly ? "Заседания" : "Реестр дел",
                                      subtitle:"Личный просмотр · данные с компьютера")
                     PersonalReaderStatus(reader:reader).padding(12)
-                    if reader.checked,let snapshot=reader.snapshot {
-                        if hearingsOnly {
+                    if !reader.configured {
+                        CourtEmptyState(icon:"exclamationmark.triangle",title:"Сервер пока не настроен",
+                                        message:"Эта сборка не подключена к серверу личного просмотра. Сведения не запрашиваются.",warning:true)
+                    } else if reader.loading {
+                        CourtEmptyState(icon:"clock",title:"Проверяем доступ",
+                                        message:"Сведения появятся после проверки подписки и снимка.")
+                    } else if reader.checked,reader.access != nil,let snapshot=reader.snapshot {
+                        if snapshot.cases.isEmpty {
+                            CourtEmptyState(icon:"tray",title:"В снимке пока нет дел",
+                                            message:"Обновите данные после формирования снимка на ПК. Это не означает отсутствия дел в судах.")
+                        } else if matching.isEmpty {
+                            CourtEmptyState(icon:"magnifyingglass",title:"Нет совпадений",
+                                            message:"Измените запрос. Поиск выполняется только по подтверждённому снимку.")
+                        } else if hearingsOnly {
                             agenda(matching)
                         } else {
                             let entries=matching.map { c in
@@ -152,10 +165,6 @@ struct PersonalCaseList: View {
                                 (lhs.date,lhs.record.number)<(rhs.date,rhs.record.number)
                             }.map { $0.record }
                             CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
-                            if entries.isEmpty {
-                                CourtEmptyState(icon:"folder",title:"Нет записей в выборке",
-                                                message:"Отсутствие записи в снимке не подтверждает отсутствие событий на сайте суда.")
-                            }
                             ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
                                 row(c,agenda:false)
                                 Divider().overlay(CourtDesign.line).padding(.leading,16)
@@ -163,16 +172,15 @@ struct PersonalCaseList: View {
                         }
                         Text("Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(snapshot.generated))))
                             .font(.caption).foregroundStyle(CourtDesign.muted).padding(12)
-                    } else if reader.loading {
-                        CourtEmptyState(icon:"clock",title:"Проверяем доступ",
-                                        message:"Сведения появятся после проверки подписки и снимка.")
-                    } else if reader.checked {
+                    } else if reader.checked,reader.access != nil {
                         CourtEmptyState(icon:"tray",title:"Снимка пока нет",
                                         message:"Доступ подтверждён. Сформируйте снимок на ПК и обновите сведения.")
+                    } else if reader.paired {
+                        CourtEmptyState(icon:"lock.shield",title:"Доступ не подтверждён",
+                                        message:"Обновите статус. При повторном отказе проверьте подключение телефона на ПК.",warning:true)
                     } else {
-                        CourtEmptyState(icon:"lock.shield",title:"Сведения не показаны",
-                                        message:reader.paired ? "Обновите доступ. При отказе проверьте подключение на ПК." :
-                                            "Подключите телефон в разделе «Аккаунт».")
+                        CourtEmptyState(icon:"link",title:"Телефон не подключён",
+                                        message:"Добавьте код подключения в разделе «Аккаунт».")
                     }
                 }
             }.background(CourtDesign.canvas)
@@ -180,8 +188,14 @@ struct PersonalCaseList: View {
                 .searchable(text:$query,prompt:"Номер дела или суд")
                 .onChange(of:phase) { value in if value != .active { query="" } }
                 .onChange(of:reader.paired) { value in if !value { query="" } }
+                .onChange(of:reader.message) { value in if value != nil && !reader.checked { query="" } }
+                .onChange(of:reader.loading) { value in if !value && !reader.checked { query="" } }
                 .refreshable { await reader.refreshAndWait() }
-                .toolbar { Button { reader.refresh() } label: { Label("Обновить",systemImage:"arrow.clockwise") } }
+                .toolbar {
+                    Button { reader.refresh() } label: { Label("Обновить",systemImage:"arrow.clockwise") }
+                        .disabled(reader.loading || !reader.configured)
+                        .accessibilityLabel("Обновить сведения")
+                }
         }
     }
 }
@@ -191,28 +205,48 @@ struct PersonalReaderStatus:View {
     @ObservedObject var reader:PersonalMobileReader
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
-            if reader.loading {
-                HStack { ProgressView(); Text("Проверяем доступ и снимок").font(.footnote) }
-            }
-            if let message=reader.message {
-                CourtStatusLabel(icon:"exclamationmark.triangle",title:message,emphasis:true)
-            }
-            if reader.checked,let a=reader.access {
+            if !reader.configured {
+                CourtStatusLabel(icon:"exclamationmark.triangle",title:"Сервер не настроен",warning:true)
+            } else if reader.loading {
+                HStack(spacing:8) {
+                    ProgressView()
+                    Text("Проверяем доступ и снимок").font(.footnote).foregroundStyle(CourtDesign.text)
+                }
+                .accessibilityElement(children:.combine)
+            } else if reader.checked,let a=reader.access {
                 CourtStatusLabel(icon:"checkmark.shield",title:"Доступ подтверждён: "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(a.checked_at))))
                 if let s=reader.snapshot {
                     CourtStatusLabel(icon:"clock",title:"Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(s.generated))))
                     if s.isStale(checkedAt:a.checked_at) {
-                        CourtStatusLabel(icon:"exclamationmark.triangle",title:"Снимок старше 45 минут. Проверьте обновление на ПК.",emphasis:true)
+                        CourtStatusLabel(icon:"exclamationmark.triangle",title:"Снимок старше 45 минут. Проверьте обновление на ПК.",warning:true)
                     }
                 } else {
-                    CourtStatusLabel(icon:"clock",title:"Подтверждённого снимка пока нет",emphasis:true)
+                    CourtStatusLabel(icon:"tray",title:"Подтверждённого снимка пока нет")
                 }
                 Text("Снимок не является подтверждением непрерывной работы мониторинга.")
                     .font(.caption).foregroundStyle(CourtDesign.muted)
-            } else if !reader.loading {
-                CourtStatusLabel(icon:"lock",title:"Нет подтверждённого доступа",emphasis:true)
+            } else if reader.paired {
+                CourtStatusLabel(icon:"lock",title:"Нет подтверждённого доступа",warning:true)
+            } else {
+                CourtStatusLabel(icon:"link",title:"Телефон не подключён")
+            }
+            if let message=reader.message {
+                CourtStatusLabel(icon:"info.circle",title:message)
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding(12).background(CourtDesign.raised)
+    }
+}
+
+private struct PersonalActionLabel: View {
+    let title:String
+    let icon:String
+
+    var body: some View {
+        Label(title,systemImage:icon)
+            .font(.body.weight(.medium))
+            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+            .fixedSize(horizontal:false,vertical:true)
+            .contentShape(Rectangle())
     }
 }
 
@@ -228,9 +262,9 @@ struct PersonalAccountView:View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:0) {
-                    CourtBrandHeader(title:"Личный аккаунт",subtitle:"Подключение и состояние подписки")
+                    CourtBrandHeader(title:"Аккаунт",subtitle:"Личное подключение · просмотр без изменения дел")
                     PersonalReaderStatus(reader:reader).padding(12)
-                    CourtSectionHeading(title:"Подписка и доступ")
+                    CourtSectionHeading(title:"Доступ и подписка")
                     VStack(alignment:.leading,spacing:8) {
                         if reader.checked,let a=reader.access {
                             Text("Подписка подтверждена").font(.headline).foregroundStyle(CourtDesign.text)
@@ -240,7 +274,7 @@ struct PersonalAccountView:View {
                                 .foregroundStyle(CourtDesign.muted)
                         } else {
                             Text("Статус подписки не подтверждён").font(.headline).foregroundStyle(CourtDesign.text)
-                            Text("Обновите сведения после подключения.").foregroundStyle(CourtDesign.muted)
+                            Text(reader.configured ? "Обновите сведения после подключения." : "Сервер личного просмотра не настроен.").foregroundStyle(CourtDesign.muted)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(CourtDesign.surface)
                     CourtSectionHeading(title:"Подключение телефона")
@@ -252,21 +286,28 @@ struct PersonalAccountView:View {
                             Text(reader.paired ? "Для другого аккаунта сначала отключите текущее подключение. Код обновления текущего аккаунта можно применить здесь." :
                                  "Код подключения формируется в личном кабинете ПК. Это разрешение только на просмотр.")
                                 .font(.subheadline).foregroundStyle(CourtDesign.muted)
-                            SecureField("Код подключения",text:$code)
+                            Text("Код подключения").font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CourtDesign.text)
+                            SecureField("Вставьте код с ПК",text:$code)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
                                 .textFieldStyle(.roundedBorder)
+                                .frame(minHeight:44)
+                                .accessibilityLabel("Код подключения")
                             Button {
                                 let entered=code
                                 code=""
                                 reader.pair(entered)
-                            } label: { Label("Применить код",systemImage:"link") }
+                            } label: { PersonalActionLabel(title:"Применить код",icon:"link") }
                                 .buttonStyle(.borderedProminent).disabled(code.isEmpty || reader.loading)
-                            Button { scanning=true } label: { Label("Сканировать QR подключения",systemImage:"qrcode.viewfinder") }
-                                .disabled(reader.loading)
+                            Button { scanning=true } label: { PersonalActionLabel(title:"Сканировать QR подключения",icon:"qrcode.viewfinder") }
+                                .buttonStyle(.bordered).disabled(reader.loading)
                             if reader.paired {
-                                Button("Отключить телефон",role:.destructive) { disconnecting=true }
+                                Button(role:.destructive) { disconnecting=true } label: {
+                                    PersonalActionLabel(title:"Отключить телефон",icon:"xmark.circle")
+                                }.buttonStyle(.bordered)
                             }
-                            Button { reader.refresh() } label: { Label("Обновить статус",systemImage:"arrow.clockwise") }
+                            Button { reader.refresh() } label: { PersonalActionLabel(title:"Обновить статус",icon:"arrow.clockwise") }
+                                .buttonStyle(.bordered).disabled(reader.loading)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(CourtDesign.surface)
                 }

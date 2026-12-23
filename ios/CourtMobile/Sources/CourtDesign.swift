@@ -2,8 +2,8 @@ import CourtCore
 import SwiftUI
 import UIKit
 
-// The light palette is the desktop CourtMonitor "burgundy" theme.
-// Dark values are separate semantic colours, not an inverted screenshot.
+// Separate commercial and legacy palettes. Dark values are semantic alternatives,
+// not an inverted screenshot; commercial currently opts into the chosen light appearance.
 enum CourtDesign {
     static func rgb(_ value: UInt32) -> UIColor {
         UIColor(red: CGFloat((value >> 16) & 255) / 255,
@@ -14,6 +14,22 @@ enum CourtDesign {
         Color(uiColor: UIColor { traits in CourtDesign.rgb(traits.userInterfaceStyle == .dark ? dark : light) })
     }
 
+    #if COURTMON_PERSONAL_MOBILE
+    // Commercial light palette shared visually with desktop/Android.
+    // Violet denotes brand/actions, dark amber is reserved for warnings.
+    static let graphite = Color(uiColor: rgb(0x252A34))
+    static let accent = adaptive(0x5B3980, 0xD3B7FA)
+    static let burgundy = accent // existing component role, not the legacy colour
+    static let brandRule = Color(uiColor: rgb(0x5B3980))
+    static let canvas = adaptive(0xF6F7FA, 0x181B22)
+    static let surface = adaptive(0xFFFFFF, 0x242832)
+    static let raised = adaptive(0xF6F7FA, 0x303542)
+    static let line = adaptive(0xD9DDE5, 0x4D5564)
+    static let text = adaptive(0x252A34, 0xF6F7FA)
+    static let muted = adaptive(0x596170, 0xBEC6D4)
+    static let selected = adaptive(0xECE5F5, 0x404052)
+    static let warning = adaptive(0x8A5708, 0xFFD28A)
+    #else
     static let graphite = Color(uiColor: rgb(0x39404B))
     static let burgundy = adaptive(0x910029, 0xF5A5B9)
     static let brandRule = Color(uiColor: rgb(0x910029))
@@ -24,6 +40,10 @@ enum CourtDesign {
     static let text = adaptive(0x2A3039, 0xF4F6F8)
     static let muted = adaptive(0x5E6774, 0xC0C9D4)
     static let selected = adaptive(0xD6E2E8, 0x3D4856)
+
+    static let accent = burgundy
+    static let warning = burgundy
+    #endif
 
     static var moscowCalendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -55,6 +75,31 @@ struct CourtBrandHeader: View {
     let subtitle: String
 
     var body: some View {
+        #if COURTMON_PERSONAL_MOBILE
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "building.columns")
+                    .accessibilityHidden(true)
+                Text("CourtMonitor").fontWeight(.semibold)
+            }
+            .font(.subheadline)
+            .foregroundStyle(CourtDesign.accent)
+            Text(title)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(CourtDesign.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(CourtDesign.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CourtDesign.surface)
+        #else
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Image(systemName: "building.columns")
@@ -79,6 +124,8 @@ struct CourtBrandHeader: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(CourtDesign.brandRule).frame(height: 3)
         }
+
+        #endif
     }
 }
 
@@ -104,12 +151,13 @@ struct CourtEmptyState: View {
     let icon: String
     let title: String
     let message: String
+    var warning: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: icon)
                 .font(.title2)
-                .foregroundStyle(CourtDesign.burgundy)
+                .foregroundStyle(warning ? CourtDesign.warning : CourtDesign.accent)
                 .accessibilityHidden(true)
             Text(title).font(.headline).foregroundStyle(CourtDesign.text)
             Text(message).font(.subheadline).foregroundStyle(CourtDesign.muted)
@@ -124,11 +172,12 @@ struct CourtStatusLabel: View {
     let icon: String
     let title: String
     var emphasis: Bool = false
+    var warning: Bool = false
 
     var body: some View {
         Label(title, systemImage: icon)
             .font(.caption.weight(.medium))
-            .foregroundStyle(emphasis ? CourtDesign.burgundy : CourtDesign.muted)
+            .foregroundStyle(warning ? CourtDesign.warning : (emphasis ? CourtDesign.accent : CourtDesign.muted))
             .fixedSize(horizontal: false, vertical: true)
     }
 }
