@@ -49,9 +49,24 @@ private fun fail(status:PublicCourtStatus):Nothing=throw PublicFailure(status)
 
 /** One bounded GET, no cookies, credentials, proxy, redirects or persisted response. */
 private object DirectPublicCourtTransport:PublicCourtTransport {
-    override fun get(url:URI):PublicCourtResponse {
-        if (PublicCourtMonitor.canonicalUrl(url.toString())==null || CookieHandler.getDefault()!=null)
+    // Same-host courtesy interval for SUDRF and VSRF direct public cards.
+    // Bounded metadata cache, not a limit on the number of cases/hosts.
+    private val lastPublic=object:LinkedHashMap<String,Long>(32,0.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Long>?)=size>256
+    }
+    @Synchronized override fun get(url:URI):PublicCourtResponse {
+        if ((PublicCourtMonitor.canonicalUrl(url.toString())==null && SudrfPublicAdapter.canonicalUrl(url.toString())==null && VsrfPublicAdapter.canonicalUrl(url.toString())==null) || CookieHandler.getDefault()!=null)
             fail(PublicCourtStatus.UNAVAILABLE)
+        val paced=SudrfPublicAdapter.canonicalUrl(url.toString())!=null || VsrfPublicAdapter.canonicalUrl(url.toString())!=null
+        if(paced) {
+            val last=lastPublic[url.host]
+            if(last!=null) {
+                val delay=(3_000_000_000L-(System.nanoTime()-last))/1_000_000L
+                if(delay>0)try{Thread.sleep(delay)}catch(_:InterruptedException){Thread.currentThread().interrupt();fail(PublicCourtStatus.UNAVAILABLE)}
+            }
+            if(Thread.currentThread().isInterrupted)fail(PublicCourtStatus.UNAVAILABLE)
+            lastPublic[url.host]=System.nanoTime()
+        }
         val c=url.toURL().openConnection(Proxy.NO_PROXY) as? HttpsURLConnection
             ?: fail(PublicCourtStatus.UNAVAILABLE)
         val deadline=System.nanoTime()+25_000_000_000L
@@ -115,6 +130,7 @@ private object DirectPublicCourtTransport:PublicCourtTransport {
         } finally {
             done.countDown()
             c.disconnect()
+            if(paced)lastPublic[url.host]=System.nanoTime()
         }
     }
 }
@@ -163,6 +179,9 @@ object PublicCourtMonitor {
             else -> "Первая инстанция" }
     }
     fun support(case:PersonalReaderCase):Boolean {
+        if(VsrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)return VsrfPublicAdapter.support(case)
+        if(SudrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)
+            return SudrfPublicAdapter.support(case,SudrfPublicAdapter.verifiedCourtZone(case))
         val url=canonicalUrl(case.publicUrl) ?: return false
         return ref.matches(case.caseRef.orEmpty()) && normNumber(case.number)!=null &&
             case.courtName.isNotBlank() && case.instance==instance(url) &&
@@ -173,6 +192,14 @@ object PublicCourtMonitor {
     fun check(case:PersonalReaderCase,previous:PublicCourtObservation?=null,
               transport:PublicCourtTransport=DirectPublicCourtTransport,
               now:Long=System.currentTimeMillis()/1000):PublicCourtResult {
+        if(KadManualAdapter.manualLink(case)!=null) {
+            // No direct request to KAD. Expose manual requirement even when explicitly asked.
+            val old=previous?.takeIf{it.caseRef==case.caseRef&&it.publicUrl==case.publicUrl&&it.uid==case.uid}
+            return PublicCourtResult(PublicCourtStatus.MANUAL_REQUIRED,old)
+        }
+        if(VsrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)return VsrfPublicAdapter.check(case,transport,previous,now)
+        if(SudrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)
+            return SudrfPublicAdapter.check(case,SudrfPublicAdapter.verifiedCourtZone(case),transport,previous,now)
         val url=canonicalUrl(case.publicUrl)
         val old=previous?.takeIf{it.caseRef==case.caseRef && canonicalUrl(it.publicUrl)==url &&
             (case.uid.isNullOrBlank() || normUid(it.uid)==normUid(case.uid))}
@@ -246,7 +273,7 @@ object PublicCourtMonitor {
         val boxes=doc.select(".card-sud")
         if(boxes.size!=1)fail(PublicCourtStatus.PARTIAL)
         doc.select("script,style,svg,noscript,.copy__copy,.copy__copied,.hint").remove()
-        val actualCourt=doc.select("ul.breadcrumb li").map{it.text()}.firstOrNull{Regex("\\bсуд\\b",RegexOption.IGNORE_CASE).containsMatchIn(it)}
+        val actualCourt=doc.select("ul.breadcrumb li").map{it.text()}.firstOrNull{Regex("(?<![\\p{L}\\p{N}_])суд(?![\\p{L}\\p{N}_])",RegexOption.IGNORE_CASE).containsMatchIn(it)}
             ?: fail(PublicCourtStatus.PARTIAL)
         if(normCourt(actualCourt)!=normCourt(case.courtName))fail(PublicCourtStatus.IDENTITY_MISMATCH)
         val info=mutableMapOf<String,String>()
@@ -328,7 +355,9 @@ object PublicCourtMonitor {
         if(status.isBlank() && result.isBlank())fail(PublicCourtStatus.PARTIAL)
         if(status.length>256 || result.length>256)fail(PublicCourtStatus.PARTIAL)
         val hearing=next?.let{it.first.toString()+(it.second?.let{t->" "+t.toString()} ?: "")}
-        return PublicCourtObservation(case.caseRef!!,case.publicUrl!!,seenUid,status,result,hearing,now,
+        // Keep the user-selected locator identity unchanged; a newly seen UID
+        // is not an implicit authorization to bind or replace it.
+        return PublicCourtObservation(case.caseRef!!,case.publicUrl!!,case.uid,status,result,hearing,now,
             events.distinct().sortedWith(compareBy({it.date},{it.time ?: ""},{it.name},{it.result},{it.place})))
     }
 }
