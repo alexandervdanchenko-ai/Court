@@ -187,6 +187,32 @@ def cmd_sign_webhook(args):
     print(hmac.new(secret, body, hashlib.sha256).hexdigest())
 
 
+def _support():
+    from admincenter.accounts import Accounts
+    from admincenter.support_reports import Reports
+    return Reports(Accounts(_store()))
+
+
+def cmd_support_import(args):
+    # JSON is read only after the operator has selected the attachment.
+    # Never accept an address or account ID from the email.
+    raw = sys.stdin.buffer.read(16385)
+    if len(raw) > 16384:
+        sys.exit("Отчёт слишком велик.")
+    try:
+        envelope = json.loads(raw)
+        if not isinstance(envelope, dict) or set(envelope) != {"ticket", "report"}:
+            raise ValueError()
+        result = _support().import_mail(envelope["ticket"], envelope["report"])
+    except (ValueError, TypeError):
+        sys.exit("Некорректный отчёт или номер обращения.")
+    print(json.dumps({"report_id":result["report_id"],"status":result["status"]},ensure_ascii=False))
+
+
+def cmd_support_prune(args):
+    print(json.dumps(_support().prune(),ensure_ascii=False))
+
+
 def main():
     p = argparse.ArgumentParser(description="Админ-центр: инструмент владельца")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -251,6 +277,11 @@ def main():
     s = sub.add_parser("payment-reviews", help="открытые сверки возвратов"); s.set_defaults(func=cmd_payment_reviews)
     s = sub.add_parser("resolve-payment-review", help="закрыть сверку после проверки права на оставшийся срок")
     s.add_argument("order_id"); s.add_argument("--note", required=True); s.set_defaults(func=cmd_resolve_payment_review)
+
+    s = sub.add_parser("support-import", help="импорт проверенного JSON-отчёта из stdin")
+    s.set_defaults(func=cmd_support_import)
+    s = sub.add_parser("support-prune", help="удалить просроченные отчёты и почтовые номера")
+    s.set_defaults(func=cmd_support_prune)
 
     s = sub.add_parser("pubkey", help="печать открытого ключа для генерации конфигурации клиента"); s.set_defaults(func=cmd_pubkey)
 

@@ -48,6 +48,7 @@ function updateButtons() {
   get("renew").disabled = busy || !loaded || !profile ||
     (!profile.auto_renew && (!profile.saved_payment_method || !profile.active || profile.payment_review));
   get("logout").disabled = busy;
+  get("support-refresh").disabled = busy;
 }
 if (!csrf) {
   get("login").addEventListener("submit", event => {
@@ -163,5 +164,24 @@ if (!csrf) {
     await api("logout", {});
     location.replace("/account");
   }));
-  task(async () => { await refresh(); notify(""); });
+  async function refreshReports() {
+    try {
+      const current = await api("support/reports");
+      if (!Array.isArray(current.reports)) throw new Error();
+      const list = get("support-reports");
+      list.replaceChildren();
+      const labels = {new:"Получен",reviewing:"В работе",resolved:"Решён"};
+      for (const item of current.reports) {
+        const row = document.createElement("li");
+        row.textContent = date(item.received_at * 1000) + " · " + (labels[item.status] || "Неизвестный статус") +
+          " · № " + item.report_id;
+        list.append(row);
+      }
+      get("support-note").textContent = current.reports.length ? "" : "Отправленных отчётов пока нет.";
+    } catch (_) {
+      get("support-note").textContent = "Не удалось загрузить обращения. Повторите позже.";
+    }
+  }
+  get("support-refresh").addEventListener("click", () => task(async () => { await refreshReports(); notify(""); }));
+  task(async () => { await refresh(); await refreshReports(); notify(""); });
 }

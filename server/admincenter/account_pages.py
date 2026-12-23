@@ -67,6 +67,8 @@ _CABINET = """<!doctype html>
 <div class="card"><h2>Автопродление</h2><p id="renew-status"></p>
 <button type="button" id="renew" disabled>Изменить автопродление</button></div>
 <div class="card"><h2>История платежей</h2><ul id="orders" aria-label="Заказы"></ul></div>
+<div class="card"><h2>Обращения в поддержку</h2><ul id="support-reports" aria-label="Обращения"></ul>
+<p id="support-note"></p><button type="button" id="support-refresh">Обновить обращения</button></div>
 <button type="button" id="logout">Выйти</button>
 </section>
 {% else %}
