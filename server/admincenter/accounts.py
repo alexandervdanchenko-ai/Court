@@ -424,10 +424,17 @@ class Accounts:
         active = not review and firm["status"] == "active" and paid is not None and paid > datetime.fromtimestamp(
             self.now(), timezone.utc).replace(tzinfo=None)
         tariff = json.loads(firm["tariff"])
+        try:
+            terms = self.st._renew_terms(firm)
+            auto = self.st.personal_renew_authorized(firm, *terms)
+        except (ValueError, TypeError, ArithmeticError):
+            auto = False
         return {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
                 "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
                 "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
-                "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True}
+                "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True,
+                "auto_renew": auto, "saved_payment_method": bool(firm["saved_payment_method_id"]),
+                "next_charge_at": paid.replace(tzinfo=timezone.utc).isoformat() if paid and auto else None}
 
 
 
@@ -553,6 +560,30 @@ def register_accounts(app, storage, mailer=None, clock=None):
         if not account:
             return jsonify({"error": "Требуется вход."}), 401
         return jsonify(service.profile(account))
+
+    @app.post("/api/account/autorenew")
+    def account_autorenew():
+        owner = service.session(auth())
+        if not owner:
+            return jsonify({"error": "Требуется вход."}), 401
+        data = body()
+        enabled = data.get("enabled")
+        if type(enabled) is not bool:
+            return jsonify({"error": "Укажите согласие на автопродление."}), 400
+        if enabled:
+            if (set(data) != {"enabled", "amount", "period_days", "paid_until"}
+                    or not isinstance(data["amount"], str) or type(data["period_days"]) is not int
+                    or not isinstance(data["paid_until"], str)):
+                return jsonify({"error": "Требуется подтверждение суммы, периода и даты списания."}), 400
+        elif set(data) != {"enabled"}:
+            return jsonify({"error": "Некорректный запрос отказа."}), 400
+        try:
+            service.st.set_personal_auto_renew(owner["firm_id"], enabled,
+                data.get("amount"), data.get("period_days"), data.get("paid_until"),
+                now=datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None))
+        except (ValueError, TypeError, ArithmeticError):
+            return jsonify({"error": "Условия изменились или способ оплаты не сохранён. Обновите кабинет."}), 409
+        return jsonify(service.profile(owner))
 
     @app.post("/api/account/logout")
     def account_logout():
