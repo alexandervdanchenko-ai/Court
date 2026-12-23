@@ -423,7 +423,10 @@ WRITE_TOOLS = {"delete_case", "set_deadline_done", "export_calendar", "update_ca
 def run_turn(conv, tool_list, db, text, on_event=lambda kind, data: None, max_steps=20):
     """Один ход разговора: модель отвечает, при необходимости вызывая инструменты. on_event(вид, данные):
     'tool' — (имя, аргументы); 'text' — промежуточный текст. Возвращает окончательный текст ответа."""
-    by_name = {t["name"]: t for t in tool_list}
+    from . import ai_policy as P, mcp_policy
+    grant = P.require(conv.cfg, ("text", "metadata")) if P.commercial() else None
+    by_name = {t["name"]: t for t in tool_list
+               if not grant or (grant.scope == "metadata" and t["name"] in P.METADATA)}
     conv.say(text)
     final = []
     for _ in range(max_steps):
@@ -436,14 +439,35 @@ def run_turn(conv, tool_list, db, text, on_event=lambda kind, data: None, max_st
             return "\n\n".join(final[-1:]) if final else ""
         results = []
         for cid, name, args in calls:
-            on_event("tool", (name, args))
+            if grant:
+                P.require(conv.cfg, ("text", "metadata"))
+            on_event("tool", (name if not grant or name in by_name else "заблокированный инструмент", args))
             t = by_name.get(name)
             try:
                 if t is None:
                     raise ValueError(f"нет инструмента {name}")
-                res = t["fn"](db, args or {})
+                if grant:
+                    # Do not trust a tool supplied by the model or an external MCP grant.
+                    if not isinstance(args, dict):
+                        raise ValueError("Недопустимые аргументы.")
+                    args = dict(args)
+                    if name == "list_cases":
+                        if set(args) - {"query", "client", "state", "group", "limit"}:
+                            raise ValueError("Недопустимые аргументы.")
+                        if any(not isinstance(args.get(k, ""), str) or len(args.get(k, "")) > 1000
+                               for k in ("query", "client", "state", "group")):
+                            raise ValueError("Недопустимые аргументы.")
+                        args["limit"] = max(1, min(200, int(args.get("limit") or 200)))
+                    else:
+                        if set(args) - {"days"}:
+                            raise ValueError("Недопустимые аргументы.")
+                        args["days"] = max(1, min(90, int(args.get("days") or 14)))
+                    with mcp_policy.readonly(db):
+                        res = {"list_cases": M.t_list_cases, "upcoming": M.t_upcoming}[name](db, args)
+                else:
+                    res = t["fn"](db, args or {})
                 results.append((cid, M._cut(json.dumps(res, ensure_ascii=False, default=str), 40000), False))
             except Exception as ex:  # noqa — ошибка возвращается модели, она может исправить запрос
-                results.append((cid, f"Ошибка: {ex}", True))
+                results.append((cid, "Инструмент недоступен или запрос отклонён." if grant else f"Ошибка: {ex}", True))
         conv.results(results)
     return "\n\n".join(final[-1:]) + "\n\n(остановлено: слишком много шагов подряд — уточните задачу)"

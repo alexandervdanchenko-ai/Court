@@ -1419,7 +1419,10 @@ class SettingsTab(QWidget):
         self.db.set_setting("ai_context", self.ai_context.text().strip())
 
     def ai_web_open(self):
-        from . import gas, webchat
+        from . import gas, webchat, ai_policy as P
+        if P.commercial():
+            QMessageBox.information(self, "DeepSeek", "Браузерный ИИ пока недоступен в коммерческой версии.")
+            return
         try:
             webchat.open_window(gas.port_of(self.db))
         except Exception as ex:  # noqa
@@ -1427,16 +1430,29 @@ class SettingsTab(QWidget):
 
     def ai_test(self):
         from PySide6.QtWidgets import QApplication
-        from . import ai
-        self._ai_save()
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        from . import ai, ai_policy as P
         try:
-            ans = ai.test(ai.settings(self.db))
-            QApplication.restoreOverrideCursor()
-            QMessageBox.information(self, "ИИ-помощник", f"Модель ответила: «{ans}». Подключение работает.")
-        except ai.AIError as ex:
-            QApplication.restoreOverrideCursor()
+            self._ai_save()
+            cfg = ai.settings(self.db)
+            grant = None
+            if P.commercial():
+                notice = P.consent_text(cfg, "Проверка отправит только тестовую фразу, без материалов дела. "
+                                        "Для API используется ваш ключ доступа.")
+                if QMessageBox.question(self, "Проверка подключения", notice, QMessageBox.Yes | QMessageBox.No,
+                                        QMessageBox.No) != QMessageBox.Yes:
+                    return
+                grant = P.approve(self.db, cfg, "test")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                with P.operation(self.db, cfg, grant):
+                    ans = ai.test(cfg)
+            finally:
+                QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "ИИ-помощник", "Подключение работает." if grant else f"Модель ответила: «{ans}». Подключение работает.")
+        except (ai.AIError, P.Denied) as ex:
             QMessageBox.warning(self, "ИИ-помощник", str(ex))
+        except Exception:
+            QMessageBox.warning(self, "ИИ-помощник", "Не удалось проверить подключение.")
 
     def check_updates(self):
         self.db.set_setting("gh_token", self.gh_token.text().strip())
