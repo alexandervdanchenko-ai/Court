@@ -156,6 +156,23 @@ def cmd_logs(args):
               f"{r['kind']}: {r['message'][:200]}")
 
 
+def cmd_reconcile(args):
+    from admincenter.reconciliation import reconcile_batch
+    print(json.dumps(reconcile_batch(_store(), limit=args.limit), ensure_ascii=False))
+
+
+def cmd_payment_reviews(args):
+    rows = _store().conn.execute("SELECT * FROM payment_review_holds WHERE resolved_at IS NULL ORDER BY created_at")
+    for row in rows:
+        print(f"order={row['order_id']} firm={row['firm_id']} refund={row['refunded_amount']} RUB, {row['updated_at']}")
+
+
+def cmd_resolve_payment_review(args):
+    if not _store().resolve_payment_review(args.order_id, args.note):
+        sys.exit("Открытая сверка не найдена.")
+    print("Сверка отмечена завершённой. Срок и ручной статус подписки не изменены.")
+
+
 def cmd_pubkey(args):
     sys.stdout.buffer.write(KEYS.public_pem())
 
@@ -225,6 +242,12 @@ def main():
     s = sub.add_parser("logs", help="журналы диагностики")
     s.add_argument("--firm-id", type=int, dest="firm_id", default=None)
     s.add_argument("--limit", type=int, default=50); s.set_defaults(func=cmd_logs)
+
+    s = sub.add_parser("reconcile", help="сверка известных платежей через API, без списаний")
+    s.add_argument("--limit", type=int, default=50); s.set_defaults(func=cmd_reconcile)
+    s = sub.add_parser("payment-reviews", help="открытые сверки возвратов"); s.set_defaults(func=cmd_payment_reviews)
+    s = sub.add_parser("resolve-payment-review", help="закрыть сверку после проверки права на оставшийся срок")
+    s.add_argument("order_id"); s.add_argument("--note", required=True); s.set_defaults(func=cmd_resolve_payment_review)
 
     s = sub.add_parser("pubkey", help="печать открытого ключа для генерации конфигурации клиента"); s.set_defaults(func=cmd_pubkey)
 

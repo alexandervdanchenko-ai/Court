@@ -331,7 +331,8 @@ class Accounts:
             firm = self.st.firm(row["firm_id"])
             paid = self.st._parse(firm["paid_until"]) if firm else None
             paid_end = int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0
-            if not firm or firm["status"] != "active" or paid_end <= now:
+            if (not firm or firm["status"] != "active" or paid_end <= now
+                    or self.st.payment_review_pending(firm["id"])):
                 self.db.commit()
                 return {"state": "subscription_inactive", "paid_until": firm["paid_until"] if firm else None}
             blocker = self.db.execute(
@@ -419,12 +420,13 @@ class Accounts:
     def profile(self, account):
         firm = self.st.firm(account["firm_id"])
         paid = self.st._parse(firm["paid_until"])
-        active = firm["status"] == "active" and paid is not None and paid > datetime.fromtimestamp(
+        review = self.st.payment_review_pending(firm["id"])
+        active = not review and firm["status"] == "active" and paid is not None and paid > datetime.fromtimestamp(
             self.now(), timezone.utc).replace(tzinfo=None)
         tariff = json.loads(firm["tariff"])
         return {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
                 "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
-                "active": active, "price_rub": str(tariff.get("price", PRICE_RUB)),
+                "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
                 "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True}
 
 

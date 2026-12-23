@@ -65,7 +65,8 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
     secret_key = os.environ.get("YOOKASSA_SECRET_KEY", "")
     results = []
     for firm in store.firms():
-        if firm.get("status") != "active" or not firm.get("auto_renew") or not firm.get("saved_payment_method_id"):
+        if (firm.get("status") != "active" or not firm.get("auto_renew") or not firm.get("saved_payment_method_id")
+                or store.payment_review_pending(firm["id"])):
             continue
         period = Storage._parse(firm.get("paid_until"))
         if not period or period > moment + timedelta(days=int(days)):

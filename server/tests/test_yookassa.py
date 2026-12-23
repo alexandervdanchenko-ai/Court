@@ -224,7 +224,13 @@ def test_yookassa_requires_matching_local_order(env, api_payment, change):
         api_payment["refunded_amount"] = {"currency": "RUB", "value": "1.00"}
     assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 400
     assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
-    assert st.payment_order("order-1")["provider_payment_id"] is None
+    order = st.payment_order("order-1")
+    if change == "refunded":
+        # Provider returned a matching already-refunded payment; record its
+        # identity/refund but never credit it. A later stale event cannot grant access.
+        assert order["provider_payment_id"] == "pay-1" and order["refunded_amount"] == "1.00"
+    else:
+        assert order["provider_payment_id"] is None
 
 
 def test_yookassa_immutable_order_survives_tariff_change(env):
