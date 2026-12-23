@@ -282,5 +282,5 @@ def test_provider_redirect_is_rejected_without_second_request(monkeypatch):
     with pytest.raises(YooKassaFetchError):
         fetch_payment("synthetic","shop","secret")
     with pytest.raises(YooKassaFetchError):
-        create_payment({},"shop","secret","key")
+        create_payment({},"shop","test_synthetic","key")
     assert len(calls) == 2

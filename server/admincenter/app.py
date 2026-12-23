@@ -25,6 +25,7 @@ from flask import Flask, abort, jsonify, redirect, render_template_string, reque
 
 from . import keys as KEYS
 from .storage import Storage, valid_key_format
+from .fiscal_contract import new_payment_creation_allowed
 from .yookassa import (
     YooKassaFetchError,
     create_payment as create_yookassa_payment,
@@ -81,7 +82,7 @@ _PAY_PAGE_TEMPLATE = """<!doctype html>
   <p>Сначала оплатите с сохранением способа оплаты.</p>
   {% endif %}
   {% endif %}
-  {% if payment_available %}
+  {% if payment_available and payment_creation_enabled %}
   <form method="post" action="{{ url_for('pay_create', token=token) }}">
     <input type="hidden" name="checkout_nonce" value="{{ checkout_nonce }}">
     {% if auto_renew %}
@@ -92,6 +93,8 @@ _PAY_PAGE_TEMPLATE = """<!doctype html>
     {% endif %}
     <button type="submit">Оплатить</button>
   </form>
+  {% elif not payment_creation_enabled %}
+  <p>Оплата временно недоступна.</p>
   {% else %}
   <p>Свяжитесь с разработчиком, чтобы настроить стоимость подписки.</p>
   {% endif %}
@@ -296,7 +299,7 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
     def render_pay_page(firm, token, error=None, checkout_nonce=None):
         return render_template_string(
             _PAY_PAGE_TEMPLATE, token=token, error=error, checkout_nonce=checkout_nonce or str(uuid.uuid4()),
-            **_payment_details(firm))
+            payment_creation_enabled=new_payment_creation_allowed(), **_payment_details(firm))
 
     def pay_page_url(token):
         base = app.config["PUBLIC_BASE_URL"]
@@ -333,6 +336,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         firm = st.firm_by_pay_token(token)
         if not firm:
             abort(404)
+        if not new_payment_creation_allowed():
+            return render_pay_page(firm, token, "Оплата временно недоступна."), 503
         details = _payment_details(firm)
         if not details["payment_available"]:
             return render_pay_page(firm, token)

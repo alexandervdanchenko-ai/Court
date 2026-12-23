@@ -13,6 +13,7 @@ import requests
 from .app import _tariff
 from .storage import Storage
 from .yookassa import YooKassaFetchError, create_payment
+from .fiscal_contract import new_payment_creation_allowed
 
 MAX_RENEW_FAILURES = 5
 RENEW_WINDOW_DAYS = 3
@@ -71,6 +72,9 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
         period = Storage._parse(firm.get("paid_until"))
         personal = store.is_personal_firm(firm["id"])
         if not period or period > moment + timedelta(days=0 if personal else int(days)):
+            continue
+        if not new_payment_creation_allowed():
+            results.append({"firm_id": firm["id"], "status": "fiscal_policy_required"})
             continue
         period_end = firm["paid_until"]
         existing = store.renew_payment(firm["id"], period_end)

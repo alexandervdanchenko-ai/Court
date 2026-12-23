@@ -3,6 +3,8 @@ from urllib.parse import quote
 
 import requests
 
+from .fiscal_contract import new_payment_creation_allowed
+
 API_URL = "https://api.yookassa.ru/v3/payments"
 
 
@@ -36,5 +38,14 @@ def fetch_payment(payment_id, shop_id, secret_key):
 
 def create_payment(payment_data, shop_id, secret_key, idempotence_key):
     """Создать платёж; ключ задаёт одну идемпотентную попытку."""
-    return _request("POST", API_URL, shop_id, secret_key,
-                    json=payment_data, headers={"Idempotence-Key": idempotence_key})
+    if not new_payment_creation_allowed():
+        raise YooKassaFetchError("Создание платежей закрыто до реализации фискализации.")
+    # Conservative sandbox-only guard: never send a live or unknown key to POST.
+    # This prefix check is an additional precaution, not proof of authorization.
+    if not isinstance(secret_key, str) or not secret_key.startswith("test_") or len(secret_key) <= 5:
+        raise YooKassaFetchError("Для создания платежей разрешён только тестовый магазин.")
+    payment = _request("POST", API_URL, shop_id, secret_key,
+                       json=payment_data, headers={"Idempotence-Key": idempotence_key})
+    if payment.get("test") is not True:
+        raise YooKassaFetchError("Ответ не подтверждает тестовый платёж; требуется сверка.")
+    return payment

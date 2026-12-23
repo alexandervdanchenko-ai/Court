@@ -16,6 +16,7 @@ from .web_auth import authenticated_token, bearer_token
 from .accounts import AuthError
 from .reconciliation import reconcile_known_order
 from .yookassa import YooKassaFetchError
+from .fiscal_contract import new_payment_creation_allowed
 
 
 def _https_url(value):
@@ -41,6 +42,8 @@ def register_personal_checkout(app, service, payment_details):
         owner = account()
         if not owner:
             return fail("Требуется вход.", 401)
+        if not new_payment_creation_allowed():
+            return fail("Оплата временно недоступна.", 503)
         request.max_content_length = 4096
         data = request.get_json(silent=True)
         if not isinstance(data, dict) or set(data) - {"order_id", "save_payment_method"}:
