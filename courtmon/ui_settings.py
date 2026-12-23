@@ -427,7 +427,9 @@ class SettingsTab(QWidget):
         self.feed_token.setPlaceholderText("отдельный токен календаря: «gist» или Account permissions → Gists")
         f9.addRow("Токен GitHub:", self.feed_token)
         self.feed_full = QCheckBox("Показывать в календаре стороны и доверителя (по умолчанию — только номер дела, суд, зал, судья)")
-        self.feed_full.setChecked(db.get_setting("cal_feed_full", "0") == "1")
+        if LIC.COMMERCIAL_BUILD:
+            self.feed_full.setText("Публиковать также стороны дела (любой, у кого есть ссылка, увидит их)")
+        self.feed_full.setChecked(db.get_setting("cal_feed_commercial_parties" if LIC.COMMERCIAL_BUILD else "cal_feed_full", "0") == "1")
         f9.addRow("", self.feed_full)
         self.feed_link = QLineEdit(CAL.feed_url(db)); self.feed_link.setReadOnly(True)
         self.feed_link.setPlaceholderText("ссылка появится после первой публикации")
@@ -442,6 +444,11 @@ class SettingsTab(QWidget):
                       "по ссылке. Одну ссылку могут добавить вы и коллеги; ссылку также присылает Telegram-бот по команде "
                       "/ics. Если ссылка попала к посторонним — нажмите «Новая ссылка».\n" + CAL.IPHONE_HOWTO)
         hint.setWordWrap(True)
+        if LIC.COMMERCIAL_BUILD:
+            hint.setText("Календарь хранится в вашем GitHub Gist. Любой, кому попадёт ссылка, сможет его читать. "
+                         "По умолчанию публикуются только заседания, без доверителей, заметок, сроков и сторон. "
+                         "При утечке отзовите прежнюю ссылку.\n" + CAL.IPHONE_HOWTO)
+            self.feed_on.setText("Публиковать заседания по незакрытой ссылке-подписке")
         f9.addRow("", hint)
         self._pages["sync"].addWidget(g9)
 
@@ -1041,11 +1048,14 @@ class SettingsTab(QWidget):
         self._sync_state()
 
     def _feed_save(self):
-        self.db.set_setting("cal_feed_enabled", "1" if self.feed_on.isChecked() else "0")
+        from . import calendar_sync as CAL
+        self.db.set_setting(CAL._feed_key("enabled"), "1" if self.feed_on.isChecked() else "0")
         self.db.set_setting("cal_feed_token", self.feed_token.text().strip())
         full = "1" if self.feed_full.isChecked() else "0"
-        if self.db.get_setting("cal_feed_full", "0") != full:
-            self.db.set_setting("cal_feed_full", full); self.db.set_setting("cal_feed_digest", "")
+        from . import license as LIC
+        key="cal_feed_commercial_parties" if LIC.COMMERCIAL_BUILD else "cal_feed_full"
+        if self.db.get_setting(key, "0") != full:
+            self.db.set_setting(key, full); self.db.set_setting(CAL._feed_key("digest"), "")
 
     def feed_publish(self):
         from . import calendar_sync as CAL

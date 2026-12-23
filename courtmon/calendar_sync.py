@@ -81,9 +81,10 @@ def instance_label(c):
     return "Кассация" if "кассационн" in court.lower() else ""
 
 
-def collect(db, today=None):
+def collect(db, today=None, *, public_feed=False, public_parties=False):
     """Список событий календаря: [{uid, kind, summary, start, end|all_day, location, description, alarms}]."""
     from .bot_views import defn, hall
+    from . import kad
     from .display import court_short, initials
     import html
     today = today or datetime.now(MSK).replace(tzinfo=None)
@@ -93,9 +94,18 @@ def collect(db, today=None):
             continue
         num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
         who = re.sub(r"<[^>]+>", "", defn(c))
+        if public_feed:
+            # Do not use manual opponent/client overrides in an unlisted Gist.
+            from .display import defendant
+            who = defendant(c["parties"] or "") if public_parties else ""
         seen = set()
         cands = []
         for ev in db.events(c["id"]):
+            # For KAD, event_date is the date of the act (not of its assigned
+            # hearing). Until a separately validated hearing snapshot exists,
+            # only publish the explicit next_hearing from its case card.
+            if kad.is_card_url(c["url"] or ""):
+                break
             if not HEARING_RE.search(ev["name"] or ""):
                 continue
             try:
@@ -132,14 +142,15 @@ def collect(db, today=None):
             desc=[f"Дело № {num}",html.unescape(who)]
             if unknown:
                 desc.append("Время заседания не указано судом. Проверьте карточку дела.")
-            if c["client"]:
+            if c["client"] and not public_feed:
                 desc.append(f"Доверитель: {c['client']}")
-            if c["judge"]:
+            if c["judge"] and not public_feed:
                 desc.append(f"Судья: {initials(c['judge'])}")
-            if result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
+            if not public_feed and result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
                 desc.append(f"Результат: {result}")
-            if c["url"]:
-                desc.append(c["url"])
+            url=_public_case_url(c["url"]) if public_feed else c["url"] or ""
+            if url:
+                desc.append(url)
             side=html.unescape(who).split(": ",1)[-1].strip()
             stage=instance_label(c)
             label="Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
@@ -151,13 +162,15 @@ def collect(db, today=None):
                 "summary":summary,"stage":stage,
                 "location":court_short(c["court_name"] or "")+(f", {h}" if h else ""),
                 "description":"\n".join(x for x in desc if x),
-                "alarms":["-PT15H"] if unknown else ["-P1D","-PT2H"],"url":c["url"] or "",
+                "alarms":["-PT15H"] if unknown else ["-P1D","-PT2H"],"url":url,
             }
             if unknown:
                 item["all_day"]=dt.date()  # a reminder, never an invented time of hearing
             else:
                 item.update(start=dt,end=dt+timedelta(hours=1))
             out.append(item)
+    if public_feed:
+        return out
     for r in DL.open_deadlines(db):
         due = DL.parse_date(r["due_date"])
         if not due:
@@ -347,12 +360,17 @@ class FeedError(Exception):
     pass
 
 
+def _feed_key(suffix):
+    from . import license as LIC
+    return ("cal_feed_commercial_" if LIC.COMMERCIAL_BUILD else "cal_feed_")+suffix
+
+
 def feed_enabled(db):
-    return db.get_setting("cal_feed_enabled", "0") == "1"
+    return db.get_setting(_feed_key("enabled"), "0") == "1"
 
 
 def feed_url(db):
-    gid, login = db.get_setting("cal_feed_gist", ""), db.get_setting("cal_feed_login", "")
+    gid, login = db.get_setting(_feed_key("gist"), ""), db.get_setting(_feed_key("login"), "")
     return f"https://gist.githubusercontent.com/{login}/{gid}/raw/{FEED_FILE}" if gid and login else ""
 
 
@@ -361,8 +379,48 @@ def webcal_url(db):
     return "webcal://" + u.split("://", 1)[1] if u else ""
 
 
+def _public_case_url(url):
+    # Only public court origins: never publish local/GAS authenticated links or
+    # credentials contained in URL userinfo, fragments or unknown query fields.
+    from urllib.parse import urlsplit, parse_qsl
+    try:
+        p=urlsplit(url or "")
+        host=p.hostname or ""
+        if p.scheme not in ("http","https") or p.username or p.password or p.fragment or p.port:
+            return ""
+        if any(ord(x)<32 or x.isspace() for x in url) or "\\" in url:
+            return ""
+        if host=="kad.arbitr.ru":
+            from . import kad
+            if not kad.is_card_url(url) or p.query:
+                return ""
+        elif host=="sudrf.ru" or host.endswith(".sudrf.ru"):
+            if p.path!="/modules.php":
+                return ""
+            query=dict(parse_qsl(p.query,keep_blank_values=True))
+            allowed={"name","srv_num","delo_id","case_type","case_id","case_uid","new","case_number","number","id","op","judicial_uid","name_op","_uid","_deloid","_new"}
+            if query.get("name")!="sud_delo" or query.get("name_op","case")!="case" or any(k.lower() not in allowed for k in query):
+                return ""
+        elif host in ("mos-gorsud.ru","www.mos-gorsud.ru"):
+            if p.query or not re.fullmatch(r"/(?:rs/[a-z0-9-]+|mgs)/services/cases/[a-z0-9-]+/details/[a-z0-9-]+/?",p.path,re.I):
+                return ""
+        elif host in ("vsrf.ru","www.vsrf.ru"):
+            if p.query or not re.fullmatch(r"/lk/practice/claims/[a-z0-9-]+/?",p.path,re.I):
+                return ""
+        else:
+            return ""
+        return url
+    except (ValueError,TypeError):
+        return ""
+
+
 def feed_events(db, minimal=None):
     """События для календаря по ссылке; minimal — без ФИО сторон и доверителя."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        # A separate commercial opt-in; importing legacy settings is not consent.
+        parties=db.get_setting("cal_feed_commercial_parties","0")=="1"
+        return collect(db,public_feed=True,public_parties=parties)
     if minimal is None:
         minimal = db.get_setting("cal_feed_full", "0") != "1"
     events = collect(db)
@@ -382,7 +440,7 @@ def _gh(session, token, method, path, **kw):
     if not token:
         raise FeedError("Не указан токен GitHub для публикации календаря (классический токен с отметкой «gist» или детализированный "
                         "с разрешением «Gists: Read and write» в разделе «Account permissions»).")
-    r = session.request(method, GH_API + path, timeout=40, headers={
+    r = session.request(method, GH_API + path, timeout=40, allow_redirects=False, headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "CourtMonitor"}, **kw)
     if r.status_code in (401, 403):
@@ -398,34 +456,70 @@ def _feed_token(db):
     return dedicated_token(db, "cal_feed_token")
 
 
+def _verified_calendar_gist(db,session,token,gid):
+    # Verify identity, visibility and the dedicated calendar file before update
+    # or destructive rotation. Never delete a Gist containing other files.
+    if not re.fullmatch(r"[a-fA-F0-9]{6,64}",gid):
+        raise FeedError("Некорректный идентификатор календаря.")
+    existing=_gh(session,token,"GET",f"/gists/{gid}")
+    if existing.status_code==404:
+        raise FeedError("Прежний календарь недоступен. Проверьте его в своём GitHub; автоматической замены нет.")
+    if existing.status_code!=200:
+        raise FeedError("Не удалось проверить прежний календарь.")
+    try:
+        meta=existing.json()
+        owner=(meta.get("owner") or {}).get("login","")
+        listing=meta.get("files") or {}
+        if (meta.get("id")!=gid or meta.get("public") is not False or
+            not owner or owner.casefold()!=db.get_setting(_feed_key("login"),"").casefold() or
+            set(listing)!={FEED_FILE}):
+            raise ValueError()
+    except (TypeError,AttributeError,ValueError):
+        raise FeedError("Прежний Gist не подтверждён как отдельный непубличный календарь вашего аккаунта.") from None
+
+
 def publish_feed(db, session=None, force=False):
     """Опубликовать календарь по ссылке. Возвращает (ссылка, обновлён ли файл)."""
     session = session or requests.Session()
     token = _feed_token(db)
     if not token:
         raise FeedError("Укажите отдельный токен GitHub для календаря с правом записи Gist; токен обновлений или Pages не используется.")
-    name = db.get_setting("caldav_calendar", "") or "Судебные дела"
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD and not feed_enabled(db):
+        raise FeedError("Сначала включите публикацию календаря по ссылке в настройках.")
+    name = "Судебные дела" if LIC.COMMERCIAL_BUILD else db.get_setting("caldav_calendar", "") or "Судебные дела"
     text = calendar_text(feed_events(db), name, refresh=FEED_REFRESH)
     digest = __import__("hashlib").sha256(re.sub(r"DTSTAMP:[^\r\n]*", "", text).encode("utf-8")).hexdigest()
-    gid = db.get_setting("cal_feed_gist", "")
-    if gid and not force and db.get_setting("cal_feed_digest", "") == digest:
+    gid = db.get_setting(_feed_key("gist"), "")
+    if gid and not force and db.get_setting(_feed_key("digest"), "") == digest:
         return feed_url(db), False
     files = {"files": {FEED_FILE: {"content": text}}}
     r = None
     if gid:
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            _verified_calendar_gist(db,session,token,gid)
         r = _gh(session, token, "PATCH", f"/gists/{gid}", json=files)
-        if r.status_code == 404:
+        if r.status_code == 404 and not LIC.COMMERCIAL_BUILD:
             gid, r = "", None          # gist удалён — создаётся новый (ссылка изменится)
     if not gid:
         r = _gh(session, token, "POST", "/gists",
                 json=dict(files, description="Судебные дела — календарь (CourtMonitor)", public=False))
     if r.status_code not in (200, 201):
-        raise FeedError(f"GitHub: {r.status_code} {r.text[:200]}")
+        raise FeedError(f"GitHub: HTTP {r.status_code}; календарь не опубликован.")
     data = r.json()
-    db.set_setting("cal_feed_gist", data["id"])
-    db.set_setting("cal_feed_login", (data.get("owner") or {}).get("login", "") or db.get_setting("cal_feed_login", ""))
-    db.set_setting("cal_feed_digest", digest)
-    db.set_setting("cal_feed_last", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    if LIC.COMMERCIAL_BUILD:
+        try:
+            if (data.get("public") is not False or
+                not re.fullmatch(r"[a-fA-F0-9]{6,64}",data.get("id","")) or
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}",(data.get("owner") or {}).get("login",""))):
+                raise ValueError()
+        except (ValueError,TypeError,AttributeError):
+            raise FeedError("GitHub не подтвердил непубличный календарь; проверьте его в своём аккаунте.") from None
+    db.set_setting(_feed_key("gist"), data["id"])
+    db.set_setting(_feed_key("login"), (data.get("owner") or {}).get("login", "") or db.get_setting(_feed_key("login"), ""))
+    db.set_setting(_feed_key("digest"), digest)
+    db.set_setting(_feed_key("last"), datetime.now().strftime("%Y-%m-%d %H:%M"))
     return feed_url(db), True
 
 
@@ -435,10 +529,20 @@ def rotate_feed(db, session=None):
     token = _feed_token(db)
     if not token:
         raise FeedError("Укажите отдельный токен календаря перед заменой ссылки; прежняя ссылка не изменена.")
-    gid = db.get_setting("cal_feed_gist", "")
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD and not feed_enabled(db):
+        raise FeedError("Сначала включите публикацию календаря по ссылке в настройках.")
+    gid = db.get_setting(_feed_key("gist"), "")
     if gid:
-        _gh(session, token, "DELETE", f"/gists/{gid}")
-    for k in ("cal_feed_gist", "cal_feed_digest"):
+        if not re.fullmatch(r"[a-fA-F0-9]{6,64}",gid):
+            raise FeedError("Некорректный идентификатор календаря.")
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            _verified_calendar_gist(db,session,token,gid)
+        r=_gh(session, token, "DELETE", f"/gists/{gid}")
+        if r.status_code!=204:
+            raise FeedError("Не удалось подтвердить отзыв прежней ссылки; проверьте Gist в своём аккаунте GitHub.")
+    for k in (_feed_key("gist"), _feed_key("digest")):
         db.set_setting(k, "")
     return publish_feed(db, session, force=True)[0]
 

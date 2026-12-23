@@ -92,7 +92,7 @@ class _Sess:
             self.content = kw["json"]["files"][CAL.FEED_FILE]["content"]
             if method == "POST":
                 assert kw["json"]["public"] is False
-            return _Resp(201 if method == "POST" else 200, {"id": "abc123", "owner": {"login": "user"}})
+            return _Resp(201 if method == "POST" else 200, {"id": "abc123", "owner": {"login": "user"}, "public": False})
         return _Resp(204, {})
 
 
@@ -200,3 +200,108 @@ def test_date_only_hearing_calendar_is_not_fake_hour(tmp_path,monkeypatch):
     assert "DTEND;VALUE=DATE:20990111" in lines
     assert not any(line.startswith("DTSTART:") for line in lines)
     assert not any(line.startswith("URL:") for line in CAL.vevent(dict(events[0],url="https://example/\r\nX-BAD:1")))
+
+
+def test_commercial_gist_private_fields_and_legacy_optin_not_used(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,cid=_db(tmp_path,monkeypatch)
+    db.update_case_fields(cid,opponent="ЧАСТНЫЙ КОММЕНТАРИЙ",client="ЗАКРЫТЫЙ ДОВЕРИТЕЛЬ",
+                          url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777")
+    db.set_setting("cal_feed_full","1")
+    events=CAL.feed_events(db)
+    text=CAL.calendar_text(events).replace("\r\n ","")
+    assert "2-100/2026" in text and "https://kad.arbitr.ru/Card/" in text
+    assert "Ромашка" not in text and "Сидоров" not in text and "ЧАСТНЫЙ" not in text and "ЗАКРЫТЫЙ" not in text
+    db.set_setting("cal_feed_commercial_parties","1")
+    text=CAL.calendar_text(CAL.feed_events(db)).replace("\r\n ","")
+    assert "Ромашка" in text and "ЧАСТНЫЙ" not in text and "ЗАКРЫТЫЙ" not in text
+
+
+def test_commercial_gist_url_rejects_nonpublic_or_credential_urls():
+    assert not CAL._public_case_url("https://example.com/case")
+    assert not CAL._public_case_url("https://private@kad.arbitr.ru/Card/1")
+    assert not CAL._public_case_url("https://kad.arbitr.ru/Card/1?token=secret")
+    assert CAL._public_case_url("https://krasnogorsk.mo.sudrf.ru/modules.php?name=sud_delo&case_id=123")
+
+
+def test_kad_act_date_not_mistaken_for_hearing(tmp_path,monkeypatch):
+    db,cid=_db(tmp_path,monkeypatch)
+    db.update_case_fields(cid,url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777")
+    db.conn.execute("INSERT INTO events(case_id,event_date,event_time,name) VALUES (?, '05.01.2099', '', 'Определение: назначение заседания')",(cid,))
+    db.conn.commit()
+    events=[e for e in CAL.collect(db) if e["uid"].startswith("hearing-")]
+    assert len(events)==1 and events[0]["start"].day==10
+
+
+def test_gist_rotation_requires_confirmed_deletion(tmp_path,monkeypatch):
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_gist","abc123")
+    db.set_setting("cal_feed_login","user")
+    class Denied(_Sess):
+        def request(self,method,url,**kw):
+            assert method=="DELETE"
+            return _Resp(500,{})
+    import pytest
+    with pytest.raises(CAL.FeedError):
+        CAL.rotate_feed(db,Denied())
+    assert CAL.feed_url(db).endswith("/abc123/raw/court-calendar.ics")
+
+
+def test_commercial_gist_refuses_public_existing_before_upload(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_commercial_enabled","1")
+    db.set_setting("cal_feed_commercial_gist","abc123")
+    db.set_setting("cal_feed_commercial_login","user")
+    class Public(_Sess):
+        def request(self,method,url,**kw):
+            self.calls.append(method)
+            assert method=="GET"
+            return _Resp(200,{"id":"abc123","public":True,"owner":{"login":"user"},"files":{CAL.FEED_FILE:{}}})
+    import pytest
+    sess=Public()
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db,sess,force=True)
+    assert sess.calls==["GET"]
+
+
+def test_commercial_gist_rotation_does_not_delete_other_files(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_commercial_enabled","1")
+    db.set_setting("cal_feed_commercial_gist","abc123")
+    db.set_setting("cal_feed_commercial_login","user")
+    class OtherFiles(_Sess):
+        def request(self,method,url,**kw):
+            assert method=="GET"
+            return _Resp(200,{"id":"abc123","public":False,"owner":{"login":"user"},"files":{CAL.FEED_FILE:{},"private.txt":{}}})
+    import pytest
+    with pytest.raises(CAL.FeedError):
+        CAL.rotate_feed(db,OtherFiles())
+    assert db.get_setting("cal_feed_commercial_gist")=="abc123"
+
+def test_commercial_gist_legacy_enable_and_url_not_migrated(tmp_path,monkeypatch):
+    from courtmon import license as LIC
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    db,_=_db(tmp_path,monkeypatch)
+    db.set_setting("cal_feed_token","t")
+    db.set_setting("cal_feed_enabled","1")
+    db.set_setting("cal_feed_gist","abc123")
+    db.set_setting("cal_feed_login","user")
+    assert not CAL.feed_enabled(db) and not CAL.feed_url(db)
+    import pytest
+    sess=_Sess()
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db,sess,force=True)
+    assert not sess.calls
+    db.set_setting("cal_feed_commercial_enabled","1")
+    url,_=CAL.publish_feed(db,sess,force=True)
+    assert sess.calls[0][0]=="POST" and url
+    assert db.get_setting("cal_feed_gist")=="abc123"
+    assert db.get_setting("cal_feed_commercial_gist")=="abc123"
