@@ -360,6 +360,21 @@ class Accounts:
             self.db.rollback()
             raise
 
+    def desktop_revoke(self, raw, install_id):
+        """Отзыв локального выхода без заявления, что фоновые задачи уже остановились."""
+        install_id = self.validate_install_id(install_id)
+        digest = _token(raw)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if not self._desktop(digest, install_id):
+                raise AuthError("Сессия не авторизована.")
+            self.db.execute("UPDATE account_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE token_hash=?",
+                            (self.now(), digest))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
     def desktop_release(self, raw, install_id):
         """Подтверждение клиента после остановки фоновой работы и удаления локального permit.
         Принимается для отозванной сессии, но только с её собственным токеном и install_id.
@@ -513,6 +528,14 @@ def register_accounts(app, storage, mailer=None, clock=None):
         except AuthError:
             return jsonify({"error": "Сессия не авторизована."}), 403
         return jsonify(result), 403 if result["state"] == "replaced" else 200
+
+    @app.post("/api/account/desktop/revoke")
+    def desktop_revoke():
+        try:
+            service.desktop_revoke(auth(), body().get("install_id"))
+        except AuthError:
+            return jsonify({"error": "Сессия не авторизована."}), 403
+        return jsonify({"ok": True})
 
     @app.post("/api/account/desktop/release")
     def desktop_release():

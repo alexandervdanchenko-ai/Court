@@ -40,7 +40,8 @@ def sanitize(text: str) -> str:
 
 def send_enabled(db) -> bool:
     from . import license as LIC
-    return LIC.enabled(db) and (db.get_setting(SETTING_SEND, "0") or "0") == "1"
+    # Для коммерческой диагностики сначала нужен личный scoped endpoint и просмотр отчёта.
+    return not LIC.COMMERCIAL_BUILD and LIC.enabled(db) and (db.get_setting(SETTING_SEND, "0") or "0") == "1"
 
 
 def report(db, kind: str, message: str, app_version: str = ""):

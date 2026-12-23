@@ -239,6 +239,23 @@ def main():
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     if smoke:
         smoke_guard()
+    from courtmon import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        # Не строим основной интерфейс и не запускаем Service до успешной лицензии.
+        # При недоступности сервера сохранённое подписанное разрешение действует до собственного срока.
+        if not smoke and LIC._secure_account_token(db):
+            LIC.refresh(db)
+        if LIC.hard_locked(db):
+            from courtmon.ui_license import LockDialog
+            from PySide6.QtCore import QTimer
+            login_dialog = LockDialog(db)
+            login_dialog.showFullScreen()
+            if smoke:
+                QTimer.singleShot(SMOKE_SECONDS * 1000, login_dialog.reject)
+            login_dialog.exec()
+            if LIC.hard_locked(db):
+                actionlog.shutdown()
+                return 0
     w = MainWindow(db)
 
     def on_message(c, data):

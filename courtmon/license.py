@@ -33,6 +33,10 @@ from .build_config import COMMERCIAL_BUILD, DEFAULT_SERVER, SERVER_PUBLIC_KEY_PE
 COMMERCIAL_OFFLINE_HOURS = 72
 GRACE_DAYS = 5                 # льготный период при недоступности сервера (дни)
 SETTING_ENABLED = "license_enabled"   # главный выключатель всего механизма (по умолчанию «0»)
+SETTING_ACCOUNT_TOKEN = "account_session_token"
+SETTING_ACCOUNT_EMAIL = "account_email"
+SETTING_ACCOUNT_STATUS = "account_session_status"
+SETTING_ACCOUNT_WAIT = "account_wait_until"
 SETTING_KEY = "license_key"           # ключ активации фирмы (секрет, хранится через DPAPI)
 SETTING_SERVER = "license_server"     # адрес админ-центра, напр. https://license.example.ru
 SETTING_LOCK_MODE = "license_lock_mode"  # локальный режим по умолчанию (soft/hard), если лицензия режим не задаёт
@@ -97,7 +101,7 @@ def _load_state(db) -> dict:
     return dict(row) if row else {}
 
 
-def save_state(db, payload: dict, blob: str, last_ok: str = None):
+def _save_state_locked(db, payload: dict, blob: str, last_ok: str = None):
     """Сохранить проверенную лицензию. Столбцы - только удобный кэш; истина - в подписанном blob."""
     tariff = json.dumps(payload.get("tariff", {}), ensure_ascii=False)
     db.conn.execute(
@@ -107,7 +111,65 @@ def save_state(db, payload: dict, blob: str, last_ok: str = None):
         "status=excluded.status, blob=excluded.blob, last_ok=excluded.last_ok, updated_at=excluded.updated_at",
         (payload.get("install_id", ""), payload.get("firm", ""), tariff, payload.get("paid_until", ""),
          payload.get("status", ""), blob, last_ok or _now_iso(), _now_iso()))
+
+
+def save_state(db, payload: dict, blob: str, last_ok: str = None):
+    _save_state_locked(db, payload, blob, last_ok)
     db.conn.commit()
+
+
+def _secure_account_token(db):
+    """Только DPAPI ciphertext допустим в commercial; plaintext/копия базы с чужого ПК не подходят."""
+    import re
+    from . import secretstore
+    if not secretstore.available():
+        return ""
+    row = db.conn.execute("SELECT value FROM settings WHERE key=?", (SETTING_ACCOUNT_TOKEN,)).fetchone()
+    if not row or not isinstance(row[0], str) or not row[0].startswith(secretstore.PREFIX):
+        return ""
+    value = secretstore.unprotect(row[0])
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", value) else ""
+
+
+def _personal_permit_valid(db, payload):
+    import hashlib
+    token = _secure_account_token(db)
+    if (not token or payload.get("account_kind") != "personal"
+            or payload.get("format") != "courtmon-license/1"
+            or payload.get("install_id") != install_id(db)
+            or payload.get("session_tag") != hashlib.sha256(token.encode("utf-8")).hexdigest()):
+        return False
+    issued = _parse_dt(payload.get("issued_at"))
+    until = _parse_dt(payload.get("lease_until"))
+    paid = _parse_dt(payload.get("paid_until"))
+    return bool(issued and until and paid and issued < until <= min(paid, issued + timedelta(hours=COMMERCIAL_OFFLINE_HOURS)))
+
+
+def _store_setting_locked(db, key, value):
+    # Вызывается только внутри транзакции. Секреты передаются уже защищёнными DPAPI.
+    db.conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value))
+
+
+def _clear_permit_locked(db, state, wait_until=""):
+    db.conn.execute("DELETE FROM license_state WHERE id=1")
+    _store_setting_locked(db, SETTING_ACCOUNT_STATUS, state)
+    _store_setting_locked(db, SETTING_ACCOUNT_WAIT, wait_until or "")
+
+
+def _clear_permit(db, state, wait_until="", expected_token=None):
+    """Атомарно удалить лишь разрешение, не документы/настройки пользователя."""
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        if expected_token is not None and _secure_account_token(db) != expected_token:
+            db.conn.commit()
+            return False
+        _clear_permit_locked(db, state, wait_until)
+        db.conn.commit()
+        return True
+    except BaseException:
+        db.conn.rollback()
+        raise
 
 
 def apply_license(db, blob: str):
@@ -116,8 +178,8 @@ def apply_license(db, blob: str):
     if payload is None:
         return False, "Подпись лицензии неверна - лицензия не принята."
     iid = install_id(db)
-    if COMMERCIAL_BUILD and (payload.get("format") != "courtmon-license/1" or not payload.get("install_id")):
-        return False, "Некорректная коммерческая лицензия."
+    if COMMERCIAL_BUILD and not _personal_permit_valid(db, payload):
+        return False, "Некорректное разрешение личного аккаунта."
     if payload.get("install_id") and payload["install_id"] != iid:
         return False, "Лицензия выдана для другой установки."
     save_state(db, payload, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
@@ -175,11 +237,13 @@ def _evaluate(db):
     st = _load_state(db)
     blob = st.get("blob")
     if not blob:
-        return True, "not_activated", None    # включено, но не активировано
+        state = db.get_setting(SETTING_ACCOUNT_STATUS, "") if COMMERCIAL_BUILD else ""
+        reason = state if state in ("waiting_for_previous", "replaced", "subscription_inactive", "signed_out") else "not_activated"
+        return True, reason, None
     payload = verify_blob(blob)
     if payload is None:
         return True, "invalid_signature", None  # подпись не сходится (повреждение или подделка)
-    if COMMERCIAL_BUILD and (payload.get("format") != "courtmon-license/1" or not payload.get("install_id")):
+    if COMMERCIAL_BUILD and not _personal_permit_valid(db, payload):
         return True, "invalid_signature", None
     if payload.get("install_id") and payload["install_id"] != install_id(db):
         return True, "other_install", payload   # лицензия для другой установки
@@ -194,10 +258,11 @@ def _evaluate(db):
         # на редактируемый last_ok. Отзыв на отключённом ПК узнаём по окончании
         # подписанного разрешения; это не защита от изменения самого EXE/часов.
         issued = _parse_dt(payload.get("issued_at"))
-        if issued is None or issued > now + timedelta(minutes=5) or now > issued + timedelta(hours=COMMERCIAL_OFFLINE_HOURS):
-            return True, "lease_expired", payload
-        if now > paid:
+        until = _parse_dt(payload.get("lease_until"))
+        if now >= paid:
             return True, "expired", payload
+        if issued is None or until is None or issued > now + timedelta(minutes=5) or now >= until:
+            return True, "lease_expired", payload
         return False, "", payload
     if now <= paid:
         return False, "", payload             # оплаченный период не истёк
@@ -287,6 +352,11 @@ def status_text(db) -> str:
     """Короткое описание состояния лицензии для окна настроек."""
     if not enabled(db):
         return "Лицензирование выключено (программа работает без ограничений)."
+    if COMMERCIAL_BUILD:
+        info = block_details(db)
+        if info["blocked"]:
+            return info["reason_text"] or "Требуется вход в личный аккаунт."
+        return f"Личная подписка активна до {info['paid_until']}."
     st = _load_state(db)
     if not st.get("blob"):
         return "Лицензирование включено, но ключ активации не введён."
@@ -312,7 +382,11 @@ def block_details(db) -> dict:
     payload = payload or {}
     paid = _parse_dt(payload.get("paid_until"))
     reasons = {
-        "not_activated": "Программа не активирована. Введите ключ активации фирмы.",
+        "not_activated": ("Войдите в личный аккаунт." if COMMERCIAL_BUILD else "Программа не активирована. Введите ключ активации фирмы."),
+        "waiting_for_previous": "Ожидается выход с предыдущего компьютера. Допустимое время ожидания: " + (db.get_setting(SETTING_ACCOUNT_WAIT, "") or ""),
+        "replaced": "Вход выполнен на другом компьютере. Сеанс на этом ПК остановлен.",
+        "subscription_inactive": "Подписка не действует. Продлите её в личном кабинете.",
+        "signed_out": "Вход в личный аккаунт завершён.",
         "invalid_signature": "Лицензия недействительна (подпись не сходится). Активируйте программу заново.",
         "other_install": "Лицензия выдана для другого компьютера. Активируйте эту установку своим ключом.",
         "server_blocked": "Подписка фирмы заблокирована. Обратитесь к разработчику или оплатите подписку.",
@@ -354,8 +428,149 @@ def _post(db, path: str, body: dict, timeout=15):
     return r.json()
 
 
+def _account_post(db, endpoint, body, token=None):
+    """Обращение только к закреплённому HTTPS endpoint, без редиректа или .netrc."""
+    import requests
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.post(server_url(db) + endpoint, json=body, headers=headers,
+                                timeout=(5, 10), allow_redirects=False)
+        if 300 <= response.status_code < 400:
+            raise ValueError("Переадресация сервера лицензий запрещена.")
+        try:
+            data = response.json()
+        except ValueError:
+            data = {} if response.status_code in (401, 403) else None
+        if not isinstance(data, dict):
+            raise ValueError("Некорректный ответ сервера лицензий.")
+        return response.status_code, data
+
+
+def _apply_desktop_state(db, response, expected_token):
+    # Ответ старого запроса не должен стереть или заменить новую сессию.
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _secure_account_token(db) != expected_token:
+            db.conn.commit()
+            return False, "Сеанс уже изменился."
+        state = response.get("state")
+        if state == "active":
+            blob = response.get("license")
+            payload = verify_blob(blob) if isinstance(blob, (str, dict)) else None
+            if payload is None or not _personal_permit_valid(db, payload):
+                _clear_permit_locked(db, "signed_out")
+                db.conn.commit()
+                return False, "Подписанное разрешение не принято."
+            _save_state_locked(db, payload, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
+            _store_setting_locked(db, SETTING_ACCOUNT_STATUS, "active")
+            _store_setting_locked(db, SETTING_ACCOUNT_WAIT, "")
+        elif state in ("waiting_for_previous", "replaced", "subscription_inactive"):
+            wait = response.get("wait_until", "")
+            _clear_permit_locked(db, state, wait if isinstance(wait, str) else "")
+        else:
+            _clear_permit_locked(db, "signed_out")
+        db.conn.commit()
+    except BaseException:
+        db.conn.rollback()
+        raise
+    if not is_blocked(db):
+        return True, "Личная подписка активна."
+    return False, block_details(db)["reason_text"] or "Сервер не подтвердил разрешение."
+
+
+def desktop_login(db, email, password):
+    if not COMMERCIAL_BUILD:
+        return False, "Личный аккаунт доступен в коммерческой версии."
+    from . import secretstore
+    import re
+    if not secretstore.available():
+        return False, "Защищённое хранилище Windows недоступно."
+    if _secure_account_token(db):
+        return False, "Уже есть сеанс. Проверьте лицензию или выйдите из него."
+    if not _clear_permit(db, "signed_out", expected_token=""):
+        return False, "Сеанс уже изменился."
+    try:
+        status, response = _account_post(db, "/api/account/desktop/login",
+                                         {"email": email.strip(), "password": password, "install_id": install_id(db)})
+    except Exception:
+        return False, "Не удалось связаться с сервером лицензий."
+    if status != 200:
+        return False, "Слишком много попыток. Восстановите пароль или повторите позже." if status == 429 else "Не удалось войти. Проверьте почту и пароль."
+    token = response.get("token")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        return False, "Сервер не выдал сеанс."
+    try:
+        protected = secretstore.protect(token)
+        if not isinstance(protected, str) or not protected.startswith(secretstore.PREFIX) or secretstore.unprotect(protected) != token:
+            raise secretstore.SecretProtectionError("Сеанс не сохранён.")
+        db.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if _secure_account_token(db):
+                raise ValueError("Другой сеанс уже сохранён.")
+            _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, protected)
+            _store_setting_locked(db, SETTING_ACCOUNT_EMAIL, email.strip())
+            db.conn.commit()
+        except BaseException:
+            db.conn.rollback()
+            raise
+    except (OSError, ValueError):
+        # Permit ещё не принят, никаких задач по новому сеансу не запускалось.
+        try:
+            _account_post(db, "/api/account/desktop/release", {"install_id": install_id(db)}, token=token)
+        except Exception:
+            pass
+        return False, "Не удалось защищённо сохранить сеанс Windows."
+    return _apply_desktop_state(db, response, token)
+
+
+def desktop_logout(db):
+    """Локальный выход и отзыв на сервере; НЕ подтверждает завершение фоновой работы.
+    Ранний release допустим только после отдельного quiescence протокола.
+    """
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        token = _secure_account_token(db)
+        _clear_permit_locked(db, "signed_out")
+        _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, "")
+        db.conn.commit()
+    except BaseException:
+        db.conn.rollback()
+        raise
+    if token:
+        try:
+            _account_post(db, "/api/account/desktop/revoke", {"install_id": install_id(db)}, token=token)
+        except Exception:
+            pass
+    return True, "Вы вышли из аккаунта на этом компьютере."
+
+
+def desktop_refresh(db):
+    token = _secure_account_token(db)
+    if not token:
+        _clear_permit(db, "signed_out", expected_token="")
+        return False, "Требуется вход в личный аккаунт."
+    if db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out"):
+        return False, block_details(db)["reason_text"]
+    try:
+        status, response = _account_post(db, "/api/account/desktop/lease",
+                                         {"install_id": install_id(db)}, token=token)
+    except Exception:
+        # Сбой связи — сохранённое подписанное разрешение само ограничено временем.
+        return False, "Сервер лицензий недоступен."
+    if status in (401, 403):
+        return _apply_desktop_state(db, response if response.get("state") == "replaced" else {"state": "signed_out"}, token)
+    if status != 200:
+        return False, "Сервер лицензий недоступен."
+    return _apply_desktop_state(db, response, token)
+
+
 def activate(db, key: str):
     """Активация по ключу: запрос к серверу, получение и сохранение подписанной лицензии. (ок, сообщение)."""
+    if COMMERCIAL_BUILD:
+        return False, "Войдите в личный аккаунт по электронной почте и паролю."
     if not valid_key_format(key):
         return False, "Ключ активации должен содержать не менее 50 символов разного регистра."
     if not _server(db):
@@ -375,6 +590,8 @@ def activate(db, key: str):
 def refresh(db):
     """Плановая проверка лицензии на сервере. При недоступности сервера - тихо (действует льготный период).
     Ничего не делает, пока механизм выключен. Возвращает (ок, сообщение)."""
+    if COMMERCIAL_BUILD:
+        return desktop_refresh(db)
     if not enabled(db):
         return False, "выключено"
     key = db.get_setting(SETTING_KEY, "") or ""
