@@ -39,6 +39,7 @@ _TEMPLATE = """<!doctype html>
 <p>Вход только для сотрудников, добавленных владельцем на сервере.</p>
 <form id="login"><label for="email">Электронная почта</label><input id="email" type="email" autocomplete="username" required>
 <label for="password">Пароль</label><input id="password" type="password" maxlength="128" autocomplete="current-password" required>
+<label for="otp">Код из приложения-аутентификатора</label><input id="otp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
 <button type="submit">Войти</button></form>
 {% endif %}
 <noscript>Для работы панели необходим JavaScript.</noscript>
