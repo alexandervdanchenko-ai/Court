@@ -47,6 +47,7 @@ class FakeTab(QWidget):
     calendarSourceChanged=Signal()
     def __init__(self,*args):
         super().__init__()
+        self.table=QWidget(self)
         self.refresh=Mock()
         self.select_case=Mock(return_value=True)
         self.current_id=Mock(return_value=41)
@@ -63,6 +64,7 @@ def fake_tray(window):
 
 @unittest.skipUnless(os.environ.get('QT_QPA_PLATFORM') == 'offscreen', 'explicit offscreen test only')
 class PersonalCalendarHostTest(unittest.TestCase):
+    BRANDED=False
     @classmethod
     def setUpClass(cls):
         cls.app=QApplication.instance() or QApplication([])
@@ -110,7 +112,9 @@ class PersonalCalendarHostTest(unittest.TestCase):
             ("courtmon.ui_main.MainWindow._theme_button",lambda *a:None),
             ("courtmon.ui_main.MainWindow._toast",lambda *a:None),
             ("courtmon.ui_otp.install",lambda *a:None),
-            ("courtmon.theme.is_branded",lambda:False),
+            ("courtmon.theme.is_branded",lambda:self.BRANDED),
+            ("courtmon.theme.current",lambda:"fluent_light" if self.BRANDED else "brand"),
+            ("courtmon.ui_main.MainWindow._brand_bar",lambda *a: QWidget()),
             ("courtmon.blocks.block_enabled",lambda *a:True),
             ("courtmon.layout.default_root",lambda:self.root/"local"),
             ("courtmon.license.enabled",lambda db:False),
@@ -240,3 +244,28 @@ class PersonalCalendarHostTest(unittest.TestCase):
         self.assertIsNone(self.win._calendar_widget)
         self.win.svc.stop_bot.assert_called_once()
         self.quit.assert_called_once()
+
+
+class PersonalCompactHostTest(PersonalCalendarHostTest):
+    BRANDED=True
+
+    def test_compact_host_without_commercial_cabinet_and_tray_widget(self):
+        from courtmon.ui_compact_navigation import CompactTabs
+        self.assertIsInstance(self.win.tabs,CompactTabs)
+        self.assertTrue(self.win.tabs.tabBar().isHidden())
+        self.assertFalse(hasattr(self.win,"b_personal_cabinet"))
+        nav=self.win.navigation
+        self.assertEqual(nav.title.text(),"Дела")
+        nav.populate()
+        choose=next(a for a in nav.menu.actions() if a.text()=="Календарь")
+        choose.trigger();self.pump()
+        self.assertIs(self.win.tabs.currentWidget(),self.calendar())
+        self.assertEqual(nav.title.text(),"Календарь")
+        widget=self.show_widget()
+        widget.set_collapsed(True);self.pump()
+        self.assertTrue(widget.isVisible())
+        self.win.hide();self.pump()
+        self.assertTrue(widget.isVisible())
+        widget.set_collapsed(False);self.pump()
+        self.assertTrue(widget.isVisible())
+        self.assertIsNotNone(self.calendar().inner.store)
