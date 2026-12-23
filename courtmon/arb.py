@@ -274,7 +274,9 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
         clock = kad.hearing_time(nf.time)
         nh = f"{_iso(nf.date)} {clock}".strip()
-        if nh != (c["next_hearing"] or ""):
+        old = c["next_hearing"] or ""
+        # A partial later appointment cannot erase an earlier confirmed one.
+        if nh != old and not (getattr(card,"partial",True) and _pending_known_hearing(old) and nh > old):
             db.update_case_fields(cid, next_hearing=nh)
             if not first_load:
                 changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {clock or '(время не указано)'}"
@@ -310,6 +312,14 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     return [f"{k}: {t}" for k, t in changes]
 
 
+def _pending_known_hearing(value):
+    try:
+        now=datetime.now()
+        if len(value)==10:return datetime.strptime(value,"%Y-%m-%d").date()>=now.date()
+        return datetime.strptime(value,"%Y-%m-%d %H:%M")>=now
+    except (ValueError,TypeError):return False
+
+
 def _iso(date):
     try:
         return datetime.strptime(date, "%d.%m.%Y").strftime("%Y-%m-%d")
@@ -324,7 +334,16 @@ def check_arb_case(session, db, c):
     if not kad.is_card_url(url or ""):
         raise M.NeedsCaptcha()  # нет ссылки на карточку КАД - сообщение «нет ссылки на карточку»
     card = kad.fetch_card(session, url, port)
-    return apply_arb_card(db, c, card, session, port)
+    if not kad._verified_card_id(url) or kad._verified_card_id(card.url)!=kad._verified_card_id(url) or not kad.court_code(card.number):
+        raise kad.KadError("КАД не подтвердил адрес или номер карточки.")
+    expected=c["number"] or ""
+    if kad.court_code(expected) and kad.normalize_number(expected)!=kad.normalize_number(card.number):
+        raise kad.KadError("КАД вернул карточку другого дела.")
+    changes=apply_arb_card(db,c,card,session,port)
+    partial=bool(getattr(card,"partial",True))
+    changes+=M.record_check(db,c["id"],M.CHECK_PARTIAL if partial else M.CHECK_OK,
+                            "хронология КАД получена не полностью" if partial else "")
+    return changes
 
 
 # ---------------------------------------------------------------- сторож по ответчикам

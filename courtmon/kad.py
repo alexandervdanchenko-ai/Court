@@ -34,15 +34,20 @@ CAPTCHA_JS = ("(function(){var m=document.querySelector('.b-pravocaptcha-modal_w
 EXPAND_JS = r"""(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const count = () => document.querySelectorAll('.b-chrono-item').length;
+  let partial = false;
   const heads = [...document.querySelectorAll('.js-chrono-item-header')]
     .filter(h => !h.classList.contains('b-chrono-item-header--vks') && h.querySelector('.b-case-instance'));
   for (const h of heads) {
     if (h.classList.contains('b-chrono-item-header-expanded')) continue;
     (h.querySelector('.js-collapse') || h).click();
     for (let i = 0; i < 40 && !h.classList.contains('b-chrono-item-header-expanded'); i++) await sleep(250);
+    if (!h.classList.contains('b-chrono-item-header-expanded')) partial = true;
   }
+  if (!heads.length) partial = true;
+  let settled = false;
   let last = -1;
-  for (let i = 0; i < 40; i++) { const n = count(); if (n === last && n > 0) break; last = n; await sleep(500); }
+  for (let i = 0; i < 40; i++) { const n = count(); if (n === last && n > 0) { settled = true; break; } last = n; await sleep(500); }
+  if (!settled) partial = true;
   const keep = new Map();
   const add = () => document.querySelectorAll('.b-chrono-item').forEach(e => keep.set(e.outerHTML, 1));
   add();
@@ -50,22 +55,24 @@ EXPAND_JS = r"""(async () => {
   for (let p = 0; p < pagers; p++) {
     for (let page = 0; page < 40; page++) {
       const pg = document.querySelectorAll('.js-chrono-pagination')[p];
-      if (!pg) break;
+      if (!pg) { partial = true; break; }
       const cont = pg.closest('.js-chrono-items-container') || document;
       const first = () => { const f = cont.querySelector('.b-chrono-item'); return f ? f.outerHTML : ''; };
       const arrows = pg.querySelectorAll('.js-chrono-pagination-pager-item--arrow');
       const next = arrows[arrows.length - 1];
-      if (!next || next.classList.contains('disabled') || next.classList.contains('g-hidden')) break;
+      if (!next) { partial = true; break; }
+      if (next.classList.contains('disabled') || next.classList.contains('g-hidden')) break;
       const before = first();
       (next.querySelector('a') || next).click();
       let changed = false;
       for (let i = 0; i < 32; i++) { await sleep(250); if (first() !== before) { changed = true; break; } }
-      if (!changed) break;
+      if (!changed) { partial = true; break; }
       await sleep(300);
       add();
+      if (page === 39) partial = true; // bounded traversal, may have more records
     }
   }
-  return [...keep.keys()].join('');
+  return (partial || !keep.size ? '<!-- cm-kad-chrono-partial -->' : '<!-- cm-kad-chrono-complete -->') + [...keep.keys()].join('');
 })()"""
 
 
@@ -106,6 +113,24 @@ def is_card_url(url: str) -> bool:
 def card_id_from_url(url: str) -> str:
     m = re.search(r"kad\.arbitr\.ru/Card/([0-9a-f-]{8,})", url or "", re.I)
     return m.group(1) if m else ""
+
+
+def _verified_card_id(url):
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(url or "")
+        if p.scheme not in ("http", "https") or p.netloc.lower() != "kad.arbitr.ru" or p.fragment:
+            return ""
+        found = re.fullmatch(r"/Card/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/?",p.path,re.I)
+        return found.group(1).lower() if found else ""
+    except (ValueError,TypeError):
+        return ""
+
+
+def _check_tab_identity(tab, requested):
+    actual=tab.eval("location.href",timeout=10)
+    if not isinstance(actual,str) or not actual.startswith("https://") or not _verified_card_id(requested) or _verified_card_id(actual)!=_verified_card_id(requested):
+        raise KadError("Браузер открыл другой адрес карточки КАД.")
 
 
 def card_url(card_id: str) -> str:
@@ -179,6 +204,7 @@ class ArbCard:
     instances: list = field(default_factory=list)  # перечень производств в одной карточке: {id, label, court, ...}
     events: list = field(default_factory=list)     # [ArbEvent] - полная хронология (все страницы)
     judge: str = ""                                # судья основного производства (суд по номеру дела)
+    partial: bool = True                           # no complete marker, no full verification
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -215,15 +241,21 @@ def _browser_html(port, url, timeout=45, visible_wait=180):
         ok = tab.wait(READY_JS, 30)
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
         if ok and "kad.arbitr.ru" in (html or "") and not tab.eval(CAPTCHA_JS):
-            return _with_chrono(tab, html)
+            _check_tab_identity(tab, url)
+            result = _with_chrono(tab, html)
+            _check_tab_identity(tab, url)
+            return result
         captcha = tab.eval(CAPTCHA_JS)
     if not captcha:
-        return html
+        raise KadError("КАД не подтвердил готовность карточки; повторите проверку позже.")
     # проверку браузера/капчу проходит только человек; пока она идёт, браузер не закрывается по простою
     with hold(ch.key, "проверка браузера КАД"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
-        if t.wait(READY_JS, visible_wait):
-            return _with_chrono(t, t.eval("document.documentElement.outerHTML", timeout=30) or "")
+        if t.wait(f"({READY_JS}) && !({CAPTCHA_JS})", visible_wait) and not t.eval(CAPTCHA_JS):
+            _check_tab_identity(t,url)
+            result = _with_chrono(t, t.eval("document.documentElement.outerHTML", timeout=30) or "")
+            _check_tab_identity(t,url)
+            return result
     raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы и повторите")
 
 
@@ -233,25 +265,37 @@ def _with_chrono(tab, html):
         extra = tab.eval(EXPAND_JS, timeout=150) or ""
     except Exception:  # noqa - без раскрытия остаются заголовки производств, проверка не прерывается
         extra = ""
-    if not extra:
-        return html
+    # Empty/malformed expansion is not proof of no events. Require the
+    # explicit completion marker and at least one actual chronology row.
+    if not isinstance(extra,str) or "<!-- cm-kad-chrono-complete -->" not in extra or "b-chrono-item" not in extra:
+        extra = "<!-- cm-kad-chrono-partial -->" + (extra if isinstance(extra,str) else "")
     block = '<div id="cm-chrono-all" style="display:none">' + extra + "</div>"
     return html.replace("</body>", block + "</body>") if "</body>" in html else html + block
 
 
 def fetch(session, url, port=None):
     """HTML страницы КАД. Требует окна браузера программы (прямые запросы сайт блокирует)."""
+    if not _verified_card_id(url):
+        raise KadError("Недопустимый адрес карточки КАД.")
     if not port:
         raise KadError("Для картотеки КАД нужно окно браузера программы (прямые запросы kad.arbitr.ru блокирует). "
                        "Откройте окно браузера программы и повторите.")
-    html = _browser_html(port, url)
+    # Fetch only canonical HTTPS card; never forward a query or credentials.
+    html = _browser_html(port, card_url(_verified_card_id(url)))
     if not html:
         raise KadError("Не удалось прочитать страницу kad.arbitr.ru через окно браузера.")
     return html
 
 
 def fetch_card(session, url, port=None) -> ArbCard:
-    return parse_card(fetch(session, url, port), url)
+    from bs4 import BeautifulSoup
+    html=fetch(session,url,port)
+    soup=BeautifulSoup(html or "", "html.parser")
+    if not soup.select_one(".b-case-header .js-case-header-case_num"):
+        raise KadError("КАД не подтвердил шапку карточки дела.")
+    card=parse_card(html,url)
+    if not court_code(card.number):raise KadError("КАД не подтвердил номер дела.")
+    return card
 
 
 # ---------------------------------------------------------------- разбор карточки (сверено на страницах КАД)
@@ -356,7 +400,7 @@ def parse_card(html: str, url: str) -> ArbCard:
     - «Электронное дело» - .b-case-chrono-ed-item: опубликованные акты со ссылками на PDF."""
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html or "", "html.parser")
-    card = ArbCard(url=url, card_id=card_id_from_url(url))
+    card = ArbCard(url=url, card_id=card_id_from_url(url), partial=("<!-- cm-kad-chrono-complete -->" not in (html or "") or "<!-- cm-kad-chrono-partial -->" in (html or "")))
 
     header = soup.select_one(".b-case-header")
     htext = header.get_text(" ", strip=True) if header else ""
@@ -376,6 +420,8 @@ def parse_card(html: str, url: str) -> ArbCard:
         m = _NUMBER_PARTS.search(htext.replace(" ", ""))
         num = m.group(0) if m else ""
     card.number = normalize_number(num)
+    if not soup.select_one("#cm-chrono-all .b-chrono-item"):
+        card.partial = True
     card.court = court_name(card.number)
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
 
