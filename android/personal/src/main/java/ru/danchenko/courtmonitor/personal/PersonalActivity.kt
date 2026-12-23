@@ -53,8 +53,10 @@ import ru.danchenko.courtmonitor.core.PersonalReaderSnapshot
 import ru.danchenko.courtmonitor.core.EncryptedPersonalLanSnapshotStore
 import ru.danchenko.courtmonitor.core.PersonalLanOfflineSnapshot
 import ru.danchenko.courtmonitor.core.PersonalLanOfflinePolicy
+import ru.danchenko.courtmonitor.core.LocalRegistryController
+import ru.danchenko.courtmonitor.core.EncryptedPersonalCalendarStore
 
-/** Independent commercial native UI. No legacy activation, writes, payments or remote commands. */
+/** Independent personal native UI. Local notes, events and records only; no remote writes or payments. */
 class PersonalActivity:Activity() {
     private val worker=Executors.newSingleThreadExecutor()
     private val main=Handler(Looper.getMainLooper())
@@ -77,6 +79,16 @@ class PersonalActivity:Activity() {
     private var query=""
     private var calendarMode=AgendaMode.WEEK
     private var calendarAnchor:LocalDate?=null
+    // Keep the existing PC snapshots available alongside independent local data.
+    private var caseLocal=false
+    private var calendarLocal=true
+    private var displayedLocalScreen=-1
+    private var localStatus:TextView?=null
+    private var registryHolder:LinearLayout?=null
+    private var registryPanel:LocalRegistryPanel?=null
+    private var registryInitializing=false
+    private var savedCalendar:EncryptedPersonalCalendarStore?=null // serial worker only
+    private var calendarPanel:PersonalCalendarPanel?=null
     private var codeInput:EditText?=null
     private var detail:AlertDialog?=null
     private var pairingDialog:AlertDialog?=null
@@ -120,6 +132,7 @@ class PersonalActivity:Activity() {
     }
     override fun onPause() {
         synchronized(gate){active=false;epoch++;monitorGeneration++}
+        closeLocalPanels()
         monitorSelection?.dismiss();monitorSelection=null
         monitorState=null;monitorRunning=false;monitorSaving=false;monitorMessage=null
         main.removeCallbacks(refreshTimer)
@@ -132,11 +145,13 @@ class PersonalActivity:Activity() {
     }
     override fun onDestroy() {
         synchronized(gate){active=false;epoch++;monitorGeneration++}
+        closeLocalPanels()
         monitorSelection?.dismiss();monitorSelection=null
         pairingDialog?.dismiss();pairingDialog=null
         pendingQr=null;pendingScanNotice=null
         main.removeCallbacksAndMessages(null)
-        worker.shutdownNow()
+        // Confirmed local writes finish atomically; cancelled network work is bounded.
+        worker.shutdown()
         super.onDestroy()
     }
 
@@ -462,6 +477,82 @@ class PersonalActivity:Activity() {
         return values.joinToString("\n")
     }
 
+    private fun desiredLocalScreen():Int = when {
+        !isActive()->-1
+        tab==0 && caseLocal->0
+        tab==1 && calendarLocal->1
+        else->-1
+    }
+
+    private fun closeLocalPanels() {
+        registryPanel?.hidePanel()
+        calendarPanel?.close()
+        displayedLocalScreen=-1;localStatus=null;registryHolder=null
+    }
+
+    private fun registryPc():RegistryPcView? {
+        // Import/link/reconcile require a live current authenticated binding;
+        // the explicitly permitted offline copy remains display-only.
+        if(!isActive() || !liveCurrent())return null
+        val binding=monitorBinding ?: return null
+        val data=snapshot ?: return null
+        val grant=access ?: return null
+        return RegistryPcView(binding,data,grant)
+    }
+
+    private fun refreshLocalPanels() {
+        if(displayedLocalScreen==0)registryPanel?.refreshAuthorization()
+        if(displayedLocalScreen==1)calendarPanel?.refreshHearings()
+    }
+
+    private fun attachRegistry(holder:LinearLayout) {
+        val panel=registryPanel
+        if(panel!=null) {
+            (panel.parent as? ViewGroup)?.removeView(panel)
+            holder.removeAllViews();holder.addView(panel,LinearLayout.LayoutParams(-1,-1))
+            panel.openPanel();return
+        }
+        holder.removeAllViews();holder.addView(label("Читаем защищённый локальный реестр…"))
+        if(registryInitializing)return
+        registryInitializing=true
+        try {
+            worker.execute {
+                val opened=runCatching{localRegistryStore(applicationContext)}
+                main.post {
+                    registryInitializing=false
+                    if(isDestroyed)return@post
+                    opened.onSuccess{store->
+                        val controller=LocalRegistryController(store,worker){action->main.post{action()}}
+                        registryPanel=LocalRegistryPanel(this,controller,::registryPc)
+                    }
+                    val target=registryHolder
+                    if(desiredLocalScreen()==0 && target!=null){
+                        if(opened.isSuccess)attachRegistry(target)
+                        else {
+                            target.removeAllViews();target.addView(label("Локальное хранилище недоступно. Данные не заменены."))
+                            target.addView(button("Повторить"){attachRegistry(target)})
+                        }
+                    }
+                }
+            }
+        }catch(_:Exception){registryInitializing=false;holder.removeAllViews();holder.addView(label("Локальное хранилище недоступно."))}
+    }
+
+    private fun localCalendar():View {
+        val panel=calendarPanel ?: PersonalCalendarPanel(this,worker,
+            store={savedCalendar ?: localCalendarStore(applicationContext).also{savedCalendar=it}},
+            active={desiredLocalScreen()==1},
+            imported={
+                val now=System.currentTimeMillis()/1000
+                val data=visibleSnapshot(now)
+                val note=if(data==null)"Нет доступного снимка судебных заседаний."
+                    else offlineNotice(now) ?: CalendarAgenda.snapshotNotice(data,now)
+                CalendarImportedView(data?.cases.orEmpty(),note)
+            }).also{calendarPanel=it}
+        (panel.root.parent as? ViewGroup)?.removeView(panel.root)
+        panel.open();return panel.root
+    }
+
     private fun render() {
         // A foreground click after the access lease expires must not re-render data.
         val now=System.currentTimeMillis()/1000
@@ -475,19 +566,49 @@ class PersonalActivity:Activity() {
             detail?.dismiss();detail=null
             if(!loading)message="Срок доступа к локальной копии истёк. Подключитесь к ПК, чтобы получить сведения снова."
         }
+        val localScreen=desiredLocalScreen()
+        // A periodic lease refresh must not detach a local panel or dismiss a
+        // local editor. Only update its access-dependent information in place.
+        if(localScreen>=0 && displayedLocalScreen==localScreen && localStatus!=null) {
+            localStatus?.text=status();refreshLocalPanels();scheduleCopyExpiry();return
+        }
+        if(displayedLocalScreen>=0)closeLocalPanels()
         val draft=if(isActive() && tab==2)codeInput?.text?.toString().orEmpty() else ""
         codeInput=null
         val root=vertical().apply { setBackgroundColor(canvas) }
         val header=vertical().apply { setBackgroundColor(graphite);pad(this,16,14) }
         header.addView(text("CourtMonitor",13f,Color.WHITE,true))
-        val title=listOf("Реестр дел","Календарь заседаний","Личный аккаунт","Мониторинг")[tab]
+        val title=when(tab){0->if(caseLocal)"Мой реестр дел" else "Реестр дел с ПК";1->if(calendarLocal)"Мой календарь" else "Календарь заседаний";2->"Личный аккаунт";else->"Мониторинг"}
         header.addView(text(title,24f,Color.WHITE,true))
-        header.addView(text(if(tab==3)"Личная проверка · открытые карточки судов" else "Личный просмотр · данные с компьютера",13f,Color.rgb(236,244,247)))
+        header.addView(text(if(tab==3)"Личная проверка · открытые карточки судов" else if(localScreen>=0)"Личные записи на телефоне · ПК не изменяется" else "Личный просмотр · данные с компьютера",13f,Color.rgb(236,244,247)))
         root.addView(header)
         root.addView(View(this).apply{setBackgroundColor(brandLine)},LinearLayout.LayoutParams(-1,dp(3)))
-        val bar=ui.status(text(status(),13f,muted))
+        val statusText=text(status(),13f,muted)
+        val bar=ui.status(statusText)
         if(tab!=3)root.addView(bar)
-        val content=when(tab) { 3->monitors();2->account(draft);1->calendar();else->cases() }
+        if(tab==0 || tab==1){
+            val toggles=horizontal().apply{setBackgroundColor(surface)}
+            val isLocal=if(tab==0)caseLocal else calendarLocal
+            val localName=if(tab==0)"Мой реестр" else "Мой календарь"
+            val pcName=if(tab==0)"Реестр ПК" else "Заседания ПК"
+            listOf(true to localName,false to pcName).forEach{(local,name)->
+                toggles.addView(button(name,CourtUi.Action.TAB){
+                    if(tab==0)caseLocal=local else calendarLocal=local
+                    query="";render()
+                }.apply{isSelected=isLocal==local},LinearLayout.LayoutParams(0,-2,1f))
+            }
+            root.addView(toggles)
+        }
+        displayedLocalScreen=localScreen;localStatus=if(localScreen>=0)statusText else null
+        val content=when {
+            localScreen==0->vertical().also{registryHolder=it;attachRegistry(it)}
+            localScreen==1->localCalendar()
+            !isActive() && ((tab==0 && caseLocal)||(tab==1 && calendarLocal))->vertical()
+            tab==3->monitors()
+            tab==2->account(draft)
+            tab==1->calendar()
+            else->cases()
+        }
         root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         val navigation=horizontal().apply { setBackgroundColor(surface) }
         listOf("Дела","Календарь","Аккаунт","Проверка").forEachIndexed { index,name ->

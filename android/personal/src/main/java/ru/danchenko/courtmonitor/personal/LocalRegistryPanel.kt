@@ -1,0 +1,412 @@
+package ru.danchenko.courtmonitor.personal
+
+import android.app.AlertDialog
+import android.content.Context
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.TextView
+import ru.danchenko.courtmonitor.core.LocalCaseFields
+import ru.danchenko.courtmonitor.core.LocalCaseRecord
+import ru.danchenko.courtmonitor.core.LocalCaseRegistry
+import ru.danchenko.courtmonitor.core.LocalCaseStage
+import ru.danchenko.courtmonitor.core.LocalRegistryController
+import ru.danchenko.courtmonitor.core.LocalRegistryUiResult
+import ru.danchenko.courtmonitor.core.PersonalReaderAccess
+import ru.danchenko.courtmonitor.core.PersonalReaderCase
+import ru.danchenko.courtmonitor.core.PersonalReaderDisplayPolicy
+import ru.danchenko.courtmonitor.core.PersonalReaderSnapshot
+import ru.danchenko.courtmonitor.core.PublicMonitorLink
+
+/** Host must supply only the currently authenticated snapshot and binding.
+ * This view has no PC transport, token, network, or direct storage access.
+ */
+internal data class RegistryPcView(val binding:String,val snapshot:PersonalReaderSnapshot,val access:PersonalReaderAccess) {
+    override fun toString()="RegistryPcView(redacted)"
+}
+
+/** Independent native panel. Host owns the private store, one worker, UI
+ * dispatcher, lifecycle and secure Activity. Local data remains independent
+ * of any PC pairing; only explicit import/reconciliation reads live PC rows.
+ */
+internal class LocalRegistryPanel(
+    context:Context,
+    private val controller:LocalRegistryController,
+    private val pcView:()->RegistryPcView?={null},
+):LinearLayout(context) {
+    private val ui=CourtUi(context)
+    private var state:LocalCaseRegistry?=null
+    private var visibleScreen=false
+    private var busy=false
+    private var archivedOnly=false
+    private var currentDialog:AlertDialog?=null
+    private var dialogPc:RegistryPcView?=null
+    @Volatile private var authorizedPc:RegistryPcView?=null
+    private val status=TextView(context)
+    private val count=TextView(context)
+    private val search=EditText(context)
+    private val add=button("Добавить дело",CourtUi.Action.PRIMARY){showAdd()}
+    private val importButton=button("Импорт с ПК"){showImport()}
+    private val archive=button("Архив"){archivedOnly=!archivedOnly;render()}
+    private val reload=button("Обновить"){load(state==null)}
+    private val reconcile=button("Сверить импорт с ПК"){reconcileImported()}
+    private val rows=Rows()
+    private val list=ListView(context)
+
+    init {
+        orientation=VERTICAL
+        setBackgroundColor(ui.canvas)
+        addView(ui.status(status))
+        val tools=LinearLayout(context).apply {
+            orientation=VERTICAL
+            setPadding(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(6))
+            addView(text("Поиск по номеру, суду или названию",13f,ui.muted,true))
+            search.apply {
+                hint="Поиск по локальному реестру";setSingleLine(true);secureInput(this)
+                ui.field(this)
+                addTextChangedListener(object:TextWatcher{
+                    override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                    override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){renderRows()}
+                    override fun afterTextChanged(s:Editable?){}
+                })
+            }
+            addView(search,LinearLayout.LayoutParams(-1,-2))
+            addView(LinearLayout(context).apply {
+                orientation=HORIZONTAL
+                addView(add,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(0,ui.dp(6),ui.dp(3),0)})
+                addView(importButton,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(ui.dp(3),ui.dp(6),0,0)})
+            })
+            addView(LinearLayout(context).apply{
+                orientation=HORIZONTAL
+                addView(archive,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(0,ui.dp(6),ui.dp(3),0)})
+                addView(reload,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(ui.dp(3),ui.dp(6),0,0)})
+            })
+            addView(reconcile,LinearLayout.LayoutParams(-1,-2))
+            addView(count.apply { textSize=13f;setTextColor(ui.muted);setPadding(0,ui.dp(8),0,0) })
+        }
+        addView(tools)
+        list.apply {
+            divider=android.graphics.drawable.ColorDrawable(ui.line)
+            dividerHeight=ui.dp(1)
+            setBackgroundColor(ui.surface)
+            adapter=rows
+            setOnItemClickListener{_,_,position,_->if(!busy)showRecord(rows.getItem(position))}
+        }
+        addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        status.text="Локальный реестр закрыт."
+        render()
+    }
+
+    /** The containing Activity calls after unlocking/foreground selection. */
+    fun openPanel() {
+        if(visibleScreen)return
+        visibleScreen=true
+        refreshAuthorization();load(true)
+    }
+
+    /** Called on privacy lock, tab change, background or detach. */
+    fun hidePanel() {
+        visibleScreen=false
+        authorizedPc=null;dialogPc=null
+        controller.hide()
+        currentDialog?.dismiss();currentDialog=null
+        state=null;busy=false;search.text.clear()
+        status.text="Локальный реестр закрыт."
+        render()
+    }
+
+    override fun onDetachedFromWindow() {
+        hidePanel()
+        super.onDetachedFromWindow()
+    }
+
+    private fun now()=System.currentTimeMillis()/1000
+    private fun currentPc():RegistryPcView?=try{
+        pcView()?.takeIf{PublicMonitorLink.validRef(it.binding) && PersonalReaderDisplayPolicy.accessCurrent(it.access,now())}
+    }catch(_:Exception){null}
+    private fun samePc(captured:RegistryPcView)=authorizedPc?.let{
+        it.binding==captured.binding && it.snapshot==captured.snapshot &&
+            PersonalReaderDisplayPolicy.accessCurrent(it.access,now())
+    }==true
+
+    /** Access changes must hide only PC-derived choices, never a local editor. */
+    fun refreshAuthorization(){
+        authorizedPc=if(visibleScreen)currentPc() else null
+        if(dialogPc?.let{!samePc(it)}==true){currentDialog?.dismiss();currentDialog=null;dialogPc=null}
+        importButton.isEnabled=visibleScreen&&!busy&&state!=null&&authorizedPc!=null
+        reconcile.isEnabled=importButton.isEnabled
+    }
+
+    private fun requirePc(captured:RegistryPcView){
+        // Called on the serial disk worker immediately before the mutation.
+        // Never consult Activity or widgets from the worker thread.
+        if(!samePc(captured))throw IllegalStateException("PC access changed")
+    }
+
+    private fun secureInput(field:EditText) {
+        field.isSaveEnabled=false
+        field.importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        field.imeOptions=field.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    }
+    private fun text(value:String,size:Float,color:Int,bold:Boolean=false)=TextView(context).apply{
+        text=value;textSize=size;setTextColor(color)
+        if(bold)setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD)
+    }
+    private fun button(value:String,role:CourtUi.Action=CourtUi.Action.SECONDARY,run:()->Unit)=Button(context).apply{
+        text=value;ui.style(this,role);setOnClickListener{run()}
+    }
+
+    private fun renderRows() {
+        val query=search.text.toString().trim().lowercase(java.util.Locale.ROOT)
+        val all=if(!visibleScreen)emptyList() else if(archivedOnly)state?.archived().orEmpty() else state?.active().orEmpty()
+        rows.values=all.filter{item->
+            val fields=item.fields
+            query.isEmpty() || listOf(item.title,fields?.number.orEmpty(),fields?.court.orEmpty(),fields?.instance.orEmpty())
+                .any{it.lowercase(java.util.Locale.ROOT).contains(query)}
+        }
+        rows.notifyDataSetChanged()
+        count.text=if(!visibleScreen)"" else "В выборке: "+rows.count+" из "+all.size
+    }
+    private fun render() {
+        add.isEnabled=visibleScreen&&!busy&&state!=null
+        refreshAuthorization()
+        archive.isEnabled=visibleScreen&&!busy&&state!=null
+        archive.text=if(archivedOnly)"Активные" else "Архив"
+        reload.isEnabled=visibleScreen&&!busy
+        list.isEnabled=visibleScreen&&!busy
+        renderRows()
+    }
+    private fun load(create:Boolean) {
+        if(!visibleScreen||busy)return
+        busy=true;status.text="Читаем защищённый локальный реестр";render()
+        val done:(LocalRegistryUiResult)->Unit={result->
+            busy=false
+            when(result){
+                is LocalRegistryUiResult.Ready->{state=result.state;status.text="Локальный реестр телефона. ПК не изменяется."}
+                LocalRegistryUiResult.Failed->{state=null;status.text="Не удалось прочитать реестр. Данные не показаны и не заменены."}
+            }
+            render()
+        }
+        val started=if(create)controller.open(done) else controller.reload(done)
+        if(!started){busy=false;status.text="Предыдущая операция завершается. Повторите обновление.";render()}
+    }
+    private fun change(edit:(LocalCaseRegistry)->LocalCaseRegistry,done:(Boolean)->Unit={}) {
+        val before=state ?: return
+        if(!visibleScreen||busy)return
+        busy=true;status.text="Сохраняем локальное изменение";render()
+        val started=controller.change(before.generation,edit){result->
+            busy=false
+            val ok=result is LocalRegistryUiResult.Ready
+            if(result is LocalRegistryUiResult.Ready)state=result.state
+            status.text=if(ok)"Локальное изменение сохранено. ПК не изменён."
+                else "Не удалось сохранить. Обновите реестр и повторите действие."
+            render();done(ok)
+        }
+        if(!started){busy=false;status.text="Предыдущая операция завершается.";render();done(false)}
+    }
+
+    private fun showDialog(dialog:AlertDialog,source:RegistryPcView?=null) {
+        currentDialog?.dismiss()
+        currentDialog=dialog;dialogPc=source
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener{if(currentDialog===dialog){currentDialog=null;dialogPc=null}}
+        dialog.show()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+    private fun confirm(title:String,message:String,source:RegistryPcView?=null,run:()->Unit) {
+        showDialog(AlertDialog.Builder(context).setTitle(title).setMessage(message)
+            .setNegativeButton("Отмена",null).setPositiveButton("Подтвердить"){_,_->if(visibleScreen&&!busy)run()}.create(),source)
+    }
+
+    private fun form(title:String,initial:List<Triple<String,String,Boolean>>,submit:(List<String>,(Boolean)->Unit)->Unit) {
+        val body=LinearLayout(context).apply{
+            orientation=VERTICAL;setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8))
+        }
+        val fields=initial.map{(label,value,multiline)->
+            body.addView(text(label,13f,ui.muted,true))
+            EditText(context).apply{
+                setText(value);secureInput(this);ui.field(this)
+                if(multiline){inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    minLines=3;maxLines=8;gravity=android.view.Gravity.TOP}
+                else setSingleLine(true)
+                secureInput(this)
+                body.addView(this,LinearLayout.LayoutParams(-1,-2).apply{setMargins(0,ui.dp(3),0,ui.dp(10))})
+            }
+        }
+        val error=text("",13f,ui.accent)
+        body.addView(error)
+        val dialog=AlertDialog.Builder(context).setTitle(title).setView(ScrollView(context).apply{addView(body)})
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create()
+        showDialog(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply{
+            minHeight=ui.dp(48)
+            setOnClickListener{
+                if(!visibleScreen||busy)return@setOnClickListener
+                isEnabled=false;error.text=""
+                submit(fields.map{it.text.toString()}){ok->
+                    if(ok)dialog.dismiss()
+                    else if(dialog.isShowing){isEnabled=true;error.text="Сведения не сохранены. Проверьте поля и повторите."}
+                }
+            }
+        }
+    }
+
+    private fun identityInput(fields:LocalCaseFields)=listOf(
+        Triple("Номер дела",fields.number,false),Triple("Суд",fields.court,false),
+        Triple("Инстанция",fields.instance,false),Triple("Публичная ссылка (не личный кабинет)",fields.publicUrl.orEmpty(),false),
+        Triple("УИД, если известен",fields.uid.orEmpty(),false))
+    private fun identity(values:List<String>):LocalCaseFields=LocalCaseFields(values[0].trim(),values[1].trim(),
+        values[2].trim(),values[3].trim().ifEmpty{null},values[4].trim().ifEmpty{null})
+
+    private fun showAdd() {
+        form("Новое локальное дело",identityInput(LocalCaseFields())+
+            listOf(Triple("Название","",false),Triple("Личная заметка","",true))){values,done->
+            val fields=identity(values)
+            if(fields.number.isBlank() && fields.publicUrl==null){done(false);return@form}
+            if(fields.publicUrl!=null && PublicMonitorLink.safeUrl(fields.publicUrl)==null){done(false);return@form}
+            change({it.addManual(fields,values[5],values[6],now())},done)
+        }
+    }
+
+    private fun showRecord(record:LocalCaseRecord) {
+        val fields=record.fields ?: return
+        val body=LinearLayout(context).apply{
+            orientation=VERTICAL;setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8))
+            addView(text("№ "+fields.number.ifEmpty{"не указан"},17f,ui.ink,true))
+            addView(text(listOf(fields.court,fields.instance).filter{it.isNotBlank()}.joinToString(" · "),14f,ui.muted))
+            fields.publicUrl?.let{addView(text(it,13f,ui.muted))}
+            if(record.notes.isNotBlank())addView(text(record.notes,15f,ui.ink))
+            if(record.pc?.identityConflict==true)addView(text("Сопоставление требует проверки.",14f,ui.accent,true))
+        }
+        val dialog=AlertDialog.Builder(context).setTitle(record.title.ifBlank{"Локальное дело"})
+            .setView(ScrollView(context).apply{addView(body)})
+            .setNegativeButton("Закрыть",null).create()
+        fun action(label:String,role:CourtUi.Action=CourtUi.Action.SECONDARY,run:()->Unit){
+            body.addView(button(label,role){dialog.dismiss();run()}.apply{
+                layoutParams=LinearLayout.LayoutParams(-1,-2).apply{setMargins(0,ui.dp(8),0,0)}
+            })
+        }
+        action("Название и заметка",CourtUi.Action.PRIMARY){
+            form("Личные сведения",listOf(Triple("Название",record.title,false),Triple("Личная заметка",record.notes,true))){v,done->
+                change({it.editLocal(record.id,record.revision,v[0],v[1],now())},done)
+            }
+        }
+        if(record.pc==null) {
+            action("Уточнить реквизиты"){
+                form("Реквизиты локального дела",identityInput(fields)){v,done->
+                    change({it.editManualFields(record.id,record.revision,identity(v),true,now())},done)
+                }
+            }
+            if(fields.publicUrl!=null && currentPc()!=null)action("Связать с записью ПК"){showLink(record)}
+        }else if(record.pc?.identityConflict==true && currentPc()!=null) {
+            action("Сверить конфликт"){showConflict(record)}
+        }
+        val isArchive=record.stage==LocalCaseStage.ARCHIVED
+        action(if(isArchive)"Вернуть из архива" else "Перенести в архив"){
+            confirm(if(isArchive)"Вернуть дело?" else "Архивировать дело?",
+                "Изменение только на телефоне. Данные на ПК не меняются."){
+                change({if(isArchive)it.restoreArchived(record.id,record.revision,true,now())
+                    else it.archive(record.id,record.revision,true,now())})
+            }
+        }
+        action("Удалить локальную запись",CourtUi.Action.DANGER){
+            confirm("Удалить локальную запись?",
+                "Реквизиты, название и заметка будут удалены из реестра телефона. Запись на ПК не удаляется."){
+                change({it.delete(record.id,record.revision,true,now())})
+            }
+        }
+        showDialog(dialog)
+    }
+
+    private fun pcLabel(case:PersonalReaderCase)=listOf("№ "+case.number,case.courtName,case.instance,case.publicUrl.orEmpty())
+        .filter{it.isNotBlank()}.joinToString("\n")
+
+    private fun reconcileImported(){
+        refreshAuthorization()
+        val captured=authorizedPc ?: return
+        confirm("Сверить ранее импортированные дела?",
+            "Только текущий подтверждённый снимок ПК. Личные заметки и локальные записи сохраняются; ПК не меняется.",captured){
+            if(!samePc(captured))return@confirm
+            change({requirePc(captured);it.refreshImported(captured.binding,captured.snapshot,now())})
+        }
+    }
+
+    private fun showImport() {
+        refreshAuthorization();val captured=authorizedPc ?: return
+        val known=state?.entries.orEmpty().mapNotNull{it.pc?.takeIf{p->p.binding==captured.binding}?.caseRef}.toSet()
+        val localUrls=state?.entries.orEmpty().mapNotNull{it.fields?.publicUrl}.toSet()
+        val cases=captured.snapshot.cases.filter{PublicMonitorLink.eligible(it) &&
+            it.caseRef?.let{ref->ref !in known}==true && it.publicUrl?.let{url->url !in localUrls}==true}
+        if(cases.isEmpty()){status.text="Нет новых записей. Ручное дело можно связать через его карточку.";return}
+        val selected=BooleanArray(cases.size)
+        val labels=cases.map(::pcLabel).toTypedArray()
+        showDialog(AlertDialog.Builder(context).setTitle("Выберите дела для локального импорта")
+            .setMultiChoiceItems(labels,selected){_,i,on->selected[i]=on}
+            .setNegativeButton("Отмена",null).setPositiveButton("Импортировать"){_,_->
+                if(!samePc(captured)){status.text="Снимок или доступ изменился. Повторите выбор.";return@setPositiveButton}
+                val refs=cases.indices.filter{selected[it]}.mapNotNull{cases[it].caseRef}.toSet()
+                if(refs.isNotEmpty())change({requirePc(captured);it.importSelected(captured.binding,captured.snapshot,refs,true,now())})
+            }.create(),captured)
+    }
+
+    private fun showLink(record:LocalCaseRecord) {
+        refreshAuthorization();val captured=authorizedPc ?: return
+        val cases=captured.snapshot.cases.filter{PublicMonitorLink.eligible(it)}
+        if(cases.isEmpty()){status.text="В снимке нет записей со стабильной связью.";return}
+        showDialog(AlertDialog.Builder(context).setTitle("Выберите точную публичную карточку")
+            .setItems(cases.map(::pcLabel).toTypedArray()){_,index->
+                val case=cases[index]
+                confirm("Связать локальную запись?",pcLabel(case)+"\nДопустима только точная публичная карточка. Личные заметки сохраняются; ПК не меняется.",captured){
+                    if(!samePc(captured)){status.text="Снимок или доступ изменился. Повторите выбор.";return@confirm}
+                    val ref=case.caseRef ?: return@confirm
+                    change({requirePc(captured);it.linkManual(record.id,record.revision,captured.binding,captured.snapshot,ref,true,now())})
+                }
+            }.setNegativeButton("Отмена",null).create(),captured)
+    }
+
+    private fun showConflict(record:LocalCaseRecord) {
+        refreshAuthorization();val captured=authorizedPc ?: return
+        val source=record.pc ?: return
+        if(source.binding!=captured.binding){status.text="Нужен снимок того же источника ПК.";return}
+        val case=captured.snapshot.cases.singleOrNull{it.caseRef==source.caseRef} ?: run{status.text="Карточка не найдена в текущем снимке. Предыдущие сведения сохранены.";return}
+        confirm("Подтвердить сверку карточки?",
+            "Прежняя ссылка: "+record.fields?.publicUrl+"\nНовые сведения:\n"+pcLabel(case)+"\nПК не меняется.",captured){
+            if(!samePc(captured)){status.text="Снимок или доступ изменился.";return@confirm}
+            change({requirePc(captured);it.resolveConflict(record.id,record.revision,captured.binding,captured.snapshot,true,now())})
+        }
+    }
+
+    private inner class Rows:BaseAdapter(){
+        var values:List<LocalCaseRecord> = emptyList()
+        override fun getCount()=values.size
+        override fun getItem(position:Int)=values[position]
+        override fun getItemId(position:Int)=position.toLong()
+        override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
+            val row=convertView as? LinearLayout ?: LinearLayout(context).apply{
+                orientation=VERTICAL;minimumHeight=ui.dp(48)
+                setPadding(ui.dp(14),ui.dp(9),ui.dp(14),ui.dp(9))
+                setBackgroundColor(ui.surface)
+                addView(text("",16f,ui.ink,true));addView(text("",13f,ui.muted));addView(text("",13f,ui.muted))
+            }
+            val item=getItem(position);val fields=item.fields
+            (row.getChildAt(0) as TextView).text=item.title.ifBlank{"№ "+fields?.number.orEmpty().ifBlank{"не указан"}}
+            (row.getChildAt(1) as TextView).text=listOf(fields?.number.orEmpty(),fields?.court.orEmpty(),fields?.instance.orEmpty())
+                .filter{it.isNotBlank()}.joinToString(" · ")
+            (row.getChildAt(2) as TextView).apply{
+                setTextColor(if(item.pc?.identityConflict==true)ui.accent else ui.muted)
+                text=when{item.pc?.identityConflict==true->"Требуется сверка";item.pc!=null->"Связано с ПК";else->"Локальная запись"}
+            }
+            return row
+        }
+    }
+}

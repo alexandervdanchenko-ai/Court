@@ -121,3 +121,20 @@ internal fun localSnapshotStorage(context:Context):Pair<PersonalReaderStorage,Pa
     val cipher=AndroidPersonalCipher("courtmonitor.local-snapshot.v1",max)
     return AndroidPersonalStorage(context,cipher,"local-snapshot-v1","snapshot.bin",max) to cipher
 }
+
+/** Personal calendar is independent of PC pairing: own local records survive
+ * disconnection. Explicit calendar erasure destroys its distinct key and file. */
+internal fun localCalendarStore(context:Context):ru.danchenko.courtmonitor.core.EncryptedPersonalCalendarStore {
+    val max=ru.danchenko.courtmonitor.core.EncryptedPersonalCalendarStore.MAX_ENCRYPTED_BYTES
+    val cipher=AndroidPersonalCipher("courtmonitor.local-calendar.v1",max)
+    return ru.danchenko.courtmonitor.core.EncryptedPersonalCalendarStore(
+        AndroidPersonalStorage(context,cipher,"local-calendar-v1","calendar.bin",max),cipher)
+}
+
+/** Explicit local case registry; distinct key/file, never overwritten by PC cache. */
+internal fun localRegistryStore(context:Context):ru.danchenko.courtmonitor.core.EncryptedLocalCaseRegistryStore {
+    val max=ru.danchenko.courtmonitor.core.EncryptedLocalCaseRegistryStore.MAX_ENCRYPTED_BYTES
+    val cipher=AndroidPersonalCipher("courtmonitor.local-registry.v1",max)
+    return ru.danchenko.courtmonitor.core.EncryptedLocalCaseRegistryStore(
+        AndroidPersonalStorage(context,cipher,"local-registry-v1","registry.bin",max),cipher)
+}

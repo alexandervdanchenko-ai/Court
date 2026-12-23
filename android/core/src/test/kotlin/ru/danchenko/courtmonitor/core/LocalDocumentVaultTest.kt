@@ -6,6 +6,7 @@ import java.nio.file.Path
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Assume.assumeNoException
 
 class LocalDocumentVaultTest {
     private val case1="12345678-1234-4234-8234-123456789abc"
@@ -76,13 +77,29 @@ class LocalDocumentVaultTest {
         rejected{v.readOriginal(case1,a.id)}
         assertEquals(1,v.list(case1).size)
     }
-    @Test fun refusesSymlinkAndBadKey()=withRoot{root->
+    @Test fun refusesBadKeyAndNonRegularOriginal()=withRoot{root->
         val v=vault(root);val m=add(v).document
         val wrong=LocalDocumentVault(root,SecretKeySpec(ByteArray(32){9},"AES"),{true},{1})
         rejected{wrong.list(case1)}
         val file=root.resolve(case1).resolve(m.id).resolve("original.bin")
+        Files.delete(file);Files.createDirectory(file)
+        rejected{v.readOriginal(case1,m.id)}
+    }
+    @Test fun refusesSymlinkWhenSupported()=withRoot{root->
+        val v=vault(root);val m=add(v).document
+        val file=root.resolve(case1).resolve(m.id).resolve("original.bin")
         val other=root.resolve("other");Files.write(other, raw);Files.delete(file)
-        Files.createSymbolicLink(file,other)
+        try { Files.createSymbolicLink(file,other) }
+        catch(e:java.nio.file.FileSystemException) {
+            // Standard Windows users may lack SeCreateSymbolicLinkPrivilege.
+            // Report the fixture as skipped, never weaken the production check.
+            if(System.getProperty("os.name").startsWith("Windows",ignoreCase=true))
+                assumeNoException("Host cannot create a synthetic symbolic link",e)
+            else throw e
+        } catch(e:UnsupportedOperationException) {
+            assumeNoException("Host filesystem does not support symbolic links",e)
+        }
+        assertTrue(Files.isSymbolicLink(file))
         rejected{v.readOriginal(case1,m.id)}
         assertArrayEquals(raw,Files.readAllBytes(other))
     }
