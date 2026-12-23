@@ -93,7 +93,14 @@ def _headers(token, binary=False):
 
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
-    _require_legacy_update_channel()
+    if _commercial_mode():
+        from . import signed_updates
+        try:
+            info = signed_updates.latest(current_build())
+            _refuse_rejected(info["version"], info["build"])
+            return info
+        except signed_updates.SignedUpdateError as ex:
+            raise UpdateError(str(ex)) from None
     import time
     import requests
     r = None
@@ -212,7 +219,13 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     """Загружает новую версию в локальную папку обновлений (не в папку программы): в новой раскладке - пакет
     версии (zip), в старой схеме - CourtMonitor.exe; package=True - пакет и в старой схеме (перевод на новую
     раскладку). Контрольная сумма считается потоком при записи."""
-    _require_legacy_update_channel()
+    if _commercial_mode():
+        from . import signed_updates
+        try:
+            # Условия выбираются только из подписанного envelope, а не изменяемого info.
+            return signed_updates.download(info, current_build(), versioned() if package is None else bool(package), progress)
+        except signed_updates.SignedUpdateError as ex:
+            raise UpdateError(str(ex)) from None
     if package is None:
         check_writable()
         package = versioned()
