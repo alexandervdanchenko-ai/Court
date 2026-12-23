@@ -21,7 +21,9 @@ def about_html(version="", link_color=""):
     """Текст окна «О программе» (Qt rich text); link_color - цвет ссылки под оформление."""
     ver = f"Версия {version}<br>" if version else ""
     lc = f" style='color:{link_color}'" if link_color else ""
-    return (f"<p style='font-size:15px'><b>Мониторинг судебных дел</b> (CourtMonitor)</p>"
+    from .product_scope import commercial, display_name
+    title = f"<b>{display_name()}</b>" if commercial() else "<b>Мониторинг судебных дел</b> (CourtMonitor)"
+    return (f"<p style='font-size:15px'>{title}</p>"
             f"<p>{ver}Программа для юристов: реестр судебных дел, автоматическая проверка сайтов судов, "
             "судебные акты в папках дел, заседания, сроки и уведомления в Telegram.</p>"
             f"<p><b>Разработчик и правообладатель</b><br>{AUTHOR}<br>{COMPANY}</p>"
@@ -36,10 +38,11 @@ def version_info(version, build=0):
     показывают производителя, авторские права и название продукта."""
     parts = [int(x) for x in (version.split(".") + ["0", "0", "0"])[:3]] + [int(build or 0)]
     t = tuple(parts)
+    from .product_scope import commercial, display_name
     fields = {
-        "CompanyName": COMPANY, "FileDescription": "Мониторинг судебных дел", "FileVersion": version,
+        "CompanyName": COMPANY, "FileDescription": display_name(), "FileVersion": version,
         "InternalName": "CourtMonitor", "LegalCopyright": COPYRIGHT, "OriginalFilename": "CourtMonitor.exe",
-        "ProductName": PRODUCT, "ProductVersion": version,
+        "ProductName": display_name() if commercial() else PRODUCT, "ProductVersion": version,
         "Comments": f"Разработчик: {AUTHOR}. Связь: {PHONE}, {EMAIL}",
     }
     strings = ",\n".join(f"            StringStruct({k!r}, {v!r})" for k, v in fields.items())

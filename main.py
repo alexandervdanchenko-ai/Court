@@ -183,7 +183,7 @@ def commercial_gui_lock(wait_ms=0):
     return lock if lock.tryLock(wait_ms) else None
 
 
-from courtmon.product_scope import app_user_model_id, home_env, commercial
+from courtmon.product_scope import app_user_model_id, home_env, commercial, display_name
 APP_USER_MODEL_ID = app_user_model_id()           # совпадает с ярлыками своей редакции
 
 
@@ -265,7 +265,10 @@ def main():
     sys.excepthook = excepthook
     set_app_id()
     app = QApplication(sys.argv)
+    # Keep Qt's technical app name (QSettings/QStandardPaths identity) unchanged.
     app.setApplicationName("Мониторинг судебных дел (Commercial)" if commercial() else "Мониторинг судебных дел")
+    if commercial():
+        app.setApplicationDisplayName(display_name())
     app.setFont(QFont("Segoe UI", 10))
     from courtmon import icons
     app.setWindowIcon(icons.app_icon())

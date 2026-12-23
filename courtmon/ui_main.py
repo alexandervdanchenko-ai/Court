@@ -17,6 +17,7 @@ from . import __version__
 from . import blocks
 from .constants import CATEGORIES, PLATFORMS
 from .paths import app_dir
+from .product_scope import display_name
 from .ui_windows import show_window
 from .service import Service, setting
 # диалоги (карточка дела, поиск, события), выгрузка, вкладки «Настройки», «ГАС», «Мосгорсуд», «Суды» и их библиотеки
@@ -2008,7 +2009,7 @@ class MainWindow(QMainWindow):
     def __init__(self, db):
         super().__init__()
         self.db = db
-        self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
+        self.setWindowTitle(f"{display_name()} — {__version__}")
         self.svc = Service(db)
         try:                                   # окно ввода одноразового кода Госуслуг при входе на порталы
             from . import ui_otp
@@ -2256,7 +2257,7 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
-        title = QLabel("Мониторинг судебных дел"); title.setObjectName("brandTitle")
+        title = QLabel(display_name()); title.setObjectName("brandTitle")
         title.setProperty("nowrap", True); title.setWordWrap(False)
         h.addWidget(title)
         from . import author
@@ -2387,7 +2388,7 @@ class MainWindow(QMainWindow):
         from . import icons
         self.tray = QSystemTrayIcon(icons.app_icon(), self)
         from . import author
-        self.tray.setToolTip(f"Мониторинг судебных дел - {author.CREDIT}")
+        self.tray.setToolTip(f"{display_name()} - {author.CREDIT}")
         m = QMenu()
         m.addAction(icons.icon("open"), "Открыть", self.show_normal)
         self.calendar_widget_action = m.addAction(icons.icon("calendar"), "Виджет календаря")

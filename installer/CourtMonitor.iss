@@ -23,7 +23,7 @@
 ; Папку версии и запускатель готовит tools/packaging/make_package.py (build.yml).
 
 #ifdef CommercialBuild
-  #define MyAppName "Мониторинг судебных дел (Commercial)"
+  #define MyAppName "CourtMonitor — коммерческая версия"
   #define MyAppUserModelID "Danchenko.CourtMonitor.Commercial"
   #define MyAppRoot "CourtMonitor-commercial"
   #define MyRunValue "CourtMonitorCommercial"
@@ -68,8 +68,13 @@ AppSupportPhone=+7 930 088-69-11
 AppComments=Разработчик: Александр Васильевич Данченко
 VersionInfoCompany=Агентство «Данченко и Партнеры»
 VersionInfoCopyright=© 2026 Александр Васильевич Данченко, Агентство «Данченко и Партнеры»
+#ifdef CommercialBuild
+VersionInfoDescription=Установка программы «{#MyAppName}»
+VersionInfoProductName={#MyAppName}
+#else
 VersionInfoDescription=Установка программы «Мониторинг судебных дел»
 VersionInfoProductName=CourtMonitor - Мониторинг судебных дел
+#endif
 ; только папка пользователя: без прав администратора и без выбора папки (прежняя установка в
 ; %LOCALAPPDATA%\Programs\CourtMonitor не используется повторно - UsePreviousAppDir=no)
 DefaultDirName={localappdata}\{#MyAppRoot}

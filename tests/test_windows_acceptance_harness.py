@@ -234,7 +234,7 @@ def test_public_metadata_requires_canonical_distinct_public_keys_and_exact_bytes
 def _synthetic_install_identity():
     from tools.packaging import commercial_ci_check as pkg
     root=r"C:\Synthetic\Local\CourtMonitor-commercial"
-    link=r"C:\Synthetic\Programs\Мониторинг судебных дел (Commercial).lnk"
+    link=r"C:\Synthetic\Programs\CourtMonitor — коммерческая версия.lnk"
     return root,{"expected":link,
                  "links":[{"path":link,"target":root+r"\CourtMonitor.exe","arguments":"",
                            "app_id":pkg.APP_USER_MODEL_ID}],
@@ -280,3 +280,26 @@ def test_install_identity_rejects_version_shortcut_and_new_registration(change):
         state["registrations"][0]["uninstall"]=root+r"\versions\unins000.exe"
     with pytest.raises(RuntimeError):
         pkg.validate_install_identity(state,root)
+
+
+def test_commercial_russian_display_name_preserves_technical_scope(monkeypatch):
+    from pathlib import Path
+    from courtmon import author, product_scope as scope
+    from tools.packaging import commercial_ci_check as packaging
+    monkeypatch.setattr(scope,"commercial",lambda:True)
+    label="CourtMonitor — коммерческая версия"
+    assert scope.display_name()==label==packaging.APP_NAME
+    assert scope.product_name()=="CourtMonitor-commercial"
+    assert scope.app_user_model_id()=="Danchenko.CourtMonitor.Commercial"
+    assert scope.run_value()=="CourtMonitorCommercial"
+    assert label in author.about_html("0.70.0") and label in author.version_info("0.70.0",1001)
+    installer=(Path(__file__).resolve().parents[1]/"installer"/"CourtMonitor.iss").read_text(encoding="utf-8-sig")
+    assert f'#define MyAppName "{label}"' in installer
+    assert "AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMONCOMM01}}" in installer
+    monkeypatch.setattr(scope,"commercial",lambda:False)
+    assert scope.display_name()=="Мониторинг судебных дел"
+    assert scope.product_name()=="CourtMonitor"
+    assert scope.app_user_model_id()=="Danchenko.CourtMonitor"
+    assert scope.run_value()=="CourtMonitor"
+    assert "<b>Мониторинг судебных дел</b> (CourtMonitor)" in author.about_html("0.69.3")
+    assert label not in author.version_info("0.69.3",211)

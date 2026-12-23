@@ -76,7 +76,7 @@ def require_clean_profile(local,documents,environ):
         raise RuntimeError("Inherited CourtMonitor home overrides are not allowed")
 
 
-APP_NAME="Мониторинг судебных дел (Commercial)"
+APP_NAME="CourtMonitor — коммерческая версия"
 APP_USER_MODEL_ID="Danchenko.CourtMonitor.Commercial"
 COMMERCIAL_APP_ID_TOKEN="COURTMONCOMM01"
 

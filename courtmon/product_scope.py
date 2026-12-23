@@ -8,6 +8,11 @@ def commercial():
     return COMMERCIAL_BUILD
 
 
+def display_name():
+    """Visible Windows/app name; technical product scope is independent."""
+    return "CourtMonitor — коммерческая версия" if commercial() else "Мониторинг судебных дел"
+
+
 def product_name():
     return "CourtMonitor-commercial" if commercial() else "CourtMonitor"
 
