@@ -511,6 +511,12 @@ class WebServer:
         """Постоянный адрес на GitHub Pages: текущий адрес туннеля — в gist, страница создаётся при первом запуске."""
         from . import ghpages
         if not ghpages.token(db):
+            old = ghpages.pages_url(db)
+            if old or db.get_setting("web_pages_token", "") or db.get_setting("web_gist", ""):
+                db.set_setting("web_pages_error", ghpages.PAGES_TOKEN_ERROR)
+                # Retain canonical Pages URL, Gist and target; stop advertising a stale derived redirect.
+                if old and db.get_setting("web_stable_url", "") == old and db.get_setting("web_pages_target", "") != url:
+                    db.set_setting("web_stable_url", "")
             return
         try:
             if db.get_setting("web_pages_target", "") != url and ghpages.update_target(db, url):
@@ -525,6 +531,12 @@ class WebServer:
                     self.tell_owner(db, "🌐 <b>Веб-версия: постоянный адрес</b>\n" + purl + "\n\nНа iPhone: откройте "
                                     "ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес больше не меняется; "
                                     "первые 1-2 минуты страница может ещё не открываться.")
+            # Recover the derived stable URL after explicit credentials successfully retarget the existing page.
+            purl = ghpages.pages_url(db)
+            if purl and db.get_setting("web_pages_target", "") == url:
+                if not db.get_setting("web_stable_url", ""):
+                    db.set_setting("web_stable_url", purl)
+                db.set_setting("web_pages_error", "")
         except ghpages.PagesError as ex:
             db.set_setting("web_pages_error", str(ex))
             log(f"постоянный адрес (GitHub Pages): {ex}")

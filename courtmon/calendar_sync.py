@@ -426,14 +426,23 @@ def _gh(session, token, method, path, **kw):
     return r
 
 
+FEED_TOKEN_ERROR = (
+    "Укажите отдельный токен GitHub для календаря с правом записи Gist; "
+    "токены обновлений, iPhone или Pages не используются."
+)
+
+
 def _feed_token(db):
-    return db.get_setting("cal_feed_token", "") or db.get_setting("gh_token", "")
+    from .github_tokens import dedicated_token
+    return dedicated_token(db, "cal_feed_token")
 
 
 def publish_feed(db, session=None, force=False):
     """Опубликовать календарь по ссылке. Возвращает (ссылка, обновлён ли файл)."""
-    session = session or requests.Session()
     token = _feed_token(db)
+    if not token:
+        raise FeedError(FEED_TOKEN_ERROR)
+    session = session or requests.Session()
     name = db.get_setting("caldav_calendar", "") or "Судебные дела"
     text = calendar_text(feed_events(db), name, refresh=FEED_REFRESH)
     digest = __import__("hashlib").sha256(re.sub(r"DTSTAMP:[^\r\n]*", "", text).encode("utf-8")).hexdigest()
@@ -461,10 +470,13 @@ def publish_feed(db, session=None, force=False):
 
 def rotate_feed(db, session=None):
     """Новая ссылка: прежний gist удаляется (старая ссылка перестаёт работать у всех), создаётся новый."""
+    token = _feed_token(db)
+    if not token:
+        raise FeedError(FEED_TOKEN_ERROR + " Прежняя ссылка сохранена.")
     session = session or requests.Session()
     gid = db.get_setting("cal_feed_gist", "")
     if gid:
-        _gh(session, _feed_token(db), "DELETE", f"/gists/{gid}")
+        _gh(session, token, "DELETE", f"/gists/{gid}")
     for k in ("cal_feed_gist", "cal_feed_digest"):
         db.set_setting(k, "")
     return publish_feed(db, session, force=True)[0]

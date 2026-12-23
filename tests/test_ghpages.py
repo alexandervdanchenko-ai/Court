@@ -59,7 +59,7 @@ class DB(dict):
 
 
 def test_setup_creates_page_and_gist():
-    db = DB(gh_token="t", web_url="https://a-b.trycloudflare.com")
+    db = DB(web_pages_token="t", web_url="https://a-b.trycloudflare.com")
     gh = FakeGH()
     url = G.setup(db, gh)
     assert url == "https://userx.github.io/sudy/"
@@ -69,7 +69,7 @@ def test_setup_creates_page_and_gist():
 
 
 def test_update_target_patches_existing_gist():
-    db = DB(gh_token="t", web_gist="g123")
+    db = DB(web_pages_token="t", web_gist="g123")
     gh = FakeGH()
     assert G.update_target(db, "https://new-one.trycloudflare.com", gh)
     assert ("PATCH", "/gists/g123") in gh.calls
@@ -77,7 +77,7 @@ def test_update_target_patches_existing_gist():
 
 
 def test_no_rights_explains_token():
-    db = DB(gh_token="t", web_url="https://a.trycloudflare.com")
+    db = DB(web_pages_token="t", web_url="https://a.trycloudflare.com")
     try:
         G.setup(db, FakeGH(can_create=False))
     except G.PagesError as ex:

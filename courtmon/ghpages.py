@@ -10,7 +10,7 @@
 В открытом репозитории нет ни сведений о делах, ни пароля — только страница-переадресация. Вход в программу,
 как и прежде, по паролю веб-версии.
 
-Используется тот же токен GitHub, что и для обновлений и календаря по ссылке (gh_token / cal_feed_token).
+Используется только отдельный токен GitHub Pages; токены обновлений, календаря и iPhone не подставляются.
 Нужны права: создание репозитория и запись в него (Contents, Pages, Administration) и запись gist.
 """
 import base64
@@ -65,9 +65,15 @@ class PagesError(Exception):
     pass
 
 
+PAGES_TOKEN_ERROR = (
+    "Укажите отдельный токен GitHub Pages (Настройки → «Веб-версия для телефона»); "
+    "токены обновлений, календаря и iPhone не используются."
+)
+
+
 def token(db):
-    # сначала токен календаря по ссылке: он уже умеет писать gist (токен обновлений часто только для чтения)
-    return db.get_setting("cal_feed_token", "") or db.get_setting("mobile_token", "") or db.get_setting("gh_token", "")
+    from .github_tokens import dedicated_token
+    return dedicated_token(db, "web_pages_token")
 
 
 def pages_url(db):
@@ -76,7 +82,7 @@ def pages_url(db):
 
 def _req(session, tok, method, path, **kw):
     if not tok:
-        raise PagesError("не указан токен GitHub (Настройки → «Обновления»)")
+        raise PagesError(PAGES_TOKEN_ERROR)
     try:
         return session.request(method, GH_API + path, timeout=60, headers={
             "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
@@ -87,7 +93,7 @@ def _req(session, tok, method, path, **kw):
 
 NO_RIGHTS = ("токен GitHub не даёт нужных прав. Нужен классический токен: github.com → Settings → Developer settings → "
              "Personal access tokens → Tokens (classic) → Generate new token (classic), отметить «repo» и «gist», "
-             "срок «No expiration»; вставить его в программе: «Настройки» → «Обновления» → «Токен GitHub»")
+             "выберите ограниченный срок действия; вставьте его в программе: «Настройки» → «Веб-версия для телефона» → «Токен GitHub Pages»")
 
 
 def _check(r, what):
@@ -126,6 +132,8 @@ def update_target(db, url, session=None):
 def setup(db, session=None):
     """Создать (или проверить) страницу на GitHub Pages. Возвращает постоянный адрес."""
     tok = token(db)
+    if not tok:
+        raise PagesError(PAGES_TOKEN_ERROR)
     session = session or requests.Session()
     if not db.get_setting("web_gist", "") or not db.get_setting("web_gist_owner", ""):
         update_target(db, db.get_setting("web_url", ""), session)
