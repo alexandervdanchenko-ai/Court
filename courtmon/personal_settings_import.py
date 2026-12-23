@@ -110,6 +110,8 @@ def _inputs(source, destination):
     _require_windows()
     if not build_config.COMMERCIAL_BUILD:
         raise SettingsImportError("Нужна коммерческая конфигурация утилиты, не исходная рабочая версия.")
+    if build_config.LOCAL_PREVIEW_BUILD:
+        raise SettingsImportError("Локальное превью не принимает реальные настройки или учётные данные.")
     root = _local_root()
     src_dir, dest_dir = root / "source", root / "profiles"
     _path_kind(src_dir, directory=True)

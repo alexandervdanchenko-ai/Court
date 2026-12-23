@@ -10,10 +10,19 @@ def commercial():
 
 def display_name():
     """Visible Windows/app name; technical product scope is independent."""
+    if preview():
+        return "CourtMonitor — локальный тест (синтетические данные)"
     return "CourtMonitor — коммерческая версия" if commercial() else "Мониторинг судебных дел"
 
 
+def preview():
+    from .build_config import LOCAL_PREVIEW_BUILD
+    return LOCAL_PREVIEW_BUILD
+
+
 def product_name():
+    if preview():
+        return "CourtMonitor-local-preview"
     return "CourtMonitor-commercial" if commercial() else "CourtMonitor"
 
 
@@ -23,27 +32,39 @@ def local_root():
 
 
 def home_env():
+    if preview():
+        return "COURTMON_LOCAL_PREVIEW_HOME"
     return "COURTMON_COMMERCIAL_HOME" if commercial() else "COURTMON_HOME"
 
 
 def index_env(suffix):
+    if preview():
+        return "COURTMON_LOCAL_PREVIEW_INDEX_" + suffix
     return ("COURTMON_COMMERCIAL_INDEX_" if commercial() else "COURTMON_INDEX_") + suffix
 
 
 def documents_folder():
+    if preview():
+        return "Мониторинг дел (CourtMonitor Preview)"
     return "Мониторинг дел (CourtMonitor Commercial)" if commercial() else "Мониторинг дел"
 
 
 def run_value():
+    if preview():
+        return "CourtMonitorLocalPreview"
     return "CourtMonitorCommercial" if commercial() else "CourtMonitor"
 
 
 def app_user_model_id():
+    if preview():
+        return "Danchenko.CourtMonitor.LocalPreview"
     return "Danchenko.CourtMonitor.Commercial" if commercial() else "Danchenko.CourtMonitor"
 
 
 def mcp_names():
     keys = ("court-monitor", "consultant", "consultant-flash")
+    if preview():
+        return tuple(k + "-local-preview" for k in keys)
     return tuple(k + "-commercial" for k in keys) if commercial() else keys
 
 

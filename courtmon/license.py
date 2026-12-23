@@ -500,11 +500,13 @@ def _account_post(db, endpoint, body, token=None):
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
-    with requests.Session() as session:
+    from .preview_tls import account_verify
+    with account_verify(server_url(db), endpoint) as verify, requests.Session() as session:
         session.trust_env = False
+        options = {"verify": verify} if verify is not None else {}
         response = session.post(server_url(db) + endpoint, json=body, headers=headers,
                                 timeout=(5, 20 if endpoint == "/api/account/desktop/payment-check" else 10),
-                                allow_redirects=False)
+                                allow_redirects=False, **options)
         if 300 <= response.status_code < 400:
             raise ValueError("Переадресация сервера лицензий запрещена.")
         try:

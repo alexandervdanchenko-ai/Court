@@ -1,6 +1,12 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+from courtmon.build_config import LOCAL_PREVIEW_BUILD
+if LOCAL_PREVIEW_BUILD:
+    # The current commercial installer is not a preview installer. Refuse all
+    # entry points, including setup/MCP, instead of mixing trust roots.
+    sys.exit("Локальная тестовая конфигурация: используйте tools/packaging/local_preview_ui.py.")
+
 from courtmon import layout as _layout
 
 # новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
