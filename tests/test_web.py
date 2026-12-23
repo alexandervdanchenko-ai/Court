@@ -346,3 +346,16 @@ def test_probe_against_local_tls_server(monkeypatch):
     """_probe разбирает ответ: 200 ok — True, другой код — False, нет адресов — None."""
     monkeypatch.setattr(W.Tunnel, "_resolve", staticmethod(lambda host, timeout=10: []))
     assert W.Tunnel._probe("https://nobody.trycloudflare.com") is None
+
+
+def test_licensed_web_existing_session_is_blocked_without_touching_cases(site):
+    from courtmon import license as LIC
+    c = Client(site["base"])
+    assert c.req("/login", {"password": "секрет-123"})[0] == 200
+    assert c.api("overview")[0] == 200
+    site["db"].set_setting(LIC.SETTING_ENABLED, "1")
+    assert c.api("overview")[0] == 403
+    assert c.req("/ics")[0] == 403
+    assert c.req("/login", {"password": "секрет-123"})[0] == 403
+    assert c.req("/logout", {})[0] == 200
+    assert site["db"].case(site["case"]) is not None

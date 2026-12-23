@@ -41,3 +41,17 @@ def test_status_old_version_and_stale_tools_server(monkeypatch):
     monkeypatch.setattr(appctl, "_latest", lambda db: {"version": "9.1.0", "build": 1000})
     out = appctl.status(None)
     assert out["update_available"] is True and "Claude Desktop" in out["note"]
+
+
+def test_status_distinguishes_denied_channel_from_absent_program(monkeypatch):
+    import errno
+    def denied(*a, **k):
+        raise PermissionError(errno.EPERM, "synthetic IPC denial")
+    monkeypatch.setattr(appctl, "send", denied)
+    monkeypatch.setattr(appctl, "browser_status", lambda: {})
+    out = appctl.status(check_latest=False)
+    assert out["running"] is None and out["program"] is None
+    assert "канал недоступен" in out["channel_error"]
+    # No automatic spawn when IPC permission is unknown.
+    with pytest.raises(PermissionError):
+        appctl.start()

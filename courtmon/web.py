@@ -411,6 +411,11 @@ class WebServer:
     def apply(self, db=None):
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
         db = db or _db()
+        from . import license as LIC
+        if not LIC.background_allowed(db):
+            self.stop()
+            self.error = "Доступ заблокирован: проверьте лицензию."
+            return self.status()
         c = cfg(db)
         want = c["enabled"] and bool(c["password"].strip()) and c["tunnel"]
         self.stop(keep_tunnel=want)          # работающий туннель подхватывается снова — адрес не меняется
@@ -684,6 +689,9 @@ def _handler(server):
             db = _db()
             if not server.authed(db, self.headers.get("Cookie")):
                 return self._send(401, "Требуется вход", "text/plain; charset=utf-8")
+            from . import license as LIC
+            if not LIC.background_allowed(db):
+                return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
             q = parse_qs(u.query)
             if p == "/file":
                 return self._file(db, (q.get("p") or [""])[0], (q.get("dl") or [""])[0] == "1")
@@ -727,6 +735,9 @@ def _handler(server):
                 return self._json(413, {"error": str(ex)})
             db = _db()
             if p == "/login":
+                from . import license as LIC
+                if not LIC.background_allowed(db):
+                    return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
                 tok, err = server.check_login(db, data.get("password"))
                 if err:
                     time.sleep(1.0)
@@ -740,6 +751,9 @@ def _handler(server):
                 return self._json(404, {"error": "не найдено"})
             if not server.authed(db, self.headers.get("Cookie")):
                 return self._json(401, {"error": "auth"})
+            from . import license as LIC
+            if not LIC.background_allowed(db):
+                return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
             action = p[5:]
             fn = API.get(action)
             if fn is None:

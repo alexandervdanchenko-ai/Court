@@ -18,6 +18,7 @@ Claude работает с компьютером пользователя че�
 канал Windows текущего пользователя) и из сети недоступен.
 """
 import getpass
+import errno
 import json
 import os
 import subprocess
@@ -52,9 +53,9 @@ def send(cmd: str, timeout_ms=4000):
     conn = _connect(min(timeout_ms, 1500))
     if conn is None:
         return None
+    data = b""
     try:
         conn.write(cmd.encode("ascii"))
-        data = b""
         deadline = time.monotonic() + timeout_ms / 1000
         while time.monotonic() < deadline:
             chunk = conn.read(0.2)            # как waitForReadyRead(200): None - тишина, b"" - канал закрыт
@@ -122,8 +123,10 @@ class _UnixConn:
         s.settimeout(max(timeout_ms, 1) / 1000)
         try:
             s.connect(path)
-        except OSError:                       # нет файла сокета, «мёртвый» сокет после сбоя, отказ
+        except OSError as ex:                 # отсутствие сервера и запрет доступа — разные состояния
             s.close()
+            if ex.errno in (errno.EACCES, errno.EPERM):
+                raise
             return None
         s.settimeout(None)
         return cls(s)
@@ -315,12 +318,19 @@ def _launcher():
 
 def status(db=None, check_latest=True):
     from . import __version__, updater
-    gui = _parse(send("status"))
-    out = {"running": gui is not None,
+    channel_error = None
+    try:
+        gui = _parse(send("status"))
+    except OSError as ex:
+        gui = None
+        channel_error = f"Локальный канал недоступен (код {ex.errno})."
+    out = {"running": None if channel_error else gui is not None,
            "program": gui,
            "tools_server": {"version": __version__, "build": updater.current_build(), "pid": os.getpid(),
                             "file": sys.executable, "launcher": _launcher()},
            "processes": processes()}
+    if channel_error:
+        out["channel_error"] = channel_error
     if check_latest:
         out["latest_release"] = _latest(db)
         lr, prog = out["latest_release"], gui or {}
