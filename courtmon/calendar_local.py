@@ -192,13 +192,26 @@ class ProfileCalendar(PersonalCalendar):
         try:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("BEGIN")  # one committed snapshot, including WAL
             rows=_validated_rows(conn,self.owner)
         finally:conn.close()
         self.require()
         rescue=self.path.with_name("before-restore-"+datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-")+uuid.uuid4().hex+".db")
+        if self.conn.in_transaction:
+            raise CalendarAccessError("Завершите запись в календарь перед восстановлением.")
+        before=self.conn.execute("PRAGMA data_version").fetchone()[0]
         self.backup(rescue)
         self.require()
+        # A concurrent local calendar connection may have committed after the
+        # rescue snapshot. Reserve the writer lock BEFORE checking the version;
+        # otherwise those new events could be deleted without a rescue copy.
+        # Do not back up from this same connection while holding a write txn.
         with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self.conn.execute("PRAGMA data_version").fetchone()[0]!=before:
+                raise CalendarConflict("Календарь изменился во время подготовки копии. "
+                                       "Повторите восстановление.")
+            self.require()
             self.conn.execute(f"DELETE FROM {TABLE} WHERE owner=?",(self.owner,))
             self.conn.executemany(f"""INSERT INTO {TABLE}
                 (owner,id,version,updated,deleted,body,first_day,last_day,due_day,kind,status)
