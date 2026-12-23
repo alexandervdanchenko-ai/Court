@@ -16,6 +16,7 @@ import ssl
 import threading
 import time
 import uuid
+from datetime import date
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
@@ -32,6 +33,60 @@ TOKEN = re.compile(r"(?:pq1_|pl1_)[A-Za-z0-9_-]{43}\Z")
 
 class LanError(RuntimeError):
     pass
+
+
+class PublicDetailError(LanError):
+    """Projection failure, not a revoked authenticated grant."""
+    pass
+
+
+_PUBLIC_DETAIL_KEYS = {"hearing_type", "hearing_date", "hearing_time", "room",
+                       "plaintiffs", "defendants", "participants_complete"}
+_PUBLIC_DETAIL_OPTIONAL = {"plaintiff_total", "defendant_total"}
+_PUBLIC_HEARING_TYPES = {"hearing", "preliminary", "conversation", "interview", "preparation", "unknown"}
+
+
+def _public_text(value, *, nonempty=False):
+    return (type(value) is str and len(value) <= 512 and value == value.strip()
+            and (not nonempty or bool(value)) and not any(ord(c) < 32 or ord(c) == 127
+                or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 for c in value))
+
+
+def _validated_public_details(raw):
+    """Validate only the exact public projection; source provenance belongs to
+    the scoped read-only provider. Never infer a name, date or hearing kind.
+    No party/case count cap: _seal applies its overall byte budget.
+    """
+    if (type(raw) is not dict or not _PUBLIC_DETAIL_KEYS <= raw.keys()
+            or not raw.keys() <= _PUBLIC_DETAIL_KEYS | _PUBLIC_DETAIL_OPTIONAL):
+        raise PublicDetailError("Некорректные публичные реквизиты.")
+    kind=raw["hearing_type"];day=raw["hearing_date"];clock=raw["hearing_time"]
+    if type(kind) is not str or kind not in _PUBLIC_HEARING_TYPES:
+        raise PublicDetailError("Некорректный вид заседания.")
+    if day is not None:
+        if type(day) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):
+            raise PublicDetailError("Некорректная дата заседания.")
+        try:
+            value=date.fromisoformat(day)
+            if not 1900<=value.year<=9998:raise ValueError()
+        except ValueError:raise PublicDetailError("Некорректная дата заседания.") from None
+    if clock is not None and (day is None or type(clock) is not str or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",clock)):
+        raise PublicDetailError("Некорректное время заседания.")
+    if not _public_text(raw["room"]) or type(raw["participants_complete"]) is not bool:
+        raise PublicDetailError("Некорректные публичные реквизиты.")
+    result={k:raw[k] for k in _PUBLIC_DETAIL_KEYS}
+    for role,total in (("plaintiffs","plaintiff_total"),("defendants","defendant_total")):
+        names=raw[role]
+        if type(names) is not list or not all(_public_text(name,nonempty=True) for name in names):
+            raise PublicDetailError("Некорректные имена публичных сторон.")
+        result[role]=list(names)
+        if total in raw:
+            count=raw[total]
+            if (type(count) is not int or not len(names)<=count<=2_147_483_647
+                    or (raw["participants_complete"] and count!=len(names))):
+                raise PublicDetailError("Некорректное число публичных сторон.")
+            result[total]=count
+    return result
 
 
 def private_ipv4(host):
@@ -71,10 +126,11 @@ class _Device:
     invite_expiry:int
     token_hash:bytes|None=field(default=None,repr=False)
     sequence:int=0
+    allow_details:bool=False
 
 
 class PersonalLanServer:
-    def __init__(self,db_path,guard,*,host,port=0,now=time.time,snapshot_provider=None):
+    def __init__(self,db_path,guard,*,host,port=0,now=time.time,snapshot_provider=None,allow_public_details=False):
         if not private_ipv4(host) or type(port) is not int or not 0<=port<=65535:
             raise LanError("Выберите локальный IPv4-адрес этого ПК (10.x, 172.16–31.x или 192.168.x).")
         self.db_path=db_path
@@ -83,6 +139,8 @@ class PersonalLanServer:
         self.port=port
         self.now=now
         self.snapshot_provider=snapshot_provider or self._snapshot
+        if type(allow_public_details) is not bool:raise LanError("Некорректное разрешение публичных реквизитов.")
+        self._allow_public_details=allow_public_details
         self._lock=threading.RLock()
         self._stop=threading.Event()
         self._http=None
@@ -150,7 +208,7 @@ class PersonalLanServer:
                     raise LanError("Отзовите неиспользуемое подключение телефона.")
                 device=uuid.uuid4().hex;invite=_token("pq1_")
                 key=secrets.token_bytes(32);expires=int(self.now())+INVITE_SECONDS
-                self._devices[device]=_Device(key,_digest(invite),expires)
+                self._devices[device]=_Device(key,_digest(invite),expires,allow_details=self._allow_public_details)
                 return Pairing("courtmon://pair-personal?"+urlencode(
                     {"v":4,"r":self._origin,"n":self._node,"d":device,
                      "t":invite,"k":_b64(key),"fp":self._pin}),expires)
@@ -215,7 +273,7 @@ class PersonalLanServer:
             item=self._devices.get(device)
             if self._stop.is_set() or item is None:
                 send(403,b'{}');return
-            if type(schema) is not int or schema not in (3,4):
+            if type(schema) is not int or schema not in (3,4,5):
                 send(400,b'{}');return
             pairing=method=="POST" and path=="/api/personal/pair"
             reading=method=="GET" and path==f"/api/personal/snapshot?node_id={self._node}&after=0"
@@ -239,14 +297,17 @@ class PersonalLanServer:
                         return
                     upload=str(uuid.uuid4())
                     raw=self.snapshot_provider(self._node,upload)
-                    # Explicit negotiated LAN schema only. Old clients receive exactly v3.
+                    # Only a trusted paired client requesting 5 AND the explicit
+                    # PC grant can receive public details. Older clients and an
+                    # ungranted request get precisely the previous projection.
+                    effective=4 if schema==5 and not (item.allow_details and self._allow_public_details) else schema
                     fields=("number","court_name","instance","next_hearing")
                     cases=[];refs={}
-                    if schema==4:
+                    if effective in (4,5):
                         from .stable_lan_snapshot import validate_public_case_url,validate_public_uid
                     for row in raw["cases"]:
                         case={f:str(row[f] or "")[:512] for f in fields}
-                        if schema==4:
+                        if effective in (4,5):
                             ref=row.get("case_ref")
                             url=validate_public_case_url(row.get("public_url"))
                             uid=validate_public_uid(row.get("uid"))
@@ -254,12 +315,14 @@ class PersonalLanServer:
                                 if ref in refs:
                                     old=refs[ref]
                                     if old is not None:
-                                        for k in ("case_ref","public_url","uid"):old.pop(k,None)
+                                        for k in ("case_ref","public_url","uid","details"):old.pop(k,None)
                                     refs[ref]=None
                                 else:
                                     refs[ref]=case
                                     case.update(case_ref=ref,public_url=url)
                                     if uid:case["uid"]=uid
+                                    if effective==5 and "details" in row:
+                                        case["details"]=_validated_public_details(row["details"])
                         cases.append(case)
                     # The provider may cross a wall-clock second while reading.
                     # Never fabricate freshness, but validate against the current time.
@@ -267,8 +330,11 @@ class PersonalLanServer:
                     generated=raw.get("generated",now)
                     if type(generated) is not int or not 0<generated<=now:
                         raise LanError("Некорректное время снимка.")
-                    obj={"v":schema,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
-                    blob=P._seal(item.key,self._node,upload,obj)
+                    obj={"v":effective,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
+                    try:blob=P._seal(item.key,self._node,upload,obj)
+                    except P.MobileError:
+                        if effective==5:raise PublicDetailError("Публичный снимок слишком большой.") from None
+                        raise
                     # The guard is held; recheck the local lease and stop signal before sending.
                     if self._stop.is_set() or int(self.now())>=until:raise LanError("Разрешение истекло.")
                     item.sequence+=1
@@ -281,6 +347,8 @@ class PersonalLanServer:
                 # The connection may already have received headers or been
                 # cancelled by stop(); do not attempt a second HTTP response.
                 return
+            except PublicDetailError:
+                send(422,b'{}')
             except (LanError,P.MobileError,ValueError,KeyError,TypeError):
                 send(403,b'{}')
             except Exception:
@@ -357,10 +425,10 @@ class _Handler(BaseHTTPRequestHandler):
         def single(name):
             values=self.headers.get_all(name,[])
             return values[0] if len(values)==1 else ""
-        if self.headers.get("Transfer-Encoding") is not None or single("Content-Length") not in ("","0"):
+        if self.headers.get("Transfer-Encoding") is not None or self.headers.get_all("Content-Length",[]) not in ([],["0"]):
             send(400,b'{}');return
         schemas=self.headers.get_all("X-CourtMon-Snapshot-Schema",[])
-        if schemas not in ([],["3"],["4"]):
+        if schemas not in ([],["3"],["4"],["5"]):
             send(400,b'{}');return
         self.server.owner._dispatch(self.command,self.path,single("X-CourtMon-Install-Id"),
                                     single("Authorization"),send,schema=int(schemas[0]) if schemas else 3)

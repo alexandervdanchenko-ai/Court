@@ -143,4 +143,45 @@ class PersonalLanTests(unittest.TestCase):
         row=decoded(4)
         self.assertEqual(row["case_ref"],ref);self.assertEqual(row["public_url"],url)
         self.assertNotIn("client",row)
-        self.assertEqual(self.read(qr,token,5)[0],400)
+        # No explicit detail scope: an upgraded phone still gets basic v4.
+        status,env=self.read(qr,token,5)
+        self.assertEqual(status,200)
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        row=env["items"][0];blob=base64.b64decode(row["blob_b64"])
+        snap=json.loads(AESGCM(base64.urlsafe_b64decode(qr["k"]+"=")).decrypt(blob[:12],blob[12:],
+            f"courtmon-personal/3|{qr['n']}|{row['upload_id']}".encode("ascii")))
+        self.assertEqual(snap["v"],4)
+        self.assertNotIn("details",snap["cases"][0])
+
+    def test_schema5_public_details_grant_and_transient_projection_errors(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        original=self.server.snapshot_provider
+        details={"hearing_type":"preliminary","hearing_date":"2027-01-15","hearing_time":"10:30","room":"SYN_ROOM",
+                 "plaintiffs":["SYN_PLAINTIFF_"+str(i) for i in range(501)],"defendants":["SYN_DEFENDANT"],
+                 "participants_complete":True,"plaintiff_total":501}
+        def provider(node,upload):
+            snap=original(node,upload)
+            row=snap["cases"][0]
+            row.update(case_ref="a"*64,public_url="https://kad.arbitr.ru/Card/01234567-89ab-cdef-0123-456789abcdef",details=details)
+            return snap
+        self.server.snapshot_provider=provider
+        basic=self.invite();basic_token=self.claim(basic)
+        self.server._allow_public_details=True
+        full=self.invite();full_token=self.claim(full)
+        def decoded(qr,token,schema):
+            status,env=self.read(qr,token,schema);self.assertEqual(status,200)
+            row=env["items"][0];blob=base64.b64decode(row["blob_b64"])
+            return json.loads(AESGCM(base64.urlsafe_b64decode(qr["k"]+"=")).decrypt(blob[:12],blob[12:],
+                f"courtmon-personal/3|{qr['n']}|{row['upload_id']}".encode("ascii")))
+        self.assertEqual(decoded(basic,basic_token,5)["v"],4)
+        self.assertNotIn("details",decoded(full,full_token,4)["cases"][0])
+        self.assertNotIn("details",decoded(full,full_token,3)["cases"][0])
+        snap=decoded(full,full_token,5)
+        self.assertEqual(snap["v"],5);self.assertEqual(snap["cases"][0]["details"],details)
+        self.assertNotIn("PRIVATE",json.dumps(snap))
+        details["private_note"]="SECRET"
+        self.assertEqual(self.read(full,full_token,5)[0],422) # invalid projection is not revocation
+        details.pop("private_note")
+        self.assertEqual(decoded(full,full_token,5)["cases"][0]["details"],details)
+        self.server._allow_public_details=False
+        self.assertEqual(decoded(full,full_token,5)["v"],4)
