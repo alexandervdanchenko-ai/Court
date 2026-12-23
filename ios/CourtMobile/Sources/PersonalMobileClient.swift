@@ -115,14 +115,24 @@ final class PersonalMobileReader: ObservableObject {
     @Published private(set) var message:String?
     @Published private(set) var checked=false
 
+    private var foreground=false
+    private var disconnectPending=false
     private var generation=UUID()
     private var activeTask:Task<Void,Never>?
     private var expiryTask:Task<Void,Never>?
 
     var configured:Bool { PersonalMobileConfig.origin != nil }
 
-    func restore() {
+    func activate() {
+        // Initial .task and scene transition may both fire. Only one request.
+        guard !foreground else { return }
+        foreground=true
         refresh()
+    }
+
+    func deactivate() {
+        foreground=false
+        suspend()
     }
 
     private func conceal() {
@@ -130,7 +140,7 @@ final class PersonalMobileReader: ObservableObject {
         expiryTask?.cancel(); expiryTask=nil
     }
 
-    func suspend() {
+    private func suspend() {
         generation=UUID(); activeTask?.cancel(); activeTask=nil
         loading=false
         conceal()
@@ -140,30 +150,47 @@ final class PersonalMobileReader: ObservableObject {
         suspend()
         do {
             try PersonalMobileKeychain.delete()
+            disconnectPending=false
             paired=false
             message="Данные телефона скрыты. Для полного отзыва доступа используйте личный кабинет ПК."
         } catch {
-            // Do not falsely claim deletion of a credential.
+            // Do not falsely claim deletion of a credential or reopen it
+            // on the next foreground transition in this running process.
+            disconnectPending=true
             paired=true
             message="Не удалось стереть локальный ключ. Доступ скрыт; отзовите подключение на ПК."
         }
     }
 
     func pair(_ text:String) {
+        guard foreground,!disconnectPending else { return }
         suspend()
         guard let origin=PersonalMobileConfig.origin else {
             message="Сервер личной синхронизации не настроен для этой сборки."
             return
         }
         do {
-            _=try PersonalReaderPair(code:text,trustedOrigin:origin)
-            // Persist only after the new code has been positively confirmed by
-            // the server and authenticated snapshot decoding completed.
-            start(candidate:PersonalSavedPair(code:text,cursor:nil),isReplacement:true)
+            let candidate=try PersonalReaderPair(code:text,trustedOrigin:origin)
+            let record=try PersonalMobileKeychain.load()
+            var cursor:PersonalReaderCursor?
+            if let record=record {
+                paired=true
+                let current=try PersonalReaderPair(code:record.code,trustedOrigin:origin)
+                guard candidate.node==current.node else {
+                    message="Сначала отключите прежний аккаунт на телефоне. Затем примените новый код."
+                    return
+                }
+                // Do not drop the authenticated high-water mark by rescanning
+                // the same code or renewing the token for the same node.
+                cursor=record.cursor
+            }
+            // Persist only after the server and authenticated snapshot agree.
+            start(candidate:PersonalSavedPair(code:text,cursor:cursor))
         } catch { message=PersonalReadError.invalidPair.localizedDescription }
     }
 
     func refresh() {
+        guard foreground,!disconnectPending,!loading else { return }
         suspend()
         guard configured else {
             message="Сервер личной синхронизации не настроен для этой сборки."
@@ -174,7 +201,7 @@ final class PersonalMobileReader: ObservableObject {
                 paired=false; message=nil; return
             }
             paired=true
-            start(candidate:record,isReplacement:false)
+            start(candidate:record)
         } catch {
             paired=true
             message="Не удалось прочитать защищённое подключение. Данные не показаны."
@@ -187,7 +214,7 @@ final class PersonalMobileReader: ObservableObject {
         await task?.value
     }
 
-    private func start(candidate:PersonalSavedPair,isReplacement:Bool) {
+    private func start(candidate:PersonalSavedPair) {
         guard let origin=PersonalMobileConfig.origin else { return }
         let epoch=generation
         loading=true; message=nil
@@ -196,22 +223,24 @@ final class PersonalMobileReader: ObservableObject {
             defer { if self.generation==epoch { self.loading=false; self.activeTask=nil } }
             do {
                 let pair=try PersonalReaderPair(code:candidate.code,trustedOrigin:origin)
+                let began=ProcessInfo.processInfo.systemUptime
                 let result=try await PersonalMobileTransport.fetch(pair:pair,previous:candidate.cursor)
-                guard !Task.isCancelled,self.generation==epoch else { return }
+                guard !Task.isCancelled,self.foreground,self.generation==epoch else { return }
+                let remaining=result.access.presentationSeconds(requestElapsed:ProcessInfo.processInfo.systemUptime-began)
+                guard remaining>0 else { throw PersonalReadError.accessDenied }
                 // Crash/relaunch cannot reset the high-water mark to zero.
                 try PersonalMobileKeychain.save(PersonalSavedPair(code:candidate.code,cursor:result.cursor))
                 self.paired=true
-                self.checked=true
                 self.snapshot=result.snapshot
                 self.access=result.access
-                self.scheduleExpiry(epoch:epoch,until:result.access.access_until)
+                self.checked=true
+                self.scheduleExpiry(epoch:epoch,seconds:remaining)
             } catch {
                 guard !Task.isCancelled,self.generation==epoch else { return }
                 self.conceal()
-                if (error as? PersonalReadError) == .accessDenied && !isReplacement {
-                    do { try PersonalMobileKeychain.delete(); self.paired=false }
-                    catch { self.paired=true }
-                }
+                // Retain the protected cursor even on denied access, so
+                // renewing the same node cannot bypass rollback detection.
+                // No snapshot is retained; the user may explicitly disconnect.
                 self.message=(error as? PersonalReadError ?? .unavailable).localizedDescription
             }
         }
@@ -219,12 +248,11 @@ final class PersonalMobileReader: ObservableObject {
 
     // Revocation cannot be instant while offline; keep no stale view on screen
     // longer than this short live check interval, even before token expiry.
-    private func scheduleExpiry(epoch:UUID,until:Int64) {
-        let seconds=max(0,min(60,Double(until)-Date().timeIntervalSince1970))
+    private func scheduleExpiry(epoch:UUID,seconds:TimeInterval) {
         expiryTask=Task { [weak self] in
             do { try await Task.sleep(nanoseconds:UInt64(seconds*1_000_000_000)) }
             catch { return }
-            guard let self=self,self.generation==epoch,!Task.isCancelled else { return }
+            guard let self=self,self.foreground,self.generation==epoch,!Task.isCancelled else { return }
             self.conceal()
             self.refresh()
         }

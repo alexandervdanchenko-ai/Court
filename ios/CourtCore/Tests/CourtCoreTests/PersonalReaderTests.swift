@@ -73,4 +73,18 @@ final class PersonalReaderTests: XCTestCase {
         XCTAssertThrowsError(try PersonalReaderProtocol.decode(data(env),pair:pair,previous:nil,now:now))
         XCTAssertThrowsError(try PersonalReaderProtocol.decode(data(original),pair:pair,previous:nil,now:now.addingTimeInterval(1000)))
     }
+    func testPresentationLeaseAndStaleSnapshot() throws {
+        let (pair,original,now,_,_)=try values()
+        let valid=try PersonalReaderProtocol.decode(data(original),pair:pair,previous:nil,now:now)
+        XCTAssertEqual(valid.access.presentationSeconds(now:now,requestElapsed:5),60)
+        let at=Int64(now.timeIntervalSince1970)
+        let short=PersonalReaderAccess(checked_at:at,subscription_until:at+86400,access_until:at+10)
+        XCTAssertEqual(short.presentationSeconds(now:now.addingTimeInterval(-120),requestElapsed:6),4)
+        XCTAssertEqual(short.presentationSeconds(now:now.addingTimeInterval(9),requestElapsed:1),1)
+        XCTAssertEqual(short.presentationSeconds(now:now,requestElapsed:11),0)
+        XCTAssertEqual(short.presentationSeconds(now:now,requestElapsed:.infinity),0)
+        let snapshot=try XCTUnwrap(valid.snapshot)
+        XCTAssertFalse(snapshot.isStale(checkedAt:snapshot.generated+45*60))
+        XCTAssertTrue(snapshot.isStale(checkedAt:snapshot.generated+45*60+1))
+    }
 }

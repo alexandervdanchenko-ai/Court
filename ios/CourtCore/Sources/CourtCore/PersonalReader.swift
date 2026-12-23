@@ -11,7 +11,7 @@ public enum PersonalReadError: Error, LocalizedError, Equatable {
         case .invalidPair: return "Код личного подключения не принят."
         case .invalidResponse: return "Ответ личной синхронизации не прошёл проверку."
         case .unavailable: return "Личная синхронизация недоступна. Повторите проверку позже."
-        case .accessDenied: return "Доступ истёк или отозван. Подключите телефон заново на ПК."
+        case .accessDenied: return "Доступ истёк или отозван. Проверьте подписку и подключение телефона на ПК."
         case .rollback: return "Получен устаревший снимок. Сведения не обновлены."
         }
     }
@@ -78,6 +78,14 @@ public struct PersonalReaderAccess: Codable, Equatable {
     public let checked_at: Int64
     public let subscription_until: Int64
     public let access_until: Int64
+
+    /// Conservative presentation lease: account for local clock skew and the
+    /// entire request duration, and never extend the existing one-minute check.
+    public func presentationSeconds(now:Date=Date(),requestElapsed:TimeInterval=0) -> TimeInterval {
+        guard requestElapsed.isFinite,requestElapsed>=0 else { return 0 }
+        return max(0,min(60,min(Double(access_until)-now.timeIntervalSince1970,
+                                Double(access_until)-Double(checked_at)-requestElapsed)))
+    }
 }
 
 public struct PersonalReaderCase: Codable, Equatable {
@@ -92,6 +100,12 @@ public struct PersonalReaderSnapshot: Codable, Equatable {
     public let upload_id: String
     public let generated: Int64
     public let cases: [PersonalReaderCase]
+
+    /// The desktop sends unchanged snapshots every 30 minutes. Warn, but do
+    /// not mistake an old encrypted snapshot for a failed license check.
+    public func isStale(checkedAt:Int64) -> Bool {
+        Double(checkedAt)-Double(generated)>45*60
+    }
 }
 public struct PersonalReaderCursor: Codable, Equatable {
     public let sequence: Int64

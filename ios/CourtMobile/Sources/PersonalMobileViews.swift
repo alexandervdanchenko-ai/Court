@@ -20,9 +20,21 @@ struct PersonalMobileRoot: View {
         }
         .tint(CourtDesign.burgundy)
         .privacySensitive()
-        .task { reader.restore() }
+        // Cover the whole tab hierarchy in the app switcher/inactive scene,
+        // including a search field containing a case number.
+        .overlay {
+            if phase != .active {
+                ZStack {
+                    CourtDesign.graphite.ignoresSafeArea()
+                    Label("CourtMonitor · сведения скрыты",systemImage:"lock.shield")
+                        .foregroundStyle(.white).font(.headline)
+                }
+                .accessibilityLabel("Личные сведения скрыты")
+            }
+        }
+        .task { if phase == .active { reader.activate() } }
         .onChange(of:phase) { value in
-            if value == .active { reader.refresh() } else { reader.suspend() }
+            if value == .active { reader.activate() } else { reader.deactivate() }
         }
     }
 }
@@ -32,6 +44,7 @@ struct PersonalCaseList: View {
     @ObservedObject var reader:PersonalMobileReader
     let hearingsOnly:Bool
     @State private var query=""
+    @Environment(\.scenePhase) private var phase
 
     private var entries:[PersonalReaderCase] {
         let start=CourtDesign.moscowCalendar.startOfDay(for:Date())
@@ -75,14 +88,23 @@ struct PersonalCaseList: View {
                         }
                         Text("Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(snapshot.generated))))
                             .font(.caption).foregroundStyle(CourtDesign.muted).padding(12)
+                    } else if reader.loading {
+                        CourtEmptyState(icon:"clock",title:"Проверяем доступ",
+                                        message:"Сведения появятся после проверки подписки и снимка.")
+                    } else if reader.checked {
+                        CourtEmptyState(icon:"tray",title:"Снимка пока нет",
+                                        message:"Доступ подтверждён. Сформируйте снимок на ПК и обновите сведения.")
                     } else {
                         CourtEmptyState(icon:"lock.shield",title:"Сведения не показаны",
-                                        message:"Подключите телефон в разделе «Аккаунт» и дождитесь подтверждённого снимка.")
+                                        message:reader.paired ? "Обновите доступ. При отказе проверьте подключение на ПК." :
+                                            "Подключите телефон в разделе «Аккаунт».")
                     }
                 }
             }.background(CourtDesign.canvas)
                 .navigationTitle(hearingsOnly ? "Заседания" : "Дела")
                 .searchable(text:$query,prompt:"Номер дела или суд")
+                .onChange(of:phase) { value in if value != .active { query="" } }
+                .onChange(of:reader.paired) { value in if !value { query="" } }
                 .refreshable { await reader.refreshAndWait() }
                 .toolbar { Button { reader.refresh() } label: { Label("Обновить",systemImage:"arrow.clockwise") } }
         }
@@ -104,6 +126,9 @@ struct PersonalReaderStatus:View {
                 CourtStatusLabel(icon:"checkmark.shield",title:"Доступ подтверждён: "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(a.checked_at))))
                 if let s=reader.snapshot {
                     CourtStatusLabel(icon:"clock",title:"Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(s.generated))))
+                    if s.isStale(checkedAt:a.checked_at) {
+                        CourtStatusLabel(icon:"exclamationmark.triangle",title:"Снимок старше 45 минут. Проверьте обновление на ПК.",emphasis:true)
+                    }
                 } else {
                     CourtStatusLabel(icon:"clock",title:"Подтверждённого снимка пока нет",emphasis:true)
                 }
@@ -122,6 +147,7 @@ struct PersonalAccountView:View {
     @State private var code=""
     @State private var scanning=false
     @State private var disconnecting=false
+    @Environment(\.scenePhase) private var phase
 
     var body:some View {
         NavigationStack {
@@ -148,7 +174,8 @@ struct PersonalAccountView:View {
                             Text("Эта сборка пока не содержит подтверждённого адреса сервера.")
                                 .foregroundStyle(CourtDesign.muted)
                         } else {
-                            Text("Код подключения формируется в личном кабинете ПК. Это разрешение только на просмотр.")
+                            Text(reader.paired ? "Для другого аккаунта сначала отключите текущее подключение. Код обновления текущего аккаунта можно применить здесь." :
+                                 "Код подключения формируется в личном кабинете ПК. Это разрешение только на просмотр.")
                                 .font(.subheadline).foregroundStyle(CourtDesign.muted)
                             SecureField("Код подключения",text:$code)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
@@ -171,6 +198,9 @@ struct PersonalAccountView:View {
             }
             .background(CourtDesign.canvas)
             .navigationTitle("Аккаунт")
+            .onChange(of:phase) { value in
+                if value != .active { code=""; scanning=false; disconnecting=false }
+            }
             .sheet(isPresented:$scanning) {
                 QRScannerView { value in scanning=false; code=""; reader.pair(value) }
                     .ignoresSafeArea()
