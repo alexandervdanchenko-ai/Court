@@ -1,4 +1,8 @@
 """One Flask app, multiple independent request threads and DB connections."""
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Lock
 
