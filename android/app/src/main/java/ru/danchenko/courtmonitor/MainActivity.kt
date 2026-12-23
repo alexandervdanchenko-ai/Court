@@ -126,7 +126,7 @@ class MainActivity : Activity() {
         ).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = dp(20)
-        }))
+        })
         status = text(null, 16f, R.color.ink_secondary).apply {
             id = R.id.operation_status
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
