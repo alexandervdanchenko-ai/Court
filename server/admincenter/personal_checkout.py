@@ -12,7 +12,8 @@ import requests
 from flask import jsonify, request
 
 from .storage import Storage, CheckoutRateLimit, CheckoutPending
-from .web_auth import authenticated_token
+from .web_auth import authenticated_token, bearer_token
+from .accounts import AuthError
 from .reconciliation import reconcile_known_order
 from .yookassa import YooKassaFetchError
 
@@ -162,6 +163,56 @@ def register_personal_checkout(app, service, payment_details):
         except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
             return fail("Не удалось сверить платёж. Повторите позже или обратитесь в поддержку.", 502)
         return jsonify(order_view(observed))
+
+    @app.post("/api/account/desktop/payment-check")
+    def desktop_payment_check():
+        """Check at most one existing order; never create or charge a payment.
+
+        Desktop credentials are intentionally not web account credentials.
+        Bind to the current installation before any provider I/O; after the
+        reconciliation, the ordinary signed desktop lease rechecks authority.
+        """
+        request.max_content_length = 4096
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) != {"install_id"}:
+            return fail("Некорректный запрос.", 400)
+        raw, install_id = bearer_token(), data["install_id"]
+        try:
+            owner = service.desktop_payment_owner(raw, install_id)
+        except AuthError:
+            return fail("Сессия не авторизована.", 403)
+        if owner is None:
+            return jsonify({"state": "replaced"}), 403
+        if not service._reserve("payment-check:desktop:" + str(owner["account_id"]), 12):
+            return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
+        # Prefer an unresolved manual order, even when it predates the most
+        # recent history. No client-supplied firm/order/payment ID is accepted.
+        order = service.st.conn.execute(
+            "SELECT * FROM payment_orders WHERE firm_id=? AND mode='manual' AND provider='yookassa' "
+            "ORDER BY CASE WHEN credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
+            "AND refunded_amount='0.00' THEN 0 ELSE 1 END, created_at DESC, order_id DESC LIMIT 1",
+            (owner["firm_id"],)).fetchone()
+        payment_state = "none"
+        if order:
+            payment_state = order_view(order)["state"]
+            if payment_state == "pending" and order["provider_payment_id"]:
+                # Share exactly the same per-account provider limit as web reconcile.
+                if not service._reserve("reconcile:account:" + str(owner["account_id"]), 6):
+                    payment_state = "rate_limited"
+                else:
+                    try:
+                        observed = reconcile_known_order(service.st, order, app.config["YOOKASSA_FETCH"])
+                        payment_state = order_view(observed)["state"]
+                    except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
+                        payment_state = "error"
+        try:
+            result = service.desktop_lease(raw, install_id)
+        except AuthError:
+            return fail("Сессия не авторизована.", 403)
+        if result["state"] == "replaced":
+            return jsonify(result), 403
+        # Return only state, no order, payment ID, account or provider data.
+        return jsonify({**result, "payment_state": payment_state})
 
     @app.get("/account/payment-return")
     def personal_payment_return():

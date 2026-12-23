@@ -312,6 +312,17 @@ class Accounts:
             "JOIN personal_accounts a ON a.id=s.account_id "
             "WHERE s.kind='desktop' AND s.token_hash=? AND p.install_id=?", (digest, install_id)).fetchone()
 
+    def desktop_payment_owner(self, raw, install_id):
+        """A valid desktop session may check its own payment even with no paid lease."""
+        install_id = self.validate_install_id(install_id)
+        row = self._desktop(_token(raw), install_id)
+        if not row:
+            raise AuthError("Сессия не авторизована.")
+        if (row["revoked_at"] is not None or row["expires_at"] <= self.now()
+                or row["released_at"] is not None):
+            return None
+        return row
+
     @staticmethod
     def _iso_time(moment):
         return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")

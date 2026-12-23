@@ -1907,6 +1907,40 @@ class MainWindow(QMainWindow):
             t.state.setText(self._last_text["mos"])
         return t
 
+    def _make_calendar_tab(self):
+        from .ui_calendar_tab import CalendarTab
+        from PySide6.QtWidgets import QApplication
+        t = CalendarTab(self.db, self._open_case_from_calendar)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(t.close_calendar)
+        return t
+
+    def _calendar_dirty(self, *_):
+        t = self._lazy_built("calendar")
+        if t is not None:
+            t.mark_dirty()
+
+    def _calendar_synced(self, result):
+        if result.get("applied"):
+            self._calendar_dirty()
+
+    def _open_case_from_calendar(self, cid, identity):
+        # Do not reuse the journal helper: it may continue after a failed
+        # row selection. A calendar action must never open the previous case.
+        from .ui_calendar_tab import exact_case_id
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db) or exact_case_id(self.db, str(cid), identity) != cid:
+            self.statusBar().showMessage("Карточка дела недоступна. Обновите календарь.")
+            return
+        ct = self.cases_tab
+        self.tabs.setCurrentWidget(ct)
+        if (not ct.select_case(cid) or ct.current_id() != cid or
+                exact_case_id(self.db, str(cid), identity) != cid):
+            self.statusBar().showMessage("Не удалось точно выбрать дело. Карточка не открыта.")
+            return
+        ct.edit_case()
+
     def _make_settings_tab(self):
         from .ui_settings import SettingsTab
         t = SettingsTab(self.db, self.svc)
@@ -1952,6 +1986,14 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
+        # Existing Alt+ indexes remain unchanged. No calendar module/DB until opened.
+        self._lazy_tabs["calendar"] = LazyTab(self._make_calendar_tab)
+        self.tabs.addTab(self._lazy_tabs["calendar"], "Календарь")
+        self.svc.checked.connect(self._calendar_dirty)
+        self.svc.deadlines_done.connect(self._calendar_dirty)
+        self.svc.mos_done.connect(self._calendar_dirty)
+        self.svc.gas_done.connect(self._calendar_dirty)
+        self.svc.synced.connect(self._calendar_synced)
         self.tabs.currentChanged.connect(self._tab_changed)
         from . import hotkeys as HK
         for i in range(min(self.tabs.count(), 9)):       # Alt+1 … Alt+9 — вкладки главного окна
@@ -1964,7 +2006,7 @@ class MainWindow(QMainWindow):
         brand = theme.is_branded()
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
-                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings"}.get(self.tabs.tabText(i))
+                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings", "Календарь": "calendar"}.get(self.tabs.tabText(i))
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(16, 16))
@@ -2090,7 +2132,13 @@ class MainWindow(QMainWindow):
         лицензировании ничего не делает. Данные и папки дел не удаляются; выход без разблокировки - обычное
         завершение программы (мониторинг и бот при блокировке остановлены service.py)."""
         from . import license as LIC
-        if getattr(self, "_commercial_switch", None) is not None or self._lock_dlg_open or not LIC.hard_locked(self.db):
+        if getattr(self, "_commercial_switch", None) is not None or self._lock_dlg_open:
+            return
+        locked = LIC.hard_locked(self.db)
+        calendar = self._lazy_built("calendar")
+        if calendar is not None:
+            calendar.recheck_access(locked)
+        if not locked:
             return
         from .ui_license import LockDialog
         self._lock_dlg_open = True

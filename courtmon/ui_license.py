@@ -4,7 +4,7 @@
 Экран блокировки НЕ показывает содержимое дел; данные и папки дел не удаляются ни при каком режиме.
 Ключ активации - секрет: не выводится в журналы и диагностику, хранится через DPAPI (secretstore).
 """
-from PySide6.QtCore import Qt, QTimer, QThread, QUrl
+from PySide6.QtCore import Qt, QTimer, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -31,9 +31,14 @@ def _wait_cursor(fn):
 class ActivationForm(QWidget):
     """Общая часть: адрес сервера, ключ активации, кнопки «Активировать» и «Проверить лицензию»."""
 
+    _payment_result = Signal(bool, str)
+
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
+        self._payment_busy = False
+        self._cabinet_check_armed = False
+        self._payment_result.connect(self._payment_done, Qt.QueuedConnection)
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout(); form.setContentsMargins(0, 0, 0, 0)
         self.server = QLineEdit(LIC.server_url(db))
@@ -54,7 +59,7 @@ class ActivationForm(QWidget):
         bh = QHBoxLayout()
         self.b_activate = QPushButton("Войти" if LIC.COMMERCIAL_BUILD else "Активировать"); self.b_activate.setDefault(True)
         self.b_activate.clicked.connect(self.activate)
-        self.b_refresh = QPushButton("Проверить лицензию")
+        self.b_refresh = QPushButton("Проверить оплату и лицензию" if LIC.COMMERCIAL_BUILD else "Проверить лицензию")
         self.b_refresh.clicked.connect(self.refresh)
         bh.addWidget(self.b_activate); bh.addWidget(self.b_refresh)
         if LIC.COMMERCIAL_BUILD:
@@ -66,6 +71,8 @@ class ActivationForm(QWidget):
             bh.addWidget(self.b_forget)
             self.b_cabinet = QPushButton("Личный кабинет / оплата")
             self.b_cabinet.clicked.connect(self.open_cabinet)
+            self.b_cabinet.setToolTip("После оплаты вернитесь в программу — проверим оплату и лицензию.")
+            QApplication.instance().applicationStateChanged.connect(self._application_state_changed)
         bh.addStretch()
         lay.addLayout(bh)
         if LIC.COMMERCIAL_BUILD:
@@ -78,7 +85,63 @@ class ActivationForm(QWidget):
     def open_cabinet(self):
         if LIC.COMMERCIAL_BUILD:
             # Fixed trusted server address; never add a token or password to the URL.
-            QDesktopServices.openUrl(QUrl(LIC.server_url(self.db).rstrip("/") + "/account"))
+            self._cabinet_check_armed = bool(QDesktopServices.openUrl(
+                QUrl(LIC.server_url(self.db).rstrip("/") + "/account")))
+
+    def _application_state_changed(self, state):
+        # This is a one-shot UI event, not recurring polling and not a trusted
+        # payment callback. Existing 30s lease polling continues independently.
+        if state == Qt.ApplicationActive and self._cabinet_check_armed:
+            self._cabinet_check_armed = False
+            self._start_payment_check()
+
+    def _start_payment_check(self):
+        self._cabinet_check_armed = False
+        if self._payment_busy:
+            return
+        self._payment_busy = True
+        self.b_refresh.setEnabled(False)
+        self.result.setText("Проверяем оплату и лицензию…")
+        path = self.db.path
+
+        def run():
+            from .db import Database
+            temporary = None
+            try:
+                temporary = Database(path)
+                ok, msg = LIC.desktop_payment_check(temporary)
+            except Exception:
+                ok, msg = False, "Не удалось проверить оплату и лицензию. Повторите позже."
+            finally:
+                if temporary is not None:
+                    temporary.conn.close()
+            try:
+                self._payment_result.emit(ok, msg)
+            except RuntimeError:
+                # The form may already have closed during the bounded request.
+                pass
+
+        from . import ui_jobs
+        try:
+            # A locked subscription must be able to check for renewal. This
+            # read/reconcile operation never requires or enables paid features.
+            ui_jobs.start(run, name="Проверка оплаты и лицензии")
+        except Exception:
+            self._payment_done(False, "Не удалось начать проверку. Повторите позже.")
+
+    def _payment_done(self, ok, msg):
+        self._payment_busy = False
+        self.b_refresh.setEnabled(True)
+        # A pending payment and an already active lease can coexist: do not
+        # show a green checkmark implying payment success.
+        self.result.setText(msg)
+        if ok and not LIC.is_blocked(self.db):
+            self.on_unlocked()
+        else:
+            self.on_payment_checked()
+
+    def on_payment_checked(self):
+        """Refresh a visible subscription status even when payment is pending."""
 
     def _save_server(self):
         if not LIC.COMMERCIAL_BUILD:
@@ -128,6 +191,9 @@ class ActivationForm(QWidget):
             self.result.setText("Сеанс удалён с этого компьютера. Войдите заново.")
 
     def refresh(self):
+        if LIC.COMMERCIAL_BUILD:
+            self._start_payment_check()
+            return
         self._save_server()
         ok, msg = _wait_cursor(lambda: LIC.refresh(self.db))
         self._done(ok, msg if ok else f"Лицензия не обновлена ({msg}).")
@@ -178,7 +244,8 @@ class LockDialog(QDialog):
         help_lbl.setWordWrap(True)
         if LIC.COMMERCIAL_BUILD:
             help_lbl.setText("Если вы вошли на другом компьютере, дождитесь завершения предыдущего офлайн-разрешения. "
-                             "Ваши локальные файлы сохраняются. Продление и восстановление выполняются в личном кабинете.")
+                             "Ваши локальные файлы сохраняются. Продление выполняется в личном кабинете. "
+                             "Вернитесь в программу после оплаты или нажмите «Проверить оплату и лицензию».")
             self.b_support = QPushButton("Отчёт в техническую поддержку")
             self.b_support.clicked.connect(self.open_support)
             outer.addWidget(self.b_support, alignment=Qt.AlignLeft)
@@ -307,6 +374,7 @@ class LicensePanel(QWidget):
         v.addWidget(self.status)
         self.form = ActivationForm(db)
         self.form.on_unlocked = self.refresh_panel
+        self.form.on_payment_checked = self.refresh_panel
         v.addWidget(self.form)
         g = QGroupBox("Режим при отсутствии оплаты"); gv = QVBoxLayout(g)
         self.mode = QComboBox()
@@ -328,6 +396,10 @@ class LicensePanel(QWidget):
     def open_support(self):
         from .ui_personal_diagnostics import SupportReportDialog
         SupportReportDialog(self.db, self).exec()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_panel()  # current local signed state; no extra network cycle
 
     def refresh_panel(self):
         self.status.setText(LIC.status_text(self.db))

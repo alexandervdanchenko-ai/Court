@@ -25,6 +25,7 @@ import base64
 import json
 import os
 import uuid
+import threading
 from datetime import datetime, timedelta, timezone
 
 # Доверенный ключ и адрес по умолчанию задаются при сборке, а не переменными окружения пользователя.
@@ -43,6 +44,9 @@ SETTING_LOCK_MODE = "license_lock_mode"  # локальный режим по у
 SETTING_SERVER_MODE = "license_lock_mode_server"  # последний режим из действительной лицензии (не смягчается порчей кэша)
 
 LOCK_MODES = ("soft", "hard")  # soft - фоновые функции выключаются, просмотр остаётся; hard - полная блокировка UI
+# A provider reconciliation and the routine lease poll must not race an older
+# inactive response against a freshly paid signed lease in this process.
+_desktop_check_lock = threading.Lock()
 
 
 # ----------------------------------------------------------------- базовое состояние
@@ -442,7 +446,8 @@ def _account_post(db, endpoint, body, token=None):
     with requests.Session() as session:
         session.trust_env = False
         response = session.post(server_url(db) + endpoint, json=body, headers=headers,
-                                timeout=(5, 10), allow_redirects=False)
+                                timeout=(5, 20 if endpoint == "/api/account/desktop/payment-check" else 10),
+                                allow_redirects=False)
         if 300 <= response.status_code < 400:
             raise ValueError("Переадресация сервера лицензий запрещена.")
         try:
@@ -668,6 +673,15 @@ def release_after_drain(db):
 
 
 def desktop_refresh(db):
+    if not _desktop_check_lock.acquire(timeout=15):
+        return False, "Проверка подписки уже выполняется. Повторите позже."
+    try:
+        return _desktop_refresh_unlocked(db)
+    finally:
+        _desktop_check_lock.release()
+
+
+def _desktop_refresh_unlocked(db):
     token = _secure_account_token(db)
     if not token:
         next_state = "replaced" if db.get_setting(SETTING_ACCOUNT_STATUS, "") == "replaced" else "signed_out"
@@ -686,6 +700,58 @@ def desktop_refresh(db):
     if status != 200:
         return False, "Сервер лицензий недоступен."
     return _apply_desktop_state(db, response, token)
+
+
+def desktop_payment_check(db):
+    """Server verification of an existing payment and the current signed lease.
+
+    The browser return, screenshot and local files are never payment proof.
+    A valid cached signed lease remains intact on transport or rate-limit errors.
+    """
+    if not COMMERCIAL_BUILD:
+        return False, "Проверка оплаты доступна в коммерческой версии."
+    if not _desktop_check_lock.acquire(timeout=15):
+        return False, "Проверка подписки уже выполняется. Повторите позже."
+    try:
+        token = _secure_account_token(db)
+        if not token or db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out", "logout_pending"):
+            return _desktop_refresh_unlocked(db)
+        try:
+            status, response = _account_post(db, "/api/account/desktop/payment-check",
+                                             {"install_id": install_id(db)}, token=token)
+        except Exception:
+            return False, "Не удалось связаться с сервером оплаты. Повторите проверку позже."
+        if status in (401, 403):
+            return _apply_desktop_state(db, response if response.get("state") == "replaced" else {"state": "signed_out"}, token)
+        if status == 404:
+            # Older server: the lease is still authoritative, but never claim
+            # that an explicit order reconciliation took place.
+            ok, msg = _desktop_refresh_unlocked(db)
+            return ok, "Сверка оплаты пока недоступна на сервере. " + msg
+        if status == 429:
+            return False, "Слишком много попыток. Повторите проверку позже."
+        if status != 200:
+            return False, "Сервер оплаты недоступен. Повторите проверку позже."
+        # The state can only unlock through the same signature/install/session
+        # validation used by every normal lease refresh.
+        ok, msg = _apply_desktop_state(db, response, token)
+        if (_secure_account_token(db) != token
+                or db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out", "logout_pending")):
+            return ok, msg
+        notices = {
+            "pending": "Платёж ещё не подтверждён. Повторите проверку позже.",
+            "credited": "Платёж подтверждён сервером.",
+            "canceled": "Платёж отменён.",
+            "refunded": "По платежу зафиксирован возврат.",
+            "error": "Не удалось сверить платёж. Повторите проверку позже.",
+            "rate_limited": "Лимит сверки оплаты исчерпан. Повторите проверку позже.",
+            "none": "Ручных платежей для сверки нет.",
+        }
+        payment_state = response.get("payment_state")
+        notice = notices.get(payment_state, "Сервер не подтвердил статус оплаты.") if isinstance(payment_state, str) else "Сервер не подтвердил статус оплаты."
+        return ok, notice + " " + msg
+    finally:
+        _desktop_check_lock.release()
 
 
 def activate(db, key: str):
