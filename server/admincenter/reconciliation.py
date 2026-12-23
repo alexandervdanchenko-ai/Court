@@ -11,7 +11,9 @@ from .yookassa import fetch_payment, YooKassaFetchError
 
 
 def reconcile_known_order(store, order, fetch=None, shop_id=None, secret=None):
-    if not order or not order["provider_payment_id"]:
+    if not order or order["provider"] != "yookassa":
+        raise ValueError("Заказ не относится к ЮKassa.")
+    if not order["provider_payment_id"]:
         raise ValueError("Идентификатор платежа ещё не известен; требуется сверка.")
     shop_id = shop_id if shop_id is not None else os.environ.get("YOOKASSA_SHOP_ID", "")
     secret = secret if secret is not None else os.environ.get("YOOKASSA_SECRET_KEY", "")
