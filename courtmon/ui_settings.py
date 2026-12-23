@@ -1358,6 +1358,14 @@ class SettingsTab(QWidget):
         self._claude_state()
 
     def save(self):
+        from .secretstore import SecretProtectionError
+        try:
+            return self._save_impl()
+        except SecretProtectionError as ex:
+            QMessageBox.warning(self, "Защита настроек", f"{ex}\nЧасть обычных настроек могла быть сохранена.")
+            return None
+
+    def _save_impl(self):
         from .service import parse_times
         if not parse_times(self.check_times.text()) and self.check_times.text().strip():
             QMessageBox.warning(self, "Проверьте", "Время проверок укажите через запятую, например: 07:30, 13:00, 18:00")

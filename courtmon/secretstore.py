@@ -11,6 +11,7 @@
 Значения, записанные прежними версиями открытым текстом, шифруются при первом запуске новой версии (migrate).
 """
 import base64
+import logging
 import sys
 
 PREFIX = "dpapi:v1:"
@@ -79,14 +80,31 @@ def _call(fn_name, data: bytes) -> bytes:
         kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
 
 
+class SecretProtectionError(OSError):
+    """Защищённое значение не записано; исходный секрет не включается в ошибку."""
+
+
 def protect(value):
-    """Зашифровать значение для записи в базу (вне Windows — без изменений)."""
-    if value in (None, "") or not isinstance(value, str) or value.startswith(PREFIX) or not available():
+    """Зашифровать значение для записи в базу (вне Windows — без изменений).
+
+    На Windows ошибка DPAPI не допускает запись нового секретного значения открытым текстом.
+    Вызывающий код получает безопасную ошибку до SQL-записи и прежнее значение сохраняется.
+    """
+    if value in (None, "") or not available():
+        return value
+    if not isinstance(value, str):
+        raise SecretProtectionError("Секрет не сохранён: требуется текстовое значение.")
+    if value.startswith(PREFIX):
         return value
     try:
-        return PREFIX + base64.b64encode(_call("CryptProtectData", value.encode("utf-8"))).decode("ascii")
-    except OSError:
-        return value          # шифрование недоступно (например, профиль Windows не загружен) — повтор при запуске
+        encrypted = _call("CryptProtectData", value.encode("utf-8"))
+        if not encrypted:
+            raise OSError("DPAPI не вернул данные")
+        return PREFIX + base64.b64encode(encrypted).decode("ascii")
+    except (OSError, ValueError):
+        raise SecretProtectionError(
+            "Секрет не сохранён: Windows DPAPI недоступен. Проверьте профиль пользователя Windows и повторите попытку."
+        ) from None
 
 
 def unprotect(value):
@@ -107,10 +125,20 @@ def migrate(conn):
     if not available():
         return 0
     n = 0
+    failed = 0
     for key, value in conn.execute("SELECT key, value FROM settings").fetchall():
         if is_secret(key) and isinstance(value, str) and value and not value.startswith(PREFIX):
-            conn.execute("UPDATE settings SET value = ? WHERE key = ?", (protect(value), key))
+            try:
+                encrypted = protect(value)
+            except SecretProtectionError:
+                # Старое значение не уничтожается и не считается успешно мигрированным.
+                # При следующем открытии базы миграция будет повторена.
+                failed += 1
+                continue
+            conn.execute("UPDATE settings SET value = ? WHERE key = ?", (encrypted, key))
             n += 1
     if n:
         conn.commit()
+    if failed:
+        logging.getLogger(__name__).warning("DPAPI: не мигрировано старых секретов: %d; повтор при следующем запуске", failed)
     return n
