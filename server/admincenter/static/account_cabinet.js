@@ -1,0 +1,167 @@
+"use strict";
+const get = id => document.getElementById(id);
+const message = get("message");
+const csrf = document.querySelector('meta[name="court-csrf"]')?.content;
+function notify(value) { message.textContent = value; }
+async function api(path, body) {
+  const headers = {"Accept":"application/json"};
+  const init = {headers, credentials:"same-origin", cache:"no-store"};
+  if (body !== undefined) {
+    init.method = "POST";
+    headers["Content-Type"] = "application/json";
+    if (csrf) headers["X-Court-CSRF"] = csrf;
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch("/api/account/" + path, init);
+  const data = await response.json();
+  if (!response.ok) {
+    if (csrf && response.status === 401) {
+      location.replace("/account");
+      throw new Error("Сессия завершена.");
+    }
+    throw new Error(data.error || "Действие не выполнено.");
+  }
+  return data;
+}
+let busy = false;
+let profile = null;
+let pending = null;
+let candidate = null;
+let loaded = false;
+async function task(work) {
+  if (busy) return;
+  busy = true;
+  updateButtons();
+  notify("Выполняется...");
+  try { await work(); }
+  catch (error) { notify(error instanceof Error ? error.message : "Не удалось связаться с сервером."); }
+  finally { busy = false; updateButtons(); }
+}
+function updateButtons() {
+  if (!csrf) {
+    for (const id of ["enter","register","reset"]) get(id).disabled = busy;
+    return;
+  }
+  get("pay").disabled = busy || !loaded;
+  get("reconcile").disabled = busy || !loaded || !pending;
+  get("save-method").disabled = busy || !loaded || !!pending || !!candidate;
+  get("renew").disabled = busy || !loaded || !profile ||
+    (!profile.auto_renew && (!profile.saved_payment_method || !profile.active || profile.payment_review));
+  get("logout").disabled = busy;
+}
+if (!csrf) {
+  get("login").addEventListener("submit", event => {
+    event.preventDefault();
+    task(async () => {
+      try {
+        await api("browser/login", {email:get("email").value, password:get("password").value});
+        location.replace("/account");
+      } finally { get("password").value = ""; }
+    });
+  });
+  for (const id of ["register","reset"]) {
+    get(id).addEventListener("click", () => {
+      if (!get("email").reportValidity()) return;
+      task(async () => {
+        const data = await api(id, {email:get("email").value});
+        notify(data.message || "Проверьте электронную почту.");
+      });
+    });
+  }
+} else {
+  const states = {"pending":"Ожидает подтверждения","credited":"Зачислен","canceled":"Отменён","refunded":"Возврат"};
+  const date = value => {
+    if (!value) return "—";
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.valueOf()) ? "—" : parsed.toLocaleString("ru-RU");
+  };
+  const safeOrder = order => order && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(order.order_id);
+  async function refresh() {
+    loaded = false;
+    updateButtons();
+    const [current, history] = await Promise.all([api("me"),api("orders")]);
+    if (!Array.isArray(history.orders)) throw new Error("Не удалось загрузить историю.");
+    profile = current;
+    get("email").textContent = current.email;
+    get("status").textContent = current.payment_review ? "Требуется проверка платежа" : current.active ? "Активна" : "Неактивна";
+    get("until").textContent = date(current.paid_until);
+    get("trial").textContent = date(current.trial_until);
+    get("price").textContent = current.price_rub + " ₽ / " + current.period_days + " дней";
+    get("renew-status").textContent = current.auto_renew ?
+      "Включено. Следующее списание: " + date(current.next_charge_at) :
+      "Выключено. " + (current.saved_payment_method ? "Способ оплаты сохранён." : "Сохранённого способа оплаты нет.");
+    get("renew").textContent = current.auto_renew ? "Отключить автопродление" : "Включить автопродление";
+    get("orders").replaceChildren();
+    for (const order of history.orders) {
+      const row = document.createElement("li");
+      row.textContent = date(order.created_at) + " · " + order.amount + " ₽ · " +
+        (states[order.state] || "Неизвестный статус") + (order.mode === "renew" ? " · Автопродление" : "");
+      get("orders").append(row);
+    }
+    if (!history.orders.length) {
+      const row = document.createElement("li");
+      row.textContent = "Платежей пока нет.";
+      get("orders").append(row);
+    }
+    pending = history.orders.find(order => order.mode === "manual" && order.state === "pending" && safeOrder(order)) || null;
+    if (pending) candidate = null;
+    // A verified terminal status also clears an uncertain local candidate. If the
+    // request failed before reaching the server, keep the same UUID for the retry.
+    if (candidate && history.orders.some(o => o.order_id === candidate.order_id && o.state !== "pending")) candidate = null;
+    get("payment-note").textContent = pending ?
+      "Имеется незавершённый платёж. Сначала проверьте его или вернитесь к той же оплате." :
+      "Оплата проходит на защищённой странице платёжного сервиса.";
+    get("pay").textContent = pending ? "Продолжить прежнюю оплату" : "Перейти к оплате";
+    if (pending || candidate) get("save-method").checked = !!(pending || candidate).save_payment_method;
+    loaded = true;
+    updateButtons();
+  }
+  get("pay").addEventListener("click", () => task(async () => {
+    await refresh();
+    const order = pending || candidate || {
+      order_id:crypto.randomUUID(), save_payment_method:get("save-method").checked
+    };
+    candidate = order;
+    let data;
+    try {
+      data = await api("checkout", {order_id:order.order_id, save_payment_method:!!order.save_payment_method});
+    } catch (error) {
+      // Recover a server-created order after a lost response or competing tab.
+      // Keep the candidate if the refresh also fails.
+      try { await refresh(); } catch (_) {}
+      throw error;
+    }
+    if (data.state === "pending") {
+      const target = new URL(data.confirmation_url);
+      if (target.protocol !== "https:" || !["yookassa.ru","yoomoney.ru"].includes(target.hostname)
+          || target.username || target.password || (target.port && target.port !== "443"))
+        throw new Error("Получен недопустимый адрес оплаты.");
+      location.assign(target.href);
+    } else {
+      candidate = null;
+      await refresh();
+      notify("Статус платежа обновлён.");
+    }
+  }));
+  get("reconcile").addEventListener("click", () => task(async () => {
+    if (!pending) return;
+    await api("checkout/" + pending.order_id + "/reconcile", {});
+    await refresh();
+    notify("Статус платежа проверен.");
+  }));
+  get("renew").addEventListener("click", () => task(async () => {
+    const enabled = !profile.auto_renew;
+    if (enabled && !window.confirm("Включить автоматическое списание " + profile.price_rub +
+        " ₽ каждые " + profile.period_days + " дней? Первое списание не ранее " + date(profile.paid_until) + "."))
+      { notify("Автопродление не изменено."); return; }
+    await api("autorenew", enabled ? {enabled, amount:profile.price_rub, period_days:profile.period_days,
+        paid_until:profile.paid_until} : {enabled});
+    await refresh();
+    notify("Автопродление обновлено.");
+  }));
+  get("logout").addEventListener("click", () => task(async () => {
+    await api("logout", {});
+    location.replace("/account");
+  }));
+  task(async () => { await refresh(); notify(""); });
+}

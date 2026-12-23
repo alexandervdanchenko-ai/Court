@@ -214,6 +214,10 @@ class CheckoutRateLimit(ValueError):
     """Too many new personal checkout orders."""
 
 
+class CheckoutPending(ValueError):
+    """An unresolved personal browser payment already exists."""
+
+
 class Storage:
     def __init__(self, path):
         self.path = Path(path).absolute() if str(path) != ":memory:" else Path(path)
@@ -691,7 +695,7 @@ class Storage:
 
     def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
                              mode="manual", save_method=False, method_fingerprint="", now=None,
-                             personal_limit=False):
+                             personal_limit=False, browser_single_pending=False):
         """Сохранить неизменяемые условия до запроса к платёжной системе."""
         try:
             price = Decimal(str(amount))
@@ -709,6 +713,11 @@ class Storage:
             if personal_limit and not self.payment_order(order_id):
                 if mode != "manual" or not self.is_personal_firm(firm_id):
                     raise ValueError("Личный заказ недоступен.")
+                if browser_single_pending and self.conn.execute(
+                        "SELECT 1 FROM payment_orders WHERE firm_id=? AND mode='manual' "
+                        "AND credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
+                        "AND refunded_amount='0.00' LIMIT 1", (firm_id,)).fetchone():
+                    raise CheckoutPending("Сначала завершите прежний платёж.")
                 # Проверка и INSERT в одной write-транзакции, также между
                 # WSGI workers. Повтор существующего ID не создаёт новый заказ.
                 count = self.conn.execute(

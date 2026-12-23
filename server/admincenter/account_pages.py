@@ -9,11 +9,25 @@ _TEMPLATE = """<!doctype html>
 <form id="challenge"><label for="password">Новый пароль</label>
 <input id="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
 <button id="submit" type="submit">Сохранить пароль</button></form>
-<p id="message" role="status" aria-live="polite"></p><noscript>Для подтверждения необходим JavaScript.</noscript>
+<p id="message" role="status" aria-live="polite"></p><p><a href="/account">Личный кабинет</a></p><noscript>Для подтверждения необходим JavaScript.</noscript>
 </main><script src="/static/account_challenge.js" defer></script></body></html>"""
 
 
 def register_account_pages(app):
+    from .web_auth import browser_token, csrf_for
+
+    @app.get("/account")
+    def cabinet_page():
+        raw = browser_token()
+        csrf = csrf_for(raw) if raw and app.config["ACCOUNTS"].session(raw) else ""
+        response = make_response(render_template_string(_CABINET, csrf=csrf))
+        response.headers.update({
+            "Cache-Control":"no-store", "Referrer-Policy":"no-referrer",
+            "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+            "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY",
+        })
+        return response
+
     def page(title):
         response = make_response(render_template_string(_TEMPLATE, title=title))
         response.headers.update({
@@ -30,3 +44,40 @@ def register_account_pages(app):
     @app.get("/account/reset")
     def reset_page():
         return page("Восстановление пароля")
+
+_CABINET = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+{% if csrf %}<meta name="court-csrf" content="{{ csrf }}">{% endif %}
+<title>Личный кабинет | CourtMonitor</title><link rel="stylesheet" href="/static/account.css"></head>
+<body><main class="shell"><div class="brand">CourtMonitor</div>
+<h1>Личный кабинет</h1>
+<p id="message" role="status" aria-live="polite"></p>
+{% if csrf %}
+<section id="cabinet" aria-label="Подписка">
+<div class="card"><h2>Личная подписка</h2><p id="email"></p>
+<dl><dt>Статус</dt><dd id="status">Загрузка...</dd>
+<dt>Действует до</dt><dd id="until"></dd>
+<dt>Пробный период до</dt><dd id="trial"></dd>
+<dt>Стоимость продления</dt><dd id="price"></dd>
+<dt>Количество дел</dt><dd>Без ограничений</dd></dl>
+<label class="check"><input id="save-method" type="checkbox"> Разрешить провайдеру сохранить способ оплаты для будущего автопродления</label>
+<p id="payment-note"></p>
+<button type="button" id="pay" disabled>Перейти к оплате</button>
+<button type="button" id="reconcile" disabled>Проверить оплату</button></div>
+<div class="card"><h2>Автопродление</h2><p id="renew-status"></p>
+<button type="button" id="renew" disabled>Изменить автопродление</button></div>
+<div class="card"><h2>История платежей</h2><ul id="orders" aria-label="Заказы"></ul></div>
+<button type="button" id="logout">Выйти</button>
+</section>
+{% else %}
+<p>Войдите по электронной почте и паролю или запросите письмо для регистрации.</p>
+<form id="login"><label for="email">Электронная почта</label>
+<input id="email" type="email" autocomplete="username" required maxlength="254">
+<label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" maxlength="128" required>
+<button type="submit" id="enter">Войти</button>
+</form>
+<button type="button" id="register">Регистрация</button>
+<button type="button" id="reset">Забыли пароль?</button>
+{% endif %}
+<noscript>Для личного кабинета необходим JavaScript.</noscript>
+</main><script src="/static/account_cabinet.js" defer></script></body></html>"""

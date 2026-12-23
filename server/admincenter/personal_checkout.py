@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 import requests
 from flask import jsonify, request
 
-from .storage import Storage, CheckoutRateLimit
+from .storage import Storage, CheckoutRateLimit, CheckoutPending
+from .web_auth import authenticated_token
 from .reconciliation import reconcile_known_order
 from .yookassa import YooKassaFetchError
 
@@ -29,10 +30,7 @@ def _https_url(value):
 
 def register_personal_checkout(app, service, payment_details):
     def account():
-        header = request.headers.get("Authorization", "")
-        if not header.startswith("Bearer ") or len(header) > 100:
-            return None
-        return service.session(header[7:])
+        return service.session(authenticated_token())
 
     def fail(message, code):
         return jsonify({"error": message}), code
@@ -86,7 +84,8 @@ def register_personal_checkout(app, service, payment_details):
                 if not details["payment_available"]:
                     return fail("Оплата временно недоступна.", 503)
                 order = st.create_payment_order(order_id, firm["id"], shop_id, details["price"],
-                                                details["period_days"], save_method=save_method, personal_limit=True)
+                                                details["period_days"], save_method=save_method, personal_limit=True,
+                                                browser_single_pending="Authorization" not in request.headers)
             # Ограничиваем и повторный запрос к провайдеру с тем же заказом.
             if not service._reserve("checkout:account:" + str(owner["id"]), 12):
                 return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
@@ -107,6 +106,8 @@ def register_personal_checkout(app, service, payment_details):
             target = confirmation.get("confirmation_url") if isinstance(confirmation, dict) else None
             if _https_url(target).hostname not in ("yookassa.ru", "yoomoney.ru"):
                 raise ValueError("Untrusted checkout host")
+        except CheckoutPending:
+            return fail("Сначала завершите прежний платёж. Обновите кабинет.", 409)
         except CheckoutRateLimit:
             return jsonify({"error": "Слишком много новых заказов. Повторите позже."}), 429, {"Retry-After": "3600"}
         except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
@@ -128,8 +129,22 @@ def register_personal_checkout(app, service, payment_details):
                  "credited" if order["credited_until"] else
                  "canceled" if order["provider_status"] == "canceled" else "pending")
         return {"order_id": order["order_id"], "state": state, "amount": order["amount"],
+                "created_at": order["created_at"], "save_payment_method": bool(order["save_method"]), "mode": order["mode"],
                 "currency": order["currency"], "period_days": order["period_days"],
                 "refunded_amount": order["refunded_amount"]}
+
+    @app.get("/api/account/orders")
+    def orders():
+        owner = account()
+        if not owner:
+            return fail("Требуется вход.", 401)
+        # Always include unresolved manual orders first, even if older than history.
+        rows = service.st.conn.execute(
+            "SELECT * FROM payment_orders WHERE firm_id=? "
+            "ORDER BY CASE WHEN mode='manual' AND credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
+            "AND refunded_amount='0.00' THEN 0 ELSE 1 END, created_at DESC LIMIT 50",
+            (owner["firm_id"],)).fetchall()
+        return jsonify({"orders": [order_view(row) for row in rows]})
 
     @app.post("/api/account/checkout/<order_id>/reconcile")
     def personal_checkout_reconcile(order_id):
@@ -150,5 +165,9 @@ def register_personal_checkout(app, service, payment_details):
     @app.get("/account/payment-return")
     def personal_payment_return():
         # Return from hosted checkout is never proof of payment.
-        return ("Вернитесь в личный кабинет CourtMonitor, чтобы проверить статус оплаты.", 200,
-                {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"})
+        return ('<!doctype html><html lang="ru"><meta charset="utf-8"><title>CourtMonitor</title>'
+                '<p>Вернитесь в личный кабинет CourtMonitor, чтобы сверить статус оплаты.</p>'
+                '<a href="/account">Открыть личный кабинет</a></html>', 200,
+                {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+                 "Referrer-Policy": "no-referrer", "Content-Security-Policy":
+                 "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
