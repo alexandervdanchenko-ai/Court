@@ -20,6 +20,7 @@ REQUIRED = {
     "androidEd25519VerifiesSharedLicenseAndRoleAndRejectsTampering",
     "activationScreenRejectsInvalidCodeWithoutPersistingSecrets",
     "pairedScreenResetRotatesNodeAfterExplicitConfirmation",
+    "wifiOnlyPairingDoesNotExposeRelaySyncControl",
 }
 
 cases = []

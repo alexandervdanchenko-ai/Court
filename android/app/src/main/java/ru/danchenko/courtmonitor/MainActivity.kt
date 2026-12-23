@@ -22,14 +22,16 @@ import androidx.core.view.updatePadding
 import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import ru.danchenko.courtmonitor.core.ChannelErrorKind
 import ru.danchenko.courtmonitor.core.ChannelException
 import ru.danchenko.courtmonitor.core.CoreException
 import ru.danchenko.courtmonitor.core.LicenseLockMode
 import ru.danchenko.courtmonitor.core.PairInfo
 import ru.danchenko.courtmonitor.core.PairingState
 import ru.danchenko.courtmonitor.core.RelayActivationFlow
+import ru.danchenko.courtmonitor.core.SyncPass
 
-/** Реальный relay activation/refresh и подтверждаемый reset; QR-сканер и реестр здесь не имитируются. */
+/** Реальные activation/refresh/sync и подтверждаемый reset; QR-сканер и реестр здесь не имитируются. */
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -41,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var pairInput: EditText
     private lateinit var activateButton: Button
     private lateinit var refreshButton: Button
+    private lateinit var syncButton: Button
     private lateinit var resetButton: Button
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
@@ -111,6 +114,10 @@ class MainActivity : Activity() {
         })
         refreshButton = button(R.id.refresh_button, R.string.refresh_access, ::refreshAccess)
         pairedGroup.addView(refreshButton, matchWrap(top = 8))
+        syncButton = button(R.id.sync_button, R.string.sync_relay, ::syncRelay).apply {
+            visibility = View.GONE
+        }
+        pairedGroup.addView(syncButton, matchWrap(top = 8))
         resetButton = button(R.id.reset_button, R.string.new_pairing, ::confirmReset)
         pairedGroup.addView(resetButton, matchWrap(top = 8))
         content.addView(pairedGroup, matchWrap())
@@ -162,12 +169,21 @@ class MainActivity : Activity() {
             return
         }
         pairInput.text.clear()
-        runStateTask({ flow.activate(pair) }, ::renderState)
+        runTask({ flow.activate(pair) }, ::renderState)
     }
 
     private fun refreshAccess() {
         if (busy) return
-        runStateTask(flow::refresh, ::renderState)
+        runTask(flow::refresh, ::renderState)
+    }
+
+    private fun syncRelay() {
+        if (busy) return
+        runTask({
+            val state = store.load() ?: throw ChannelException(ChannelErrorKind.UNAUTHORIZED)
+            if (state.relay == null) throw ChannelException(ChannelErrorKind.UNAUTHORIZED)
+            AndroidSyncRuntimeFactory.create(this, store, state).relay()
+        }, ::renderSyncPass)
     }
 
     private fun confirmReset() {
@@ -177,7 +193,7 @@ class MainActivity : Activity() {
             .setMessage(R.string.reset_message)
             .setNegativeButton(R.string.cancel) { dialog, _ -> dialog.dismiss() }
             .setPositiveButton(R.string.reset_confirm) { _, _ ->
-                runStateTask(store::reset) { state ->
+                runTask(store::reset) { state ->
                     renderState(state)
                     showStatus(R.string.reset_complete, false)
                 }
@@ -186,17 +202,17 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Один worker исключает одновременные activate/refresh/reset; сеть никогда не выполняется на UI-потоке. */
-    private fun runStateTask(task: () -> PairingState, onSuccess: (PairingState) -> Unit) {
+    /** Один worker исключает одновременные activate/refresh/sync/reset; сеть никогда не выполняется на UI-потоке. */
+    private fun <T> runTask(task: () -> T, onSuccess: (T) -> Unit) {
         setBusy(true)
         try {
             worker.execute {
                 try {
-                    val state = task()
+                    val result = task()
                     mainHandler.post {
                         if (destroyed) return@post
                         setBusy(false)
-                        onSuccess(state)
+                        onSuccess(result)
                     }
                 } catch (error: Exception) {
                     mainHandler.post {
@@ -217,6 +233,7 @@ class MainActivity : Activity() {
     private fun renderState(state: PairingState) {
         activationGroup.visibility = if (state.isPaired) View.GONE else View.VISIBLE
         pairedGroup.visibility = if (state.isPaired) View.VISIBLE else View.GONE
+        syncButton.visibility = if (state.isPaired && state.relay != null) View.VISIBLE else View.GONE
         if (!state.isPaired) return
 
         val now = Instant.now()
@@ -233,11 +250,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderSyncPass(pass: SyncPass) {
+        val current = pass.current
+        val message = StringBuilder(
+            if (current == null) getString(R.string.sync_no_snapshot)
+            else getString(R.string.sync_complete, current.snapshot.cases.size),
+        )
+        if (pass.applied) {
+            message.append(' ').append(getString(R.string.sync_applied))
+        }
+        if (pass.sent) {
+            message.append(' ').append(getString(R.string.sync_sent))
+        }
+        showStatus(message.toString(), false)
+    }
+
     private fun setBusy(value: Boolean) {
         busy = value
         pairInput.isEnabled = !value
         activateButton.isEnabled = !value
         refreshButton.isEnabled = !value
+        syncButton.isEnabled = !value
         resetButton.isEnabled = !value
         progress.visibility = if (value) View.VISIBLE else View.GONE
         if (value) showStatus(R.string.operation_running, false)

@@ -336,8 +336,8 @@ def test_android_activation_ui_uses_real_flow_and_protects_pair_code():
     assert "relay activation explicitly drops wifi one time code and rejects non relay pairs" in tests
     for marker in (
         "Executors.newSingleThreadExecutor()", "PairInfo.parse(raw).forRelayActivation()",
-        "runStateTask({ flow.activate(pair) }, ::renderState)", "runStateTask(flow::refresh, ::renderState)",
-        "runStateTask(store::reset)", "AlertDialog.Builder(this)", "View.IMPORTANT_FOR_AUTOFILL_NO",
+        "runTask({ flow.activate(pair) }, ::renderState)", "runTask(flow::refresh, ::renderState)",
+        "runTask(store::reset)", "private fun <T> runTask", "AlertDialog.Builder(this)", "View.IMPORTANT_FOR_AUTOFILL_NO",
         "isSaveEnabled = false", "pairInput.text.clear()", "state.access(now)",
         "worker.shutdownNow()", "if (destroyed) return@post",
     ):
@@ -349,6 +349,48 @@ def test_android_activation_ui_uses_real_flow_and_protects_pair_code():
         "pairedScreenResetRotatesNodeAfterExplicitConfirmation",
     ):
         assert test_name in instrumented and test_name in verifier
+
+
+def test_android_sync_runtime_binds_pairing_per_node_stores_and_manual_relay():
+    runtime = (CORE / "SyncRuntime.kt").read_text(encoding="utf-8")
+    android_runtime = (APP / "AndroidSyncRuntime.kt").read_text(encoding="utf-8")
+    activity = (APP / "MainActivity.kt").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+    verifier = (ANDROID / "tools" / "verify_instrumented_tests.py").read_text(encoding="utf-8")
+
+    for marker in (
+        "class SyncRuntime", "if (!expected.isPaired || outbox.nodeId != expected.nodeId)",
+        "current.samePairing(expected)", "SignedAccessGate", "fun current(): VerifiedSnapshot?",
+        "fun relay(): SyncPass", "fun wifi(): SyncPass", "ChannelErrorKind.UNAUTHORIZED",
+    ):
+        assert marker in runtime
+    for marker in (
+        "AndroidSyncStoreFactory.outbox(app, state.nodeId)",
+        "AndroidSyncStoreFactory.progress(app, state.nodeId, key)",
+        "AndroidSyncStoreFactory.pending(app, state.nodeId, key)",
+        "if (state.relay == null) null else RelayClient(state)",
+        "if (state.wifi == null) null else WifiChannel(state)",
+    ):
+        assert marker in android_runtime
+    for marker in (
+        "AndroidSyncRuntimeFactory.create(this, store, state).relay()",
+        "syncButton.isEnabled = !value", "state.isPaired && state.relay != null",
+        "current.snapshot.cases.size", "private fun <T> runTask",
+    ):
+        assert marker in activity
+    assert "runStateTask" not in activity
+    for test_name in (
+        "relay runtime applies persists restores and sends one frozen packet",
+        "failed ack retains frozen packet for restored runtime retry",
+        "reset and re-pairing invalidate old runtime before network and preserve packet",
+        "missing channel unpaired state and mismatched node fail closed",
+    ):
+        assert test_name in tests
+    assert "wifiOnlyPairingDoesNotExposeRelaySyncControl" in instrumented
+    assert "wifiOnlyPairingDoesNotExposeRelaySyncControl" in verifier
 
 
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():

@@ -11,8 +11,13 @@
     <string name="paired_access_refresh">Подключение сохранено. Обновите подписанные лицензию и роль перед началом работы.</string>
     <string name="paired_license_soft">Подписка заблокирована. Синхронизация запрещена; смена канала не обходит блокировку.</string>
     <string name="paired_license_hard">Лицензия заблокирована. Просмотр и синхронизация запрещены.</string>
-    <string name="registry_not_connected">Реестр дел и QR-сканер будут подключены следующими этапами. Этот экран не имитирует их работу.</string>
+    <string name="registry_not_connected">Доступна ручная синхронизация через интернет. Реестр дел, его редактирование и QR-сканер будут подключены следующими этапами.</string>
     <string name="refresh_access">Обновить лицензию и роль</string>
+    <string name="sync_relay">Синхронизировать через интернет</string>
+    <string name="sync_complete">Синхронизация через интернет завершена. Дел в проверенном снимке: %1$d.</string>
+    <string name="sync_no_snapshot">Синхронизация через интернет завершена. Проверенный снимок ещё не получен.</string>
+    <string name="sync_applied">Новый снимок применён.</string>
+    <string name="sync_sent">Локальный пакет отправлен.</string>
     <string name="new_pairing">Новое подключение</string>
     <string name="reset_title">Сбросить текущее подключение?</string>
     <string name="reset_message">Pairing и доступ будут сброшены, а узел получит новый идентификатор. Старые зашифрованные очереди и состояния не удаляются и не переносятся. Для продолжения потребуется код подключения.</string>
