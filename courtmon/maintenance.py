@@ -212,6 +212,9 @@ def _restore_record(owner):
 
 def stage_restore(path, source, token):
     """Only the drained maintenance worker can publish a commercial restore."""
+    from .pilot_integrations import active, notice
+    if active():
+        raise MaintenanceBusy(notice("Восстановление резервной копии"))
     from . import backup
     require(path, token)
     marker, owner = _restore_files()

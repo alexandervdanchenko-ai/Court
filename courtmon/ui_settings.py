@@ -546,13 +546,18 @@ class SettingsTab(QWidget):
         # --- резервные копии ---
         from . import backup
         g7 = QGroupBox("Резервные копии базы"); f7 = QFormLayout(g7)
-        self.backup_dir = QLineEdit(db.get_setting("backup_dir", "") or str(backup.backup_dir(db)))
+        self.backup_dir = QLineEdit(str(backup.backup_dir(db)) if pilot_active() else
+                                    db.get_setting("backup_dir", "") or str(backup.backup_dir(db)))
+        if pilot_active():
+            self.backup_dir.setReadOnly(True)
+            self.backup_dir.setToolTip(pilot_notice("Смена папки резервных копий"))
         bdb = QPushButton("Обзор…"); bdb.clicked.connect(self.browse_backup_dir)
         bdh = QHBoxLayout(); bdh.addWidget(self.backup_dir); bdh.addWidget(bdb)
         f7.addRow("Папка для копий:", bdh)
         f7.addRow("", QLabel(f"Копия делается автоматически раз в сутки (при запуске программы и далее ежедневно); "
-                             f"хранятся {backup.KEEP} последних копий. Для защиты от поломки диска укажите папку "
-                             "в OneDrive — копии будут уходить в облако."))
+                             f"хранятся {backup.KEEP} последних копий. " +
+                             ("В локальном пилоте копии остаются в собственной рабочей папке."
+                              if pilot_active() else "Для защиты от поломки диска укажите папку в OneDrive — копии будут уходить в облако.")))
         kb = QHBoxLayout()
         b_now = QPushButton("Сделать копию сейчас"); b_now.clicked.connect(lambda: (self.svc.backup_now(), self._backup_info()))
         b_res = QPushButton("Восстановить из копии…"); b_res.clicked.connect(self.restore_backup)
@@ -1312,6 +1317,9 @@ class SettingsTab(QWidget):
             w.restart_app()
 
     def browse_backup_dir(self):
+        if pilot_active():
+            QMessageBox.information(self, "Локальный пилот", pilot_notice("Смена папки резервных копий"))
+            return
         from PySide6.QtWidgets import QFileDialog
         d = QFileDialog.getExistingDirectory(self, "Папка для резервных копий", self.backup_dir.text())
         if d:
@@ -1320,6 +1328,9 @@ class SettingsTab(QWidget):
             self._backup_info()
 
     def restore_backup(self):
+        if pilot_active():
+            QMessageBox.information(self, "Локальный пилот", pilot_notice("Восстановление резервной копии"))
+            return
         from pathlib import Path
         from PySide6.QtWidgets import QFileDialog
         from . import backup
@@ -1806,7 +1817,7 @@ class SettingsTab(QWidget):
         self.db.set_setting("browser_engine", self.browser_engine.currentData())
         from . import cdp as _cdp
         _cdp.set_engine(self.browser_engine.currentData())
-        if self.backup_dir.text().strip():
+        if not pilot_active() and self.backup_dir.text().strip():
             self.db.set_setting("backup_dir", self.backup_dir.text().strip())
         self._cal_save()
         self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")

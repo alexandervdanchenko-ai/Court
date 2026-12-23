@@ -19,7 +19,30 @@ PREFIX = "court_monitor_"
 MARKER = "restore_pending.txt"
 
 
+def _pilot_backup_root() -> Path:
+    from .paths import ProfilePathError
+    p = app_dir() / "Резервные копии"
+    if p.resolve() != p.absolute():
+        raise ProfilePathError("Папка резервных копий локального пилота должна быть отдельной, без ссылок.")
+    return p
+
+
+def _check_pilot_backup_folder(folder):
+    from .pilot_integrations import active
+    if active():
+        from .paths import ProfilePathError
+        expected = _pilot_backup_root()
+        candidate = Path(folder)
+        if candidate.absolute() != expected.absolute() or candidate.resolve() != expected.resolve():
+            raise ProfilePathError("Резервные копии локального пилота сохраняются только в его рабочей папке.")
+
+
 def backup_dir(db=None) -> Path:
+    from .pilot_integrations import active
+    if active():
+        p = _pilot_backup_root()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     custom = (db.get_setting("backup_dir", "") if db is not None else "") or ""
     p = Path(custom) if custom.strip() else app_dir() / "Резервные копии"
     try:
@@ -32,6 +55,7 @@ def backup_dir(db=None) -> Path:
 
 def list_backups(folder: Path):
     """Копии, новые сверху: [(путь, время создания)]."""
+    _check_pilot_backup_folder(folder)
     out = []
     for f in folder.glob(PREFIX + "*.db"):
         out.append((f, datetime.fromtimestamp(f.stat().st_mtime)))
@@ -98,7 +122,14 @@ def _save_snapshot(src, folder: Path, note="", keep=KEEP):
 
 
 def make_backup(folder: Path, source: Path = None, note: str = "", keep: int = KEEP) -> Path:
+    from .pilot_integrations import active
     source = Path(source or db_path())
+    _check_pilot_backup_folder(folder)
+    if active():
+        from .paths import ProfilePathError
+        expected = db_path()
+        if source.absolute() != expected.absolute() or source.resolve() != expected.resolve():
+            raise ProfilePathError("Копировать можно только базу локального пилота.")
     src = _connect_existing(source)
     try:
         return _save_snapshot(src, folder, note, keep)
@@ -118,6 +149,9 @@ def prune(folder: Path, keep: int = KEEP):
 
 def check_backup(path: Path) -> str:
     """Verify integrity and compatible application schema; never creates a missing database."""
+    from .pilot_integrations import active, notice
+    if active():
+        return notice("Восстановление резервной копии")
     try:
         con = _connect_existing(path)
         try:
@@ -151,6 +185,9 @@ def _write_marker(marker, value):
 
 
 def request_restore(path: Path):
+    from .pilot_integrations import active, notice
+    if active():
+        raise RuntimeError(notice("Восстановление резервной копии"))
     path = Path(path).resolve()
     if "\n" in str(path) or "\r" in str(path):
         raise ValueError("недопустимое имя файла")
@@ -303,6 +340,9 @@ def apply_pending_restore(expected_source=None):
     A crash after the in-progress marker is written is never retried
     automatically: inspect the recovery copy and request a new restore.
     """
+    from .pilot_integrations import active, notice
+    if active():
+        return notice("Восстановление резервной копии")
     marker = app_dir() / MARKER
     if not marker.exists():
         return ""
