@@ -44,6 +44,7 @@ internal class PersonalCalendarPanel(
     private val store:()->EncryptedPersonalCalendarStore,
     private val active:()->Boolean,
     private val imported:()->CalendarImportedView = {CalendarImportedView(emptyList(),"Нет доступного снимка судебных заседаний.")},
+    private val openImported:(PersonalReaderCase)->Unit={},
 ) {
     private val ui=CourtUi(activity)
     private val zone=ZoneId.of("Europe/Moscow")
@@ -130,7 +131,7 @@ internal class PersonalCalendarPanel(
         }catch(_:Exception){busy=false;status="Локальное хранилище недоступно.";render()}
     }
 
-    private data class Row(val text:String,val heading:Boolean=false,val record:PersonalCalendarRecord?=null)
+    private data class Row(val text:String,val heading:Boolean=false,val record:PersonalCalendarRecord?=null,val importedCase:PersonalReaderCase?=null)
     private fun render(preserveScroll:Boolean=false){
         if(!opened||!active()){root.removeAllViews();return}
         val first=if(preserveScroll)shownList?.firstVisiblePosition ?: 0 else 0
@@ -235,7 +236,7 @@ internal class PersonalCalendarPanel(
         judicial.forEach{day->
             rows.add(Row(CalendarAgenda.dateLabel(day.date),true))
             day.entries.forEach{e->rows.add(Row(listOf(e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName)
-                .filter{it.isNotBlank()}.joinToString("\n")))}
+                .filter{it.isNotBlank()}.joinToString("\n"),importedCase=e.case))}
         }
         val list=ListView(activity).apply{
             setBackgroundColor(ui.surface)
@@ -247,19 +248,22 @@ internal class PersonalCalendarPanel(
                 override fun getCount()=rows.size
                 override fun getItem(position:Int)=rows[position]
                 override fun getItemId(position:Int)=position.toLong()
-                override fun isEnabled(position:Int)=!busy&&rows[position].record!=null
+                override fun isEnabled(position:Int)=!busy&&(rows[position].record!=null || rows[position].importedCase!=null)
                 override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
                     val r=rows[position]
                     return (convertView as? TextView ?: text("")).apply{
                         text=r.text;textSize=if(r.heading)13f else 15f
                         typeface=ui.font(r.heading)
-                        minimumHeight=if(r.record!=null)dp(48) else 0
+                        minimumHeight=if(r.record!=null || r.importedCase!=null)dp(48) else 0
                         setTextColor(when{r.heading->ui.muted;r.text.startsWith("Срок задачи")->ui.warning;else->ui.ink})
                         setBackgroundColor(if(r.heading)ui.raised else ui.surface)
                     }
                 }
             }
-            setOnItemClickListener{_,_,position,_->if(!busy&&opened&&active())(getItemAtPosition(position) as? Row)?.record?.let(::edit)}
+            setOnItemClickListener{_,_,position,_->if(!busy&&opened&&active()){
+                val row=getItemAtPosition(position) as? Row
+                row?.record?.let(::edit) ?: row?.importedCase?.let(openImported)
+            }}
         }
         shownList=list
         root.addView(list,LinearLayout.LayoutParams(-1,0,1f))

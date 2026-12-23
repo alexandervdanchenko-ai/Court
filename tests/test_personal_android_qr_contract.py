@@ -41,7 +41,8 @@ def test_local_pairing_visible_without_remote_origin_and_requires_confirmation()
     confirm=a.split("private fun confirmPair",1)[1].split("private fun pair(",1)[0]
     assert confirm.index("PersonalReaderPair.parse(")<confirm.index('setPositiveButton("Подключить")')
     assert "candidate.origin.host" in confirm and "candidate.isLan" in confirm
-    assert "if(isActive())pair(code)" in confirm
+    assert "if(isActive())pair(code,detailChoice?.isChecked==true)" in confirm
+    assert "isChecked=false" in confirm
     assert "pairingDialog?.dismiss()" in a
     assert "PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor)" in a
     assert "localOnly=result.localOnly" in a

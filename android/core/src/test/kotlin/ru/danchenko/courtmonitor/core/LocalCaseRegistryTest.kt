@@ -183,4 +183,21 @@ class LocalCaseRegistryTest {
         assertEquals(1100,imported.active().size)
         assertEquals(1100,store.load()!!.active().size)
     }
+    @Test fun explicitlyImportedDetailsRetainOwnTimestampAndTombstoneClearsThem(){
+        val details=PersonalCaseDetails("conversation","2027-01-20","10:00","SYN_ROOM",listOf("SYN_P"),listOf("SYN_D"),true)
+        var state=LocalCaseRegistry.create().importSelected(binding,snap(pc().copy(details=details)),setOf(ref),true,now)
+        val row=state.active().single();assertEquals(details,row.pc!!.publicDetails);assertEquals(now,row.pc!!.publicDetailsGenerated)
+        state=state.refreshImported(binding,snap(time=now+1),now+1)
+        val refreshed=state.active().single();assertEquals(details,refreshed.pc!!.publicDetails);assertEquals(now,refreshed.pc!!.publicDetailsGenerated)
+        assertNull(state.monitorCandidate(row.id)!!.details)
+        state=state.refreshImported(binding,snap(pc().copy(nextHearing="2027-01-25 11:00"),time=now+2),now+2)
+        val rescheduled=state.active().single()
+        assertNull(rescheduled.pc!!.publicDetails!!.hearingDate);assertNull(rescheduled.pc!!.publicDetails!!.hearingTime)
+        assertEquals("unknown",rescheduled.pc!!.publicDetails!!.hearingType);assertEquals("",rescheduled.pc!!.publicDetails!!.room)
+        assertEquals(listOf("SYN_P"),rescheduled.pc!!.publicDetails!!.plaintiffs)
+        assertEquals(now,rescheduled.pc!!.publicDetailsGenerated)
+        state=state.delete(row.id,rescheduled.revision,true,now+3)
+        assertNull(state.entries.single().pc!!.publicDetails);assertNull(state.entries.single().pc!!.publicDetailsGenerated)
+    }
+
 }

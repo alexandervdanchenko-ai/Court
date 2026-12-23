@@ -87,4 +87,4 @@ def test_default_is_explicit_light_and_menu_keeps_actions():
     assert 'ui.menu(modeButton,modes.map' in calendar
     assert 'CourtUi.MenuOption(1,"Сегодня")' in calendar and 'CourtUi.MenuOption(2,"Обновить"' in calendar
     assert 'button("Добавить",CourtUi.Action.PRIMARY)' in calendar
-    assert 'minimumHeight=if(r.record!=null)dp(48)' in calendar
+    assert 'minimumHeight=if(r.record!=null || r.importedCase!=null)dp(48)' in calendar

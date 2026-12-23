@@ -38,6 +38,32 @@ object PublicMonitorLink {
             if(allowed)"https://"+host+path+(query?.let{"?"+it}?:"") else null
         }catch(_:Exception){null}
     }
+    /** Manual paste only. Search context on a verified Moscow court detail
+     * path is unnecessary and may contain a participant name. Never store it.
+     * Sync validator remains strict and all app fetches use canonical HTTPS. */
+    fun fromUserInput(raw:String?):String? {
+        val input=raw?.trim()?.takeIf{it.length in 1..4096} ?: return null
+        if(input.any{it.code<32 || it.code==127 || it=='\\'})return null
+        return try{
+            val uri=URI(input)
+            val host=uri.host?.lowercase(java.util.Locale.ROOT) ?: return null
+            if(uri.scheme?.lowercase(java.util.Locale.ROOT) !in setOf("http","https") || uri.userInfo!=null || uri.port!=-1 ||
+                uri.fragment!=null || uri.rawAuthority?.lowercase(java.util.Locale.ROOT)!=host)return null
+            val path=uri.rawPath ?: return null
+            val query=uri.rawQuery
+            val base="https://"+host+path
+            if(host in setOf("mos-gorsud.ru","www.mos-gorsud.ru") && query!=null){
+                if(!mgPath.matches(path))return null
+                val keys=mutableSetOf<String>()
+                val accepted=setOf("participant","courtAlias","caseNumber","back")
+                for(field in query.split('&')){
+                    val parts=field.split('=',limit=2)
+                    if(parts.size!=2 || parts[0] !in accepted || !keys.add(parts[0]))return null
+                }
+                safeUrl(base)
+            }else safeUrl(base+(query?.let{"?"+it}?:""))
+        }catch(_:Exception){null}
+    }
     private fun sudrfQuery(raw:String?):Boolean {
         if(raw==null)return false
         val values=mutableMapOf<String,String>()

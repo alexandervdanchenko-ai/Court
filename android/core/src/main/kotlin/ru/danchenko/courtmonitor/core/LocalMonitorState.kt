@@ -43,7 +43,9 @@ data class LocalMonitorState(
         require(cases.all(PublicMonitorLink::eligible))
         require(cases.map{it.caseRef}.toSet().size==cases.size)
         val old=entries.associateBy{it.case.caseRef}
-        val selected=cases.map{case->
+        val selected=cases.map{source->
+            // Autonomous checks need identity and hearing only, never the synced party list.
+            val case=source.copy(details=null)
             val previous=old[case.caseRef]?.takeIf{same(it.case,case)}
             if(previous!=null && !previous.identityConflict) {
                 if(case!=previous.case && snapshotGenerated>=previous.pcGenerated)previous.copy(case=case,pcGenerated=snapshotGenerated)
@@ -68,7 +70,7 @@ data class LocalMonitorState(
                 next==null || snapshot.generated<entry.pcGenerated -> entry
                 !same(entry.case,next) -> entry.copy(identityConflict=true)
                 entry.identityConflict -> entry
-                else -> entry.copy(case=next,pcGenerated=snapshot.generated)
+                else -> entry.copy(case=next.copy(details=null),pcGenerated=snapshot.generated)
             }
         }).validated()
     }

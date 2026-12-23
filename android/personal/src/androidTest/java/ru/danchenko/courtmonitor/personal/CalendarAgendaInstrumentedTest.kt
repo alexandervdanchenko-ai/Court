@@ -124,4 +124,14 @@ class CalendarAgendaInstrumentedTest {
             }
         }
     }
+    @Test fun v5AuthoritativePublicDateAndMidnightStayExact(){
+        val details=ru.danchenko.courtmonitor.core.PersonalCaseDetails("preliminary","2027-01-15","00:00","SYN_ROOM",listOf("SYN_P"),listOf("SYN_D"),true)
+        val trial=ru.danchenko.courtmonitor.core.PersonalReaderCase("SYN_CASE","SYN_COURT","First","2027-01-14 10:00",details=details)
+        val slot=CalendarAgenda.slot(trial)!!
+        assertEquals(java.time.LocalDate.parse("2027-01-15"),slot.date)
+        assertEquals("00:00",slot.timeLabel());assertEquals(HearingTime.KNOWN,slot.timeState)
+        val missing=CalendarAgenda.slot(trial.copy(details=details.copy(hearingTime=null)))!!
+        assertEquals(HearingTime.NOT_PROVIDED,missing.timeState)
+    }
+
 }

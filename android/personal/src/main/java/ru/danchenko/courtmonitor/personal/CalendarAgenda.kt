@@ -86,6 +86,18 @@ internal object CalendarAgenda {
         return HearingSlot(date,LocalTime.of(hour,minute),HearingTime.KNOWN)
     }
 
+    /** v5 explicitly observed public clock, including an actual 00:00.
+     * Legacy next_hearing continues its conservative missing-clock policy. */
+    fun slot(case:PersonalReaderCase):HearingSlot? {
+        val d=case.details
+        val date=d?.hearingDate ?:return parse(case.nextHearing)
+        return try{
+            val day=LocalDate.parse(date)
+            val time=d.hearingTime?.let{LocalTime.parse(it)}
+            HearingSlot(day,time,if(time==null)HearingTime.NOT_PROVIDED else HearingTime.KNOWN)
+        }catch(_:Exception){null}
+    }
+
     fun dateLabel(day:LocalDate)=day.format(displayDate)
     fun title(slot:HearingSlot)=dateLabel(slot.date)+" · "+slot.timeLabel()
     fun hearingLabel(raw:String):String?=parse(raw)?.let(::title)
@@ -153,7 +165,7 @@ internal class AgendaIndex(cases:List<PersonalReaderCase>) {
     init {
         var malformed=0
         entries=cases.mapNotNull { case ->
-            val slot=CalendarAgenda.parse(case.nextHearing)
+            val slot=CalendarAgenda.slot(case)
             if(slot==null && case.nextHearing.isNotBlank())malformed++
             slot?.let { AgendaEntry(case,it) }
         }.sortedWith(compareBy<AgendaEntry>{it.slot.date}

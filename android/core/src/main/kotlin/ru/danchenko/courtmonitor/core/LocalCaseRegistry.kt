@@ -66,15 +66,19 @@ data class LocalCasePcLink(
     val hearing:String="",
     val identityConflict:Boolean=false,
     val conflictGenerated:Long?=null,
+    val publicDetails:PersonalCaseDetails?=null,
+    val publicDetailsGenerated:Long?=null,
 ) {
     override fun toString()="LocalCasePcLink(redacted)"
     internal fun validated():LocalCasePcLink {
         require(PublicMonitorLink.validRef(binding) && PublicMonitorLink.validRef(caseRef))
         require(registryTime(generated) && safeText(hearing,512))
+        require(if(publicDetails!=null) publicDetailsGenerated!=null && registryTime(publicDetailsGenerated) && publicDetailsGenerated<=generated else publicDetailsGenerated==null)
+        publicDetails?.validated()
         require(if(identityConflict) conflictGenerated!=null && registryTime(conflictGenerated) && conflictGenerated>=generated else conflictGenerated==null)
         return this
     }
-    internal fun tombstone()=copy(hearing="",identityConflict=false,conflictGenerated=null)
+    internal fun tombstone()=copy(hearing="",identityConflict=false,conflictGenerated=null,publicDetails=null,publicDetailsGenerated=null)
 }
 
 @Serializable
@@ -98,7 +102,7 @@ data class LocalCaseRecord(
         pc?.validated()
         if(stage==LocalCaseStage.DELETED) {
             require(fields==null && title.isEmpty() && notes.isEmpty())
-            require(pc==null || (pc.hearing.isEmpty() && !pc.identityConflict))
+            require(pc==null || (pc.hearing.isEmpty() && !pc.identityConflict && pc.publicDetails==null))
         }else {
             val value=requireNotNull(fields).validated()
             require(safeText(title,160) && safeText(notes,8192,true))
@@ -218,7 +222,8 @@ data class LocalCaseRegistry(
     }
 
     private fun link(binding:String,snapshot:PersonalReaderSnapshot,case:PersonalReaderCase)=
-        LocalCasePcLink(binding,requireNotNull(case.caseRef),snapshot.generated,case.nextHearing).validated()
+        LocalCasePcLink(binding,requireNotNull(case.caseRef),snapshot.generated,case.nextHearing,
+            publicDetails=case.details,publicDetailsGenerated=if(case.details!=null)snapshot.generated else null).validated()
 
     /**
      * Caller must provide an authenticated/current, explicitly selected PC snapshot.
@@ -283,10 +288,17 @@ data class LocalCaseRegistry(
                     revision=Math.addExact(old.revision,1),updatedAt=maxOf(now,old.updatedAt))
             } else {
                 val fields=LocalCaseFields.imported(case)
-                val link=link(binding,snapshot,case)
+                val freshLink=link(binding,snapshot,case)
+                // Explicitly imported public facts remain local if a later basic
+                // snapshot omits details; preserve their own observation timestamp.
+                val link=if(freshLink.publicDetails==null && source.publicDetails!=null)
+                    freshLink.copy(publicDetails=if(freshLink.hearing==source.hearing)source.publicDetails else
+                        source.publicDetails.copy(hearingType="unknown",hearingDate=null,hearingTime=null,room=""),
+                        publicDetailsGenerated=source.publicDetailsGenerated) else freshLink
                 val previous=requireNotNull(old.fields)
                 val conflict=publicIdentity(previous.publicUrl)!=publicIdentity(fields.publicUrl) || previous.uid!=fields.uid ||
-                    (snapshot.generated==source.generated && (fields!=previous || link.hearing!=source.hearing))
+                    (snapshot.generated==source.generated && (fields!=previous || link.hearing!=source.hearing ||
+                        (freshLink.publicDetails!=null && source.publicDetails!=null && source.publicDetailsGenerated==snapshot.generated && freshLink.publicDetails!=source.publicDetails)))
                 val candidate=if(conflict)old.copy(pc=source.copy(identityConflict=true,conflictGenerated=snapshot.generated))
                     else old.copy(fields=fields,pc=link)
                 if(candidate==old)old else candidate.copy(revision=Math.addExact(old.revision,1),

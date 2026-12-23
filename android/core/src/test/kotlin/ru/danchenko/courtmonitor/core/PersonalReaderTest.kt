@@ -343,9 +343,9 @@ class PersonalReaderTest {
         })
         val keyRaw=java.net.URLDecoder.decode(code.substringAfter("k=").substringBefore('&'),"UTF-8")
         val key=java.util.Base64.getUrlDecoder().decode(keyRaw)
-        fun make(rows:List<JsonObject>):ByteArray {
+        fun make(rows:List<JsonObject>,version:Int=4):ByteArray {
             val obj=JsonObject(source.toMutableMap().apply{
-                put("v",JsonPrimitive(4)); put("cases",JsonArray(rows))
+                put("v",JsonPrimitive(version)); put("cases",JsonArray(rows))
             })
             val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
             val nonce=ByteArray(12){(it+33).toByte()}
@@ -373,5 +373,40 @@ class PersonalReaderTest {
         denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(valid,valid)),lan,null,now)}
         val invalid=JsonObject(valid.toMutableMap().apply{put("public_url",JsonPrimitive("https://evil.invalid/Card/foo"))})
         denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(invalid)),lan,null,now)}
+        val names=(1..501).map{JsonPrimitive("SYN_PLAINTIFF_$it")}
+        val details=JsonObject(mapOf("hearing_type" to JsonPrimitive("preliminary"),"hearing_date" to JsonPrimitive("2027-01-15"),
+            "hearing_time" to JsonPrimitive("00:00"),"room" to JsonPrimitive("SYN_ROOM"),"plaintiffs" to JsonArray(names),
+            "defendants" to JsonArray(listOf(JsonPrimitive("SYN_DEFENDANT"))),"participants_complete" to JsonPrimitive(true),
+            "plaintiff_total" to JsonPrimitive(501)))
+        fun withDetails(d:JsonObject)=JsonObject(valid.toMutableMap().apply{put("details",d)})
+        val detailed=withDetails(details)
+        val upgraded=PersonalReaderProtocol.decode(make(listOf(detailed,fields),5),lan,null,now,true).snapshot!!
+        val observed=upgraded.cases[0].details!!
+        assertEquals(501,observed.plaintiffs.size);assertEquals(501,observed.plaintiffTotal)
+        assertEquals("00:00",observed.hearingTime);assertEquals("preliminary",observed.hearingType)
+        assertNull(upgraded.cases[1].details);assertFalse(observed.toString().contains("SYN_PLAINTIFF"))
+        assertNull(upgraded.withoutDetails().cases[0].details)
+        denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(detailed),5),lan,null,now)}
+        denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(detailed),5),pair(),null,now,true)}
+        denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(detailed),4),lan,null,now,true)}
+        for(bad in listOf(
+            JsonObject(details.toMutableMap().apply{put("private_note",JsonPrimitive("NEVER"))}),
+            JsonObject(details.toMutableMap().apply{put("hearing_date",JsonPrimitive("2027-02-30"))}),
+            JsonObject(details.toMutableMap().apply{put("hearing_time",JsonPrimitive("24:00"))}),
+            JsonObject(details.toMutableMap().apply{put("plaintiff_total",JsonPrimitive(500))}),
+            JsonObject(details.toMutableMap().apply{put("participants_complete",JsonPrimitive("true"))})
+        ))denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(withDetails(bad)),5),lan,null,now,true)}
+        val attempted=mutableListOf<String?>()
+        val legacy=object:HttpTransport{
+            override fun execute(request:HttpRequest,maxResponseBytes:Int):HttpResponse{
+                val schema=request.headers["X-CourtMon-Snapshot-Schema"];attempted.add(schema)
+                if(schema=="5")return HttpResponse(400)
+                return HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),make(listOf(valid)))
+            }
+        }
+        assertNull(PersonalReaderProtocol.fetch(lan,null,legacy,now,publicDetails=true).snapshot!!.cases[0].details)
+        assertEquals(listOf("5","4"),attempted)
+        assertEquals("4",PersonalReaderProtocol.request(lan).headers["X-CourtMon-Snapshot-Schema"])
+        assertNull(PersonalReaderProtocol.request(pair(),true).headers["X-CourtMon-Snapshot-Schema"])
     }
 }

@@ -180,11 +180,12 @@ class PersonalReaderPair private constructor(
 data class PersonalReaderAccess(val checkedAt:Long,val subscriptionUntil:Long,val accessUntil:Long)
 @Serializable
 data class PersonalReaderCase(val number:String,val courtName:String,val instance:String,val nextHearing:String,
-    val caseRef:String?=null,val publicUrl:String?=null,val uid:String?=null) {
+    val caseRef:String?=null,val publicUrl:String?=null,val uid:String?=null,val details:PersonalCaseDetails?=null) {
     override fun toString() = "PersonalReaderCase(redacted)"
 }
 @Serializable
 data class PersonalReaderSnapshot(val generated:Long,val cases:List<PersonalReaderCase>) {
+    fun withoutDetails()=if(cases.any{it.details!=null})copy(cases=cases.map{it.copy(details=null)}) else this
     override fun toString() = "PersonalReaderSnapshot(redacted)"
 }
 data class PersonalReaderCursor(val sequence:Long,val uploadID:String,val sha256:String,val generated:Long)
@@ -220,14 +221,14 @@ object PersonalReaderProtocol {
         return if(newPair.sameSnapshotLineage(oldPair)) previous.cursor else null
     }
 
-    fun request(pair:PersonalReaderPair):HttpRequest {
+    fun request(pair:PersonalReaderPair,publicDetails:Boolean=false):HttpRequest {
         if(pair.isLan && !pair.token.startsWith("pl1_"))invalidPair()
         val path=if(pair.isLan)"/api/personal/snapshot" else "/api/sync/snapshot"
         val url=URI("https",null,pair.origin.host,pair.origin.port,path,
             "node_id=${pair.node}&after=0",null)
         val headers=mutableMapOf("Authorization" to "Bearer ${pair.token}",
             "X-CourtMon-Install-Id" to pair.device,"Accept" to "application/json","Cache-Control" to "no-store")
-        if(pair.isLan)headers["X-CourtMon-Snapshot-Schema"]="4"
+        if(pair.isLan)headers["X-CourtMon-Snapshot-Schema"]=if(publicDetails)"5" else "4"
         return HttpRequest(url,"GET",headers)
     }
     private fun lanTransportDiagnostic(error:Exception,pairing:Boolean):PersonalReadDiagnostic {
@@ -245,7 +246,7 @@ object PersonalReaderProtocol {
 
     fun fetch(pair:PersonalReaderPair,previous:PersonalReaderCursor?,
               transport:HttpTransport?=null,now:Long?=null,
-              completionClock:()->Long={System.currentTimeMillis()/1000}):PersonalReaderResult {
+              publicDetails:Boolean=false,completionClock:()->Long={System.currentTimeMillis()/1000}):PersonalReaderResult {
         val claiming=pair.isLan && pair.token.startsWith("pq1_")
         val channel=transport ?: if(pair.isLan) {
             try{HttpsTransport.personalLan(pair.lanPin!!)}
@@ -269,9 +270,14 @@ object PersonalReaderProtocol {
                 pairedCode=reader.storedLanCode()
             }catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_RESPONSE,PersonalReadDiagnostic.LAN_PAIR_RESPONSE)}
         }
-        val response=try { NetworkHttp.perform(channel,request(reader),MAX_RESPONSE_BYTES) }
-        catch (error:Exception) { throw PersonalReadException(PersonalReadKind.UNAVAILABLE,
-            if(reader.isLan)lanTransportDiagnostic(error,false) else null) }
+        var requestedDetails=reader.isLan && publicDetails
+        fun snapshotRequest(details:Boolean)=try { NetworkHttp.perform(channel,request(reader,details),MAX_RESPONSE_BYTES) }
+            catch(error:Exception){throw PersonalReadException(PersonalReadKind.UNAVAILABLE,
+                if(reader.isLan)lanTransportDiagnostic(error,false) else null)}
+        var response=snapshotRequest(requestedDetails)
+        // A previously paired v4-only desktop rejects the new header with 400.
+        // One read-only fallback, never after auth, TLS, payload or freshness failure.
+        if(requestedDetails && response.status==400){requestedDetails=false;response=snapshotRequest(false)}
         if (response.status in setOf(401,403)) throw PersonalReadException(PersonalReadKind.ACCESS_DENIED,
             if(reader.isLan)PersonalReadDiagnostic.LAN_SNAPSHOT_REJECTED else null)
         if (response.status!=200) throw PersonalReadException(PersonalReadKind.UNAVAILABLE,
@@ -279,13 +285,28 @@ object PersonalReaderProtocol {
         if (response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()!="application/json")
             throw PersonalReadException(PersonalReadKind.INVALID_RESPONSE,if(reader.isLan)PersonalReadDiagnostic.LAN_SNAPSHOT_RESPONSE else null)
         // Evaluate freshness when the response arrives, not before network I/O.
-        return try { decode(response.body,reader,previous,now ?: completionClock()).copy(pairingCode=pairedCode,localOnly=reader.isLan) }
+        return try { decode(response.body,reader,previous,now ?: completionClock(),requestedDetails).copy(pairingCode=pairedCode,localOnly=reader.isLan) }
             catch(error:PersonalReadException) {
                 if(!reader.isLan || error.kind!=PersonalReadKind.INVALID_RESPONSE)throw error
                 throw PersonalReadException(error.kind,PersonalReadDiagnostic.LAN_SNAPSHOT_INVALID)
             }
     }
-    fun decode(data:ByteArray,pair:PersonalReaderPair,previous:PersonalReaderCursor?,now:Long):PersonalReaderResult {
+    private fun decodePublicDetails(obj:JsonObject):PersonalCaseDetails {
+        val required=setOf("hearing_type","hearing_date","hearing_time","room","plaintiffs","defendants","participants_complete")
+        val optional=setOf("plaintiff_total","defendant_total")
+        if(!obj.keys.containsAll(required) || !((required+optional).containsAll(obj.keys)))invalidResponse()
+        fun optionalDate(name:String)=if(obj[name]==JsonNull)null else obj.string(name)
+        fun names(name:String)=obj.array(name).map{(it as? JsonPrimitive)?.takeIf{p->p.isString}?.content ?: invalidResponse()}
+        fun total(name:String):Int? {
+            if(name !in obj)return null
+            return obj.integer(name).takeIf{it in 0..Int.MAX_VALUE.toLong()}?.toInt() ?: invalidResponse()
+        }
+        val complete=(obj["participants_complete"] as? JsonPrimitive)?.takeIf{!it.isString}?.content
+        if(complete !in listOf("true","false"))invalidResponse()
+        return PersonalCaseDetails(obj.string("hearing_type"),optionalDate("hearing_date"),optionalDate("hearing_time"),
+            obj.string("room"),names("plaintiffs"),names("defendants"),complete=="true",total("plaintiff_total"),total("defendant_total")).validated()
+    }
+    fun decode(data:ByteArray,pair:PersonalReaderPair,previous:PersonalReaderCursor?,now:Long,publicDetails:Boolean=false):PersonalReaderResult {
         try {
             if (data.isEmpty() || data.size>MAX_RESPONSE_BYTES || now<=0 || now>4_102_444_800L) invalidResponse()
             val env=strictJson(data)
@@ -328,16 +349,19 @@ object PersonalReaderProtocol {
             obj.exact("v","node","upload_id","generated","cases")
             val generated=obj.integer("generated")
             val version=obj.integer("v")
-            if ((version!=3L && !(pair.isLan && version==4L)) || obj.string("node")!=node || obj.string("upload_id")!=uid ||
+            if ((version!=3L && !(pair.isLan && version==4L) && !(pair.isLan && publicDetails && version==5L)) || obj.string("node")!=node || obj.string("upload_id")!=uid ||
                 generated<=0 || generated>checked+300) invalidResponse()
             if (previous!=null && generated<previous.generated) rollback()
             val refs=mutableSetOf<String>()
             val cases=obj.array("cases").map { item ->
                 val c=item as? JsonObject ?: invalidResponse()
                 val base=setOf("number","court_name","instance","next_hearing")
-                val monitor=c.keys!=base
-                if(monitor && (version!=4L || c.keys !in listOf(base+setOf("case_ref","public_url"),base+setOf("case_ref","public_url","uid"))))
+                val hasDetails="details" in c
+                val keys=c.keys-"details"
+                val monitor=keys!=base
+                if(monitor && (version !in listOf(4L,5L) || keys !in listOf(base+setOf("case_ref","public_url"),base+setOf("case_ref","public_url","uid"))))
                     invalidResponse()
+                if(hasDetails && (!monitor || version!=5L || !pair.isLan || !publicDetails))invalidResponse()
                 val fields=listOf(c.string("number"),c.string("court_name"),c.string("instance"),c.string("next_hearing"))
                 if (fields.any { Character.codePointCount(it,0,it.length)>512 }) invalidResponse()
                 val ref=if(monitor)c.string("case_ref") else null
@@ -345,7 +369,8 @@ object PersonalReaderProtocol {
                 val judicialUid=if("uid" in c)c.string("uid") else null
                 if(monitor && (!PublicMonitorLink.validRef(ref) || PublicMonitorLink.safeUrl(url)==null ||
                     !PublicMonitorLink.validUid(judicialUid) || !refs.add(ref!!))) invalidResponse()
-                PersonalReaderCase(fields[0],fields[1],fields[2],fields[3],ref,url,judicialUid)
+                PersonalReaderCase(fields[0],fields[1],fields[2],fields[3],ref,url,judicialUid,
+                    if(hasDetails)decodePublicDetails(c.obj("details")) else null)
             }
             return PersonalReaderResult(a,PersonalReaderCursor(seq,uid,hash,generated),PersonalReaderSnapshot(generated,cases))
         } catch (error:PersonalReadException) { throw error }
@@ -393,6 +418,7 @@ class EncryptedPersonalLanSnapshotStore(private val storage:PersonalReaderStorag
         val raw=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(plaintext)).toString()
         val copy=json.decodeFromString(PersonalLanOfflineSnapshot.serializer(),raw)
+        copy.snapshot.cases.forEach{it.details?.validated()}
         // Different pairing, an expired ceiling or a backwards clock never
         // revives another account's data; remove the obsolete local copy.
         if(copy.binding!=binding || !PersonalLanOfflinePolicy.current(copy,now)){
@@ -402,6 +428,7 @@ class EncryptedPersonalLanSnapshotStore(private val storage:PersonalReaderStorag
     }
     @Synchronized fun save(copy:PersonalLanOfflineSnapshot) {
         require(PersonalLanOfflinePolicy.current(copy,copy.syncedAt))
+        copy.snapshot.cases.forEach{it.details?.validated()}
         val data=json.encodeToString(PersonalLanOfflineSnapshot.serializer(),copy).toByteArray(Charsets.UTF_8)
         require(data.size<=MAX_ENCRYPTED_BYTES-28)
         val blob=cipher.seal(data)

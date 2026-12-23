@@ -272,20 +272,41 @@ internal class LocalRegistryPanel(
         Triple("Номер дела",fields.number,false),Triple("Суд",fields.court,false),
         Triple("Инстанция",fields.instance,false),Triple("Публичная ссылка (не личный кабинет)",fields.publicUrl.orEmpty(),false),
         Triple("УИД, если известен",fields.uid.orEmpty(),false))
-    private fun identity(values:List<String>):LocalCaseFields=LocalCaseFields(values[0].trim(),values[1].trim(),
-        values[2].trim(),values[3].trim().ifEmpty{null},values[4].trim().ifEmpty{null})
+    private fun identity(values:List<String>):LocalCaseFields? {
+        val raw=values[3].trim()
+        val url=if(raw.isEmpty())null else PublicMonitorLink.fromUserInput(raw) ?: return null
+        return LocalCaseFields(values[0].trim(),values[1].trim(),values[2].trim(),url,values[4].trim().ifEmpty{null})
+    }
 
     private fun showAdd() {
         form("Новое локальное дело",identityInput(LocalCaseFields())+
             listOf(Triple("Название","",false),Triple("Личная заметка","",true))){values,done->
-            val fields=identity(values)
+            val fields=identity(values) ?: run{done(false);return@form}
             if(fields.number.isBlank() && fields.publicUrl==null){done(false);return@form}
             if(fields.publicUrl!=null && PublicMonitorLink.safeUrl(fields.publicUrl)==null){done(false);return@form}
             change({it.addManual(fields,values[5],values[6],now())},done)
         }
     }
 
-    private fun showRecord(record:LocalCaseRecord) {
+    private fun showRecord(record:LocalCaseRecord){
+        val fields=record.fields ?: return
+        val link=record.pc
+        val c=PersonalReaderCase(fields.number,fields.court,fields.instance,link?.hearing.orEmpty(),
+            link?.caseRef,fields.publicUrl,fields.uid,link?.publicDetails)
+        val notice=when{
+            link?.identityConflict==true->"Требуется сверка. Показаны ранее сохранённые данные; переход к карточке отключён до сверки."
+            link?.publicDetailsGenerated!=null->"Публичные реквизиты сохранены при явном импорте. "+
+                CalendarAgenda.snapshotNotice(PersonalReaderSnapshot(requireNotNull(link.publicDetailsGenerated),emptyList()),now())
+            else->"Локальная запись на телефоне; отсутствующие публичные реквизиты не подставляются."
+        }
+        val allowed={visibleScreen&&!busy&&state?.find(record.id)!=null}
+        val linkAllowed={allowed()&&state?.find(record.id)?.let{it.pc?.identityConflict!=true && it.fields?.publicUrl==fields.publicUrl}==true}
+        val dialog=PersonalPublicDetailView.create(context,c,notice,allowed,
+            {status.text="Официальная ссылка недоступна или запись изменилась."},
+            more={state?.find(record.id)?.let(::showRecordActions)},linkAllowed=linkAllowed)
+        showDialog(dialog)
+    }
+    private fun showRecordActions(record:LocalCaseRecord) {
         val fields=record.fields ?: return
         val body=LinearLayout(context).apply{
             orientation=VERTICAL;setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8))
@@ -312,7 +333,7 @@ internal class LocalRegistryPanel(
         if(record.pc==null) {
             action("Уточнить реквизиты"){
                 form("Реквизиты локального дела",identityInput(fields)){v,done->
-                    change({it.editManualFields(record.id,record.revision,identity(v),true,now())},done)
+                    val fields=identity(v);if(fields==null)done(false) else change({it.editManualFields(record.id,record.revision,fields,true,now())},done)
                 }
             }
             if(fields.publicUrl!=null && currentPc()!=null)action("Связать с записью ПК"){showLink(record)}

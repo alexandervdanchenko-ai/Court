@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -71,6 +72,7 @@ class PersonalActivity:Activity() {
     private var offlineCopy:PersonalLanOfflineSnapshot?=null
     private var savedCopyStore:EncryptedPersonalLanSnapshotStore?=null // serial worker only
     private val copyPreferences by lazy{getSharedPreferences("personal-local-copy-consent",MODE_PRIVATE)}
+    private val detailPreferences by lazy{getSharedPreferences("personal-public-detail-consent",MODE_PRIVATE)}
     private var highestCopyClock=0L
     @Volatile private var offlineBlocked=false // explicit rejection until successful reauthentication
     private val offlineExpiry=Runnable { if(isActive())render() }
@@ -180,6 +182,7 @@ class PersonalActivity:Activity() {
 
     private fun store():EncryptedPersonalReaderStore =
         savedStore ?: personalStore(applicationContext).also { savedStore=it }
+    private fun detailGranted(binding:String?):Boolean=binding!=null && runCatching{detailPreferences.getString("binding",null)==binding}.getOrDefault(false)
     private fun copyConsent():String?=copyPreferences.getString("binding",null)
     private fun copyGranted(binding:String?):Boolean=binding!=null && copyConsent()==binding
     private fun copyStore():EncryptedPersonalLanSnapshotStore = savedCopyStore ?: run {
@@ -236,7 +239,17 @@ class PersonalActivity:Activity() {
                 val localPair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
                 val binding=localPair.monitorBinding()
                 val saved=if(offlineBlocked || !copyGranted(binding))null else binding?.let{
-                    try{copyStore().load(it,System.currentTimeMillis()/1000)}catch(_:Exception){null}
+                    try{
+                        val cached=copyStore().load(it,System.currentTimeMillis()/1000)
+                        if(cached!=null && !detailGranted(binding)){
+                            val stripped=cached.copy(snapshot=cached.snapshot.withoutDetails())
+                            if(stripped!=cached)synchronized(gate){
+                                if(active && epoch==id && copyGranted(binding) && !detailGranted(binding))
+                                    try{copyStore().save(stripped)}catch(_:Exception){}
+                            }
+                            stripped
+                        }else cached
+                    }catch(_:Exception){null}
                 }
                 main.post { if(current(id)) {
                     if(saved!=null)offlineCopy=saved
@@ -313,23 +326,29 @@ class PersonalActivity:Activity() {
             if(candidate.origin.port>0) ":"+candidate.origin.port else ""
         val source=if(candidate.isLan)"Сеть Wi-Fi - ваш ПК" else "Сервер личной синхронизации"
         pairingDialog?.dismiss()
-        val dialog=AlertDialog.Builder(this).setTitle("Подключить телефон?")
+        val detailChoice=if(candidate.isLan)CheckBox(this).apply{
+            text="Получать публичные реквизиты: вид и время заседания, зал, истцы, ответчики и ссылка. Только если разрешено на ПК."
+            isChecked=false;setPadding(dp(16),dp(8),dp(16),dp(8));minimumHeight=dp(48)
+            setTextColor(ink);typeface=ui.font()
+        } else null
+        val builder=AlertDialog.Builder(this).setTitle("Подключить телефон?")
             .setMessage("$source\nАдрес: $target\nПроверьте адрес на экране ПК. Разрешение только на чтение реестра и заседаний.")
             .setNegativeButton("Отмена",null)
-            .setPositiveButton("Подключить"){_,_->if(isActive())pair(code)}
-            .create()
+            .setPositiveButton("Подключить"){_,_->if(isActive())pair(code,detailChoice?.isChecked==true)}
+        detailChoice?.let{builder.setView(it)}
+        val dialog=builder.create()
         pairingDialog=dialog
         dialog.setOnDismissListener{if(pairingDialog===dialog)pairingDialog=null}
         dialog.show()
     }
 
-    private fun pair(text:String) {
+    private fun pair(text:String,publicDetails:Boolean=false) {
         codeInput?.text?.clear()
         val id=begin() ?: return
-        worker.execute { loadRecord(id,PersonalReaderRecord(text,null),true) }
+        worker.execute { loadRecord(id,PersonalReaderRecord(text,null),true,publicDetails) }
     }
 
-    private fun loadRecord(id:Long,record:PersonalReaderRecord,replacement:Boolean) {
+    private fun loadRecord(id:Long,record:PersonalReaderRecord,replacement:Boolean,requestedDetails:Boolean=false) {
         if(!current(id))return
         var localRequest=false
         try {
@@ -339,8 +358,11 @@ class PersonalActivity:Activity() {
                 PersonalReaderProtocol.replacementCursor(pair,store().load(),BuildConfig.PERSONAL_ORIGIN)
             } catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_READ)} else record.cursor
             if(!current(id))return
-            val result=PersonalReaderProtocol.fetch(pair,previous)
             val binding=pair.monitorBinding()
+            val allowedDetails=pair.isLan && (if(replacement)requestedDetails else detailGranted(binding))
+            val result=PersonalReaderProtocol.fetch(pair,previous,publicDetails=allowedDetails)
+            var acceptedResult=result
+            var detailSaveFailed=false
             var local:LocalMonitorState?=null
             var newCopy:PersonalLanOfflineSnapshot?=null
             var copySaveFailed=false
@@ -370,6 +392,11 @@ class PersonalActivity:Activity() {
                 // The authenticated cursor is committed before showing a snapshot.
                 try {store().save(PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor))}
                 catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_SAVE)}
+                if(replacement){
+                    val editor=detailPreferences.edit()
+                    if(allowedDetails && binding!=null)editor.putString("binding",binding) else editor.remove("binding")
+                    if(!editor.commit()){acceptedResult=result.copy(snapshot=result.snapshot?.withoutDetails());detailSaveFailed=true}
+                }
                 // Save only after the new authenticated pairing/cursor is durable.
                 // A failed new QR therefore cannot overwrite the previous copy.
                 try {
@@ -377,7 +404,7 @@ class PersonalActivity:Activity() {
                     // sidecar only. Commercial production LAN must negotiate
                     // an authenticated explicit retention grant before enabling.
                     if(replacement && !copyGranted(binding))copyPreferences.edit().remove("binding").commit()
-                    newCopy=if(copyGranted(binding))PersonalLanOfflinePolicy.capture(pair,result,now) else null
+                    newCopy=if(copyGranted(binding))PersonalLanOfflinePolicy.capture(pair,acceptedResult,now) else null
                     val captured=newCopy
                     if(captured!=null)copyStore().save(captured)
                     else if(replacement || copyGranted(binding))copyStore().disconnect()
@@ -387,7 +414,8 @@ class PersonalActivity:Activity() {
                 if(replacement || local!=null) monitorState=local
                 offlineBlocked=false
                 if(newCopy!=null || !copySaveFailed || offlineCopy?.binding!=binding)offlineCopy=newCopy
-                accept(result,binding,copySaveFailed)
+                accept(acceptedResult,binding,copySaveFailed)
+                if(detailSaveFailed){message="Разрешение публичных реквизитов не сохранено; показаны основные сведения.";render()}
             } }
         } catch(error:Exception) {
             var removed=false
@@ -401,6 +429,7 @@ class PersonalActivity:Activity() {
                     if(active && epoch==id) {
                         offlineBlocked=true
                         copyPreferences.edit().remove("binding").commit()
+                        detailPreferences.edit().remove("binding").commit()
                         try { copyStore().disconnect() } catch(_:Exception) { }
                         try { store().disconnect();removed=true } catch(_:Exception) { }
                     }
@@ -434,6 +463,7 @@ class PersonalActivity:Activity() {
     private fun disconnect() {
         offlineBlocked=true;offlineCopy=null
         copyPreferences.edit().remove("binding").commit()
+        detailPreferences.edit().remove("binding").commit()
         val id=begin() ?: return
         synchronized(gate){monitorGeneration++}
         monitorRunning=false;monitorState=null;offlineCopy=null
@@ -478,14 +508,15 @@ class PersonalActivity:Activity() {
         }
         if(currentSnapshot.cases.none{it===c})return
         detail?.dismiss()
-        val dialog=AlertDialog.Builder(this).setTitle("№ "+c.number.ifEmpty{"не указан"}).setMessage(
-            listOfNotNull(c.courtName,c.instance,hearing(c.nextHearing),
-                CalendarAgenda.BASIS_NOTICE,CalendarAgenda.snapshotNotice(currentSnapshot,now),offlineNotice(now))
-                .filter{it.isNotEmpty()}.joinToString("\n"))
-            .setPositiveButton("Закрыть",null).create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val notice=listOfNotNull(CalendarAgenda.BASIS_NOTICE,CalendarAgenda.snapshotNotice(currentSnapshot,now),offlineNotice(now))
+            .joinToString("\n")
+        val allowed={isActive() && visibleSnapshot()?.cases?.any{fresh->fresh===c ||
+            (c.caseRef!=null && fresh.caseRef==c.caseRef && fresh.publicUrl==c.publicUrl && fresh.uid==c.uid)}==true}
+        val dialog=PersonalPublicDetailView.create(this,c,notice,allowed,
+            {message="Официальная карточка недоступна или разрешение изменилось.";render()})
         detail=dialog
-        dialog.show()
+        dialog.setOnDismissListener{if(detail===dialog)detail=null}
+        dialog.show();dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun status():String {
@@ -579,7 +610,7 @@ class PersonalActivity:Activity() {
                 val note=if(data==null)"Нет доступного снимка судебных заседаний."
                     else offlineNotice(now) ?: CalendarAgenda.snapshotNotice(data,now)
                 CalendarImportedView(data?.cases.orEmpty(),note)
-            }).also{calendarPanel=it}
+            },openImported=::showCaseDetail).also{calendarPanel=it}
         (panel.root.parent as? ViewGroup)?.removeView(panel.root)
         panel.open();return panel.root
     }
@@ -1200,7 +1231,7 @@ class PersonalActivity:Activity() {
         val binding=monitorBinding
         if(!localOnly || !liveCurrent() || binding==null || snapshot==null || loading)return
         AlertDialog.Builder(this).setTitle("Сохранять локальную копию?")
-            .setMessage("Для вашего личного ПК: зашифрованная копия выбранного реестра на этом телефоне, максимум до разрешённого ПК срока (до двух часов). Без ПК сведения не обновляются. Это не продление доступа. При отключении телефона или отказе ПК копия удаляется.")
+            .setMessage("Для вашего личного ПК: зашифрованная копия выбранного реестра и разрешённых публичных реквизитов на этом телефоне, максимум до разрешённого ПК срока (до двух часов). Без ПК сведения не обновляются. Это не продление доступа. При отключении телефона или отказе ПК копия удаляется.")
             .setNegativeButton("Отмена",null)
             .setPositiveButton("Включить"){_,_->
                 if(isActive() && localOnly && liveCurrent() && monitorBinding==binding) {
@@ -1227,6 +1258,26 @@ class PersonalActivity:Activity() {
         render()
     }
 
+    private fun togglePublicDetails(binding:String,enable:Boolean){
+        if(!isActive()||loading || binding!=(monitorBinding ?: offlineCopy?.binding))return
+        fun save(){
+            if(!isActive()||binding!=(monitorBinding ?: offlineCopy?.binding))return
+            val editor=detailPreferences.edit()
+            if(enable)editor.putString("binding",binding) else editor.remove("binding")
+            if(!editor.commit()){message="Не удалось сохранить разрешение публичных реквизитов.";render();return}
+            if(!enable){
+                detail?.dismiss();detail=null
+                snapshot=snapshot?.withoutDetails()
+                offlineCopy=offlineCopy?.let{it.copy(snapshot=it.snapshot.withoutDetails())}
+            }
+            refresh()
+        }
+        if(!enable){save();return}
+        val dialog=AlertDialog.Builder(this).setTitle("Получать публичные реквизиты?")
+            .setMessage("Только от доверенного ПК по локальной защищённой связи, если на нём разрешена передача. Вид, дата, время, зал, имена истцов и ответчиков из публичной карточки, официальная ссылка. Если включено хранение локальной копии, реквизиты входят в её зашифрованный снимок. Никаких документов, частных заметок или контактов.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Разрешить"){_,_->save()}.create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.show();dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
     private fun chooseAppearance(){
         val modes=CourtAppearance.values();val current=CourtAppearance.read(this)
         val dialog=AlertDialog.Builder(this).setTitle("Оформление CourtMonitor")
@@ -1258,6 +1309,11 @@ class PersonalActivity:Activity() {
         }
         body.addView(status)
         body.addView(button("Оформление: "+CourtAppearance.read(this).title+" ▾"){chooseAppearance()})
+        val detailsBinding=monitorBinding ?: offlineCopy?.binding
+        if(detailsBinding!=null){
+            val granted=detailGranted(detailsBinding)
+            body.addView(button(if(granted)"Отключить публичные реквизиты" else "Получать публичные реквизиты"){togglePublicDetails(detailsBinding,!granted)}.apply{isEnabled=!loading})
+        }
         if(copyConsent()!=null)body.addView(button("Выключить хранение локальной копии",CourtUi.Action.SECONDARY){disableLocalCopy()})
         else if(localOnly && liveCurrent() && snapshot!=null)body.addView(button("Сохранять локальную копию",CourtUi.Action.SECONDARY){enableLocalCopy()}.apply{isEnabled=!loading})
         body.addView(label("Подключение телефона"))
