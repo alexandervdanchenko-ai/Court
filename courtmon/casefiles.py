@@ -1,6 +1,8 @@
 """Материалы дела: извлечение текста из файлов папки дела и сведений программы для анализа моделью."""
+import os
 import re
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -37,6 +39,80 @@ def _pdf(path):
     from pypdf import PdfReader
     r = PdfReader(str(path))
     return "\n".join((pg.extract_text() or "") for pg in r.pages)
+
+
+@dataclass(frozen=True)
+class PdfPageText:
+    """Извлечённый локально текст одной страницы, без догадок и исправлений."""
+
+    page: int
+    status: str
+    text: str = ""
+
+
+class PdfPageExtractionError(ValueError):
+    """Безопасный общий сбой извлечения без пути и содержимого дела."""
+
+
+def extract_pdf_pages(path, *, max_bytes=100 * 1024 * 1024, max_pages=2000):
+    """Явное постраничное чтение только текстового слоя PDF.
+
+    Порядок и исходные номера страниц сохраняются, включая пустые страницы и
+    ошибки отдельно. OCR, модель, фоновые задачи и запись файлов не запускаются.
+    Лимиты останавливают обработку целиком, не выдают неполный корпус за полный.
+    """
+    if type(max_bytes) is not int or max_bytes <= 0 or type(max_pages) is not int or max_pages <= 0:
+        raise ValueError("Лимиты должны быть положительными целыми числами")
+    from pypdf import PdfReader
+
+    path = Path(path)
+    if path.suffix.lower() != ".pdf":
+        raise PdfPageExtractionError("Ожидается PDF")
+    try:
+        # Единственный открытый дескриптор; не доверяем размеру по отдельному пути.
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size > max_bytes:
+                raise PdfPageExtractionError("Превышен лимит размера PDF")
+            reader = PdfReader(stream)
+            if reader.is_encrypted:
+                raise PdfPageExtractionError("PDF защищён паролем")
+            count = len(reader.pages)
+            if count > max_pages:
+                raise PdfPageExtractionError("Превышен лимит количества страниц PDF")
+            pages = []
+            for index in range(count):
+                try:
+                    value = reader.pages[index].extract_text() or ""
+                    status = "text_layer" if value.strip() else "needs_ocr"
+                    pages.append(PdfPageText(index + 1, status, value))
+                except Exception:
+                    # Не записываем исключение (имя файла, текст и реквизиты дела).
+                    pages.append(PdfPageText(index + 1, "extraction_error"))
+            return tuple(pages)
+    except PdfPageExtractionError:
+        raise
+    except Exception:
+        raise PdfPageExtractionError("Не удалось прочитать PDF") from None
+
+
+def render_pdf_pages_markdown(pages):
+    """Отображение результата с явными границами страниц и статусом OCR.
+
+    Текст сохраняется буквально внутри ограждённых блоков, а длина ограды
+    выбирается так, чтобы разметка внутри судебного документа её не закрыла.
+    """
+    sections = []
+    statuses = {
+        "text_layer": "Текстовый слой (автоматическое извлечение; не проверено)",
+        "needs_ocr": "Нет обнаруживаемого текста; требуется проверка/OCR",
+        "extraction_error": "Ошибка извлечения текста; требуется проверка",
+    }
+    for page in pages:
+        label = statuses[page.status]
+        longest = max((len(match) for match in re.findall(r"~+", page.text)), default=0)
+        fence = "~" * max(3, longest + 1)
+        sections.append(f"### Страница {page.page}\n\n{label}\n\n{fence}text\n{page.text}\n{fence}")
+    return "\n\n".join(sections)
 
 
 def _rtf(path):
