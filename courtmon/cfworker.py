@@ -12,6 +12,8 @@
 import json
 import secrets
 
+from . import personal_test_scope as _test_scope
+
 API = "https://api.cloudflare.com/client/v4"
 COMPAT_DATE = "2024-09-23"
 
@@ -63,6 +65,7 @@ class CfError(Exception):
 
 class Cloudflare:
     def __init__(self, token, session=None):
+        _test_scope.deny_unverified_external_operation()
         self.token = (token or "").strip()
         if not self.token:
             raise CfError("не указан токен API Cloudflare")
@@ -72,6 +75,7 @@ class Cloudflare:
         self.s = session
 
     def call(self, method, path, **kw):
+        _test_scope.deny_unverified_external_operation()
         headers = dict(kw.pop("headers", {}) or {})
         headers["Authorization"] = f"Bearer {self.token}"
         try:
@@ -89,6 +93,7 @@ class Cloudflare:
         return data.get("result")
 
     def account_id(self):
+        _test_scope.deny_unverified_external_operation()
         res = self.call("GET", "/accounts", params={"per_page": 5}) or []
         if not res:
             raise CfError("токен не даёт доступа к учётной записи Cloudflare: создайте токен по шаблону "
@@ -97,6 +102,7 @@ class Cloudflare:
 
     def subdomain(self, account, create_as=None):
         """Имя на workers.dev (https://<скрипт>.<имя>.workers.dev); если его ещё нет — создаётся."""
+        _test_scope.deny_unverified_external_operation()
         try:
             res = self.call("GET", f"/accounts/{account}/workers/subdomain")
             if res and res.get("subdomain"):
@@ -108,6 +114,7 @@ class Cloudflare:
         return (res or {}).get("subdomain") or name
 
     def deploy(self, account, script, target):
+        _test_scope.deny_unverified_external_operation()
         meta = {"main_module": "worker.js", "compatibility_date": COMPAT_DATE,
                 "bindings": [{"type": "plain_text", "name": "TARGET", "text": target or ""}]}
         files = {"metadata": (None, json.dumps(meta), "application/json"),
@@ -115,15 +122,19 @@ class Cloudflare:
         self.call("PUT", f"/accounts/{account}/workers/scripts/{script}", files=files)
 
     def enable_workers_dev(self, account, script):
+        _test_scope.deny_unverified_external_operation()
         self.call("POST", f"/accounts/{account}/workers/scripts/{script}/subdomain", json={"enabled": True})
 
 
 def stable_url(db):
+    if _test_scope.enabled():
+        return ""
     return db.get_setting("web_stable_url", "") or ""
 
 
 def setup(db, token=None, session=None):
     """Создать (или пересоздать) постоянный адрес. Возвращает адрес https://….workers.dev."""
+    _test_scope.deny_unverified_external_operation()
     token = token if token is not None else db.get_setting("cf_token", "")
     cf = Cloudflare(token, session)
     account = cf.account_id()
@@ -141,6 +152,7 @@ def setup(db, token=None, session=None):
 
 def update_target(db, target, session=None):
     """Новый адрес туннеля — в обработчик постоянного адреса. Без настройки ничего не делает (False)."""
+    _test_scope.deny_unverified_external_operation()
     token, account, script = db.get_setting("cf_token", ""), db.get_setting("cf_account", ""), db.get_setting("cf_script", "")
     if not (token and account and script):
         return False

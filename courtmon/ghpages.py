@@ -14,6 +14,8 @@
 Нужны права: создание репозитория и запись в него (Contents, Pages, Administration) и запись gist.
 """
 import base64
+
+from . import personal_test_scope as _test_scope
 import json
 from datetime import datetime
 
@@ -72,15 +74,20 @@ PAGES_TOKEN_ERROR = (
 
 
 def token(db):
+    if _test_scope.enabled():
+        return ""
     from .github_tokens import dedicated_token
     return dedicated_token(db, "web_pages_token")
 
 
 def pages_url(db):
+    if _test_scope.enabled():
+        return ""
     return db.get_setting("web_pages_url", "") or ""
 
 
 def _req(session, tok, method, path, **kw):
+    _test_scope.deny_unverified_external_operation()
     if not tok:
         raise PagesError(PAGES_TOKEN_ERROR)
     try:
@@ -106,6 +113,7 @@ def _check(r, what):
 
 def update_target(db, url, session=None):
     """Записать текущий адрес туннеля в gist (создаётся при первом обращении). Без токена ничего не делает."""
+    _test_scope.deny_unverified_external_operation()
     tok = token(db)
     if not tok:
         return False
@@ -131,6 +139,7 @@ def update_target(db, url, session=None):
 
 def setup(db, session=None):
     """Создать (или проверить) страницу на GitHub Pages. Возвращает постоянный адрес."""
+    _test_scope.deny_unverified_external_operation()
     tok = token(db)
     if not tok:
         raise PagesError(PAGES_TOKEN_ERROR)

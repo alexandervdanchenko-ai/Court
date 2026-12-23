@@ -32,6 +32,8 @@ import time
 import uuid
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 NS = uuid.UUID("5b1e8f8e-4c1a-4f0e-9a51-6f3e3c9d2a10")
 DIR_NAME = "CourtMonitor-sync"
 ALIVE = 600              # компьютер считается включённым, если его отметка не старше 10 минут
@@ -188,11 +190,14 @@ def _set_flag(conn, k, v):
 
 
 def enabled(db):
+    if _test_scope.enabled():
+        return False
     return _flag(db.conn, "on") is not None
 
 
 # ---------------------------------------------------------------- узел, часы, шифрование
 def node_id(db):
+    _test_scope.deny_unverified_external_operation()
     n = db.get_setting("sync_node", "")
     if not n:
         n = secrets.token_hex(6)
@@ -201,6 +206,7 @@ def node_id(db):
 
 
 def node_name(db):
+    _test_scope.deny_unverified_external_operation()
     return db.get_setting("sync_name", "") or socket.gethostname()
 
 
@@ -240,11 +246,19 @@ def unseal(key, line: str):
 
 
 # ---------------------------------------------------------------- общая папка
+def _deny_reserved_root(path):
+    parts = str(path or "").replace("/", "\\").casefold().split("\\")
+    if _test_scope.TEST_DIRECTORY.casefold() in parts:
+        raise _test_scope.PersonalTestScopeError("Общая папка персональной тестовой версии не принадлежит рабочей программе.")
+
+
 def root(db) -> Path:
+    _test_scope.deny_unverified_external_operation()
     base = (db.get_setting("sync_dir", "") or "").strip()
     if not base:
         raise SyncError("Не указана общая папка для синхронизации.")
     p = Path(base)
+    _deny_reserved_root(p)
     if p.name != DIR_NAME:
         p = p / DIR_NAME
     return p
@@ -252,6 +266,8 @@ def root(db) -> Path:
 
 def check_key(path: Path, key: bytes):
     """Проверка парольной фразы по контрольному файлу; при первом подключении файл создаётся."""
+    _test_scope.deny_unverified_external_operation()
+    _deny_reserved_root(path)
     f = path / "key.check"
     if f.exists():
         try:
@@ -307,15 +323,18 @@ def ensure_gid(conn, t, rid):
 
 
 def _cases_root():
+    _test_scope.deny_unverified_external_operation()
     from .paths import cases_root
     return cases_root()
 
 
 def _onedrive_roots():
+    _test_scope.deny_unverified_external_operation()
     return [Path(os.environ[k]) for k in ("OneDriveCommercial", "OneDrive", "OneDriveConsumer") if os.environ.get(k)]
 
 
 def path_out(v):
+    _test_scope.deny_unverified_external_operation()
     if not v:
         return v
     p = Path(v)
@@ -328,6 +347,7 @@ def path_out(v):
 
 
 def path_in(v):
+    _test_scope.deny_unverified_external_operation()
     if not v or not isinstance(v, str) or not v.startswith("@"):
         return v
     tag, _, rel = v.partition("/")
@@ -336,6 +356,7 @@ def path_in(v):
 
 
 def _out_value(conn, t, col, v):
+    _test_scope.deny_unverified_external_operation()
     spec = TABLES[t]
     ref = spec.get("fk", {}).get(col)
     if ref and v is not None:
@@ -356,6 +377,7 @@ class NewerColumns(Unresolved):
 
 
 def _in_value(conn, t, col, v):
+    _test_scope.deny_unverified_external_operation()
     spec = TABLES[t]
     ref = spec.get("fk", {}).get(col)
     if ref and v is not None:
@@ -374,12 +396,15 @@ def _empty(v):
 
 # ---------------------------------------------------------------- выгрузка своих изменений
 def _journal(rootp: Path, node: str) -> Path:
+    _test_scope.deny_unverified_external_operation()
+    _deny_reserved_root(rootp)
     d = rootp / "journal"
     d.mkdir(parents=True, exist_ok=True)
     return d / f"{node}.jsonl"
 
 
 def _entry(conn, t, r, cols, ts, node, initial=False):
+    _test_scope.deny_unverified_external_operation()
     vals = {}
     for c in cols:
         if c in SURROGATE or c in ("gid", "_rid"):
@@ -411,6 +436,7 @@ def _meta(conn, t, gid, cols, ts, node):
 def initial_entries(conn, node):
     """Все строки синхронизируемых таблиц — при первом включении синхронизации на компьютере (метка времени 0:
     любое последующее изменение важнее; среди начальных значений непустое важнее пустого)."""
+    _test_scope.deny_unverified_external_operation()
     out = []
     shared = set(SHARED_SETTINGS)
     for t in TABLES:
@@ -428,8 +454,10 @@ def initial_entries(conn, node):
 
 def export(db, key, rootp=None):
     """Перенести очередь изменений в журнал компьютера. Возвращает число записей."""
-    conn = db.conn
+    _test_scope.deny_unverified_external_operation()
     rootp = rootp or root(db)
+    _deny_reserved_root(rootp)
+    conn = db.conn
     node = node_id(db)
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
@@ -503,6 +531,7 @@ def _newer(ts, node, val, cur):
 
 def apply_entry(conn, e):
     """Применить запись журнала. Возвращает True, если что-то изменилось; Unresolved — нет связанной записи."""
+    _test_scope.deny_unverified_external_operation()
     t, gid, ts, node = e["t"], e["g"], int(e["ts"]), e["n"]
     if t not in TABLES or not _cols(conn, t):
         return False
@@ -602,6 +631,8 @@ def _iter_lines(path: Path, offset: int, block=None):
     """Полные строки файла с позиции offset: (строка без перевода строки, позиция сразу после неё).
     Неполная последняя строка (файл ещё дописывается или синхронизируется) не выдаётся и не считается прочитанной.
     Файл открывается только на время чтения одного блока - не мешает OneDrive его обновлять."""
+    _test_scope.deny_unverified_external_operation()
+    _deny_reserved_root(path)
     block = block or READ_BLOCK
     pos = base = offset
     buf = b""
@@ -638,6 +669,7 @@ def _peer_entries(path: Path, offset: int, key, peer):
     """Записи журнала компьютера с позиции offset: (запись, узел, позиция после строки, длина строки).
     Пустые строки пропускаются; на строке, которую нельзя расшифровать (ещё не синхронизирована целиком или
     чужой ключ), чтение журнала останавливается - она будет прочитана в следующий раз."""
+    _test_scope.deny_unverified_external_operation()
     try:
         for raw, end in _iter_lines(path, offset):
             line = raw.decode("ascii", "ignore").strip()
@@ -664,6 +696,7 @@ def _apply_portion(conn, entries, offsets):
     Порция сортируется по (время, узел): heapq.merge сохраняет общий порядок только для журналов, упорядоченных
     по времени, а журнал телефона после перезапуска при переводе часов назад (или журнал, восстановленный из
     копии) может быть не упорядочен. В пределах порции порядок применения - ровно прежний (полная сортировка)."""
+    _test_scope.deny_unverified_external_operation()
     entries = sorted(entries, key=lambda e: _order((e,)))
     applied, stats = 0, {}
     conn.commit()
@@ -702,6 +735,7 @@ def _apply_portion(conn, entries, offsets):
 
 def _prepare(conn):
     """gid строк, у которых его ещё нет (например, суды, добавленные обновлением справочника)."""
+    _test_scope.deny_unverified_external_operation()
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -730,6 +764,7 @@ def _is_newer(conn, e):
 def _retry_pending(conn):
     """Повторить отложенные записи (до трёх проходов, порциями по id). Применённые удаляются из sync_pending в той же
     транзакции; неприменённые остаются (по сроку не удаляются). Возвращает (применено, {таблица: число})."""
+    _test_scope.deny_unverified_external_operation()
     applied, stats = 0, {}
     for _rnd in range(3):
         progress, last = False, 0
@@ -794,6 +829,7 @@ def pending_notice(conn, now=None):
     status(db)["pending_notice"] и в результате run_once/import_peers (ключ "pending_notice", только если не
     пустой); вывести его как есть, без собственного подсчёта. Записи не удаляются, предупреждение - только
     сведения для пользователя."""
+    _test_scope.deny_unverified_external_operation()
     now = now or time.time()
     newer = int(_flag(conn, "newer_pending", 0) or 0)
     head = (f"Синхронизация: {newer} записей с других компьютеров сделаны более новой версией программы и ждут "
@@ -809,6 +845,7 @@ def pending_notice(conn, now=None):
 
 def _warn_pending(conn, n, oldest):
     """Предупреждение в журнал программы о давно отложенных записях (не чаще раза в сутки)."""
+    _test_scope.deny_unverified_external_operation()
     now = time.time()
     if now - float(_flag(conn, "pending_warned", 0) or 0) < WARN_EVERY:
         return
@@ -828,8 +865,10 @@ def import_peers(db, key, rootp=None):
     Журналы читаются порциями (CHUNK_LINES строк или CHUNK_BYTES байт); записи всех журналов идут в порядке
     (время, узел), как прежде. Записи порции и новые смещения журналов фиксируются одной транзакцией: после сбоя
     повторный запуск применяет незафиксированную порцию заново - без пропусков и без повторов."""
+    _test_scope.deny_unverified_external_operation()
     conn = db.conn
     rootp = rootp or root(db)
+    _deny_reserved_root(rootp)
     me = node_id(db)
     jdir = rootp / "journal"
     if not jdir.exists():
@@ -881,7 +920,9 @@ def import_peers(db, key, rootp=None):
 
 # ---------------------------------------------------------------- отметки компьютеров, бот, плановые задачи
 def heartbeat(db, rootp=None, bot_able=False, bot_since=None, started=None, version=""):
+    _test_scope.deny_unverified_external_operation()
     rootp = rootp or root(db)
+    _deny_reserved_root(rootp)
     d = rootp / "nodes"
     d.mkdir(parents=True, exist_ok=True)
     data = {"node": node_id(db), "name": node_name(db), "ts": time.time(), "bot": bool(bot_able),
@@ -898,13 +939,18 @@ def heartbeat(db, rootp=None, bot_able=False, bot_since=None, started=None, vers
 
 def leave(db, rootp=None):
     """Корректное завершение: отметка компьютера снимается, бот сразу переходит к другому компьютеру."""
+    _test_scope.deny_unverified_external_operation()
+    rootp = rootp or root(db)
+    _deny_reserved_root(rootp)
     try:
-        (rootp or root(db)).joinpath("nodes", f"{node_id(db)}.json").unlink()
+        rootp.joinpath("nodes", f"{node_id(db)}.json").unlink()
     except OSError:
         pass
 
 
 def nodes(rootp: Path, now=None):
+    _test_scope.deny_unverified_external_operation()
+    _deny_reserved_root(rootp)
     now = now or time.time()
     out = []
     for f in (rootp / "nodes").glob("*.json"):
@@ -956,7 +1002,9 @@ def bot_decision(me, others_and_me, now=None):
 def claim(db, slot, rootp=None, now=None):
     """Заявка на однократную задачу: 'wait' — ждать; 'won' — выполнять; 'lost' — выполняет другой узел.
     Действительный документ роли заменяет соревнование заявок назначением администратора."""
+    _test_scope.deny_unverified_external_operation()
     rootp = rootp or root(db)
+    _deny_reserved_root(rootp)
     now = now or time.time()
     from . import license as LIC
     from . import role as ROLE
@@ -988,6 +1036,8 @@ def claim(db, slot, rootp=None, now=None):
 
 
 def cleanup_slots(rootp: Path, days=3):
+    _test_scope.deny_unverified_external_operation()
+    _deny_reserved_root(rootp)
     lim = time.time() - days * 86400
     for f in (rootp / "slots").glob("*.json"):
         try:
@@ -1000,6 +1050,8 @@ def cleanup_slots(rootp: Path, days=3):
 # ---------------------------------------------------------------- включение и цикл
 def enable(db, folder, passphrase, name=""):
     """Включить синхронизацию на этом компьютере (проверка фразы, служебные таблицы, первая выгрузка)."""
+    _test_scope.deny_unverified_external_operation()
+    _deny_reserved_root(folder)
     key = derive_key(passphrase)
     db.set_setting("sync_dir", str(folder))
     if name:
@@ -1018,6 +1070,7 @@ def enable(db, folder, passphrase, name=""):
 
 
 def disable(db):
+    _test_scope.deny_unverified_external_operation()
     _set_flag(db.conn, "on", None)
     db.conn.execute("DELETE FROM sync_outbox")
     db.conn.commit()
@@ -1028,6 +1081,7 @@ def disable(db):
 
 
 def key_of(db):
+    _test_scope.deny_unverified_external_operation()
     k = db.get_setting("sync_key", "")
     if not k:
         raise SyncError("Не задана парольная фраза синхронизации.")
@@ -1036,6 +1090,7 @@ def key_of(db):
 
 def run_once(db, pull_gist=True):
     """Цикл синхронизации: выгрузить свои изменения, применить чужие (pull_gist — правки телефона через интернет)."""
+    _test_scope.deny_unverified_external_operation()
     key = key_of(db)
     rootp = root(db)
     if not rootp.exists():
@@ -1059,6 +1114,9 @@ _last_write = [0.0]
 
 
 def status(db):
+    if _test_scope.enabled():
+        return {"enabled": False, "node": "", "name": "", "last": "", "outbox": 0,
+                "pending": 0, "pending_old": 0, "pending_notice": "", "conflicts": 0, "nodes": []}
     out = {"enabled": enabled(db), "node": node_id(db), "name": node_name(db), "last": db.get_setting("sync_last", ""),
            "outbox": db.conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0],
            "pending": db.conn.execute("SELECT COUNT(*) FROM sync_pending").fetchone()[0],

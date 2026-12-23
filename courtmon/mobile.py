@@ -21,6 +21,8 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 SNAP_DIR = "mobile"
 BRIEF_LIMIT = 150_000
 EVENTS_LIMIT = 80
@@ -29,16 +31,19 @@ PAIR_PREFIX = "courtmon://pair?k="
 
 
 def _g(db, t, rid):
+    _test_scope.deny_unverified_external_operation()
     from . import sync
     return sync.ensure_gid(db.conn, t, rid) if rid is not None else None
 
 
 def _rows(db, sql, args=()):
+    _test_scope.deny_unverified_external_operation()
     return db.conn.execute(sql, args).fetchall()
 
 
 def build(db):
     """Снимок данных для телефона (словарь)."""
+    _test_scope.deny_unverified_external_operation()
     from . import __version__
     from . import casebrief as CB
     from . import plan as PL
@@ -153,9 +158,11 @@ def unpack(key: bytes, blob: bytes):
 
 def publish(db, key=None, rootp=None, force=False):
     """Выложить снимок, если данные изменились. Возвращает путь к файлу или None."""
+    _test_scope.deny_unverified_external_operation()
     from . import sync
-    key = key or sync.key_of(db)
     rootp = rootp or sync.root(db)
+    sync._deny_reserved_root(rootp)
+    key = key or sync.key_of(db)
     snap = build(db)
     body = dict(snap); body.pop("generated", None)
     digest = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
@@ -182,6 +189,7 @@ def publish(db, key=None, rootp=None, force=False):
 def pair_code(db):
     """Код для подключения телефона: ключ шифрования (производный от парольной фразы) в виде ссылки для QR-кода;
     при включённом канале через интернет — также gist и токен для записи правок телефона."""
+    _test_scope.deny_unverified_external_operation()
     from urllib.parse import quote
     from . import mobile_gist, sync
     key = sync.key_of(db)
@@ -196,21 +204,25 @@ def pair_code(db):
 
 # ---------------------------------------------------------------- команды с телефона
 def pending(db):
+    _test_scope.deny_unverified_external_operation()
     return db.conn.execute("SELECT * FROM remote_commands WHERE status = 'new' ORDER BY id").fetchall()
 
 
 def set_status(db, cid, status, result=""):
+    _test_scope.deny_unverified_external_operation()
     db.conn.execute("UPDATE remote_commands SET status = ?, result = ?, done_at = ? WHERE id = ?",
                     (status, result[:2000], datetime.now().strftime("%Y-%m-%d %H:%M:%S"), cid))
     db.conn.commit()
 
 
 def case_by_gid(db, gid):
+    _test_scope.deny_unverified_external_operation()
     return db.conn.execute("SELECT id FROM cases WHERE gid = ?", (gid,)).fetchone()
 
 
 def run_command(db, cmd, svc=None):
     """Выполнить команду с телефона. Возвращает (статус, текст результата)."""
+    _test_scope.deny_unverified_external_operation()
     try:
         args = json.loads(cmd["args"] or "{}")
     except ValueError:

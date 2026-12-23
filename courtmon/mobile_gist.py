@@ -11,6 +11,7 @@ import re
 
 import requests
 
+from . import personal_test_scope as _test_scope
 from .calendar_sync import GH_API
 
 SNAP_FILE = "snapshot.txt"
@@ -22,6 +23,8 @@ class GistError(Exception):
 
 
 def enabled(db):
+    if _test_scope.enabled():
+        return False
     return db.get_setting("mobile_gist_enabled", "0") == "1"
 
 
@@ -33,6 +36,8 @@ MOBILE_TOKEN_ERROR = (
 
 def token(db):
     """Only explicit iPhone credentials; never pass another service's PAT to a pairing QR."""
+    if _test_scope.enabled():
+        return ""
     value = (db.get_setting("mobile_token", "") or "").strip()
     if not value:
         return ""
@@ -43,6 +48,7 @@ def token(db):
 
 
 def _req(session, tok, method, path, **kw):
+    _test_scope.deny_unverified_external_operation()
     if not tok:
         raise GistError(MOBILE_TOKEN_ERROR)
     r = session.request(method, GH_API + path, timeout=60, headers={
@@ -55,6 +61,7 @@ def _req(session, tok, method, path, **kw):
 
 def publish(db, blob: bytes, session=None):
     """Положить зашифрованный снимок в gist (создаётся при первом обращении). Возвращает id gist."""
+    _test_scope.deny_unverified_external_operation()
     session = session or requests.Session()
     tok = token(db)
     gid = db.get_setting("mobile_gist", "")
@@ -77,6 +84,9 @@ def publish(db, blob: bytes, session=None):
 
 def pull_journals(db, rootp, session=None):
     """Перенести журналы телефонов из gist в общую папку синхронизации. Возвращает число обновлённых журналов."""
+    _test_scope.deny_unverified_external_operation()
+    from . import sync
+    sync._deny_reserved_root(rootp)
     gid = db.get_setting("mobile_gist", "")
     if not gid:
         return 0
