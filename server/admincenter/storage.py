@@ -221,7 +221,7 @@ class Storage:
         if not token:
             return None
         row = self.conn.execute("SELECT * FROM firms WHERE pay_token = ?", (token,)).fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and not self.is_personal_firm(row["id"]) else None
 
     def set_status(self, firm_id, status):
         self.conn.execute("UPDATE firms SET status = ? WHERE id = ?", (status, firm_id))
@@ -324,7 +324,15 @@ class Storage:
         return new
 
     # ---- ключи ----
+    def is_personal_firm(self, firm_id):
+        # Старые standalone базы admin_tool до миграции personal_accounts.
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_accounts'").fetchone():
+            return False
+        return self.conn.execute("SELECT 1 FROM personal_accounts WHERE firm_id=?", (firm_id,)).fetchone() is not None
+
     def issue_key(self, firm_id, length=60):
+        if self.is_personal_firm(firm_id):
+            raise ValueError("Личная подписка использует вход по электронной почте, не ключ активации.")
         key = generate_key(length)
         self.conn.execute("INSERT INTO activation_keys(key, firm_id, status, created_at) VALUES (?,?,?,?)",
                           (key, firm_id, "active", _iso(_utcnow())))
@@ -333,7 +341,7 @@ class Storage:
 
     def key_firm(self, key):
         row = self.conn.execute("SELECT * FROM activation_keys WHERE key = ? AND status = 'active'", (key,)).fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and not self.is_personal_firm(row["firm_id"]) else None
 
     def revoke_key(self, key):
         self.conn.execute("UPDATE activation_keys SET status = 'revoked' WHERE key = ?", (key,))
@@ -370,7 +378,7 @@ class Storage:
         try:
             kinfo = self.key_firm(key)
             firm = self.firm(kinfo["firm_id"]) if kinfo else None
-            if not firm or firm["status"] != "active":
+            if not firm or firm["status"] != "active" or self.is_personal_firm(firm["id"]):
                 raise ValueError("Ключ или подписка не активны.")
             inst = self.installation(install_id)
             if inst and inst["firm_id"] != firm["id"]:
