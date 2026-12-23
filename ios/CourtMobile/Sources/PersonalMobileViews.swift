@@ -1,4 +1,5 @@
 #if COURTMON_PERSONAL_MOBILE
+import AVFoundation
 import CourtCore
 import SwiftUI
 
@@ -303,7 +304,40 @@ struct PersonalAccountView:View {
     @State private var code=""
     @State private var scanning=false
     @State private var disconnecting=false
+    @State private var cameraRequesting=false
+    @State private var cameraMessage:String?
     @Environment(\.scenePhase) private var phase
+
+    private func openScanner() {
+        guard reader.configured,!reader.loading,!cameraRequesting,phase == .active else { return }
+        guard AVCaptureDevice.default(for:.video) != nil else {
+            cameraMessage="Камера недоступна на этом устройстве. Вставьте код с ПК вручную."
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for:.video) {
+        case .authorized:
+            cameraMessage=nil
+            scanning=true
+        case .notDetermined:
+            // System permission can make the scene inactive. Never open a
+            // scanner automatically after the prompt or on foreground resume.
+            cameraRequesting=true
+            cameraMessage=nil
+            Task { @MainActor in
+                let allowed=await AVCaptureDevice.requestAccess(for:.video)
+                cameraRequesting=false
+                cameraMessage=allowed ?
+                    "Разрешение получено. Нажмите «Сканировать QR подключения» ещё раз." :
+                    "Доступ к камере не разрешён. Вставьте код вручную или разрешите камеру в настройках iPhone."
+            }
+        case .denied:
+            cameraMessage="Доступ к камере не разрешён. Вставьте код вручную или разрешите камеру в настройках iPhone."
+        case .restricted:
+            cameraMessage="Камера ограничена настройками устройства. Вставьте код с ПК вручную."
+        @unknown default:
+            cameraMessage="Не удалось проверить разрешение камеры. Вставьте код с ПК вручную."
+        }
+    }
 
     var body:some View {
         NavigationStack {
@@ -346,8 +380,17 @@ struct PersonalAccountView:View {
                                 reader.pair(entered)
                             } label: { PersonalActionLabel(title:"Применить код",icon:"link") }
                                 .buttonStyle(.borderedProminent).disabled(code.isEmpty || reader.loading)
-                            Button { scanning=true } label: { PersonalActionLabel(title:"Сканировать QR подключения",icon:"qrcode.viewfinder") }
-                                .buttonStyle(.bordered).disabled(reader.loading)
+                            Button { openScanner() } label: { PersonalActionLabel(title:"Сканировать QR подключения",icon:"qrcode.viewfinder") }
+                                .buttonStyle(.bordered).disabled(reader.loading || cameraRequesting)
+                            if cameraRequesting {
+                                HStack(spacing:8) {
+                                    ProgressView()
+                                    Text("Ожидаем разрешение камеры").font(.footnote)
+                                }.foregroundStyle(CourtDesign.muted)
+                            }
+                            if let message=cameraMessage {
+                                CourtStatusLabel(icon:"camera",title:message)
+                            }
                             if reader.paired {
                                 Button(role:.destructive) { disconnecting=true } label: {
                                     PersonalActionLabel(title:"Отключить телефон",icon:"xmark.circle")
@@ -365,8 +408,29 @@ struct PersonalAccountView:View {
                 if value != .active { code=""; scanning=false; disconnecting=false }
             }
             .sheet(isPresented:$scanning) {
-                QRScannerView { value in scanning=false; code=""; reader.pair(value) }
-                    .ignoresSafeArea()
+                NavigationStack {
+                    VStack(spacing:12) {
+                        Text("Наведите камеру на QR-код подключения в CourtMonitor на ПК.")
+                            .font(.subheadline).foregroundStyle(CourtDesign.text)
+                            .padding(.horizontal,16)
+                        QRScannerView { value in
+                            guard scanning,phase == .active,!reader.loading else { return }
+                            scanning=false; code=""; reader.pair(value)
+                        }
+                        .privacySensitive()
+                        Button { scanning=false } label: {
+                            PersonalActionLabel(title:"Ввести код вручную",icon:"keyboard")
+                        }.buttonStyle(.bordered).padding(.horizontal,16)
+                    }.padding(.vertical,12).background(CourtDesign.canvas)
+                        .navigationTitle("Подключение по QR")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement:.cancellationAction) {
+                                Button("Закрыть") { scanning=false }
+                                    .frame(minHeight:44)
+                            }
+                        }
+                }
             }
             .confirmationDialog("Отключить этот телефон?",isPresented:$disconnecting,titleVisibility:.visible) {
                 Button("Отключить",role:.destructive) { code=""; reader.disconnect() }
