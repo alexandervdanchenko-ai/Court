@@ -13,6 +13,11 @@ _TEMPLATE = """<!doctype html>
 {% if csrf %}<div><p id="identity"></p><button type="button" id="logout">Выйти</button></div>{% endif %}</header>
 <p id="message" role="status" aria-live="polite"></p>
 {% if csrf %}
+<section class="card"><h2>Импорт отчёта из письма</h2>
+<p>Выберите только JSON, который пользователь сформировал в CourtMonitor. Аккаунт определяется сервером по одноразовому номеру, не по адресу отправителя. Не загружайте письма целиком, документы или журналы.</p>
+<form id="mail-import"><label for="mail-file">JSON-отчёт</label><input id="mail-file" type="file" accept=".json,application/json" required>
+<button type="submit">Проверить и импортировать</button></form>
+<p id="mail-result" role="status" aria-live="polite"></p></section>
 <div class="staff-grid">
 <section class="card staff-list"><h2>Пользователи</h2>
 <form id="search"><label for="email-search">Точный адрес электронной почты</label>

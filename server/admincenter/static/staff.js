@@ -95,6 +95,26 @@ if(!csrf){
     const {audit:data}=await api("audit");
     displayList("audit",data,a=>time(a.created_at)+" · "+a.email+" · "+a.action+" · "+a.target+" · "+a.reason+" · "+(a.before_value||"—")+" → "+(a.after_value||"—"));
   }
+  get("mail-import").addEventListener("submit",e=>{
+    e.preventDefault();task(async()=>{
+      get("mail-result").textContent="";
+      const input=get("mail-file"),file=input.files?.[0];
+      if(!file||file.size<2||file.size>8192||!file.name.toLowerCase().endsWith(".json")){
+        input.value="";throw new Error("Выберите JSON-отчёт размером до 8 КБ.");
+      }
+      try{
+        let envelope;
+        try{envelope=JSON.parse(await file.text());}catch{throw new Error("Некорректный JSON.");}
+        if(!envelope||typeof envelope!=="object"||Array.isArray(envelope)||
+          Object.keys(envelope).sort().join(",")!=="report,ticket"){
+          throw new Error("Файл должен содержать только номер обращения и отчёт.");
+        }
+        const result=await api("reports/import-email",envelope);
+        get("mail-result").textContent="Отчёт принят, № "+result.report_id;
+        await detail(result.account_id);await accounts();await audit();
+      }finally{input.value="";}
+    });
+  });
   get("search").addEventListener("submit",e=>{e.preventDefault();emailFilter=get("email-search").value;task(()=>accounts());});
   get("reset-search").addEventListener("click",()=>{emailFilter="";get("email-search").value="";task(()=>accounts());});
   get("next").addEventListener("click",()=>task(()=>accounts(cursor)));
