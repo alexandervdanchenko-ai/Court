@@ -73,7 +73,8 @@ def register_personal_checkout(app, service, payment_details):
         try:
             order = st.payment_order(order_id)
             if order:
-                if order["firm_id"] != owner["firm_id"] or order["shop_id"] != shop_id or order["mode"] != "manual":
+                if (order["provider"] != "yookassa" or order["firm_id"] != owner["firm_id"]
+                        or order["shop_id"] != shop_id or order["mode"] != "manual"):
                     return fail("Заказ недоступен.", 409)
                 if bool(order["save_method"]) != save_method:
                     return fail("Условия заказа уже зафиксированы.", 409)

@@ -355,7 +355,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         try:
             order = st.payment_order(order_id)
             if order:
-                if order["firm_id"] != firm["id"] or order["shop_id"] != shop_id or order["mode"] != "manual":
+                if (order["provider"] != "yookassa" or order["firm_id"] != firm["id"]
+                        or order["shop_id"] != shop_id or order["mode"] != "manual"):
                     raise ValueError("Заказ не соответствует подписке.")
                 if order["credited_until"]:
                     return redirect(url_for("pay_page", token=token))
@@ -510,8 +511,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         st = store()
         try:
             original = st.payment_order(order_id)
-            if not original:
-                raise ValueError("Заказ не найден.")
+            if not original or original["provider"] != "yookassa":
+                raise ValueError("Заказ ЮKassa не найден.")
             refunded = st.verified_refund_amount(payment, original)
             if event == "refund.succeeded" and not refunded:
                 return jsonify({"error": "Возврат ещё не подтверждён."}), 409
