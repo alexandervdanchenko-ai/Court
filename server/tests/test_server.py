@@ -222,3 +222,61 @@ def test_rejected_payment_does_not_lock_ext_id(env):
     assert st.firm(firm_id)["paid_until"] > before
     payments = _payments(st)
     assert len(payments) == 1 and payments[0]["amount"] == "1990.00"
+
+
+def test_activation_cannot_reassign_foreign_installation_or_bypass_seats(env):
+    client, st, firm_id, key = env
+    other_id = st.create_firm("other", seats=1)
+    other_key = st.issue_key(other_id)
+    assert client.post("/api/activate", json={"key": key, "install_id": "victim"}).status_code == 200
+    assert client.post("/api/activate", json={"key": other_key, "install_id": "own"}).status_code == 200
+    assert client.post("/api/activate", json={"key": other_key, "install_id": "victim"}).status_code == 403
+    assert st.installation("victim")["firm_id"] == firm_id
+    assert st.seats_used(other_id) == 1
+    assert client.post("/api/license", json={"key": key, "install_id": "victim"}).status_code == 200
+
+
+def test_license_uses_bound_key_and_rejects_revoked_key(env):
+    client, st, firm_id, key = env
+    new_key = st.issue_key(firm_id)
+    assert client.post("/api/activate", json={"key": key, "install_id": "i"}).status_code == 200
+    assert client.post("/api/license", json={"key": new_key, "install_id": "i"}).status_code == 403
+    assert client.post("/api/activate", json={"key": new_key, "install_id": "i"}).status_code == 200
+    assert client.post("/api/license", json={"key": key, "install_id": "i"}).status_code == 403
+    st.revoke_key(new_key)
+    assert client.post("/api/license", json={"key": new_key, "install_id": "i"}).status_code == 403
+
+
+def test_activation_concurrent_last_seat(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    db = tmp_path / "concurrent.db"
+    st = Storage(db)
+    firm = st.create_firm("one seat", seats=1)
+    key = st.issue_key(firm)
+    barrier = Barrier(2)
+
+    def try_activate(name):
+        local = Storage(db)
+        try:
+            barrier.wait(timeout=10)
+            try:
+                local.activate_installation(name, key)
+                return True
+            except ValueError:
+                return False
+        finally:
+            local.conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = [pool.submit(try_activate, name) for name in ("one", "two")]
+        assert sorted((a.result(timeout=15), b.result(timeout=15))) == [False, True]
+    assert st.seats_used(firm) == 1
+
+
+@pytest.mark.parametrize("body", [[], {"key": 123, "install_id": "x"},
+                                     {"key": "x", "install_id": []}])
+def test_activation_rejects_malformed_identity(env, body):
+    client, _, _, _ = env
+    assert client.post("/api/activate", json=body).status_code == 400
+    assert client.post("/api/license", json=body).status_code == 403
