@@ -234,11 +234,15 @@ def _evaluate(db):
     заблокировано). ВСЕГДА (False, "", None), пока механизм выключен (поведение не меняется)."""
     if not enabled(db):
         return False, "", None
+    if COMMERCIAL_BUILD:
+        local_state = db.get_setting(SETTING_ACCOUNT_STATUS, "")
+        if local_state in ("replaced", "logout_pending", "signed_out"):
+            return True, local_state, None
     st = _load_state(db)
     blob = st.get("blob")
     if not blob:
         state = db.get_setting(SETTING_ACCOUNT_STATUS, "") if COMMERCIAL_BUILD else ""
-        reason = state if state in ("waiting_for_previous", "replaced", "subscription_inactive", "signed_out") else "not_activated"
+        reason = state if state in ("waiting_for_previous", "replaced", "subscription_inactive", "signed_out", "logout_pending") else "not_activated"
         return True, reason, None
     payload = verify_blob(blob)
     if payload is None:
@@ -387,6 +391,7 @@ def block_details(db) -> dict:
         "replaced": "Вход выполнен на другом компьютере. Сеанс на этом ПК остановлен.",
         "subscription_inactive": "Подписка не действует. Продлите её в личном кабинете.",
         "signed_out": "Вход в личный аккаунт завершён.",
+        "logout_pending": "Выполняется выход: ожидается остановка фоновых операций.",
         "invalid_signature": "Лицензия недействительна (подпись не сходится). Активируйте программу заново.",
         "other_install": "Лицензия выдана для другого компьютера. Активируйте эту установку своим ключом.",
         "server_blocked": "Подписка фирмы заблокирована. Обратитесь к разработчику или оплатите подписку.",
@@ -457,6 +462,9 @@ def _apply_desktop_state(db, response, expected_token):
             db.conn.commit()
             return False, "Сеанс уже изменился."
         state = response.get("state")
+        if db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "logout_pending", "signed_out"):
+            db.conn.commit()
+            return False, "Сеанс уже завершён."
         if state == "active":
             blob = response.get("license")
             payload = verify_blob(blob) if isinstance(blob, (str, dict)) else None
@@ -512,6 +520,7 @@ def desktop_login(db, email, password):
                 raise ValueError("Другой сеанс уже сохранён.")
             _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, protected)
             _store_setting_locked(db, SETTING_ACCOUNT_EMAIL, email.strip())
+            _store_setting_locked(db, SETTING_ACCOUNT_STATUS, "connecting")
             db.conn.commit()
         except BaseException:
             db.conn.rollback()
@@ -527,14 +536,11 @@ def desktop_login(db, email, password):
 
 
 def desktop_logout(db):
-    """Локальный выход и отзыв на сервере; НЕ подтверждает завершение фоновой работы.
-    Ранний release допустим только после отдельного quiescence протокола.
-    """
+    """Блокировка локально и отзыв на сервере. Токен хранится защищённым до подтверждения drain."""
     db.conn.execute("BEGIN IMMEDIATE")
     try:
         token = _secure_account_token(db)
-        _clear_permit_locked(db, "signed_out")
-        _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, "")
+        _clear_permit_locked(db, "logout_pending" if token else "signed_out")
         db.conn.commit()
     except BaseException:
         db.conn.rollback()
@@ -544,15 +550,121 @@ def desktop_logout(db):
             _account_post(db, "/api/account/desktop/revoke", {"install_id": install_id(db)}, token=token)
         except Exception:
             pass
-    return True, "Вы вышли из аккаунта на этом компьютере."
+    return True, "Выход запрошен. Останавливаем работу на этом компьютере."
+
+
+def forget_desktop_session(db):
+    """Явное забывание заблокированного сеанса без claims об остановке на сервере."""
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not is_blocked(db):
+            db.conn.commit()
+            return False
+        _clear_permit_locked(db, "signed_out")
+        _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, "")
+        db.conn.commit()
+        return True
+    except BaseException:
+        db.conn.rollback()
+        raise
+
+
+class LicenseDenied(RuntimeError):
+    pass
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def paid_operation(db):
+    """Атомарная регистрация входящей коммерческой операции в общей SQLite базе.
+    Отзыв разрешения и admission сериализованы. Crash оставляет консервативный
+    след до истечения server lease, а не ложное подтверждение выхода.
+    """
+    if not COMMERCIAL_BUILD:
+        yield
+        return
+    import hashlib
+    import sqlite3
+    op_id = uuid.uuid4().hex
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        token = _secure_account_token(db)
+        if not token or not background_allowed(db):
+            raise LicenseDenied("Доступ заблокирован.")
+        db.conn.execute("INSERT INTO personal_active_ops(op_id,session_tag,created_at) VALUES(?,?,?)",
+                        (op_id, hashlib.sha256(token.encode()).hexdigest(), _now_iso()))
+        db.conn.commit()
+    except BaseException:
+        db.conn.rollback()
+        raise
+    try:
+        yield
+    finally:
+        # Не commit чужой транзакции обработчика. Если таблица занята/процесс
+        # аварийно завершился, оставляем запись: это может задержать смену ПК,
+        # но не даст ошибочно подтвердить завершение.
+        try:
+            conn = sqlite3.connect(str(db.path), timeout=1)
+            try:
+                with conn:
+                    conn.execute("DELETE FROM personal_active_ops WHERE op_id=?", (op_id,))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def release_after_drain(db):
+    """Вызывать только после подтверждения местной остановки UI и каналов.
+    Реестр операций и отсутствие permit проверяются под транзакционной блокировкой.
+    """
+    import hashlib
+    if not COMMERCIAL_BUILD:
+        return False
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        state = db.get_setting(SETTING_ACCOUNT_STATUS, "")
+        token = _secure_account_token(db)
+        if (state not in ("replaced", "logout_pending") or not token
+                or db.conn.execute("SELECT 1 FROM license_state WHERE id=1").fetchone()):
+            db.conn.commit()
+            return False
+        tag = hashlib.sha256(token.encode()).hexdigest()
+        if db.conn.execute("SELECT 1 FROM personal_active_ops WHERE session_tag=? LIMIT 1", (tag,)).fetchone():
+            db.conn.commit()
+            return False
+        db.conn.commit()
+    except BaseException:
+        db.conn.rollback()
+        raise
+    try:
+        status, response = _account_post(db, "/api/account/desktop/release", {"install_id": install_id(db)}, token=token)
+        if status != 200 or response.get("ok") is not True:
+            return False
+    except Exception:
+        return False
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _secure_account_token(db) == token and db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "logout_pending"):
+            _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, "")
+            if db.get_setting(SETTING_ACCOUNT_STATUS, "") == "logout_pending":
+                _store_setting_locked(db, SETTING_ACCOUNT_STATUS, "signed_out")
+        db.conn.commit()
+        return True
+    except BaseException:
+        db.conn.rollback()
+        raise
 
 
 def desktop_refresh(db):
     token = _secure_account_token(db)
     if not token:
-        _clear_permit(db, "signed_out", expected_token="")
+        next_state = "replaced" if db.get_setting(SETTING_ACCOUNT_STATUS, "") == "replaced" else "signed_out"
+        _clear_permit(db, next_state, expected_token="")
         return False, "Требуется вход в личный аккаунт."
-    if db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out"):
+    if db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out", "logout_pending"):
         return False, block_details(db)["reason_text"]
     try:
         status, response = _account_post(db, "/api/account/desktop/lease",

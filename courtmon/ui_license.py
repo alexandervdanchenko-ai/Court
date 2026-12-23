@@ -4,7 +4,7 @@
 Экран блокировки НЕ показывает содержимое дел; данные и папки дел не удаляются ни при каком режиме.
 Ключ активации - секрет: не выводится в журналы и диагностику, хранится через DPAPI (secretstore).
 """
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QThread
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -60,6 +60,9 @@ class ActivationForm(QWidget):
             self.b_logout = QPushButton("Выйти из аккаунта")
             self.b_logout.clicked.connect(self.logout)
             bh.addWidget(self.b_logout)
+            self.b_forget = QPushButton("Забыть сеанс")
+            self.b_forget.clicked.connect(self.forget)
+            bh.addWidget(self.b_forget)
         bh.addStretch()
         lay.addLayout(bh)
         self.result = QLabel(""); self.result.setWordWrap(True)
@@ -100,6 +103,17 @@ class ActivationForm(QWidget):
             self.key.clear()
             ok, msg = _wait_cursor(lambda: LIC.desktop_logout(self.db))
             self.result.setText(msg)
+
+    def forget(self):
+        if not LIC.COMMERCIAL_BUILD or not LIC.is_blocked(self.db):
+            return
+        if QMessageBox.question(self, "Забыть сеанс",
+                                "Защищённый токен будет удалён с ПК. Если сервер ещё не подтвердил "
+                                "выход, следующему входу может потребоваться дождаться окончания "
+                                "предыдущего разрешения. Ваши дела и документы останутся на ПК.") != QMessageBox.Yes:
+            return
+        if LIC.forget_desktop_session(self.db):
+            self.result.setText("Сеанс удалён с этого компьютера. Войдите заново.")
 
     def refresh(self):
         self._save_server()
@@ -146,6 +160,9 @@ class LockDialog(QDialog):
         if LIC.COMMERCIAL_BUILD:
             help_lbl.setText("Если вы вошли на другом компьютере, дождитесь завершения предыдущего офлайн-разрешения. "
                              "Ваши локальные файлы сохраняются. Продление и восстановление выполняются в личном кабинете.")
+            self._release_polling = False
+            self._release_ready_ticks = 0
+            self._release_next = 0.0
             self._account_timer = QTimer(self)
             self._account_timer.timeout.connect(self._account_tick)
             self._account_timer.start(1000)
@@ -186,6 +203,58 @@ class LockDialog(QDialog):
             info = LIC.block_details(self.db)
             self.reason.setText((info["reason_text"] or "Требуется вход.") +
                                 "\nВсе дела, документы и настройки сохранены на компьютере.")
+            self._maybe_release()
+
+    def _maybe_release(self):
+        # Подтверждение НЕ является обычным poll. Если не можем доказать
+        # остановку локальных обработчиков, ждём окончания подписанного lease.
+        import threading
+        import time
+        if self._release_polling or time.monotonic() < self._release_next:
+            return
+        if self.db.get_setting(LIC.SETTING_ACCOUNT_STATUS, "") not in ("replaced", "logout_pending"):
+            self._release_ready_ticks = 0
+            return
+        if not LIC._secure_account_token(self.db):
+            return
+        parent = self.parent()
+        if parent is not None:
+            parent.svc.begin_license_drain()
+        others = [w for w in QApplication.topLevelWidgets() if w is not self and w.isVisible()]
+        qt_threads = QApplication.instance().findChildren(QThread)
+        if parent is not None:
+            qt_threads += parent.findChildren(QThread)
+        # Не допускаем ack при оставшихся UI/background работах.
+        # Idle-потоки исполнителей проверяются ещё и через их очереди.
+        workers = [t for t in threading.enumerate()
+                   if t is not threading.main_thread()
+                   and not t.name.startswith("Исполнитель: ")]
+        ready = (not others and not workers and not any(t.isRunning() for t in qt_threads)
+                 and (parent is None or (not parent.isVisible()
+                      and parent.svc.license_drained())))
+        if not ready:
+            self._release_ready_ticks = 0
+            return
+        self._release_ready_ticks += 1
+        if self._release_ready_ticks < 2:
+            return
+        self._release_next = time.monotonic() + 15
+        self._release_polling = True
+        path = self.db.path
+
+        def run():
+            from .db import Database
+            temporary = None
+            try:
+                temporary = Database(path)
+                LIC.release_after_drain(temporary)
+            except Exception:
+                pass
+            finally:
+                if temporary is not None:
+                    temporary.conn.close()
+                self._release_polling = False
+        threading.Thread(target=run, daemon=True, name="Подтверждение выхода").start()
 
 
 class LicensePanel(QWidget):

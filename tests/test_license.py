@@ -413,13 +413,39 @@ def test_logout_revokes_without_release_claim_and_old_response_cannot_clear_new_
     calls = []
     def revoke(database, endpoint, body, token=None):
         assert LIC.hard_locked(database)
-        assert not LIC._secure_account_token(database)
+        assert LIC._secure_account_token(database) == old
         calls.append((endpoint, token))
         return 200, {"ok": True}
     monkeypatch.setattr(LIC, "_account_post", revoke)
     assert LIC.desktop_logout(db)[0] and LIC.hard_locked(db)
     assert calls == [("/api/account/desktop/revoke", old)]
+    assert not LIC._apply_desktop_state(db, {"state": "active", "license": sign(_personal_payload(db))}, old)[0]
+    assert LIC.hard_locked(db)
+    assert LIC.release_after_drain(db)
+    assert not LIC._secure_account_token(db)
+    assert calls[-1] == ("/api/account/desktop/release", old)
+    db.set_setting(LIC.SETTING_ACCOUNT_STATUS, "connecting")
     db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "D"*43)
     assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
     assert not LIC._apply_desktop_state(db, {"state": "replaced"}, old)[0]
     assert not LIC.hard_locked(db)
+
+
+def test_release_waits_for_registered_operation(commercial, monkeypatch):
+    db, sign = commercial
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    calls = []
+    def post(database, endpoint, body, token=None):
+        calls.append(endpoint)
+        return 200, {"ok": True}
+    monkeypatch.setattr(LIC, "_account_post", post)
+    with LIC.paid_operation(db):
+        LIC._clear_permit(db, "replaced")
+        assert not LIC.release_after_drain(db)
+        assert not calls
+        with pytest.raises(LIC.LicenseDenied):
+            with LIC.paid_operation(db):
+                pytest.fail("revoked operation admitted")
+    assert LIC.release_after_drain(db)
+    assert calls == ["/api/account/desktop/release"]
+    assert LIC.hard_locked(db)

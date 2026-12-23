@@ -1317,7 +1317,13 @@ def handle(msg, db_factory=_db, srv=None):
                         return {"jsonrpc": "2.0", "id": mid, "result": {
                             "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
                             "isError": True}}
-                result = fn(db, params.get("arguments") or {})
+                try:
+                    with LIC.paid_operation(db):
+                        result = fn(db, params.get("arguments") or {})
+                except LIC.LicenseDenied:
+                    return {"jsonrpc": "2.0", "id": mid, "result": {
+                        "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
+                        "isError": True}}
                 text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
                                                                "isError": False}}
