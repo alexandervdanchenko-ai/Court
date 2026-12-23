@@ -1524,6 +1524,8 @@ class Service(QObject):
 
     # ---------- совместная работа (несколько компьютеров) ----------
     def sync_enabled(self):
+        if lic.COMMERCIAL_BUILD:
+            return False
         from . import relay_channel, sync, telegram_channel, wifi_snapshot
         try:
             if telegram_channel.selected(self.db):
@@ -1540,6 +1542,8 @@ class Service(QObject):
 
     def sync_now(self):
         """Цикл синхронизации в фоне: выгрузка своих изменений, применение чужих, отметка компьютера."""
+        if lic.COMMERCIAL_BUILD:
+            return False
         tok = self._begin("sync")
         if tok is None:
             return False
@@ -1656,6 +1660,8 @@ class Service(QObject):
 
     def _run_remote_commands(self):
         """Команды с телефона (проверить дело, добавить дело): выполняет один из компьютеров."""
+        if lic.COMMERCIAL_BUILD:
+            return
         from . import mobile
         try:
             cmds = mobile.pending(self.db)
@@ -1727,6 +1733,8 @@ class Service(QObject):
 
     def _claim(self, slot):
         """Совместная работа: однократная задача на одном компьютере. Без синхронизации — всегда 'won'."""
+        if lic.COMMERCIAL_BUILD:
+            return "won"
         from . import relay_channel, sync, telegram_channel
         if (self.db.get_setting("sync_channel", "") or "").strip().lower() == "wifi":
             return "won"                  # команда пришла прямо на этот ПК; файловый lease отсутствует

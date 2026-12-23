@@ -41,10 +41,14 @@ def mode(db):
 
 
 def selected(db):
-    return mode(db) == "telegram"
+    from . import license as LIC
+    return not LIC.COMMERCIAL_BUILD and mode(db) == "telegram"
 
 
 def enabled(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return False
     return selected(db) or (db.get_setting("tg_sync_enabled", "0") or "0") == "1"
 
 
@@ -57,6 +61,8 @@ def configured_chat_id(db):
 
 
 def ready(db):
+    if LIC.COMMERCIAL_BUILD:
+        raise relay_client.RelayError("Устаревшая синхронизация недоступна.", code="scoped_token_required")
     configured_chat_id(db)
     if not (db.get_setting("tg_token", "") or "").strip():
         raise relay_client.RelayError("Не настроен токен Telegram-бота.", code="not_configured")

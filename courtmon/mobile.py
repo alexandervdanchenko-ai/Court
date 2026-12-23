@@ -301,7 +301,9 @@ def publish(db, key=None, rootp=None, force=False, transport=None, relay_retries
     папки или relay; ``auto`` сначала обновляет локальный Wi-Fi-снимок, затем
     сохраняет прежнее поведение relay для обмена с остальными компьютерами.
     """
-    from . import sync
+    from . import sync, license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise RuntimeError("Устаревший обмен с телефоном недоступен в коммерческой версии.")
     key = key or sync.key_of(db)
     mode = (db.get_setting("sync_channel", "") or "").strip().lower()
     if mode == "telegram":
@@ -357,7 +359,9 @@ def pair_code(db, wifi=None):
     Секретный код не сохраняется этим модулем и не включается в диагностику.
     """
     from urllib.parse import quote, urlsplit
-    from . import mobile_gist, sync
+    from . import mobile_gist, sync, license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise RuntimeError("Устаревший код подключения недоступен в коммерческой версии.")
     key = sync.key_of(db)
     code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
