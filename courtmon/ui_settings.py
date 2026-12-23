@@ -16,11 +16,11 @@ from .service import autostart_enabled, set_autostart, setting
 # подвкладки окна настроек: ключ -> заголовок
 SETTINGS_PAGES = [
     ("cases", "Дела и мониторинг"),
-    ("portals", "Личные кабинеты"),
+    ("portals", "Подключения"),
     ("notify", "Уведомления"),
     ("sync", "Синхронизация"),
     ("perf", "Производительность"),
-    ("look", "Внешний вид"),
+    ("look", "Внешний вид и поддержка"),
     ("blocks", "Блоки функций"),
     ("license", "Лицензия"),
 ]
@@ -87,6 +87,8 @@ class SettingsTab(QWidget):
         rb = QPushButton("Обновить список"); rb.clicked.connect(self.refresh_users)
         rrow = QHBoxLayout(); rrow.setContentsMargins(0, 0, 0, 0); rrow.addWidget(rb); rrow.addStretch()
         f.addRow("", rrow)
+        from .settings_layout import fold_advanced
+        fold_advanced(f, (self.proxy, self.api_base))
         self._pages["notify"].addWidget(g)
 
         # --- расписание ---
@@ -597,7 +599,7 @@ class SettingsTab(QWidget):
         self.rep_phone = QLineEdit(db.get_setting("rep_phone", "")); self.rep_email = QLineEdit(db.get_setting("rep_email", ""))
         f6.addRow("Представитель (ФИО):", self.rep_name); f6.addRow("Адрес для извещений:", self.rep_address)
         f6.addRow("Телефон:", self.rep_phone); f6.addRow("Электронная почта:", self.rep_email)
-        lay.addWidget(g6)
+        self._pages["portals"].addWidget(g6)
         self._ai_load()
 
         # --- Claude Desktop ---
@@ -684,7 +686,7 @@ class SettingsTab(QWidget):
         b_test = QPushButton("Проверить подключение"); b_test.clicked.connect(self.cons_test)
         kb2.addWidget(b_pick); kb2.addWidget(b_dir); kb2.addWidget(b_test); kb2.addStretch()
         fk.addRow("", kb2)
-        lay.addWidget(gk)
+        self._pages["portals"].addWidget(gk)
         self._cons_state()
 
         # --- обновления ---
@@ -711,23 +713,23 @@ class SettingsTab(QWidget):
             rb = QPushButton("Откат на предыдущую подписанную версию…")
             rb.clicked.connect(lambda: __import__("courtmon.ui_maintenance", fromlist=["rollback_now"]).rollback_now(self.window()))
             f4.addRow("", rb)
-        lay.addWidget(g4)
+        self._pages["look"].addWidget(g4)
 
         info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
                       f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {cases_root()}<br>"
                       "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
         info.setTextFormat(Qt.RichText); info.setWordWrap(True)
-        lay.addWidget(info)
+        self._pages["look"].addWidget(info)
         eb = QPushButton("Открыть папку отчётов об ошибках")
         def _open_reports():
             from . import actionlog
             actionlog.reports_dir().mkdir(parents=True, exist_ok=True)
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(actionlog.reports_dir())))
         eb.clicked.connect(_open_reports)
-        lay.addWidget(eb, alignment=Qt.AlignLeft)
+        self._pages["look"].addWidget(eb, alignment=Qt.AlignLeft)
         ob = QPushButton("Открыть рабочую папку")
         ob.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
-        lay.addWidget(ob, alignment=Qt.AlignLeft)
+        self._pages["look"].addWidget(ob, alignment=Qt.AlignLeft)
 
         # --- подвкладки «Блоки функций», «Уведомления» (по типам), «Лицензия» ---
         self._build_blocks_page()
@@ -738,6 +740,11 @@ class SettingsTab(QWidget):
             pl.addStretch()
         for lbl in self.findChildren(QLabel):
             lbl.setWordWrap(True)
+        from .settings_layout import compact_fields, compact_page_groups
+        compact_fields(self, excluded=(self._page_widgets["license"],))
+        for key, pl in self._pages.items():
+            if key != "license":  # account panel keeps its own layout contract
+                compact_page_groups(pl)
 
         # кнопка сохранения — вне подвкладок, всегда видна
         save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)

@@ -1,4 +1,6 @@
 """Native personal cabinet: truthful local signed-state summary, no network."""
+from dataclasses import dataclass
+
 from . import license as LIC
 
 
@@ -23,15 +25,30 @@ def _date(value):
     return dt.strftime("%d.%m.%Y %H:%M UTC") if dt else ""
 
 
-def summary_text(db):
-    """Render current local verification, not a live payment or trial claim.
+@dataclass(frozen=True)
+class CabinetSnapshot:
+    email: str
+    state: str
+    paid: str
+    lease: str
+    blocked: bool
 
-    The existing desktop lease validates signature/install/profile/session and
-    caps offline validity. Its tariff does not contain price/trial_until.
-    Never infer a trial from paid_until or disclose raw tokens/license blobs.
-    """
-    if not LIC.COMMERCIAL_BUILD:
-        return LIC.status_text(db)
+    def text(self):
+        email, state, paid, lease = self.email, self.state, self.paid, self.lease
+        lines = [
+            "Почта локального профиля (последний вход): " + (email or "Не указана"),
+            "Состояние: " + state,
+            "Срок подписки по подписанному разрешению: " + (paid or "Нет подтверждённых данных"),
+            "Офлайн-разрешение до: " + (lease or "Нет подтверждённых данных"),
+            "Базовый тариф: 30 дней, количество дел не ограничено. Актуальная цена — в личном кабинете.",
+            ("Данные пробного периода и персональные условия: уточняются в веб-кабинете. "
+             "Для актуального состояния нажмите «Проверить оплату и лицензию»."),
+        ]
+        return "\n".join(lines)
+
+
+def cabinet_snapshot(db):
+    """Structured, locally verified data. No network or trial/price inference."""
     try:
         # Exactly one evaluation of the existing authority. No GET, polling,
         # additional license creation, or session mutation in this view.
@@ -50,13 +67,11 @@ def summary_text(db):
         blocked, reason = True, "unknown"
     state = (_REASONS.get(reason, "Не удалось подтвердить состояние. Проверьте лицензию.")
              if blocked else "Доступ активен по подписанному разрешению.")
-    lines = [
-        "Почта локального профиля (последний вход): " + (email or "Не указана"),
-        "Состояние: " + state,
-        "Срок подписки по подписанному разрешению: " + (paid or "Нет подтверждённых данных"),
-        "Офлайн-разрешение до: " + (lease or "Нет подтверждённых данных"),
-        "Базовый тариф: 30 дней, количество дел не ограничено. Актуальная цена — в личном кабинете.",
-        ("Данные пробного периода и персональные условия: уточняются в веб-кабинете. "
-         "Для актуального состояния нажмите «Проверить оплату и лицензию»."),
-    ]
-    return "\n".join(lines)
+    return CabinetSnapshot(email, state, paid, lease, blocked)
+
+
+def summary_text(db):
+    """Compatibility text for the modal lock and previous local callers."""
+    if not LIC.COMMERCIAL_BUILD:
+        return LIC.status_text(db)
+    return cabinet_snapshot(db).text()
