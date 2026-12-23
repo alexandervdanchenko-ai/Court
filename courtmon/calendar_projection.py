@@ -13,9 +13,9 @@ import re
 from urllib.parse import urlsplit
 
 from . import deadlines as DL
-from .internal_calendar import PAST_COURT_DAYS
+from .internal_calendar import PAST_COURT_DAYS, PROCEDURAL_LABELS
 from .monitor_base import HEARING_RE
-from .calendar_sync import instance_label, is_talk
+from .calendar_sync import instance_label
 from .display import court_short, initials
 
 MSK = timezone(timedelta(hours=3))
@@ -56,6 +56,25 @@ def _arbitration(row):
     except ValueError:
         host = None
     return host == "kad.arbitr.ru" or "арбитраж" in (_get(row, "court_name") or "").casefold()
+
+
+def _procedural_type(name):
+    """Only assert a procedural type expressly named by this source row."""
+    text = " ".join((name or "").casefold().replace("ё", "е").split())
+    specific = []
+    if re.search(r"предварительн\w*[^.;]*заседан", text):
+        specific.append("preliminary")
+    if re.search(r"\bбесед\w*\b", text):
+        specific.append("conversation")
+    if "собеседовани" in text:
+        specific.append("interview")
+    if len(specific) == 1:
+        return specific[0]
+    if specific:
+        return "unknown"
+    if re.search(r"подготовк\w*\s+(?:дела|к судебному разбирательству)", text):
+        return "preparation"
+    return "hearing" if "заседан" in text else "unknown"
 
 
 def _room(row):
@@ -162,19 +181,28 @@ def collect_internal(db, today=None, *, past_days=PAST_COURT_DAYS):
                 desc.append(c["url"])
             side = who.split(": ",1)[-1].strip()
             stage = instance_label(c)
-            label = "Беседа" if is_talk(name) else stage or (
-                "Предв. заседание" if "предвар" in name.lower() else "Заседание")
-            summary = f"{label}: {side} - {num}" if side else f"{label}: {num}"
+            # The scalar slot confirms a generic hearing, not a preliminary
+            # hearing or conversation; row-level evidence remains independent.
+            procedure = "hearing" if source == "case_next_slot" else _procedural_type(name)
+            label = PROCEDURAL_LABELS[procedure]
+            identity = f"{side} - {num}" if side else num
+            if stage:
+                identity = f"{stage} · {identity}"
+            summary = f"{label}: {identity}"
+            uncertain = bool(missing or (source == "case_next_slot" and
+                                          _get(c, "check_status") in ("partial", "error")))
             if source == "case_next_slot":
-                summary = "Ближайшее по карточке: " + summary
                 desc.append("Идентификатор конкретного заседания не передан.")
             if missing:
-                summary += " (требуется проверка)"
                 desc.append("Событие временно не найдено; отмена или перенос не подтверждены.")
+            elif uncertain:
+                desc.append("Карточка проверена не полностью; назначение требует проверки.")
+            if uncertain:
+                summary += " (требуется проверка)"
             if unknown:
                 summary += " (время не указано)"
             item = {"uid":uid,"kind":"hearing","case_ref":ref,"source_identity":source,
-                    "status":"unconfirmed" if missing else "open","summary":summary,
+                    "procedural_type":procedure,"status":"unconfirmed" if uncertain else "open","summary":summary,
                     "location":court_short(c["court_name"] or "")+(f", {h}" if h else ""),
                     "description":"\n".join(x for x in desc if x),
                     "last_checked":_get(c,"last_ok"),"check_status":_get(c,"check_status")}

@@ -17,6 +17,16 @@ MSK = timezone(timedelta(hours=3))
 KINDS = {"meeting", "task", "note"}
 STATUSES = {"open", "completed", "cancelled"}
 
+# Judicial event type is independent of court level and display/provenance.
+PROCEDURAL_LABELS = {
+    "hearing": "Заседание",
+    "preliminary": "Предварительное заседание",
+    "conversation": "Беседа",
+    "interview": "Собеседование",
+    "preparation": "Подготовка дела",
+    "unknown": "Судебное мероприятие",
+}
+
 
 class CalendarConflict(ValueError):
     """The record changed or is deleted; caller must reload, not overwrite."""
@@ -264,6 +274,7 @@ class CalendarItem:
     category: str = ""
     location: str = ""
     time_unknown: bool = False
+    procedural_type: str = ""
 
 
 @dataclass(frozen=True)
@@ -313,10 +324,14 @@ def _court_item(e, zone):
             raise ValueError("Invalid court time interval")
         first = start.date()
         last = (end.astimezone(UTC)-timedelta(microseconds=1)).astimezone(zone).date()
+    procedure = ""
+    if kind == "hearing":
+        supplied = e.get("procedural_type", "hearing")
+        procedure = supplied if isinstance(supplied, str) and supplied in PROCEDURAL_LABELS else "unknown"
     return CalendarItem("court:"+uid,kind,e["summary"],first,last,start,end,
         e.get("case_ref"),e.get("status","open"),"court",e.get("description",""),
         first if kind=="deadline" else None,location=e.get("location",""),
-        time_unknown=kind=="hearing" and start is None)
+        time_unknown=kind=="hearing" and start is None, procedural_type=procedure)
 
 
 def _sort(item):
