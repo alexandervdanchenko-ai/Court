@@ -13,7 +13,7 @@ from pathlib import Path
 from . import kartoteki as K
 from . import chains, monitor, sudrf
 from .bot_views import (link, grouped_changes, hearing_lines, case_buttons, case_card, cases_by_state, chain_buttons, chain_card, chain_line, e,
-                        events_text, group_chains, hearings,
+                        events_text, group_chains, hearings, hearing_time_label,
                         msk_now, parse_period, search_cases, summary_text, xlsx_cases,
                         xlsx_rows)
 from .constants import CATEGORIES
@@ -541,7 +541,7 @@ class Bot:
             return self.api.send(cid, f"Заседаний {label} нет.")
         if len(hs) > 25:
             self.api.document(cid, xlsx_rows(["Дата и время", "Номер дела", "Доверитель", "Суд", "Судья", "Событие", "Ссылка"],
-                                             [(f"{dt:%d.%m.%Y %H:%M}", c["number"], c["client"], c["court_name"], c["judge"], n, c["url"])
+                                             [(hearing_time_label(dt, include_year=True), c["number"], c["client"], c["court_name"], c["judge"], n, c["url"])
                                               for dt, c, n, _ in hs], "Заседания"),
                               f"Заседания {label}.xlsx", caption=f"Заседаний: {len(hs)}")
         lines = [f"<b>Заседания {label}</b> ({len(hs)})"] + hearing_lines(self.db, hs[:25])

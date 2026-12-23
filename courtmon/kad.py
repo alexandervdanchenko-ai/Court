@@ -35,12 +35,14 @@ CAPTCHA_JS = ("(function(){var m=document.querySelector('.b-pravocaptcha-modal_w
 EXPAND_JS = r"""(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const count = () => document.querySelectorAll('.b-chrono-item').length;
+  let partial = false;
   const heads = [...document.querySelectorAll('.js-chrono-item-header')]
     .filter(h => !h.classList.contains('b-chrono-item-header--vks') && h.querySelector('.b-case-instance'));
   for (const h of heads) {
     if (h.classList.contains('b-chrono-item-header-expanded')) continue;
     (h.querySelector('.js-collapse') || h).click();
     for (let i = 0; i < 40 && !h.classList.contains('b-chrono-item-header-expanded'); i++) await sleep(250);
+    if (!h.classList.contains('b-chrono-item-header-expanded')) partial = true;
   }
   let last = -1;
   for (let i = 0; i < 40; i++) { const n = count(); if (n === last && n > 0) break; last = n; await sleep(500); }
@@ -51,7 +53,7 @@ EXPAND_JS = r"""(async () => {
   for (let p = 0; p < pagers; p++) {
     for (let page = 0; page < 40; page++) {
       const pg = document.querySelectorAll('.js-chrono-pagination')[p];
-      if (!pg) break;
+      if (!pg) { partial = true; break; }
       const cont = pg.closest('.js-chrono-items-container') || document;
       const first = () => { const f = cont.querySelector('.b-chrono-item'); return f ? f.outerHTML : ''; };
       const arrows = pg.querySelectorAll('.js-chrono-pagination-pager-item--arrow');
@@ -61,12 +63,13 @@ EXPAND_JS = r"""(async () => {
       (next.querySelector('a') || next).click();
       let changed = false;
       for (let i = 0; i < 32; i++) { await sleep(250); if (first() !== before) { changed = true; break; } }
-      if (!changed) break;
+      if (!changed) { partial = true; break; }
       await sleep(300);
       add();
+      if (page === 39) partial = true; // bounded traversal, may have more records
     }
   }
-  return [...keep.keys()].join('');
+  return (partial ? '<!-- cm-kad-chrono-partial -->' : '') + [...keep.keys()].join('');
 })()"""
 
 
@@ -156,6 +159,7 @@ class ArbAct:
     instance: str = ""    # инстанция (первая, апелляция, округ)
     text: str = ""        # извлечённый текст (после скачивания/распознавания)
     judge: str = ""       # судья из вкладки «Электронное дело» (если указан)
+    legacy_ids: list = field(default_factory=list)  # старые data-id этой же ссылки, только из карточки
 
 
 @dataclass
@@ -207,6 +211,7 @@ class ArbCard:
     stage: str = ""                                # «первая инстанция» / «апелляционная инстанция» (шапка)
     entry_date: str = ""                           # дата поступления дела в суд из шапки («30 декабря 2025»)
     age: str = ""                                  # длительность рассмотрения из шапки («10 месяцев 6 дней»)
+    partial: bool = False                          # раскрытие полной хронологии не подтверждено
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -283,8 +288,8 @@ def _with_chrono(tab, html):
     """Дописывает к странице записи хронологии всех производств и всех страниц (EXPAND_JS)."""
     try:
         extra = tab.eval(EXPAND_JS, timeout=150) or ""
-    except Exception:  # noqa - без раскрытия остаются заголовки производств, проверка не прерывается
-        extra = ""
+    except Exception:  # noqa - сохраним данные шапки, но проверка явно частичная
+        extra = "<!-- cm-kad-chrono-partial -->"
     if not extra:
         return html
     block = '<div id="cm-chrono-all" style="display:none">' + extra + "</div>"
@@ -328,8 +333,14 @@ def _act_type_from_url(href: str) -> str:
 
 def _doc_id(href: str) -> str:
     """Устойчивый идентификатор документа из ссылки /Kad/PdfDocument/<caseId>/<docId>/<файл>.pdf."""
-    m = re.search(r"/PdfDocument/[0-9a-f-]+/([0-9a-f-]{8,})/", href or "", re.I)
-    return m.group(1) if m else ""
+    identity = _act_identity(href)
+    return identity[1] if identity else ""
+
+
+def _card_doc_id(href, card_id):
+    """Публичный PDF должен принадлежать именно разбираемой карточке КАД."""
+    identity = _act_identity(href)
+    return identity[1] if identity and card_id and identity[0] == card_id.lower() else ""
 
 
 def _txt(el):
@@ -472,7 +483,7 @@ def parse_card(html: str, url: str) -> ArbCard:
     - «Электронное дело» - .b-case-chrono-ed-item: опубликованные акты со ссылками на PDF."""
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html or "", "html.parser")
-    card = ArbCard(url=url, card_id=card_id_from_url(url))
+    card = ArbCard(url=url, card_id=card_id_from_url(url), partial=("<!-- cm-kad-chrono-partial -->" in (html or "")))
 
     header = soup.select_one(".b-case-header")
     htext = header.get_text(" ", strip=True) if header else ""
@@ -514,6 +525,7 @@ def parse_card(html: str, url: str) -> ArbCard:
 
     # производства (заголовки хронологии); заголовок вкладки «Онлайн-заседания» (--vks) - не производство
     inst_by_id = {}
+    known_acts = set()
     for item in soup.select(".b-chrono-item-header"):
         if "b-chrono-item-header--vks" in (item.get("class") or []) or not item.select_one(".b-case-instance"):
             continue
@@ -536,12 +548,13 @@ def parse_card(html: str, url: str) -> ArbCard:
             rec["next"] = re.sub(r"^\s*Следующее заседание:\s*", "", _txt(nxt))
         inst_by_id[iid] = rec
         card.instances.append(rec)
-        if href or result:
+        ext = _card_doc_id(href, card.card_id)
+        if ext and ext not in known_acts:
             kind = _act_type_from_url(href)
             name = f"{kind}: {result}" if (result and kind != "Судебный акт") else (result or kind)
-            ext = _doc_id(href) or (date + "|" + result)[:60]
             rec["act"] = ArbAct(ext_id=ext, name=name, date=date, url=href, instance=instance)
             card.acts.append(rec["act"])
+            known_acts.add(ext)
     # подписи производств: суд + инстанция; одинаковые (два производства в АС округа) различаются датой итога
     labels = {}
     for rec in card.instances:
@@ -560,7 +573,6 @@ def parse_card(html: str, url: str) -> ArbCard:
 
     # хронология (все страницы, если окно браузера их раскрыло); дубли страниц отбрасываются
     seen_ev = set()
-    known_acts = {a.ext_id for a in card.acts}
     for it in soup.select(".b-chrono-item"):
         iid = it.get("data-instance_id") or ""
         date = (it.get("data-date") or "").strip() or _txt(it.select_one(".case-date"))
@@ -595,12 +607,18 @@ def parse_card(html: str, url: str) -> ArbCard:
                       instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "",
                       publish_at=pub_m.group(0) if pub_m else "", judges=roll[:200])
         card.events.append(ev)
-        if _act_identity(href) and (doc or _doc_id(href)) and (doc or _doc_id(href)) not in known_acts:
-            ext = doc or _doc_id(href)
+        ext = _card_doc_id(href, card.card_id)
+        if ext and ext not in known_acts:
+            # data-id принадлежит записи хронологии, а не обязательно PDF.
             known_acts.add(ext)
             kind_ = kind or _act_type_from_url(href)
             card.acts.append(ArbAct(ext_id=ext, name=f"{kind_}: {text}" if text else kind_, date=date, url=href,
                                     instance=ev.instance))
+        if ext and doc and str(doc)!=ext:
+            for act in card.acts:
+                if act.ext_id==ext and doc not in act.legacy_ids:
+                    act.legacy_ids.append(str(doc))
+                    break
 
     # «Электронное дело»: все опубликованные акты со ссылками на PDF; судья по каждому акту
     for li in soup.select(".b-case-chrono-ed-item"):
@@ -610,7 +628,7 @@ def parse_card(html: str, url: str) -> ArbCard:
         href = a["href"]
         if href.startswith("/"):
             href = BASE + href
-        ext = _doc_id(href) if _act_identity(href) else ""
+        ext = _card_doc_id(href, card.card_id)
         j = li.select_one(".b-case-chrono-ed-item-declarers-name")
         judge_ = _short_judge((j.get("title") or _txt(j)) if j is not None else "")
         if ext and judge_:
@@ -696,10 +714,14 @@ FETCH_KEEP_JS = r"""(async (u, k) => {
     const r = await fetch(u, {credentials: 'same-origin', redirect: 'error'});
     if (!r.ok) return {error: r.status};
     const limit=512*1024*1024;
-    if (Number(r.headers.get('content-length')||0)>limit) return {error:'size'};
+    const length=r.headers.get('content-length');
+    const expected=length===null ? null : Number(length);
+    if (expected!==null && (!Number.isSafeInteger(expected) || expected<0 || expected>limit)) return {error:'size'};
     const rd=r.body.getReader(); const chunks=[]; let total=0;
     while(true){const x=await rd.read();if(x.done)break; total+=x.value.length;
       if(total>limit){await rd.cancel();return {error:'size'};}chunks.push(x.value);}
+    const encoding=r.headers.get('content-encoding');
+    if(expected!==null && (!encoding || encoding==='identity') && total!==expected) return {error:'incomplete'};
     const b=new Uint8Array(total);let offset=0;
     for(const c of chunks){b.set(c,offset);offset+=c.length;}
     chunks.length=0;
@@ -725,7 +747,7 @@ def _act_identity(url):
     p=_url_parts(url)
     if p is None:
         return None
-    m=re.fullmatch(r"/(?:Kad/PdfDocument|Document/Pdf)/([^/]+)/([^/]+)/([^/]+\.pdf)",p.path,re.I)
+    m=re.fullmatch(r"/(?:Kad/PdfDocument|Document/Pdf)/([0-9a-z-]{1,64})/([0-9a-z-]{1,64})/([^/]+\.pdf)",p.path,re.I)
     return (m.group(1).lower(),m.group(2).lower()) if m else None
 
 
@@ -737,7 +759,9 @@ def act_destination(folder, act):
     if not identity:
         raise KadError("Недопустимая ссылка на судебный акт КАД.")
     # Same case and document through viewer and PDF URL obtain identical identity.
-    digest=hashlib.sha256(("|".join((*identity,str(act.ext_id)))).encode()).hexdigest()[:20]
+    # The URL's case/document IDs are stable even if the portal changes a title,
+    # route or chronology event ID. Preserve the old digest for canonical records.
+    digest=hashlib.sha256(("|".join((*identity,identity[1]))).encode()).hexdigest()[:20]
     stem=safe_name(f"{act.date or 'КАД'} {act.name}")[:90].rstrip(" .")
     return Path(folder)/f"{stem} [{digest}].pdf"
 
@@ -753,10 +777,12 @@ def _ordinary_pdf(path):
         if st.st_size<10 or st.st_size>ACT_MAX:
             return False
         with p.open("rb") as f:
-            if f.read(5)!=b"%PDF-":
+            if not re.match(rb"%PDF-(?:1\.[0-7]|2\.0)[\x00\t\n\f\r ]", f.read(12)):
                 return False
             f.seek(max(0,st.st_size-65536))
-            return b"%%EOF" in f.read()
+            # The last marker must actually terminate the file; a fake or interrupted
+            # PDF with another payload appended is not accepted.
+            return f.read().rstrip(b"\x00\t\n\f\r ").endswith(b"%%EOF")
     except OSError:
         return False
 
@@ -766,33 +792,67 @@ def _receipt_path(path):
     return path.with_name("." + path.name + ".cm-kad.json")
 
 
-def _identity_digest(destination, path):
+def _file_sha256(path):
     import hashlib
     h=hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):
             h.update(chunk)
-    return {"v":1,"destination":destination.name,"sha256":h.hexdigest(),"size":path.stat().st_size}
+    return h.hexdigest()
+
+
+def _identity_digest(destination, path):
+    return {"v":1,"destination":destination.name,"sha256":_file_sha256(path),"size":path.stat().st_size}
+
+
+def _destination_tag(path):
+    m=re.search(r"\[([0-9a-f]{20})\](?: \((?:[2-9]|[1-9]\d)\))?$",path.stem)
+    return m.group(1) if m else ""
+
+
+def _related_act_files(dest):
+    """Existing candidate filenames only, including changed titles with the same stable identity."""
+    tag=_destination_tag(dest)
+    for p in dest.parent.iterdir():
+        if p.suffix.lower()!=dest.suffix.lower():
+            continue
+        if tag:
+            if _destination_tag(p)==tag:
+                yield p
+        elif p==dest or re.fullmatch(re.escape(dest.stem)+r" \((?:[2-9]|[1-9]\d)\)",p.stem):
+            yield p
 
 
 def _cached_act_or_free(dest):
     import json
     from pathlib import Path
     dest=Path(dest)
-    for i in range(1,100):
-        p=dest if i==1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+    tag=_destination_tag(dest)
+    # A previous retry may have used a suffix or a different title; a free
+    # primary name does not prove that the document has never been saved.
+    for p in _related_act_files(dest):
         r=_receipt_path(p)
         if p.is_symlink() or r.is_symlink():
             continue
-        if not p.exists() and not r.exists():
-            return None,p
-        if not r.is_file() or r.stat().st_size>4096 or not _ordinary_pdf(p):
-            continue
         try:
-            if json.loads(r.read_text(encoding="utf-8"))==_identity_digest(dest,p):
+            if not r.is_file() or r.stat().st_size>4096 or not _ordinary_pdf(p):
+                continue
+            record=json.loads(r.read_text(encoding="utf-8"))
+            name=record.get("destination") if isinstance(record,dict) else None
+            if not isinstance(name,str) or Path(name).name!=name:
+                continue
+            recorded=dest.with_name(name)
+            if (tag and _destination_tag(recorded)!=tag) or (not tag and recorded!=dest):
+                continue
+            if record==_identity_digest(recorded,p):
                 return p,p
-        except (OSError,ValueError):
+        except (OSError,ValueError,TypeError):
             pass
+    for i in range(1,100):
+        p=dest if i==1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+        r=_receipt_path(p)
+        if not (p.exists() or p.is_symlink() or r.exists() or r.is_symlink()):
+            return None,p
     raise OSError("Не найдено свободное имя судебного акта.")
 
 
@@ -812,9 +872,30 @@ def _publish_pdf(tmp,dest):
     import os
     from . import mosgorsud as MG
     MG._set_attrs(tmp,MG._FILE_ATTRIBUTE_NORMAL)
+    # A process may have stopped after publishing the PDF but before its receipt.
+    # After an independent successful transfer, identical bytes prove recovery;
+    # never trust a bare existing PDF before the transfer or overwrite it.
+    expected_hash=None
+    def same_pdf(path):
+        nonlocal expected_hash
+        try:
+            if not _ordinary_pdf(path) or path.stat().st_size!=tmp.stat().st_size:
+                return False
+            if expected_hash is None:
+                expected_hash=_file_sha256(tmp)
+            return _file_sha256(path)==expected_hash
+        except OSError:
+            return False
+    for candidate in _related_act_files(dest):
+        if same_pdf(candidate):
+            MG._unlink(tmp)
+            return candidate
     for i in range(1,100):
         target=dest if i==1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
         if target.exists() or target.is_symlink() or _receipt_path(target).exists() or _receipt_path(target).is_symlink():
+            if same_pdf(target):
+                MG._unlink(tmp)
+                return target
             continue
         try:
             if os.name=="nt":
@@ -825,6 +906,9 @@ def _publish_pdf(tmp,dest):
                 tmp.unlink()
             return target
         except FileExistsError:
+            if same_pdf(target):
+                MG._unlink(tmp)
+                return target
             continue
         except PermissionError:
             continue
@@ -849,30 +933,41 @@ def download_act(session, act: "ArbAct", folder, port=None):
     cached,_free=_cached_act_or_free(identity_dest)
     if cached is not None:
         return cached
+    # Recovery of previously issued receipts using the old event identifier.
+    # A receipt is checked against the exact same court case and document IDs.
+    import hashlib
+    canonical_tag=_destination_tag(identity_dest)
+    identity=_act_identity(act.url)
+    for alias in (getattr(act,"legacy_ids",[]) or [])[:4]:
+        legacy_tag=hashlib.sha256(("|".join((*identity,str(alias)))).encode()).hexdigest()[:20]
+        legacy=identity_dest.with_name(identity_dest.name.replace(f"[{canonical_tag}]",f"[{legacy_tag}]"))
+        cached,_free=_cached_act_or_free(legacy)
+        if cached is not None:
+            return cached
     path = None
     why = "нужно окно браузера программы"
     if port:
         from .cdp import Chrome
         from .gas import profile_dir
-        ch = Chrome(profile_dir(), port)
-        if ch.running():
-            with ch.background_tab(BASE + "/") as tab:
-                if not tab.wait(_ready_on(BASE), 20):
-                    raise KadError("Не открылась страница КАД.")
-                # Use only the published URL. If this is a genuine document
-                # viewer, follow a same-origin link for the same document.
-                viewer={}
-                try:
+        try:
+            ch = Chrome(profile_dir(), port)
+            if ch.running():
+                with ch.background_tab(BASE + "/") as tab:
+                    if not tab.wait(_ready_on(BASE), 20):
+                        raise KadError("Не открылась страница КАД.")
+                    viewer={}
                     path,why=_fetch_pdf_to(tab,act.url,identity_dest,viewer)
                     if path is None and why=="html":
                         for inner in _pdf_links_in_html(viewer.get("html"),act.url):
                             path,why=_fetch_pdf_to(tab,inner,identity_dest)
                             if path or why!="не PDF":
                                 break
-                except OSError:
-                    raise
-                except Exception:
-                    raise KadError("Не удалось прочитать ответ окна браузера КАД.") from None
+        except (OSError,KadError):
+            raise
+        except Exception:
+            # Browser construction/launch/navigation can fail before the inner fetch;
+            # do not drop the whole case or its already received events.
+            raise KadError("Не удалось прочитать ответ окна браузера КАД.") from None
     if path is None:
         if why=="html":
             why="КАД вернул страницу вместо PDF; пройдите проверку браузера самостоятельно."
@@ -903,8 +998,11 @@ def _pdf_links_in_html(html, original=None):
     for h in links:
         h=h.replace("&amp;","&")
         url=BASE+h if h.startswith("/") and not h.startswith("//") else h
-        if _act_identity(url) and (identity is None or _act_identity(url)==identity) and url not in out:
+        if (_act_identity(url) and (identity is None or _act_identity(url)==identity)
+                and url!=original and url not in out):
             out.append(url)
+            if len(out)>=2:  # viewer must not create an unbounded retry queue
+                break
     return out
 
 

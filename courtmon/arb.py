@@ -138,7 +138,15 @@ def _analyze_acts(db, c, card, session, port):
     cid = c["id"]
     from pathlib import Path
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
+    # Only unique aliases proven by this same card may repair old metadata.
+    # Never merge two existing records or an alias of another document.
+    canonical={a.ext_id for a in card.acts}
+    alias_owners={}
+    for a in card.acts:
+        for alias in getattr(a,"legacy_ids",[]) or []:
+            alias_owners.setdefault(alias,set()).add(a.ext_id)
     for act in card.acts:
+        retry_key = ""
         if act.url:
             identity=kad._act_identity(act.url)
             expected=kad.card_id_from_url(c["url"] or "")
@@ -150,18 +158,34 @@ def _analyze_acts(db, c, card, session, port):
                 if note:
                     changes.append((M.KIND_ERROR,note))
                 continue
+            retry_key = "kad:" + ":".join(identity)
         known = db.arb_act_known(cid, act.ext_id)
+        if not known and retry_key:
+            aliases=[alias for alias in (getattr(act,"legacy_ids",[]) or [])
+                     if alias not in canonical and alias_owners.get(alias)=={act.ext_id}
+                     and db.arb_act_known(cid,alias)]
+            if len(aliases)==1:
+                old=aliases[0]
+                db.conn.execute("UPDATE arb_acts SET ext_id=? WHERE case_id=? AND ext_id=? AND "
+                                "NOT EXISTS (SELECT 1 FROM arb_acts WHERE case_id=? AND ext_id=?)",
+                                (act.ext_id,cid,old,cid,act.ext_id))
+                db.conn.execute("DELETE FROM arb_analysis_cache WHERE case_id=? AND ext_id=?",(cid,old))
+                db.conn.commit()
+                known=db.arb_act_known(cid,act.ext_id)
         spath = _arb_saved_path(db, cid, act.ext_id)
         present = _valid_saved(db,c,spath)
         if not present:
             spath = ""  # наличие записи в реестре ещё не доказывает наличие самого файла
-        if act.url and not spath:
+        if spath and retry_key:
+            M._act_fail_clear(db,cid,retry_key)
+        if act.url and not spath and M._act_attempt_due(db,cid,retry_key):
             try:
                 folder = IB.acts_dir(db, db.case(cid))
                 candidate = str(kad.download_act(session, act, folder, port))
                 if not _valid_saved(db,c,candidate):
                     raise kad.KadError("Сохранённый файл не подтверждён в папке этого дела.")
                 spath = candidate
+                M._act_fail_clear(db,cid,retry_key)
                 saved[act.ext_id] = spath
                 if known:                    # акт уже в реестре, но в прошлый раз не скачался - докачан
                     db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
@@ -172,7 +196,8 @@ def _analyze_acts(db, c, card, session, port):
                 # Повторный отказ должен быть видимым, но не засорять журнал при каждом цикле.
                 # Сохраняем старый путь в БД до успешного восстановления; чужие файлы не удаляем.
                 name = f"{act.name} [КАД {act.ext_id}]"
-                note = M._act_save_note(db, cid, name, ex, disk=isinstance(ex, OSError))
+                note = (M._act_save_note(db,cid,name,ex,disk=True) if isinstance(ex,OSError)
+                        else M._act_fail_note(db,cid,retry_key,name,ex))
                 if note:
                     changes.append((M.KIND_ERROR, note))
         # No unattended external AI in either edition. Cache only local structured results.
@@ -331,6 +356,11 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
                     changes.append((M.KIND_ARB_UNKNOWN, f"Предмет заседания {nf.date} не установлен - "
                                     "определение о назначении ещё не опубликовано или не разобрано"))
 
+    elif _expired_hearing(c["next_hearing"]):
+        # If the newly checked card is incomplete, retain a future date. Only
+        # remove a demonstrably elapsed entry from the nearest-hearing field.
+        db.update_case_fields(cid, next_hearing="")
+
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
     if card.entry_date and not (c["entry_date"] if "entry_date" in c.keys() else ""):
         iso = _entry_iso(card.entry_date)
@@ -361,9 +391,23 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     return [f"{k}: {t}" for k, t in changes]
 
 
+def _expired_hearing(value, now=None):
+    now=now or datetime.now()
+    raw=(value or "").strip()
+    try:
+        day=datetime.strptime(raw[:10],"%Y-%m-%d").date()
+    except (ValueError,TypeError):
+        return False
+    if day!=now.date():
+        return day<now.date()
+    clock=kad.hearing_time(raw[10:].strip())
+    if not clock:
+        return False  # date only: still relevant until the end of the day
+    return datetime.combine(day,datetime.strptime(clock,"%H:%M").time())<now
+
+
 def _future(h):
-    dt = _dt(h.date, h.time)
-    return dt is not None and dt >= datetime.now()
+    return bool(kad.upcoming_hearings(kad.ArbCard(calendar=[h])))
 
 
 def _dt(date, time_):
@@ -399,7 +443,13 @@ def check_arb_case(session, db, c):
         raise M.NeedsCaptcha()  # нет ссылки на карточку КАД - сообщение «нет ссылки на карточку»
     queue = getattr(session, "kad_queue", None)
     card = queue.fetch_card(session, c, port) if queue is not None else kad.fetch_card(session, url, port, expected_number=c["number"] or "")
-    return apply_arb_card(db, c, card, session, port)
+    changes=apply_arb_card(db,c,card,session,port)
+    # A recovered valid card clears a prior failed check. Missing chronology is
+    # explicitly partial, not falsely reported as fully current.
+    partial=bool(getattr(card,"partial",False))
+    changes+=M.record_check(db,c["id"],M.CHECK_PARTIAL if partial else M.CHECK_OK,
+                            "хронология КАД получена не полностью" if partial else "")
+    return changes
 
 
 # ---------------------------------------------------------------- сторож по ответчикам

@@ -98,26 +98,53 @@ def parse_period(arg: str):
 
 
 def hearings(db, start, end):
-    """Заседания из движения дел (сайт) и из вручную указанных дат; без повторов."""
+    """Заседания из движения дел и ближайшей даты. Без времени — date (не полночь)."""
     out = {}
+    def in_range(when):
+        if isinstance(when,datetime):
+            return start<=when<end
+        day=datetime.combine(when,datetime.min.time())
+        return day<end and day+timedelta(days=1)>start
+
+    from . import kad
     for c in db.cases():
-        for ev in db.events(c["id"]):
+        # KAD chronology dates are dates of publication/acts, not scheduled hearings.
+        is_kad=kad.is_card_url(c["url"] or "") if "url" in c.keys() else False
+        for ev in (() if is_kad else db.events(c["id"])):
             if not HEARING_RE.search(ev["name"] or ""):
                 continue
             try:
-                dt = datetime.strptime(f"{ev['event_date']} {ev['event_time'] or '00:00'}", "%d.%m.%Y %H:%M")
-            except ValueError:
+                day=datetime.strptime(ev["event_date"],"%d.%m.%Y")
+            except (TypeError,ValueError):
                 continue
-            if start <= dt < end:
-                out[(c["id"], dt)] = (dt, c, ev["name"], ev["result"])
-        if c["next_hearing"]:
             try:
-                dt = datetime.strptime(c["next_hearing"], "%Y-%m-%d %H:%M")
+                when=datetime.strptime(f"{ev['event_date']} {ev['event_time']}","%d.%m.%Y %H:%M")
+            except (TypeError,ValueError):
+                when=day.date()
+            if in_range(when):
+                out[(c["id"],when)]=(when,c,ev["name"],ev["result"])
+        if c["next_hearing"]:
+            raw=c["next_hearing"].strip()
+            try:
+                when=datetime.strptime(raw,"%Y-%m-%d %H:%M")
             except ValueError:
-                continue
-            if start <= dt < end and (c["id"], dt) not in out:
-                out[(c["id"], dt)] = (dt, c, "Судебное заседание", "")
-    return sorted(out.values(), key=lambda x: x[0])
+                try:
+                    when=datetime.strptime(raw,"%Y-%m-%d").date()
+                except ValueError:
+                    continue
+            if in_range(when) and (c["id"],when) not in out:
+                out[(c["id"],when)]=(when,c,"Судебное заседание","")
+    return sorted(out.values(),key=lambda x: (
+        x[0].date() if isinstance(x[0],datetime) else x[0],
+        not isinstance(x[0],datetime),x[0].time() if isinstance(x[0],datetime) else datetime.min.time()
+    ))
+
+
+def hearing_time_label(when, include_year=False):
+    fmt="%d.%m.%Y" if include_year else "%d.%m"
+    if isinstance(when,datetime):
+        return when.strftime(fmt+" %H:%M")
+    return when.strftime(fmt)+" (время не указано)"
 
 
 # ---------- оформление (сжато: ДЕЛО-ссылка, ответчик, суть) ----------
@@ -125,7 +152,10 @@ def fmt_dt(s):
     try:
         return datetime.strptime(s, "%Y-%m-%d %H:%M").strftime("%d.%m.%Y %H:%M")
     except (TypeError, ValueError):
-        return s or ""
+        try:
+            return hearing_time_label(datetime.strptime(s,"%Y-%m-%d").date(),include_year=True)
+        except (TypeError,ValueError):
+            return s or ""
 
 
 def head(c):
@@ -177,7 +207,12 @@ HALL_RE = re.compile(r"зал|каб|^[A-Za-zА-Яа-я]?\s?-?\d{1,4}\b|^№", r
 
 def hall(db, c, dt=None):
     """Зал судебного заседания: для указанного (или ближайшего) заседания, иначе — последнего."""
-    target = dt.strftime("%d.%m.%Y %H:%M") if dt else (fmt_dt(c["next_hearing"]) if c["next_hearing"] else "")
+    if isinstance(dt,datetime):
+        target=dt.strftime("%d.%m.%Y %H:%M")
+    elif dt:
+        target=dt.strftime("%d.%m.%Y")
+    else:
+        target=fmt_dt(c["next_hearing"]).replace(" (время не указано)","") if c["next_hearing"] else ""
     best = None
     for ev in db.events(c["id"]):
         if not HEARING_RE.search(ev["name"] or ""):
@@ -346,7 +381,7 @@ def hearing_lines(db, hs):
     """Заседания: время, ДЕЛО, ответчик; суд, зал, судья."""
     out = []
     for dt, c, name, _res in hs:
-        out.append(f"<b>{dt:%d.%m %H:%M}</b> {head(c)} · {defn(c)}"
+        out.append(f"<b>{hearing_time_label(dt)}</b> {head(c)} · {defn(c)}"
                    + ("" if re.match(r"^Судебное заседание$", name or "") else f" · {e(name)}"))
         out.append(f"    {venue(db, c, dt)}")
     return out
