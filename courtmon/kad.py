@@ -303,6 +303,42 @@ def _short_judge(name):
     return re.sub(r"([А-ЯЁA-Z])\.\s+(?=[А-ЯЁA-Z]\.)", r"\1.", (name or "").strip())
 
 
+def hearing_time(value):
+    """Валидное время HH:MM; неизвестное или некорректное время не подменяем полуночью."""
+    if not isinstance(value, str):
+        return ""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", value.strip())
+    if not m:
+        return ""
+    hour, minute = map(int, m.groups())
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else ""
+
+
+def upcoming_hearings(card, now=None):
+    """Будущие заседания; неизвестное время оставляем до конца указанного дня.
+
+    На одну дату сначала идут оставшиеся заседания с известным временем, затем без времени.
+    Не изменяем исходную карточку и не выдумываем время явки.
+    """
+    from datetime import datetime
+    now = now or datetime.now()
+    out = []
+    for h in card.calendar:
+        try:
+            day = datetime.strptime(h.date, "%d.%m.%Y").date()
+        except (ValueError, TypeError):
+            continue
+        clock = hearing_time(h.time)
+        if day < now.date():
+            continue
+        if day == now.date() and clock:
+            hour, minute = map(int, clock.split(":"))
+            if (hour, minute, 0, 0) < (now.hour, now.minute, now.second, now.microsecond):
+                continue
+        out.append((day, not bool(clock), clock, h))
+    return [h for _, _, _, h in sorted(out, key=lambda p: p[:3])]
+
+
 def parse_card(html: str, url: str) -> ArbCard:
     """Разбор HTML карточки дела КАД (kad.arbitr.ru/Card/<id>). Разметка сверена на сохранённых страницах
     живой карточки (дело А40-366112/2025, ноябрь 2026):

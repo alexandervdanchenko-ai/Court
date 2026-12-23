@@ -190,15 +190,16 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
                             + (f" от {act.date}" if act.date else "") + " - сохранён в папку дела"))
 
     # ближайшее заседание дела; в журнал - только когда оно изменилось (иначе запись при каждой проверке)
-    future = sorted([h for h in card.calendar if _future(h)], key=lambda h: (_iso(h.date), h.time))
+    future = kad.upcoming_hearings(card)
     if future:
         nf = future[0]
         subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
-        nh = f"{_iso(nf.date)} {nf.time}".strip()
+        clock = kad.hearing_time(nf.time)
+        nh = f"{_iso(nf.date)} {clock}".strip()
         if nh != (c["next_hearing"] or ""):
             db.update_case_fields(cid, next_hearing=nh)
             if not first_load:
-                changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {nf.time}"
+                changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {clock or '(время не указано)'}"
                                 f"{', ' + nf.place if nf.place else ''}"
                                 f"{' (' + nf.instance + ')' if nf.instance else ''}"))
                 if subj == "предмет не установлен":
@@ -229,20 +230,6 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     # обновляем список ИНН для «сторожа по ответчикам»
     _collect_respondent_inns(db, card)
     return [f"{k}: {t}" for k, t in changes]
-
-
-def _future(h):
-    dt = _dt(h.date, h.time)
-    return dt is not None and dt >= datetime.now()
-
-
-def _dt(date, time_):
-    try:
-        d = datetime.strptime(date, "%d.%m.%Y")
-    except (ValueError, TypeError):
-        return None
-    m = re.match(r"(\d{1,2}):(\d{2})", time_ or "")
-    return d.replace(hour=int(m.group(1)), minute=int(m.group(2))) if m else d
 
 
 def _iso(date):
