@@ -1,5 +1,6 @@
 """Минимальный клиент Telegram Bot API (длинный опрос getUpdates)."""
 import json
+from .pilot_integrations import active as pilot_active, notice as pilot_notice
 
 
 import re as _re
@@ -56,6 +57,8 @@ def _response_error(response, result):
 
 class TgApi:
     def __init__(self, token: str, proxy: str = "", api_base: str = ""):
+        if pilot_active():
+            raise TgError(pilot_notice("Telegram"), code="local_pilot")
         # токен иногда копируется с пробелами, переносами или префиксом «bot»
         t = "".join((token or "").split())
         if t.lower().startswith("bot") and ":" in t[3:]:
@@ -68,6 +71,8 @@ class TgApi:
             self.s.proxies = {"http": proxy.strip(), "https": proxy.strip()}
 
     def call(self, method, files=None, timeout=40, **params):
+        if pilot_active():
+            raise TgError(pilot_notice("Telegram"), code="local_pilot")
         import requests
         data = {}
         for k, v in params.items():

@@ -16,6 +16,7 @@ from .captcha_center import EXPIRED, SUSPENDED, WAITING, CaptchaCenter
 from .db import Database
 from .paths import db_path
 from .tg_api import TgApi, TgError
+from .pilot_integrations import active as pilot_active, notice as pilot_notice
 
 DEFAULTS = {
     "check_times": "07:30, 13:00, 18:00",
@@ -554,6 +555,8 @@ class Service(QObject):
 
     def wifi_apply(self, *, host=None, port=None, data_dir=None, advertiser_factory=None):
         """Применить явную настройку; ошибка не открывает другой канал и не меняет firewall."""
+        if pilot_active():
+            return {"enabled": False, "running": False, "error": pilot_notice("Wi-Fi")}
         if self._shutdown_started or self._quit_preflight or self._maintenance_paused:
             return self.wifi_status()
         from . import sync, wifi, wifi_snapshot
@@ -622,6 +625,8 @@ class Service(QObject):
         return self._wifi
 
     def wifi_pair_code(self):
+        if pilot_active():
+            raise RuntimeError(pilot_notice("Wi-Fi сопряжение"))
         if self._wifi is None or not self._wifi.running:
             if not self.wifi_apply().get("running"):
                 raise RuntimeError("Wi-Fi не включён.")
@@ -635,14 +640,20 @@ class Service(QObject):
         return self._wifi.issue_qr(extra=extra)
 
     def wifi_pairs(self):
+        if pilot_active():
+            return []
         if self._wifi is None and self.db.get_setting("wifi_enabled", "0") != "1":
             return []
         return self._wifi_for_pairs().pairing.list_pairs()
 
     def wifi_revoke(self, node):
+        if pilot_active():
+            raise RuntimeError(pilot_notice("Отзыв Wi-Fi"))
         return self._wifi_for_pairs().pairing.revoke(node)
 
     def wifi_revoke_all(self):
+        if pilot_active():
+            raise RuntimeError(pilot_notice("Отзыв Wi-Fi"))
         server = self._wifi_for_pairs()
         count = server.pairing.revoke_all()
         # Ключ фирмы мог уже измениться: следующий запуск перечитает его из БД.
@@ -651,6 +662,8 @@ class Service(QObject):
         return count
 
     def web_apply(self):
+        if pilot_active():
+            return {"enabled": False, "running": False, "error": pilot_notice("Веб-доступ")}
         if self._shutdown_started or self._quit_preflight or self._maintenance_paused:
             return self.web.status()
         if lic.COMMERCIAL_BUILD:
@@ -666,6 +679,8 @@ class Service(QObject):
             return self.web.status()
 
     def web_stop(self):
+        if pilot_active():
+            return
         try:
             self.web.stop(keep_tunnel=not lic.COMMERCIAL_BUILD and getattr(self, "web_keep_tunnel", False))
         except Exception:  # noqa
@@ -898,9 +913,11 @@ class Service(QObject):
 
     # ---------- бот ----------
     def token(self):
-        return self.db.get_setting("tg_token", "")
+        return "" if pilot_active() else self.db.get_setting("tg_token", "")
 
     def tg_api(self, db=None):
+        if pilot_active():
+            raise TgError(pilot_notice("Telegram"), code="local_pilot")
         db = db or self.db
         return TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
 
@@ -909,6 +926,9 @@ class Service(QObject):
         При отсутствии связи программа сама повторяет попытку каждые 5 минут.
         Каждый запуск получает номер «поколения»: если во время подключения бот остановили или запустили заново,
         устаревшее подключение само завершается — двух ботов одновременно быть не может."""
+        if pilot_active():
+            self.status.emit(pilot_notice("Запуск Telegram"))
+            return False
         if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
             return False
         self._quit_bot_threads = [t for t in self._quit_bot_threads if t.is_alive()]
@@ -999,12 +1019,16 @@ class Service(QObject):
         return b is not None and b.thread is not None and b.thread.is_alive()
 
     def new_pair_code(self):
+        if pilot_active():
+            raise RuntimeError(pilot_notice("Код привязки Telegram"))
         from .bot import new_code
         code = new_code()
         self.db.set_setting("tg_pair_code", code)
         return code
 
     def new_invite(self, role="member", client=None):
+        if pilot_active():
+            raise RuntimeError(pilot_notice("Код приглашения Telegram"))
         from .bot import new_code
         code = new_code()
         self.db.tg_new_invite(code, role, client)
@@ -1013,6 +1037,8 @@ class Service(QObject):
 
     def check_update_background(self):
         """Фоновая проверка новой версии; о найденной сообщается один раз (всплывающее сообщение в трее)."""
+        if pilot_active():
+            return
         from . import updater
         token = self.db.get_setting("gh_token", "")
         notified = int(self.db.get_setting("update_notified", "0") or 0)
@@ -1030,6 +1056,8 @@ class Service(QObject):
 
     def test_connection(self, token, proxy="", api_base=""):
         """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
+        if pilot_active():
+            return False, pilot_notice("Проверка Telegram")
         try:
             me = TgApi(token, proxy, api_base).me()
             return True, f"Связь с Telegram есть, токен верный. Бот: @{me.get('username')} ({me.get('first_name')})."
@@ -1194,7 +1222,7 @@ class Service(QObject):
             self._retry_ids = [c["id"] for c in db.cases() if c["monitored"] and c["check_status"] == "error"
                                and (c["state"] or "") != "Архив"]
             self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
-        token = db.get_setting("tg_token", "")
+        token = "" if pilot_active() else db.get_setting("tg_token", "")
         if token and res.get("changes"):
             try:
                 botmod.broadcast_changes(self.tg_api(db), db, res)
@@ -1399,6 +1427,8 @@ class Service(QObject):
         """One serialized local-phone action. Pair/publish enforce paid_operation
         internally; revoke intentionally allows an expired paid period, but
         requires the matching account session. No secret is logged or copied."""
+        if pilot_active():
+            return False
         from . import personal_mobile as P
         if not P.experiment_enabled() or action not in ("pair","publish","revoke"):
             return False
@@ -1458,6 +1488,12 @@ class Service(QObject):
 
     def send_greeting(self, done=None):
         """Сообщение с суммами в Telegram по команде из программы (в фоне); done(текст результата)."""
+        if pilot_active():
+            msg = pilot_notice("Отправка сумм в Telegram")
+            self.greeting_status.emit(msg)
+            if done:
+                done(msg)
+            return
         def work():
             db = Database(db_path())
             if not db.get_setting("tg_token", ""):
@@ -1483,6 +1519,8 @@ class Service(QObject):
 
     def _update_rates(self):
         """Раз в день: ключевая ставка с сайта Банка России, производственный календарь на текущий и следующий год."""
+        if pilot_active():
+            return
         from . import calc236 as C
         try:
             db = Database(db_path())
@@ -1511,6 +1549,10 @@ class Service(QObject):
 
     def sync_calendar(self, db=None, raise_errors=False):
         """Синхронизация заседаний и сроков с календарём iPhone (iCloud), если она включена в настройках."""
+        if pilot_active():
+            if raise_errors:
+                raise RuntimeError(pilot_notice("Синхронизация календаря"))
+            return None
         from . import calendar_sync as CAL
         db = db or Database(db_path())
         self._publish_feed(db, raise_errors)
@@ -1588,7 +1630,7 @@ class Service(QObject):
                 if changes:
                     res = {"changes": [(f"№ {num}", "", f"{gas.KIND}: {text}",
                                         gas.APPEALS_URL, cid) for num, cid, text in changes]}
-                    token = db.get_setting("tg_token", "")
+                    token = "" if pilot_active() else db.get_setting("tg_token", "")
                     if token:
                         try:
                             botmod.broadcast_changes(self.tg_api(db), db, res)
@@ -1744,7 +1786,7 @@ class Service(QObject):
                                      + (f", изменений: {len(changes)}" if changes else ""))
                 if changes:
                     res = {"changes": [(f"№ {num}", "", text, moslk.MG.LK_DOCS, cid) for num, cid, text in changes]}
-                    if db.get_setting("tg_token", ""):
+                    if not pilot_active() and db.get_setting("tg_token", ""):
                         try:
                             botmod.broadcast_changes(self.tg_api(db), db, res)
                         except Exception as ex:  # noqa
@@ -1786,7 +1828,7 @@ class Service(QObject):
         return True
 
     def _notify_text(self, db, text):
-        token = db.get_setting("tg_token", "")
+        token = "" if pilot_active() else db.get_setting("tg_token", "")
         if token:
             api = self.tg_api(db)
             for chat_id in db.tg_recipients():
@@ -2399,6 +2441,8 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def autostart_enabled():
+    if pilot_active():
+        return False
     if sys.platform != "win32":
         return False
     import winreg
@@ -2412,6 +2456,8 @@ def autostart_enabled():
 
 
 def set_autostart(on: bool):
+    if pilot_active():
+        return
     if sys.platform != "win32":
         return
     import winreg

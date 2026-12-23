@@ -17,6 +17,7 @@ import requests
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import license as LIC, secretstore
+from .pilot_integrations import active as pilot_active, notice as pilot_notice
 
 SETTING = "personal_relay_bundle"
 TOKEN = re.compile(r"ps1_[A-Za-z0-9_-]{43}")
@@ -37,6 +38,8 @@ def experiment_enabled():
 
 
 def enabled(db):
+    if pilot_active():
+        return False
     if not experiment_enabled():
         return False
     row=db.conn.execute("SELECT value FROM settings WHERE key=?",(SETTING,)).fetchone()
@@ -234,6 +237,8 @@ def pair(db, *, consent=False):
     """Explicit local opt-in. Returned QR secret is not persisted or logged.
     No UI exposure until the phone's separate read-only protocol is validated.
     """
+    if pilot_active():
+        raise MobileError(pilot_notice("Подключение телефона"))
     if consent is not True:
         raise MobileError("Нужно явное согласие на передачу зашифрованного расписания.")
     with _lock:
@@ -277,6 +282,8 @@ def _fingerprint(snapshot):
 
 
 def publish(db, *, force=True):
+    if pilot_active():
+        raise MobileError(pilot_notice("Снимок телефона"))
     with _lock:
         session,install=_session(db)
         with LIC.paid_operation(db):
@@ -298,6 +305,8 @@ def publish(db, *, force=True):
 
 def disconnect(db):
     """Stop local publishing even if the server is unreachable; report unconfirmed revoke."""
+    if pilot_active():
+        raise MobileError(pilot_notice("Отзыв доступа телефона"))
     with _lock:
         session,install=_session(db,require_paid=False)
         _save(db,session,install,None,require_paid=False)

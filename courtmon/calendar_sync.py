@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 
 from . import deadlines as DL
+from .pilot_integrations import active as pilot_active, notice as pilot_notice
 from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 from .monitor import HEARING_RE
 
@@ -341,6 +342,8 @@ class CalDavError(Exception):
 
 class CalDav:
     def __init__(self, url, user, password, timeout=40):
+        if pilot_active():
+            raise CalDavError(pilot_notice("iCloud"))
         self.base = url or "https://caldav.icloud.com/"
         self.s = requests.Session()
         self.s.auth = (user, password)
@@ -348,6 +351,8 @@ class CalDav:
         self.timeout = timeout
 
     def _req(self, method, url, body=None, depth=None, ctype="application/xml; charset=utf-8", ok=(200, 201, 204, 207)):
+        if pilot_active():
+            raise CalDavError(pilot_notice("iCloud"))
         h = {"Content-Type": ctype}
         if depth is not None:
             h["Depth"] = str(depth)
@@ -415,6 +420,8 @@ def _digest(e):
 def sync(db, client=None):
     """Синхронизация с календарём CalDAV. Возвращает (добавлено/обновлено, удалено).
     Отправляются только изменившиеся события (по контрольной сумме)."""
+    if pilot_active():
+        raise CalDavError(pilot_notice("Синхронизация iCloud"))
     user, pwd = db.get_setting("caldav_user", ""), db.get_setting("caldav_password", "")
     if not (user and pwd) and client is None:
         raise CalDavError("Не указаны Apple ID и пароль приложения.")
@@ -445,6 +452,8 @@ def sync(db, client=None):
 
 
 def enabled(db):
+    if pilot_active():
+        return False
     return db.get_setting("caldav_enabled", "0") == "1" and bool(db.get_setting("caldav_user", ""))
 
 
@@ -468,10 +477,14 @@ def _feed_key(suffix):
 
 
 def feed_enabled(db):
+    if pilot_active():
+        return False
     return db.get_setting(_feed_key("enabled"), "0") == "1"
 
 
 def feed_url(db):
+    if pilot_active():
+        return ""
     gid, login = db.get_setting(_feed_key("gist"), ""), db.get_setting(_feed_key("login"), "")
     return f"https://gist.githubusercontent.com/{login}/{gid}/raw/{FEED_FILE}" if gid and login else ""
 
@@ -596,6 +609,8 @@ def _gh(session, token, method, path, **kw):
 
 
 def _feed_token(db):
+    if pilot_active():
+        raise FeedError(pilot_notice("GitHub Gist"))
     from .github_tokens import dedicated_token
     return dedicated_token(db, "cal_feed_token")
 
@@ -624,6 +639,8 @@ def _verified_calendar_gist(db,session,token,gid):
 
 def publish_feed(db, session=None, force=False):
     """Опубликовать календарь по ссылке. Возвращает (ссылка, обновлён ли файл)."""
+    if pilot_active():
+        raise FeedError(pilot_notice("Публикация календаря GitHub"))
     session = session or requests.Session()
     token = _feed_token(db)
     if not token:
@@ -669,6 +686,8 @@ def publish_feed(db, session=None, force=False):
 
 def rotate_feed(db, session=None):
     """Новая ссылка: прежний gist удаляется (старая ссылка перестаёт работать у всех), создаётся новый."""
+    if pilot_active():
+        raise FeedError(pilot_notice("Замена ссылки календаря GitHub"))
     session = session or requests.Session()
     token = _feed_token(db)
     if not token:

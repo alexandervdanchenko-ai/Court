@@ -7,6 +7,7 @@ from PySide6.QtGui import QImage, QPixmap, QColor
 from PySide6.QtWidgets import QGroupBox, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QMessageBox, QDialog
 
 from . import personal_mobile as P
+from .pilot_integrations import active as pilot_active, notice as pilot_notice, inform as pilot_inform
 
 
 class PersonalPhonePanel(QGroupBox):
@@ -33,6 +34,11 @@ class PersonalPhonePanel(QGroupBox):
         self.refresh()
 
     def refresh(self):
+        if pilot_active():
+            self.label.setText(pilot_notice("Личный телефон")+" Нажмите кнопку для просмотра сценария без QR и передачи сведений.")
+            for button in (self.pair_button,self.publish_button,self.revoke_button):
+                button.setVisible(True); button.setEnabled(True)
+            return
         enabled=P.experiment_enabled()
         state=P.status(self.db) if enabled else {"configured":False}
         configured=bool(state.get("configured"))
@@ -58,6 +64,9 @@ class PersonalPhonePanel(QGroupBox):
         self.label.setText(msg)
 
     def _start(self,action):
+        if pilot_active():
+            pilot_inform(self, {"pair":"Подключение телефона (код не создан)","publish":"Обновление снимка","revoke":"Отзыв разрешения"}.get(action,"Личный телефон"))
+            return
         if self.pending or not P.experiment_enabled():
             return
         if action=="pair":

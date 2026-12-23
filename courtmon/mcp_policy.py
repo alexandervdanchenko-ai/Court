@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 
 from . import license as LIC
+from .pilot_integrations import active as pilot_active, notice as pilot_notice
 
 SETTING="commercial_mcp_policy"
 METADATA=frozenset(("list_cases","get_case","upcoming","list_changes","writs","hearing_plan","get_sums",
@@ -23,6 +24,8 @@ def _tag(db):
 
 
 def current(db):
+    if pilot_active():
+        return "off",False
     try:
         data=json.loads(db.get_setting(SETTING,"") or "{}")
         tag=_tag(db)
@@ -37,6 +40,8 @@ def current(db):
 
 
 def set_policy(db,scope,consultant):
+    if pilot_active():
+        raise ValueError(pilot_notice("Разрешения MCP"))
     if scope not in ("off","metadata","documents") or type(consultant) is not bool:
         raise ValueError("Некорректное разрешение MCP.")
     if scope=="off" and not consultant:

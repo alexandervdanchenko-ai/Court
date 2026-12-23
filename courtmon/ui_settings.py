@@ -12,6 +12,7 @@ from . import __version__
 from . import blocks as BLK
 from .paths import app_dir, cases_root
 from .service import autostart_enabled, set_autostart, setting
+from .pilot_integrations import active as pilot_active, notice as pilot_notice, inform as pilot_inform
 
 # подвкладки окна настроек: ключ -> заголовок
 SETTINGS_PAGES = [
@@ -42,19 +43,22 @@ class SettingsTab(QWidget):
             if key == "license" and LIC.COMMERCIAL_BUILD:
                 title = "Личный кабинет CourtMonitor"
             self.subtabs.addTab(sc, title)
+            if pilot_active() and key in ("cases","notify","sync","perf","license"):
+                pilot_label=QLabel(pilot_notice("Внешние интеграции отключены")+" Локальные дела и календарь работают обычно.")
+                pilot_label.setWordWrap(True); pl.addWidget(pilot_label)
         lay = self._pages["cases"]        # «неразобранные» группы попадают сюда
 
         # --- Telegram ---
         g = QGroupBox("Telegram-бот"); f = QFormLayout(g)
-        self.token = QLineEdit(db.get_setting("tg_token", "")); self.token.setEchoMode(QLineEdit.Password)
+        self.token = QLineEdit("" if pilot_active() else db.get_setting("tg_token", "")); self.token.setEchoMode(QLineEdit.Password)
         self.token.setPlaceholderText("Токен от @BotFather, вида 1234567890:AA…")
         show = QCheckBox("показать"); show.toggled.connect(lambda v: self.token.setEchoMode(QLineEdit.Normal if v else QLineEdit.Password))
         th = QHBoxLayout(); th.addWidget(self.token); th.addWidget(show)
         f.addRow("Токен бота:", th)
-        self.proxy = QLineEdit(db.get_setting("tg_proxy", ""))
+        self.proxy = QLineEdit("" if pilot_active() else db.get_setting("tg_proxy", ""))
         self.proxy.setPlaceholderText("необязательно: http://адрес:порт или socks5://логин:пароль@адрес:порт")
         f.addRow("Прокси для Telegram:", self.proxy)
-        self.api_base = QLineEdit(db.get_setting("tg_api_base", ""))
+        self.api_base = QLineEdit("" if pilot_active() else db.get_setting("tg_api_base", ""))
         self.api_base.setPlaceholderText("необязательно: адрес собственного ретранслятора Bot API вместо https://api.telegram.org")
         f.addRow("Сервер Bot API:", self.api_base)
         bh = QHBoxLayout()
@@ -124,6 +128,7 @@ class SettingsTab(QWidget):
         g3 = QGroupBox("Windows"); v3 = QVBoxLayout(g3)
         self.to_tray = QCheckBox("При закрытии окна сворачивать в трей (программа продолжает работать)"); self.to_tray.setChecked(setting(db, "close_to_tray") == "1")
         self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)"); self.autostart.setChecked(autostart_enabled())
+        if pilot_active(): self.autostart.setEnabled(False); self.autostart.setToolTip(pilot_notice("Автозапуск Windows"))
         for w in (self.to_tray, self.autostart):
             v3.addWidget(w)
         th = QHBoxLayout()
@@ -312,7 +317,7 @@ class SettingsTab(QWidget):
                                      "зашифрованы) — когда OneDrive на телефоне недоступен")
         self.mobile_gist.setChecked(db.get_setting("mobile_gist_enabled", "0") == "1")
         f11.addRow("", self.mobile_gist)
-        self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
+        self.mobile_token = QLineEdit("" if pilot_active() else db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
         self.mobile_token.setPlaceholderText("отдельный токен iPhone: «gist» или Account permissions → Gists")
         f11.addRow("Токен для iPhone:", self.mobile_token)
         self.wifi_on = QCheckBox("Прямое подключение iPhone по Wi-Fi: локальный HTTPS, одноразовый QR и Bonjour; "
@@ -326,7 +331,7 @@ class SettingsTab(QWidget):
                                     "без relay включить прямой обмен зашифрованными документами")
         self.tg_sync_on.setChecked(db.get_setting("tg_sync_enabled", "0") == "1")
         f11.addRow("", self.tg_sync_on)
-        self.tg_sync_chat = QLineEdit(db.get_setting("tg_sync_chat_id", ""))
+        self.tg_sync_chat = QLineEdit("" if pilot_active() else db.get_setting("tg_sync_chat_id", ""))
         self.tg_sync_chat.setPlaceholderText("числовой ID приватного чата владельца, например 123456789")
         f11.addRow("Telegram chat ID:", self.tg_sync_chat)
         tg_hint = QLabel("Используются токен, прокси и Bot API из раздела «Telegram-бот». Документы принимает тот же бот; "
@@ -382,7 +387,7 @@ class SettingsTab(QWidget):
         self.web_url.setPlaceholderText("адрес появится после запуска")
         fw.addRow("Адрес для телефона:", self.web_url)
         # постоянный адрес (Cloudflare Workers): не меняется при перезапуске туннеля и перезагрузке компьютера
-        self.cf_token = QLineEdit(db.get_setting("cf_token", "")); self.cf_token.setEchoMode(QLineEdit.Password)
+        self.cf_token = QLineEdit("" if pilot_active() else db.get_setting("cf_token", "")); self.cf_token.setEchoMode(QLineEdit.Password)
         self.cf_token.setPlaceholderText("токен API Cloudflare (шаблон «Edit Cloudflare Workers»)")
         cfl = QHBoxLayout(); cfl.addWidget(self.cf_token, 1)
         b_cf = QPushButton("Создать постоянный адрес"); b_cf.clicked.connect(self.web_stable_setup)
@@ -397,7 +402,7 @@ class SettingsTab(QWidget):
                      "компьютер. Это бесплатно.")
         cfh.setWordWrap(True)
         fw.addRow("", cfh)
-        self.web_pages_token = QLineEdit(db.get_setting("web_pages_token", "")); self.web_pages_token.setEchoMode(QLineEdit.Password)
+        self.web_pages_token = QLineEdit("" if pilot_active() else db.get_setting("web_pages_token", "")); self.web_pages_token.setEchoMode(QLineEdit.Password)
         self.web_pages_token.setPlaceholderText("отдельный токен GitHub Pages (не токен обновлений или Gist)")
         fw.addRow("Токен GitHub Pages:", self.web_pages_token)
         self.web_state = QLabel("")
@@ -431,7 +436,7 @@ class SettingsTab(QWidget):
         self.feed_on = QCheckBox("Публиковать заседания и сроки по ссылке-подписке (обновляется после каждой проверки)")
         self.feed_on.setChecked(CAL.feed_enabled(db))
         f9.addRow("", self.feed_on)
-        self.feed_token = QLineEdit(db.get_setting("cal_feed_token", "")); self.feed_token.setEchoMode(QLineEdit.Password)
+        self.feed_token = QLineEdit("" if pilot_active() else db.get_setting("cal_feed_token", "")); self.feed_token.setEchoMode(QLineEdit.Password)
         self.feed_token.setPlaceholderText("отдельный токен календаря: «gist» или Account permissions → Gists")
         f9.addRow("Токен GitHub:", self.feed_token)
         self.feed_full = QCheckBox("Добавить одного ответчика с сайта суда (виден любому, у кого есть ссылка)")
@@ -466,10 +471,10 @@ class SettingsTab(QWidget):
         # --- календарь iPhone ---
         g8 = QGroupBox("Календарь iPhone (iCloud)"); f8 = QFormLayout(g8)
         self.cal_on = QCheckBox("Заносить заседания и процессуальные сроки в календарь iPhone (после каждой проверки)")
-        self.cal_on.setChecked(db.get_setting("caldav_enabled", "0") == "1")
+        self.cal_on.setChecked(not pilot_active() and db.get_setting("caldav_enabled", "0") == "1")
         f8.addRow("", self.cal_on)
-        self.cal_user = QLineEdit(db.get_setting("caldav_user", "")); self.cal_user.setPlaceholderText("Apple ID (адрес электронной почты)")
-        self.cal_pass = QLineEdit(db.get_setting("caldav_password", "")); self.cal_pass.setEchoMode(QLineEdit.Password)
+        self.cal_user = QLineEdit("" if pilot_active() else db.get_setting("caldav_user", "")); self.cal_user.setPlaceholderText("Apple ID (адрес электронной почты)")
+        self.cal_pass = QLineEdit("" if pilot_active() else db.get_setting("caldav_password", "")); self.cal_pass.setEchoMode(QLineEdit.Password)
         self.cal_pass.setPlaceholderText("пароль приложения вида xxxx-xxxx-xxxx-xxxx")
         self.cal_name = QLineEdit(db.get_setting("caldav_calendar", "") or "Судебные дела")
         f8.addRow("Apple ID:", self.cal_user); f8.addRow("Пароль приложения:", self.cal_pass); f8.addRow("Календарь:", self.cal_name)
@@ -568,7 +573,7 @@ class SettingsTab(QWidget):
         self.ai_provider.setCurrentIndex(max(0, self.ai_provider.findData(db.get_setting("ai_provider", "anthropic"))))
         self.ai_base, self.ai_key, self.ai_model = QLineEdit(), QLineEdit(), QLineEdit()
         self.ai_key.setEchoMode(QLineEdit.Password)
-        self.ai_proxy = QLineEdit(db.get_setting("ai_proxy", "")); self.ai_proxy.setPlaceholderText("необязательно")
+        self.ai_proxy = QLineEdit("" if pilot_active() else db.get_setting("ai_proxy", "")); self.ai_proxy.setPlaceholderText("необязательно")
         self.ai_context = QLineEdit(db.get_setting("ai_context", "")); self.ai_context.setPlaceholderText("по умолчанию — по выбранному сервису")
         self.ai_provider.currentIndexChanged.connect(self._ai_load)
         f6.addRow("Сервис:", self.ai_provider); f6.addRow("Адрес:", self.ai_base); f6.addRow("Ключ доступа:", self.ai_key)
@@ -646,7 +651,7 @@ class SettingsTab(QWidget):
             self.cons_mode.addItem(t, k)
         self.cons_mode.setCurrentIndex(max(0, self.cons_mode.findData(CONS.mode(db))))
         fk.addRow("Источник:", self.cons_mode)
-        self.kplus_dir = QLineEdit(db.get_setting("kplus_dir", ""))
+        self.kplus_dir = QLineEdit("" if pilot_active() else db.get_setting("kplus_dir", ""))
         self.kplus_dir.setPlaceholderText("необязательно: папка Consultant на флешке (по умолчанию ищется на всех дисках)")
         fk.addRow("Папка на флешке:", self.kplus_dir)
         self.kplus_state = QLabel(""); self.kplus_state.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -665,13 +670,13 @@ class SettingsTab(QWidget):
                              "API и файлы описания API (consult_ext_service.proto и common.proto) — их присылает "
                              "КонсультантПлюс. Пароль хранится в зашифрованном виде; запросы уходят только на сервер "
                              "КонсультантПлюс."))
-        self.cons_login = QLineEdit(db.get_setting("cons_login", ""))
-        self.cons_password = QLineEdit(db.get_setting("cons_password", ""))
+        self.cons_login = QLineEdit("" if pilot_active() else db.get_setting("cons_login", ""))
+        self.cons_password = QLineEdit("" if pilot_active() else db.get_setting("cons_password", ""))
         self.cons_password.setEchoMode(QLineEdit.Password)
         show_k = QCheckBox("показать")
         show_k.toggled.connect(lambda on: self.cons_password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
         kh = QHBoxLayout(); kh.addWidget(self.cons_password); kh.addWidget(show_k)
-        self.cons_host = QLineEdit(db.get_setting("cons_host", ""))
+        self.cons_host = QLineEdit("" if pilot_active() else db.get_setting("cons_host", ""))
         self.cons_host.setPlaceholderText(f"по умолчанию {CONS.DEFAULT_HOST}")
         fk.addRow("Логин:", self.cons_login); fk.addRow("Пароль:", kh); fk.addRow("Адрес сервера:", self.cons_host)
         self.cons_proto = QLabel(""); self.cons_proto.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -692,12 +697,14 @@ class SettingsTab(QWidget):
         g4 = QGroupBox("Обновления программы"); f4 = QFormLayout(g4)
         f4.addRow("Установлена:", QLabel(f"версия {__version__}, сборка {updater.current_build() or 'не определена'}"))
         self.auto_update = QCheckBox("Проверять новые версии автоматически (при запуске и каждый час)")
-        self.auto_update.setChecked(setting(db, "auto_update") == "1")
+        self.auto_update.setChecked(not pilot_active() and setting(db, "auto_update") == "1")
+        if pilot_active(): self.auto_update.setEnabled(False); self.auto_update.setToolTip(pilot_notice("Автообновление"))
         f4.addRow("", self.auto_update)
         self.auto_install = QCheckBox("Устанавливать обновления автоматически и сразу перезапускать программу")
-        self.auto_install.setChecked(setting(db, "auto_install") == "1")
+        self.auto_install.setChecked(not pilot_active() and setting(db, "auto_install") == "1")
+        if pilot_active(): self.auto_install.setEnabled(False); self.auto_install.setToolTip(pilot_notice("Автообновление"))
         f4.addRow("", self.auto_install)
-        self.gh_token = QLineEdit(db.get_setting("gh_token", "")); self.gh_token.setEchoMode(QLineEdit.Password)
+        self.gh_token = QLineEdit("" if pilot_active() else db.get_setting("gh_token", "")); self.gh_token.setEchoMode(QLineEdit.Password)
         self.gh_token.setPlaceholderText("нужен, пока репозиторий программы закрытый (токен только для чтения)")
         f4.addRow("Токен GitHub:", self.gh_token)
         ub = QPushButton("Проверить обновления"); ub.clicked.connect(self.check_updates)
@@ -745,6 +752,13 @@ class SettingsTab(QWidget):
         bottom = QHBoxLayout(); bottom.setContentsMargins(8, 4, 8, 4); bottom.addWidget(save); bottom.addStretch()
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.subtabs); outer.addLayout(bottom)
+        if pilot_active():
+            for attr in ("token","proxy","api_base","feed_token","cal_user","cal_pass","mobile_token",
+                         "cf_token","web_pages_token","gh_token","web_pw","cons_login","cons_password",
+                         "cons_host","kplus_dir","ai_key","ai_proxy","tg_sync_chat"):
+                widget=getattr(self,attr,None)
+                if widget is not None:
+                    widget.clear(); widget.setEnabled(False); widget.setToolTip(pilot_notice("Внешние реквизиты"))
         self.refresh_users()
 
     # ---------- подвкладки «Блоки функций», «Уведомления», «Лицензия» ----------
@@ -906,6 +920,9 @@ class SettingsTab(QWidget):
                     self.db.set_setting("sync_channel", "telegram")
 
     def sync_enable(self):
+        if pilot_active():
+            pilot_inform(self, "Совместная работа")
+            return
         from . import sync as SY
         folder = self.sync_dir.text().strip()
         local_only = (self.wifi_on.isChecked() or self.tg_sync_on.isChecked()) and not folder
@@ -948,6 +965,9 @@ class SettingsTab(QWidget):
         self.svc.sync_now()
 
     def sync_phone(self):
+        if pilot_active():
+            pilot_inform(self, "Подключение телефона")
+            return
         """Код подключения приложения для iPhone (QR-код и текст)."""
         from . import mobile, sync as SY
         if not SY.enabled(self.db):
@@ -1009,6 +1029,9 @@ class SettingsTab(QWidget):
         show_window(d, key=("pair_iphone",))
 
     def wifi_pairs(self):
+        if pilot_active():
+            pilot_inform(self, "Сопряжения Wi-Fi")
+            return
         """Список локальных сопряжений; токены и их хеши никогда не показываются."""
         try:
             items = self.svc.wifi_pairs()
@@ -1051,10 +1074,16 @@ class SettingsTab(QWidget):
         install_on_iphone(self, token or self.db.get_setting("gh_token", ""))
 
     def sync_run(self):
+        if pilot_active():
+            pilot_inform(self, "Совместная работа")
+            return
         if not self.svc.sync_now():
             QMessageBox.information(self, "Совместная работа", "Синхронизация уже выполняется.")
 
     def sync_disable(self):
+        if pilot_active():
+            pilot_inform(self, "Совместная работа")
+            return
         from . import sync as SY
         if QMessageBox.question(self, "Совместная работа", "Отключить этот компьютер от совместной работы? Данные "
                                 "в программе сохранятся, но изменения перестанут передаваться.") != QMessageBox.Yes:
@@ -1071,6 +1100,8 @@ class SettingsTab(QWidget):
         self._sync_state()
 
     def _feed_save(self):
+        if pilot_active():
+            return
         from . import calendar_sync as CAL
         self.db.set_setting(CAL._feed_key("enabled"), "1" if self.feed_on.isChecked() else "0")
         self.db.set_setting("cal_feed_token", self.feed_token.text().strip())
@@ -1080,6 +1111,9 @@ class SettingsTab(QWidget):
             self.db.set_setting(key, full); self.db.set_setting(CAL._feed_key("digest"), "")
 
     def feed_publish(self):
+        if pilot_active():
+            pilot_inform(self, "Публикация календаря GitHub (ссылка не создана)")
+            return
         from . import calendar_sync as CAL
         self._feed_save()
         try:
@@ -1175,11 +1209,17 @@ class SettingsTab(QWidget):
             QGuiApplication.clipboard().setText(self.web_url.text())
 
     def feed_copy(self):
+        if pilot_active():
+            pilot_inform(self, "Копирование ссылки календаря (ссылка не создана)")
+            return
         from PySide6.QtGui import QGuiApplication
         if self.feed_link.text():
             QGuiApplication.clipboard().setText(self.feed_link.text())
 
     def feed_rotate(self):
+        if pilot_active():
+            pilot_inform(self, "Замена ссылки календаря")
+            return
         from . import calendar_sync as CAL
         if QMessageBox.question(self, "Новая ссылка", "Прежняя ссылка перестанет работать у всех, кто её добавил. "
                                 "Создать новую?") != QMessageBox.Yes:
@@ -1191,6 +1231,8 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "Календарь по ссылке", str(ex))
 
     def _cal_save(self):
+        if pilot_active():
+            return
         self._feed_save()
         self.db.set_setting("caldav_enabled", "1" if self.cal_on.isChecked() else "0")
         self.db.set_setting("caldav_user", self.cal_user.text().strip())
@@ -1198,6 +1240,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("caldav_calendar", self.cal_name.text().strip() or "Судебные дела")
 
     def cal_sync(self):
+        if pilot_active():
+            pilot_inform(self, "Синхронизация iCloud")
+            return
         from PySide6.QtWidgets import QApplication
         self._cal_save()
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -1412,6 +1457,9 @@ class SettingsTab(QWidget):
             self.cases_dir.setText(d)
 
     def _cons_state(self):
+        if pilot_active():
+            self.cons_proto.setText(pilot_notice("КонсультантПлюс")); self.kplus_state.setText(pilot_notice("КонсультантПлюс на флешке"))
+            return
         from . import consultant as CONS
         d = CONS.settings(self.db).proto_dir
         self.cons_proto.setText(f"{CONS.proto_state(d)}\nПапка: {d}")
@@ -1426,6 +1474,9 @@ class SettingsTab(QWidget):
             self.kplus_state.setText(f"не определено: {ex}")
 
     def kplus_test(self):
+        if pilot_active():
+            pilot_inform(self, "Поиск КонсультантПлюс")
+            return
         import time
         from PySide6.QtWidgets import QApplication
         from . import consultant as CONS
@@ -1449,6 +1500,8 @@ class SettingsTab(QWidget):
         self._cons_state()
 
     def _cons_save(self):
+        if pilot_active():
+            return
         self.db.set_setting("cons_mode", self.cons_mode.currentData() or "auto")
         self.db.set_setting("kplus_dir", self.kplus_dir.text().strip())
         self.db.set_setting("cons_login", self.cons_login.text().strip())
@@ -1456,6 +1509,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("cons_host", self.cons_host.text().strip())
 
     def cons_pick(self):
+        if pilot_active():
+            pilot_inform(self, "Настройка КонсультантПлюс")
+            return
         from PySide6.QtWidgets import QFileDialog
         from . import consultant as CONS
         files, _ = QFileDialog.getOpenFileNames(self, "Файлы описания API КонсультантПлюс (consult_ext_service.proto "
@@ -1471,6 +1527,9 @@ class SettingsTab(QWidget):
         QMessageBox.information(self, "КонсультантПлюс", "Скопированы в папку программы: " + ", ".join(names))
 
     def cons_test(self):
+        if pilot_active():
+            pilot_inform(self, "Проверка КонсультантПлюс")
+            return
         from PySide6.QtWidgets import QApplication
         from . import consultant as CONS
         self._cons_save()
@@ -1491,9 +1550,9 @@ class SettingsTab(QWidget):
         from . import ai
         k = self.ai_provider.currentData()
         p = ai.PROVIDERS[k]
-        self.ai_base.setText(self.db.get_setting(f"ai_base_{k}", "") or p["base"])
-        self.ai_key.setText(self.db.get_setting(f"ai_key_{k}", ""))
-        self.ai_key.setEnabled(p["key"])
+        self.ai_base.setText(p["base"] if pilot_active() else self.db.get_setting(f"ai_base_{k}", "") or p["base"])
+        self.ai_key.setText("" if pilot_active() else self.db.get_setting(f"ai_key_{k}", ""))
+        self.ai_key.setEnabled(not pilot_active() and p["key"])
         self.ai_model.setText(self.db.get_setting(f"ai_model_{k}", "") or p["model"])
         from PySide6.QtWidgets import QCompleter
         comp = QCompleter(p.get("models", [])); comp.setCaseSensitivity(Qt.CaseInsensitive)
@@ -1502,11 +1561,13 @@ class SettingsTab(QWidget):
         self.ai_model.setToolTip("Модели: " + ", ".join(p["models"]) if p.get("models") else "")
         web = bool(p.get("web"))
         for w in (self.ai_base, self.ai_model, self.ai_proxy):
-            w.setEnabled(not web)
+            w.setEnabled(not pilot_active() and not web)
         self.ai_web_btn.setVisible(web); self.ai_web_note.setVisible(web)
         self._ai_current = k
 
     def _ai_save(self):
+        if pilot_active():
+            return
         k = self._ai_current
         self.db.set_setting("ai_provider", k)
         self.db.set_setting(f"ai_base_{k}", self.ai_base.text().strip())
@@ -1516,6 +1577,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("ai_context", self.ai_context.text().strip())
 
     def ai_web_open(self):
+        if pilot_active():
+            pilot_inform(self, "Вход в ИИ")
+            return
         from . import gas, webchat, ai_policy as P
         if P.commercial():
             QMessageBox.information(self, "DeepSeek", "Браузерный ИИ пока недоступен в коммерческой версии.")
@@ -1526,6 +1590,9 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "DeepSeek", f"Не удалось открыть окно браузера: {ex}")
 
     def ai_test(self):
+        if pilot_active():
+            pilot_inform(self, "Проверка ИИ")
+            return
         from PySide6.QtWidgets import QApplication
         from . import ai, ai_policy as P
         try:
@@ -1552,11 +1619,17 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "ИИ-помощник", "Не удалось проверить подключение.")
 
     def check_updates(self):
+        if pilot_active():
+            pilot_inform(self, "Обновление программы")
+            return
         self.db.set_setting("gh_token", self.gh_token.text().strip())
         from .ui_update import check_now
         check_now(self, self.db)
 
     def test(self):
+        if pilot_active():
+            pilot_inform(self, "Проверка Telegram")
+            return
         from PySide6.QtWidgets import QApplication
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -1566,6 +1639,9 @@ class SettingsTab(QWidget):
         (QMessageBox.information if ok else QMessageBox.warning)(self, "Проверка подключения", text)
 
     def save_start(self):
+        if pilot_active():
+            pilot_inform(self, "Запуск Telegram")
+            return
         self.db.set_setting("tg_token", "".join(self.token.text().split()))
         self.db.set_setting("tg_proxy", self.proxy.text().strip())
         self.db.set_setting("tg_api_base", self.api_base.text().strip())
@@ -1573,6 +1649,9 @@ class SettingsTab(QWidget):
         self.refresh_users()
 
     def pair_code(self):
+        if pilot_active():
+            pilot_inform(self, "Код привязки Telegram (код не создан)")
+            return
         if any(u["role"] == "owner" for u in self.db.tg_users()):
             QMessageBox.information(self, "Владелец уже привязан",
                                     "Владелец бота уже привязан. Для коллег используйте код приглашения.")
@@ -1582,12 +1661,18 @@ class SettingsTab(QWidget):
                                 f"Откройте бота в Telegram и отправьте:\n\n/start {code}\n\nКод одноразовый.")
 
     def invite_code(self):
+        if pilot_active():
+            pilot_inform(self, "Приглашение Telegram (код не создан)")
+            return
         code = self.svc.new_invite()
         from .ui_windows import show_info
         show_info(self, "Код приглашения", f"Передайте коллеге. Ему нужно открыть бота и отправить:\n\n/start {code}\n\n"
                   "Код одноразовый, действует 48 часов.")
 
     def client_invite(self):
+        if pilot_active():
+            pilot_inform(self, "Доступ доверителя Telegram (код не создан)")
+            return
         from .groups import NO_CLIENT
         names = sorted({(c["client"] or "").strip() for c in self.db.cases()} - {"", NO_CLIENT})
         name, ok = QInputDialog.getItem(self, "Доступ доверителя", "Доверитель (как указан в карточках дел):", names, 0, True)
@@ -1611,6 +1696,9 @@ class SettingsTab(QWidget):
                                "none": "не подключено"}.get(st, st))
 
     def claude_connect(self):
+        if pilot_active():
+            pilot_inform(self, "Подключение MCP")
+            return
         from . import claude_desktop as CD
         try:
             paths = CD.install()
@@ -1635,6 +1723,9 @@ class SettingsTab(QWidget):
                                 "• «Составь обращение в Люберецкий суд о выдаче решения и заполни форму в ГАС «Правосудие»».")
 
     def _apply_mcp_policy(self):
+        if pilot_active():
+            pilot_inform(self, "Разрешения MCP")
+            return
         from . import mcp_policy as MP
         scope=self.mcp_scope.currentData()
         consultant=self.mcp_consultant.isChecked()
@@ -1657,6 +1748,9 @@ class SettingsTab(QWidget):
         QMessageBox.information(self,"MCP","Разрешение сохранено. Следующие вызовы будут проверяться по нему.")
 
     def claude_disconnect(self):
+        if pilot_active():
+            pilot_inform(self, "Отключение MCP")
+            return
         from .product_scope import commercial
         if commercial():
             from . import mcp_policy as MP
@@ -1705,8 +1799,9 @@ class SettingsTab(QWidget):
         self.db.set_setting("close_to_tray", "1" if self.to_tray.isChecked() else "0")
         self.db.set_setting("toolbar_labels", "1" if self.toolbar_labels.isChecked() else "0")
         self.db.set_setting("auto_chain", "1" if self.auto_chain.isChecked() else "0")
-        self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
-        self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
+        if not pilot_active():
+            self.db.set_setting("auto_update", "1" if self.auto_update.isChecked() else "0")
+            self.db.set_setting("auto_install", "1" if self.auto_install.isChecked() else "0")
         self.db.set_setting("browser", self.browser.currentData())
         self.db.set_setting("browser_engine", self.browser_engine.currentData())
         from . import cdp as _cdp
@@ -1741,7 +1836,8 @@ class SettingsTab(QWidget):
         for k, w in (("rep_name", self.rep_name), ("rep_address", self.rep_address),
                      ("rep_phone", self.rep_phone), ("rep_email", self.rep_email)):
             self.db.set_setting(k, w.text().strip())
-        self.db.set_setting("gh_token", self.gh_token.text().strip())
+        if not pilot_active():
+            self.db.set_setting("gh_token", self.gh_token.text().strip())
         self._tg_sync_save()
         self._wifi_save()
         if self.wifi_on.isChecked():
@@ -1757,7 +1853,8 @@ class SettingsTab(QWidget):
         for kind, (cb, combo) in getattr(self, "notify_rows", {}).items():
             set_notify_pref(self.db, kind, cb.isChecked(), combo.currentData() or "instant")
         try:
-            set_autostart(self.autostart.isChecked())
+            if not pilot_active():
+                set_autostart(self.autostart.isChecked())
         except OSError as ex:
             QMessageBox.warning(self, "Автозапуск", f"Не удалось изменить автозапуск: {ex}")
         from . import theme as _theme

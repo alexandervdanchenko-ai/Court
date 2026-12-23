@@ -14,12 +14,15 @@ import sys
 from pathlib import Path
 
 from .product_scope import mcp_names
+from .pilot_integrations import active as pilot_active, notice as pilot_notice
 KEYS = mcp_names()
 KEY, CONSULTANT_KEY, FLASH_KEY = KEYS
 
 
 def config_paths():
     """Файлы настроек Claude Desktop на этом компьютере (существующие папки; если нет ни одной — обычная)."""
+    if pilot_active():
+        return []
     out = []
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
@@ -73,6 +76,8 @@ def _load(path: Path):
 
 def install(paths=None, entry=None):
     """Добавить (обновить) запись о программе. Возвращает список изменённых файлов."""
+    if pilot_active():
+        raise RuntimeError(pilot_notice("Подключение MCP"))
     want = entries(entry)
     done = []
     for path in paths or config_paths():
@@ -92,6 +97,8 @@ def install(paths=None, entry=None):
 def retarget(paths=None):
     """После установки новой раскладки: записи программы, которые уже есть (на прежний exe), переводятся на
     запускатель. Если записей нет (коннекторы не подключались), ничего не добавляется. Возвращает изменённые файлы."""
+    if pilot_active():
+        return []
     out = []
     for path in paths or config_paths():
         try:
@@ -106,6 +113,8 @@ def retarget(paths=None):
 def remove_pointing_to(command, paths=None):
     """При удалении программы: снять только свои записи, команда которых - этот файл (другие установки и чужие
     коннекторы не трогаются). Возвращает изменённые файлы."""
+    if pilot_active():
+        return []
     done = []
     target = os.path.normcase(os.path.abspath(str(command)))
     for path in paths or config_paths():
@@ -125,6 +134,8 @@ def remove_pointing_to(command, paths=None):
 
 
 def uninstall(paths=None):
+    if pilot_active():
+        raise RuntimeError(pilot_notice("Отключение MCP"))
     done = []
     for path in paths or config_paths():
         data = _load(path)
@@ -138,6 +149,8 @@ def uninstall(paths=None):
 
 def status(paths=None):
     """'ok' — подключено к этой программе; 'other' — запись указывает на другой файл программы; 'none' — нет записи."""
+    if pilot_active():
+        return pilot_notice("Проверка MCP")
     want = entries()
     best = "none"
     for path in paths or config_paths():
@@ -155,6 +168,8 @@ def status(paths=None):
 def check(repair=False):
     """Где лежат файлы настроек Claude Desktop и какие коннекторы программы в них записаны (без переменных
     окружения и других секретов). repair=True - дописать недостающие записи (нужен перезапуск Claude Desktop)."""
+    if pilot_active():
+        return {"status": "pilot", "files": [], "note": pilot_notice("Проверка MCP")}
     want = entries()
     files = []
     for path in config_paths():
