@@ -49,9 +49,13 @@ jobs:
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
+          COURTMON_ACCEPTANCE_OFFLINE: "1"
         run: |
           set -o pipefail
-          python -c 'from PySide6.QtWidgets import QApplication; app=QApplication([]); import pytest; raise SystemExit(pytest.main(["-q","tests","server/tests","--timeout=300","--timeout-method=thread","-p","no:cacheprovider"]))' 2>&1 | tee pytest.log
+          python -c 'from PySide6.QtWidgets import QApplication; app=QApplication([]); import pytest; raise SystemExit(pytest.main(["-q","tests","server/tests","--timeout=300","--timeout-method=thread","-p","no:cacheprovider","-p","tools.packaging.acceptance_network_guard","--junitxml=windows-acceptance.xml"]))' 2>&1 | tee pytest.log
+
+      - name: Обязательные Windows-проверки без пропусков (локальные браузерные сценарии)
+        run: python tools/packaging/windows_acceptance_report.py windows-acceptance.xml --output windows-acceptance.json
 
       - name: Номер сборки и идентификатор версии
         id: ver
@@ -153,6 +157,8 @@ jobs:
             audit.log
             pytest.log
             smoke.log
+            windows-acceptance.json
+            locked-resource.json
           retention-days: 7
           if-no-files-found: warn
 

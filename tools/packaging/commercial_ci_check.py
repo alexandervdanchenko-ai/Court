@@ -18,8 +18,15 @@ def run(*args, expected=0, timeout=300):
     return p
 
 def main():
-    if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true":
-        raise RuntimeError("Only disposable Windows Actions runner")
+    if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("GITHUB_REF") != "refs/heads/test/audit-commercial-windows-v4"):
+        raise RuntimeError("Only exact test-only disposable Windows Actions runner")
+    from courtmon import build_config
+    if not (build_config.COMMERCIAL_BUILD is True
+            and build_config.DEFAULT_SERVER == "https://license.example.invalid"
+            and build_config.UPDATE_MANIFEST_URL == "https://updates.example.invalid/latest.json"
+            and not build_config.PERSONAL_MOBILE_EXPERIMENT):
+        raise RuntimeError("Synthetic commercial keys and fixed test-only endpoints required")
     vid = sys.argv[1]
     local = Path(os.environ["LOCALAPPDATA"])
     personal = local / "CourtMonitor"
@@ -41,6 +48,9 @@ def main():
     assert (commercial / "CourtMonitor.exe").read_bytes() == (ROOT / "dist/launcher/CourtMonitor.exe").read_bytes()
     run(sys.executable, ROOT / "tools/packaging/commercial_ci_smoke.py", commercial / "CourtMonitor.exe", "--timeout", "180", "--expect-license-lock", "--window", timeout=800)
     assert commercial_install.verify_active_history(commercial)==vid
+    # Short lock-only process probe; never present it as active monitoring or 24h acceptance.
+    run(sys.executable, ROOT/"tools/packaging/locked_resource_probe.py",commercial/"CourtMonitor.exe",
+        "--out",ROOT/"locked-resource.json","--idle-seconds","10",timeout=800)
     # Actual second PyInstaller package: real signed activation, local test DB backup and rollback.
     next_vid=os.environ["NEXT_VID"]
     next_package=ROOT / "dist/next-package"

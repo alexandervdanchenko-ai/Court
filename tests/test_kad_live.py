@@ -11,7 +11,11 @@ DATA = pathlib.Path(__file__).parent / "data" / "kad"
 
 
 def _card(name):
-    return kad.parse_card((DATA / name).read_text(encoding="utf-8"), "https://kad.arbitr.ru/Card/x")
+    # The saved public fixture's actual card ID is necessary for verifying
+    # that each PDF belongs to exactly this case.
+    case_id=("21d2135e-23af-4789-a727-f0f40d987620" if "77343" in name
+             else "7c689983-b9ae-45ef-9692-553d13396cc4")
+    return kad.parse_card((DATA / name).read_text(encoding="utf-8"),f"https://kad.arbitr.ru/Card/{case_id}")
 
 
 def test_header_bankruptcy():
