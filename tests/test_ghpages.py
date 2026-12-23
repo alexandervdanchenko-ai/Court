@@ -59,7 +59,7 @@ class DB(dict):
 
 
 def test_setup_creates_page_and_gist():
-    db = DB(gh_token="t", web_url="https://a-b.trycloudflare.com")
+    db = DB(web_pages_token="t", web_url="https://a-b.trycloudflare.com")
     gh = FakeGH()
     url = G.setup(db, gh)
     assert url == "https://userx.github.io/sudy/"
@@ -69,7 +69,7 @@ def test_setup_creates_page_and_gist():
 
 
 def test_update_target_patches_existing_gist():
-    db = DB(gh_token="t", web_gist="g123")
+    db = DB(web_pages_token="t", web_gist="g123")
     gh = FakeGH()
     assert G.update_target(db, "https://new-one.trycloudflare.com", gh)
     assert ("PATCH", "/gists/g123") in gh.calls
@@ -77,7 +77,7 @@ def test_update_target_patches_existing_gist():
 
 
 def test_no_rights_explains_token():
-    db = DB(gh_token="t", web_url="https://a.trycloudflare.com")
+    db = DB(web_pages_token="t", web_url="https://a.trycloudflare.com")
     try:
         G.setup(db, FakeGH(can_create=False))
     except G.PagesError as ex:
@@ -88,3 +88,35 @@ def test_no_rights_explains_token():
 
 def test_without_token_nothing_happens():
     assert G.update_target(DB(), "https://x.trycloudflare.com", FakeGH()) is False
+
+
+def test_pages_never_substitutes_or_reuses_other_service_token():
+    gh = FakeGH()
+    db = DB(gh_token="synthetic-update", cal_feed_token="synthetic-calendar", mobile_token="synthetic-phone")
+    assert G.update_target(db, "https://example.test", gh) is False
+    assert not gh.calls
+    for other in ("synthetic-update", "synthetic-calendar", "synthetic-phone"):
+        db["web_pages_token"] = other
+        assert not G.token(db)
+        assert G.update_target(db, "https://example.test", gh) is False
+    assert not gh.calls
+    db["web_pages_token"] = "synthetic-pages"
+    assert G.update_target(db, "https://example.test", gh)
+    assert gh.calls
+
+
+def test_pages_previous_link_retained_and_restored_after_dedicated_token(monkeypatch):
+    from courtmon.web import WebServer
+    old = "https://userx.github.io/sudy/"
+    db = DB(gh_token="synthetic-update", web_pages_url=old, web_stable_url=old,
+            web_pages_target="https://old.example.test", web_gist="g123")
+    srv = WebServer()
+    new = "https://new.example.test"
+    WebServer._pages(srv, db, new)
+    assert db["web_pages_url"] == old and db["web_stable_url"] == ""
+    assert "отдельный токен" in db["web_pages_error"]
+    db["web_pages_token"] = "synthetic-pages"
+    monkeypatch.setattr(G, "update_target", lambda *_: True)
+    WebServer._pages(srv, db, new)
+    assert db["web_stable_url"] == old and db["web_pages_target"] == new
+    assert db["web_pages_error"] == ""

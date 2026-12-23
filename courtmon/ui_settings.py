@@ -308,7 +308,7 @@ class SettingsTab(QWidget):
         self.mobile_gist.setChecked(db.get_setting("mobile_gist_enabled", "0") == "1")
         f11.addRow("", self.mobile_gist)
         self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
-        self.mobile_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен календаря)")
+        self.mobile_token.setPlaceholderText("отдельный токен iPhone: «gist» или Account permissions → Gists")
         f11.addRow("Токен для iPhone:", self.mobile_token)
         self.wifi_on = QCheckBox("Прямое подключение iPhone по Wi-Fi: локальный HTTPS, одноразовый QR и Bonjour; "
                                  "интернет для обмена с этим телефоном не нужен")
@@ -383,6 +383,9 @@ class SettingsTab(QWidget):
                      "компьютер. Это бесплатно.")
         cfh.setWordWrap(True)
         fw.addRow("", cfh)
+        self.web_pages_token = QLineEdit(db.get_setting("web_pages_token", "")); self.web_pages_token.setEchoMode(QLineEdit.Password)
+        self.web_pages_token.setPlaceholderText("отдельный токен GitHub Pages (не токен обновлений или Gist)")
+        fw.addRow("Токен GitHub Pages:", self.web_pages_token)
         self.web_state = QLabel("")
         fw.addRow("", self.web_state)
         wb = QHBoxLayout()
@@ -413,7 +416,7 @@ class SettingsTab(QWidget):
         self.feed_on.setChecked(CAL.feed_enabled(db))
         f9.addRow("", self.feed_on)
         self.feed_token = QLineEdit(db.get_setting("cal_feed_token", "")); self.feed_token.setEchoMode(QLineEdit.Password)
-        self.feed_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен обновлений)")
+        self.feed_token.setPlaceholderText("отдельный токен календаря: «gist» или Account permissions → Gists")
         f9.addRow("Токен GitHub:", self.feed_token)
         self.feed_full = QCheckBox("Показывать в календаре стороны и доверителя (по умолчанию — только номер дела, суд, зал, судья)")
         self.feed_full.setChecked(db.get_setting("cal_feed_full", "0") == "1")
@@ -1013,6 +1016,7 @@ class SettingsTab(QWidget):
     def _web_save(self):
         self.db.set_setting("web_enabled", "1" if self.web_on.isChecked() else "0")
         self.db.set_setting("web_password", self.web_pw.text().strip())
+        self.db.set_setting("web_pages_token", self.web_pages_token.text().strip())
         self.db.set_setting("web_tunnel", "1" if self.web_tunnel.isChecked() else "0")
         self.db.set_setting("web_lan", "1" if self.web_lan.isChecked() else "0")
         port = self.web_port.text().strip()
@@ -1046,8 +1050,8 @@ class SettingsTab(QWidget):
         elif self.web_tunnel.isChecked() and not url and st.get("running"):
             parts.append("туннель запускается…")
         perr = self.db.get_setting("web_pages_error", "")
-        if perr and not self.db.get_setting("web_pages_url", ""):
-            parts.append("постоянный адрес на GitHub не создан: " + perr)
+        if perr:
+            parts.append("GitHub Pages: " + perr)
         self.web_state.setText("; ".join(parts) or "не запущена")
 
     def web_stable_setup(self):
@@ -1500,6 +1504,14 @@ class SettingsTab(QWidget):
         self._claude_state()
 
     def save(self):
+        from .secretstore import SecretProtectionError
+        try:
+            return self._save_impl()
+        except SecretProtectionError as ex:
+            QMessageBox.warning(self, "Защита настроек", f"{ex}\nЧасть обычных настроек могла быть сохранена.")
+            return None
+
+    def _save_impl(self):
         from .service import parse_times
         from . import telegram_channel
         if self.tg_sync_on.isChecked() and not telegram_channel.CHAT_RE.fullmatch(self.tg_sync_chat.text().strip()):

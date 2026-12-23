@@ -136,3 +136,35 @@ def test_gist_channel(tmp_path, monkeypatch):
     r = SY.run_once(db)
     assert r["applied"] == 1 and db.case(cid)["notes"] == "через интернет"
     assert (shared / SY.DIR_NAME / "journal" / "iphone02.jsonl").exists()
+
+
+def test_legacy_qr_never_uses_update_or_calendar_token(tmp_path, monkeypatch):
+    import pytest
+    from courtmon import mobile_gist
+    db, _, _ = _setup(tmp_path, monkeypatch)
+    db.set_setting("gh_token", "synthetic-update-token")
+    db.set_setting("cal_feed_token", "synthetic-calendar-token")
+    db.set_setting("mobile_gist_enabled", "1")
+    db.set_setting("mobile_gist", "gist-test")
+    assert mobile_gist.token(db) == ""
+    with pytest.raises(mobile_gist.GistError) as err:
+        mobile.pair_code(db)
+    assert "synthetic-update-token" not in str(err.value)
+    db.set_setting("mobile_token", "synthetic-update-token")
+    with pytest.raises(mobile_gist.GistError):
+        mobile.pair_code(db)
+    db.set_setting("mobile_token", "synthetic-phone-token")
+    qr = mobile.pair_code(db)
+    assert "&t=synthetic-phone-token" in qr
+    assert "synthetic-update-token" not in qr and "synthetic-calendar-token" not in qr
+
+
+def test_mobile_gist_without_separate_token_makes_no_request(tmp_path, monkeypatch):
+    import pytest
+    from courtmon import mobile_gist
+    db, _, _ = _setup(tmp_path, monkeypatch)
+    db.set_setting("gh_token", "synthetic-update-token")
+    sess = _GistSession()
+    monkeypatch.setattr(sess, "request", lambda *a, **k: pytest.fail("не должен использовать токен обновлений"))
+    with pytest.raises(mobile_gist.GistError):
+        mobile_gist.publish(db, b"synthetic snapshot", sess)
