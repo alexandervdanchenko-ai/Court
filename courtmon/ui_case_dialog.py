@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
 from . import kartoteki as K
 from .constants import CASE_STATES, CATEGORIES, INSTANCES, STATUSES
 from .parsing_input import detect
+from .kad_search_controller import ManualKadSearchController
+from .kad_search_session import run_owned_search
 
 DT_FMT = "yyyy-MM-dd HH:mm"
 NO_COURT = "— суд будет определён по ссылке или выберите из списка —"
@@ -71,6 +73,23 @@ class _Fetcher(QObject):
         threading.Thread(target=work, daemon=True).start()
 
 
+class _KadSearchWorker(QObject):
+    done=Signal(object,object)
+
+    def run(self,ticket):
+        def work():
+            from .kad_search import CaseSearchResult
+            try:
+                result=run_owned_search(ticket)
+            except Exception:
+                result=CaseSearchResult("unavailable")
+            try:
+                self.done.emit(ticket,result)
+            except RuntimeError:
+                pass  # dialog destroyed
+        threading.Thread(target=work,daemon=True).start()
+
+
 class CaseDialog(QDialog):
     def __init__(self, db, case=None, parent=None, prefill=None):
         super().__init__(parent)
@@ -100,6 +119,16 @@ class CaseDialog(QDialog):
         self.court.completer().setFilterMode(Qt.MatchContains)
         self.court.completer().setCompletionMode(self.court.completer().CompletionMode.PopupCompletion)
         self.number = QLineEdit()
+        self.kad_controller=ManualKadSearchController()
+        self.kad_worker=_KadSearchWorker(self)
+        self.kad_worker.done.connect(self._kad_done)
+        controller=self.kad_controller
+        self.finished.connect(lambda _result: controller.cancel())
+        self.destroyed.connect(lambda *_args: controller.cancel())
+        self.kad_search_btn=QPushButton("Найти в КАД")
+        self.kad_search_btn.setToolTip("Поиск по номеру в отдельном пространстве EGO; без сохранения дела")
+        self.kad_search_btn.clicked.connect(self._kad_find)
+        self.kad_search_btn.setVisible(not bool(case))
         self.uid = QLineEdit()
         self.url = QLineEdit()
         self.client = QLineEdit(); self.client.setPlaceholderText("ФИО или наименование доверителя")
@@ -157,7 +186,12 @@ class CaseDialog(QDialog):
         form.addRow("Быстрый ввод:", sw)
         form.addRow("", self.hint)
         form.addRow("Суд:", self.court)
-        form.addRow("Номер дела:", self.number)
+        number_row=QWidget()
+        number_layout=QHBoxLayout(number_row)
+        number_layout.setContentsMargins(0,0,0,0)
+        number_layout.addWidget(self.number,1)
+        number_layout.addWidget(self.kad_search_btn)
+        form.addRow("Номер дела:", number_row)
         form.addRow("УИД:", self.uid)
         form.addRow("Ссылка на карточку:", self.url)
         form.addRow("Вид дела:", self.category)
@@ -340,6 +374,43 @@ class CaseDialog(QDialog):
             self.fetch()   # по ссылке сведения загружаются сразу
 
     # ---------- загрузка с сайта ----------
+    def _kad_find(self):
+        ticket=self.kad_controller.begin(self.number.text())
+        if ticket is None:
+            self.hint.setText("Укажите номер арбитражного дела, например А50-5568/2008.")
+            return
+        self.kad_search_btn.setEnabled(False)
+        self.hint.setText("Ищу в публичной картотеке КАД в отдельном пространстве EGO…")
+        self.kad_worker.run(ticket)
+
+    def _kad_done(self,ticket,result):
+        review=self.kad_controller.complete(ticket,result,self.number.text())
+        self.kad_search_btn.setEnabled(True)
+        if review.status=="confirm":
+            match=review.match
+            answer=QMessageBox.question(self,"Карточка найдена в КАД",
+                f"Номер: {match.number}\n{match.url}\n\n"
+                "Вставить этот номер и ссылку в форму? Суд и вид дела проверьте отдельно.",
+                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
+            if answer==QMessageBox.Yes:
+                fields=self.kad_controller.confirm(ticket,self.number.text())
+                if fields:
+                    self.number.setText(fields["number"])
+                    self.url.setText(fields["url"])
+                    self.hint.setText("Номер и ссылка заполнены. Проверьте остальные поля. Дело не сохранено.")
+                    return
+            self.kad_controller.reject(ticket)
+            self.hint.setText("Привязка не выполнена.")
+            return
+        hints={
+            "stale":"Результат устарел: номер изменён либо поиск отменён.",
+            "ambiguous":"Несколько совпадений; автоматическая привязка невозможна.",
+            "manual_required":"КАД требует действий пользователя. Проверьте отдельное пространство EGO.",
+            "unavailable":"Не удалось надёжно выполнить поиск в отдельном пространстве EGO.",
+            "cancelled":"Поиск отменён.",
+        }
+        self.hint.setText(hints.get(review.status,"Результат не подтверждён. Это не означает, что дела нет."))
+
     def fetch(self):
         url = self.url.text().strip() or (self.smart.text().strip() if self.smart.text().startswith("http") else "")
         court_id = self.court.currentData()
