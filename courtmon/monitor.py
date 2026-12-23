@@ -392,9 +392,9 @@ def find_all_instances(session, db, c):
         if not is_known(known, court, url, card.number) and not dup:
             out.append((court, url, card))
 
-    if any(MG.is_card_url(x["url"] or "") for x in chain):
+    if any(_mos_link_key(x["url"]) for x in chain):
         try:
-            for court, url, card in mos_linked(session, db, c, known):
+            for court, url, card in mos_linked(session, db, c, known, notes=notes):
                 add(court, url, card)
                 have_levels.add(court["level"])
         except sudrf.SudrfError as ex:
@@ -1258,27 +1258,65 @@ def find_mos_card(session, db, c):
     raise NeedsCaptcha()
 
 
-def mos_linked(session, db, c, known):
-    """Дела других инстанций по ссылкам в карточках mos-gorsud.ru (вышестоящая / нижестоящая инстанция)."""
+def _mos_link_key(url):
+    """Только публичные карточки Мосгорсуда; одинаковый ключ для вариантов адреса."""
+    from .batch import case_key
+    try:
+        p = urlparse(url or "")
+        if (p.scheme not in ("http", "https") or
+                p.hostname not in ("mos-gorsud.ru", "www.mos-gorsud.ru") or
+                p.username is not None or p.password is not None or
+                p.port is not None or p.params or not re.fullmatch(
+                    r"/(?:mgs|(?:rs|ms)/[\w-]+)/services/cases/[\w-]+/details/[\w-]+/?",
+                    p.path)):
+            return None
+        return case_key(url)
+    except ValueError:
+        return None
+
+
+def mos_linked(session, db, c, known, notes=None):
+    """Обход ссылок обеих инстанций: каждый адрес один раз, ошибка одной карточки не отменяет остальные."""
+    from collections import deque
     from .chains import members
     port = getattr(session, "browser_port", None) or _browser_port(db)
     chain, _ = members(db, c["id"])
-    todo = [x["url"] for x in chain if MG.is_card_url(x["url"] or "")]
-    seen, out = set(u.split("?")[0] for u in todo), []
-    for _ in range(6):
-        if not todo:
-            break
-        url = todo.pop(0)
-        card = MG.fetch_card(session, url, port)
+    expected_uid = K.normalize_uid(c["uid"] or "") or next(
+        (K.normalize_uid(x["uid"]) for x in chain if x["uid"]), "")
+    seen, todo, out = set(), deque(), []
+
+    def diagnostic(message):
+        if notes is not None:
+            notes.append(f"mos-gorsud.ru: {message}")
+
+    def enqueue(url, seed=False):
+        key = _mos_link_key(url)
+        if key is None:
+            diagnostic("Пропущена ссылка вне публичных карточек Мосгорсуда.")
+        elif key not in seen:
+            seen.add(key)
+            todo.append((url, seed))
+
+    for x in chain:
+        if _mos_link_key(x["url"]):
+            enqueue(x["url"], seed=True)
+    while todo:
+        url, seed = todo.popleft()
+        try:
+            card = MG.fetch_card(session, url, port)
+        except sudrf.SudrfError as ex:
+            diagnostic(str(ex))
+            continue
+        actual_uid = K.normalize_uid(card.uid or "")
+        if expected_uid and actual_uid and actual_uid != expected_uid:
+            diagnostic("Карточка содержит другой УИД; переходы по ней не проверялись.")
+            continue
+        if not seed:
+            court = db.mos_court(url, card.court_name)
+            if court and not is_known(known, court, url, card.number):
+                out.append((court, url, card))
         for _label, link in card.links:
-            if link in seen:
-                continue
-            seen.add(link)
-            lc = MG.fetch_card(session, link, port)
-            court = db.mos_court(link, lc.court_name)
-            if court and not is_known(known, court, link, lc.number):
-                out.append((court, link, lc))
-            todo.append(link)
+            enqueue(link)
     return out
 
 
