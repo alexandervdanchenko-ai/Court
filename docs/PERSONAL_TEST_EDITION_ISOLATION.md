@@ -92,3 +92,8 @@ This is NOT a runnable installer. The gate and bootstrap remain blocked. Still r
 - Python manifest declares a distinct `CourtMonitorPersonalTest` / `personal-test` product identity. Test verification refuses stable manifests, missing test launcher, reparse links and wrong identity; stable verification retains legacy compatibility while rejecting explicit TEST manifests. Package creation and all layout mutation paths refuse TEST mode before touching source or destination. TEST pointer reads only its exact root/current/previous. Main bootstrap still blocked.
 
 No setup, package, native executable, user file or system change was produced by this block. Future steps remain exactly the runtime, native ownership, staged installation and uninstall boundaries from the prior section.
+
+
+## Third consumer block: legacy updater containment (source only)
+
+TEST disables legacy release lookup, download/cache, migration, old-install cleanup, handover, schema/backup hooks, and Run/Claude/shortcut retarget before touching input, network, settings or filesystem. Startup cleanup is a no-op in TEST. Stable migration keeps ordinary behavior but excludes the dedicated TEST executable prefix and profile root from old-executable command detection, shortcut retarget and retirement candidates. The compiled default flag remains false; no separate update channel has been enabled. Four offline regression methods (including 28 denied call subtests) passed in an isolated in-memory Python run; no native registry, COM, process ownership, build or installation was tested. Main, installer, launcher and layout mutation gates remain closed. Direct startup service/Run/Claude hooks and browser ownership remain separate blockers.

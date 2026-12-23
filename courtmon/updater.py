@@ -17,6 +17,8 @@ import re
 import sys
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 
 def __getattr__(name):
     """requests загружается только сетевыми функциями (latest, download): cleanup_old при запуске окна не тянет
@@ -51,6 +53,13 @@ class UpdateError(Exception):
     pass
 
 
+def _deny_personal_test_update():
+    # The legacy channel and OS migration belong exclusively to stable personal builds.
+    # TEST must not even probe its settings, cache, launchers or registry before native isolation.
+    if _test_scope.enabled():
+        raise UpdateError("Обновление и перенос старой установки недоступны в персональной тестовой версии.")
+
+
 def current_build() -> int:
     try:
         from ._build import BUILD
@@ -79,6 +88,7 @@ def _headers(token, binary=False):
 
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
+    _deny_personal_test_update()
     import time
     import requests
     r = None
@@ -129,6 +139,7 @@ def latest(token=""):
 def _refuse_rejected(version, build):
     """Выпуск, с которого на этом компьютере выполнен откат (вручную или после сбоев при запуске), не ставится
     снова; следующий выпуск ставится как обычно."""
+    _deny_personal_test_update()
     from . import layout
     try:
         root = layout.version_root() if versioned() else layout.default_root()
@@ -143,6 +154,7 @@ def _refuse_rejected(version, build):
 def updates_dir() -> Path:
     """Папка для загрузки обновлений: локальная папка Windows (не OneDrive). Файл рядом с программой в папке OneDrive
     может быть занят службой синхронизации или антивирусом (ошибка «Permission denied»)."""
+    _deny_personal_test_update()
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or os.environ.get("TMP")
     if not base:
         import tempfile
@@ -154,6 +166,7 @@ def updates_dir() -> Path:
 
 def _target(info, ext=".exe"):
     """Свободное имя файла для загрузки (прежний файл может быть ещё занят)."""
+    _deny_personal_test_update()
     import time
     d = updates_dir()
     for p in list(d.glob("CourtMonitor-*.exe")) + list(d.glob("CourtMonitor-*.zip")):   # остатки прошлых загрузок
@@ -167,6 +180,7 @@ def _target(info, ext=".exe"):
 def check_writable():
     """Папка программы должна быть доступна для записи: в «Program Files» без прав администратора файл программы
     заменить нельзя. Проверяется до загрузки, чтобы не скачивать обновление впустую."""
+    _deny_personal_test_update()
     if not is_frozen():
         return
     if versioned():
@@ -197,6 +211,7 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     """Загружает новую версию в локальную папку обновлений (не в папку программы): в новой раскладке - пакет
     версии (zip), в старой схеме - CourtMonitor.exe; package=True - пакет и в старой схеме (перевод на новую
     раскладку). Контрольная сумма считается потоком при записи."""
+    _deny_personal_test_update()
     if package is None:
         check_writable()
         package = versioned()
@@ -251,6 +266,7 @@ def _retry(fn, attempts=8, pause=1.5):
 def launch_new(extra_args=()):
     """Запустить установленную (новую) версию программы: по постоянному пути (запускатель новой раскладки
     выберет активную версию; в старой схеме на месте файла уже новая версия)."""
+    _deny_personal_test_update()
     from .paths import launcher_path
     from .selfproc import spawn
     spawn([str(launcher_path()), "--after-update", *extra_args])
@@ -259,6 +275,7 @@ def launch_new(extra_args=()):
 def install_and_restart(new_file: Path, extra_args=(), launch=True):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
+    _deny_personal_test_update()
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
     if versioned():
@@ -309,6 +326,7 @@ def _journal(text):
 def _install_package(zip_path, extra_args=(), launch=True):
     """Новая раскладка: пакет -> versions\\<vid>, проверка манифеста и PRE_SWITCH_CHECKS, переключение указателя.
     При любой ошибке указатель не меняется и установка остаётся рабочей."""
+    _deny_personal_test_update()
     from . import layout
     try:
         vid = layout.install_package(zip_path, layout.version_root(), checks=PRE_SWITCH_CHECKS)
@@ -332,6 +350,8 @@ def cleanup_old():
     версии и брошенные распаковки (новая раскладка; занятые процессами версии не удаляются). В старой схеме -
     перевод установки на новую раскладку (W3-A3): передача работы запускателю, если раскладка уже есть, иначе
     перевод в фоне (migrate_or_handover)."""
+    if _test_scope.enabled():
+        return
     if versioned():
         from . import layout
         try:
@@ -364,6 +384,7 @@ def cleanup_old():
 # ---------------------------------------------------------------- проверки перед переключением версии (W3-A3)
 def _setting(key, default=""):
     """Настройка из базы без открытия Database (без миграций): чтение напрямую, секреты расшифровываются."""
+    _deny_personal_test_update()
     import sqlite3
     from .paths import db_path
     p = db_path()
@@ -390,6 +411,7 @@ def db_schema_check(vdir, manifest):
     """Новая (или предыдущая - при откате) версия должна уметь открыть базу: её схема (manifest.db_schema; нет -
     схема 1) не ниже наименьшей совместимой версии кода, которую записала в базу самая новая из работавших версий.
     Иначе переключение запрещено: версия не запустится, а база останется как есть."""
+    _deny_personal_test_update()
     from . import db as dbmod
     from .paths import db_path
     try:
@@ -415,6 +437,7 @@ def db_schema_check(vdir, manifest):
 def backup_before_switch(vdir, manifest):
     """Резервная копия базы перед переходом на другую версию (план 12.3) - в папку резервных копий из настроек.
     Без копии переключение не выполняется. Восстановление - штатное (Настройки, резервные копии)."""
+    _deny_personal_test_update()
     from . import backup
     from .paths import db_path
     if not db_path().exists():
@@ -442,6 +465,7 @@ ROLLBACK_CHECKS = [db_schema_check, backup_before_switch]
 def layout_ready(root):
     """Новая раскладка на компьютере готова к работе: запускатель, верный указатель, exe активной версии.
     Возвращает (vid, сборка) или None."""
+    _deny_personal_test_update()
     from . import layout
     root = Path(root)
     vid = layout.read_pointer(root)
@@ -462,6 +486,7 @@ def migrate_or_handover(root=None, delay=None, wait=False):
     старше этой версии - перевести внешние записи на запускатель и передать ему работу; иначе в фоне поставить пакет
     версии в %LOCALAPPDATA%\\CourtMonitor и перевести записи (работа продолжается в старой схеме с preload, со
     следующего запуска - новая). Прерывание на любом шаге оставляет рабочей старую или новую установку."""
+    _deny_personal_test_update()
     from . import layout
     root = Path(root) if root is not None else layout.default_root()
     ready = layout_ready(root)
@@ -483,6 +508,7 @@ def migrate_or_handover(root=None, delay=None, wait=False):
 
 
 def _self_rejected(root):
+    _deny_personal_test_update()
     from . import __version__, layout
     try:
         return layout.vid_for(__version__, current_build()) in layout.read_rejected(root)
@@ -491,6 +517,7 @@ def _self_rejected(root):
 
 
 def _migrate_worker(root, delay):
+    _deny_personal_test_update()
     import time
     time.sleep(max(0.0, delay))
     try:
@@ -514,6 +541,7 @@ def _sha256_file(path):
 def _migration_package(token):
     """Пакет версии для перевода: файл из PACKAGE_ENV (проверки; сумма PACKAGE_SHA_ENV обязательна) или пакет
     последнего выпуска (не старше этой версии; сумма от GitHub)."""
+    _deny_personal_test_update()
     env = os.environ.get(PACKAGE_ENV)
     if env:
         want = (os.environ.get(PACKAGE_SHA_ENV) or "").strip().lower()
@@ -535,6 +563,7 @@ def migrate(root):
     """Перевод: пакет -> %LOCALAPPDATA%\\CourtMonitor (layout.install_package: распаковка, манифест, проверки
     PRE_SWITCH_CHECKS, запускатель, указатель последним), затем внешние записи. Возвращает vid или None (уже
     переведено, перевод отложен или его выполняет другой процесс)."""
+    _deny_personal_test_update()
     import time
     from . import layout
     root = Path(root)
@@ -576,10 +605,16 @@ def migrate(root):
             pass
 
 
+def _personal_test_reference(cmd):
+    # Stable migration must never retarget the dedicated TEST launcher or root.
+    low = str(cmd or "").lower().replace("/", "\\")
+    return "courtmonitorpersonaltest" in low or "\\courtmonitor-personal-test\\" in low
+
+
 def _is_old_exe(cmd, root):
     """Строка команды указывает на CourtMonitor*.exe вне корня новой раскладки (прежняя установка)."""
     low = (cmd or "").lower().replace("/", "\\")
-    if "courtmonitor" not in low or ".exe" not in low or "courtmonitorsetup" in low:
+    if _personal_test_reference(cmd) or "courtmonitor" not in low or ".exe" not in low or "courtmonitorsetup" in low:
         return False
     return (str(root).lower().replace("/", "\\").rstrip("\\") + "\\") not in low
 
@@ -588,6 +623,7 @@ def retarget_external(root):
     """Внешние записи прежней установки -> запускатель новой раскладки: автозапуск (если включён), записи Claude
     Desktop (если подключены; чужие коннекторы не трогаются), ярлыки пользователя (рабочий стол, меню Пуск, панель
     задач), указывающие на прежний exe. Повторный вызов ничего не меняет. Возвращает перечень изменений."""
+    _deny_personal_test_update()
     from . import layout
     root = Path(root)
     launcher = root / layout.LAUNCHER_NAME
@@ -625,6 +661,7 @@ def retarget_claude(root):
     """Записи коннекторов программы в Claude Desktop, указывающие на прежний exe, - на запускатель. Меняется только
     command; args, env и прочие поля записи сохраняются, отсутствующие коннекторы не добавляются, чужие не
     трогаются (рецензия W3-A3, Р4). Возвращает список изменённых файлов."""
+    _deny_personal_test_update()
     import json
     from . import claude_desktop as CD, layout
     launcher = str(Path(root) / layout.LAUNCHER_NAME)
@@ -668,6 +705,8 @@ foreach ($d in $dirs) {
     $t = [string]$link.Path
     $name = [IO.Path]::GetFileName($t)
     if ($t -and ($name -like 'CourtMonitor*.exe') -and -not ($name -like 'CourtMonitorSetup*') -and
+        -not ($name -like 'CourtMonitorPersonalTest*') -and
+        -not $t.ToLower().Contains('\courtmonitor-personal-test\') -and
         -not $t.ToLower().StartsWith($root.ToLower())) {
       $link.Path = $launcher; $link.WorkingDirectory = $root.TrimEnd('\'); $link.Save(); $n++
     }
@@ -679,6 +718,7 @@ Write-Output $n
 
 def retarget_shortcuts(root):
     """Ярлыки пользователя на прежний exe -> запускатель (Windows, через Shell.Application). Возвращает число ярлыков."""
+    _deny_personal_test_update()
     if sys.platform != "win32":
         return 0
     import subprocess
@@ -698,6 +738,7 @@ def retarget_shortcuts(root):
 
 
 def _handover_state(root):
+    _deny_personal_test_update()
     import json
     try:
         return json.loads((Path(root) / HANDOVER_STATE).read_text(encoding="utf-8"))
@@ -708,6 +749,7 @@ def _handover_state(root):
 def handover_allowed(root) -> bool:
     """Передача работы запускателю не зацикливается: после HANDOVER_LIMIT передач подряд, после которых окно новой
     схемы так и не запустилось, старая копия сутки работает сама (старая схема, preload включён)."""
+    _deny_personal_test_update()
     import time
     st = _handover_state(root)
     if int(st.get("attempts") or 0) >= HANDOVER_LIMIT and time.time() - float(st.get("at") or 0) < 86400:
@@ -718,6 +760,7 @@ def handover_allowed(root) -> bool:
 
 
 def _handover_done(root):
+    _deny_personal_test_update()
     if root is None:
         return
     try:
@@ -729,6 +772,7 @@ def _handover_done(root):
 def handover(root, terminate=True):
     """Запустить окно через запускатель новой раскладки и завершить эту копию (старая схема, до открытия базы).
     Новая копия (--restart) дожидается, пока эта освободит канал программы."""
+    _deny_personal_test_update()
     import json
     import time
     from . import layout
@@ -779,6 +823,7 @@ OLD_INSTALLS = "old-installs.json"      # прежние одиночные exe,
 
 
 def remember_old_install(root, exe=None):
+    _deny_personal_test_update()
     import json
     p = Path(root) / OLD_INSTALLS
     try:
@@ -800,6 +845,7 @@ def _old_candidates(root):
     """Где мог остаться прежний одиночный CourtMonitor.exe: файл, передавший работу запускателю (handover.json),
     папка прежнего установщика (%LOCALAPPDATA%\\Programs\\CourtMonitor), папки из записей удаления прежнего
     установщика (HKCU и HKLM)."""
+    _deny_personal_test_update()
     import json
     out = []
     try:
@@ -837,7 +883,7 @@ def _old_candidates(root):
     seen, res = set(), []
     for p in out:
         key = os.path.normcase(str(p))
-        if key not in seen:
+        if not _personal_test_reference(p) and key not in seen:
             seen.add(key)
             res.append(p)
     return res
@@ -897,6 +943,7 @@ def retire_old_installs(root):
     облачных папок - иначе переименование ушло бы на другие компьютеры); в папке без права записи (Program Files) -
     запись в журнал.
     Возвращает список отключённых файлов."""
+    _deny_personal_test_update()
     import json
     from . import layout
     if root is None:
@@ -916,7 +963,7 @@ def retire_old_installs(root):
     done = []
     for exe in _old_candidates(root):
         try:
-            if not exe.is_file() or (str(root).lower() + os.sep) in str(exe).lower():
+            if _personal_test_reference(exe) or not exe.is_file() or (str(root).lower() + os.sep) in str(exe).lower():
                 continue
         except OSError:
             continue
