@@ -692,6 +692,13 @@ def _handler(server):
             from . import license as LIC
             if not LIC.background_allowed(db):
                 return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
+            try:
+                with LIC.paid_operation(db):
+                    return self._protected_get(db, p, u)
+            except LIC.LicenseDenied:
+                return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
+
+        def _protected_get(self, db, p, u):
             q = parse_qs(u.query)
             if p == "/file":
                 return self._file(db, (q.get("p") or [""])[0], (q.get("dl") or [""])[0] == "1")
@@ -759,7 +766,10 @@ def _handler(server):
             if fn is None:
                 return self._json(404, {"error": "неизвестное действие"})
             try:
-                return self._json(200, fn(server, db, data or {}))
+                with LIC.paid_operation(db):
+                    return self._json(200, fn(server, db, data or {}))
+            except LIC.LicenseDenied:
+                return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
             except (ValueError, KeyError) as ex:
                 return self._json(400, {"error": str(ex).strip("'")})
             except Exception as ex:  # noqa

@@ -1365,7 +1365,19 @@ class _Handler(BaseHTTPRequestHandler):
     def _run(self):
         address = self.client_address[0]
         try:
-            self._dispatch()
+            from . import license as LIC
+            if LIC.COMMERCIAL_BUILD:
+                from .db import Database
+                db = Database(self.owner.db_path)
+                try:
+                    with LIC.paid_operation(db):
+                        self._dispatch()
+                except LIC.LicenseDenied:
+                    raise WifiError(403, "license_blocked", "Доступ заблокирован.") from None
+                finally:
+                    db.conn.close()
+            else:
+                self._dispatch()
         except WifiError as error:
             self.owner.limiter.failure(address)
             self._send_error(error)

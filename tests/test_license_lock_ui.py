@@ -139,3 +139,40 @@ def test_commercial_lock_form_uses_email_password_not_legacy_key(db, app, monkey
     assert "Ожидается" in dlg.form.result.text()
     assert dlg.form.server.isReadOnly()
     dlg.close()
+
+
+def test_release_ui_requires_hidden_and_drained_before_ack(db, app, monkeypatch):
+    from courtmon.ui_license import LockDialog
+    from PySide6.QtWidgets import QWidget
+    from types import SimpleNamespace
+    import threading
+    monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+    db.set_setting(LIC.SETTING_ACCOUNT_STATUS, "replaced")
+    monkeypatch.setattr(LIC, "_secure_account_token", lambda database: "T"*43)
+    monkeypatch.setattr(threading, "enumerate", lambda: [threading.main_thread()])
+    started = []
+    monkeypatch.setattr(threading, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: started.append(kwargs)))
+    parent = QWidget()
+    drained = [False]
+    parent.svc = SimpleNamespace(begin_license_drain=lambda: None, license_drained=lambda: drained[0])
+    dlg = LockDialog(db, parent)
+    dlg._account_timer.stop()
+    parent.hide()
+    dlg._maybe_release()
+    dlg._maybe_release()
+    assert not started
+    drained[0] = True
+    other = QWidget()
+    other.show()
+    dlg._maybe_release()
+    dlg._maybe_release()
+    assert not started
+    other.hide()
+    dlg._maybe_release()
+    assert not started
+    dlg._maybe_release()
+    assert len(started) == 1
+    assert started[0]["name"] == "Подтверждение выхода"
+    dlg.close()
+    parent.close()
+    other.close()

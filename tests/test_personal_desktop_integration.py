@@ -44,11 +44,12 @@ def test_personal_desktop_two_clients_with_real_server_protocol(tmp_path, monkey
     old_token = LIC._secure_account_token(a)
     assert not LIC.desktop_login(b, email, password)[0] and LIC.hard_locked(b)
     assert LIC.block_details(b)["reason"] == "waiting_for_previous"
-    assert not LIC.refresh(a)[0] and LIC.hard_locked(a)
-    assert not LIC.refresh(b)[0]  # no premature release from the client's generic poll
-    # In this synthetic fixture there are no running operations; acknowledge only after a is locked.
-    assert client.post("/api/account/desktop/release", json={"install_id": LIC.install_id(a)},
-                       headers={"Authorization": "Bearer " + old_token}).status_code == 200
+    with LIC.paid_operation(a):
+        assert not LIC.refresh(a)[0] and LIC.hard_locked(a)
+        assert not LIC.refresh(b)[0]
+        assert not LIC.release_after_drain(a)
+    assert LIC.release_after_drain(a)
+    assert not LIC._secure_account_token(a)
     assert LIC.refresh(b)[0] and not LIC.hard_locked(b)
     assert LIC.hard_locked(a)
     assert a.conn.execute("SELECT COUNT(*) FROM license_state").fetchone()[0] == 0

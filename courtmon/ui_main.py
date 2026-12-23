@@ -2090,6 +2090,8 @@ class MainWindow(QMainWindow):
         from .ui_license import LockDialog
         self._lock_dlg_open = True
         self.hide()                          # реестр и карточки дел не видны за экраном блокировки
+        if LIC.COMMERCIAL_BUILD:
+            self.svc.begin_license_drain()
         try:
             dialog = LockDialog(self.db, self)
             if LIC.COMMERCIAL_BUILD:

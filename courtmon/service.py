@@ -373,6 +373,8 @@ class Service(QObject):
         self._next_captcha_tick = 0.0
         self._captcha_refusal = ""
         self.bot = None
+        self._license_draining = False
+        self._retired_bot_threads = []
         self._flags = {}
         self._flags_lock = threading.Lock()
         self._incidents = collections.deque(maxlen=30)     # для сводки: задержки и зависания фоновых задач
@@ -613,6 +615,19 @@ class Service(QObject):
         if lic.COMMERCIAL_BUILD and (kind or key) == "license":
             pool, delay, limit, restart = "license", 30, 30, False
         timeout = timeout or limit
+        if lic.COMMERCIAL_BUILD and (kind or key) not in ("license", "backup", "update_check", "load_log"):
+            original_fn = fn
+            path = self.db.path
+
+            def fn():
+                guard = Database(path)
+                try:
+                    with lic.paid_operation(guard):
+                        return original_fn()
+                except lic.LicenseDenied:
+                    self.status.emit("Мониторинг остановлен: нет активного сеанса.")
+                finally:
+                    guard.conn.close()
         return self._pools[pool].submit(
             key, fn, name=name, max_delay=delay, timeout=timeout, restart=restart, on_hung=on_hung)
 
@@ -721,6 +736,8 @@ class Service(QObject):
                     if gen == self._bot_gen:
                         self._connecting = False
                 if bot is not None:      # подключение устарело (бот остановлен или перезапущен) — завершаем его
+                    if lic.COMMERCIAL_BUILD and bot.thread is not None:
+                        self._retired_bot_threads.append(bot.thread)
                     bot.stop()
 
         def hung():                      # подключение зависло: tick повторит запуск через 5 минут
@@ -740,6 +757,8 @@ class Service(QObject):
             self._connecting = False
             bot, self.bot = self.bot, None
         if bot:
+            if lic.COMMERCIAL_BUILD and bot.thread is not None:
+                self._retired_bot_threads.append(bot.thread)
             bot.stop()
             self.status.emit("Бот остановлен")
 
@@ -1741,11 +1760,53 @@ class Service(QObject):
             botmod.log(f"Совместная работа, заявка {slot}: {ex}")
             return "won"
 
+    def begin_license_drain(self):
+        if not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db):
+            return
+        if self._license_draining:
+            return
+        self._license_draining = True
+        self.wifi_stop()
+        # Не сохранять внешний туннель при отзыве лицензии.
+        self.web_keep_tunnel = False
+        self.web_stop()
+        if self.bot is not None or self._bot_wanted:
+            self.stop_bot()
+        for name, pool in self._pools.items():
+            if name != "license":
+                with pool._cv:
+                    for task in list(pool._running) + list(pool._queue):
+                        task.cancel.set()
+
+    def license_drained(self):
+        if not self._license_draining or not lic.is_blocked(self.db):
+            return False
+        for name, pool in self._pools.items():
+            if name != "license":
+                status = pool.stats()
+                if status["running"] or status["queued"]:
+                    return False
+        if self.bot is not None or self._connecting or self._bot_wanted:
+            return False
+        self._retired_bot_threads = [t for t in self._retired_bot_threads if t.is_alive()]
+        if self._retired_bot_threads or self.wifi_status()["running"]:
+            return False
+        if self.web.httpd is not None or any(t and t.is_alive() for t in
+                (self.web.tunnel._thread, self.web.tunnel._watch)):
+            return False
+        # Задачи, отклонённые на admission, могли не дойти до своих finally.
+        # Очищаем метки только когда нет выполняемых и поставленных задач.
+        with self._flags_lock:
+            self._flags.clear()
+        with self._post_lock:
+            self._post_busy = self._post_again = False
+        return True
+
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
         mono = time.monotonic()
-        if mono >= self._next_captcha_tick:
+        if mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
             self._next_captcha_tick = mono + 60.0
             self.captcha_tick()             # центр капчи: собственный минутный шаг внутри общего таймера
         self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
@@ -1760,6 +1821,7 @@ class Service(QObject):
             self._next_license = datetime.now() + timedelta(hours=6)
             self._submit("license", lambda: lic.refresh(Database(db_path())), "Проверка лицензии")
         if lic.is_blocked(self.db):
+            self.begin_license_drain()
             # Нет действующей подписки: фоновые функции (мониторинг, бот, веб, портал, синхронизация) остановлены.
             # Резервные копии своих данных продолжают делаться, просмотр и выгрузка дел доступны.
             self.wifi_stop()
@@ -1772,6 +1834,7 @@ class Service(QObject):
                 self.db.set_setting("last_backup_day", day0)
                 self.backup_now()
             return
+        self._license_draining = False
         portals_on = blocks.block_enabled(self.db, "portals")
         daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
         if daily and portals_on:
