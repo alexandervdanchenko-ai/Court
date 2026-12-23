@@ -420,6 +420,23 @@ class Storage:
             (firm_id, install_id, _iso(_utcnow()), app_version, kind, message))
         self.conn.commit()
 
+    def add_bound_diag(self, install_id, key, app_version, kind, message):
+        """Привязать отчёт только к установке с действующим, соответствующим ключом.
+
+        Проверка и запись выполняются одним SQL-выражением: смена привязки между
+        запросом и записью не может записать отчёт от чужого аккаунта.
+        Истёкшая подписка или блокировка не лишают пользователя поддержки,
+        но отозванный ключ не даёт отправлять отчёты от имени установки.
+        """
+        cur = self.conn.execute(
+            "INSERT INTO diag_logs(firm_id, install_id, received_at, app_version, kind, message) "
+            "SELECT i.firm_id, i.install_id, ?, ?, ?, ? "
+            "FROM installations i JOIN activation_keys k ON k.key = i.key AND k.firm_id = i.firm_id "
+            "WHERE i.install_id = ? AND i.key = ? AND k.status = 'active'",
+            (_iso(_utcnow()), app_version, kind, message, install_id, key))
+        self.conn.commit()
+        return cur.rowcount == 1
+
     def diag_logs(self, firm_id=None, limit=200):
         if firm_id:
             rows = self.conn.execute("SELECT * FROM diag_logs WHERE firm_id = ? ORDER BY id DESC LIMIT ?",
