@@ -653,17 +653,44 @@ def _noise_result(v):
 
 
 def _sync_events(db, cid, card, first_load, changes, partial=False):
-    """Сравнение движения дела на сайте с сохранённым: новые, изменённые и удалённые с сайта события."""
+    """Сравнение движения дела: сначала резервируем неизменившиеся события, затем реальные изменения."""
     stored = {}
     for r in db.all_events(cid):
         stored.setdefault(r["ekey"] or f"{r['name']}|{r['event_date']}|{r['event_time']}", []).append(r)
-    seen_ids = set()
-    added = 0
+
+    # В events уникальна пара (case_id, fingerprint). Повтор одной строки сайта не должен
+    # вытеснять другое сохранённое событие с той же датой/названием. Если сайт показал
+    # несколько вариантов деталей одного отпечатка, сохраняем прежний точный вариант,
+    # когда он среди них есть; иначе берём первый, не меняя запись несколько раз.
+    incoming = {}
     for ev in card.events:
         key = f"{ev.name}|{ev.date}|{ev.time}"
-        cands = [r for r in stored.get(key, []) if r["id"] not in seen_ids]
-        details = db.ev_details(ev)
-        if not cands:
+        details, fingerprint = db.ev_details(ev), ev.fingerprint()
+        exact = any(r["fingerprint"] == fingerprint and (r["result"] or "") == details
+                    for r in stored.get(key, ()))
+        if fingerprint not in incoming or exact:
+            incoming[fingerprint] = (ev, key, details)
+
+    seen_ids, matched = set(), {}
+    # Отпечаток (результат/основание) — первичная идентичность. Второй проход поддерживает
+    # прежние записи с иным отпечатком, если детали совпадают. Лишь после этого допустимо
+    # сопоставлять оставшиеся события по дате/времени/названию как изменённые.
+    for mode in ("fingerprint", "details", "remaining"):
+        for fingerprint, (ev, key, details) in incoming.items():
+            if fingerprint in matched:
+                continue
+            cands = (r for r in stored.get(key, ()) if r["id"] not in seen_ids)
+            row = next((r for r in cands if (
+                r["fingerprint"] == fingerprint if mode == "fingerprint" else
+                (r["result"] or "") == details if mode == "details" else True)), None)
+            if row is not None:
+                matched[fingerprint] = row
+                seen_ids.add(row["id"])
+
+    added = 0
+    for fingerprint, (ev, key, details) in incoming.items():
+        r = matched.get(fingerprint)
+        if r is None:
             if db.add_event(cid, ev):
                 added += 1
                 if not first_load:
@@ -671,42 +698,38 @@ def _sync_events(db, cid, card, first_load, changes, partial=False):
                         else KIND_APPEAL if ev.name.startswith("Обжалование") else KIND_EVENT_NEW
                     changes.append((kind, _ev_text(ev)))
             continue
-        same = next((r for r in cands if (r["result"] or "") == details), None)
-        r = same or cands[0]
-        seen_ids.add(r["id"])
         if "missing_since" in r.keys() and r["missing_since"]:
             # при прошлой проверке события на сайте не было, теперь оно снова есть — временный сбой сайта
             db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
         if r["removed"]:
             db.set_event_removed(r["id"], 0)
             changes.append((KIND_EVENT_NEW, "Событие снова опубликовано на сайте: " + _ev_text(ev)))
-        if same is None:
+        if (r["result"] or "") != details:
             old = r["result"] or "без результата"
-            db.update_event(r["id"], ev)
+            if not db.update_event(r["id"], ev):
+                _log.warning("Неоднозначный отпечаток события: прежняя запись сохранена")
+                continue
             if _noise_result(r["result"]) and _noise_result(details):
                 continue        # «публикация запрещена» ↔ «без результата»: сайт меняет отметку туда и обратно
             changes.append((KIND_EVENT_CHANGED, f"{ev.name} {ev.date} {ev.time}".strip()
                             + f": было «{old}», стало «{details or 'без результата'}»"))
     # события, исчезнувшие с сайта
     if card.events and not partial:     # пустое движение или неполная страница — скорее сбой, чем удаление
-        for rows in stored.values():
+        incoming_keys = {key for _ev, key, _details in incoming.values()}
+        for key, rows in stored.items():
             for r in rows:
-                if r["id"] not in seen_ids and not r["removed"]:
-                    key_found = any(f"{e.name}|{e.date}|{e.time}" == r["ekey"] for e in card.events)
-                    if key_found and r["ekey"] in stored and len(stored[r["ekey"]]) > 1:
+                if r["id"] not in seen_ids and not r["removed"] and key not in incoming_keys:
+                    # сайт суда (особенно mos-gorsud.ru) временно скрывает события и публикует их снова:
+                    # удалённым событие считается, только если его нет на сайте две проверки подряд
+                    if "missing_since" in r.keys() and not r["missing_since"]:
+                        db.conn.execute("UPDATE events SET missing_since = ? WHERE id = ?",
+                                        (datetime.now().strftime("%Y-%m-%d %H:%M"), r["id"]))
                         continue
-                    if not key_found:
-                        # сайт суда (особенно mos-gorsud.ru) временно скрывает события и публикует их снова:
-                        # удалённым событие считается, только если его нет на сайте две проверки подряд
-                        if "missing_since" in r.keys() and not r["missing_since"]:
-                            db.conn.execute("UPDATE events SET missing_since = ? WHERE id = ?",
-                                            (datetime.now().strftime("%Y-%m-%d %H:%M"), r["id"]))
-                            continue
-                        db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
-                        db.set_event_removed(r["id"], 1)
-                        changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
-                                                           f"{r['event_time'] or ''}".strip()
-                                        + (f" ({r['result']})" if r["result"] else "")))
+                    db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
+                    db.set_event_removed(r["id"], 1)
+                    changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
+                                                   f"{r['event_time'] or ''}".strip()
+                                    + (f" ({r['result']})" if r["result"] else "")))
     db.commit()
     return added
 
