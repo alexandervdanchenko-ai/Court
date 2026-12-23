@@ -13,6 +13,16 @@ _TEMPLATE = """<!doctype html>
 {% if csrf %}<div><p id="identity"></p><button type="button" id="logout">Выйти</button></div>{% endif %}</header>
 <p id="message" role="status" aria-live="polite"></p>
 {% if csrf %}
+{% if owner %}
+<section class="card" id="recent-payments-panel">
+<h2>Последние платежи по личным подпискам</h2>
+<p>Новые личные платежи принимаются через СБП. Время зачисления берётся из подтверждённого платёжного журнала; проверка старого платежа не считается новым поступлением. Состояние подписки и разрешения ПК показывается на текущий момент.</p>
+<p>После подтверждённого зачисления программа выдаёт подписанное разрешение при подключении ПК. Его формирование сервером не подтверждает, что ПК уже получил ответ.</p>
+<button type="button" id="refresh-payments">Обновить платежи</button>
+<ul id="recent-payments" aria-label="Последние платежи"></ul>
+<button type="button" id="next-payments" disabled>Следующая страница</button>
+</section>
+{% endif %}
 <section class="card"><h2>Импорт отчёта из письма</h2>
 <p>Выберите только JSON, который пользователь сформировал в CourtMonitor. Аккаунт определяется сервером по одноразовому номеру, не по адресу отправителя. Не загружайте письма целиком, документы или журналы.</p>
 <form id="mail-import"><label for="mail-file">JSON-отчёт</label><input id="mail-file" type="file" accept=".json,application/json" required>
@@ -55,8 +65,10 @@ def register_staff_pages(app):
     @app.get("/staff")
     def staff_page():
         raw=cookie_token()
-        csrf=csrf_for(raw) if raw and app.config["STAFF"].session(raw) else ""
-        response=make_response(render_template_string(_TEMPLATE,csrf=csrf))
+        user=app.config["STAFF"].session(raw) if raw else None
+        csrf=csrf_for(raw) if user else ""
+        response=make_response(render_template_string(_TEMPLATE,csrf=csrf,
+                                                       owner=bool(user and user["role"]=="owner")))
         response.headers.update({
             "Cache-Control":"no-store","Referrer-Policy":"no-referrer",
             "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",

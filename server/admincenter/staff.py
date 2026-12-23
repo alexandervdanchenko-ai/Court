@@ -30,6 +30,16 @@ CREATE TABLE IF NOT EXISTS staff_audit (
     action TEXT NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL,
     before_value TEXT, after_value TEXT, created_at INTEGER NOT NULL
 );
+-- Read-mostly owner payment dashboard. No new payment records or side effects.
+CREATE INDEX IF NOT EXISTS idx_staff_payments_created
+    ON payment_orders(created_at DESC) WHERE provider='yookassa';
+CREATE INDEX IF NOT EXISTS idx_staff_payments_received
+    ON payments(received_at DESC) WHERE provider='yookassa';
+CREATE INDEX IF NOT EXISTS idx_staff_refund_updated
+    ON payment_review_holds(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_staff_refund_observed
+    ON payment_orders(COALESCE(observed_at,created_at) DESC)
+    WHERE provider='yookassa' AND CAST(refunded_amount AS NUMERIC)>0;
 """
 COOKIE = "__Host-CourtMonitorStaff"
 TTL = 8*3600
@@ -238,6 +248,110 @@ class Staff:
             "FROM payment_orders WHERE firm_id=? ORDER BY created_at DESC LIMIT 50",(row["firm_id"],)).fetchall()]
         return view
 
+    def payment_events(self,user,before_at,before_seq,limit):
+        """Owner-only recent personal payment orders, with stable event-time keyset pagination.
+
+        The verified payment ledger is the credit clock. A later provider reconciliation
+        does not turn an old credited payment into a new one. Refund holds have their own
+        update timestamp; uncredited refunds use the latest stored verified observation.
+        Each stream is bounded before merging. No provider API calls or account mutations.
+        """
+        if user["role"]!="owner":
+            raise PermissionError()
+        now=self.now()
+        params={"before_at":before_at,"before_seq":before_seq,"take":limit+1,"now":now}
+        rows=self.db.execute("""
+            WITH created_page AS (
+                SELECT o.rowid AS seq,o.created_at AS event_at
+                FROM payment_orders o
+                JOIN personal_accounts a ON a.firm_id=o.firm_id
+                LEFT JOIN payments p ON p.provider=o.provider AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
+                WHERE o.provider='yookassa' AND CAST(o.refunded_amount AS NUMERIC)=0
+                  AND (o.credited_until IS NULL OR p.received_at IS NULL)
+                  AND (o.created_at,o.rowid)<(:before_at,:before_seq)
+                ORDER BY o.created_at DESC,o.rowid DESC LIMIT :take
+            ), credited_page AS (
+                SELECT o.rowid AS seq,p.received_at AS event_at
+                FROM payments p
+                JOIN payment_orders o ON p.provider=o.provider AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
+                JOIN personal_accounts a ON a.firm_id=o.firm_id
+                WHERE p.provider='yookassa' AND o.credited_until IS NOT NULL
+                  AND CAST(o.refunded_amount AS NUMERIC)=0 AND p.received_at IS NOT NULL
+                  AND (p.received_at,o.rowid)<(:before_at,:before_seq)
+                ORDER BY p.received_at DESC,o.rowid DESC LIMIT :take
+            ), held_refunds AS (
+                SELECT o.rowid AS seq,h.updated_at AS event_at
+                FROM payment_review_holds h INDEXED BY idx_staff_refund_updated
+                CROSS JOIN payment_orders o ON o.order_id=h.order_id
+                JOIN personal_accounts a ON a.firm_id=o.firm_id
+                WHERE o.provider='yookassa' AND CAST(o.refunded_amount AS NUMERIC)>0
+                  AND (h.updated_at,o.rowid)<(:before_at,:before_seq)
+                ORDER BY h.updated_at DESC,o.rowid DESC LIMIT :take
+            ), other_refunds AS (
+                SELECT o.rowid AS seq,COALESCE(o.observed_at,o.created_at) AS event_at
+                FROM payment_orders o INDEXED BY idx_staff_refund_observed
+                CROSS JOIN personal_accounts a ON a.firm_id=o.firm_id
+                LEFT JOIN payment_review_holds h ON h.order_id=o.order_id
+                WHERE o.provider='yookassa' AND CAST(o.refunded_amount AS NUMERIC)>0 AND h.order_id IS NULL
+                  AND (COALESCE(o.observed_at,o.created_at),o.rowid)<(:before_at,:before_seq)
+                ORDER BY COALESCE(o.observed_at,o.created_at) DESC,o.rowid DESC LIMIT :take
+            ), recent AS (
+                SELECT * FROM created_page UNION ALL SELECT * FROM credited_page
+                UNION ALL SELECT * FROM held_refunds UNION ALL SELECT * FROM other_refunds
+                ORDER BY event_at DESC,seq DESC LIMIT :take
+            ), recent_accounts AS (
+                SELECT DISTINCT a.id AS account_id
+                FROM recent r CROSS JOIN payment_orders o ON o.rowid=r.seq
+                CROSS JOIN personal_accounts a ON a.firm_id=o.firm_id
+            ), lease_summary AS (
+                SELECT s.account_id,
+                       MAX(p.lease_until) AS outstanding_lease_until,
+                       MAX(CASE WHEN s.revoked_at IS NULL AND s.expires_at>:now
+                                THEN p.lease_until END) AS active_lease_until
+                FROM recent_accounts r CROSS JOIN account_sessions s ON s.account_id=r.account_id
+                JOIN desktop_permits p ON p.token_hash=s.token_hash
+                WHERE s.kind='desktop' AND p.released_at IS NULL AND p.lease_until>:now
+                GROUP BY s.account_id
+            )
+            SELECT r.seq,r.event_at,a.id AS account_id,a.email,o.amount,o.currency,o.period_days,o.mode,
+                   o.created_at,p.received_at AS credited_at,o.credited_until,o.refunded_amount,
+                   f.paid_until,
+                   CASE WHEN CAST(o.refunded_amount AS NUMERIC)>0 THEN 'refunded'
+                        WHEN o.credited_until IS NOT NULL AND p.received_at IS NOT NULL THEN 'credited'
+                        WHEN o.credited_until IS NOT NULL OR p.received_at IS NOT NULL
+                          OR o.provider_status='succeeded' THEN 'reconciliation'
+                        WHEN o.provider_status='canceled' THEN 'canceled'
+                        ELSE 'pending' END AS payment_state,
+                   EXISTS(SELECT 1 FROM payment_review_holds ph
+                          WHERE ph.firm_id=f.id AND ph.resolved_at IS NULL) AS payment_review,
+                   CASE WHEN f.status!='active' THEN 'blocked'
+                        WHEN EXISTS(SELECT 1 FROM payment_review_holds ph
+                                    WHERE ph.firm_id=f.id AND ph.resolved_at IS NULL) THEN 'review'
+                        WHEN f.paid_until IS NULL OR strftime('%s',f.paid_until) IS NULL
+                          OR CAST(strftime('%s',f.paid_until) AS INTEGER)<=:now THEN 'inactive'
+                        WHEN ls.active_lease_until IS NOT NULL THEN 'issued'
+                        WHEN ls.outstanding_lease_until IS NOT NULL THEN 'previous_session'
+                        ELSE 'awaiting_desktop' END AS lease_state,
+                   COALESCE(ls.active_lease_until,ls.outstanding_lease_until) AS lease_until
+            FROM recent r JOIN payment_orders o ON o.rowid=r.seq
+            JOIN personal_accounts a ON a.firm_id=o.firm_id
+            JOIN firms f ON f.id=o.firm_id
+            LEFT JOIN payments p ON p.provider=o.provider AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
+            LEFT JOIN lease_summary ls ON ls.account_id=a.id
+            ORDER BY r.event_at DESC,r.seq DESC
+        """,params).fetchall()
+        page=rows[:limit]
+        cursor={"before_at":page[-1]["event_at"],"before_seq":page[-1]["seq"]} if len(rows)>limit else None
+        # The internal numeric rowid appears only in the pagination cursor.
+        # No order IDs, payment method data, token hashes, identifiers, raw provider
+        # responses, hold notes or signing material are selected or returned.
+        events=[]
+        for row in page:
+            item={k:row[k] for k in row.keys() if k!="seq"}
+            item["payment_review"]=bool(item["payment_review"])
+            events.append(item)
+        return {"payments":events,"next":cursor}
+
     def import_mail_report(self,raw,data):
         """One-time attachment from the user's cabinet; never trust email From."""
         user=self.session(raw)
@@ -403,6 +517,37 @@ def register_staff(app,accounts,reports):
         except AuthError:
             return fail("Некорректный адрес.",400)
         return jsonify({"accounts":staff.accounts_page(after,email)})
+
+    @app.get("/api/staff/payments")
+    def staff_payments():
+        user=auth()
+        if not user:
+            return fail("Требуется вход.",401)
+        if user["role"]!="owner":
+            return fail("Недостаточно прав.",403)
+        try:
+            if set(request.args)-{"limit","before_at","before_seq"} or any(
+                    len(request.args.getlist(k))!=1 for k in request.args):
+                raise ValueError()
+            limit=int(request.args.get("limit","30"))
+            if not 1<=limit<=100:
+                raise ValueError()
+            before_at=request.args.get("before_at")
+            before_seq=request.args.get("before_seq")
+            if (before_at is None)!=(before_seq is None):
+                raise ValueError()
+            if before_at is None:
+                before_at,before_seq="9999-12-31 23:59:59",2**63-1
+            else:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}",before_at):
+                    raise ValueError()
+                datetime.strptime(before_at,"%Y-%m-%d %H:%M:%S")
+                before_seq=int(before_seq)
+                if not 1<=before_seq<=2**63-1:
+                    raise ValueError()
+        except (ValueError,TypeError):
+            return fail("Некорректная страница платежей.",400)
+        return jsonify(staff.payment_events(user,before_at,before_seq,limit))
 
     @app.get("/api/staff/accounts/<int:account_id>")
     def staff_account(account_id):

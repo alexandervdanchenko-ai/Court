@@ -510,18 +510,12 @@ def parse_card(html: str, url: str) -> ArbCard:
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
     _parse_header(card, htext)
 
-    # стороны (роль, наименование, ИНН); имя берём из ссылки участника, адрес/«Данные скрыты» отбрасываем
+    # Каждый участник сохраняется отдельно, в том числе однофамильцы и совпадающие роли.
+    from . import arb_participants
     roles = dict(_PARTY_ROLES)
     if card.is_bankruptcy:
         roles.update({"plaintiffs": "Кредитор (заявитель)", "defendants": "Должник"})
-    seen = set()
-    for role_cls, label in roles.items():
-        for td in soup.select(f"tbody td.{role_cls}, tr td.{role_cls}"):
-            for a in td.select("li a"):
-                name = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    card.parties.append((label, name, ""))
+    card.parties = arb_participants.parse(soup, roles)
 
     # производства (заголовки хронологии); заголовок вкладки «Онлайн-заседания» (--vks) - не производство
     inst_by_id = {}

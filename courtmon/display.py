@@ -2,6 +2,7 @@
 import colorsys
 import hashlib
 import re
+from collections import Counter
 
 SHORT_CATEGORY = {
     "Гражданское дело (ГПК РФ)": "ГПК",
@@ -52,10 +53,32 @@ def _split_roles(parties, keep_hidden=True):
         return [(r, n) for r, n in _split_roles(parties) if not HIDDEN_RE.search(n)]
     out = []
     for part in re.split(r"\s*;\s*|\n", parties or ""):
-        m = re.match(r"^\s*([А-ЯЁа-яё().,\s\-]+?)\s*:\s*(.+)$", part)
+        m = re.match(r"^\s*([А-ЯЁа-яё().,\s/\-]+?)\s*:\s*(.+)$", part)
         if m:
             out.append((m.group(1).upper().replace("Ё", "Е").strip(), m.group(2).strip()))
     return out
+
+
+def participant_count_summary(parties):
+    """Краткий счётчик опубликованных строк, а не идентификаторов людей: без списка имён."""
+    return _participant_count_rows(_split_roles(parties))
+
+
+def _participant_count_rows(rows):
+    if not rows:
+        return ""
+    counts = Counter()
+    for role, _name in rows:
+        if role.startswith(("ИСТЕЦ", "ЗАЯВИТЕЛЬ", "АДМИНИСТРАТИВНЫЙ ИСТЕЦ", "КРЕДИТОР", "ВЗЫСКАТЕЛЬ")):
+            counts["Истцы/заявители"] += 1
+        elif role.startswith(SECOND_SIDE):
+            counts["Ответчики/должники"] += 1
+        elif role.startswith(("ТРЕТЬ", "ЗАИНТЕРЕС")):
+            counts["Третьи/заинтересованные"] += 1
+        else:
+            counts["Иные"] += 1
+    return " · ".join(f"{r}: {counts[r]}" for r in ("Истцы/заявители", "Ответчики/должники",
+                                                    "Третьи/заинтересованные", "Иные") if counts[r])
 
 
 def short_parties(parties):
@@ -63,15 +86,21 @@ def short_parties(parties):
     Представители, третьи лица, прокурор и т. п. не показываются."""
     if not parties:
         return ""
-    roles = _split_roles(parties, keep_hidden=False)
+    raw_roles = _split_roles(parties)
+    if len(raw_roles) > 6:
+        return _participant_count_rows(raw_roles)
+    roles = [(r, n) for r, n in raw_roles if not HIDDEN_RE.search(n)]
     if roles:
         first = [short_name(n) for r, n in roles if any(r.startswith(x.replace("Ё", "Е")) for x in FIRST_SIDE)]
         second = [short_name(n) for r, n in roles if any(r.startswith(x) for x in SECOND_SIDE)]
+        # Два одноимённых лица не превращаются в одного участника даже в краткой строке реестра.
+        if len(set(first)) != len(first) or len(set(second)) != len(second):
+            return _participant_count_rows(raw_roles)
         first = list(dict.fromkeys(x for x in first if x))
         second = list(dict.fromkeys(x for x in second if x))
         if first or second:
             return ", ".join(first) + (" — " + ", ".join(second) if second else "")
-    if not roles and _split_roles(parties):
+    if not roles and raw_roles:
         return "стороны скрыты"
     # свободная запись вида «Иванов И.И. к ООО «Ромашка» о взыскании…»
     m = re.match(r"^(.+?)\s+к\s+(.+?)(?:\s+о\s+.*)?$", parties.strip())

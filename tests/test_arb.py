@@ -96,6 +96,8 @@ def _case(db, **kw):
 
 def test_apply_arb_card_creates_subcases_and_hearings(db):
     c = _case(db)
+    from courtmon import case_parties as P
+    P.save(db, c["id"], {"role": "Кредитор (заявитель)", "kind": "org", "org_name": "ООО Ромашка", "is_client": 1})
     card = kad.ArbCard(url=c["url"], number="А40-366112/2025", is_bankruptcy=True,
                        court="Арбитражный суд города Москвы")
     a1 = _analysis("включение в реестр", "ООО Ромашка", "31.12.2027", "10:30", "зал 905", "включение ООО Ромашка")

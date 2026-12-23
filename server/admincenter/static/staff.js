@@ -2,7 +2,7 @@
 const get=id=>document.getElementById(id);
 const csrf=document.querySelector('meta[name="court-staff-csrf"]')?.content;
 const notify=text=>{get("message").textContent=text;};
-let busy=false,role="",selected=null,cursor=0,emailFilter="";
+let busy=false,role="",selected=null,cursor=0,emailFilter="",paymentCursor=null;
 async function api(path,body){
   const init={headers:{"Accept":"application/json"},credentials:"same-origin",cache:"no-store"};
   if(body!==undefined){
@@ -90,6 +90,33 @@ if(!csrf){
     }
     for(const button of get("accounts").querySelectorAll("button"))button.setAttribute("aria-current",String(button.dataset.account===String(id)));
   }
+  async function recentPayments(before=null){
+    if(role!=="owner"||!get("recent-payments-panel"))return;
+    const params=new URLSearchParams({limit:"30"});
+    if(before){params.set("before_at",before.before_at);params.set("before_seq",String(before.before_seq));}
+    const data=await api("payments?"+params.toString());
+    const list=get("recent-payments");list.replaceChildren();
+    if(!data.payments.length)row(list,"Платежей пока нет.");
+    for(const payment of data.payments){
+      const li=document.createElement("li"),title=document.createElement("strong"),status=document.createElement("p"),lease=document.createElement("p");
+      title.textContent=time(payment.event_at)+" · "+payment.email+" · "+payment.amount+" ₽";
+      const paidState={credited:"Зачислен",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
+      status.textContent=(paidState[payment.payment_state]||"Неизвестный статус")
+        +" · "+(payment.mode==="renew"?"Автопродление":"Ручная оплата")
+        +(payment.credited_at?" · Запись в платёжном журнале "+time(payment.credited_at):"")
+        +(payment.credited_until?" · По этому платежу до "+time(payment.credited_until):"")
+        +(payment.refunded_amount!=="0.00"?" · Возвращено "+payment.refunded_amount+" ₽":"");
+      const leaseState={issued:"Подписанное разрешение сформировано",awaiting_desktop:"Ожидается подключение ПК для выдачи разрешения",previous_session:"Сохраняется ранее выданное разрешение",blocked:"Учётная запись заблокирована",review:"Сверка возврата: выдача приостановлена",inactive:"Срок подписки закончился"};
+      lease.textContent="Подписка сейчас до "+time(payment.paid_until)+" · "
+        +(leaseState[payment.lease_state]||"Неизвестное состояние")
+        +(payment.lease_until?" · Разрешение до "+time(payment.lease_until):"")
+        +(payment.payment_review&&payment.lease_state!=="review"?" · Требуется сверка возврата":"");
+      const open=document.createElement("button");open.type="button";open.textContent="Открыть пользователя";
+      open.addEventListener("click",()=>task(()=>detail(payment.account_id)));
+      li.append(title,status,lease,open);list.append(li);
+    }
+    paymentCursor=data.next;get("next-payments").disabled=!paymentCursor;
+  }
   async function audit(){
     if(role!=="owner")return;
     const {audit:data}=await api("audit");
@@ -120,6 +147,8 @@ if(!csrf){
   get("next").addEventListener("click",()=>task(()=>accounts(cursor)));
   get("logout").addEventListener("click",()=>task(async()=>{await api("logout",{});location.replace("/staff");}));
   get("refresh-audit").addEventListener("click",()=>task(audit));
+  get("refresh-payments")?.addEventListener("click",()=>task(()=>recentPayments()));
+  get("next-payments")?.addEventListener("click",()=>{if(paymentCursor)task(()=>recentPayments(paymentCursor));});
   get("extend").addEventListener("click",()=>task(async()=>{
     if(role!=="owner"||!selected||!get("days").reportValidity())return;
     const days=Number(get("days").value);
@@ -138,6 +167,6 @@ if(!csrf){
   }));
   task(async()=>{
     const me=await api("me");role=me.role;get("identity").textContent=me.email+" · "+(role==="owner"?"Владелец":"Поддержка");
-    get("audit-panel").hidden=role!=="owner";await accounts();await audit();
+    get("audit-panel").hidden=role!=="owner";await accounts();await audit();await recentPayments();
   });
 }

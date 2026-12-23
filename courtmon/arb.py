@@ -244,28 +244,39 @@ def _apply_events(db, c, card, first_load):
         db.update_case_fields(cid, judge=card.judge)
         if not first_load and "judge" in keys and c["judge"]:
             out.append((M.KIND_JUDGE, f"Судья: {c['judge']} -> {card.judge}"))
-    pt = _parties_text(card)
-    if pt and pt != (c["parties"] or ""):
-        db.update_case_fields(cid, parties=pt)
-        if not first_load and c["parties"]:
-            out.append((M.KIND_PARTIES, f"Участники дела изменились: {pt}"))
+    from . import arb_participants as AP
+    fresh = db.case(cid) or c
+    raw = AP.normalize_rows(card.parties)
+    pt = "; ".join(f"{role}: {name}" for role, name, _inn in raw)
+    snap = AP.snapshot_update(fresh, raw)
+    fields = {}
+    if pt and pt != (fresh["parties"] or ""):
+        fields["parties"] = pt
+    if snap is not None:
+        fields["site_snapshot"] = snap
+    if fields:
+        db.update_case_fields(cid, **fields)
+        if not first_load and fresh["parties"]:
+            # Полный список остаётся в локальной карточке: не отправляем сотни имён в журнал/уведомление.
+            out.append((M.KIND_PARTIES, f"Сведения об участниках дела обновлены: {len(raw)}. " + AP.compact_summary(raw)))
     return out
 
 
 def _client_names(db, c):
-    """Наименования/ФИО, по которым определяется участие доверителя в обособленном споре."""
-    names = set()
-    for v in (c["client"], c["parties"]):
-        for part in re.split(r"[;,]", v or ""):
-            part = re.sub(r"^\s*\w+:\s*", "", part).strip()
-            if len(part) >= 3:
-                names.add(part.lower())
-    return names
+    """Выбранные пользователем доверители. Однофамильцы в опубликованном составе — неоднозначность."""
+    from . import case_parties as P, arb_participants as AP
+    from collections import Counter
+    fresh = db.case(c["id"]) or c
+    counts = Counter(AP.identity_text(name) for _role, name, _inn in P.site_rows(fresh))
+    marked = Counter(AP.identity_text(P.display_name(p)) for p in P.marked_clients(db, c["id"]))
+    # Если одинаковое имя опубликовано неоднократно, текст акта без ID не позволяет узнать, о ком речь.
+    return {name for name, n in marked.items() if name and counts[name] <= 1 and n == 1}
 
 
 def _involves_client(rec, client_names):
-    hay = " ".join([rec.get("applicant") or "", rec.get("respondent") or ""]).lower()
-    return any(n in hay for n in client_names)
+    from .arb_participants import identity_text
+    return any(identity_text(rec.get(field)) in client_names for field in ("applicant", "respondent"))
+
 
 
 def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analysis=None, appt_list=None):
