@@ -7,14 +7,14 @@ public enum PublicCheckStatus:String,Sendable {
     case unavailable, identityMismatch, partial, cancelled, cooldown
 }
 
-public struct PublicCaseIdentity:Equatable,Sendable {
+public struct PublicCaseIdentity:Codable,Equatable,Sendable {
     public let url:String
     public let number:String
     public let court:String
     public let uid:String?
 }
 
-public struct PublicHearing:Equatable,Hashable,Sendable {
+public struct PublicHearing:Codable,Equatable,Hashable,Sendable {
     public let date:String
     public let time:String?
     public let eventType:String
@@ -26,7 +26,7 @@ public struct PublicHearing:Equatable,Hashable,Sendable {
     var key:String { date+"|"+(time ?? "")+"|"+stage }
 }
 
-public struct PublicObservation:Equatable,Sendable {
+public struct PublicObservation:Codable,Equatable,Sendable {
     public let identity:PublicCaseIdentity
     public let status:String
     public let result:String
