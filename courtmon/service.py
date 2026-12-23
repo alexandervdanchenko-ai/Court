@@ -1141,23 +1141,7 @@ class Service(QObject):
         if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
             return False
         self._captcha_refusal = ""
-        from . import pilot_courts as PC
-        if PC.enabled():
-            try:
-                ids, excluded = PC.allowed_ids(self.db, ids)
-            except PC.PilotError as exc:
-                self._captcha_refusal = str(exc)
-                self.status.emit(self._captcha_refusal)
-                return False
-            if excluded:
-                self._captcha_refusal = f"ПИЛОТ: {excluded} дел вне разрешённого списка; их сайты не проверялись."
-                self.status.emit(self._captcha_refusal)
-            if not ids:
-                return False
-            checkpoint = None
-            captcha_skipped = []
-        else:
-            ids, captcha_skipped = self._captcha_split_ids(ids)
+        ids, captcha_skipped = self._captcha_split_ids(ids)
         if captcha_skipped:
             sites = ", ".join(sorted({site for _cid, site in captcha_skipped}))
             text = f"Ожидает проверки браузера: {sites}; проверка отложена для дел {len(captcha_skipped)}"
@@ -1172,14 +1156,14 @@ class Service(QObject):
             return False
         from . import actionlog
         actionlog.record(f"Проверка дел начата ({source}): дел {len(ids)}")
-        chain = setting(self.db, "auto_chain") == "1" and not PC.enabled()
+        chain = setting(self.db, "auto_chain") == "1"
 
         def work():
             res = None
             try:
                 from . import resources as R
                 with R.timed("Проверка дел", slow=0):
-                    options = {"workers": 1 if PC.enabled() else (3 if R.economy(Database(db_path())) else 6),
+                    options = {"workers": 3 if R.economy(Database(db_path())) else 6,
                                "cancel": current_cancel_event()}
                     if checkpoint is not None:
                         options["checkpoint"] = checkpoint
@@ -1237,12 +1221,6 @@ class Service(QObject):
                 minutes = 30
             self._retry_ids = [c["id"] for c in db.cases() if c["monitored"] and c["check_status"] == "error"
                                and (c["state"] or "") != "Архив"]
-            from . import pilot_courts as PC
-            if PC.enabled():
-                try:
-                    self._retry_ids, _ = PC.allowed_ids(db, self._retry_ids)
-                except PC.PilotError:
-                    self._retry_ids = []
             self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
         token = "" if pilot_active() else db.get_setting("tg_token", "")
         if token and res.get("changes"):
@@ -1844,10 +1822,6 @@ class Service(QObject):
 
     def actualize_sites(self, region):
         """Актуализация адресов сайтов судов субъекта РФ через окно браузера программы (в фоне)."""
-        from . import pilot_courts as PC
-        if PC.enabled():
-            self.sites_done.emit("", "ПИЛОТ: внешний поиск сайтов судов отключён.")
-            return True
         tok = self._begin("sites")
         if tok is None:
             return False
@@ -2221,7 +2195,7 @@ class Service(QObject):
             return
         mono = time.monotonic()
         from . import pilot_courts as PC
-        if not PC.enabled() and mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
+        if mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
             self._next_captcha_tick = mono + 60.0
             self.captcha_tick()             # центр капчи: собственный минутный шаг внутри общего таймера
         self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
@@ -2318,7 +2292,7 @@ class Service(QObject):
             self._next_idle_close = datetime.now() + timedelta(minutes=5)
             self._browser_idle_check()
         day = datetime.now().strftime("%Y-%m-%d")
-        if self.db.get_setting("rates_day") != day:
+        if not pilot_active() and self.db.get_setting("rates_day") != day:
             self.db.set_setting("rates_day", day)
             self._submit("rates", self._update_rates, "Ставки и календарь")
         if self.db.get_setting("last_backup_day") != day:
@@ -2327,10 +2301,10 @@ class Service(QObject):
         if self._deadlines_day != day and not self._running_check:
             self._deadlines_day = day
             self.refresh_deadlines()
-        if setting(self.db, "auto_update") == "1" and datetime.now() >= self._next_update_check:
+        if not pilot_active() and setting(self.db, "auto_update") == "1" and datetime.now() >= self._next_update_check:
             self._next_update_check = datetime.now() + timedelta(hours=1)
             self.check_update_background()
-        if self._bot_wanted and not self._connecting and not self.bot_alive() and self._last_attempt \
+        if not pilot_active() and self._bot_wanted and not self._connecting and not self.bot_alive() and self._last_attempt \
                 and datetime.now() - self._last_attempt > timedelta(minutes=5):
             self.start_bot()
         if datetime.now() >= self._next_sync and blocks.block_enabled(self.db, "sync") and self.sync_enabled():
@@ -2367,6 +2341,10 @@ class Service(QObject):
             if not ids or self.run_check(ids, source=f"по расписанию {pending[-1]}"):
                 for t in pending:
                     self.db.set_setting(f"done_check_{t}", today)
+        # The morning summary is Telegram-only. In a local pilot it must not
+        # construct a transport, retry, emit an error or mark a summary sent.
+        if pilot_active():
+            return
         st = parse_times(setting(self.db, "summary_time"))
         if st and setting(self.db, "summary_enabled") == "1" and hm >= st[0] \
                 and self.db.get_setting("done_summary") != today and not (self._running_check and not self._check_hung()) \

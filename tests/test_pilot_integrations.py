@@ -65,3 +65,56 @@ class PilotConnectorTests(unittest.TestCase):
         self.assertIsNone(S.set_autostart(True))
         svc._submit.assert_not_called()
         self.db.get_setting.assert_not_called()
+
+
+    def test_scheduled_tick_skips_telegram_summary_and_connector_retries(self):
+        from datetime import datetime
+        from courtmon import pilot_courts as PC, resources as R
+        today=datetime.now().strftime("%Y-%m-%d")
+        db=Mock()
+        db.get_setting.side_effect=lambda key,default="": today if key=="last_backup_day" else default
+        svc=Mock(db=db)
+        svc._shutdown_started=svc._quit_preflight=svc._maintenance_paused=False
+        svc._running_check=False
+        svc._next_license_mono=svc._next_captcha_tick=float("inf")
+        svc._next_feed=svc._next_load_log=svc._next_idle_close=svc._next_sync=datetime.max
+        svc._next_update_check=datetime.min
+        svc._deadlines_day=""
+        svc._retry_ids=[]
+        svc._bot_wanted=True
+        svc._connecting=False
+        svc._last_attempt=datetime.min
+        svc.tg_api.side_effect=AssertionError("Telegram client constructed by timer")
+        svc.start_bot.side_effect=AssertionError("Telegram retry started by timer")
+        svc._claim.side_effect=AssertionError("Telegram summary slot claimed by timer")
+        values={"check_times":"","summary_time":"08:00","summary_enabled":"1","auto_update":"1"}
+        with patch.object(S.lic,"COMMERCIAL_BUILD",True),patch.object(S.lic,"is_blocked",return_value=False), \
+             patch.object(PC,"enabled",return_value=True),patch.object(R,"economy",return_value=True), \
+             patch.object(S,"msk_now",return_value=datetime(2099,12,23,12)), \
+             patch.object(S,"setting",side_effect=lambda _db,k:values.get(k,"")):
+            S.Service.tick(svc)
+            S.Service.tick(svc)
+        svc.tg_api.assert_not_called()
+        svc.start_bot.assert_not_called()
+        svc._claim.assert_not_called()
+        svc.check_update_background.assert_not_called()
+        svc._submit.assert_not_called()
+        svc.refresh_deadlines.assert_called_once()
+        self.assertNotIn("done_summary",[call.args[0] for call in db.set_setting.call_args_list])
+        self.assertNotIn("rates_day",[call.args[0] for call in db.set_setting.call_args_list])
+
+
+    def test_pilot_public_monitoring_has_no_selected_case_limit(self):
+        svc=Mock(db=Mock())
+        svc._captcha_split_ids.side_effect=lambda ids:(ids,[])
+        svc._post_check_blocks.return_value=False
+        svc._begin.return_value=object()
+        svc._submit.return_value=True
+        ids=[11,22,33,44]
+        with patch.object(S.lic,"is_blocked",return_value=False), \
+             patch.object(S,"setting",return_value="1"), \
+             patch("courtmon.actionlog.record"):
+            self.assertTrue(S.Service.run_check(svc,ids))
+        svc._captcha_split_ids.assert_called_once_with(ids)
+        svc._submit.assert_called_once()
+        self.assertEqual(svc._submit.call_args.args[0],"check")
