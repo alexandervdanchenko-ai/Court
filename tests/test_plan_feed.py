@@ -165,3 +165,25 @@ def test_feed_title_talk(tmp_path):
     assert titles == ["Беседа: Ромашка — 02-500/2026", "Беседа: Ромашка — 2-400/2026", "Заседание: Ромашка — 2-600/2026"]
     assert not CAL.is_talk("Вынесено определение о подготовке дела к судебному разбирательству")
     assert CAL.is_talk("Подготовка к судебному разбирательству (беседа)")
+
+
+def test_calendar_requires_dedicated_token_and_preserves_old_link(tmp_path, monkeypatch):
+    import pytest
+    db, _ = _db(tmp_path, monkeypatch)
+    db.set_setting("gh_token", "synthetic-update-token")
+    db.set_setting("cal_feed_gist", "existing-gist")
+    db.set_setting("cal_feed_digest", "existing-digest")
+    s = _Sess()
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db, s)
+    with pytest.raises(CAL.FeedError):
+        CAL.rotate_feed(db, s)
+    assert not s.calls and db.get_setting("cal_feed_gist") == "existing-gist"
+    assert db.get_setting("cal_feed_digest") == "existing-digest"
+    db.set_setting("cal_feed_token", "synthetic-update-token")
+    with pytest.raises(CAL.FeedError):
+        CAL.publish_feed(db, s)
+    assert not s.calls
+    db.set_setting("cal_feed_token", "synthetic-calendar-token")
+    assert CAL.publish_feed(db, s, force=True)[1]
+    assert s.calls[-1][0] == "PATCH"

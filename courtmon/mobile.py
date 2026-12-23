@@ -361,7 +361,10 @@ def pair_code(db, wifi=None):
     key = sync.key_of(db)
     code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
-        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
+        tok = mobile_gist.token(db)
+        if not tok:
+            raise mobile_gist.GistError("Для подключения по Gist укажите отдельный токен iPhone; токен обновлений или Pages не используется.")
+        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(tok, safe='')}"
     bootstrap = relay_bootstrap(db, wifi=wifi is not None)
     from . import telegram_channel
     telegram = telegram_channel.pair_bootstrap(db)
