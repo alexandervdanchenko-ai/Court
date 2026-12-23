@@ -87,7 +87,9 @@ dumpbin /dependents dist\launcher\CourtMonitor.exe
 
 ```powershell
 function Build-TestPackage($BuildNo,$VersionId,$DistDir,$WorkDir,$PackageDir) {
-  pyinstaller --noconfirm --onedir --windowed --distpath $DistDir --workpath $WorkDir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets" --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VersionId" main.py
+  pyinstaller --noconfirm --onedir --windowed --distpath $DistDir --workpath $WorkDir --collect-data docx --collect-all tzdata --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets" --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VersionId" main.py
+  python tools/packaging/check_tzdata.py "$DistDir/CourtMonitor-$VersionId"
+  if ($LASTEXITCODE -ne 0) { throw "IANA timezone data missing or invalid" }
   python tools/packaging/check_secrets.py --artifact "$DistDir/CourtMonitor-$VersionId"
   python tools/packaging/make_package.py --onedir "$DistDir/CourtMonitor-$VersionId" --launcher dist/launcher/CourtMonitor.exe --version $ver --build $BuildNo --out $PackageDir
   python tools/packaging/sign_update_manifest.py --private-key $private --license-public-key synthetic-public.pem --manifest-url https://updates.example.invalid/latest.json --exe "$DistDir/CourtMonitor-$VersionId/CourtMonitor-$VersionId.exe" --exe-url https://updates.example.invalid/app.exe --package "$PackageDir/CourtMonitor-win64.zip" --package-url https://updates.example.invalid/app.zip --version $ver --build $BuildNo --output "$PackageDir/synthetic-manifest.json"

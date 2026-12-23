@@ -11,7 +11,8 @@
 показывается и программа сама завершается с кодом 0; при сбое выводится error.log (рецензия волн 1-2, G3).
 Включение в задании Packaging - строка в build.yml (контракт для владельца build.yml).
 
-Рабочая папка программы (COURTMON_HOME) - новая временная папка для каждого режима: реальные данные не затрагиваются.
+Для каждого режима создаются отдельные соседние каталоги COURTMON_COMMERCIAL_HOME и COURTMON_HOME внутри новой
+временной папки; коммерческая проверка не касается личных данных. Сам запуск допустим только в разрешённой VM.
 
     python tools/packaging/smoke.py dist/CourtMonitor.exe
     python tools/packaging/smoke.py -- python main.py          (из исходников)
@@ -44,11 +45,26 @@ class Fail(Exception):
     pass
 
 
+def smoke_profile(workspace):
+    """Separate sibling profiles, never equal or nested in one another.
+
+    The caller owns the temporary workspace and removes it as a whole,
+    unless --keep was requested. Do not remove inherited product guards.
+    """
+    workspace = Path(workspace).resolve()
+    commercial_home = workspace / "commercial"
+    personal_home = workspace / "personal"
+    commercial_home.mkdir()
+    personal_home.mkdir()
+    env = dict(os.environ, COURTMON_COMMERCIAL_HOME=str(commercial_home),
+               COURTMON_HOME=str(personal_home), PYTHONIOENCODING="utf-8")
+    return commercial_home, env
+
+
 class Session:
     """Запущенный сервер: запись запросов в stdin, чтение ответов из stdout в отдельном потоке (с таймаутом)."""
 
-    def __init__(self, cmd, home, timeout):
-        env = dict(os.environ, COURTMON_COMMERCIAL_HOME=str(home), COURTMON_HOME=str(home), PYTHONIOENCODING="utf-8")
+    def __init__(self, cmd, home, timeout, env):
         self.timeout = timeout
         self.stderr_path = Path(home) / "_smoke_stderr.txt"
         self._err = open(self.stderr_path, "wb")
@@ -146,9 +162,10 @@ def failure_logs(home, mode):
 
 def check_mode(base_cmd, mode, timeout, keep, expect_license_lock=False):
     name, must_tool, call = MODES[mode]
-    home = Path(tempfile.mkdtemp(prefix="courtmon_smoke_"))
+    workspace = Path(tempfile.mkdtemp(prefix="courtmon_smoke_"))
+    home, env = smoke_profile(workspace)
     t0 = time.monotonic()
-    s = Session(base_cmd + [mode], home, timeout)
+    s = Session(base_cmd + [mode], home, timeout, env)
     try:
         init = s.request(1, "initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                            "clientInfo": {"name": "packaging-smoke", "version": "1"}})
@@ -207,13 +224,13 @@ def check_mode(base_cmd, mode, timeout, keep, expect_license_lock=False):
     finally:
         s.kill()
         if not keep:
-            shutil.rmtree(home, ignore_errors=True)
+            shutil.rmtree(workspace, ignore_errors=True)
 
 
 def check_window(base_cmd, timeout, keep, expect_license_lock=False):
     """Окно программы: запуск с --smoke-exit на пустой рабочей папке, ожидание самостоятельного выхода с кодом 0."""
-    home = Path(tempfile.mkdtemp(prefix="courtmon_smoke_window_"))
-    env = dict(os.environ, COURTMON_COMMERCIAL_HOME=str(home), COURTMON_HOME=str(home), PYTHONIOENCODING="utf-8")
+    workspace = Path(tempfile.mkdtemp(prefix="courtmon_smoke_window_"))
+    home, env = smoke_profile(workspace)
     err_path = home / "_smoke_window_stderr.txt"
     t0 = time.monotonic()
     with open(err_path, "wb") as err:
@@ -244,7 +261,7 @@ def check_window(base_cmd, timeout, keep, expect_license_lock=False):
         return False
     finally:
         if not keep:
-            shutil.rmtree(home, ignore_errors=True)
+            shutil.rmtree(workspace, ignore_errors=True)
 
 
 def main(argv=None):
