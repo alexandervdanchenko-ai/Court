@@ -7,6 +7,22 @@ from courtmon import layout as _layout
 # папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
 _layout.hold_version()
 
+if "--verify-commercial-setup" in sys.argv:
+    # Called directly by the trusted installer before the first current pointer.
+    # No account, case database, network call or user interface is opened.
+    try:
+        from courtmon import commercial_install as _ci, product_scope as _scope, __version__ as _ver
+        from courtmon.updater import current_build as _build
+        if not _scope.commercial() or not _layout.versioned() or len(sys.argv)!=2:
+            sys.exit(2)
+        _vid=_layout.vid_for(_ver,_build())
+        if _layout.version_dir().name!=_vid:
+            sys.exit(2)
+        _ci.seed_initial(_layout.version_root(),_vid,_build())
+    except Exception:
+        sys.exit(3)
+    sys.exit(0)
+
 if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
     # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
     # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается

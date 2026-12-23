@@ -28,6 +28,12 @@
   #define MyAppRoot "CourtMonitor-commercial"
   #define MyRunValue "CourtMonitorCommercial"
   #define MySetupName "CourtMonitorCommercialSetup"
+  #ifndef MyTrustedPackage
+    #error Commercial setup requires a vendor-signed ZIP (MyTrustedPackage)
+  #endif
+  #ifndef MyTrustedManifest
+    #error Commercial setup requires a vendor-signed envelope (MyTrustedManifest)
+  #endif
 #else
   #define MyAppName "Мониторинг судебных дел"
   #define MyAppUserModelID "Danchenko.CourtMonitor"
@@ -49,6 +55,7 @@
 [Setup]
 #ifdef CommercialBuild
 AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMONCOMM01}}
+SetupMutex=CourtMonitorCommercialInitialSetup
 #else
 AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMON54000}}
 #endif
@@ -94,6 +101,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#MyAppVersionDir}\launcher\CourtMonitor.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}.new"; Flags: ignoreversion
 Source: "{#MyAppVersionDir}\*"; DestDir: "{app}\versions\.setup-{#MyAppVid}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef CommercialBuild
+Source: "{#MyTrustedPackage}"; DestDir: "{app}\trusted-packages\.setup-{#MyAppVid}"; DestName: "package.zip"; Flags: ignoreversion
+Source: "{#MyTrustedManifest}"; DestDir: "{app}\trusted-packages\.setup-{#MyAppVid}"; DestName: "manifest.json"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelID}"
@@ -112,6 +123,10 @@ Type: files; Name: "{app}\{#MyAppExeName}"
 Type: filesandordirs; Name: "{app}\versions"
 Type: files; Name: "{app}\current"
 Type: files; Name: "{app}\previous"
+#ifdef CommercialBuild
+Type: filesandordirs; Name: "{app}\trusted-packages"
+Type: files; Name: "{app}\rejected"
+#endif
 Type: files; Name: "{app}\current.tmp-*"
 Type: files; Name: "{app}\previous.tmp-*"
 Type: files; Name: "{app}\launcher.log"
@@ -273,8 +288,12 @@ begin
     Attr := CommercialFileAttributes(ExpandConstant('{app}'));
     if (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0) then
       Result := 'Каталог коммерческой версии не должен быть ссылкой или точкой соединения.'
-    else if DirExists(ExpandConstant('{app}\versions\{#MyAppVid}')) then
-      Result := 'Эта коммерческая сборка уже существует. Не заменяем её файлы повторной установкой.';
+    else if (CommercialFileAttributes(ExpandConstant('{app}\current')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\previous')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\CourtMonitor.exe')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\versions')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\trusted-packages')) <> $FFFFFFFF) then
+      Result := 'Установщик предназначен только для первой установки. Для обновлений используйте подписанный канал.';
   end;
 end;
 #endif
@@ -290,18 +309,33 @@ begin
     { сначала папка версии и запускатель; указатель - последним: при сбое прежняя установка остаётся рабочей }
     if not PlaceVersion() then
     begin
+#ifdef CommercialBuild
+      RaiseException('Не удалось разместить первую коммерческую сборку.');
+#else
       MsgBox('Не удалось разместить папку версии {#MyAppVid}: она занята работающей программой. ' +
              'Закройте программу и повторите установку.', mbError, MB_OK);
       Exit;
+#endif
     end;
     if not PlaceLauncher() then
     begin
+#ifdef CommercialBuild
+      RaiseException('Не удалось разместить коммерческий запускатель.');
+#else
       MsgBox('Не удалось заменить запускатель (' + ExpandConstant('{app}\{#MyAppExeName}') + '); ' +
              'прежний оставлен на месте.', mbError, MB_OK);
-#ifdef CommercialBuild
-      Exit;
 #endif
     end;
+#ifdef CommercialBuild
+    { Запускаем проверку непосредственно из доверенного установщика (не по current).
+      При несовпадении архива, файлов либо ключа указатель не создаётся. }
+    if not Exec(ExpandConstant('{app}\versions\{#MyAppVid}\CourtMonitor-{#MyAppVid}.exe'),
+                '--verify-commercial-setup', ExpandConstant('{app}'), SW_HIDE,
+                ewWaitUntilTerminated, ResultCode) then
+      RaiseException('Не удалось запустить проверку подписанной первой сборки.');
+    if (ResultCode <> 0) or not FileExists(ExpandConstant('{app}\current')) then
+      RaiseException('Подписанный архив первой сборки не подтверждён.');
+#else
     if LoadStringFromFile(ExpandConstant('{app}\current'), Cur) then
     begin
       CurText := Trim(String(Cur));
@@ -312,11 +346,7 @@ begin
     begin
       MsgBox('Не удалось записать указатель активной версии (' + ExpandConstant('{app}\current') + ').',
              mbError, MB_OK);
-#ifdef CommercialBuild
-      Exit;
-#endif
     end;
-#ifndef CommercialBuild
     RetargetAutostart();
 #endif
     RetargetDesktopIcon();

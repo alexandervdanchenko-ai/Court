@@ -134,6 +134,49 @@ def _history(root,vid):
     return verified
 
 
+def seed_initial(root,vid,expected_build):
+    """Initial Authenticode-trusted setup only; archive signed by the update key.
+
+    An installer is a distribution artifact, so the signed historical manifest
+    may have expired. It must match every newly installed file and the exact
+    version/build of the executable performing this check. Existing installs
+    are never imported or overwritten by this entry point.
+    """
+    if not layout.valid_vid(vid) or not vid.endswith(f"-b{expected_build}"):
+        raise InstallError("Недопустимый идентификатор первой сборки.")
+    root=_root(root)
+    with _locked(root):
+        if any((root/name).exists() or package._reparse(root/name)
+               for name in (layout.POINTER,layout.PREVIOUS,layout.REJECTED)):
+            raise InstallError("Повторная установка поверх активной версии запрещена.")
+        directory=root/layout.VERSIONS/vid
+        _ordinary(directory,True)
+        staging=root/HISTORY/(".setup-"+vid)
+        record=root/HISTORY/vid
+        _ordinary(staging,True)
+        if record.exists() or package._reparse(record):
+            raise InstallError("История первой сборки уже существует.")
+        if {p.name for p in staging.iterdir()}!={"package.zip","manifest.json"}:
+            raise InstallError("Неполная история первой сборки.")
+        raw=_read_raw(staging/"manifest.json")
+        verified=package.verify_archive(staging/"package.zip",raw,0,historical=True)
+        if verified.vid!=vid or verified.build!=expected_build:
+            raise InstallError("Подписанный архив не соответствует первой сборке.")
+        package.verify_installed(directory,verified)
+        with (root/layout.LAUNCHER_NAME).open("rb") as f:
+            if package._hash_stream(f,verified.manifest["files"][layout.LAUNCHER_IN_VERSION][0])!=tuple(
+                    verified.manifest["files"][layout.LAUNCHER_IN_VERSION]):
+                raise InstallError("Постоянный запускатель не соответствует подписанному архиву.")
+        os.replace(staging,record)
+        # Recheck the preserved record, then publish the first pointer last.
+        saved=_history(root,vid)
+        package.verify_installed(directory,saved)
+        if (root/layout.POINTER).exists() or package._reparse(root/layout.POINTER):
+            raise InstallError("Активная версия появилась во время установки.")
+        _atomic_text(root,layout.POINTER,layout.pointer_text(vid)+"\r\n")
+        return vid
+
+
 def activate(staged,root,current_vid,current_build,checks):
     """Fresh signed package, exclusive lock; current changes last. Stable launcher unchanged."""
     root=_root(root)
