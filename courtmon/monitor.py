@@ -1012,17 +1012,31 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
               and (not (e.result or "").strip() or re.match(r"назнач", e.result.strip(), re.I))]
     future = sorted([x for x in future if x[0] and x[0] >= now], key=lambda x: x[0])
     new_hearing = future[0][0].strftime("%Y-%m-%d %H:%M") if future else None
-    fields["next_hearing"] = new_hearing
     old_hearing = c["next_hearing"]
+    old_future = old_hearing and old_hearing >= now.strftime("%Y-%m-%d %H:%M")
+    old_closed = bool(old_future and any(
+        HEARING_RE.search(e.name) and (e.result or "").strip()
+        and not re.match(r"назнач", e.result.strip(), re.I)
+        and (_dt(e.date, e.time) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing
+        for e in card.events))
+    if old_future and not old_closed and (not new_hearing or old_hearing < new_hearing):
+        # Неполная карточка либо одно временное исчезновение строки — не отмена заседания.
+        # Не теряем ближайшую ранее подтверждённую дату до явного результата или двух
+        # полных проверок без этой строки; новая более ранняя дата остаётся видимой.
+        missing_once = not partial and any(
+            r["missing_since"] and not r["removed"] and HEARING_RE.search(r["name"] or "")
+            and (_dt(r["event_date"], r["event_time"]) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing
+            for r in db.all_events(cid) if "missing_since" in r.keys())
+        if partial or missing_once:
+            new_hearing = old_hearing
+    fields["next_hearing"] = new_hearing
+    has_future = bool(new_hearing)
     if not first_load and old_hearing != new_hearing:
-        old_future = old_hearing and old_hearing >= now.strftime("%Y-%m-%d %H:%M")
         if old_future and new_hearing:
             changes.append((KIND_HEARING_DATE, f"Изменилась дата ближайшего заседания: было {_fmt_dt(old_hearing)}, "
                                                f"стало {_fmt_dt(new_hearing)}"))
-        elif old_future and not new_hearing and any(
-                HEARING_RE.search(e.name) and (e.result or "").strip()
-                and (_dt(e.date, e.time) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing for e in card.events):
-            pass   # заседание прошло: результат уже отражён как «Изменено событие»
+        elif old_future and not new_hearing and old_closed:
+            pass   # заседание прошло или снято: результат уже отражён как «Изменено событие»
         elif old_future and not new_hearing:
             changes.append((KIND_HEARING_DATE, f"Заседание {_fmt_dt(old_hearing)} больше не значится назначенным "
                                                "(снято или перенесено без новой даты)"))
@@ -1043,7 +1057,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         if SUSPEND_RE.search(txt):
             new_state = "Приостановлено"
         elif (res or any(FINAL_RE.search(e.result or "") for e in card.events)) \
-                and not future:
+                and not has_future:
             new_state = "Рассмотрено"
         elif c["state"] == "Приостановлено" and re.search(r"возобновлен", txt, re.I):
             new_state = "В производстве"
@@ -1055,7 +1069,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     saved[0] = len(changes)             # сведения дела и снимок карточки записаны
     if not first_load:
         try:
-            note = no_hearing_note(db, db.case(cid), card.events, bool(future))
+            note = no_hearing_note(db, db.case(cid), card.events, has_future)
             if note:
                 changes.append((KIND_NO_HEARING, note))
         except Exception:  # noqa — напоминание не должно мешать проверке дела
