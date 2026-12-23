@@ -213,6 +213,47 @@ def cmd_support_prune(args):
     print(json.dumps(_support().prune(),ensure_ascii=False))
 
 
+def _staff():
+    from admincenter.staff import Staff
+    reports = _support()
+    return Staff(reports.service,reports)
+
+
+def cmd_staff_create(args):
+    import getpass
+    import sqlite3
+    password = getpass.getpass("Пароль сотрудника: ")
+    repeat = getpass.getpass("Повторите пароль: ")
+    if password != repeat:
+        sys.exit("Пароли не совпадают.")
+    try:
+        _staff().create_staff(args.email,password,args.role)
+    except (ValueError,sqlite3.IntegrityError):
+        sys.exit("Некорректные данные или сотрудник уже существует.")
+    print("Сотрудник создан.")
+
+
+def cmd_staff_password(args):
+    import getpass
+    password = getpass.getpass("Новый пароль сотрудника: ")
+    repeat = getpass.getpass("Повторите пароль: ")
+    if password != repeat:
+        sys.exit("Пароли не совпадают.")
+    try:
+        _staff().reset_staff_password(args.email,password)
+    except ValueError:
+        sys.exit("Некорректный пароль или сотрудник не найден.")
+    print("Пароль изменён, прежние сессии отозваны.")
+
+
+def cmd_staff_disable(args):
+    try:
+        _staff().disable_staff(args.email)
+    except ValueError:
+        sys.exit("Сотрудник не найден.")
+    print("Доступ сотрудника отключён.")
+
+
 def main():
     p = argparse.ArgumentParser(description="Админ-центр: инструмент владельца")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -282,6 +323,14 @@ def main():
     s.set_defaults(func=cmd_support_import)
     s = sub.add_parser("support-prune", help="удалить просроченные отчёты и почтовые номера")
     s.set_defaults(func=cmd_support_prune)
+
+    s = sub.add_parser("staff-create", help="создать сотрудника через интерактивный ввод пароля")
+    s.add_argument("email"); s.add_argument("--role",choices=("owner","support"),required=True)
+    s.set_defaults(func=cmd_staff_create)
+    s = sub.add_parser("staff-password", help="сменить пароль сотрудника и отозвать сессии")
+    s.add_argument("email"); s.set_defaults(func=cmd_staff_password)
+    s = sub.add_parser("staff-disable", help="отозвать доступ сотрудника и его сессии")
+    s.add_argument("email"); s.set_defaults(func=cmd_staff_disable)
 
     s = sub.add_parser("pubkey", help="печать открытого ключа для генерации конфигурации клиента"); s.set_defaults(func=cmd_pubkey)
 
