@@ -10,6 +10,9 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeCallback
 import com.journeyapps.barcodescanner.BarcodeResult
@@ -35,6 +38,7 @@ class PersonalQrScanActivity : Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        WindowCompat.setDecorFitsSystemWindows(window,false)
         setResult(RESULT_CANCELED)
         if(!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
             finish();return
@@ -59,7 +63,13 @@ class PersonalQrScanActivity : Activity() {
             isAllCaps=false
             setOnClickListener{finish()}
         })
+        ViewCompat.setOnApplyWindowInsetsListener(panel){view,insets->
+            val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
+            insets
+        }
         setContentView(panel)
+        ViewCompat.requestApplyInsets(panel)
         scanner.decodeSingle(object:BarcodeCallback {
             override fun barcodeResult(result:BarcodeResult?) {
                 if(!foreground || finishedScan)return
