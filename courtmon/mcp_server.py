@@ -366,30 +366,19 @@ def t_search_files(db, a):
     upd = fileindex.refresh(db, case_ids=ids, time_budget=budget)
     hits, engine, _ = docsearch.search_all(db, a["query"], folders, int(a.get("limit") or 20), time_budget=0)
     return {"query": a["query"], "results": hits, "engine": engine, "index": upd,
-            "hint": "полный текст найденного документа (включая распознанные сканы) - read_document"}
+            "hint": "текст найденного документа - read_document; сканы без текстового слоя требуют явного распознавания"}
 
 
 def t_read_document(db, a):
-    """Полный текст документа из папок дел постранично: из индекса «Поиск по документам» (сканы уже распознаны),
-    а если документа там ещё нет - извлечением из файла."""
-    from . import docsearch
+    """Текст сохранённого файла постранично, без запуска векторного движка."""
     p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
+    if not _inside_case_folders(db, p):
         raise ValueError("читать можно только файлы документов из папок дел")
-    offset = max(0, int(a.get("offset") or 0))
-    limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
-    if docsearch.setting_on(db) and docsearch.available():
-        try:
-            page = docsearch.read_document(p, offset, limit)
-            page["file"] = str(p)
-            page["note"] = ("текст сканов получен распознаванием (OCR) и может содержать ошибки - цитаты сверяйте "
-                            "с оригиналом")
-            return page
-        except Exception:
-            pass                                  # документа ещё нет в индексе - извлечь из файла
     if not p.exists() or not p.is_file():
         raise ValueError("файл не найден")
-    text = _text_of(p)
+    offset = max(0, int(a.get("offset") or 0))
+    limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
+    text = _text_or_index(db, p)
     page = text[offset:offset + limit]
     end = offset + len(page)
     return {"file": str(p), "offset": offset, "total_chars": len(text), "source": "file",
@@ -460,49 +449,104 @@ def t_read_file(db, a):
     return {"file": str(p), "text": _cut(_text_or_index(db, p))}
 
 
-def _indexed_doc(db, a):
-    from . import docsearch
+def _document_for_outline(db, a):
+    """Извлечение только из разрешённого локального файла, без индексатора."""
     p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
+    if not _inside_case_folders(db, p):
         raise ValueError("читать можно только файлы документов из папок дел")
-    if not (docsearch.setting_on(db) and docsearch.available()):
-        raise ValueError("оглавление строится компонентом «Поиск по документам», он не установлен - "
-                         "используйте read_document")
-    return docsearch, p
+    if not p.exists() or not p.is_file():
+        raise ValueError("файл не найден")
+    return p, _text_or_index(db, p)
+
+
+def _local_outline(text):
+    """Приблизительное оглавление по видимым заголовкам исходного текста, без OCR/векторов.
+    Идентификатор содержит хеш текста, поэтому при изменении файла старый id не применяется.
+    Ни страницы, ни разделы, которых нет в исходном тексте, не выдумываются.
+    """
+    import hashlib
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
+    marks = []
+    pos = 0
+    capped = False
+    for line in text.splitlines(keepends=True):
+        title = line.strip()
+        level = 0
+        if title and len(title) <= 180:
+            md = re.fullmatch(r"(#{1,6})\s+(.+)", title)
+            if md:
+                level = min(3, len(md.group(1)))
+                title = md.group(2)
+            elif re.fullmatch(r"(РЕШЕНИЕ|ОПРЕДЕЛЕНИЕ|ПОСТАНОВЛЕНИЕ|ПРИГОВОР|СУДЕБНЫЙ ПРИКАЗ)(?:\s*:)?", title,
+                              flags=re.I):
+                level = 1
+            elif re.fullmatch(r"(УСТАНОВИЛ(?:А)?|РЕШИЛ(?:А)?|ОПРЕДЕЛИЛ(?:А)?|ПОСТАНОВИЛ(?:А)?)(?:\s*:)?",
+                              title, flags=re.I):
+                level = 2
+            elif re.match(r"^(РАЗДЕЛ|ГЛАВА|ЧАСТЬ)\s+[\dIVXLCDM]+(?:[.\s]|$)", title, flags=re.I):
+                level = 1
+            elif re.match(r"^Статья\s+\d+(?:\.\d+)*(?:[.\s]|$)", title, flags=re.I):
+                level = 2
+            elif re.match(r"^\d+(?:\.\d+)*\.\s+\S", title):
+                level = min(3, 1 + title.partition(" ")[0].count("."))
+        if level:
+            if len(marks) >= 500:
+                capped = True
+                break
+            marks.append((pos, level, title))
+        pos += len(line)
+    if not marks or marks[0][0] > 0:
+        marks.insert(0, (0, 1, "Начало документа" if marks else "Документ"))
+    sections = []
+    for i, (start, level, title) in enumerate(marks):
+        # Секция включает свои подразделы, но не следующую секцию того же или более высокого уровня.
+        end = next((other[0] for other in marks[i + 1:] if other[1] <= level), len(text))
+        sections.append({"id": f"{digest}:{start}", "level": level, "title": title, "pages": None,
+                         "start": start, "end": end, "chars": end - start,
+                         "preview": text[start:min(end, start + 180)]})
+    if capped:
+        # Не приписывать последнему разделу всё содержимое после необработанного заголовка.
+        for section in sections:
+            if section["end"] > pos:
+                section["end"] = pos
+                section["chars"] = pos - section["start"]
+                section["preview"] = text[section["start"]:min(pos, section["start"] + 180)]
+    return sections, capped
 
 
 def t_document_outline(db, a):
-    docsearch, p = _indexed_doc(db, a)
-    out = docsearch.outline(p, a.get("max_level") or 3)
-    out["file"] = str(p)
-    return out
+    p, text = _document_for_outline(db, a)
+    sections, capped = _local_outline(text)
+    max_level = max(1, min(int(a.get("max_level") or 3), 3))
+    return {"file": str(p), "source": "file", "sections": [s for s in sections if s["level"] <= max_level],
+            "truncated": capped, "note": "оглавление по текстовым заголовкам; номера страниц недоступны"}
 
 
 def t_read_section(db, a):
-    docsearch, p = _indexed_doc(db, a)
-    out = docsearch.read_section(p, a["section"], a.get("offset") or 0, a.get("max_chars") or 30000)
-    out["file"] = str(p)
-    return out
+    p, text = _document_for_outline(db, a)
+    sections, _capped = _local_outline(text)
+    section = next((s for s in sections if s["id"] == a["section"]), None)
+    if section is None:
+        raise ValueError("раздел не найден или файл изменился — вызовите document_outline заново")
+    body = text[section["start"]:section["end"]]
+    offset = max(0, int(a.get("offset") or 0))
+    limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
+    page = body[offset:offset + limit]
+    end = offset + len(page)
+    return {"file": str(p), "source": "file", "section": section, "offset": offset,
+            "total_chars": len(body), "next_offset": end if end < len(body) else None,
+            "truncated": end < len(body), "text": page}
 
 
 def _text_or_index(db, path: Path):
-    """Текст файла; для сканов и изображений, где текста нет, - распознанный текст из «Поиска по документам»."""
+    """Обычное чтение текста. Не запускает векторный поиск даже для скана."""
     try:
         text = _text_of(path)
     except ValueError:
         text = ""
-    if len((text or "").strip()) >= 40:
-        return text
-    from . import docsearch
-    if docsearch.setting_on(db) and docsearch.available():
-        try:
-            page = docsearch.read_document(path, 0, MAX_TEXT)
-            if (page.get("text") or "").strip():
-                return page["text"] + ("\n\n[распознанный текст скана (OCR) - цитаты сверяйте с оригиналом]")
-        except Exception:
-            pass
-    if not text:
-        raise ValueError(f"текст из файлов {path.suffix.lower() or 'без расширения'} не извлекается")
+    if not (text or "").strip():
+        raise ValueError("текст из файла не извлекается; для сканов без текстового слоя "
+                         "откройте векторный поиск и распознавание вручную в CourtMonitor")
     return text
 
 
@@ -1119,14 +1163,12 @@ TOOLS = [
                      "(case_id/number) или по всем привязанным папкам действующих дел. Перед поиском индекс "
                      "обновляется (time_budget, с).", _s(dict(CASE, query=S, limit=I, time_budget=I), ["query"]),
      t_search_files, True),
-    ("read_document", "Полный текст документа из папки дела постранично (offset, max_chars до 100000): для сканов - "
-                      "уже распознанный текст из индекса «Поиск по документам», без повторного распознавания. Для "
-                      "анализа дела найдите документы (search_files) и читайте их целиком; цитаты из сканов сверяйте "
-                      "с оригиналом.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
-    ("document_outline", "Оглавление документа из папки дела: части судебного акта (РЕШЕНИЕ, УСТАНОВИЛ, РЕШИЛ), главы "
-                         "и статьи, пункты договора, заголовки, страницы - с id, страницами, размером и началом текста "
-                         "раздела. Для длинных документов (тома дела, заключения, кодексы): сначала оглавление, затем "
-                         "read_section нужных разделов. max_level 1-3.",
+    ("read_document", "Текст локального файла постранично (offset, max_chars до 100000), без запуска векторного "
+                      "поиска/OCR. Для сканов без текстового слоя требуется ручное распознавание. Для анализа дела "
+                      "найдите документы (search_files) и читайте их целиком.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
+    ("document_outline", "Приблизительное оглавление документа по текстовым заголовкам без векторного движка: "
+                         "части судебного акта, главы, статьи, нумерованные разделы. Для длинных документов сначала "
+                         "оглавление, затем read_section нужных разделов. max_level 1-3; номера страниц недоступны.",
      _s({"path": S, "max_level": I}, ["path"]), t_document_outline, True),
     ("read_section", "Текст раздела документа по id из document_outline (вместе с подразделами), постранично "
                      "(offset, max_chars).", _s({"path": S, "section": S, "offset": I, "max_chars": I},

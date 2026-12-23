@@ -1146,7 +1146,8 @@ def _check_group(ids, cancel=None, checkpoint=None):
     from .kad_captcha import KadManualRequired, KadQueueAdapter, decode_checkpoint
     db = Database(db_path())
     session = sudrf.Session()
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0, "waiting": []}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0, "waiting": [],
+           "browser_errors": 0}
     existing = [db.case(cid) for cid in ids]
     is_kad = False
     for c in existing:
@@ -1185,14 +1186,17 @@ def _check_group(ids, cancel=None, checkpoint=None):
             res["manual_site"] = ex.site
             break
         except monitor.NeedsCaptcha as ex:
+            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["need_card"].append(cid)
             _fail(db, res, cid, label, c, monitor.NO_CARD_TEXT)
         except sudrf.SudrfError as ex:
+            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: {ex}")
             _fail(db, res, cid, label, c, str(ex))
         except Exception as ex:  # noqa
+            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
             _fail(db, res, cid, label, c, f"непредвиденная ошибка — {ex}")
@@ -1232,7 +1236,8 @@ def run_checks(ids, workers=6, cancel=None, checkpoint=None):
         c = db.case(cid)
         if c:
             groups.setdefault(_site_of(db, c), []).append(cid)
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups), "waiting": []}
+    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups), "waiting": [],
+           "browser_errors": 0}
     if not groups:
         return res
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
@@ -1240,6 +1245,7 @@ def run_checks(ids, workers=6, cancel=None, checkpoint=None):
             for k in ("changes", "errors", "need_card", "waiting"):
                 res[k].extend(part[k])
             res["checked"] += part["checked"]
+            res["browser_errors"] += part.get("browser_errors", 0)
             if part.get("manual_site"):
                 res["manual_site"] = part["manual_site"]
             if part.get("cancelled"):

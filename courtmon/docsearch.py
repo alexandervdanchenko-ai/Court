@@ -155,7 +155,12 @@ def install(progress=lambda done, total: None, url=None, sha256=None, target=Non
         shutil.rmtree(fresh, ignore_errors=True)
         raise RuntimeError("в архиве компонента нет программ поиска")
     if target.exists():
-        _stop_gui()
+        # Не прерывать работающую индексацию насильно (возможна запись индекса).
+        # Компонент имеет собственную команду выхода: обновление после штатного завершения.
+        if _gui_running():
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise RuntimeError("Закройте окно векторного поиска через команду выхода в области уведомлений "
+                               "и повторите обновление.")
         shutil.rmtree(target, ignore_errors=True)
     (fresh / RELEASE_MARK).write_text(BUNDLE_RELEASE if url == BUNDLE_URL else "custom", encoding="utf-8")
     fresh.rename(target)
@@ -227,13 +232,13 @@ def configure(db):
     """Передать индексатору папки дел. True - список папок изменился (индексатор нужно перезапустить)."""
     roots = index_roots(db)
     if not roots:
-        return False
+        raise RuntimeError("Нет доступных папок дел для векторного поиска.")
     args = ["setup", "--json"]
     for r in roots:
         args += ["--root", r]
     res = _run_cli(args)
     if res.returncode != 0:
-        raise RuntimeError((res.stderr or res.stdout or "kensaku-cli setup").strip()[-500:])
+        raise RuntimeError("Не удалось подготовить папки для векторного поиска.")
     try:
         return bool(json.loads(res.stdout.strip().splitlines()[-1]).get("changed"))
     except (ValueError, IndexError):
@@ -260,38 +265,22 @@ def _gui_running():
     return False
 
 
-def _stop_gui():
-    try:
-        import psutil
-        target = str(_exe(GUI_EXE)).lower()
-        procs = [p for p in psutil.process_iter(["exe"]) if (p.info.get("exe") or "").lower() == target]
-        for p in procs:
-            p.terminate()
-        psutil.wait_procs(procs, timeout=10)
-    except Exception:
-        pass
 
-
-def start(db=None, restart=False):
-    """Запустить индексатор в фоне (трей). С db - сначала обновить папки; при их изменении перезапустить."""
+def start(db=None, restart=False, *, explicit=False):
+    """Запустить компонент только по явной команде пользователя (кнопка векторного поиска)."""
     global _gui
-    if not available():
+    if not explicit or not available():
         return False
     with _gui_lock:
-        changed = False
+        if _gui_running():
+            if restart:
+                raise RuntimeError("Сначала завершите векторный поиск штатной командой выхода.")
+            return True
         if db is not None:
-            try:
-                changed = configure(db)
-            except Exception:
-                changed = False
-        running = _gui_running()
-        if running and (restart or changed):
-            _stop_gui()
-            running = False
-        if not running:
-            _gui = subprocess.Popen([str(_exe(GUI_EXE))], cwd=str(bundle_dir()), env=child_env(),
-                                    close_fds=True, creationflags=DETACHED, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            configure(db)  # при ошибке не запускать со старыми или чужими папками
+        _gui = subprocess.Popen([str(_exe(GUI_EXE))], cwd=str(bundle_dir()), env=child_env(),
+                                close_fds=True, creationflags=DETACHED, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
 
 
@@ -300,7 +289,8 @@ def open_window(db=None):
     if not available():
         raise RuntimeError("компонент «Поиск по документам» не установлен - переустановите программу")
     if not _gui_running():
-        start(db)
+        if not start(db, explicit=True):
+            raise RuntimeError("не удалось открыть векторный поиск")
         time.sleep(1.5)                     # дать окну подняться: --toggle передаётся уже работающей копии
     subprocess.Popen([str(_exe(GUI_EXE)), "--toggle"], cwd=str(bundle_dir()), env=child_env(),
                      close_fds=True, creationflags=DETACHED, stdin=subprocess.DEVNULL,
@@ -565,32 +555,23 @@ def read_section(path, section, offset=0, max_chars=30000):
 
 
 def search_all(db, query, folders=None, limit=20, time_budget=60):
-    """Поиск по материалам дел: «Поиск по документам» (содержимое, распознанные сканы, словоформы, смысл) плюс
-    собственный индекс программы (описи дел: вид документа, краткое содержание, ключевые слова). Совпадения
-    объединяются; при отсутствии комплекта или пустом индексе работает только собственный индекс."""
+    """Обычный полнотекстовый поиск FTS5. Не запускает векторный движок, даже если он установлен.
+
+    Векторный поиск открывается отдельной командой пользователя (open_window), а не как побочный
+    эффект фоновой проверки, команды Telegram или обычного инструмента MCP.
+    """
     from . import fileindex
-    hits, engine = [], "fileindex"
-    if setting_on(db) and ready():
-        try:
-            hits = search(query, folders, limit)
-            engine = "index_osr+fileindex"
-        except Exception:
-            hits = []
     upd = fileindex.refresh(db, time_budget=time_budget) if time_budget else None
-    seen = {os.path.normcase(h["file"]) for h in hits}
-    for h in fileindex.search(query, folders, limit):
-        if os.path.normcase(h["file"]) not in seen:
-            seen.add(os.path.normcase(h["file"]))
-            hits.append(dict(h, source="опись и индекс программы"))
-    return hits[:limit], engine, upd
+    hits = [dict(h, source="опись и индекс программы") for h in fileindex.search(query, folders, limit)]
+    return hits[:limit], "fileindex", upd
 
 
 def setting_on(db):
-    """Настройка «Поиск по документам» (по умолчанию включён)."""
+    """Сохранённая настройка компонента (по умолчанию выключена); не разрешает автозапуск."""
     try:
-        return (db.get_setting("docsearch", "1") or "1") == "1"
+        return db.get_setting("docsearch", "0") == "1"
     except Exception:
-        return True
+        return False
 
 
 def close_idle(idle_s):

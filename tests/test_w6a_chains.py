@@ -29,7 +29,9 @@ def build_before(db, cases=None):
             dsu.union(ids[0], i)
         for i in ids:
             basis[i] = "manual"
-    auto = [c for c in cases if c["id"] not in solo]
+    # Высшие суды теперь сопоставляются отдельно только по подтверждённой карточке; тестовые
+    # случайные записи без неё должны оставаться отдельными. Остальные правила сравниваем с прежними.
+    auto = [c for c in cases if c["id"] not in solo and c["instance"] not in ("Верховный Суд РФ", "Конституционный Суд РФ")]
     # 2. УИД
     by_uid = {}
     for c in auto:

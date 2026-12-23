@@ -427,16 +427,29 @@ def find_all_instances(session, db, c):
             notes.append(f"{court['name']}: {ex}")
     if not any(cc["level"] == "cassation" for cc, _u, _k in out) and "cassation" not in have_levels:
         notes += captcha_notes
-    # Верховный Суд РФ: поиск по фамилии доверителя с отбором по номеру дела первой инстанции (капчи нет)
+    # ВС РФ: полное ФИО и точный суд/номер нижестоящего дела. Не добавляем первые строки выдачи:
+    # номер без суда не уникален, а фоновые проверки сами добавляют найденные карточки в реестр.
     vs = next((x for x in db.courts() if x["platform"] == "vsrf" and x["enabled"]), None)
     client = next((x["client"] for x in chain if x["client"]), "")
-    surname = (client or "").replace("«", " ").split()[0] if client else ""
-    if vs and fi_number and surname and len(surname) > 2 and "supreme" not in have_levels \
+    if vs and fi_number and "supreme" not in have_levels \
             and ("cassation" in have_levels or any(cc["level"] == "cassation" for cc, _u, _k in out)):
         from . import highcourts as HC
         try:
-            for url, _num, _b in HC.vsrf_find(session, fio=surname, fi_number=fi_number)[:3]:
-                add(vs, url, HC.parse_vsrf_card(session.get(url, encoding="utf-8"), url))
+            if len((client or "").split()) < 3 or not fi_court:
+                raise sudrf.SudrfError("Для автоматической привязки нужны полное ФИО заявителя и суд первой инстанции.")
+            rows = HC.vsrf_find(session, fio=client.strip(), fi_number=fi_number)
+            candidates = {(url, num) for url, num, _b in rows}
+            if len(candidates) > 3:
+                raise sudrf.SudrfError("Слишком много совпадений; выберите производство вручную.")
+            confirmed = []
+            for url, num in sorted(candidates):
+                card = HC.fetch(session, url)
+                if card.number.casefold() == num.casefold() and HC.vsrf_matches_lower(card, client, fi_court, fi_number):
+                    confirmed.append((url, card))
+            if len(confirmed) == 1 and len(candidates) == 1:
+                add(vs, *confirmed[0])
+            elif candidates:
+                raise sudrf.SudrfError("Не удалось однозначно подтвердить связь с первым делом; выберите производство вручную.")
         except sudrf.SudrfError as ex:
             notes.append(f"{vs['name']}: {ex}")
     if not uid and fi_number and "district" not in have_levels:
@@ -1219,7 +1232,16 @@ def check_case(session, db, c):
         url = c["url"] or (HC.url_for(court, (c["number"] or "").strip()) if court else "")
         if not url:
             raise NeedsCaptcha()      # нет ни ссылки, ни номера — сообщение «нет ссылки на карточку»
-        return apply_card(db, c, HC.fetch(session, url), session)
+        expected = (c["number"] or "").strip()
+        # Старые записи по ссылке поиска КС могли не иметь закреплённого номера в URL.
+        # Проверяем именно уже известное обращение, не новый единственный результат по ФИО.
+        if HC.platform_of(url) == "ksrf" and HC.KS_NUMBER_RE.fullmatch(expected):
+            url = HC.ksrf_url(expected)
+        card = HC.fetch(session, url)
+        is_high_number = HC.VS_NUMBER_RE.fullmatch(expected) or HC.KS_NUMBER_RE.fullmatch(expected)
+        if is_high_number and card.number.casefold() != expected.casefold():
+            raise sudrf.SudrfError("Номер карточки высшего суда изменился; проверьте ссылку вручную.")
+        return apply_card(db, c, card, session)
     url = resolve_card_url(session, db, c)
     card = sudrf.fetch_card(session, url)
     return apply_card(db, c, card, session)

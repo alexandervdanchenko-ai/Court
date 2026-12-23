@@ -178,7 +178,7 @@ class CasesTab(QWidget):
                                  ("Удалить", self.delete_case, "delete"), (None, None, None),
                                  ("Проверить все", self.check_all, "refresh"),
                                  ("Поиск", self.search_cases, "search"),
-                                 ("Поиск по документам", self.doc_search, "search"),
+                                 ("Векторный поиск", self.doc_search, "search"),
                                  ("ИИ-помощник", self.ai_helper, "ai"), (None, None, None),
                                  ("Папка дела", self.open_folder, "folder"),
                                  ("На сайте суда", self.open_url, "web"),
@@ -221,7 +221,7 @@ class CasesTab(QWidget):
         from . import docsearch
         if not docsearch.available() and not docsearch.installable():   # компонент недоступен на этой системе
             for a in tb.actions():
-                if a.text() == "Поиск по документам":
+                if a.text() == "Векторный поиск":
                     a.setVisible(False)
         if not blocks.block_enabled(db, "ai"):          # блок «ИИ-помощник» отключён — кнопка скрыта
             for a in tb.actions():
@@ -1356,7 +1356,7 @@ class CasesTab(QWidget):
                 self, "Поиск по документам",
                 "Компонент «Поиск по документам» ещё не установлен.\n\n"
                 f"Он ищет по содержимому всех документов в папках дел, распознаёт сканы на русском языке и "
-                f"даёт Claude полный текст документов. Размер загрузки - около {docsearch.BUNDLE_SIZE_MB} МБ "
+                f"поддерживает смысловой поиск. Размер загрузки - около {docsearch.BUNDLE_SIZE_MB} МБ "
                 "(программы, распознавание текста и модель поиска по смыслу), файл проверяется по контрольной "
                 "сумме. Индекс хранится на этом компьютере вне OneDrive; в интернет компонент не обращается.\n\n"
                 "Скачать и установить?")
@@ -1402,13 +1402,9 @@ class CasesTab(QWidget):
         if state["error"] is not None:
             QMessageBox.warning(self, "Поиск по документам", f"Компонент не установлен: {state['error']}")
             return False
-        try:
-            docsearch.start(self.db)              # папки дел и первый запуск индексатора
-        except Exception:  # noqa
-            pass
-        QMessageBox.information(self, "Поиск по документам",
-                                "Компонент установлен. Первичная индексация папок дел идёт в фоне: распознавание "
-                                "сканов может занять несколько часов, искать можно уже сейчас.")
+        QMessageBox.information(self, "Векторный поиск",
+                                "Компонент установлен. Индексация начнётся только при открытии векторного поиска; "
+                                "первое распознавание сканов может занять продолжительное время.")
         return True
 
     def search_cases(self):

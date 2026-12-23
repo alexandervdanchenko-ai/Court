@@ -913,6 +913,7 @@ class Service(QObject):
         chain = setting(self.db, "auto_chain") == "1"
 
         def work():
+            res = None
             try:
                 from . import resources as R
                 with R.timed("Проверка дел", slow=0):
@@ -944,6 +945,8 @@ class Service(QObject):
                 self.status.emit("Проверка дел прервана из-за ошибки (подробности в bot.log)")
             finally:
                 self._end("check", tok)
+                if (res is None or res.get("browser_errors")) and not (res or {}).get("waiting"):
+                    self._close_browser_after_failed_check()
 
         def hung():
             # предельное время превышено: проверка получает отмену (между делами) и завершается сама; новая проверка
@@ -2119,11 +2122,27 @@ class Service(QObject):
         Вызывается в момент решения; безопасно из любого потока (только чтение флагов)."""
         if self._portals_chain:
             return "идёт чтение личных кабинетов"
+        bot_lock = getattr(getattr(self, "bot", None), "lock", None)
+        if bot_lock is not None and bot_lock.locked():
+            return "идёт проверка дел из Telegram"
         for k, why in (("check", "проверка дел"), ("gas", "чтение ГАС"), ("mos", "чтение личного кабинета"),
                        ("phonebook", "обновление справочника"), ("sites", "актуализация адресов судов")):
             if k in self._flags:
                 return "идёт " + why
         return ""
+
+    def _close_browser_after_failed_check(self):
+        """После завершения группы проверок освободить безопасно простаивающий браузер сразу.
+        Не закрываем активный личный кабинет, передачу человеку, чужие вкладки и задачи."""
+        mod = sys.modules.get("courtmon.cdp")  # не загружаем тяжёлый исполнитель ради проверки
+        close = getattr(mod, "close_idle", None)
+        if not callable(close):
+            return False
+        try:
+            return close(Database(db_path()), busy=self.browser_busy, idle_s=0, log=botmod.log)
+        except Exception as ex:  # noqa - ошибка уборки не отменяет результаты проверки
+            botmod.log(f"Закрытие браузера после ошибки проверки: {ex}")
+            return False
 
     def _browser_idle_check(self):
         """Раз в 5 минут: передать функции закрытия по простою (контракт W5-B: close_idle(db, busy=..., next_job_in=...)

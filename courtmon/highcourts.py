@@ -134,6 +134,8 @@ def parse_vsrf_card(html, url):
     blocks = _vs_blocks(lines[start + 1:])
     if not blocks:
         raise SudrfError("На странице Верховного Суда не найдено сведений о производстве.")
+    if len({b["number"].casefold() for b in blocks}) != 1:
+        raise SudrfError("Карточка ВС РФ содержит разные номера производств; нужна проверка пользователем.")
     blocks.sort(key=lambda b: _dkey(b["info"].get("Дата поступления") or b["date"]))
     first, last = blocks[0], blocks[-1]
     card = CaseCard(url=url)
@@ -185,14 +187,28 @@ def vsrf_search_url(number="", fio=""):
 def parse_vsrf_search(html, url):
     """Результаты поиска: [(ссылка на карточку, номер, сведения производства)]."""
     soup, lines = _lines(html)
-    links = []
+    # Связь номера со ссылкой, а не позиция в списке: повторяющиеся ссылки и неполные блоки
+    # не должны сдвигать ссылку к другому производству.
+    links = {}
     for a in soup.find_all("a", href=True):
-        m = re.search(r"/lk/practice/claims/([\w-]+)", a["href"])
-        if m and a.get_text(strip=True) and VS_NUMBER_RE.match(a.get_text(strip=True)):
-            links.append(urljoin(url, a["href"]))
+        number = a.get_text(" ", strip=True).rstrip(". ")
+        target = urljoin(url, a["href"])
+        p = urlparse(target)
+        if (p.scheme == "https" and platform_of(target) == "vsrf"
+                and re.fullmatch(r"/lk/practice/claims/[\w-]+/?", p.path)
+                and VS_NUMBER_RE.fullmatch(number)):
+            links.setdefault(number.casefold(), set()).add(target)
     start = next((i for i, x in enumerate(lines) if x.startswith("Найдено")), 0)
     blocks = _vs_blocks(lines[start:])
-    return [(links[i] if i < len(links) else "", b["number"], b) for i, b in enumerate(blocks)]
+    out = []
+    for b in blocks:
+        candidates = links.get(b["number"].casefold(), ())
+        # Несколько разных ID с тем же номером — не угадываем их соответствие блокам.
+        if len(candidates) == 1:
+            out.append((next(iter(candidates)), b["number"], b))
+        else:
+            out.append(("", b["number"], b))
+    return out
 
 
 def vsrf_find(session, number="", fio="", fi_number=""):
@@ -201,7 +217,28 @@ def vsrf_find(session, number="", fio="", fi_number=""):
     rows = parse_vsrf_search(session.get(vsrf_search_url(number, fio), encoding="utf-8"), VSRF)
     if fi_number:
         rows = [r for r in rows if numbers(r[2]["info"].get("Номер дела 1-й инстанции", "")) & numbers(fi_number)]
-    return [r for r in rows if r[0]]
+    if any(not r[0] for r in rows):
+        raise SudrfError("Не все результаты ВС РФ однозначно связаны с карточками; проверьте их вручную.")
+    return rows
+
+
+def _identity_text(value):
+    return " ".join((value or "").casefold().replace("ё", "е").split())
+
+
+def vsrf_matches_lower(card, applicant, fi_court, fi_number):
+    """Для автосвязывания одних фамилии и номера недостаточно: полное ФИО, роль и полный суд."""
+    from .chains import numbers
+    person = _identity_text(applicant)
+    if len(person.split()) < 3 or not fi_court or not fi_number:
+        return False
+    if not (numbers(card.lower("Номер дела в первой инстанции")) & numbers(fi_number)):
+        return False
+    if _identity_text(card.lower("Суд (судебный участок) первой инстанции")) != _identity_text(fi_court):
+        return False
+    roles = {"заявитель", "в интересах", "лицо, подавшее жалобу", "податель жалобы"}
+    return any(_identity_text(role).rstrip(":") in roles and _identity_text(name) == person
+               for role, name in card.parties)
 
 
 # ---------- Конституционный Суд ----------
@@ -231,7 +268,7 @@ def parse_ksrf(html, url):
         if len(rows) != 1:
             raise SudrfError("Найдено несколько обращений Конституционного Суда. Выберите конкретный номер.")
         row = rows[0]
-    card = CaseCard(url=url)
+    card = CaseCard(url=ksrf_url(row[0]))  # закрепляем номер, не изменяемый набор результатов по ФИО
     card.number, card.court_name = row[0], KSRF_NAME
     card.title = f"{INST_KS} — обращение"
     card.info = {"Заявитель": row[1], "Состояние обращения": row[2]}
@@ -253,7 +290,8 @@ def ksrf_find(session, number="", fio=""):
     for li in soup.select("ol li"):
         cells = [s.get_text(" ", strip=True) for s in li.find_all("span", recursive=False)]
         if len(cells) >= 3 and KS_NUMBER_RE.match(cells[0]):
-            out.append((ksrf_url(cells[0]), cells[0], cells[1], cells[2]))
+            if not number or cells[0] == number.strip():
+                out.append((ksrf_url(cells[0]), cells[0], cells[1], cells[2]))
     return out
 
 
@@ -261,7 +299,7 @@ def ksrf_find(session, number="", fio=""):
 def fetch(session, url):
     p = platform_of(url)
     if p == "vsrf":
-        if re.search(r"/lk/practice/claims/[\w-]+", url):
+        if re.fullmatch(r"/lk/practice/claims/[\w-]+/?", urlparse(url).path):
             return parse_vsrf_card(session.get(url, encoding="utf-8"), url)
         q = parse_qs(urlparse(url).query)
         number = (q.get("number") or [""])[0]
@@ -275,6 +313,9 @@ def fetch(session, url):
             raise SudrfError("Номер производства ВС РФ не совпал с запрошенным.")
         return card
     if p == "ksrf":
+        number = (parse_qs(urlparse(url).query).get("decNumber") or [""])[0].strip()
+        if not KS_NUMBER_RE.fullmatch(number):
+            raise SudrfError("Для мониторинга КС РФ выберите точный номер обращения из результатов поиска.")
         return parse_ksrf(session.get(url, encoding="utf-8"), url)
     raise SudrfError("Сайт не поддерживается.")
 

@@ -8,6 +8,7 @@
      соответствует региону, дата поступления в вышестоящую инстанцию не раньше, чем в нижестоящую.
      Такая связь помечается как предположительная; её можно подтвердить или разорвать вручную.
 """
+import json
 import re
 from datetime import datetime
 from functools import lru_cache
@@ -140,7 +141,10 @@ def build(db, cases=None):
             dsu.union(ids[0], i)
         for i in ids:
             basis[i] = "manual"
-    auto = [c for c in cases if c["id"] not in solo]
+    # КС РФ не является следующей инстанцией; ВС РФ без подтверждённых реквизитов
+    # тоже нельзя автоматически связывать по УИД, обрывку названия суда или общим сторонам.
+    high = [c for c in cases if c["instance"] in ("Верховный Суд РФ", "Конституционный Суд РФ")]
+    auto = [c for c in cases if c["id"] not in solo and c["instance"] not in ("Верховный Суд РФ", "Конституционный Суд РФ")]
     # 2. УИД
     by_uid = {}
     for c in auto:
@@ -235,6 +239,50 @@ def build(db, cases=None):
                 continue
             dsu.union(lo["id"], hi["id"])
             basis.setdefault(lo["id"], "heur"); basis.setdefault(hi["id"], "heur")
+    # ВС РФ: отдельное строгое сопоставление по фактам из загруженной карточки.
+    # КС РФ оставляем отдельным обращением, даже если фамилии и стороны совпадают.
+    supreme = [c for c in high if c["instance"] == "Верховный Суд РФ"
+               and c["id"] not in solo and c["id"] not in basis
+               and c["fi_number"] and c["fi_court"] and c["client"]]
+    if supreme:
+        from . import highcourts as HC
+        from .sudrf import CaseCard
+        by_identity = {}
+        for b in auto:
+            lower_court, lower_number = ((b["court_name"], b["number"]) if inst(b) == 1
+                                         else (b["fi_court"], b["fi_number"]))
+            key = (HC._identity_text(lower_court), HC._identity_text(b["client"]))
+            if all(key):
+                for n in _numbers_c(lower_number):
+                    by_identity.setdefault((key, n), []).append(b)
+        for a in supreme:
+            try:
+                snap = json.loads(a["site_snapshot"] or "{}")
+                if (not isinstance(snap, dict) or not isinstance(snap.get("info"), dict)
+                        or not all(isinstance(k, str) and isinstance(v, str) for k, v in snap["info"].items())):
+                    continue
+                parties = snap.get("parties")
+                if not isinstance(parties, list) or not all(isinstance(p, list) and len(p) == 2
+                                                            and all(isinstance(v, str) for v in p) for p in parties):
+                    continue
+                card = CaseCard(url="", info=snap["info"], parties=parties)
+                if not HC.vsrf_matches_lower(card, a["client"], a["fi_court"], a["fi_number"]):
+                    continue
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue  # нет подтверждённой загруженной карточки
+            key = (HC._identity_text(a["fi_court"]), HC._identity_text(a["client"]))
+            roots = {}
+            for n in _numbers_c(a["fi_number"]):
+                for b in by_identity.get((key, n), ()):
+                    dl, dh = _date(b["entry_date"]), _date(a["entry_date"])
+                    if dl and dh and dh < dl:
+                        continue
+                    roots.setdefault(dsu.find(b["id"]), b["id"])
+            if len(roots) == 1:
+                b = next(iter(roots.values()))
+                dsu.union(a["id"], b)
+                basis.setdefault(a["id"], "lower")
+                basis.setdefault(b, "lower")
     chain_of = {c["id"]: dsu.find(c["id"]) for c in cases}
     return chain_of, basis
 
