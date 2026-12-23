@@ -148,6 +148,14 @@ class LocalDocumentVault(
                 .map{metadata(it,caseId,it.fileName.toString())}.sortedByDescending{it.importedAt}
         }
     }
+    /** All entries, including interrupted encrypted staging or deletion, block
+     * removal of the local parent case until explicit recovery. No implicit deletion. */
+    @Synchronized fun hasStoredEntries(caseId:String):Boolean {
+        val dir=checkedCase(caseId)
+        if(!Files.exists(dir,NOFOLLOW_LINKS))return false
+        checkDir(dir)
+        return Files.newDirectoryStream(dir).use{it.iterator().hasNext()}
+    }
     /** The caller explicitly supplies an already opened stream and user consent; no path traversal or URL access. */
     @Synchronized fun importDocument(caseId:String,name:String,declaredMime:String,source:InputStream,
         confirmed:Boolean,expectedSize:Long?=null):DocumentImport {

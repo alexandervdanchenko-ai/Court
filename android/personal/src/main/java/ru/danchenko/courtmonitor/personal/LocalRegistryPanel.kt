@@ -43,6 +43,8 @@ internal class LocalRegistryPanel(
     context:Context,
     private val controller:LocalRegistryController,
     private val pcView:()->RegistryPcView?={null},
+    private val openDocuments:((String)->Unit)?=null,
+    private val requireNoDocuments:(String)->Unit={throw IllegalStateException("Document guard unavailable")},
 ):LinearLayout(context) {
     private val ui=CourtUi(context)
     private var state:LocalCaseRegistry?=null
@@ -301,6 +303,7 @@ internal class LocalRegistryPanel(
                 change({it.editLocal(record.id,record.revision,v[0],v[1],now())},done)
             }
         }
+        openDocuments?.let{open->action("Документы (локально)"){open(record.id)}}
         if(record.pc==null) {
             action("Уточнить реквизиты"){
                 form("Реквизиты локального дела",identityInput(fields)){v,done->
@@ -321,8 +324,8 @@ internal class LocalRegistryPanel(
         }
         action("Удалить локальную запись",CourtUi.Action.DANGER){
             confirm("Удалить локальную запись?",
-                "Реквизиты, название и заметка будут удалены из реестра телефона. Запись на ПК не удаляется."){
-                change({it.delete(record.id,record.revision,true,now())})
+                "Сначала удалите документы из карточки. Реквизиты, название и заметка будут удалены из реестра телефона. Запись на ПК не удаляется."){
+                change({requireNoDocuments(record.id);it.delete(record.id,record.revision,true,now())})
             }
         }
         showDialog(dialog)

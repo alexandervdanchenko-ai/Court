@@ -77,6 +77,16 @@ class LocalDocumentVaultTest {
         rejected{v.readOriginal(case1,a.id)}
         assertEquals(1,v.list(case1).size)
     }
+    @Test fun parentDeletionGuardIncludesHiddenEntries()=withRoot{root->
+        val v=vault(root);assertFalse(v.hasStoredEntries(case1))
+        val m=add(v).document;assertTrue(v.hasStoredEntries(case1))
+        assertFalse(v.hasStoredEntries(case2))
+        assertEquals(DocumentDelete.REMOVED,v.deleteDocument(case1,m.id,true))
+        assertFalse(v.hasStoredEntries(case1))
+        Files.createDirectory(root.resolve(case1).resolve(".pending-synthetic"))
+        assertTrue(v.hasStoredEntries(case1));assertTrue(v.list(case1).isEmpty())
+        rejected{v.hasStoredEntries("../outside")}
+    }
     @Test fun refusesBadKeyAndNonRegularOriginal()=withRoot{root->
         val v=vault(root);val m=add(v).document
         val wrong=LocalDocumentVault(root,SecretKeySpec(ByteArray(32){9},"AES"),{true},{1})

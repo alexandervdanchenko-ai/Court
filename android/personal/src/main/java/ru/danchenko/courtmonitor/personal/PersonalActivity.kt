@@ -33,6 +33,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.Executor
+import ru.danchenko.courtmonitor.core.LocalDocumentController
 import ru.danchenko.courtmonitor.core.EncryptedPersonalReaderStore
 import ru.danchenko.courtmonitor.core.EncryptedLocalMonitorStore
 import ru.danchenko.courtmonitor.core.LocalMonitorState
@@ -59,6 +61,7 @@ import ru.danchenko.courtmonitor.core.EncryptedPersonalCalendarStore
 /** Independent personal native UI. Local notes, events and records only; no remote writes or payments. */
 class PersonalActivity:Activity() {
     private val worker=Executors.newSingleThreadExecutor()
+    private val registryDocumentWorker=Executor{command->worker.execute{ synchronized(localRegistryDocumentGate){command.run()} }}
     private val main=Handler(Looper.getMainLooper())
     private val gate=Any()
     private var active=false
@@ -86,6 +89,7 @@ class PersonalActivity:Activity() {
     private var localStatus:TextView?=null
     private var registryHolder:LinearLayout?=null
     private var registryPanel:LocalRegistryPanel?=null
+    private var documentFlow:LocalDocumentFlow?=null
     private var registryInitializing=false
     private var savedCalendar:EncryptedPersonalCalendarStore?=null // serial worker only
     private var calendarPanel:PersonalCalendarPanel?=null
@@ -129,9 +133,11 @@ class PersonalActivity:Activity() {
         loadLocalMonitor()
         if(pendingQr!=null || pendingScanNotice!=null) completeScanReturn()
         else if(!scannerOpen && tab!=3) refresh()
+        documentFlow?.resume()
     }
     override fun onPause() {
         synchronized(gate){active=false;epoch++;monitorGeneration++}
+        documentFlow?.pause()
         closeLocalPanels()
         monitorSelection?.dismiss();monitorSelection=null
         monitorState=null;monitorRunning=false;monitorSaving=false;monitorMessage=null
@@ -145,6 +151,7 @@ class PersonalActivity:Activity() {
     }
     override fun onDestroy() {
         synchronized(gate){active=false;epoch++;monitorGeneration++}
+        documentFlow?.close();documentFlow=null
         closeLocalPanels()
         monitorSelection?.dismiss();monitorSelection=null
         pairingDialog?.dismiss();pairingDialog=null
@@ -246,6 +253,7 @@ class PersonalActivity:Activity() {
 
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==LocalDocumentFlow.REQUEST){documentFlow?.result(resultCode,data);return}
         if(requestCode!=PersonalQrScanActivity.REQUEST)return
         scannerOpen=false
         val code=if(resultCode==RESULT_OK)data?.getStringExtra(PersonalQrScanActivity.EXTRA_CODE) else null
@@ -516,14 +524,19 @@ class PersonalActivity:Activity() {
         if(registryInitializing)return
         registryInitializing=true
         try {
-            worker.execute {
+            registryDocumentWorker.execute {
                 val opened=runCatching{localRegistryStore(applicationContext)}
                 main.post {
                     registryInitializing=false
                     if(isDestroyed)return@post
                     opened.onSuccess{store->
-                        val controller=LocalRegistryController(store,worker){action->main.post{action()}}
-                        registryPanel=LocalRegistryPanel(this,controller,::registryPc)
+                        val controller=LocalRegistryController(store,registryDocumentWorker){action->main.post{action()}}
+                        val vault={localDocumentVault(applicationContext,store)}
+                        val docs=LocalDocumentController(vault,registryDocumentWorker){action->main.post{action()}}
+                        val flow=LocalDocumentFlow(this,docs,worker,{active->main.post{active()}},{desiredLocalScreen()==0})
+                        documentFlow=flow
+                        registryPanel=LocalRegistryPanel(this,controller,::registryPc,flow::open,
+                            {caseId->require(!vault().hasStoredEntries(caseId)){"Local documents block case deletion"}})
                     }
                     val target=registryHolder
                     if(desiredLocalScreen()==0 && target!=null){
@@ -572,7 +585,10 @@ class PersonalActivity:Activity() {
         if(localScreen>=0 && displayedLocalScreen==localScreen && localStatus!=null) {
             localStatus?.text=status();refreshLocalPanels();scheduleCopyExpiry();return
         }
-        if(displayedLocalScreen>=0)closeLocalPanels()
+        if(displayedLocalScreen>=0){
+            if(localScreen!=0)documentFlow?.close()
+            closeLocalPanels()
+        }
         val draft=if(isActive() && tab==2)codeInput?.text?.toString().orEmpty() else ""
         codeInput=null
         val root=vertical().apply { setBackgroundColor(canvas) }

@@ -138,3 +138,37 @@ internal fun localRegistryStore(context:Context):ru.danchenko.courtmonitor.core.
     return ru.danchenko.courtmonitor.core.EncryptedLocalCaseRegistryStore(
         AndroidPersonalStorage(context,cipher,"local-registry-v1","registry.bin",max),cipher)
 }
+
+/** The registry and documents share one process gate for the brief local-only
+ * mutations; Activity recreation cannot race a case deletion against document import. */
+internal val localRegistryDocumentGate=Any()
+private var documentVault:ru.danchenko.courtmonitor.core.LocalDocumentVault?=null
+
+/** Call only on the guarded serial disk worker. The key is deliberately distinct
+ * from pairing, snapshots, calendar and registry. Missing key with existing data
+ * fails closed instead of generating an unusable replacement key. */
+internal fun localDocumentVault(context:Context,registry:ru.danchenko.courtmonitor.core.EncryptedLocalCaseRegistryStore):ru.danchenko.courtmonitor.core.LocalDocumentVault =
+    synchronized(localRegistryDocumentGate) {
+        documentVault?.let{return@synchronized it}
+        val root=File(context.noBackupFilesDir,"local-documents-v1").toPath()
+        val noFollow=java.nio.file.LinkOption.NOFOLLOW_LINKS
+        if(!java.nio.file.Files.exists(root,noFollow))java.nio.file.Files.createDirectory(root)
+        if(!java.nio.file.Files.isDirectory(root,noFollow) || java.nio.file.Files.isSymbolicLink(root))
+            throw IOException("private document directory unavailable")
+        val alias="courtmonitor.local-documents.v1"
+        val keys=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        val key=if(keys.containsAlias(alias)) (keys.getKey(alias,null) as? SecretKey
+            ?:throw IOException("document key unavailable")) else {
+            if(java.nio.file.Files.newDirectoryStream(root).use{it.iterator().hasNext()})
+                throw IOException("existing document key unavailable")
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply{
+                init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true).build())
+            }.generateKey()
+        }
+        ru.danchenko.courtmonitor.core.LocalDocumentVault(root,key,
+            caseExists={registry.load()?.find(it)!=null},now={System.currentTimeMillis()/1000})
+            .also{documentVault=it}
+    }
