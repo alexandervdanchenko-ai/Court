@@ -1128,6 +1128,34 @@ def _load_fonts(files):
             _fonts_loaded.add(f)
 
 
+def _ensure_fusion_style(app):
+    """Do not reinstall an identical base style and repolish every live widget.
+
+    A Qt application stylesheet wraps the base style in QStyleSheetStyle; in
+    that case objectName() is empty. Only accept the unambiguous single Fusion
+    child, otherwise fall back to setStyle as before.
+    """
+    from PySide6.QtWidgets import QStyle
+    style = app.style()
+
+    def is_fusion(candidate):
+        return (candidate.objectName().casefold() == "fusion"
+                and candidate.metaObject().className() == "QFusionStyle")
+
+    if is_fusion(style):
+        return
+    if style.metaObject().className() == "QStyleSheetStyle":
+        bases = [child for child in style.children() if isinstance(child, QStyle)]
+        if len(bases) == 1 and is_fusion(bases[0]):
+            return
+    app.setStyle("Fusion")
+
+
+def _apply_font(app, font):
+    if app.font() != font:
+        app.setFont(font)
+
+
 def apply(app, name="brand"):
     """Применить оформление: ключ из ORDER (см. choices())."""
     global _current, _P
@@ -1142,14 +1170,14 @@ def apply(app, name="brand"):
                 _load_fonts(t["fonts"])
             except Exception:  # noqa: без своего шрифта остаётся Segoe UI
                 pass
-        app.setStyle("Fusion")
+        _ensure_fusion_style(app)
         fam = t.get("font", SEGOE).split(",")[0].strip().strip('"')
         f = QFont(fam); size = t.get("fs", "14px")
         if size.endswith("px"):
             f.setPixelSize(int(float(size[:-2])))
         else:
             f.setPointSizeF(float(size.rstrip("pt")))
-        app.setFont(f)
+        _apply_font(app, f)
         s = build_qss(name)
         try:
             im = _brand_images(name, _P)
@@ -1164,8 +1192,8 @@ def apply(app, name="brand"):
             s = _re.sub(r"image: url\(@SW[A-Z]+@\);", "", s)
         app.setStyleSheet(s)
     elif name == "xp":
-        app.setStyle("Fusion")
-        app.setFont(QFont(FONT, 8))
+        _ensure_fusion_style(app)
+        _apply_font(app, QFont(FONT, 8))
         try:
             im = _images()
             qss = XP_QSS.replace("@ARROW@", im["arrow"]).replace("@CHECK@", im["check"]).replace("@PART@", im["part"])
@@ -1175,4 +1203,4 @@ def apply(app, name="brand"):
         app.setStyleSheet(qss)
     else:
         app.setStyleSheet("")
-        app.setFont(QFont("Segoe UI", 10))
+        _apply_font(app, QFont("Segoe UI", 10))

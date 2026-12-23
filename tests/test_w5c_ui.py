@@ -552,4 +552,6 @@ def test_other_processes_classifies(monkeypatch):
              {"pid": 14, "name": "chrome.exe", "cmdline": ["chrome", "--mcp"]},
              {"pid": os.getpid(), "name": "CourtMonitor.exe", "cmdline": ["CourtMonitor.exe"]}]
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [types.SimpleNamespace(info=p) for p in procs])
+    # Synthetic PIDs can coincide with real parents inside a Linux test namespace.
+    monkeypatch.setattr(psutil, "Process", lambda pid: types.SimpleNamespace(parents=lambda: [], children=lambda **kw: []))
     assert sorted(datamove.other_processes()) == [(10, "mcp"), (11, "app"), (12, "mcp")]
