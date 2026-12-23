@@ -99,9 +99,10 @@ def select(tab, label, value, nth=0, heading=None, wait=6):
     """Выбор значения в раскрывающемся списке vue-select по подписи поля. Возвращает выбранный текст или ''."""
     _lib(tab)
     fld = f"__cm.field({json.dumps(label)}, {nth}, {json.dumps(heading)})"
-    if not tab.eval(f"!!{fld}"):
+    if not _norm(value) or not tab.eval(f"!!{fld}"):
         return ""
-    current = tab.eval(f"(() => {{ const s = {fld}.querySelector('.vs__selected'); return s ? s.textContent.trim() : ''; }})()")
+    current = tab.eval(f"(() => {{ const w = {fld}; if (!w) return ''; const all = w.querySelectorAll('.vs__selected');"
+                       " return all.length === 1 ? all[0].textContent.trim() : ''; })()")
     if current and _match(current, value):
         return current
     if not click_js(tab, f"{fld}.querySelector('.vs__dropdown-toggle')"):
@@ -121,9 +122,21 @@ def select(tab, label, value, nth=0, heading=None, wait=6):
     if idx < 0:
         tab.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
         return ""
-    click_js(tab, f"{fld}.querySelectorAll('li.vs__dropdown-option, ul[role=listbox] li')[{idx}]")
+    # A dynamic list can change between inspection and clicking. Resolve the
+    # exact reviewed label in the current DOM, and reject duplicates.
+    expected = opts[idx]
+    option = (f"(() => {{ const w = {fld}; if (!w) return null;"
+              " const all = Array.from(w.querySelectorAll('li.vs__dropdown-option, ul[role=listbox] li'));"
+              " const labels = all.map(li => li.textContent.replace(/\\s+/g, ' ').trim());"
+              f" if (JSON.stringify(labels) !== JSON.stringify({json.dumps(opts)})) return null;"
+              f" const hits = all.filter((li, i) => __cm.visible(li) && labels[i] === {json.dumps(expected)});"
+              " return hits.length === 1 ? hits[0] : null; })()")
+    if not click_js(tab, option):
+        return ""
     time.sleep(0.4)
-    return tab.eval(f"(() => {{ const s = {fld}.querySelector('.vs__selected'); return s ? s.textContent.trim() : ''; }})()") or ""
+    selected = tab.eval(f"(() => {{ const w = {fld}; if (!w) return ''; const all = w.querySelectorAll('.vs__selected');"
+                        " return all.length === 1 ? all[0].textContent.trim() : ''; })()") or ""
+    return selected if _match(selected, expected) else ""
 
 
 def _norm(s):
@@ -138,12 +151,14 @@ def _best(options, value):
     v = _norm(value)
     if not v:
         return -1
-    for test in (lambda o: o == v, lambda o: o.startswith(v), lambda o: v in o,
-                 lambda o: all(w in o for w in v.split())):
-        for i, o in enumerate(options):
-            if test(_norm(o)):
-                return i
-    return -1
+    normalized = [_norm(o) for o in options]
+    exact = [i for i, o in enumerate(normalized) if o == v]
+    if exact:
+        return exact[0] if len(exact) == 1 else -1
+    # Keep shortened historical labels only when they identify a single
+    # whole-word prefix. Never guess from substrings or token containment.
+    prefix = [i for i, o in enumerate(normalized) if o.startswith(v + " ")]
+    return prefix[0] if len(prefix) == 1 else -1
 
 
 def fill_text(tab, label, value, nth=0, heading=None):
@@ -256,11 +271,14 @@ def fill_access(port, data, url=ACCESS_ADD):
                 or not t.eval("!!document.querySelector('a[href*=\"/lk/logout\"]')"):
             raise RuntimeError("Вход в личный кабинет mos-gorsud.ru не выполнен — нажмите «Открыть личный кабинет».")
         time.sleep(1)
-        _step(rep, "суд", select(t, "Суд, в котором", data.get("court", "")), data.get("court"))
+        if not _required_choice(t, rep, "суд", "Суд, в котором", data.get("court")):
+            return rep
         time.sleep(0.8)
-        _step(rep, "производство", select(t, "Производство", data.get("process", "")), data.get("process"))
+        if not _required_choice(t, rep, "производство", "Производство", data.get("process")):
+            return rep
         _step(rep, "номер дела", fill_text(t, "Номер дела", data.get("number")), data.get("number"))
-        _step(rep, "статус участника", select(t, "Статус участника", data.get("status", "")), data.get("status"))
+        if not _required_choice(t, rep, "статус участника", "Статус участника", data.get("status")):
+            return rep
         files = with_pages([data["file"]] if data.get("file") else [], work_dir())
         if files:
             pages = data.get("pages") or pages_of(files[0])
@@ -296,9 +314,11 @@ def fill_document_step1(port, data, url=DOCS_ADD):
                 or not t.eval("!!document.querySelector('a[href*=\"/lk/logout\"]')"):
             raise RuntimeError("Вход в личный кабинет mos-gorsud.ru не выполнен — нажмите «Открыть личный кабинет».")
         time.sleep(1)
-        _step(rep, "суд", select(t, "Суд", data.get("court", "")), data.get("court"))
+        if not _required_choice(t, rep, "суд", "Суд", data.get("court")):
+            return rep
         time.sleep(0.8)
-        _step(rep, "производство", select(t, "Производство", data.get("process", "")), data.get("process"))
+        if not _required_choice(t, rep, "производство", "Производство", data.get("process")):
+            return rep
         if data.get("representative", True):
             _step(rep, "способ обращения «Я являюсь представителем»",
                   click_text(t, ".radiobox__button", "Я являюсь представителем"), "да")
@@ -312,8 +332,9 @@ def fill_document_step1(port, data, url=DOCS_ADD):
                 _step(rep, "диплом", attach(t, "Документ, подтверждающий", with_pages([data["diploma"]], work_dir()), nth=1)
                       or attach(t, "Документ об образовании", with_pages([data["diploma"]], work_dir())), "да")
         if data.get("last"):
-            _step(rep, "тип заявителя", select(t, "Тип субъекта", data.get("applicant_type") or "Физическое лицо",
-                                               heading="Заявители"), data.get("applicant_type") or "Физическое лицо")
+            if not _required_choice(t, rep, "тип заявителя", "Тип субъекта", data.get("applicant_type") or "Физическое лицо",
+                                    heading="Заявители"):
+                return rep
             time.sleep(0.5)
             for label, key in (("Фамилия", "last"), ("Имя", "first"), ("Отчество", "middle")):
                 if data.get(key):
@@ -352,8 +373,9 @@ def fill_applicant(port, data, url=DOCS_ADD):
                 or not t.eval("!!document.querySelector('a[href*=\"/lk/logout\"]')"):
             raise RuntimeError("Вход в личный кабинет mos-gorsud.ru не выполнен — нажмите «Открыть личный кабинет».")
         time.sleep(0.5)
-        _step(rep, "тип заявителя", select(t, "Тип субъекта", data.get("applicant_type") or "Физическое лицо",
-                                           heading="Заявители"), data.get("applicant_type"))
+        if not _required_choice(t, rep, "тип заявителя", "Тип субъекта", data.get("applicant_type") or "Физическое лицо",
+                                heading="Заявители"):
+            return rep
         time.sleep(0.5)
         names = ((("Наименование", "org_name"),) if data.get("org_name") and not data.get("last") else
                  (("Фамилия", "last"), ("Имя", "first"), ("Отчество", "middle")))
@@ -384,8 +406,9 @@ def fill_document_step2(port, data, url=DOCS_ADD):
         _lib(t)
         if not t.eval("Array.from(document.querySelectorAll('h2')).some(h => __cm.visible(h) && /Электронный документ/.test(h.textContent))"):
             raise RuntimeError("Откройте в окне браузера шаг «Электронный документ» формы «Подать документ».")
-        _step(rep, "тип документа", select(t, "Тип документа", data.get("doc_type", ""), heading="Электронный документ"),
-              data.get("doc_type"))
+        if not _required_choice(t, rep, "тип документа", "Тип документа", data.get("doc_type"),
+                                heading="Электронный документ"):
+            return rep
         time.sleep(0.8)
         main = with_pages([data["main"]] if data.get("main") else [], work_dir())
         if main:
@@ -417,6 +440,18 @@ def _handoff(t):
         handoff(t, "подача документа в mos-gorsud.ru", url="")
     except Exception:  # noqa - отметка не ставится: закрытие удержит распознавание заполненной формы
         pass
+
+
+def _required_choice(t, rep, name, label, value, **kwargs):
+    """Stop dependent draft actions when a critical choice is not confirmed."""
+    selected = select(t, label, value or "", **kwargs)
+    if selected:
+        _step(rep, name, True, value)
+        return True
+    rep.append(f"!{name}: выбор не подтверждён; подготовка остановлена. Проверьте форму вручную.")
+    t.call("Page.bringToFront")
+    _handoff(t)
+    return False
 
 
 def _step(rep, name, ok, value):
