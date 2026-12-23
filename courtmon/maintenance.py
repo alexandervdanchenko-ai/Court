@@ -9,6 +9,8 @@ import re
 import os
 import uuid
 import sqlite3
+import json
+import tempfile
 from pathlib import Path
 
 SETTING = "commercial_maintenance_owner"
@@ -173,3 +175,105 @@ def require(path, token):
             raise MaintenanceBusy("Работа ещё не остановлена.")
     finally:
         conn.close()
+
+
+# A commercial restore request is authorized by the exact maintenance switch
+# which created it, not by an old path-only marker or an unrelated update.
+RESTORE_OWNER = "restore_pending.owner.json"
+
+
+def _restore_files():
+    from . import backup
+    from .paths import app_dir
+    root = app_dir()
+    return root / backup.MARKER, root / RESTORE_OWNER
+
+
+def _read_restore_text(path):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        return raw.decode("utf-8") if len(raw) <= 65536 else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def _restore_record(owner):
+    try:
+        value = json.loads(_read_restore_text(owner) or "")
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(value, dict) or set(value) != {"token", "source"}
+            or not isinstance(value["token"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["token"])
+            or not isinstance(value["source"], str) or not value["source"]):
+        return None
+    return value
+
+
+def stage_restore(path, source, token):
+    """Only the drained maintenance worker can publish a commercial restore."""
+    from . import backup
+    require(path, token)
+    marker, owner = _restore_files()
+    normalized = str(Path(source).resolve())
+    backup.request_restore(Path(normalized))
+    fd, tmp = None, None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".restore-owner-", dir=owner.parent)
+        with os.fdopen(fd, "wb") as stream:
+            fd = None
+            stream.write(json.dumps({"token": token, "source": normalized}, ensure_ascii=False).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, owner)
+    except BaseException:
+        # Never leave a newly published path-only request after owner write
+        # failed. If cleanup itself fails, startup still refuses its authority.
+        try:
+            if _read_restore_text(marker) == normalized:
+                marker.unlink()
+        except OSError:
+            pass
+        raise
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def authorized_restore_record(path):
+    """Return exact authorized owner record before clearing the old gate."""
+    marker, owner = _restore_files()
+    record = _restore_record(owner)
+    if record is None or _read_restore_text(marker) != record["source"]:
+        return None
+    try:
+        require(path, record["token"])
+    except (MaintenanceBusy, OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+    return record
+
+
+def retire_restore_owner(record):
+    """After one startup attempt, discard only its local owner proof."""
+    _, owner = _restore_files()
+    try:
+        if _restore_record(owner) == record:
+            owner.unlink()
+    except OSError:
+        pass
+
+
+def cancel_restore_request(source, token):
+    """Failed successor launch cancels only this exact, not-yet-started request."""
+    marker, owner = _restore_files()
+    record = {"token": token, "source": str(Path(source).resolve())}
+    if _restore_record(owner) != record or _read_restore_text(marker) != record["source"]:
+        return False
+    try:
+        marker.unlink()
+        owner.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True

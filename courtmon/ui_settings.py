@@ -1267,7 +1267,36 @@ class SettingsTab(QWidget):
         if QMessageBox.question(self, "Восстановление базы",
                                 f"Восстановить базу из копии «{Path(path).name}»?\n\nВсе изменения после создания этой копии "
                                 "будут утеряны (текущая база предварительно сохранится в копию «перед восстановлением»). "
+                                "Документы в папках дел и отдельный календарь эта копия не восстанавливает. "
                                 "Программа перезапустится.") != QMessageBox.Yes:
+            return
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from . import commercial_install, layout, maintenance, selfproc
+            from .paths import launcher_path
+            from .ui_maintenance import begin
+            source, database_path = Path(path).resolve(), self.db.path
+            owner = []
+
+            def action(token):
+                maintenance.stage_restore(database_path, source, token)
+                owner.append(token)
+
+            def launch():
+                try:
+                    commercial_install.verify_active_history(layout.version_root())
+                    selfproc.spawn([str(launcher_path()), "--restart"])
+                except Exception:
+                    if owner:
+                        maintenance.cancel_restore_request(source, owner[0])
+                    raise
+
+            if not begin(self.window(), action,
+                         lambda error: QMessageBox.warning(self, "Восстановление", error),
+                         launch=launch):
+                QMessageBox.information(self, "Восстановление",
+                                        "Завершите фоновые операции и закройте другие окна, затем повторите. "
+                                        "Заявка на восстановление не создана.")
             return
         backup.request_restore(Path(path))
         self.window().restart_app()

@@ -204,6 +204,46 @@ SMOKE_SECONDS = 5
 _COMMERCIAL_GUI_LOCK = None   # keep through process teardown
 
 
+def _recover_commercial_startup(path):
+    """Exclusive GUI owner only: prove restore authority, recover gate first."""
+    from courtmon import backup, maintenance, updater
+    marker = app_dir() / backup.MARKER
+
+    def in_progress():
+        if not marker.exists():
+            return False
+        with marker.open("rb") as stream:
+            return stream.read(len(b"IN_PROGRESS")) == b"IN_PROGRESS"
+
+    if in_progress():
+        raise maintenance.MaintenanceBusy("Прежнее восстановление базы не завершено.")
+    authorized = None
+    if maintenance.pending_path(path):
+        if updater.is_frozen():
+            from courtmon import commercial_install, layout
+            commercial_install.verify_active_history(layout.version_root())
+        # This checks the exact token and source before recover_gui_path
+        # removes the gate. The backup layer then independently proves
+        # exclusive database access; never restore over still-active work.
+        if marker.exists():
+            authorized = maintenance.authorized_restore_record(path)
+        maintenance.recover_gui_path(path)
+    if not marker.exists():
+        return ""
+    if not authorized:
+        return ("Восстановление не выполнено: заявка не связана с подтверждённым завершением программы. "
+                "Текущая база сохранена. Повторите восстановление в настройках.")
+    try:
+        restored = backup.apply_pending_restore(expected_source=authorized["source"])
+    finally:
+        maintenance.retire_restore_owner(authorized)
+    if in_progress():
+        raise maintenance.MaintenanceBusy("Восстановление базы не завершено.")
+    if marker.exists():
+        restored += " Для новой попытки снова подтвердите восстановление в настройках."
+    return restored
+
+
 def main():
     global _COMMERCIAL_GUI_LOCK
     # --smoke-exit: проверочный запуск окна (задание Packaging, замеры): окно закрывается через 5 с после показа;
@@ -278,19 +318,16 @@ def main():
     from courtmon.preload import preload
     preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
-    restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
+    restored = ""
     if commercial() and not smoke:
-        from courtmon import maintenance, updater
         try:
-            if maintenance.pending_path(db_path()):
-                if updater.is_frozen():
-                    from courtmon import commercial_install, layout
-                    commercial_install.verify_active_history(layout.version_root())
-                maintenance.recover_gui_path(db_path())
+            restored = _recover_commercial_startup(db_path())
         except Exception:
-            QMessageBox.warning(None, "CourtMonitor", "Не удалось подтвердить безопасное завершение предыдущей версии. "
-                                "Данные не изменяйте; обратитесь в поддержку.")
+            QMessageBox.warning(None, "CourtMonitor", "Не удалось подтвердить безопасное завершение предыдущей версии "
+                                "или восстановления базы. Данные не изменяйте; обратитесь в поддержку.")
             return 2
+    elif not smoke:
+        restored = backup.apply_pending_restore()  # legacy: до открытия базы
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
