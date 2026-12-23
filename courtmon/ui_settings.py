@@ -308,7 +308,7 @@ class SettingsTab(QWidget):
         self.mobile_gist.setChecked(db.get_setting("mobile_gist_enabled", "0") == "1")
         f11.addRow("", self.mobile_gist)
         self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
-        self.mobile_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен календаря)")
+        self.mobile_token.setPlaceholderText("отдельный токен iPhone: «gist» или Account permissions → Gists (не токен обновлений, календаря или Pages)")
         f11.addRow("Токен для iPhone:", self.mobile_token)
         self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
         f11.addRow("Состояние:", self.sync_info)
