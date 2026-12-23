@@ -156,6 +156,15 @@ def validate_install_identity(state,root,*,uninstalled=False):
             _windows_path(row["location"]),_windows_path(row["uninstall"].strip('"')))
 
 
+def verify_commercial_icon(version_directory):
+    # The PE icon is selected at build time; Qt also requires the exact ICO
+    # as a runtime data file in the PyInstaller version's signed file tree.
+    expected=(ROOT/"assets/app_commercial.ico").read_bytes()
+    actual=version_directory/"_internal"/"assets"/"app_commercial.ico"
+    if not actual.is_file() or actual.read_bytes()!=expected:
+        raise RuntimeError("Installed runtime commercial ICO is missing or differs from the approved asset")
+
+
 def main(argv=None):
     if not __debug__:
         raise RuntimeError("Smoke assertions must be enabled")
@@ -202,6 +211,7 @@ def main(argv=None):
     install_identity=validate_install_identity(read_install_identity(commercial),commercial)
     assert (commercial / "current").read_text().strip() == pointer
     verify_installed(commercial / "versions" / vid, verified)
+    verify_commercial_icon(commercial / "versions" / vid)
     assert sentinel.read_text() == "unchanged"
     assert not os.path.lexists(stable_docs), "Test installer created stable data directory"
     assert (commercial / "CourtMonitor.exe").read_bytes() == (ROOT / "dist/launcher/CourtMonitor.exe").read_bytes()
@@ -246,12 +256,14 @@ def main(argv=None):
         assert commercial_install.activate(staged,commercial,vid,current_build,checks)==next_vid
         assert commercial_install.verify_active_history(commercial)==next_vid
         assert layout.read_pointer(commercial)==next_vid
+        verify_commercial_icon(commercial / "versions" / next_vid)
         assert validate_install_identity(read_install_identity(commercial),commercial)==install_identity
         run(sys.executable, ROOT/"tools/packaging/commercial_ci_smoke.py",commercial/"CourtMonitor.exe","--timeout","180","--expect-license-lock","--window",timeout=800)
         maintenance.require(db_path(), token)
         assert commercial_install.rollback(commercial,checks,expected=(next_vid,vid))==(next_vid,vid)
         assert commercial_install.verify_active_history(commercial)==vid
         assert layout.read_pointer(commercial)==vid
+        verify_commercial_icon(commercial / "versions" / vid)
         assert validate_install_identity(read_install_identity(commercial),commercial)==install_identity
         maintenance.recover_gui_path(db_path())
         assert not maintenance.pending_path(db_path())

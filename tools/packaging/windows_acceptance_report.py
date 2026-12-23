@@ -91,6 +91,9 @@ REQUIRED = {
                        "test_explicit_start_requires_successful_setup",
                        "test_install_verifies_checksum_and_replaces_old_bundle"),
     "test_resources": ("test_browser_closed_only_if_ours", "test_economy_default"),
+    "test_w2d_icons": ("test_app_icon_pixel_identical",
+                       "test_commercial_icon_uses_exact_ico_and_preserves_unread_badge",
+                       "test_commercial_icon_missing_asset_never_falls_back_to_personal"),
 }
 
 

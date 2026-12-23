@@ -90,7 +90,7 @@ jobs:
           call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
           mkdir dist\launcher
           cd launcher
-          rc /nologo /fo ..\dist\launcher\launcher.res launcher.rc || exit /b 1
+          rc /nologo /d CM_COMMERCIAL /fo ..\dist\launcher\launcher.res launcher.rc || exit /b 1
           cl /nologo /O1 /GS- /W4 /WX /DCM_COMMERCIAL /Fe:..\dist\launcher\CourtMonitor.exe /Fo:..\dist\launcher\ launcher.c ..\dist\launcher\launcher.res /link /SUBSYSTEM:WINDOWS /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
           cl /nologo /O1 /GS- /Fe:..\dist\launcher\probe.exe /Fo:..\dist\launcher\ probe.c /link /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
           cd ..
@@ -106,7 +106,7 @@ jobs:
         run: |
           set -e
           VID="${{ steps.ver.outputs.vid }}"
-          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets" --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
           python tools/packaging/check_secrets.py --artifact "dist/onedir/CourtMonitor-$VID"
           python tools/packaging/make_package.py --onedir "dist/onedir/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --out dist/package
 
@@ -133,7 +133,7 @@ jobs:
           python -m courtmon.author "$NEXT"
           VID=$(python -c "from courtmon import layout; print(layout.vid_for('${{ steps.ver.outputs.ver }}', $NEXT))")
           echo "NEXT_VID=$VID" >> "$GITHUB_ENV"
-          pyinstaller --noconfirm --onedir --windowed --distpath dist/next --workpath build/next --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/next --workpath build/next --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets" --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
           python tools/packaging/check_secrets.py --artifact "dist/next/CourtMonitor-$VID"
           python tools/packaging/make_package.py --onedir "dist/next/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build "$NEXT" --out dist/next-package
           python tools/packaging/sign_update_manifest.py --private-key "$RUNNER_TEMP/synthetic-update-private.pem" --license-public-key synthetic-public.pem --manifest-url https://updates.example.invalid/latest.json --exe "dist/next/CourtMonitor-$VID/CourtMonitor-$VID.exe" --exe-url https://updates.example.invalid/app.exe --package dist/next-package/CourtMonitor-win64.zip --package-url https://updates.example.invalid/app.zip --version "${{ steps.ver.outputs.ver }}" --build "$NEXT" --output dist/next-package/synthetic-manifest.json

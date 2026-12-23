@@ -303,3 +303,37 @@ def test_commercial_russian_display_name_preserves_technical_scope(monkeypatch):
     assert scope.run_value()=="CourtMonitor"
     assert "<b>Мониторинг судебных дел</b> (CourtMonitor)" in author.about_html("0.69.3")
     assert label not in author.version_info("0.69.3",211)
+
+
+def test_commercial_icon_assets_selected_in_all_packaging_paths():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/commercial-audit-test.yml").read_text(encoding="utf-8")
+    personal = (root / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    installer = (root / "installer/CourtMonitor.iss").read_text(encoding="utf-8-sig")
+    resource = (root / "launcher/launcher.rc").read_text(encoding="utf-8-sig")
+    local = (root / "docs/COMMERCIAL_WINDOWS_VM_CHECKLIST.md").read_text(encoding="utf-8")
+    assert workflow.count('--icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets"') == 2
+    assert "rc /nologo /d CM_COMMERCIAL" in workflow and "rc /nologo /d CM_COMMERCIAL" in local
+    assert '--icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets"' in local
+    assert '#ifdef CommercialBuild\nSetupIconFile=..\\assets\\app_commercial.ico\n#else\nSetupIconFile=..\\assets\\app.ico\n#endif' in installer
+    assert '#ifdef CM_COMMERCIAL\n1 ICON "..\\\\assets\\\\app_commercial.ico"\n#else\n1 ICON "..\\\\assets\\\\app.ico"\n#endif' in resource
+    assert "--icon assets/app.ico" in personal and "app_commercial.ico" not in personal
+
+
+def test_installed_commercial_icon_requires_exact_asset_bytes(tmp_path, monkeypatch):
+    from tools.packaging import commercial_ci_check as pkg
+    monkeypatch.setattr(pkg, "ROOT", tmp_path)
+    source = tmp_path / "assets" / "app_commercial.ico"
+    source.parent.mkdir()
+    source.write_bytes(b"synthetic-icon")
+    version = tmp_path / "version"
+    target = version / "_internal" / "assets" / "app_commercial.ico"
+    with pytest.raises(RuntimeError, match="ICO"):
+        pkg.verify_commercial_icon(version)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"wrong-brand")
+    with pytest.raises(RuntimeError, match="ICO"):
+        pkg.verify_commercial_icon(version)
+    target.write_bytes(source.read_bytes())
+    pkg.verify_commercial_icon(version)

@@ -2,7 +2,11 @@
 // Собирается из папки launcher: rc /nologo /fo launcher.res launcher.rc
 #include <winver.h>
 
+#ifdef CM_COMMERCIAL
+1 ICON "..\\assets\\app_commercial.ico"
+#else
 1 ICON "..\\assets\\app.ico"
+#endif
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,0,0,0

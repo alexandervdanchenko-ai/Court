@@ -88,7 +88,11 @@ CloseApplications=no
 RestartApplications=no
 OutputDir=..\installer_out
 OutputBaseFilename={#MySetupName}
+#ifdef CommercialBuild
+SetupIconFile=..\assets\app_commercial.ico
+#else
 SetupIconFile=..\assets\app.ico
+#endif
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 Compression=lzma2
