@@ -90,4 +90,26 @@ class PublicCourtMonitorTest {
         assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,PublicCourtMonitor.check(c,
             transport=transport(html().replace("Московский городской суд","Другой районный суд")),now=now).status)
     }
+    @Test fun unicodeCourtWordBoundarySkipsJudgeBreadcrumb() {
+        val body=html().replace("<ul class=\"breadcrumb\">","<ul class=\"breadcrumb\"><li>Судья</li>")
+        val r=PublicCourtMonitor.check(c,transport=transport(body),now=now)
+        assertEquals(PublicCourtStatus.VERIFIED,r.status)
+        // A look-alike word must not establish the court identity.
+        val fake=html().replace("Московский городской суд","Московский городской судья")
+        assertEquals(PublicCourtStatus.PARTIAL,PublicCourtMonitor.check(c,transport=transport(fake),now=now).status)
+    }
+    @Test fun missingSelectedUidDoesNotImplicitlyBindPublicCardUid() {
+        val unbound=c.copy(uid=null)
+        val first=PublicCourtMonitor.check(unbound,transport=transport(html()),now=now)
+        assertEquals(PublicCourtStatus.VERIFIED,first.status)
+        assertNull(first.observation!!.uid)
+        val repeat=PublicCourtMonitor.check(unbound,first.observation,transport(html()),now+10)
+        assertEquals(PublicCourtStatus.UNCHANGED,repeat.status)
+        assertNull(repeat.observation!!.uid)
+        // When PC explicitly selected a UID, mismatching cards still fail.
+        val known=PublicCourtMonitor.check(c,transport=transport(html()),now=now).observation!!
+        val wrong=PublicCourtMonitor.check(c,known,transport(html(u="77RS0002-01-2026-000001-01")),now+1)
+        assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,wrong.status)
+        assertEquals(known,wrong.observation)
+    }
 }

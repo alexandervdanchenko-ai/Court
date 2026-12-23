@@ -143,5 +143,18 @@ class StableLanSourceTests(unittest.TestCase):
         self.assertIsNone(validate_public_uid("ФИО"))
         self.assertEqual(validate_public_uid("50RS0021-01-2025-011157-08"),"50RS0021-01-2025-011157-08")
 
+    def test_sudrf_cartoteka_numeric_and_private_host_parity(self):
+        base="https://synthetic.mo.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=17"
+        for x in ("0","1","5","2800001","2450001"):
+            for key in ("new","_new"):
+                u=base+"&"+key+"="+x+"&_hideJudge=1"
+                self.assertEqual(validate_public_case_url(u),u)
+        for u in (base+"&new=5&_new=0",base+"&new=-1",base+"&new=12345678901",
+                  base+"&_hideJudge=2",base+"&captchaid=secret",base+"&case_id=18",
+                  base.replace("synthetic.mo.sudrf.ru","ej.sudrf.ru"),
+                  base.replace("synthetic.mo.sudrf.ru","private.ej.sudrf.ru")):
+            self.assertIsNone(validate_public_case_url(u))
+        self.assertEqual(validate_public_case_url(base.replace("https://synthetic.mo.sudrf.ru","HTTPS://SYNTHETIC.MO.SUDRF.RU")),base)
+
 if __name__=="__main__":unittest.main()
 

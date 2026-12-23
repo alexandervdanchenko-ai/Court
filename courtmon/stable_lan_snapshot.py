@@ -26,6 +26,7 @@ _UID=re.compile(r"[0-9]{2}[A-Z]{2}[0-9]{4}-[0-9]{2}-[0-9]{4}-[0-9]{6}-[0-9]{2}\Z
 _UUID=r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _DNS=r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _SUDRF_HOST=re.compile(r"(?:"+_DNS+r"\.)+sudrf\.ru\Z")
+_SUDRF_private_hosts={"ej","ej2","lk","login","auth","esia","ejustice","cabinet"}
 _MOS_PATH=re.compile(r"/(?:mgs|(?:rs|ms)/[a-z0-9-]{1,64})/services/cases/[a-z0-9-]{1,64}/details/"+_UUID+r"\Z")
 _KAD_PATH=re.compile(r"/Card/"+_UUID+r"\Z")
 _VS_PATH=re.compile(r"/lk/practice/claims/(?:"+_UUID+r"|[0-9]{1,20}(?:-[0-9]{1,20}){0,3})\Z")
@@ -56,7 +57,8 @@ def validate_public_case_url(value):
         allowed=not p.query and bool(_MOS_PATH.fullmatch(p.path))
     elif host in ("vsrf.ru","www.vsrf.ru"):
         allowed=not p.query and bool(_VS_PATH.fullmatch(p.path))
-    elif _SUDRF_HOST.fullmatch(host) and p.path=="/modules.php":
+    elif (_SUDRF_HOST.fullmatch(host) and not (_SUDRF_private_hosts & set(host.removesuffix(".sudrf.ru").split(".")))
+          and p.path=="/modules.php"):
         try:
             pairs=parse_qsl(p.query,keep_blank_values=True,strict_parsing=True,max_num_fields=12)
         except ValueError:
@@ -76,7 +78,9 @@ def validate_public_case_url(value):
                 valid=bool(re.fullmatch(_UUID,val) or validate_public_uid(val))
             elif key in ("delo_id","_deloId","srv_num"):
                 valid=bool(re.fullmatch(r"[0-9]{1,10}",val)) and int(val)>0
-            elif key in ("new","_new","_hideJudge"):
+            elif key in ("new","_new"):
+                valid=bool(re.fullmatch(r"[0-9]{1,10}",val))
+            elif key=="_hideJudge":
                 valid=val in ("0","1")
             else:
                 valid=False

@@ -10,17 +10,19 @@ object PublicMonitorLink {
     private val slug="[a-z0-9-]{1,64}"
     private val mgPath=Regex("(?:(?:/(?:rs|ms)/$slug)|/mgs)/services/cases/$slug/details/("+uuid.pattern+")")
     private val dnsLabel=Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    private val privateCourtHosts=setOf("ej","ej2","lk","login","auth","esia","ejustice","cabinet")
     fun validRef(raw:String?)=raw!=null && refPattern.matches(raw)
     fun validUid(raw:String?)=raw==null || uidPattern.matches(raw)
     fun safeUrl(raw:String?):String? {
-        if(raw==null || raw.length !in 1..512 || raw.any{it.code !in 33..126 || it=='%' || it=='\\'})return null
+        if(raw==null || raw.length !in 1..512 || raw.any{it.code !in 33..126 || it=='%' || it=='\\' || it=='#' || it=='@'})return null
         return try{
             val u=URI(raw)
-            val host=u.host ?: return null
+            val rawHost=u.host ?: return null
+            val host=rawHost.lowercase(java.util.Locale.ROOT)
             val path=u.rawPath ?: return null
             val query=u.rawQuery
-            if (u.scheme!="https" || u.userInfo!=null || u.port!=-1 || u.fragment!=null ||
-                u.rawAuthority!=host || host!=host.lowercase())return null
+            if (!u.scheme.equals("https",ignoreCase=true) || u.userInfo!=null || u.port!=-1 || u.fragment!=null ||
+                u.rawAuthority?.lowercase(java.util.Locale.ROOT)!=host)return null
             val allowed=when {
                 host=="kad.arbitr.ru" -> query==null && path.startsWith("/Card/") && uuid.matches(path.removePrefix("/Card/"))
                 host in setOf("mos-gorsud.ru","www.mos-gorsud.ru") -> query==null && mgPath.matches(path)
@@ -29,17 +31,19 @@ object PublicMonitorLink {
                     query==null && path.startsWith("/lk/practice/claims/") &&
                         (uuid.matches(id) || Regex("[0-9]{1,20}(?:-[0-9]{1,20}){0,3}").matches(id))
                 }
-                host.endsWith(".sudrf.ru") && host.removeSuffix(".sudrf.ru").split('.').all{dnsLabel.matches(it)} ->
+                host.endsWith(".sudrf.ru") && host.removeSuffix(".sudrf.ru").split('.').all{dnsLabel.matches(it)&&it !in privateCourtHosts} ->
                     path=="/modules.php" && sudrfQuery(query)
                 else -> false
             }
-            raw.takeIf{allowed}
+            if(allowed)"https://"+host+path+(query?.let{"?"+it}?:"") else null
         }catch(_:Exception){null}
     }
     private fun sudrfQuery(raw:String?):Boolean {
         if(raw==null)return false
         val values=mutableMapOf<String,String>()
-        for(field in raw.split('&')){
+        val fields=raw.split('&')
+        if(fields.size !in 3..12)return false
+        for(field in fields){
             val parts=field.split('=',limit=2)
             if(parts.size!=2 || parts[0].isEmpty() || parts[1].isEmpty() || values.put(parts[0],parts[1])!=null)return false
         }
@@ -52,7 +56,8 @@ object PublicMonitorLink {
             "case_id" -> Regex("[0-9]{1,20}").matches(v) && v.any{it!='0'}
             "case_uid","_uid" -> uuid.matches(v) || uidPattern.matches(v)
             "delo_id","_deloId","srv_num" -> Regex("[0-9]{1,10}").matches(v) && v.any{it!='0'}
-            "new","_new","_hideJudge" -> v in setOf("0","1")
+            "new","_new" -> Regex("[0-9]{1,10}").matches(v)
+            "_hideJudge" -> v in setOf("0","1")
             else -> false
         }}
     }
