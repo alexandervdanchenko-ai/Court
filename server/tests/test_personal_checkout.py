@@ -86,3 +86,59 @@ def test_checkout_requires_configured_https_and_rejects_foreign_redirect(tmp_pat
     response = c.post("/api/account/checkout", json=body, headers=auth)
     assert response.status_code == 502 and "evil.invalid" not in response.get_data(as_text=True)
     assert calls[0]["save_payment_method"] is True
+
+
+def test_checkout_caps_new_orders_and_provider_replay(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOOKASSA_SHOP_ID", "shop")
+    monkeypatch.setenv("YOOKASSA_SECRET_KEY", "synthetic")
+    calls, sent = [], []
+    def create(data, shop, secret, key):
+        calls.append(key)
+        return {"id":"p-"+key, "recipient":{"account_id":shop}, "metadata":data["metadata"],
+                "amount":data["amount"], "status":"pending", "paid":False,
+                "confirmation":{"confirmation_url":"https://yookassa.ru/checkout/test"}}
+    app = create_app(tmp_path/"test.db", account_mailer=lambda *args: sent.append(args),
+                     yookassa_create=create, public_base_url="https://license.example.invalid")
+    c, svc = app.test_client(), app.config["ACCOUNTS"]
+    _register((c,svc,sent,None))
+    _register((c,svc,sent,None), "other@example.invalid")
+    auth = _auth(_login(c).get_json()["token"])
+    other = _auth(_login(c,"other@example.invalid").get_json()["token"])
+    path = "/api/account/checkout"
+    ids = [str(uuid.uuid4()) for _ in range(6)]
+    for key in ids[:5]:
+        assert c.post(path,json={"order_id":key},headers=auth).status_code == 200
+    assert c.post(path,json={"order_id":ids[5]},headers=auth).status_code == 429
+    for _ in range(7):
+        assert c.post(path,json={"order_id":ids[0]},headers=auth).status_code == 200
+    assert c.post(path,json={"order_id":ids[0]},headers=auth).status_code == 429
+    assert len(calls) == 12
+    assert c.post(path,json={"order_id":ids[5]},headers=other).status_code == 200
+
+
+def test_new_order_limit_serialized_between_workers(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from admincenter.storage import Storage, CheckoutRateLimit
+    sent = []
+    app = create_app(tmp_path/"test.db",account_mailer=lambda *a: sent.append(a))
+    c, svc = app.test_client(), app.config["ACCOUNTS"]
+    _register((c,svc,sent,None))
+    firm = svc.db.execute("SELECT firm_id FROM personal_accounts").fetchone()[0]
+    for _ in range(4):
+        svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","999.00",30,personal_limit=True)
+    barrier = Barrier(2)
+    def create():
+        st = Storage(tmp_path/"test.db")
+        try:
+            barrier.wait(timeout=10)
+            try:
+                st.create_payment_order(str(uuid.uuid4()),firm,"shop","999.00",30,personal_limit=True)
+                return "created"
+            except CheckoutRateLimit:
+                return "limited"
+        finally:
+            st.conn.close()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a,b = pool.submit(create),pool.submit(create)
+        assert sorted([a.result(timeout=15),b.result(timeout=15)]) == ["created","limited"]

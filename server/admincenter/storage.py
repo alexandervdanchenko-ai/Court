@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS payment_orders (
     created_at TEXT NOT NULL,
     UNIQUE(provider, provider_payment_id)
 );
+CREATE INDEX IF NOT EXISTS idx_orders_firm_mode_created ON payment_orders(firm_id,mode,created_at);
 CREATE TABLE IF NOT EXISTS renew_payments (
     firm_id      INTEGER NOT NULL REFERENCES firms(id),
     period_end   TEXT NOT NULL,                 -- paid_until, для которого создан автоплатёж
@@ -166,6 +167,10 @@ def generate_key(length: int = 60) -> str:
 def valid_key_format(key: str) -> bool:
     k = (key or "").strip()
     return len(k) >= 50 and any(c.islower() for c in k) and any(c.isupper() for c in k)
+
+
+class CheckoutRateLimit(ValueError):
+    """Too many new personal checkout orders."""
 
 
 class Storage:
@@ -513,7 +518,8 @@ class Storage:
         return dict(row) if row else None
 
     def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
-                             mode="manual", save_method=False, method_fingerprint="", now=None):
+                             mode="manual", save_method=False, method_fingerprint="", now=None,
+                             personal_limit=False):
         """Сохранить неизменяемые условия до запроса к платёжной системе."""
         try:
             price = Decimal(str(amount))
@@ -527,10 +533,21 @@ class Storage:
                   int(period_days), mode, int(bool(save_method)), str(method_fingerprint))
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            moment = now or _utcnow()
+            if personal_limit and not self.payment_order(order_id):
+                if mode != "manual" or not self.is_personal_firm(firm_id):
+                    raise ValueError("Личный заказ недоступен.")
+                # Проверка и INSERT в одной write-транзакции, также между
+                # WSGI workers. Повтор существующего ID не создаёт новый заказ.
+                count = self.conn.execute(
+                    "SELECT COUNT(*) FROM payment_orders WHERE firm_id=? AND mode='manual' AND created_at>=?",
+                    (firm_id, _iso(moment - timedelta(hours=1)))).fetchone()[0]
+                if count >= 5:
+                    raise CheckoutRateLimit("Слишком много новых заказов.")
             self.conn.execute(
                 "INSERT OR IGNORE INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,"
                 "period_days,mode,save_method,method_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (order_id, *fields, _iso(now or _utcnow())))
+                (order_id, *fields, _iso(moment)))
             order = self.payment_order(order_id)
             if not order or tuple(order[k] for k in ("firm_id","provider","shop_id","amount","currency",
                                                       "period_days","mode","save_method","method_fingerprint")) != fields:

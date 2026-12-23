@@ -140,17 +140,20 @@ def test_create_payment_adapter_uses_basic_auth_timeout_and_idempotence(monkeypa
     calls = []
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
         def json(self):
             return {"id": "pay-1", "confirmation": {"confirmation_url": "https://yookassa.test/pay"}}
 
-    def fake_post(url, json, auth, headers, timeout):
+    def fake_post(session, method, url, json, auth, headers, timeout, allow_redirects):
+        assert method == "POST" and session.trust_env is False and allow_redirects is False
         calls.append((url, json, auth, headers, timeout))
         return Response()
 
-    monkeypatch.setattr("admincenter.yookassa.requests.post", fake_post)
+    monkeypatch.setattr("admincenter.yookassa.requests.Session.request", fake_post)
     payload = {"amount": {"value": "1990.00", "currency": "RUB"}}
     result = create_payment(payload, "shop-1", "secret-1", "idem-1")
     assert result["id"] == "pay-1"

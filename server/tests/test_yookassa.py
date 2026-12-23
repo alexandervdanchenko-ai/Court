@@ -141,17 +141,20 @@ def test_yookassa_default_fetch_uses_basic_auth_and_timeout(monkeypatch):
     calls = []
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
         def json(self):
             return {"id": "pay/1", "status": "succeeded"}
 
-    def fake_get(url, auth, timeout):
+    def fake_get(session, method, url, auth, timeout, allow_redirects):
+        assert method == "GET" and session.trust_env is False and allow_redirects is False
         calls.append((url, auth, timeout))
         return Response()
 
-    monkeypatch.setattr("admincenter.yookassa.requests.get", fake_get)
+    monkeypatch.setattr("admincenter.yookassa.requests.Session.request", fake_get)
     assert fetch_payment("pay/1", "shop-1", "secret-1")["id"] == "pay/1"
     assert calls == [("https://api.yookassa.ru/v3/payments/pay%2F1", ("shop-1", "secret-1"), 12)]
 
@@ -255,3 +258,23 @@ def test_yookassa_replayed_event_does_not_replace_newer_payment_method(env, api_
     assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
     assert st.firm(firm_id)["saved_payment_method_id"] == "new-method"
     assert st.firm(firm_id)["renew_fail_count"] == 1
+
+
+def test_provider_redirect_is_rejected_without_second_request(monkeypatch):
+    from admincenter.yookassa import create_payment, fetch_payment, YooKassaFetchError
+    calls = []
+    class Redirect:
+        status_code = 307
+        def json(self):
+            pytest.fail("redirect body must not be used")
+    def fake(session,method,url,**kwargs):
+        assert session.trust_env is False
+        assert kwargs["allow_redirects"] is False
+        calls.append((method,url))
+        return Redirect()
+    monkeypatch.setattr("admincenter.yookassa.requests.Session.request",fake)
+    with pytest.raises(YooKassaFetchError):
+        fetch_payment("synthetic","shop","secret")
+    with pytest.raises(YooKassaFetchError):
+        create_payment({},"shop","secret","key")
+    assert len(calls) == 2
