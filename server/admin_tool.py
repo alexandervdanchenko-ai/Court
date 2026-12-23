@@ -90,7 +90,10 @@ def cmd_autorenew(args):
     st = _store()
     if not st.firm(args.firm_id):
         sys.exit(f"Фирма id={args.firm_id} не найдена")
-    st.set_auto_renew(args.firm_id, args.value == "on")
+    try:
+        st.set_auto_renew(args.firm_id, args.value == "on")
+    except ValueError as ex:
+        sys.exit(str(ex))
     firm = st.firm(args.firm_id)
     print(f"Автопродление фирмы id={args.firm_id}: {'включено' if firm['auto_renew'] else 'отключено'}; "
           f"способ оплаты: {'сохранён' if firm['saved_payment_method_id'] else 'не сохранён'}")

@@ -5,6 +5,7 @@
 к фирме и считается рабочим местом - их число ограничено тарифом.
 """
 import json
+import hashlib
 import secrets
 import sqlite3
 import string
@@ -92,6 +93,17 @@ CREATE TABLE IF NOT EXISTS payment_review_holds (
     resolution_note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_payment_review_firm ON payment_review_holds(firm_id,resolved_at);
+CREATE TABLE IF NOT EXISTS personal_renew_consents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    firm_id INTEGER NOT NULL REFERENCES firms(id),
+    amount TEXT NOT NULL,
+    period_days INTEGER NOT NULL,
+    method_fingerprint TEXT NOT NULL,
+    agreed_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_active_renew_consent
+    ON personal_renew_consents(firm_id) WHERE revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS renew_payments (
     firm_id      INTEGER NOT NULL REFERENCES firms(id),
     period_end   TEXT NOT NULL,                 -- paid_until, для которого создан автоплатёж
@@ -258,8 +270,76 @@ class Storage:
         self.conn.execute("UPDATE firms SET lock_mode = ? WHERE id = ?", (lock_mode, firm_id))
         self.conn.commit()
 
+    def _revoke_personal_consent_locked(self, firm_id, now):
+        self.conn.execute("UPDATE personal_renew_consents SET revoked_at=? WHERE firm_id=? AND revoked_at IS NULL",
+                          (_iso(now), firm_id))
+
+    @staticmethod
+    def _renew_terms(firm):
+        tariff = json.loads(firm["tariff"])
+        amount = Decimal(str(tariff.get("price")))
+        period = int(tariff.get("period_days", 30))
+        if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")) or period <= 0:
+            raise ValueError("Некорректный тариф.")
+        method = firm.get("saved_payment_method_id")
+        fingerprint = hashlib.sha256(method.encode("utf-8")).hexdigest() if method else ""
+        return f"{amount:.2f}", period, fingerprint
+
+    def personal_renew_authorized(self, firm, amount, period, fingerprint):
+        """Read against current method, price and explicit personal consent."""
+        if not firm or not firm["auto_renew"] or firm["status"] != "active" or self.payment_review_pending(firm["id"]):
+            return False
+        try:
+            if self._renew_terms(firm) != (amount, period, fingerprint) or not fingerprint:
+                return False
+        except (ValueError, TypeError, InvalidOperation):
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM personal_renew_consents WHERE firm_id=? AND amount=? AND period_days=? "
+            "AND method_fingerprint=? AND revoked_at IS NULL",
+            (firm["id"], amount, period, fingerprint)).fetchone()
+        return row is not None
+
+    def set_personal_auto_renew(self, firm_id, enabled, amount=None, period=None, paid_until=None, now=None):
+        """Only authenticated personal-account route can grant consent.
+        Quote and saved method are bound atomically to the consent record.
+        """
+        moment = now or _utcnow()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            firm = self.firm(firm_id)
+            if not firm or not self.is_personal_firm(firm_id):
+                raise ValueError("Личный аккаунт не найден.")
+            if enabled:
+                terms = self._renew_terms(firm)
+                paid = self._parse(firm["paid_until"])
+                if (firm["status"] != "active" or self.payment_review_pending(firm_id)
+                        or not paid or paid <= moment or not terms[2]):
+                    raise ValueError("Сначала оплатите активную подписку и сохраните способ оплаты.")
+                if (amount, period) != terms[:2] or paid_until != paid.replace(tzinfo=timezone.utc).isoformat():
+                    raise ValueError("Условия подписки изменились. Обновите личный кабинет.")
+                if not self.personal_renew_authorized(firm, *terms):
+                    self._revoke_personal_consent_locked(firm_id, moment)
+                    self.conn.execute(
+                        "INSERT INTO personal_renew_consents(firm_id,amount,period_days,method_fingerprint,agreed_at) "
+                        "VALUES(?,?,?,?,?)", (firm_id,*terms,_iso(moment)))
+                    self.conn.execute("UPDATE firms SET auto_renew=1,renew_fail_count=0,last_renew_error=NULL,"
+                                      "last_renew_attempt=NULL,auto_renew_disabled_at=NULL WHERE id=?", (firm_id,))
+            else:
+                self._revoke_personal_consent_locked(firm_id, moment)
+                self.conn.execute("UPDATE firms SET auto_renew=0,auto_renew_disabled_at=? WHERE id=?",
+                                  (_iso(moment),firm_id))
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+
     def set_auto_renew(self, firm_id, enabled, by_user=False, now=None):
-        """Изменить согласие на автопродление; повторное включение сбрасывает dunning-паузу."""
+        """Legacy administration cannot opt a personal account into recurring charges."""
+        if self.is_personal_firm(firm_id):
+            if enabled:
+                raise ValueError("Включить автопродление может только владелец личного аккаунта.")
+            return self.set_personal_auto_renew(firm_id, False, now=now)
         disabled_at = _iso(now or _utcnow()) if by_user and not enabled else None
         if enabled:
             self.conn.execute(
@@ -297,27 +377,60 @@ class Storage:
             (firm_id, period_end)).fetchone()
         return dict(row) if row else None
 
-    def begin_renew_payment(self, firm_id, period_end, idempotence_key, now=None):
-        """Атомарно занять период; pending/succeeded/creating запрещают второй запрос."""
-        moment = _iso(now or _utcnow())
-        existing = self.renew_payment(firm_id, period_end)
-        if existing:
-            if existing["status"] != "failed":
+    def renew_admission_valid(self, firm_id, period_end, amount, period_days, fingerprint, now, order_id=None):
+        firm = self.firm(firm_id)
+        if (not firm or firm["status"] != "active" or not firm["auto_renew"]
+                or firm["paid_until"] != period_end or self.payment_review_pending(firm_id)):
+            return False
+        try:
+            if self._renew_terms(firm) != (amount,period_days,fingerprint) or not fingerprint:
                 return False
-            cur = self.conn.execute(
-                "UPDATE renew_payments SET payment_id = NULL, idempotence_key = ?, status = 'creating', "
-                "updated_at = ? WHERE firm_id = ? AND period_end = ? AND status = 'failed'",
-                (idempotence_key, moment, firm_id, period_end))
-        else:
-            cur = self.conn.execute(
-                "INSERT OR IGNORE INTO renew_payments"
-                "(firm_id, period_end, payment_id, idempotence_key, status, created_at, updated_at) "
-                "VALUES (?,?,NULL,?,'creating',?,?)",
-                (firm_id, period_end, idempotence_key, moment, moment))
-        if cur.rowcount == 1:
-            self.conn.execute("UPDATE firms SET last_renew_attempt = ? WHERE id = ?", (moment, firm_id))
-        self.conn.commit()
-        return cur.rowcount == 1
+        except (ValueError, TypeError, InvalidOperation):
+            return False
+        if self.is_personal_firm(firm_id):
+            paid = self._parse(period_end)
+            if not (paid and paid <= now and self.personal_renew_authorized(firm,amount,period_days,fingerprint)):
+                return False
+            # Any other uncredited, not authoritatively canceled/refunded order
+            # can still settle. Don't create a competing auto-charge.
+            unsettled = self.conn.execute(
+                "SELECT 1 FROM payment_orders WHERE firm_id=? AND order_id!=? AND credited_until IS NULL "
+                "AND (provider_status IS NULL OR provider_status NOT IN ('canceled')) AND refunded_amount='0.00' LIMIT 1",
+                (firm_id, order_id or "")).fetchone()
+            return unsettled is None
+        return True
+
+    def begin_renew_payment(self, firm_id, period_end, idempotence_key, now=None, terms=None):
+        """Reserve an attempt under current authorization and paid deadline, across workers."""
+        now = now or _utcnow()
+        moment = _iso(now)
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if terms is None or not self.renew_admission_valid(firm_id, period_end, *terms, now, idempotence_key):
+                self.conn.commit()
+                return False
+            existing = self.renew_payment(firm_id, period_end)
+            if existing:
+                if existing["status"] != "failed":
+                    self.conn.commit()
+                    return False
+                cur = self.conn.execute(
+                    "UPDATE renew_payments SET payment_id = NULL, idempotence_key = ?, status = 'creating', "
+                    "updated_at = ? WHERE firm_id = ? AND period_end = ? AND status = 'failed'",
+                    (idempotence_key, moment, firm_id, period_end))
+            else:
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO renew_payments"
+                    "(firm_id, period_end, payment_id, idempotence_key, status, created_at, updated_at) "
+                    "VALUES (?,?,NULL,?,'creating',?,?)",
+                    (firm_id, period_end, idempotence_key, moment, moment))
+            if cur.rowcount == 1:
+                self.conn.execute("UPDATE firms SET last_renew_attempt = ? WHERE id = ?", (moment, firm_id))
+            self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     def finish_renew_payment(self, firm_id, period_end, status, payment_id=None, now=None):
         self.conn.execute(
@@ -700,6 +813,11 @@ class Storage:
                     method = payment.get("payment_method")
                     method_id = (str(method["id"]) if order["save_method"] and isinstance(method, dict)
                                  and method.get("saved") is True and method.get("id") else None)
+                    if method_id and self.is_personal_firm(order["firm_id"]):
+                        old_method = self.firm(order["firm_id"])["saved_payment_method_id"]
+                        if old_method != method_id:
+                            self._revoke_personal_consent_locked(order["firm_id"], _utcnow())
+                            self.conn.execute("UPDATE firms SET auto_renew=0 WHERE id=?", (order["firm_id"],))
                     self.conn.execute(
                         "UPDATE firms SET saved_payment_method_id=COALESCE(?,saved_payment_method_id), "
                         "renew_fail_count=0,last_renew_error=NULL WHERE id=?",
