@@ -220,6 +220,8 @@ def _staff():
 
 
 def cmd_staff_create(args):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("Запустите команду в защищённом интерактивном терминале.")
     import getpass
     import sqlite3
     password = getpass.getpass("Пароль сотрудника: ")
@@ -227,10 +229,12 @@ def cmd_staff_create(args):
     if password != repeat:
         sys.exit("Пароли не совпадают.")
     try:
-        _staff().create_staff(args.email,password,args.role)
+        seed = _staff().create_staff(args.email,password,args.role)
     except (ValueError,sqlite3.IntegrityError):
         sys.exit("Некорректные данные или сотрудник уже существует.")
-    print("Сотрудник создан.")
+    print("Сотрудник создан. Добавьте этот одноразово отображаемый секрет TOTP в приложение-аутентификатор:")
+    print(seed)
+    print("Не записывайте секрет в логи или переписку.")
 
 
 def cmd_staff_password(args):
@@ -244,6 +248,18 @@ def cmd_staff_password(args):
     except ValueError:
         sys.exit("Некорректный пароль или сотрудник не найден.")
     print("Пароль изменён, прежние сессии отозваны.")
+
+
+def cmd_staff_mfa_reset(args):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("Запустите команду в защищённом интерактивном терминале.")
+    try:
+        seed = _staff().reset_staff_mfa(args.email)
+    except ValueError:
+        sys.exit("Сотрудник не найден или ключ защиты второго фактора не настроен.")
+    print("Старый второй фактор и сессии отозваны. Введите новый секрет TOTP в приложение-аутентификатор:")
+    print(seed)
+    print("Не записывайте секрет в логи или переписку.")
 
 
 def cmd_staff_disable(args):
@@ -329,6 +345,8 @@ def main():
     s.set_defaults(func=cmd_staff_create)
     s = sub.add_parser("staff-password", help="сменить пароль сотрудника и отозвать сессии")
     s.add_argument("email"); s.set_defaults(func=cmd_staff_password)
+    s = sub.add_parser("staff-mfa-reset", help="сменить второй фактор сотрудника и завершить сессии")
+    s.add_argument("email"); s.set_defaults(func=cmd_staff_mfa_reset)
     s = sub.add_parser("staff-disable", help="отозвать доступ сотрудника и его сессии")
     s.add_argument("email"); s.set_defaults(func=cmd_staff_disable)
 

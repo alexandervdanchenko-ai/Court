@@ -26,8 +26,8 @@ async function task(work){
 if(!csrf){
   get("login").addEventListener("submit",e=>{
     e.preventDefault();task(async()=>{
-      try{await api("login",{email:get("email").value,password:get("password").value});location.replace("/staff");}
-      finally{get("password").value="";}
+      try{await api("login",{email:get("email").value,password:get("password").value,otp:get("otp").value});location.replace("/staff");}
+      finally{get("password").value="";get("otp").value="";}
     });
   });
 }else{

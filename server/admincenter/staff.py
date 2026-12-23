@@ -12,12 +12,14 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from .accounts import AuthError, normalize_email, _password
 from .web_auth import trusted_origin
 from .storage import _iso
+from .staff_mfa import cipher_from_env,new_seed,matching_step
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS staff_users (
     id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','support')),
-    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+    totp_secret TEXT, last_totp_step INTEGER NOT NULL DEFAULT -1
 );
 CREATE TABLE IF NOT EXISTS staff_sessions (
     token_hash TEXT PRIMARY KEY, staff_id INTEGER NOT NULL REFERENCES staff_users(id),
@@ -66,6 +68,18 @@ class Staff:
         self.accounts=accounts
         self.reports=reports
         self.db.executescript(SCHEMA)
+        self.mfa=cipher_from_env(os.environ.get("STAFF_MFA_FERNET_KEY"))
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            cols={r[1] for r in self.db.execute("PRAGMA table_info(staff_users)")}
+            if "totp_secret" not in cols:
+                self.db.execute("ALTER TABLE staff_users ADD COLUMN totp_secret TEXT")
+            if "last_totp_step" not in cols:
+                self.db.execute("ALTER TABLE staff_users ADD COLUMN last_totp_step INTEGER NOT NULL DEFAULT -1")
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
 
     @property
     def db(self):
@@ -81,8 +95,10 @@ class Staff:
         if role not in ("owner","support"):
             raise ValueError("Недопустимая роль.")
         hashed=generate_password_hash(password,method="scrypt")
-        self.db.execute("INSERT INTO staff_users(email,password_hash,role) VALUES(?,?,?)",(email,hashed,role))
+        seed,encrypted=new_seed(self.mfa)
+        self.db.execute("INSERT INTO staff_users(email,password_hash,role,totp_secret) VALUES(?,?,?,?)",(email,hashed,role,encrypted))
         self.db.commit()
+        return seed
 
     def reset_staff_password(self,email,password):
         email=normalize_email(email)
@@ -96,6 +112,23 @@ class Staff:
             self.db.execute("UPDATE staff_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE staff_id=?",
                             (self.now(),row["id"]))
             self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def reset_staff_mfa(self,email):
+        email=normalize_email(email)
+        seed,encrypted=new_seed(self.mfa)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row=self.db.execute("SELECT id FROM staff_users WHERE email=?",(email,)).fetchone()
+            if not row:
+                raise ValueError("Сотрудник не найден.")
+            self.db.execute("UPDATE staff_users SET totp_secret=?,last_totp_step=-1 WHERE id=?",(encrypted,row["id"]))
+            self.db.execute("UPDATE staff_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE staff_id=?",
+                            (self.now(),row["id"]))
+            self.db.commit()
+            return seed
         except BaseException:
             self.db.rollback()
             raise
@@ -115,7 +148,7 @@ class Staff:
             self.db.rollback()
             raise
 
-    def login(self,email,password,ip):
+    def login(self,email,password,otp,ip):
         if not self.accounts._reserve("staff:ip:"+ip,30):
             return None,True
         try:
@@ -132,13 +165,22 @@ class Staff:
             valid=False
         if not row or not valid or not row["enabled"]:
             return None,False
+        if matching_step(self.mfa,row["totp_secret"],otp,self.now()) is None:
+            return None,False
         raw=secrets.token_urlsafe(32)
         self.db.execute("BEGIN IMMEDIATE")
         try:
             fresh=self.db.execute("SELECT * FROM staff_users WHERE id=?",(row["id"],)).fetchone()
-            if not fresh or not fresh["enabled"] or fresh["password_hash"]!=hashed:
+            if (not fresh or not fresh["enabled"] or fresh["password_hash"]!=hashed
+                    or fresh["totp_secret"]!=row["totp_secret"]):
                 self.db.commit()
                 return None,False
+            step=matching_step(self.mfa,fresh["totp_secret"],otp,self.now())
+            if step is None or step<=fresh["last_totp_step"]:
+                self.db.commit()
+                return None,False
+            # Single-use code across all WSGI workers, atomically with session issuance.
+            self.db.execute("UPDATE staff_users SET last_totp_step=? WHERE id=?",(step,row["id"]))
             self.db.execute("DELETE FROM staff_sessions WHERE expires_at<=?",(self.now(),))
             self.db.execute("INSERT INTO staff_sessions(token_hash,staff_id,expires_at) VALUES(?,?,?)",
                             (digest(raw),row["id"],self.now()+TTL))
@@ -274,7 +316,7 @@ def register_staff(app,accounts,reports):
 
     @app.before_request
     def staff_surface_gate():
-        if (request.path=="/staff" or request.path.startswith("/api/staff/")) and not app.config["STAFF_DASHBOARD_ENABLED"]:
+        if (request.path=="/staff" or request.path.startswith("/api/staff/")) and (not app.config["STAFF_DASHBOARD_ENABLED"] or staff.mfa is None):
             return jsonify({"error":"Панель не включена."}),404,{"Cache-Control":"no-store"}
 
 
@@ -300,11 +342,11 @@ def register_staff(app,accounts,reports):
         if not trusted_origin(app.config["PUBLIC_BASE_URL"]) or not request.is_json:
             return fail("Недопустимый источник.",403)
         data=body()
-        raw,throttle=staff.login(data.get("email"),data.get("password"),request.remote_addr or "unknown")
+        raw,throttle=staff.login(data.get("email"),data.get("password"),data.get("otp"),request.remote_addr or "unknown")
         if throttle:
             return fail("Слишком много попыток. Повторите позже.",429)
         if not raw:
-            return fail("Неверная почта или пароль.",401)
+            return fail("Неверные данные входа или код.",401)
         old=cookie_token()
         if old:
             staff.logout(old)
