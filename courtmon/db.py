@@ -1052,12 +1052,14 @@ class Database:
         return self.conn.execute("SELECT * FROM events WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
 
     def update_event(self, event_id, ev):
+        """Обновление не должно удалять прежнее событие при конфликте отпечатка."""
         import sqlite3 as _s
         try:
-            self.conn.execute("UPDATE events SET result = ?, fingerprint = ?, removed = 0, place = ? WHERE id = ?",
-                              (self.ev_details(ev), ev.fingerprint(), ev.place or None, event_id))
+            cur = self.conn.execute("UPDATE events SET result = ?, fingerprint = ?, removed = 0, place = ? WHERE id = ?",
+                                    (self.ev_details(ev), ev.fingerprint(), ev.place or None, event_id))
+            return cur.rowcount > 0
         except _s.IntegrityError:
-            self.conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            return False
 
     def set_event_removed(self, event_id, removed=1):
         self.conn.execute("UPDATE events SET removed = ? WHERE id = ?", (removed, event_id))

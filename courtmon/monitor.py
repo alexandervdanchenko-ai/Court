@@ -666,17 +666,44 @@ def _noise_result(v):
 
 
 def _sync_events(db, cid, card, first_load, changes, partial=False):
-    """Сравнение движения дела на сайте с сохранённым: новые, изменённые и удалённые с сайта события."""
+    """Сравнение движения дела: сначала резервируем неизменившиеся события, затем реальные изменения."""
     stored = {}
     for r in db.all_events(cid):
         stored.setdefault(r["ekey"] or f"{r['name']}|{r['event_date']}|{r['event_time']}", []).append(r)
-    seen_ids = set()
-    added = 0
+
+    # В events уникальна пара (case_id, fingerprint). Повтор одной строки сайта не должен
+    # вытеснять другое сохранённое событие с той же датой/названием. Если сайт показал
+    # несколько вариантов деталей одного отпечатка, сохраняем прежний точный вариант,
+    # когда он среди них есть; иначе берём первый, не меняя запись несколько раз.
+    incoming = {}
     for ev in card.events:
         key = f"{ev.name}|{ev.date}|{ev.time}"
-        cands = [r for r in stored.get(key, []) if r["id"] not in seen_ids]
-        details = db.ev_details(ev)
-        if not cands:
+        details, fingerprint = db.ev_details(ev), ev.fingerprint()
+        exact = any(r["fingerprint"] == fingerprint and (r["result"] or "") == details
+                    for r in stored.get(key, ()))
+        if fingerprint not in incoming or exact:
+            incoming[fingerprint] = (ev, key, details)
+
+    seen_ids, matched = set(), {}
+    # Отпечаток (результат/основание) — первичная идентичность. Второй проход поддерживает
+    # прежние записи с иным отпечатком, если детали совпадают. Лишь после этого допустимо
+    # сопоставлять оставшиеся события по дате/времени/названию как изменённые.
+    for mode in ("fingerprint", "details", "remaining"):
+        for fingerprint, (ev, key, details) in incoming.items():
+            if fingerprint in matched:
+                continue
+            cands = (r for r in stored.get(key, ()) if r["id"] not in seen_ids)
+            row = next((r for r in cands if (
+                r["fingerprint"] == fingerprint if mode == "fingerprint" else
+                (r["result"] or "") == details if mode == "details" else True)), None)
+            if row is not None:
+                matched[fingerprint] = row
+                seen_ids.add(row["id"])
+
+    added = 0
+    for fingerprint, (ev, key, details) in incoming.items():
+        r = matched.get(fingerprint)
+        if r is None:
             if db.add_event(cid, ev):
                 added += 1
                 if not first_load:
@@ -684,42 +711,38 @@ def _sync_events(db, cid, card, first_load, changes, partial=False):
                         else KIND_APPEAL if ev.name.startswith("Обжалование") else KIND_EVENT_NEW
                     changes.append((kind, _ev_text(ev)))
             continue
-        same = next((r for r in cands if (r["result"] or "") == details), None)
-        r = same or cands[0]
-        seen_ids.add(r["id"])
         if "missing_since" in r.keys() and r["missing_since"]:
             # при прошлой проверке события на сайте не было, теперь оно снова есть — временный сбой сайта
             db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
         if r["removed"]:
             db.set_event_removed(r["id"], 0)
             changes.append((KIND_EVENT_NEW, "Событие снова опубликовано на сайте: " + _ev_text(ev)))
-        if same is None:
+        if (r["result"] or "") != details:
             old = r["result"] or "без результата"
-            db.update_event(r["id"], ev)
+            if not db.update_event(r["id"], ev):
+                _log.warning("Неоднозначный отпечаток события: прежняя запись сохранена")
+                continue
             if _noise_result(r["result"]) and _noise_result(details):
                 continue        # «публикация запрещена» ↔ «без результата»: сайт меняет отметку туда и обратно
             changes.append((KIND_EVENT_CHANGED, f"{ev.name} {ev.date} {ev.time}".strip()
                             + f": было «{old}», стало «{details or 'без результата'}»"))
     # события, исчезнувшие с сайта
     if card.events and not partial:     # пустое движение или неполная страница — скорее сбой, чем удаление
-        for rows in stored.values():
+        incoming_keys = {key for _ev, key, _details in incoming.values()}
+        for key, rows in stored.items():
             for r in rows:
-                if r["id"] not in seen_ids and not r["removed"]:
-                    key_found = any(f"{e.name}|{e.date}|{e.time}" == r["ekey"] for e in card.events)
-                    if key_found and r["ekey"] in stored and len(stored[r["ekey"]]) > 1:
+                if r["id"] not in seen_ids and not r["removed"] and key not in incoming_keys:
+                    # сайт суда (особенно mos-gorsud.ru) временно скрывает события и публикует их снова:
+                    # удалённым событие считается, только если его нет на сайте две проверки подряд
+                    if "missing_since" in r.keys() and not r["missing_since"]:
+                        db.conn.execute("UPDATE events SET missing_since = ? WHERE id = ?",
+                                        (datetime.now().strftime("%Y-%m-%d %H:%M"), r["id"]))
                         continue
-                    if not key_found:
-                        # сайт суда (особенно mos-gorsud.ru) временно скрывает события и публикует их снова:
-                        # удалённым событие считается, только если его нет на сайте две проверки подряд
-                        if "missing_since" in r.keys() and not r["missing_since"]:
-                            db.conn.execute("UPDATE events SET missing_since = ? WHERE id = ?",
-                                            (datetime.now().strftime("%Y-%m-%d %H:%M"), r["id"]))
-                            continue
-                        db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
-                        db.set_event_removed(r["id"], 1)
-                        changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
-                                                           f"{r['event_time'] or ''}".strip()
-                                        + (f" ({r['result']})" if r["result"] else "")))
+                    db.conn.execute("UPDATE events SET missing_since = NULL WHERE id = ?", (r["id"],))
+                    db.set_event_removed(r["id"], 1)
+                    changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
+                                                   f"{r['event_time'] or ''}".strip()
+                                    + (f" ({r['result']})" if r["result"] else "")))
     db.commit()
     return added
 
@@ -1085,17 +1108,31 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
               and (not (e.result or "").strip() or re.match(r"назнач", e.result.strip(), re.I))]
     future = sorted([x for x in future if x[0] and x[0] >= now], key=lambda x: x[0])
     new_hearing = future[0][0].strftime("%Y-%m-%d %H:%M") if future else (c["next_hearing"] if is_high and partial else None)
-    fields["next_hearing"] = new_hearing
     old_hearing = c["next_hearing"]
+    old_future = old_hearing and old_hearing >= now.strftime("%Y-%m-%d %H:%M")
+    old_closed = bool(old_future and any(
+        HEARING_RE.search(e.name) and (e.result or "").strip()
+        and not re.match(r"назнач", e.result.strip(), re.I)
+        and (_dt(e.date, e.time) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing
+        for e in card.events))
+    if old_future and not old_closed and (not new_hearing or old_hearing < new_hearing):
+        # Неполная карточка либо одно временное исчезновение строки — не отмена заседания.
+        # Не теряем ближайшую ранее подтверждённую дату до явного результата или двух
+        # полных проверок без этой строки; новая более ранняя дата остаётся видимой.
+        missing_once = not partial and any(
+            r["missing_since"] and not r["removed"] and HEARING_RE.search(r["name"] or "")
+            and (_dt(r["event_date"], r["event_time"]) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing
+            for r in db.all_events(cid) if "missing_since" in r.keys())
+        if partial or missing_once:
+            new_hearing = old_hearing
+    fields["next_hearing"] = new_hearing
+    has_future = bool(new_hearing and new_hearing >= now.strftime("%Y-%m-%d %H:%M"))
     if not first_load and old_hearing != new_hearing:
-        old_future = old_hearing and old_hearing >= now.strftime("%Y-%m-%d %H:%M")
         if old_future and new_hearing:
             changes.append((KIND_HEARING_DATE, f"Изменилась дата ближайшего заседания: было {_fmt_dt(old_hearing)}, "
                                                f"стало {_fmt_dt(new_hearing)}"))
-        elif old_future and not new_hearing and any(
-                HEARING_RE.search(e.name) and (e.result or "").strip()
-                and (_dt(e.date, e.time) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing for e in card.events):
-            pass   # заседание прошло: результат уже отражён как «Изменено событие»
+        elif old_future and not new_hearing and old_closed:
+            pass   # заседание прошло или снято: результат уже отражён как «Изменено событие»
         elif old_future and not new_hearing:
             changes.append((KIND_HEARING_DATE, f"Заседание {_fmt_dt(old_hearing)} больше не значится назначенным "
                                                "(снято или перенесено без новой даты)"))
@@ -1116,7 +1153,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         if SUSPEND_RE.search(txt):
             new_state = "Приостановлено"
         elif (res or any(FINAL_RE.search(e.result or "") for e in card.events)) \
-                and not future:
+                and not has_future:
             new_state = "Рассмотрено"
         elif c["state"] == "Приостановлено" and re.search(r"возобновлен", txt, re.I):
             new_state = "В производстве"
@@ -1128,7 +1165,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     saved[0] = len(changes)             # сведения дела и снимок карточки записаны
     if not first_load:
         try:
-            note = no_hearing_note(db, db.case(cid), card.events, bool(future))
+            note = no_hearing_note(db, db.case(cid), card.events, has_future)
             if note:
                 changes.append((KIND_NO_HEARING, note))
         except Exception:  # noqa — напоминание не должно мешать проверке дела
