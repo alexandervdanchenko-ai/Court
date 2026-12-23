@@ -554,6 +554,9 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
     from .personal_checkout import register_personal_checkout
     register_personal_checkout(app, app.config["ACCOUNTS"], _payment_details)
 
+    from .support_reports import register_support_reports
+    register_support_reports(app, app.config["ACCOUNTS"])
+
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
     from .relay import register_relay
     register_relay(app, app.config["STORE"])
