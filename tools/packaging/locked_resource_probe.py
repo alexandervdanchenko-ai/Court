@@ -68,15 +68,18 @@ def _same_process(identity):
     return None
 
 
-def sample_tree(roots):
+def sample_tree(roots, *, metrics=True):
+    """Roots are verified PID + creation-time identities, not arbitrary reused PIDs."""
     rows={}
-    for mode,pid in roots.items():
-        p=psutil.Process(pid)
+    for mode,identity in roots.items():
+        p=_same_process(identity)
+        if p is None:
+            raise RuntimeError("Owned MCP launcher exited during resource measurement")
         members=[p,*p.children(recursive=True)]
         for proc in members:
             try:
                 ident=_identity(proc)
-                m=resources.proc_metrics(proc,uss=True,light=True)
+                m=resources.proc_metrics(proc,uss=True,light=True) if metrics else {}
                 name=proc.name().lower()
             except (psutil.NoSuchProcess,psutil.ZombieProcess):
                 continue
@@ -87,6 +90,33 @@ def sample_tree(roots):
                                  m[k] for k in ("cpu_user","cpu_system") if m.get(k) is not None
                              ) if m.get("cpu_user") is not None and m.get("cpu_system") is not None else None}
     return rows
+
+
+def observe(roots, tracked, seen_forbidden):
+    rows=sample_tree(roots,metrics=False)
+    tracked.update(rows)
+    seen_forbidden.update(forbidden_children(rows))
+    return rows
+
+
+def observe_idle(roots, before, tracked, seen_forbidden, idle_seconds,
+                 *, interval=.25):
+    """Lightweight name/identity polling; short-lived children between polls may still escape."""
+    deadline=time.monotonic()+idle_seconds
+    expected=set(before)
+    stable=True
+    count=0
+    peak=len(before)
+    while True:
+        rows=observe(roots,tracked,seen_forbidden)
+        stable=stable and set(rows)==expected
+        peak=max(peak,len(rows))
+        count+=1
+        left=deadline-time.monotonic()
+        if left<=0:
+            return {"idle_identity_stable":stable,"idle_observations":count,
+                    "peak_observed_process_count":peak}
+        time.sleep(min(interval,left))
 
 
 def private_working_sets(pids):
@@ -156,6 +186,8 @@ def blocked_start(s,mode):
 def probe(exe,idle_seconds):
     sessions={}
     tracked=set()
+    seen_forbidden=set()
+    roots={}
     report={"scope":"LOCKED synthetic commercial MCP only; not active 10min/24h acceptance",
             "idle_seconds_requested":idle_seconds}
     with contextlib.ExitStack() as stack:
@@ -164,24 +196,34 @@ def probe(exe,idle_seconds):
                 home=stack.enter_context(tempfile.TemporaryDirectory(prefix="cm-locked-resource-"))
                 s=Session([str(exe),mode],home,60)
                 sessions[mode]=s
-                # Track even if handshake fails; only descendants of this test launcher.
-                tracked.update(sample_tree({mode:s.proc.pid}))
+                # Track even if handshake fails; only descendants of verified test launchers.
+                root=_identity(psutil.Process(s.proc.pid))
+                roots[mode]=root
+                tracked.add(root)
+                observe(roots,tracked,seen_forbidden)
                 blocked_start(s,mode)
-            roots={mode:s.proc.pid for mode,s in sessions.items()}
+                observe(roots,tracked,seen_forbidden)
             t0=time.monotonic()
             before=sample_tree(roots);tracked.update(before)
+            seen_forbidden.update(forbidden_children(before))
             add_private_working_sets(before)
-            time.sleep(idle_seconds)
+            report.update(observe_idle(roots,before,tracked,seen_forbidden,idle_seconds))
             after=sample_tree(roots);tracked.update(after)
             elapsed=time.monotonic()-t0
+            seen_forbidden.update(forbidden_children(after))
+            report["idle_identity_stable"] = report["idle_identity_stable"] and set(before)==set(after)
             add_private_working_sets(after)
             report.update({"idle_seconds_actual":round(elapsed,3),"before":summarize(before),"after":summarize(after),
                            "modes":{mode:summarize({k:r for k,r in after.items() if r["mode"]==mode}) for mode in MODES},
                            "cpu_percent_machine":cpu_percent(before,after,elapsed),
-                           "forbidden_children":sorted(set(forbidden_children(before)+forbidden_children(after)))})
-            for s in sessions.values():
+                           "forbidden_children":sorted(seen_forbidden),
+                           "distinct_observed_processes":len(tracked)})
+            for mode,s in sessions.items():
+                observe({mode:roots[mode]},tracked,seen_forbidden)
                 if s.close()!=0:
                     raise RuntimeError("Locked MCP did not exit cleanly")
+            report["forbidden_children"]=sorted(seen_forbidden)
+            report["distinct_observed_processes"]=len(tracked)
             deadline=time.monotonic()+5
             survivors=[identity for identity in tracked if _same_process(identity) is not None]
             while survivors and time.monotonic()<deadline:
@@ -190,10 +232,17 @@ def probe(exe,idle_seconds):
             report["owned_processes_remaining"]=len(survivors)
             report["passed"]=(not survivors and not report["forbidden_children"]
                               and all(m["process_count"]>0 for m in report["modes"].values())
+                              and report["idle_identity_stable"]
+                              and report["cpu_percent_machine"] is not None
+                              and report["before"]["private_bytes"] is not None
                               and report["after"]["private_bytes"] is not None)
         finally:
+            cleanup_errors=0
             for s in sessions.values():
-                s.kill()
+                try:
+                    s.kill()
+                except Exception:
+                    cleanup_errors+=1  # still attempt every other owned session
             # If a captured descendant outlives its parent, clean only a verified
             # identity from this exact test process tree. Never kill by name.
             for identity in tracked:
@@ -202,7 +251,10 @@ def probe(exe,idle_seconds):
                     if p is not None:
                         p.kill()
                 except (psutil.Error,RuntimeError):
-                    pass  # do not kill an identity that could not be verified
+                    cleanup_errors+=1  # do not kill an identity that could not be verified
+            if cleanup_errors:
+                report["cleanup_errors"]=cleanup_errors
+                report["passed"]=False
     return report
 
 

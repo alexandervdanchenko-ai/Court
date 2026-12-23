@@ -1,11 +1,15 @@
 package ru.danchenko.courtmonitor.personal
 
+import java.time.Instant
+import java.time.ZoneId
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.Locale
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
+import ru.danchenko.courtmonitor.core.PersonalReaderDisplayPolicy
+import ru.danchenko.courtmonitor.core.PersonalReaderSnapshot
 
 /** Local projection only. The v3 snapshot contains one next-hearing string per
  * case, not court history, deadlines, tasks or an authoritative hearing ID.
@@ -40,13 +44,28 @@ internal data class AgendaSelection(val days:List<AgendaDay>,val counts:Map<Loca
 internal data class AgendaCell(val date:LocalDate,val inPeriod:Boolean,val count:Int)
 
 internal object CalendarAgenda {
+    // The v3 protocol has no hearing timezone or UTC offset. Preserve the
+    // literal court date/clock and never convert it through a device timezone.
+    // Moscow is only the explicit reference for "Today" and snapshot timestamps.
+    private val referenceZone=ZoneId.of("Europe/Moscow")
+    private val snapshotFormat=DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm",Locale("ru")).withZone(referenceZone)
+    const val BASIS_NOTICE="Даты и время заседаний — как в снимке; часовой пояс заседания не передан. «Сегодня» — по Москве."
+
+    fun referenceDate(instant:Instant):LocalDate=instant.atZone(referenceZone).toLocalDate()
+    fun snapshotNotice(snapshot:PersonalReaderSnapshot,now:Long):String {
+        val stamp="Снимок на "+snapshotFormat.format(Instant.ofEpochSecond(snapshot.generated))+" (МСК)."
+        return if(PersonalReaderDisplayPolicy.snapshotStale(snapshot,now))
+            stamp+" Снимок старше часа. Это последние известные сведения; проверьте актуальность на ПК."
+        else stamp+" Это снимок, а не подтверждение текущей работы мониторинга."
+    }
+
     private val rawPattern=Regex("""^(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})(?:[ T](.*))?$""")
     private val clockPattern=Regex("""^([01]?\d|2[0-3]):([0-5]\d)$""")
     private val localDateFormat=DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT)
     private val displayDate=DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale.ROOT)
     private val monthFormat=DateTimeFormatter.ofPattern("LLLL uuuu",Locale("ru"))
-    private val dayHeader=DateTimeFormatter.ofPattern("EEEE, dd MMMM",Locale("ru"))
+    private val dayHeader=DateTimeFormatter.ofPattern("EEEE, dd MMMM uuuu",Locale("ru"))
 
     fun parse(raw:String):HearingSlot? {
         val match=rawPattern.matchEntire(raw.trim()) ?: return null
@@ -69,6 +88,8 @@ internal object CalendarAgenda {
 
     fun dateLabel(day:LocalDate)=day.format(displayDate)
     fun title(slot:HearingSlot)=dateLabel(slot.date)+" · "+slot.timeLabel()
+    fun hearingLabel(raw:String):String?=parse(raw)?.let(::title)
+        ?: if(raw.isNotBlank())"Дата заседания в снимке не распознана" else null
     fun groupTitle(day:LocalDate,today:LocalDate):String {
         val label=day.format(dayHeader).replaceFirstChar { it.titlecase(Locale("ru")) }
         return when {
@@ -94,7 +115,7 @@ internal object CalendarAgenda {
             AgendaMode.DAY -> dateLabel(anchor)
             AgendaMode.WEEK -> dateLabel(range.first)+" - "+dateLabel(range.last!!)
             AgendaMode.MONTH -> anchor.format(monthFormat).replaceFirstChar { it.titlecase(Locale("ru")) }
-            AgendaMode.UPCOMING -> "С сегодняшнего дня"
+            AgendaMode.UPCOMING -> "С сегодняшнего дня (МСК)"
         }
     }
 
@@ -127,14 +148,23 @@ internal object CalendarAgenda {
 
 /** Parses once per presented snapshot. Searching/filtering is in-memory only. */
 internal class AgendaIndex(cases:List<PersonalReaderCase>) {
-    private val entries=cases.mapNotNull { c -> CalendarAgenda.parse(c.nextHearing)?.let{AgendaEntry(c,it)} }
-        .sortedWith(compareBy<AgendaEntry>{it.slot.date}
+    val unrecognizedCount:Int
+    private val entries:List<AgendaEntry>
+    init {
+        var malformed=0
+        entries=cases.mapNotNull { case ->
+            val slot=CalendarAgenda.parse(case.nextHearing)
+            if(slot==null && case.nextHearing.isNotBlank())malformed++
+            slot?.let { AgendaEntry(case,it) }
+        }.sortedWith(compareBy<AgendaEntry>{it.slot.date}
             // Missing/ambiguous clocks are a separate date-only group, never midnight.
             .thenBy{it.slot.time != null}
             .thenBy{it.slot.time}
             .thenBy{it.case.number.lowercase(Locale.ROOT)}
             .thenBy{it.case.courtName.lowercase(Locale.ROOT)}
             .thenBy{it.case.instance.lowercase(Locale.ROOT)})
+        unrecognizedCount=malformed
+    }
 
     fun select(mode:AgendaMode,anchor:LocalDate,today:LocalDate,query:String):AgendaSelection {
         val needle=query.trim().lowercase(Locale.ROOT)

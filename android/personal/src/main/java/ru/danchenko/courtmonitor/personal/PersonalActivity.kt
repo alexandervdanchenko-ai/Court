@@ -219,7 +219,7 @@ class PersonalActivity:Activity() {
         text=value;isAllCaps=false;setTextColor(burgundy);minHeight=dp(48);setOnClickListener{action()}
     }
     private fun epochText(value:Long)=instantFormat.format(Instant.ofEpochSecond(value))
-    private fun hearing(raw:String):String? = CalendarAgenda.parse(raw)?.let(CalendarAgenda::title)
+    private fun hearing(raw:String):String? = CalendarAgenda.hearingLabel(raw)
 
     private fun showCaseDetail(c:PersonalReaderCase) {
         // A detached ListView row must not revive data after the access lease.
@@ -231,7 +231,9 @@ class PersonalActivity:Activity() {
         if(currentSnapshot.cases.none{it===c})return
         detail?.dismiss()
         val dialog=AlertDialog.Builder(this).setTitle("№ "+c.number.ifEmpty{"не указан"}).setMessage(
-            listOfNotNull(c.courtName,c.instance,hearing(c.nextHearing)).filter{it.isNotEmpty()}.joinToString("\n"))
+            listOfNotNull(c.courtName,c.instance,hearing(c.nextHearing),
+                CalendarAgenda.BASIS_NOTICE,CalendarAgenda.snapshotNotice(currentSnapshot,now))
+                .filter{it.isNotEmpty()}.joinToString("\n"))
             .setPositiveButton("Закрыть",null).create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         detail=dialog
@@ -243,14 +245,10 @@ class PersonalActivity:Activity() {
         if(loading)values.add("Проверяем доступ и снимок")
         message?.let{values.add(it)}
         access?.let { values.add("Доступ подтверждён: "+epochText(it.checkedAt)) }
-        snapshot?.let{
-            values.add("Снимок на "+epochText(it.generated))
-            if(PersonalReaderDisplayPolicy.snapshotStale(it,System.currentTimeMillis()/1000))
-                values.add("Снимок старше часа. Это последние известные сведения; проверьте актуальность на ПК.")
-        }
+        snapshot?.let{values.add(CalendarAgenda.snapshotNotice(it,System.currentTimeMillis()/1000))}
         if(access!=null && snapshot==null)values.add("Компьютер пока не передал снимок. Это не означает отсутствия дел.")
         if(access==null&&!loading)values.add("Подтверждённого доступа нет")
-        if(access!=null)values.add("Снимок не подтверждает непрерывную работу мониторинга.")
+        if(access!=null && snapshot==null)values.add("Отсутствие снимка не подтверждает работу мониторинга.")
         return values.joinToString("\n")
     }
 
@@ -367,7 +365,7 @@ class PersonalActivity:Activity() {
             box.addView(label("Календарь не показан без подтверждённого доступа и снимка с компьютера."))
             return box
         }
-        val today=LocalDate.now(moscow)
+        val today=CalendarAgenda.referenceDate(Instant.now())
         val anchor=calendarAnchor ?: today
         val index=AgendaIndex(data.orEmpty())
         val search=EditText(this).apply {
@@ -415,6 +413,8 @@ class PersonalActivity:Activity() {
         // lose the list underneath a fixed six-week grid.
         val header=vertical().apply{setBackgroundColor(surface)}
         header.addView(label("В снимке только ближайшие заседания по делам. Полная история, личные задачи и сроки ещё не передаются."))
+        header.addView(label(CalendarAgenda.BASIS_NOTICE))
+        if(index.unrecognizedCount>0)header.addView(label("Во всём снимке не распознано дат заседаний: ${index.unrecognizedCount}. Проверьте записи в реестре дел или на ПК."))
         val grid=vertical()
         if(calendarMode==AgendaMode.WEEK || calendarMode==AgendaMode.MONTH)header.addView(grid)
         val caption=label("")

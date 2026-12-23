@@ -102,3 +102,74 @@ def test_locked_probe_never_compares_cpu_across_changed_process_identities():
     b={(1,2.0):{"cpu_seconds":2.0}}
     assert probe.cpu_percent(a,b,10) is None
     assert probe.cpu_percent(a,{(1,1.0):{"cpu_seconds":2.0}},10)>0
+
+
+def test_locked_probe_observes_intermediate_forbidden_child_and_retains_identity(monkeypatch):
+    root=(1,1.0)
+    child=(2,2.0)
+    normal={root:{"name":"courtmonitor.exe"}}
+    transient=normal|{child:{"name":"kensaku.exe"}}
+    snapshots=iter([normal,transient,normal])
+    calls=[]
+    def sample(roots, *, metrics=True):
+        calls.append(metrics)
+        return next(snapshots)
+    ticks=iter([0.,0.,.25,.5])
+    monkeypatch.setattr(probe,"sample_tree",sample)
+    monkeypatch.setattr(probe.time,"monotonic",lambda:next(ticks))
+    monkeypatch.setattr(probe.time,"sleep",lambda delay:None)
+    tracked=set()
+    forbidden=set()
+    result=probe.observe_idle({"--mcp":root},normal,tracked,forbidden,.5)
+    assert tracked=={root,child} and forbidden=={"kensaku.exe"}
+    assert result=={"idle_identity_stable":False,"idle_observations":3,
+                    "peak_observed_process_count":2}
+    assert calls==[False,False,False]  # no repeated USS or WMI queries
+
+
+def test_locked_probe_stable_idle_does_not_invent_children(monkeypatch):
+    root=(1,1.0)
+    normal={root:{"name":"courtmonitor.exe"}}
+    monkeypatch.setattr(probe,"sample_tree",lambda roots, metrics=False:normal)
+    ticks=iter([0.,0.,.25])
+    monkeypatch.setattr(probe.time,"monotonic",lambda:next(ticks))
+    monkeypatch.setattr(probe.time,"sleep",lambda delay:None)
+    tracked=set()
+    forbidden=set()
+    result=probe.observe_idle({"--mcp":root},normal,tracked,forbidden,.25)
+    assert tracked=={root} and not forbidden
+    assert result["idle_identity_stable"] and result["idle_observations"]==2
+
+
+def test_locked_probe_rejects_reused_or_missing_root_identity(monkeypatch):
+    monkeypatch.setattr(probe,"_same_process",lambda identity:None)
+    with pytest.raises(RuntimeError,match="launcher exited"):
+        probe.sample_tree({"--mcp":(1,1.0)},metrics=False)
+
+
+def test_actual_test_manifest_boundary_uses_independent_key_and_origin(monkeypatch):
+    import base64
+    import json
+    from datetime import datetime, timedelta, timezone
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tools.packaging import commercial_ci_check as packaging
+    signed=packaging.signed_updates
+    key=Ed25519PrivateKey.generate()
+    public=key.public_key().public_bytes(serialization.Encoding.PEM,
+                                        serialization.PublicFormat.SubjectPublicKeyInfo)
+    url="https://updates.example.invalid/latest.json"
+    monkeypatch.setattr(signed,"config",lambda:(public,url))
+    now=datetime.now(timezone.utc)
+    payload={"format":signed.FORMAT,"channel":signed.CHANNEL,"version":"0.1.0","build":1,
+             "issued_at":now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "expires_at":(now+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "assets":{kind:{"url":f"https://updates.example.invalid/test.{ext}",
+                             "size":signed.MIN_ASSET,"sha256":"0"*64}
+                       for kind,ext in (("exe","exe"),("package","zip"))}}
+    raw=json.dumps({"payload":payload,"signature":base64.b64encode(key.sign(signed.canonical(payload))).decode()}).encode()
+    packaging.verify_test_manifest_boundary(raw)  # real cryptographic verification, no network
+    # If verification mistakenly ignored origin and key, acceptance must fail closed.
+    monkeypatch.setattr(signed,"verify_manifest",lambda *a,**kw:payload)
+    with pytest.raises(RuntimeError,match="trust boundary"):
+        packaging.verify_test_manifest_boundary(raw)

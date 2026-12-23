@@ -17,6 +17,22 @@ def run(*args, expected=0, timeout=300):
         raise RuntimeError(f"Unexpected exit {p.returncode}, expected {expected}")
     return p
 
+def verify_test_manifest_boundary(raw):
+    """Check the actual artifact cannot be trusted under another key or update origin."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    key,url=signed_updates.config()
+    signed_updates.verify_manifest(raw,key,url,0)
+    independent=Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+    for wrong_key,wrong_url in ((independent,url),(key,"https://stable.example.invalid/latest.json")):
+        try:
+            signed_updates.verify_manifest(raw,wrong_key,wrong_url,0)
+        except signed_updates.SignedUpdateError:
+            continue
+        raise RuntimeError("Test package crossed an independent trust boundary")
+
+
 def main():
     if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_REF") != "refs/heads/test/audit-commercial-windows-v4"):
@@ -36,8 +52,9 @@ def main():
     sentinel = personal / "personal-sentinel.txt"
     sentinel.write_text("unchanged", encoding="utf-8")
     package = ROOT / "dist/package"
-    verified = verify_archive(package / "CourtMonitor-win64.zip",
-                              (package / "synthetic-manifest.json").read_bytes(),
+    raw=(package / "synthetic-manifest.json").read_bytes()
+    verify_test_manifest_boundary(raw)
+    verified = verify_archive(package / "CourtMonitor-win64.zip",raw,
                               0, historical=True)
     pointer = f"versions\\{vid}\\CourtMonitor-{vid}.exe"
     setup = ROOT / "installer_out/CourtMonitorCommercialSetup.exe"
@@ -54,6 +71,7 @@ def main():
     # Actual second PyInstaller package: real signed activation, local test DB backup and rollback.
     next_vid=os.environ["NEXT_VID"]
     next_package=ROOT / "dist/next-package"
+    verify_test_manifest_boundary((next_package/"synthetic-manifest.json").read_bytes())
     staged=signed_updates.staging_dir()/(next_vid+".zip")
     shutil.copyfile(next_package/"CourtMonitor-win64.zip",staged)
     shutil.copyfile(next_package/"synthetic-manifest.json",signed_updates._sidecar(staged))

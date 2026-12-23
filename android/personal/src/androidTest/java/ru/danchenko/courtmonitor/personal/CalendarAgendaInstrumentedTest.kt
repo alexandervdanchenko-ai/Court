@@ -6,12 +6,14 @@ import android.widget.Button
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
+import ru.danchenko.courtmonitor.core.PersonalReaderSnapshot
 
 @RunWith(AndroidJUnit4::class)
 class CalendarAgendaInstrumentedTest {
@@ -59,6 +61,35 @@ class CalendarAgendaInstrumentedTest {
         assertEquals(listOf(today,LocalDate.of(2027,1,11)),upcoming.days.map{it.date})
         assertEquals(5,upcoming.days.sumOf{it.entries.size})
         assertEquals(1,index.select(AgendaMode.DAY,today,today,"4").days.single().entries.size)
+    }
+
+    @Test fun civilDateAndClockDoNotShiftAcrossDstOrMoscowMidnight() {
+        // European DST dates are civil court times, not instants in the phone's zone.
+        for(raw in listOf("2026-03-29 02:30","2026-10-25 02:30")) {
+            val value=CalendarAgenda.parse(raw)!!
+            assertEquals(LocalTime.of(2,30),value.time)
+            assertEquals(raw.take(10),value.date.toString())
+        }
+        assertEquals(LocalDate.of(2026,3,29),CalendarAgenda.referenceDate(Instant.parse("2026-03-28T21:00:00Z")))
+        assertEquals(LocalDate.of(2026,3,28),CalendarAgenda.referenceDate(Instant.parse("2026-03-28T20:59:59Z")))
+        assertEquals(HearingTime.UNCONFIRMED,CalendarAgenda.parse("2026-03-29 02:30+02:00")!!.timeState)
+        assertTrue(CalendarAgenda.BASIS_NOTICE.contains("часовой пояс заседания не передан"))
+        assertTrue(CalendarAgenda.BASIS_NOTICE.contains("по Москве"))
+    }
+
+    @Test fun malformedDateAndStaleDetailAreExplicit() {
+        assertNull(CalendarAgenda.hearingLabel(""))
+        assertTrue(CalendarAgenda.hearingLabel("bad")!!.contains("не распознана"))
+        val index=AgendaIndex(listOf(c("1","bad"),c("2",""),c("3","2026-12-23")))
+        assertEquals(1,index.unrecognizedCount)
+        assertEquals(1,index.select(AgendaMode.DAY,today,today,"").days.single().entries.size)
+        val now=Instant.parse("2026-12-23T12:00:00Z").epochSecond
+        val old=PersonalReaderSnapshot(now-3601,emptyList())
+        val fresh=PersonalReaderSnapshot(now-3600,emptyList())
+        assertTrue(CalendarAgenda.snapshotNotice(old,now).contains("старше часа"))
+        assertTrue(CalendarAgenda.snapshotNotice(old,now).contains("(МСК)"))
+        assertFalse(CalendarAgenda.snapshotNotice(fresh,now).contains("старше часа"))
+        assertTrue(CalendarAgenda.snapshotNotice(fresh,now).contains("не подтверждение"))
     }
 
     @Test fun mondayFirstMonthWeekAndNavigation() {
