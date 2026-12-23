@@ -485,6 +485,9 @@ def _server(db) -> str:
 
 
 def _post(db, path: str, body: dict, timeout=15):
+    from .build_config import LOCAL_PILOT_BUILD
+    if LOCAL_PILOT_BUILD:
+        raise LicenseDenied("Локальный тест не использует корпоративный сервер.")
     import requests
     url = _server(db) + path
     r = requests.post(url, json=body, timeout=timeout, allow_redirects=False)
@@ -500,11 +503,14 @@ def _account_post(db, endpoint, body, token=None):
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
-    with requests.Session() as session:
+    from .pilot_tls import account_verify
+    host = server_url(db)
+    with requests.Session() as session, account_verify(host, endpoint, body) as verify_path:
         session.trust_env = False
-        response = session.post(server_url(db) + endpoint, json=body, headers=headers,
+        options = {"verify": verify_path} if verify_path else {}
+        response = session.post(host + endpoint, json=body, headers=headers,
                                 timeout=(5, 20 if endpoint == "/api/account/desktop/payment-check" else 10),
-                                allow_redirects=False)
+                                allow_redirects=False, **options)
         if 300 <= response.status_code < 400:
             raise ValueError("Переадресация сервера лицензий запрещена.")
         try:

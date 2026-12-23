@@ -23,6 +23,9 @@ def _origin(value):
                 or any(ord(c) < 33 or ord(c) == 127 for c in value) or "\\" in value):
             return None
         u = urlsplit(value)
+        from .build_config import LOCAL_PILOT_BUILD, LOCAL_PILOT_SERVER
+        if LOCAL_PILOT_BUILD and value == LOCAL_PILOT_SERVER:
+            return ("127.0.0.1", 18443)
         if (u.scheme != "https" or not u.hostname or u.username is not None
                 or u.password is not None or u.port not in (None, 443)
                 or u.path not in ("", "/") or u.query or u.fragment):
@@ -83,6 +86,9 @@ def request_challenge(email, purpose):
     email = LIC._profile_email(email)
     if not email:
         return False, "Введите корректную электронную почту."
+    from .build_config import LOCAL_PILOT_BUILD
+    if LOCAL_PILOT_BUILD and not email.endswith(".invalid"):
+        return False, "Локальный тест: используйте вымышленную почту с окончанием .invalid."
     try:
         code, data = LIC._account_post(None, _ACTIONS[purpose][0], {"email": email})
     except Exception:
@@ -91,6 +97,8 @@ def request_challenge(email, purpose):
         # Same response for existing/unknown addresses and server-side
         # throttling; don't promise sending, disclose account existence or
         # interpret response strings returned from the server.
+        if LOCAL_PILOT_BUILD:
+            return True, "Локальный тест: код находится в тестовом почтовом ящике, реальное письмо не отправлено."
         return True, ("Если действие доступно, письмо будет отправлено. Проверьте почту и папку «Спам». "
                       "Используйте последнее письмо; повтор доступен через минуту.")
     if code == 429:

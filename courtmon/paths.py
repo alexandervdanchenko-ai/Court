@@ -73,7 +73,7 @@ def validate_commercial_home(path):
     paths, redirected Documents, copied home pointers and hardlinks fail closed.
     """
     import stat
-    from .product_scope import local_root, is_own_root
+    from .product_scope import local_root, is_own_root, local_pilot
     p = Path(path)
     try:
         own_install = local_root()
@@ -81,6 +81,14 @@ def validate_commercial_home(path):
         if not p.is_absolute() or not is_own_root(own_install):
             raise ProfilePathError("Коммерческая рабочая папка или каталог установки не изолированы.")
         protected = [stable_install, own_install, documents_dir() / "Мониторинг дел"]
+        if local_pilot():
+            commercial_install = own_install.with_name("CourtMonitor-commercial")
+            protected.extend((commercial_install, documents_dir() / "Мониторинг дел (CourtMonitor Commercial)"))
+            commercial_home = _pointer_path(commercial_install / "home.txt")
+            if commercial_home is not None:
+                protected.append(commercial_home)
+            if os.environ.get("COURTMON_COMMERCIAL_HOME"):
+                protected.append(Path(os.environ["COURTMON_COMMERCIAL_HOME"]))
         personal_home = _pointer_path(stable_install / "home.txt")
         if personal_home is not None:
             protected.append(personal_home)
@@ -113,9 +121,13 @@ def validate_commercial_home(path):
 def app_dir() -> Path:
     # COURTMON_HOME — другая рабочая папка (проверки, переносная установка); иначе — папка, выбранная в настройках
     # («Перенести рабочую папку…», см. datamove.py); иначе — «Документы\Мониторинг дел»
-    from .product_scope import home_env, documents_folder, commercial
+    from .product_scope import home_env, documents_folder, commercial, local_pilot, local_root
     override = home_env()
-    if os.environ.get(override):
+    if local_pilot():
+        p = local_root().with_name("CourtMonitor-local-pilot-data")
+        if os.environ.get(override) or p.resolve() != p.absolute():
+            raise ProfilePathError("Рабочая папка локального теста фиксирована; ссылки/переопределения запрещены.")
+    elif os.environ.get(override):
         p = Path(os.environ[override])
     else:
         from .datamove import custom_home, pointer_file
@@ -157,7 +169,10 @@ def _cases_root() -> Path:
         custom = (row[0] or "").strip() if row else ""
     except sqlite3.Error:
         pass
-    p = Path(custom) if custom else app_dir() / "Дела"
+    from .product_scope import local_pilot
+    p = Path(custom) if custom and not local_pilot() else app_dir() / "Дела"
+    if local_pilot() and p.resolve() != p.absolute():
+        raise ProfilePathError("Папка документов локального теста не изолирована.")
     try:
         p.mkdir(parents=True, exist_ok=True)
     except OSError:

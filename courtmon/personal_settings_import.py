@@ -108,6 +108,8 @@ def _local_root():
 
 def _inputs(source, destination):
     _require_windows()
+    if build_config.LOCAL_PILOT_BUILD:
+        raise ValueError("Локальный тест не принимает рабочие настройки и секреты.")
     if not build_config.COMMERCIAL_BUILD:
         raise SettingsImportError("Нужна коммерческая конфигурация утилиты, не исходная рабочая версия.")
     root = _local_root()

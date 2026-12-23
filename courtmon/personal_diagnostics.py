@@ -102,7 +102,8 @@ def _send(db,preview,consent,mail=False):
         raise ValueError("Сервер недоступен. Повторите отправку того же отчёта.") from None
     if status!=200:
         raise ValueError("Сервер не принял отчёт. Проверьте вход или повторите позже.")
-    if not isinstance(data,dict) or data.get("report")!=body:
+    from .build_config import LOCAL_PILOT_BUILD
+    if not isinstance(data,dict) or data.get("report")!=body or (LOCAL_PILOT_BUILD and data.get("simulation") is not True):
         raise ValueError("Сервер не подтвердил точное содержание отчёта.")
     if mail:
         ticket=data.get("ticket")

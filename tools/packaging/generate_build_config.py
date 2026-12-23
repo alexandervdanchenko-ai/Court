@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from courtmon.build_config import DEV_DEFAULT_SERVER, DEV_SERVER_PUBLIC_KEY_PEM  # noqa: E402
+from courtmon.build_config import DEV_DEFAULT_SERVER, DEV_SERVER_PUBLIC_KEY_PEM, validate_local_pilot  # noqa: E402
 
 DEFAULT_OUTPUT = ROOT / "courtmon" / "_build.py"
 
@@ -66,12 +66,13 @@ def validate_server(server, commercial=False):
     return server.rstrip("/")
 
 
-def render(public_key_pem, server, build=None, commercial=False, update_pem=b"", update_manifest="", personal_mobile_experiment=False):
+def render(public_key_pem, server, build=None, commercial=False, update_pem=b"", update_manifest="", personal_mobile_experiment=False, local_pilot=False, pilot_ca=b""):
     """Сформировать Python-модуль с параметрами клиента и необязательным номером сборки."""
     if personal_mobile_experiment and not commercial:
         raise ValueError("тест личной мобильной синхронизации требует --commercial")
     if build is not None and build < 0:
         raise ValueError("номер сборки не может быть отрицательным")
+    validate_local_pilot(local_pilot, pilot_ca, commercial, server, update_pem, update_manifest, personal_mobile_experiment)
     lines = [
         '"""Сгенерировано tools/packaging/generate_build_config.py; не включать в git."""',
         f"SERVER_PUBLIC_KEY_PEM = {public_key_pem!r}",
@@ -79,6 +80,8 @@ def render(public_key_pem, server, build=None, commercial=False, update_pem=b"",
         f"COMMERCIAL_BUILD = {bool(commercial)!r}",
         f"UPDATE_PUBLIC_KEY_PEM = {update_pem!r}",
         f"UPDATE_MANIFEST_URL = {update_manifest!r}",
+        f"LOCAL_PILOT_BUILD = {local_pilot!r}",
+        f"LOCAL_PILOT_CA_PEM = {pilot_ca!r}",
         f"PERSONAL_MOBILE_EXPERIMENT = {bool(personal_mobile_experiment)!r}",
     ]
     if build is not None:
@@ -87,7 +90,7 @@ def render(public_key_pem, server, build=None, commercial=False, update_pem=b"",
 
 
 def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_OUTPUT, build=None,
-                 update_public_key=None, update_manifest=None, personal_mobile_experiment=False):
+                 update_public_key=None, update_manifest=None, personal_mobile_experiment=False, local_pilot=False, pilot_ca=None):
     """Проверить параметры и атомарно записать generated override. Путь ключа - только к открытому PEM."""
     if commercial and not public_key:
         raise ValueError("коммерческая сборка требует --public-key")
@@ -111,8 +114,10 @@ def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_
             raise ValueError("Ключ обновлений должен отличаться от ключа лицензий")
         update_url = validate_server(update_manifest, commercial=True)
         from courtmon.signed_updates import origin
-        origin(update_url)
-    text = render(pem, server, build=build, commercial=commercial, update_pem=update_pem, update_manifest=update_url, personal_mobile_experiment=personal_mobile_experiment)
+        if not local_pilot:
+            origin(update_url)
+    ca = Path(pilot_ca).read_bytes() if pilot_ca else b""
+    text = render(pem, server, build=build, commercial=commercial, update_pem=update_pem, update_manifest=update_url, personal_mobile_experiment=personal_mobile_experiment, local_pilot=local_pilot, pilot_ca=ca)
     output = Path(output)
     tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")
     try:
@@ -140,11 +145,13 @@ def main(argv=None):
     parser.add_argument("--update-public-key", help="отдельный открытый ключ Ed25519 подписи обновлений")
     parser.add_argument("--update-manifest", help="фиксированный HTTPS URL подписанного манифеста")
     parser.add_argument("--experimental-personal-mobile", action="store_true", help="только изолированная тестовая сборка личной мобильной синхронизации; по умолчанию выключено")
+    parser.add_argument("--local-pilot", action="store_true", help="отдельный локальный тест; не для поставки")
+    parser.add_argument("--pilot-ca", help="PEM открытого сертификата локального теста")
     parser.add_argument("--build", type=int, help="необязательный номер BUILD для updater.current_build()")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        output = write_config(args.public_key, args.server, args.commercial, args.output, args.build, args.update_public_key, args.update_manifest, args.experimental_personal_mobile)
+        output = write_config(args.public_key, args.server, args.commercial, args.output, args.build, args.update_public_key, args.update_manifest, args.experimental_personal_mobile, args.local_pilot, args.pilot_ca)
     except (OSError, ValueError) as ex:
         parser.error(str(ex))
     print(f"Конфигурация клиента создана: {output} ({'commercial' if args.commercial else 'development'})")

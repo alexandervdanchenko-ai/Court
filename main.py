@@ -26,6 +26,9 @@ if "--verify-commercial-setup" in sys.argv:
 if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
     # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
     # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается
+    from courtmon.product_scope import local_pilot as _local_pilot
+    if _local_pilot():
+        sys.exit(0)  # pilot must not retarget external production integrations
     from courtmon import claude_desktop as _cd
     _mode = "--after-install" if "--after-install" in sys.argv else "--before-uninstall"
     try:
@@ -42,6 +45,12 @@ if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
     except Exception:  # noqa
         pass
     sys.exit(0)
+
+# A local pilot may preview MCP configuration, but must never become an
+# external production connector or start a second data-access process.
+from courtmon.product_scope import local_pilot as _local_pilot
+if _local_pilot() and any(arg in sys.argv for arg in ("--mcp", "--mcp-consultant", "--mcp-flash", "--demo")):
+    sys.exit(2)
 
 if "--mcp-flash" in sys.argv:
     # отдельный коннектор Claude Desktop «consultant-flash» - КонсультантПлюс на флешке (офлайн)
@@ -183,7 +192,7 @@ def commercial_gui_lock(wait_ms=0):
     return lock if lock.tryLock(wait_ms) else None
 
 
-from courtmon.product_scope import app_user_model_id, home_env, commercial, display_name
+from courtmon.product_scope import app_user_model_id, home_env, commercial, display_name, local_pilot
 APP_USER_MODEL_ID = app_user_model_id()           # совпадает с ярлыками своей редакции
 
 
@@ -266,7 +275,7 @@ def main():
     set_app_id()
     app = QApplication(sys.argv)
     # Keep Qt's technical app name (QSettings/QStandardPaths identity) unchanged.
-    app.setApplicationName("Мониторинг судебных дел (Commercial)" if commercial() else "Мониторинг судебных дел")
+    app.setApplicationName("Мониторинг судебных дел (Local Pilot)" if local_pilot() else ("Мониторинг судебных дел (Commercial)" if commercial() else "Мониторинг судебных дел"))
     if commercial():
         app.setApplicationDisplayName(display_name())
     app.setFont(QFont("Segoe UI", 10))
@@ -306,7 +315,7 @@ def main():
                                 "от личной версии. Укажите отдельную папку; данные не изменены.")
             return 2
     from courtmon import datamove
-    moved = datamove.apply_pending() if not (smoke or os.environ.get(home_env())) else ""   # до открытия базы и журналов
+    moved = datamove.apply_pending() if not (smoke or local_pilot() or os.environ.get(home_env())) else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
     report_exit_fault(app_dir())
@@ -341,6 +350,14 @@ def main():
     elif not smoke:
         restored = backup.apply_pending_restore()  # legacy: до открытия базы
     db = Database(db_path())
+    if local_pilot():
+        from courtmon import pilot_courts
+        try:
+            pilot_courts.seed_selected(db)
+        except Exception:
+            db.conn.close()
+            QMessageBox.warning(None, "CourtMonitor — локальный тест", "Неверная конфигурация выбранных публичных дел. Данные не отправлены.")
+            return 2
     from courtmon import theme
     from courtmon.service import setting
     # 0.65.0: основное оформление — «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,

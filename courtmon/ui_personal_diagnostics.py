@@ -60,7 +60,8 @@ class SupportReportDialog(QDialog):
         self.db = db
         self.preview = None
         self.worker = None
-        self.setWindowTitle("Отчёт в техническую поддержку")
+        from .build_config import LOCAL_PILOT_BUILD
+        self.setWindowTitle("ТЕСТ — отчёт в техническую поддержку" if LOCAL_PILOT_BUILD else "Отчёт в техническую поддержку")
         self.setModal(True)
         outer = QVBoxLayout(self)
         body = QWidget()
@@ -99,8 +100,8 @@ class SupportReportDialog(QDialog):
         layout.addWidget(self.consent)
         from .ui_common import FlowLayout
         actions = FlowLayout()
-        self.send_button = QPushButton("Отправить на сервер")
-        self.mail_button = QPushButton("Подготовить файл для почты")
+        self.send_button = QPushButton("Симулировать отправку (локально)" if LOCAL_PILOT_BUILD else "Отправить на сервер")
+        self.mail_button = QPushButton("Тестовый файл для почты" if LOCAL_PILOT_BUILD else "Подготовить файл для почты")
         self.close_button = QPushButton("Закрыть")
         actions.addWidget(self.send_button)
         actions.addWidget(self.mail_button)
@@ -170,6 +171,7 @@ class SupportReportDialog(QDialog):
             return
         ok, result = worker.outcome
         by_mail = worker.by_mail
+        from .build_config import LOCAL_PILOT_BUILD
         worker.deleteLater()
         self.worker = None
         if not ok:
@@ -184,15 +186,15 @@ class SupportReportDialog(QDialog):
                 f = QSaveFile(path)
                 encoded = json.dumps(result, ensure_ascii=True, indent=2).encode("utf-8")
                 if f.open(QIODevice.WriteOnly) and f.write(encoded) == len(encoded) and f.commit():
-                    self.status.setText("Файл сохранён. Отправьте его самостоятельно "
-                                        "в службу поддержки. Номер действует 24 часа.")
+                    self.status.setText("Тестовый файл сохранён. Не отправляйте его: это локальная симуляция." if LOCAL_PILOT_BUILD else
+                                        "Файл сохранён. Отправьте его самостоятельно в службу поддержки. Номер действует 24 часа.")
                 else:
                     f.cancelWriting()
                     self.status.setText("Не удалось сохранить файл. Повторите попытку.")
             else:
                 self.status.setText("Файл не сохранён. Письмо не отправлено.")
         else:
-            self.status.setText("Отчёт принят. Номер обращения: " + result)
+            self.status.setText(("ТЕСТ: отчёт принят локальным сервером. Реальная отправка не выполнялась. Номер: " if LOCAL_PILOT_BUILD else "Отчёт принят. Номер обращения: ") + result)
         self._buttons()
 
     def reject(self):

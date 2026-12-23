@@ -48,7 +48,8 @@ class ActivationForm(QWidget):
         form.addRow("Сервер лицензий:", self.server)
         if LIC.COMMERCIAL_BUILD:
             self.email = QLineEdit(db.get_setting(LIC.SETTING_ACCOUNT_EMAIL, "") or "")
-            self.email.setPlaceholderText("Электронная почта")
+            from .build_config import LOCAL_PILOT_BUILD
+            self.email.setPlaceholderText("test@example.invalid — локальный тест" if LOCAL_PILOT_BUILD else "Электронная почта")
             form.addRow("Электронная почта:", self.email)
         self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("Пароль аккаунта" if LIC.COMMERCIAL_BUILD else "Ключ активации фирмы (не менее 50 символов)")
@@ -70,7 +71,8 @@ class ActivationForm(QWidget):
             self.b_forget = QPushButton("Забыть сеанс")
             self.b_forget.clicked.connect(self.forget)
             bh.addWidget(self.b_forget)
-            self.b_cabinet = QPushButton("Личный кабинет / оплата")
+            from .build_config import LOCAL_PILOT_BUILD
+            self.b_cabinet = QPushButton("Личный кабинет / тестовая оплата" if LOCAL_PILOT_BUILD else "Личный кабинет / оплата")
             self.b_cabinet.clicked.connect(self.open_cabinet)
             self.b_cabinet.setToolTip("Открывает веб-кабинет в браузере. После оплаты вернитесь в программу — проверим оплату и лицензию.")
             QApplication.instance().applicationStateChanged.connect(self._application_state_changed)
@@ -125,6 +127,10 @@ class ActivationForm(QWidget):
             dlg.deleteLater()
 
     def open_cabinet(self):
+        from .build_config import LOCAL_PILOT_BUILD
+        if LOCAL_PILOT_BUILD:
+            from .pilot_cabinet import open_cabinet
+            return open_cabinet(self)
         if LIC.COMMERCIAL_BUILD:
             # Fixed trusted server address; never add a token or password to the URL.
             self._cabinet_check_armed = bool(QDesktopServices.openUrl(
@@ -174,6 +180,9 @@ class ActivationForm(QWidget):
     def _payment_done(self, ok, msg):
         self._payment_busy = False
         self.b_refresh.setEnabled(True)
+        from .build_config import LOCAL_PILOT_BUILD
+        if LOCAL_PILOT_BUILD and hasattr(self, "b_cabinet"):
+            self.b_cabinet.setEnabled(True)
         # A pending payment and an already active lease can coexist: do not
         # show a green checkmark implying payment success.
         self.result.setText(msg)

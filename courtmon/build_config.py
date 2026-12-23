@@ -34,9 +34,41 @@ SERVER_PUBLIC_KEY_PEM = _generated_or("SERVER_PUBLIC_KEY_PEM", DEV_SERVER_PUBLIC
 DEFAULT_SERVER = _generated_or("DEFAULT_SERVER", DEV_DEFAULT_SERVER)
 UPDATE_PUBLIC_KEY_PEM = _generated_or("UPDATE_PUBLIC_KEY_PEM", b"")
 UPDATE_MANIFEST_URL = _generated_or("UPDATE_MANIFEST_URL", "")
+LOCAL_PILOT_SERVER = "https://127.0.0.1:18443"
+LOCAL_PILOT_MANIFEST = LOCAL_PILOT_SERVER + "/pilot-static-disabled.json"
+LOCAL_PILOT_BUILD = _generated_or("LOCAL_PILOT_BUILD", False)
+LOCAL_PILOT_CA_PEM = _generated_or("LOCAL_PILOT_CA_PEM", b"")
+
+
+def validate_local_pilot(enabled, ca_pem, commercial, server, update_key, update_url, mobile):
+    """Compile-time only, distinct local test trust, never runtime environment."""
+    if type(enabled) is not bool or not isinstance(ca_pem, bytes):
+        raise ValueError("Invalid local pilot configuration.")
+    if not enabled:
+        if ca_pem or (commercial and isinstance(server, str) and server.rstrip("/") == LOCAL_PILOT_SERVER) or update_url == LOCAL_PILOT_MANIFEST:
+            raise ValueError("Pilot CA/origin forbidden outside the local pilot.")
+        return
+    if (not commercial or server != LOCAL_PILOT_SERVER or not update_key
+            or update_url != LOCAL_PILOT_MANIFEST or mobile):
+        raise ValueError("Local pilot requires fixed loopback TLS, separate package signature, no mobile.")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    cert = x509.load_pem_x509_certificate(ca_pem)
+    if (cert.public_bytes(serialization.Encoding.PEM) != ca_pem
+            or not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca):
+        raise ValueError("Local pilot requires one canonical public CA certificate.")
+
+
 PERSONAL_MOBILE_EXPERIMENT = _generated_or("PERSONAL_MOBILE_EXPERIMENT", False)
 if type(PERSONAL_MOBILE_EXPERIMENT) is not bool or (PERSONAL_MOBILE_EXPERIMENT and not COMMERCIAL_BUILD):
     raise RuntimeError("Некорректный признак тестового личного мобильного клиента.")
+
+
+try:
+    validate_local_pilot(LOCAL_PILOT_BUILD, LOCAL_PILOT_CA_PEM, COMMERCIAL_BUILD, DEFAULT_SERVER,
+                         UPDATE_PUBLIC_KEY_PEM, UPDATE_MANIFEST_URL, PERSONAL_MOBILE_EXPERIMENT)
+except Exception as exc:
+    raise RuntimeError("Некорректная конфигурация локального теста CourtMonitor.") from exc
 
 
 if COMMERCIAL_BUILD:
