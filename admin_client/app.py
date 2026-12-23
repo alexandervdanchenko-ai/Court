@@ -169,7 +169,15 @@ STATE = {"active":"Активна", "expired":"Истекла", "blocked":"За�
 REPORT_STATE = {"new":"Новый","reviewing":"На проверке","resolved":"Закрыт"}
 
 
-def main():
+def main(*, fixture_reader=None):
+    # Code-only development seam. CLI/default preview never enters it; no URL,
+    # credentials or command-line/runtime-env override is accepted.
+    if fixture_reader is not None:
+        if LIVE_STAFF_ENABLED is not False or LIVE_STAFF_ORIGIN != "":
+            raise PermissionError("Тестовый просмотр несовместим с рабочей сборкой.")
+        from admin_client.staff_readonly import ReadOnlyStaffReader
+        if type(fixture_reader) is not ReadOnlyStaffReader:
+            raise TypeError("Требуется локальный проверочный адаптер.")
     # GUI isolated from the model; tests import this module without PySide6.
     import sys
     from PySide6.QtCore import Qt
@@ -369,7 +377,11 @@ def main():
         QTableWidget {background:white;alternate-background-color:#F5F9FB;border:1px solid #CBD6DC;gridline-color:#E4EAED;selection-background-color:#F0D8DD;selection-color:#29303A;}
         QHeaderView::section {background:#39404B;color:white;padding:7px;border:0;border-right:1px solid #53606C;}
     """)
-    window=Window()
+    if fixture_reader is None:
+        window=Window()
+    else:
+        from admin_client.staff_fixture_qt import create_fixture_window
+        window=create_fixture_window(fixture_reader)
     window.show()
     return app.exec()
 
