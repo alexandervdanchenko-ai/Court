@@ -935,7 +935,8 @@ class CasesTab(QWidget):
             rows.append(f"Поступило: {h(c['entry_date'])}")
         if c["decision_date"] or c["result"]:
             rows.append(f"Рассмотрено: {h(c['decision_date'] or '')} {h(c['result'] or '')}")
-        rows.append(f"Проверено: {h(c['last_checked'] or 'не проводилась')}")
+        rows.append(f"Последняя попытка: {h(c['last_checked'] or 'не проводилась')}")
+        rows.append(f"Последняя полная проверка: {h(c['last_ok'] or 'не подтверждена')}")
         if c["check_status"] in ("error", "partial"):
             from . import theme
             rows.append(f"<span style='color:{theme.token('error_text') or '#B00000'}'><b>⚠ Сбой проверки:</b> {h(c['check_error'] or '')}</span>")
@@ -1117,11 +1118,13 @@ class CasesTab(QWidget):
 
     def check_done(self, res):
         self.refresh()
+        partial = res.get("partial", [])
+        coverage = f"Проверено дел: {res['checked']}; неполно: {len(partial)}."
         if res.get("source") != "программа":
-            self._status(f"Плановая проверка ({res.get('source')}): проверено {res['checked']}, "
-                         f"изменений {len(res['changes'])}.")
+            self._status(f"Плановая проверка ({res.get('source')}): {coverage} "
+                         f"Изменений {len(res['changes'])}; ошибок {len(res.get('errors', []))}.")
             return
-        self._status(f"Проверено дел: {res['checked']}. Изменений: {len(res['changes'])}.")
+        self._status(f"{coverage} Изменений: {len(res['changes'])}.")
         lines = []
         if res["changes"]:
             lines.append("ИЗМЕНЕНИЯ:")
@@ -1139,6 +1142,10 @@ class CasesTab(QWidget):
                          "адрес страницы дела с сайта суда, затем нажмите «Заполнить с сайта суда». Либо выделите дело и "
                          "нажмите «Найти карточку на сайте» — программа найдёт его по номеру или УИД (понадобится ввести "
                          "проверочный код с картинки).")
+        if partial:
+            lines.append("")
+            lines.append("НЕПОЛНАЯ ПРОВЕРКА (прежние сведения могут быть неактуальны):")
+            lines += [f"• {e}" for e in partial]
         if res["errors"]:
             lines.append("")
             lines.append("ОШИБКИ:")
@@ -1146,7 +1153,7 @@ class CasesTab(QWidget):
         if not lines:
             lines = ["Изменений не выявлено."]
         box = QMessageBox(self); box.setWindowTitle("Результат проверки")
-        box.setText(f"Проверено дел: {res['checked']}.")
+        box.setText(coverage)
         box.setDetailedText("\n".join(lines)) if len(lines) > 12 else box.setInformativeText("\n".join(lines))
         show_window(box)
 
