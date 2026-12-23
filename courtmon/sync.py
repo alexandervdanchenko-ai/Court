@@ -194,6 +194,15 @@ def enabled(db):
     return _flag(db.conn, "on") is not None
 
 
+def _require_legacy_export(conn):
+    """No plaintext initial dump/outbox without an enabled legacy desktop sync."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise SyncError("Устаревшая синхронизация недоступна в коммерческой версии.")
+    if _flag(conn, "on") is None:
+        raise SyncError("Сначала включите совместную работу на этом компьютере.")
+
+
 # ---------------------------------------------------------------- узел, часы, шифрование
 def node_id(db):
     n = db.get_setting("sync_node", "")
@@ -418,6 +427,7 @@ def initial_entries(conn, node, skip_new_commands=False):
     ``skip_new_commands`` нужен только транспорту с отдельным endpoint команд; файловый v1 по-прежнему
     выгружает полный initial dump.
     """
+    _require_legacy_export(conn)
     out = []
     shared = set(SHARED_SETTINGS)
     for t in TABLES:
@@ -443,6 +453,7 @@ def _collect_entries(conn, node, skip_new_commands=False, dump_flag="dumped"):
     которую фиксирует вызывающий код. ``dump_flag`` разделяет первичную выгрузку независимых каналов;
     по умолчанию поведение и состав записей файлового v1 не меняются.
     """
+    _require_legacy_export(conn)
     entries = []
     if _flag(conn, dump_flag) is None:
         entries += initial_entries(conn, node, skip_new_commands=skip_new_commands)
@@ -488,6 +499,7 @@ def _collect_entries(conn, node, skip_new_commands=False, dump_flag="dumped"):
 def export(db, key, rootp=None):
     """Перенести очередь изменений в журнал компьютера. Возвращает число записей."""
     conn = db.conn
+    _require_legacy_export(conn)
     rootp = rootp or root(db)
     node = node_id(db)
     conn.commit()
@@ -851,6 +863,9 @@ def import_peers(db, key, rootp=None):
     Журналы читаются порциями (CHUNK_LINES строк или CHUNK_BYTES байт); записи всех журналов идут в порядке
     (время, узел), как прежде. Записи порции и новые смещения журналов фиксируются одной транзакцией: после сбоя
     повторный запуск применяет незафиксированную порцию заново - без пропусков и без повторов."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise SyncError("Устаревшая синхронизация недоступна в коммерческой версии.")
     conn = db.conn
     rootp = rootp or root(db)
     me = node_id(db)
@@ -1090,6 +1105,7 @@ def run_once(db, pull_gist=True):
     from . import license as LIC
     if LIC.COMMERCIAL_BUILD:
         raise SyncError("Устаревшая синхронизация недоступна в коммерческой версии.")
+    _require_legacy_export(db.conn)
     key = key_of(db)
     rootp = root(db)
     if not rootp.exists():

@@ -429,10 +429,13 @@ class SettingsTab(QWidget):
         self.feed_token = QLineEdit(db.get_setting("cal_feed_token", "")); self.feed_token.setEchoMode(QLineEdit.Password)
         self.feed_token.setPlaceholderText("отдельный токен календаря: «gist» или Account permissions → Gists")
         f9.addRow("Токен GitHub:", self.feed_token)
-        self.feed_full = QCheckBox("Показывать в календаре стороны и доверителя (по умолчанию — только номер дела, суд, зал, судья)")
-        if LIC.COMMERCIAL_BUILD:
-            self.feed_full.setText("Публиковать также стороны дела (любой, у кого есть ссылка, увидит их)")
-        self.feed_full.setChecked(db.get_setting("cal_feed_commercial_parties" if LIC.COMMERCIAL_BUILD else "cal_feed_full", "0") == "1")
+        self.feed_full = QCheckBox("Добавить одного ответчика с сайта суда (виден любому, у кого есть ссылка)")
+        self.feed_full.setChecked(db.get_setting(CAL.public_party_setting(), "0") == "1")
+        self.feed_full.setToolTip("Полные списки участников, доверитель и личные сроки в календарь по ссылке не попадают. "
+                                  "При нескольких ответчиках или непроверенной карточке имя пропускается.")
+        if not LIC.COMMERCIAL_BUILD and db.get_setting("cal_feed_full", "0") == "1" and not self.feed_full.isChecked():
+            self.feed_full.setToolTip(self.feed_full.toolTip() + " Старое общее разрешение не перенесено; "
+                                      "при желании включите эту настройку заново на этом компьютере.")
         f9.addRow("", self.feed_full)
         self.feed_link = QLineEdit(CAL.feed_url(db)); self.feed_link.setReadOnly(True)
         self.feed_link.setPlaceholderText("ссылка появится после первой публикации")
@@ -1055,8 +1058,7 @@ class SettingsTab(QWidget):
         self.db.set_setting(CAL._feed_key("enabled"), "1" if self.feed_on.isChecked() else "0")
         self.db.set_setting("cal_feed_token", self.feed_token.text().strip())
         full = "1" if self.feed_full.isChecked() else "0"
-        from . import license as LIC
-        key="cal_feed_commercial_parties" if LIC.COMMERCIAL_BUILD else "cal_feed_full"
+        key = CAL.public_party_setting()
         if self.db.get_setting(key, "0") != full:
             self.db.set_setting(key, full); self.db.set_setting(CAL._feed_key("digest"), "")
 

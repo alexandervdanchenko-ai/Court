@@ -105,17 +105,22 @@ def test_calendar_feed(tmp_path, monkeypatch):
     assert CAL.webcal_url(db).startswith("webcal://gist.githubusercontent.com/")
     assert "REFRESH-INTERVAL" in s.content and "2-100/2026" in s.content
     assert "Сидоров" not in s.content                                    # по умолчанию без ФИО доверителя
-    assert "Заседание: Ромашка — 2-100/2026" in s.content                 # ответчик (без «ООО») — в заголовке
+    assert "Заседание: 2-100/2026" in s.content and "Ромашка" not in s.content
     assert CAL.publish_feed(db, s) == (url, False) and len(s.calls) == 1   # без изменений — не отправляется
     db.set_setting("cal_feed_full", "1"); db.set_setting("cal_feed_digest", "")
     CAL.publish_feed(db, s)
-    assert s.calls[-1][0] == "PATCH" and "Сидоров" in s.content.replace("\r\n ", "")
+    assert s.calls[-1][0] == "PATCH" and "Сидоров" not in s.content.replace("\r\n ", "")
+    db.update_case_fields(a, url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777",
+                          site_snapshot=json.dumps({"parties": [["Истец", "Сидоров"], ["Ответчик", "ООО «Ромашка»"]]}))
+    db.set_setting(CAL.public_party_setting(), "1")
+    CAL.publish_feed(db, s)
+    assert "Ромашка" in s.content.replace("\r\n ", "") and "Сидоров" not in s.content.replace("\r\n ", "")
     CAL.rotate_feed(db, s)
     assert [c[0] for c in s.calls[-2:]] == ["DELETE", "POST"]
 
 
 def test_feed_titles_for_appeal_and_cassation(tmp_path):
-    """Заседания апелляции и кассации: «Апелляция: <ответчик> — <номер>» (в том числе в сокращённом календаре)."""
+    """В публичной подписке сохраняется стадия и номер без ручного ответчика."""
     from courtmon import calendar_sync as CAL
     from courtmon.db import Database
     db = Database(tmp_path / "t.db")
@@ -127,10 +132,10 @@ def test_feed_titles_for_appeal_and_cassation(tmp_path):
     db.conn.commit()
     for minimal in (True, False):
         titles = sorted(e["summary"] for e in CAL.feed_events(db, minimal=minimal) if e["uid"].startswith("hearing-"))
-        assert "Апелляция: Ромашка — 33-100/2026" in titles
-        assert "Кассация: Ромашка — 8Г-200/2026" in titles
-        assert "Заседание: Ромашка — 2-300/2026" in titles
-        assert "ВС РФ: Ромашка — 5-КГ26-1" in titles
+        assert "Апелляция: 33-100/2026" in titles
+        assert "Кассация: 8Г-200/2026" in titles
+        assert "Заседание: 2-300/2026" in titles
+        assert "ВС РФ: 5-КГ26-1" in titles
 
 
 def test_short_org():
@@ -146,7 +151,7 @@ def test_short_org():
 
 
 def test_feed_title_talk(tmp_path):
-    """Подготовка дела (беседа, собеседование) — в календаре «Беседа: <ответчик> — <номер>»."""
+    """Подготовка дела (беседа, собеседование) — без ручного ответчика в публичной подписке."""
     from courtmon import calendar_sync as CAL
     from courtmon.db import Database
     db = Database(tmp_path / "t.db")
@@ -162,7 +167,7 @@ def test_feed_title_talk(tmp_path):
         ids.append(cid)
     db.conn.commit()
     titles = sorted(e["summary"] for e in CAL.feed_events(db) if e["uid"].startswith("hearing-"))
-    assert titles == ["Беседа: Ромашка — 02-500/2026", "Беседа: Ромашка — 2-400/2026", "Заседание: Ромашка — 2-600/2026"]
+    assert titles == ["Беседа: 02-500/2026", "Беседа: 2-400/2026", "Заседание: 2-600/2026"]
     assert not CAL.is_talk("Вынесено определение о подготовке дела к судебному разбирательству")
     assert CAL.is_talk("Подготовка к судебному разбирательству (беседа)")
 
@@ -207,7 +212,8 @@ def test_commercial_gist_private_fields_and_legacy_optin_not_used(tmp_path,monke
     monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
     db,cid=_db(tmp_path,monkeypatch)
     db.update_case_fields(cid,opponent="ЧАСТНЫЙ КОММЕНТАРИЙ",client="ЗАКРЫТЫЙ ДОВЕРИТЕЛЬ",
-                          url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777")
+                          url="https://kad.arbitr.ru/Card/aaaa1111-2222-3333-4444-555566667777",
+                          site_snapshot=json.dumps({"parties": [["Истец", "Сидоров"], ["Ответчик","ООО «Ромашка»"]]}))
     db.set_setting("cal_feed_full","1")
     events=CAL.feed_events(db)
     text=CAL.calendar_text(events).replace("\r\n ","")

@@ -153,11 +153,11 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         if (c["state"] or "") == "Архив":
             continue
         num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
-        who = re.sub(r"<[^>]+>", "", defn(c))
         if public_feed:
-            # Do not use manual opponent/client overrides in an unlisted Gist.
-            from .display import defendant
-            who = defendant(c["parties"] or "") if public_parties else ""
+            # Do not use editable parties/opponent/client fields in an unlisted Gist.
+            who = _public_party_label(c) if public_parties else ""
+        else:
+            who = re.sub(r"<[^>]+>", "", defn(c))
         seen = set()
         cands = []
         # For KAD event_date is the act date, not the assigned hearing.
@@ -215,7 +215,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             seen.add(key)
             # hall() falls back to another hearing's room. For internal rows
             # only use the exact source's place, no guessed/other hearing room.
-            h = place if (internal or unknown) else hall(db,c,dt)
+            h = _public_room(place) if public_feed else place if (internal or unknown) else hall(db,c,dt)
             if h and not re.search(r"зал|каб",h,re.I):
                 h="зал "+h
             desc=[f"Дело № {num}",html.unescape(who)]
@@ -516,26 +516,68 @@ def _public_case_url(url):
         return ""
 
 
-def feed_events(db, minimal=None):
-    """События для календаря по ссылке; minimal — без ФИО сторон и доверителя."""
+def _public_party_label(c):
+    """At most one unambiguous public-site defendant, never the editable roster."""
+    from .display import SECOND_SIDE, HIDDEN_RE, initials, short_org
+    import unicodedata
+    if not _public_case_url(c["url"]) or "site_snapshot" not in c.keys():
+        return ""
+    raw = c["site_snapshot"]
+    if not isinstance(raw, str) or not raw or len(raw) > 2_000_000:
+        return ""
+    try:
+        roster = json.loads(raw).get("parties")
+        if not isinstance(roster, list) or not roster:
+            return ""
+        defendants = []
+        for party in roster:
+            # Source rows normally contain role/name (KAD may include an INN).
+            # Do not assume malformed rows are harmless or deduplicate namesakes.
+            if (not isinstance(party, list) or len(party) not in (2, 3) or
+                    not isinstance(party[0], str) or not isinstance(party[1], str)):
+                return ""
+            role, name = party[:2]
+            if any(role.strip().upper().startswith(prefix) for prefix in SECOND_SIDE):
+                defendants.append(name.strip())
+                if len(defendants) > 1:
+                    return ""
+        if len(defendants) != 1:
+            return ""
+        name = defendants[0]
+        if (not name or len(name) > 160 or HIDDEN_RE.search(name) or
+                any(unicodedata.category(ch).startswith("C") or ch in ";,\u2028\u2029" for ch in name) or
+                any(ch in name for ch in ("@", "://")) or
+                re.search(r"\b(?:ИНН|СНИЛС|паспорт|адрес|телефон)\b", name, re.I) or
+                sum(ch.isdigit() for ch in name) > 5):
+            return ""
+        return short_org(initials(name))
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return ""
+
+
+def _public_room(place):
+    """Only room-like explicit values, never free-text results or past fallback."""
+    value = place.strip() if isinstance(place, str) else ""
+    if re.fullmatch(r"(?:(?:зал|каб(?:инет)?\.?)[\s№-]*)?[A-Za-zА-Яа-яЁё]?\d{1,4}[A-Za-zА-Яа-яЁё]?",
+                    value, re.I):
+        return value
+    return ""
+
+
+def public_party_setting():
+    """Local-only explicit opt-in; legacy cal_feed_full was a shared setting."""
     from . import license as LIC
-    if LIC.COMMERCIAL_BUILD:
-        # A separate commercial opt-in; importing legacy settings is not consent.
-        parties=db.get_setting("cal_feed_commercial_parties","0")=="1"
-        return collect(db,public_feed=True,public_parties=parties)
-    if minimal is None:
-        minimal = db.get_setting("cal_feed_full", "0") != "1"
-    events = collect(db)
-    if not minimal:
-        return events
-    out = []
-    for e in events:
-        e = dict(e)
-        lines = (e.get("description") or "").split("\n")
-        keep = [x for x in lines if x.startswith(("Дело №", "Судья:", "Результат:", "Основание:", "http"))]
-        e["description"] = "\n".join(keep)
-        out.append(e)
-    return out
+    return "cal_feed_commercial_parties" if LIC.COMMERCIAL_BUILD else "cal_feed_legacy_public_parties"
+
+
+def feed_events(db, minimal=None):
+    """Public link: hearing schedule, optional single verified public-site defendant.
+
+    minimal=True can only narrow access. Neither passing minimal=False nor
+    synchronization of old cal_feed_full enables disclosure.
+    """
+    parties = minimal is not True and db.get_setting(public_party_setting(), "0") == "1"
+    return collect(db, public_feed=True, public_parties=parties)
 
 
 def _gh(session, token, method, path, **kw):
