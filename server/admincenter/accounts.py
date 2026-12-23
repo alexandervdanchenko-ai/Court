@@ -22,6 +22,8 @@ PASSWORD_MIN = 12
 PASSWORD_MAX = 128
 CHALLENGE_TTL = 30 * 60
 SESSION_TTL = 12 * 60 * 60
+DESKTOP_TTL = 30 * 86400
+OFFLINE_LEASE = 72 * 60 * 60
 WINDOW = 15 * 60
 LOGIN_FAILURES = 5
 
@@ -49,6 +51,14 @@ CREATE TABLE IF NOT EXISTS account_sessions (
     revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS account_sessions_owner ON account_sessions(account_id);
+CREATE TABLE IF NOT EXISTS desktop_permits (
+    token_hash TEXT PRIMARY KEY REFERENCES account_sessions(token_hash) ON DELETE CASCADE,
+    install_id TEXT NOT NULL,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    released_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS desktop_permits_live ON desktop_permits(lease_until,released_at);
+
 CREATE TABLE IF NOT EXISTS account_throttle (
     subject TEXT PRIMARY KEY,
     hits INTEGER NOT NULL,
@@ -230,7 +240,11 @@ class Accounts:
             self.db.rollback()
             raise
 
-    def login(self, email, password, ip):
+    def login(self, email, password, ip, kind="web", install_id=None):
+        if kind == "desktop":
+            self.validate_install_id(install_id)
+        elif kind != "web":
+            raise AuthError("Некорректный тип сессии.")
         now = self.now()
         if not self._reserve("login:ip:" + ip, 60):
             return None, True
@@ -263,10 +277,106 @@ class Accounts:
             self.db.execute("DELETE FROM account_throttle WHERE subject=?", (_digest("login:email:" + email),))
             self.db.execute("DELETE FROM account_sessions WHERE expires_at <= ?", (now,))
             token = secrets.token_urlsafe(32)
+            digest = _digest(token)
+            if kind == "desktop":
+                # Новый вход отзывает старые токены, но не уничтожает срок уже
+                # выданного офлайн-разрешения. Новый ПК ждёт подтверждения выхода
+                # старого или истечения этого срока.
+                self.db.execute("UPDATE account_sessions SET revoked_at=? "
+                                "WHERE account_id=? AND kind='desktop' AND revoked_at IS NULL",
+                                (now, fresh["id"]))
             self.db.execute("INSERT INTO account_sessions(token_hash,account_id,kind,expires_at) VALUES(?,?,?,?)",
-                            (_digest(token), fresh["id"], "web", now + SESSION_TTL))
+                            (digest, fresh["id"], kind, now + (DESKTOP_TTL if kind == "desktop" else SESSION_TTL)))
+            if kind == "desktop":
+                self.db.execute("INSERT INTO desktop_permits(token_hash,install_id) VALUES(?,?)",
+                                (digest, install_id))
             self.db.commit()
             return token, False
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    @staticmethod
+    def validate_install_id(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", value):
+            raise AuthError("Некорректный идентификатор компьютера.")
+        return value
+
+    def _desktop(self, digest, install_id):
+        return self.db.execute(
+            "SELECT s.account_id,s.expires_at,s.revoked_at,p.lease_until,p.released_at,a.firm_id "
+            "FROM account_sessions s JOIN desktop_permits p ON p.token_hash=s.token_hash "
+            "JOIN personal_accounts a ON a.id=s.account_id "
+            "WHERE s.kind='desktop' AND s.token_hash=? AND p.install_id=?", (digest, install_id)).fetchone()
+
+    @staticmethod
+    def _iso_time(moment):
+        return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    def desktop_lease(self, raw, install_id):
+        """Выдать подписанный lease только одному ПК. Не доверяет установке из произвольного запроса."""
+        from . import keys as KEYS
+        install_id = self.validate_install_id(install_id)
+        digest = _token(raw)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now = self.now()
+            row = self._desktop(digest, install_id)
+            if not row:
+                raise AuthError("Сессия не авторизована.")
+            if row["revoked_at"] is not None or row["expires_at"] <= now or row["released_at"] is not None:
+                self.db.commit()
+                return {"state": "replaced", "release_required": row["released_at"] is None
+                        and row["lease_until"] > now}
+            firm = self.st.firm(row["firm_id"])
+            paid = self.st._parse(firm["paid_until"]) if firm else None
+            paid_end = int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0
+            if not firm or firm["status"] != "active" or paid_end <= now:
+                self.db.commit()
+                return {"state": "subscription_inactive", "paid_until": firm["paid_until"] if firm else None}
+            blocker = self.db.execute(
+                "SELECT MAX(p.lease_until) FROM desktop_permits p JOIN account_sessions s ON s.token_hash=p.token_hash "
+                "WHERE s.account_id=? AND p.token_hash!=? AND p.released_at IS NULL AND p.lease_until>?",
+                (row["account_id"], digest, now)).fetchone()[0]
+            if blocker:
+                self.db.commit()
+                return {"state": "waiting_for_previous", "wait_until": self._iso_time(blocker),
+                        "retry_after": min(30, max(1, blocker - now))}
+            # Session TTL продлевается онлайн; подписанный офлайн-lease всегда ограничен оплатой и 72 часами.
+            until = min(now + OFFLINE_LEASE, paid_end)
+            token_expiry = now + DESKTOP_TTL
+            self.db.execute("UPDATE account_sessions SET expires_at=? WHERE token_hash=?", (token_expiry, digest))
+            self.db.execute("UPDATE desktop_permits SET lease_until=MAX(lease_until,?) WHERE token_hash=?", (until, digest))
+            payload = {"format": "courtmon-license/1", "account_kind": "personal",
+                       "firm": "Личная подписка", "install_id": install_id,
+                       "session_tag": digest, "paid_until": firm["paid_until"], "status": "active",
+                       "issued_at": self._iso_time(now), "lease_until": self._iso_time(until),
+                       "lock_mode": "hard", "tariff": {"blocks": [], "seats": 1, "period_days": PERIOD_DAYS},
+                       "nonce": secrets.token_hex(8)}
+            license_blob = KEYS.sign_license(payload)
+            self.db.commit()
+            return {"state": "active", "license": license_blob, "lease_until": payload["lease_until"]}
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def desktop_release(self, raw, install_id):
+        """Подтверждение клиента после остановки фоновой работы и удаления локального permit.
+        Принимается для отозванной сессии, но только с её собственным токеном и install_id.
+        """
+        install_id = self.validate_install_id(install_id)
+        digest = _token(raw)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._desktop(digest, install_id)
+            if not row:
+                raise AuthError("Сессия не авторизована.")
+            now = self.now()
+            self.db.execute("UPDATE desktop_permits SET released_at=COALESCE(released_at,?) WHERE token_hash=?",
+                            (now, digest))
+            self.db.execute("UPDATE account_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE token_hash=?",
+                            (now, digest))
+            self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
@@ -379,6 +489,38 @@ def register_accounts(app, storage, mailer=None, clock=None):
         if not token:
             return jsonify({"error": "Неверная почта или пароль."}), 401
         return jsonify({"token": token, "token_type": "Bearer", "expires_in": SESSION_TTL})
+
+    @app.post("/api/account/desktop/login")
+    def desktop_login():
+        data = body()
+        install_id = data.get("install_id")
+        try:
+            token, throttled = service.login(data.get("email"), data.get("password"), ip(),
+                                             kind="desktop", install_id=install_id)
+        except AuthError as ex:
+            return jsonify({"error": str(ex)}), 400
+        if throttled:
+            return jsonify({"error": "Слишком много попыток. Повторите через 15 минут."}), 429, {"Retry-After": str(WINDOW)}
+        if not token:
+            return jsonify({"error": "Неверная почта или пароль."}), 401
+        result = service.desktop_lease(token, install_id)
+        return jsonify({"token": token, "token_type": "Bearer", **result})
+
+    @app.post("/api/account/desktop/lease")
+    def desktop_lease():
+        try:
+            result = service.desktop_lease(auth(), body().get("install_id"))
+        except AuthError:
+            return jsonify({"error": "Сессия не авторизована."}), 403
+        return jsonify(result), 403 if result["state"] == "replaced" else 200
+
+    @app.post("/api/account/desktop/release")
+    def desktop_release():
+        try:
+            service.desktop_release(auth(), body().get("install_id"))
+        except AuthError:
+            return jsonify({"error": "Сессия не авторизована."}), 403
+        return jsonify({"ok": True})
 
     @app.get("/api/account/me")
     def account_me():

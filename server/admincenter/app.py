@@ -432,7 +432,7 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         if not inst or not kinfo or kinfo["firm_id"] != inst["firm_id"] or inst["key"] != key:
             return jsonify({"error": "Ключ не соответствует установке."}), 403
         firm = st.firm(inst["firm_id"])
-        if not firm:
+        if not firm or st.is_personal_firm(firm["id"]):
             return jsonify({"error": "Установка не авторизована."}), 403
         st.touch_installation(install_id)
         return jsonify(_license_response(st, firm, install_id))
@@ -450,8 +450,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             return jsonify({"error": "Для ЮKassa необходим подтверждённый локальный заказ."}), 400
         st = store()
         firm = _payment_firm(st, data)
-        if not firm:
-            return jsonify({"error": "Фирма не найдена."}), 404
+        if not firm or st.is_personal_firm(firm["id"]):
+            return jsonify({"error": "Подписка недоступна для старого платёжного канала."}), 404
         new_until, error = _record_tariff_payment(
             st, firm, data, data.get("provider", "unknown"), data.get("ext_id", ""),
             allow_period_override=True)
