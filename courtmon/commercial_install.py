@@ -1,0 +1,227 @@
+"""Atomic activation of a verified commercial archive; no legacy launcher replacement."""
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import commercial_package as package, layout, product_scope as scope, signed_updates as signed
+
+HISTORY="trusted-packages"
+LOCK=".commercial-update.lock"
+
+
+class InstallError(ValueError):
+    pass
+
+
+def _ordinary(path, directory=False):
+    if package._reparse(path) or not (path.is_dir() if directory else path.is_file()):
+        raise InstallError("Недопустимый путь коммерческой установки.")
+
+
+def _root(root):
+    root=Path(root)
+    if not scope.commercial() or not scope.is_own_root(root):
+        raise InstallError("Нужна отдельная коммерческая раскладка.")
+    _ordinary(root,True)
+    _ordinary(root/layout.VERSIONS,True)
+    _ordinary(root/layout.LAUNCHER_NAME)
+    for name in (layout.POINTER,layout.PREVIOUS,layout.REJECTED,HISTORY):
+        path=root/name
+        if package._reparse(path):
+            raise InstallError("В установке обнаружена ссылка.")
+    history=root/HISTORY
+    history.mkdir(exist_ok=True)
+    _ordinary(history,True)
+    return root
+
+
+@contextmanager
+def _locked(root):
+    path=root/LOCK
+    try:
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    except OSError:
+        raise InstallError("Установка уже выполняется или требует проверки после сбоя.") from None
+    try:
+        os.close(fd)
+        yield
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _read_raw(path):
+    _ordinary(path)
+    with path.open("rb") as f:
+        return f.read(signed.MAX_MANIFEST+1)
+
+
+def _copy_verified(src,dst,asset):
+    _ordinary(src)
+    digest=hashlib.sha256()
+    size=0
+    with src.open("rb") as f,dst.open("xb") as out:
+        for block in iter(lambda:f.read(1024*1024),b""):
+            size+=len(block)
+            if size>asset["size"]:
+                raise InstallError("Размер пакета изменился.")
+            digest.update(block)
+            out.write(block)
+        out.flush()
+        os.fsync(out.fileno())
+    if (size,digest.hexdigest())!=(asset["size"],asset["sha256"]):
+        raise InstallError("Размер или хеш пакета изменились.")
+
+
+def _atomic_text(root,name,text):
+    if package._reparse(root/name):
+        raise InstallError("В установке обнаружена ссылка.")
+    fd,tmp=tempfile.mkstemp(prefix=".pointer-",dir=root)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write(text.encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp,root/name)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _rejected(root):
+    path=root/layout.REJECTED
+    if not path.exists():
+        return set()
+    _ordinary(path)
+    with path.open("r",encoding="utf-8") as file:
+        raw=file.read(1024*1024+1)
+    if len(raw)>1024*1024:
+        raise InstallError("Журнал отменённых версий слишком велик.")
+    entries={line.strip() for line in raw.splitlines() if line.strip()}
+    if not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-b[0-9]+",v) for v in entries):
+        raise InstallError("Журнал отменённых версий повреждён.")
+    return entries
+
+
+def _switch(root,old,new):
+    if layout.read_pointer(root)!=old:
+        raise InstallError("Активная версия уже изменилась.")
+    _ordinary(root/layout.LAUNCHER_NAME)
+    _atomic_text(root,layout.PREVIOUS,layout.pointer_text(old)+"\r\n")
+    _atomic_text(root,layout.POINTER,layout.pointer_text(new)+"\r\n")
+
+
+def _checks(directory,verified,checks):
+    if not checks:
+        raise InstallError("Не настроены обязательные проверки данных перед переходом.")
+    for check in checks:
+        if check(directory,verified.manifest):
+            raise InstallError("Не выполнена проверка совместимости или резервного копирования.")
+
+
+def _history(root,vid):
+    folder=root/HISTORY/vid
+    _ordinary(folder,True)
+    raw=_read_raw(folder/"manifest.json")
+    verified=package.verify_archive(folder/"package.zip",raw,0,historical=True)
+    if verified.vid!=vid:
+        raise InstallError("Архив истории предназначен для другой версии.")
+    return verified
+
+
+def activate(staged,root,current_vid,current_build,checks):
+    """Fresh signed package, exclusive lock; current changes last. Stable launcher unchanged."""
+    root=_root(root)
+    staged=Path(staged)
+    if staged.suffix!=".zip" or package._reparse(staged.parent) or staged.resolve().parent!=signed.staging_dir().resolve():
+        raise InstallError("Файл находится вне коммерческого staging.")
+    # Read and verify the signed envelope; copy to private work folder and verify that copy.
+    raw=_read_raw(signed._sidecar(staged))
+    key,url=signed.config()
+    payload=signed.verify_manifest(raw,key,url,current_build)
+    vid=layout.vid_for(payload["version"],payload["build"])
+    with _locked(root):
+        if (layout.read_pointer(root)!=current_vid or not layout.valid_vid(current_vid)
+                or not current_vid.endswith(f"-b{current_build}")):
+            raise InstallError("Текущая версия изменилась.")
+        old=root/layout.VERSIONS/current_vid
+        _ordinary(old,True)
+        old_manifest=layout.load_manifest(old)
+        if old_manifest.get("channel")!=signed.CHANNEL or old_manifest.get("build")!=current_build:
+            raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        floor=max([current_build]+[int(v.rsplit("-b",1)[1]) for v in _rejected(root)])
+        if payload["build"]<=floor:
+            raise InstallError("Обновление устарело или ранее отменено.")
+        work=Path(tempfile.mkdtemp(prefix=".verify-",dir=root/HISTORY))
+        candidate=root/layout.VERSIONS/vid
+        record=root/HISTORY/vid
+        try:
+            zip_path=work/"package.zip"
+            _copy_verified(staged,zip_path,payload["assets"]["package"])
+            (work/"manifest.json").write_bytes(raw)
+            extracted=work/"extracted"
+            verified=package.verify_archive(zip_path,raw,current_build,extracted)
+            if candidate.exists() or package._reparse(candidate):
+                package.verify_installed(candidate,verified)
+            else:
+                os.replace(extracted,candidate)
+            if extracted.exists():
+                shutil.rmtree(extracted)
+            if record.exists() or package._reparse(record):
+                past=_history(root,vid)
+                if (past.manifest!=verified.manifest or past.manifest_hash!=verified.manifest_hash):
+                    raise InstallError("Сохранённый архив сборки отличается.")
+            else:
+                os.replace(work,record)
+            # All file checks and a successful database backup precede pointer activation.
+            _checks(candidate,verified,checks)
+            package.verify_installed(candidate,verified)
+            # Check expiry again immediately before activation.
+            signed.verify_manifest(raw,key,url,current_build)
+            _switch(root,current_vid,vid)
+            return vid
+        finally:
+            if work.exists():
+                shutil.rmtree(work,ignore_errors=True)
+
+
+def rollback(root,checks):
+    """Only a previous version with its preserved, vendor-signed package can be selected."""
+    root=_root(root)
+    with _locked(root):
+        cur,prev=layout.read_pointer(root),layout.read_pointer(root,layout.PREVIOUS)
+        if not cur or not prev or cur==prev or prev in _rejected(root):
+            raise InstallError("Нет разрешённой предыдущей версии.")
+        _ordinary(root/layout.VERSIONS/cur,True)
+        manifest=layout.load_manifest(root/layout.VERSIONS/cur)
+        if manifest.get("channel")!=signed.CHANNEL:
+            raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        prior=_history(root,prev)
+        target=root/layout.VERSIONS/prev
+        package.verify_installed(target,prior)
+        _checks(target,prior,checks)
+        package.verify_installed(target,prior)
+        rejected=_rejected(root)|{cur}
+        # Persist rejection first; on a failed pointer write, current remains intact.
+        _atomic_text(root,layout.REJECTED,"\n".join(sorted(rejected))+"\n")
+        _switch(root,cur,prev)
+        return cur,prev
+
+
+def verify_active_history(root):
+    """Last verification before the updater starts the newly selected version."""
+    root=_root(root)
+    with _locked(root):
+        vid=layout.read_pointer(root)
+        if not vid or vid in _rejected(root):
+            raise InstallError("Активная версия не подтверждена.")
+        verified=_history(root,vid)
+        package.verify_installed(root/layout.VERSIONS/vid,verified)
+        if layout.read_pointer(root)!=vid:
+            raise InstallError("Активная версия изменилась.")
+        return vid
