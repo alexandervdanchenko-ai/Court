@@ -16,7 +16,7 @@ from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 TRIAL_DAYS = 7
-PRICE_RUB = "999.00"
+PRICE_RUB = "2000.00"  # New personal subscriptions; saved orders keep their exact amount.
 PERIOD_DAYS = 30
 PASSWORD_MIN = 12
 PASSWORD_MAX = 128

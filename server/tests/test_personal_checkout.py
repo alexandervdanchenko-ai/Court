@@ -39,7 +39,7 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
     r = c.post(path, json=body, headers=_auth(token))
     assert r.status_code == 200 and r.get_json()["state"] == "pending"
     assert r.get_json()["confirmation_url"].startswith("https://yookassa.ru/")
-    assert calls[0][0]["amount"] == {"value": "999.00", "currency": "RUB"}
+    assert calls[0][0]["amount"] == {"value": "2000.00", "currency": "RUB"}
     assert calls[0][0]["confirmation"]["return_url"] == "https://license.example.invalid/account/payment-return"
     assert calls[0][0]["payment_method_data"]=={"type":"sbp"}
     assert "save_payment_method" not in calls[0][0]
@@ -56,7 +56,7 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
     payment = provider[order_id]
     payment.update(status="succeeded", paid=True, amount={"value":"1.00","currency":"RUB"})
     assert c.post("/api/webhook/yookassa", json=note).status_code == 400
-    payment["amount"]["value"] = "999.00"
+    payment["amount"]["value"] = "2000.00"
     payment["payment_method"]={"type":"bank_card","id":"synthetic-card","saved":True}
     assert c.post("/api/webhook/yookassa",json=note).status_code==400
     assert c.get("/api/account/me",headers=_auth(token)).get_json()==profile_before
@@ -68,6 +68,29 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
     assert c.get(path + "/" + order_id, headers=_auth(token)).get_json()["state"] == "credited"
     assert c.post(path, json=body, headers=_auth(token)).get_json()["state"] == "credited"
     assert len(calls) == 2
+
+    # A previously issued 999-RUB order is immutable even when the current
+    # tariff is changed for a future subscription. Credit the old exact amount
+    # without changing or charging the new price.
+    legacy_firm = svc.db.execute("SELECT firm_id FROM personal_accounts WHERE email=?",
+                                 ("other@example.invalid",)).fetchone()[0]
+    tariff = {"blocks": [], "seats": 1, "period_days": 30, "price": "999.00"}
+    import json
+    svc.db.execute("UPDATE firms SET tariff=? WHERE id=?", (json.dumps(tariff), legacy_firm))
+    svc.db.commit()
+    legacy_order = str(uuid.uuid4())
+    assert c.post(path, json={"order_id": legacy_order}, headers=_auth(other)).status_code == 200
+    assert calls[-1][0]["amount"]["value"] == "999.00"
+    tariff["price"] = "2000.00"
+    svc.db.execute("UPDATE firms SET tariff=? WHERE id=?", (json.dumps(tariff), legacy_firm))
+    svc.db.commit()
+    assert c.get("/api/account/me", headers=_auth(other)).get_json()["price_rub"] == "2000.00"
+    legacy_payment = provider[legacy_order]
+    legacy_payment.update(status="succeeded", paid=True)
+    legacy_note = {"event": "payment.succeeded", "object": {"id": "p-" + legacy_order}}
+    assert c.post("/api/webhook/yookassa", json=legacy_note).status_code == 200
+    assert svc.st.payment_order(legacy_order)["amount"] == "999.00"
+    assert svc.st.payment_order(legacy_order)["credited_until"] is not None
 
 
 def test_checkout_requires_configured_https_and_rejects_foreign_redirect(tmp_path, monkeypatch):
@@ -131,14 +154,14 @@ def test_new_order_limit_serialized_between_workers(tmp_path):
     _register((c,svc,sent,None))
     firm = svc.db.execute("SELECT firm_id FROM personal_accounts").fetchone()[0]
     for _ in range(4):
-        svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","999.00",30,personal_limit=True)
+        svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","2000.00",30,personal_limit=True)
     barrier = Barrier(2)
     def create():
         st = Storage(tmp_path/"test.db")
         try:
             barrier.wait(timeout=10)
             try:
-                st.create_payment_order(str(uuid.uuid4()),firm,"shop","999.00",30,personal_limit=True)
+                st.create_payment_order(str(uuid.uuid4()),firm,"shop","2000.00",30,personal_limit=True)
                 return "created"
             except CheckoutRateLimit:
                 return "limited"

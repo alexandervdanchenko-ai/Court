@@ -60,7 +60,7 @@ def test_email_verification_creates_one_trial_and_no_plaintext(env):
     assert PASSWORD not in a["password_hash"] and a["password_hash"].startswith("scrypt:")
     firm = svc.st.firm(a["firm_id"])
     tariff = json.loads(firm["tariff"])
-    assert tariff == {"blocks": [], "seats": 1, "period_days": 30, "price": "999.00"}
+    assert tariff == {"blocks": [], "seats": 1, "period_days": 30, "price": "2000.00"}
     assert firm["lock_mode"] == "hard"
     assert client.post("/api/account/register", json={"email": EMAIL}).status_code == 202
     assert len(sent) == 1
@@ -88,7 +88,7 @@ def test_login_personal_profile_logout_and_expired_subscription_support(env):
     res = client.get("/api/account/me", headers=_auth(token))
     assert res.status_code == 200 and res.headers["Cache-Control"] == "no-store"
     data = res.get_json()
-    assert data["active"] and data["email"] == EMAIL and data["price_rub"] == "999.00"
+    assert data["active"] and data["email"] == EMAIL and data["price_rub"] == "2000.00"
     assert data["unlimited_cases"] is True
     assert "firm_id" not in data and "pay_token" not in data and "key" not in data
     assert client.get("/api/account/me").status_code == 401

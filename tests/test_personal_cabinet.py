@@ -33,7 +33,7 @@ class CabinetSummaryTests(unittest.TestCase):
         s=self.summary(False,"",PAYLOAD)
         self.assertIn(EMAIL,s);self.assertIn("Доступ активен по подписанному разрешению",s)
         self.assertIn("31.12.2099 13:15 UTC",s);self.assertIn("29.12.2099 08:00 UTC",s)
-        self.assertIn("Базовый тариф: 999 ₽ / 30 дней",s)
+        self.assertIn("Базовый тариф: 30 дней, количество дел не ограничено. Актуальная цена — в личном кабинете.",s)
         self.assertIn("количество дел не ограничено",s)
         self.assertNotIn("PRIVATE_SYNTHETIC_TAG",s)
         self.assertNotIn("01.01.2099",s);self.assertIn("Данные пробного периода",s)

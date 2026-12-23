@@ -112,7 +112,7 @@ def test_locked_desktop_reconciles_real_order_and_accepts_signed_lease(env, monk
         payment.update(status="succeeded", paid=True, amount={"value": "1.00", "currency": "RUB"})
         ok, msg = lic.desktop_payment_check(db)
         assert not ok and "Не удалось сверить" in msg and lic.hard_locked(db)
-        payment["amount"]["value"] = "999.00"
+        payment["amount"]["value"] = "2000.00"
         payment["payment_method"] = {"type": "bank_card"}
         assert not lic.desktop_payment_check(db)[0] and lic.hard_locked(db)
         payment["payment_method"] = {"type": "sbp"}
