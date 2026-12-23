@@ -128,3 +128,19 @@ def test_server_url_validation_and_commercial_https():
                   "https://license.example.ru/#fragment", "https://license.example.ru:bad"):
         with pytest.raises(ValueError):
             GEN.validate_server(value, commercial=True)
+
+
+def test_commercial_marker_is_generated_and_missing_fields_fail_closed(tmp_path):
+    pem = _ed25519_public_pem()
+    public = tmp_path / "pub.pem"
+    public.write_bytes(pem)
+    output = tmp_path / "compiled.py"
+    GEN.write_config(str(public), "https://license.example.test", True, output)
+    data = {}
+    exec(output.read_text(), data)
+    assert data["COMMERCIAL_BUILD"] is True
+    assert _load_generated(tmp_path, output.read_text()) == (data["SERVER_PUBLIC_KEY_PEM"], data["DEFAULT_SERVER"])
+    with pytest.raises(RuntimeError, match="Коммерческая сборка"):
+        _load_generated(tmp_path, "COMMERCIAL_BUILD = True\n")
+    with pytest.raises(RuntimeError, match="Коммерческая сборка"):
+        _load_generated(tmp_path, f"COMMERCIAL_BUILD = True\nSERVER_PUBLIC_KEY_PEM = {CONFIG.DEV_SERVER_PUBLIC_KEY_PEM!r}\nDEFAULT_SERVER = 'https://license.example.test'\n")

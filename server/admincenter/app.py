@@ -18,6 +18,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 import requests
 from flask import Flask, abort, jsonify, redirect, render_template_string, request, url_for
@@ -82,6 +83,7 @@ _PAY_PAGE_TEMPLATE = """<!doctype html>
   {% endif %}
   {% if payment_available %}
   <form method="post" action="{{ url_for('pay_create', token=token) }}">
+    <input type="hidden" name="checkout_nonce" value="{{ checkout_nonce }}">
     {% if auto_renew %}
     <p>Способ оплаты будет сохранён для автопродления.</p>
     {% else %}
@@ -116,7 +118,7 @@ def _payment_details(firm):
     if tariff.get("price") not in (None, ""):
         try:
             amount = Decimal(str(tariff["price"])).quantize(Decimal("0.01"))
-            if not amount.is_finite() or amount <= 0:
+            if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
                 raise ValueError
             price = f"{amount:.2f}"
         except (InvalidOperation, TypeError, ValueError):
@@ -159,20 +161,31 @@ def _payment_firm(st, data):
 
 
 def _amount_matches(tariff, amount):
-    """Сверить сумму с ценой тарифа как Decimal с точностью до копеек."""
+    """Сумма заданного тарифа должна быть полной, положительной и точной до копейки.
+
+    Старый HMAC-протокол без цены оставляем для совместимости; он не является коммерческим заказом.
+    Не округляем пришедшую сумму или ошибочно заданную цену до подходящей величины.
+    """
     price = tariff.get("price")
-    if price in (None, "") or amount is None:
+    if price in (None, ""):
         return True
+    if amount is None:
+        return False
     try:
         cent = Decimal("0.01")
-        return Decimal(str(amount)).quantize(cent) == Decimal(str(price)).quantize(cent)
-    except (InvalidOperation, ValueError):
+        expected, actual = Decimal(str(price)), Decimal(str(amount))
+        return (expected.is_finite() and actual.is_finite() and expected > 0 and actual > 0
+                and expected == expected.quantize(cent) and actual == actual.quantize(cent)
+                and expected == actual)
+    except (InvalidOperation, TypeError, ValueError):
         return False
 
 
 def _record_tariff_payment(st, firm, data, provider, ext_id, allow_period_override=False):
     """Проверить платёж по тарифу и только затем продлить подписку."""
     tariff = _tariff(firm)
+    if provider == "yookassa" and tariff.get("price") in (None, ""):
+        return None, "Цена тарифа не задана."
     if not _amount_matches(tariff, data.get("amount")):
         return None, "Сумма платежа не соответствует тарифу."
     period = tariff.get("period_days")
@@ -186,7 +199,10 @@ def _record_tariff_payment(st, firm, data, provider, ext_id, allow_period_overri
             raise ValueError
     except (TypeError, ValueError):
         return None, "Некорректный период продления."
-    new_until = st.record_payment(firm["id"], provider, str(ext_id or ""), data.get("amount", ""), period)
+    try:
+        new_until = st.record_payment(firm["id"], provider, str(ext_id or ""), data.get("amount", ""), period)
+    except (ValueError, TypeError, OverflowError) as ex:
+        return None, str(ex)
     return new_until, None
 
 
@@ -240,6 +256,8 @@ def _license_response(st, firm, install_id):
 
 # диагностика: убрать с сервера всё, что похоже на персональные данные (защита «в глубину»)
 _DIAG_PATTERNS = [
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "<токен>"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"), "<токен>"),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "<почта>"),
     (re.compile(r"\+?\d[\d\s()-]{9,}\d"), "<телефон>"),
     (re.compile(r"\b\d{10,12}\b"), "<число>"),
@@ -256,6 +274,7 @@ def _sanitize(text, limit):
 
 def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=None,
                yookassa_create=None, public_base_url=None):
+    KEYS.validate_startup()
     app = Flask(__name__)
     app.config["STORE"] = Storage(db_path)
     app.config["WEBHOOK_SECRET"] = (webhook_secret if webhook_secret is not None
@@ -270,9 +289,10 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
     def store():
         return app.config["STORE"]
 
-    def render_pay_page(firm, token, error=None):
+    def render_pay_page(firm, token, error=None, checkout_nonce=None):
         return render_template_string(
-            _PAY_PAGE_TEMPLATE, token=token, error=error, **_payment_details(firm))
+            _PAY_PAGE_TEMPLATE, token=token, error=error, checkout_nonce=checkout_nonce or str(uuid.uuid4()),
+            **_payment_details(firm))
 
     def pay_page_url(token):
         base = app.config["PUBLIC_BASE_URL"]
@@ -317,29 +337,49 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         if not shop_id or not secret_key:
             return render_pay_page(
                 firm, token, "Оплата временно недоступна: сервис не настроен. Свяжитесь с разработчиком.")
-        payment_data = {
-            "amount": {"value": details["price"], "currency": "RUB"},
-            "confirmation": {"type": "redirect", "return_url": pay_page_url(token)},
-            "capture": True,
-            "description": f"CourtMonitor: подписка {firm['name']} ({details['period_days']} дн.)",
-            "metadata": {"firm_id": firm["id"]},
-        }
-        # Для первой привязки достаточно save_payment_method; payment_method_data не требуется.
-        if firm.get("auto_renew") or request.form.get("save_payment_method") == "1":
-            payment_data["save_payment_method"] = True
         try:
-            payment = app.config["YOOKASSA_CREATE"](
-                payment_data, shop_id, secret_key, str(uuid.uuid4()))
-            if not isinstance(payment, dict):
-                raise ValueError("Некорректный ответ API")
+            nonce = request.form.get("checkout_nonce")
+            order_id = str(uuid.UUID(nonce)) if nonce else str(uuid.uuid4())
+        except (ValueError, AttributeError):
+            return render_pay_page(firm, token, "Некорректный номер заказа.")
+        save_method = bool(firm.get("auto_renew") or request.form.get("save_payment_method") == "1")
+        try:
+            order = st.payment_order(order_id)
+            if order:
+                if order["firm_id"] != firm["id"] or order["shop_id"] != shop_id or order["mode"] != "manual":
+                    raise ValueError("Заказ не соответствует подписке.")
+                if order["credited_until"]:
+                    return redirect(url_for("pay_page", token=token))
+                if datetime.now(timezone.utc).replace(tzinfo=None) - Storage._parse(order["created_at"]) >= timedelta(hours=23):
+                    return render_pay_page(firm, token, "Требуется сверка прежнего платежа.", checkout_nonce=order_id)
+                save_method = bool(order["save_method"])
+            else:
+                order = st.create_payment_order(order_id, firm["id"], shop_id, details["price"],
+                                                details["period_days"], save_method=save_method)
+            payment_data = {
+                "amount": {"value": order["amount"], "currency": order["currency"]},
+                "confirmation": {"type": "redirect", "return_url": pay_page_url(token)},
+                "capture": True,
+                "description": f"CourtMonitor: подписка {firm['name']} ({order['period_days']} дн.)",
+                "metadata": {"firm_id": str(order["firm_id"]), "order_id": order_id},
+            }
+            if save_method:
+                payment_data["save_payment_method"] = True
+            payment = app.config["YOOKASSA_CREATE"](payment_data, shop_id, secret_key, order_id)
+            st.apply_order_payment(order_id, shop_id, payment)
             confirmation = payment.get("confirmation")
             confirmation_url = confirmation.get("confirmation_url") if isinstance(confirmation, dict) else None
             if not isinstance(confirmation_url, str) or not confirmation_url:
                 raise ValueError("В ответе API нет confirmation_url")
+            target = urlsplit(confirmation_url)
+            if (target.scheme != "https" or not target.hostname or target.username or target.password
+                    or any(ord(char) < 32 for char in confirmation_url)):
+                raise ValueError("Некорректная ссылка платёжного сервиса")
         except (YooKassaFetchError, requests.RequestException, ValueError):
             return render_pay_page(
                 firm, token,
-                "Не удалось создать платёж в ЮKassa. Попробуйте ещё раз или свяжитесь с разработчиком.")
+                "Не удалось создать платёж в ЮKassa. Попробуйте ещё раз или свяжитесь с разработчиком.",
+                checkout_nonce=order_id)
         # Срок меняет только проверенный webhook после фактической оплаты, а не создание платежа.
         return redirect(confirmation_url)
 
@@ -352,46 +392,48 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         """Открытый ключ сервера (для справки; в клиент он уже встроен)."""
         return app.response_class(KEYS.public_pem(), mimetype="application/x-pem-file")
 
+    def activation_identity():
+        request.max_content_length = 16 * 1024
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return None, None, {}
+        key, install_id = data.get("key"), data.get("install_id")
+        if (not isinstance(key, str) or not isinstance(install_id, str)
+                or len(key) > 256 or len(install_id) > 256):
+            return None, None, {}
+        return key.strip(), install_id.strip(), data
+
     @app.post("/api/activate")
     def activate():
-        data = request.get_json(silent=True) or {}
-        key = (data.get("key") or "").strip()
-        install_id = (data.get("install_id") or "").strip()
-        machine_info = _sanitize(data.get("machine_info"), 300)
-        if not valid_key_format(key):
-            return jsonify({"error": "Ключ активации должен содержать не менее 50 символов разного регистра."}), 400
+        key, install_id, data = activation_identity()
+        if not key or not valid_key_format(key):
+            return jsonify({"error": "Некорректный ключ активации."}), 400
         if not install_id:
             return jsonify({"error": "Не указан идентификатор установки."}), 400
+        info = data.get("machine_info", "")
+        if not isinstance(info, str):
+            return jsonify({"error": "Некорректные данные установки."}), 400
+        machine_info = _sanitize(info.replace(key, "<ключ скрыт>"), 300)
         st = store()
-        kinfo = st.key_firm(key)
-        if not kinfo:
-            return jsonify({"error": "Ключ активации не найден или отозван."}), 403
-        firm = st.firm(kinfo["firm_id"])
-        if not firm or firm["status"] != "active":
-            return jsonify({"error": "Подписка фирмы не активна."}), 403
-        tariff = _tariff(firm)
-        seats = int(tariff.get("seats", 1) or 1)
-        # ограничение рабочих мест: новую установку принимаем, пока не исчерпан тариф (уже привязанную - всегда)
-        if not st.installation(install_id) and st.seats_used(firm["id"]) >= seats:
-            return jsonify({"error": f"Исчерпано число рабочих мест по тарифу ({seats})."}), 403
-        st.bind_installation(install_id, firm["id"], key, machine_info)
+        try:
+            firm = st.activate_installation(install_id, key, machine_info)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 403
         return jsonify(_license_response(st, firm, install_id))
 
     @app.post("/api/license")
     def license_check():
-        data = request.get_json(silent=True) or {}
-        key = (data.get("key") or "").strip()
-        install_id = (data.get("install_id") or "").strip()
+        key, install_id, _ = activation_identity()
+        if not key or not install_id or not valid_key_format(key):
+            return jsonify({"error": "Установка не авторизована."}), 403
         st = store()
         inst = st.installation(install_id)
-        if not inst:
-            return jsonify({"error": "Установка не активирована."}), 403
         kinfo = st.key_firm(key)
-        if not kinfo or kinfo["firm_id"] != inst["firm_id"]:
+        if not inst or not kinfo or kinfo["firm_id"] != inst["firm_id"] or inst["key"] != key:
             return jsonify({"error": "Ключ не соответствует установке."}), 403
         firm = st.firm(inst["firm_id"])
         if not firm:
-            return jsonify({"error": "Фирма не найдена."}), 404
+            return jsonify({"error": "Установка не авторизована."}), 403
         st.touch_installation(install_id)
         return jsonify(_license_response(st, firm, install_id))
 
@@ -404,6 +446,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         if not secret or not hmac.compare_digest(sig, expected):
             return jsonify({"error": "Неверная подпись webhook."}), 403
         data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict) or str(data.get("provider", "")).strip().lower() == "yookassa":
+            return jsonify({"error": "Для ЮKassa необходим подтверждённый локальный заказ."}), 400
         st = store()
         firm = _payment_firm(st, data)
         if not firm:
@@ -417,7 +461,10 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
 
     @app.post("/api/webhook/yookassa")
     def webhook_yookassa():
-        data = request.get_json(silent=True) or {}
+        request.max_content_length = 128 * 1024
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Некорректное уведомление."}), 400
         if data.get("event") != "payment.succeeded":
             return jsonify({"ok": True, "ignored": data.get("event") or "Событие не задано."})
         shop_id = os.environ.get("YOOKASSA_SHOP_ID", "")
@@ -426,7 +473,7 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             return jsonify({"error": "Не настроены YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY."}), 503
         obj = data.get("object")
         payment_id = obj.get("id") if isinstance(obj, dict) else None
-        if not payment_id:
+        if not isinstance(payment_id, str) or not payment_id or len(payment_id) > 256:
             return jsonify({"error": "В уведомлении не указан id платежа."}), 400
         try:
             payment = app.config["YOOKASSA_FETCH"](str(payment_id), shop_id, secret_key)
@@ -436,40 +483,51 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             return jsonify({"error": "API ЮKassa вернул некорректный платёж."}), 502
         if payment.get("status") != "succeeded":
             return jsonify({"ok": True, "ignored": f"Статус платежа: {payment.get('status') or 'не задан'}."})
+        if str(payment.get("id") or "") != str(payment_id):
+            return jsonify({"error": "Идентификатор подтверждённого платежа не совпадает."}), 502
         amount = payment.get("amount")
         if not isinstance(amount, dict) or amount.get("value") in (None, ""):
             return jsonify({"error": "API ЮKassa вернул платёж без суммы."}), 502
-        # Продлеваем только по данным, полученным повторным запросом к API, а не из тела webhook.
-        payment_data = {"metadata": payment.get("metadata"), "amount": amount["value"]}
+        if amount.get("currency") != "RUB":
+            return jsonify({"error": "Валюта подтверждённого платежа не соответствует RUB."}), 400
+        # Условия определяет неизменяемый заказ, а не текущий тариф/тело webhook.
+        metadata = payment.get("metadata")
+        order_id = metadata.get("order_id") if isinstance(metadata, dict) else None
+        if not isinstance(order_id, str) or not order_id:
+            return jsonify({"error": "Платёж не связан с локальным заказом."}), 400
         st = store()
-        firm = _payment_firm(st, payment_data)
-        if not firm:
-            return jsonify({"error": "Фирма не найдена."}), 404
-        new_until, error = _record_tariff_payment(
-            st, firm, payment_data, "yookassa", payment.get("id") or payment_id)
-        if error:
-            return jsonify({"error": error}), 400
-        payment_method = payment.get("payment_method")
-        method_id = None
-        if (isinstance(payment_method, dict) and payment_method.get("saved") is True
-                and payment_method.get("id")):
-            method_id = str(payment_method["id"])
-        st.payment_succeeded(firm["id"], method_id)
-        st.mark_renew_payment_succeeded(payment.get("id") or payment_id)
+        try:
+            order = st.apply_order_payment(order_id, shop_id, payment, credit=True)
+        except (ValueError, TypeError, OverflowError) as ex:
+            return jsonify({"error": str(ex)}), 400
+        new_until = order["credited_until"]
         return jsonify({"ok": True, "paid_until": new_until})
 
     @app.post("/api/diag")
     def diag():
-        data = request.get_json(silent=True) or {}
-        install_id = (data.get("install_id") or "").strip()
-        st = store()
-        inst = st.installation(install_id) if install_id else None
-        firm_id = inst["firm_id"] if inst else None
-        if not firm_id and data.get("key"):
-            kinfo = st.key_firm((data.get("key") or "").strip())
-            firm_id = kinfo["firm_id"] if kinfo else None
-        st.add_diag(firm_id, install_id, _sanitize(data.get("app_version"), 50),
-                    _sanitize(data.get("kind"), 200), _sanitize(data.get("message"), 8000))
+        # Лимит только этого маршрута: достаточен для существующего отчёта
+        # в 8000 символов в UTF-8/JSON, не затрагивает платежи и синхронизацию.
+        request.max_content_length = 128 * 1024
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Некорректный отчёт."}), 400
+        install_id, key = data.get("install_id"), data.get("key")
+        if (not isinstance(install_id, str) or not isinstance(key, str)
+                or not install_id.strip() or len(install_id) > 256 or len(key) > 256
+                or not valid_key_format(key)):
+            return jsonify({"error": "Отчёт не авторизован."}), 403
+        install_id, key = install_id.strip(), key.strip()
+        fields = {}
+        for name, limit in (("app_version", 50), ("kind", 200), ("message", 8000)):
+            value = data.get(name, "")
+            if not isinstance(value, str):
+                return jsonify({"error": "Некорректный отчёт."}), 400
+            # В дополнение к шаблонам удаляем сам ключ аутентификации, если
+            # он случайно оказался в свободном тексте.
+            fields[name] = _sanitize(value.replace(key, "<ключ скрыт>"), limit)
+        if not store().add_bound_diag(install_id, key, fields["app_version"],
+                                      fields["kind"], fields["message"]):
+            return jsonify({"error": "Отчёт не авторизован."}), 403
         return jsonify({"ok": True})
 
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
