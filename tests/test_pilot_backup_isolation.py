@@ -1,5 +1,6 @@
 """Local pilot backups stay inside the pilot and cannot restore outside data."""
 import ast
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -71,14 +72,14 @@ class PilotBackupTests(unittest.TestCase):
 
     def test_local_creation_preserved(self):
         # Real SQLite copy; schema validation stubbed for a minimal synthetic DB.
-        with sqlite3.connect(self.database) as con:
+        with closing(sqlite3.connect(self.database)) as con, con:
             con.execute("CREATE TABLE sample(value TEXT)")
             con.execute("INSERT INTO sample VALUES('synthetic only')")
         folder = backup.backup_dir()
         with patch.object(backup, "_validate"):
             created = backup.make_backup(folder, self.database)
         self.assertEqual(created.parent, folder)
-        with sqlite3.connect(created) as check:
+        with closing(sqlite3.connect(created)) as check, check:
             self.assertEqual(check.execute("SELECT value FROM sample").fetchone()[0], "synthetic only")
 
     def test_backup_root_redirect_rejected(self):
@@ -91,7 +92,7 @@ class PilotBackupTests(unittest.TestCase):
             self.skipTest("directory symlinks unavailable")
         with self.assertRaises(OSError):
             backup.backup_dir()
-        self.assertEqual(list(outside.iterdir()), []
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_stable_backup_selection_unchanged(self):
         outside = self.root / "stable-backups"
