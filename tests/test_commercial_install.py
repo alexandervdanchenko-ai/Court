@@ -133,3 +133,61 @@ def test_commercial_db_check_fails_closed(tmp_path,monkeypatch):
     assert updater.commercial_db_schema_check(None,{"db_schema":10})
     p.unlink()
     assert updater.commercial_db_schema_check(None,{"db_schema":10}) is None
+
+
+def setup_fixture(tmp_path,key,monkeypatch,expired=False):
+    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path/"local"))
+    root=scope.local_root()
+    (root/layout.VERSIONS).mkdir(parents=True)
+    path,raw,vid=make(tmp_path,key,build=41,expired=expired)
+    folder=root/install.HISTORY
+    folder.mkdir()
+    staging=folder/(".setup-"+vid)
+    staging.mkdir()
+    shutil.copyfile(path,staging/"package.zip")
+    (staging/"manifest.json").write_bytes(raw)
+    pkg=package.verify_archive(path,raw,0,root/layout.VERSIONS/vid,historical=True)
+    assert pkg.vid==vid
+    shutil.copyfile(root/layout.VERSIONS/vid/layout.LAUNCHER_IN_VERSION,root/layout.LAUNCHER_NAME)
+    return root,vid,staging
+
+
+@pytest.mark.parametrize("expired",[False,True])
+def test_first_signed_setup_and_rollback(tmp_path,key,monkeypatch,expired):
+    root,vid,staging=setup_fixture(tmp_path,key,monkeypatch,expired)
+    assert not (root/layout.POINTER).exists()
+    assert install.seed_initial(root,vid,41)==vid
+    assert not staging.exists()
+    assert install.verify_active_history(root)==vid
+    with pytest.raises(install.InstallError):
+        install.seed_initial(root,vid,41)
+    target,v42=staged(tmp_path,key,42)
+    assert install.activate(target,root,vid,41,[ok])==v42
+    assert install.rollback(root,[ok])==(v42,vid)
+    assert install.verify_active_history(root)==vid
+
+
+@pytest.mark.parametrize("tamper",["archive","manifest","launcher","installed","wrong_build","existing_pointer","history"])
+def test_first_setup_refuses_invalid_material(tmp_path,key,monkeypatch,tamper):
+    root,vid,staging=setup_fixture(tmp_path,key,monkeypatch)
+    expected=41
+    if tamper=="archive":
+        (staging/"package.zip").write_bytes(b"tamper")
+    elif tamper=="manifest":
+        (staging/"manifest.json").write_bytes(b"{}")
+    elif tamper=="launcher":
+        (root/layout.LAUNCHER_NAME).write_bytes(b"evil")
+    elif tamper=="installed":
+        (root/layout.VERSIONS/vid/layout.exe_name(vid)).write_bytes(b"bad")
+    elif tamper=="wrong_build":
+        expected=42
+    elif tamper=="existing_pointer":
+        (root/layout.POINTER).write_text("do not overwrite")
+    else:
+        (root/install.HISTORY/vid).mkdir()
+    with pytest.raises((install.InstallError,package.PackageError,signed.SignedUpdateError)):
+        install.seed_initial(root,vid,expected)
+    if tamper=="existing_pointer":
+        assert (root/layout.POINTER).read_text()=="do not overwrite"
+    else:
+        assert not (root/layout.POINTER).exists()
