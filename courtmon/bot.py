@@ -1146,7 +1146,7 @@ def _check_group(ids, cancel=None, checkpoint=None):
     from .kad_captcha import KadManualRequired, KadQueueAdapter, decode_checkpoint
     db = Database(db_path())
     session = sudrf.Session()
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "cancelled": 0, "waiting": [],
+    res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "cancelled": 0, "waiting": [],
            "browser_errors": 0}
     existing = [db.case(cid) for cid in ids]
     is_kad = False
@@ -1179,6 +1179,8 @@ def _check_group(ids, cancel=None, checkpoint=None):
             for ch in changes:
                 res["changes"].append((label, c["client"], ch, c["url"], cid))
             res["checked"] += 1
+            if c["check_status"] == monitor.CHECK_PARTIAL:
+                res["partial"].append(f"{label}: {c['check_error'] or 'неполная карточка'}")
         except KadManualRequired as ex:
             for waiting_id in ex.case_ids:
                 if waiting_id not in res["waiting"]:
@@ -1236,14 +1238,14 @@ def run_checks(ids, workers=6, cancel=None, checkpoint=None):
         c = db.case(cid)
         if c:
             groups.setdefault(_site_of(db, c), []).append(cid)
-    res = {"changes": [], "errors": [], "need_card": [], "checked": 0, "sites": len(groups), "waiting": [],
+    res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "sites": len(groups), "waiting": [],
            "browser_errors": 0}
     if not groups:
         return res
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
         for part in ex.map(lambda g: _check_group(g, cancel, checkpoint), groups.values()):
-            for k in ("changes", "errors", "need_card", "waiting"):
-                res[k].extend(part[k])
+            for k in ("changes", "errors", "need_card", "waiting", "partial"):
+                res[k].extend(part.get(k, []))
             res["checked"] += part["checked"]
             res["browser_errors"] += part.get("browser_errors", 0)
             if part.get("manual_site"):
@@ -1273,10 +1275,12 @@ def auto_chain(res, max_cases=40):
             continue   # в цепочке уже есть более высокая инстанция — ищем от неё
         done += 1
         try:
-            found, _errors = monitor.find_all_instances(session, db, c)
-        except sudrf.SudrfError:
-            found = []
-        db.update_case_fields(c["id"], chain_checked=today)
+            found, errors = monitor.find_all_instances(session, db, c)
+        except sudrf.SudrfError as ex:
+            found, errors = [], [str(ex)]
+        if errors:
+            label = c["number"] or c["uid"] or "без номера"
+            res.setdefault("errors", []).extend(f"{label}: поиск инстанций неполный — {message}" for message in errors)
         for court, url, card in found:
             if db.is_deleted(url):
                 continue   # дело было удалено пользователем из реестра — повторно не добавляется
@@ -1290,8 +1294,15 @@ def auto_chain(res, max_cases=40):
             try:
                 for ch in monitor.check_case(session, db, db.case(new_id)):
                     pass
-            except (sudrf.SudrfError, monitor.NeedsCaptcha):
-                pass
+            except (sudrf.SudrfError, monitor.NeedsCaptcha) as ex:
+                current = db.case(new_id)
+                if current:
+                    _fail(db, res, new_id, label, current, str(ex) or monitor.NO_CARD_TEXT)
+                res.setdefault("errors", []).append(f"{label}: новая карточка не проверена полностью — {ex}")
+        # Never mark an incomplete search complete for the day; confirmed
+        # matches are kept and the next scheduled cycle may fill gaps.
+        if not errors:
+            db.update_case_fields(c["id"], chain_checked=today)
     return res
 
 
@@ -1312,12 +1323,12 @@ def follow_materials(res, max_cases=20):
                    if not (e["name"] or "").startswith("Документ:")):
             continue                     # материал ещё не принят к производству
         done += 1
-        db.update_case_fields(c["id"], chain_checked=today)
         siblings = monitor._uid_siblings(db, c)
         try:
             found = [] if siblings else monitor.follow_material(session, db, c)
         except Exception as ex:  # noqa — сбой портала не должен прерывать остальные дела
             log(f"Поиск карточки дела по материалу {c['id']}: {ex}")
+            res.setdefault("errors", []).append(f"{c['number'] or c['uid']}: поиск принятого материала не завершён — {ex}")
             continue
         new_ids = []
         for court, url, card in found:
@@ -1335,6 +1346,7 @@ def follow_materials(res, max_cases=20):
             db.update_case_fields(c["id"], state="Завершено")
             db.add_change(c["id"], f"Материал принят к производству, дело продолжается в карточке № {main['number']}: "
                                    "материал переведён в «Завершено»", "Состояние дела")
+        db.update_case_fields(c["id"], chain_checked=today)
     return res
 
 

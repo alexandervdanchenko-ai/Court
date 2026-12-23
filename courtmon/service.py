@@ -1143,7 +1143,7 @@ class Service(QObject):
                 res["source"] = source
                 from . import actionlog
                 actionlog.record(f"Проверка дел завершена: проверено {res['checked']}, изменений {len(res['changes'])}, "
-                                 f"ошибок {len(res['errors'])}" + ("; " + "; ".join(res["errors"][:5]) if res["errors"] else ""))
+                                 f"неполных {len(res.get('partial', []))}, ошибок {len(res['errors'])}" + ("; " + "; ".join(res["errors"][:5]) if res["errors"] else ""))
                 if res.get("cancelled"):
                     self._task_report(f"Проверка дел остановлена сторожем: не проверено дел {res['cancelled']}; "
                                       f"найденные изменения разосланы, остальные дела - при следующей проверке", "hung")
@@ -1191,7 +1191,7 @@ class Service(QObject):
                 minutes = max(5, int(db.get_setting("retry_minutes", "30") or 30))
             except ValueError:
                 minutes = 30
-            self._retry_ids = [c["id"] for c in db.cases() if c["monitored"] and c["check_status"] == "error"
+            self._retry_ids = [c["id"] for c in db.cases() if c["monitored"] and c["check_status"] in ("error", "partial")
                                and (c["state"] or "") != "Архив"]
             self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
         token = db.get_setting("tg_token", "")

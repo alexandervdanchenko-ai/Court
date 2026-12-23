@@ -623,7 +623,8 @@ def record_check(db, cid, status, message=""):
         return []
     old = c["check_status"] or CHECK_OK
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    fields = {"check_status": status, "check_error": (message or None) if status != CHECK_OK else None}
+    fields = {"last_checked": stamp, "check_status": status,
+              "check_error": (message or None) if status != CHECK_OK else None}
     out = []
     if status == CHECK_OK:
         fields["last_ok"] = stamp
