@@ -16,13 +16,13 @@ def test_qr_scanner_private_optional_camera_and_pinned_dependency():
     scan=next(a for a in manifest.findall("application/activity")
               if a.attrib.get(ANDROID+"name")==".PersonalQrScanActivity")
     assert scan.attrib.get(ANDROID+"exported")=="false" and not scan.findall("intent-filter")
-    build=(A/"build.gradle.kts").read_text()
+    build=(A/"build.gradle.kts").read_text(encoding="utf-8")
     assert 'implementation("com.journeyapps:zxing-android-embedded:4.3.0")' in build
     assert 'applicationId = "ru.danchenko.courtmonitor.personal"' in build
 
 
 def test_qr_scanner_only_local_camera_no_link_or_picture_persistence():
-    scan=(SRC/"PersonalQrScanActivity.kt").read_text()
+    scan=(SRC/"PersonalQrScanActivity.kt").read_text(encoding="utf-8")
     assert "FLAG_SECURE" in scan and "BarcodeFormat.QR_CODE" in scan
     assert "requestPermissions(arrayOf(Manifest.permission.CAMERA)" in scan
     assert "scanner.pause()" in scan and "override fun onPause()" in scan
@@ -32,7 +32,7 @@ def test_qr_scanner_only_local_camera_no_link_or_picture_persistence():
 
 
 def test_local_pairing_visible_without_remote_origin_and_requires_confirmation():
-    a=(SRC/"PersonalActivity.kt").read_text()
+    a=(SRC/"PersonalActivity.kt").read_text(encoding="utf-8")
     assert "Сканировать QR-код с ПК" in a
     assert "Intent(this,PersonalQrScanActivity::class.java)" in a
     assert "requestPermissions(" not in a
