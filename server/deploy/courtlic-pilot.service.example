@@ -1,0 +1,25 @@
+# REVIEW TEMPLATE ONLY. Never installs/enables a service automatically.
+[Unit]
+Description=CourtMonitor licensing-only VPS pilot
+After=network.target
+
+[Service]
+Type=simple
+User=courtlic
+Group=courtlic
+WorkingDirectory=/opt/courtlic/server
+EnvironmentFile=/etc/courtlic/pilot.env
+UMask=0077
+ExecStartPre=/opt/courtlic/.venv/bin/python /opt/courtlic/server/deploy_preflight.py
+ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/courtlic
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
