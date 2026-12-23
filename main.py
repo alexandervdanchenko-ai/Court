@@ -150,7 +150,8 @@ def already_running() -> bool:
     return False
 
 
-APP_USER_MODEL_ID = "Danchenko.CourtMonitor"      # тот же в ярлыках установщика (installer/CourtMonitor.iss)
+from courtmon.product_scope import app_user_model_id, home_env, commercial
+APP_USER_MODEL_ID = app_user_model_id()           # совпадает с ярлыками своей редакции
 
 
 def set_app_id():
@@ -174,11 +175,11 @@ def main():
     # без проверки второго экземпляра, переноса рабочей папки, канала команд, очистки версий и модальных окон
     smoke = SMOKE_EXIT in sys.argv
     if smoke:
-        if not os.environ.get("COURTMON_HOME"):
+        if not os.environ.get(home_env()):
             # проверочный запуск - только на временной рабочей папке: на рабочих данных он был бы вторым экземпляром
             # рядом с работающей программой (бот, веб-версия, база пользователя; рецензия W4-A, С1)
             try:
-                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной COURTMON_HOME; "
+                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной {home_env()}; "
                                  "на рабочих данных проверочный запуск не выполняется\n")
             except Exception:  # noqa - у собранной программы (--windowed) stderr может отсутствовать
                 pass
@@ -189,14 +190,14 @@ def main():
     sys.excepthook = excepthook
     set_app_id()
     app = QApplication(sys.argv)
-    app.setApplicationName("Мониторинг судебных дел")
+    app.setApplicationName("Мониторинг судебных дел (Commercial)" if commercial() else "Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
     from courtmon import icons
     app.setWindowIcon(icons.app_icon())
     if not smoke and already_running():
         return 0
     from courtmon import datamove
-    moved = datamove.apply_pending() if not (smoke or os.environ.get("COURTMON_HOME")) else ""   # до открытия базы и журналов
+    moved = datamove.apply_pending() if not (smoke or os.environ.get(home_env())) else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
     report_exit_fault(app_dir())

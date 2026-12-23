@@ -363,6 +363,9 @@ def cleanup_old():
     версии и брошенные распаковки (новая раскладка; занятые процессами версии не удаляются). В старой схеме -
     перевод установки на новую раскладку (W3-A3): передача работы запускателю, если раскладка уже есть, иначе
     перевод в фоне (migrate_or_handover)."""
+    if _commercial_mode():
+        # Never run personal migration, legacy cleanup/retarget or unverified pruning.
+        return
     if versioned():
         from . import layout
         try:

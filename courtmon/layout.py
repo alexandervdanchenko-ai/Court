@@ -42,8 +42,8 @@ class LayoutError(Exception):
 # ---------------------------------------------------------------- пути
 def default_root() -> Path:
     """Корень установки: %LOCALAPPDATA%\\CourtMonitor (вне OneDrive; требование 11)."""
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "CourtMonitor"
+    from .product_scope import local_root
+    return local_root()
 
 
 def _exe(exe=None):
@@ -76,6 +76,9 @@ def launcher_path() -> Path:
     """Постоянный путь программы для внешней конфигурации (Claude Desktop, автозапуск, перезапуск): в новой
     раскладке - запускатель в корне установки, а не exe версии; в старой схеме и из исходников - sys.executable."""
     if versioned():
+        from .product_scope import commercial, is_own_root
+        if commercial() and not is_own_root(version_root()):
+            return Path(sys.executable)
         return version_root() / LAUNCHER_NAME
     return Path(sys.executable)
 
@@ -87,6 +90,9 @@ def external_path() -> Path:
     обновление старой копии по-прежнему идут через её собственный файл (launcher_path)."""
     if versioned():
         return launcher_path()
+    from .product_scope import commercial
+    if commercial():
+        return Path(sys.executable)
     if getattr(sys, "frozen", False):
         root = default_root()
         if (root / LAUNCHER_NAME).is_file() and read_pointer(root):
@@ -240,6 +246,9 @@ def make_manifest(vdir, version, build, exe, db_schema=None, db_min_reader=None)
     m = {"schema": 1, "app": "CourtMonitor", "version": version, "build": int(build), "vid": vid, "exe": exe,
          "launcher": LAUNCHER_IN_VERSION if LAUNCHER_IN_VERSION in files else None, "db_schema": db_schema,
          "files": files}
+    from .product_scope import commercial
+    if commercial():
+        m["channel"] = "commercial-windows-x64"
     if db_min_reader is not None:
         m["db_min_reader"] = int(db_min_reader)      # W3-A3: наименьшая версия кода, совместимая со схемой версии
     (vdir / MANIFEST).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -304,6 +313,9 @@ def hold_version():
     Вне новой раскладки ничего не делает. Ошибки не мешают запуску. Затем - сторож запуска (откат после
     повторяющихся сбоев при запуске, W3-A3; startup_guard)."""
     if _held or not versioned():
+        return None
+    from .product_scope import commercial, is_own_root
+    if commercial() and not is_own_root(version_root()):
         return None
     p = version_dir() / INUSE
     try:
@@ -663,6 +675,11 @@ def startup_guard():
     rejected, без повторного автоматического отката, без отката проверенной версии; при сомнении - не откатывать,
     а сообщить (rollback.log и журнал действий окна)."""
     if not versioned():
+        return None
+    from .product_scope import commercial
+    if commercial():
+        # Legacy fallback/repair trusts mutable local pointers and manifests.
+        # Commercial activation/rollback is implemented separately.
         return None
     root, vid = version_root(), version_dir().name
     action = None

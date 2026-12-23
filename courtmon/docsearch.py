@@ -57,9 +57,8 @@ BUNDLE_SIZE_MB = 520
 
 
 def _local_root() -> Path:
-    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "CourtMonitor"
-    return Path.home() / ".local" / "share" / "CourtMonitor"
+    from .product_scope import local_root
+    return local_root()
 
 
 def install_dir() -> Path:
@@ -68,8 +67,10 @@ def install_dir() -> Path:
 
 
 def bundle_dir() -> Path:
-    if os.environ.get("COURTMON_INDEX_OSR"):
-        return Path(os.environ["COURTMON_INDEX_OSR"])
+    from .product_scope import index_env
+    override = index_env("OSR")
+    if os.environ.get(override):
+        return Path(os.environ[override])
     candidates = []
     if getattr(sys, "frozen", False):
         from .paths import launcher_path    # рядом с постоянным путём программы, а не в папке версии
@@ -163,12 +164,14 @@ def install(progress=lambda done, total: None, url=None, sha256=None, target=Non
 
 def data_dir() -> Path:
     """Индекс и настройки индексатора: %LOCALAPPDATA%\\CourtMonitor\\Поиск по документам (не в OneDrive)."""
-    if os.environ.get("COURTMON_INDEX_DATA"):
-        p = Path(os.environ["COURTMON_INDEX_DATA"])
+    from .product_scope import index_env
+    override = index_env("DATA")
+    if os.environ.get(override):
+        p = Path(os.environ[override])
     elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        p = Path(os.environ["LOCALAPPDATA"]) / "CourtMonitor" / "Поиск по документам"
+        p = _local_root() / "Поиск по документам"
     else:
-        p = Path.home() / ".local" / "share" / "CourtMonitor" / "index_osr"
+        p = _local_root() / "index_osr"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
