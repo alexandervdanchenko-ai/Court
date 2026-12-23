@@ -116,7 +116,7 @@ def _payment_details(firm):
     if tariff.get("price") not in (None, ""):
         try:
             amount = Decimal(str(tariff["price"])).quantize(Decimal("0.01"))
-            if not amount.is_finite() or amount <= 0:
+            if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
                 raise ValueError
             price = f"{amount:.2f}"
         except (InvalidOperation, TypeError, ValueError):
@@ -159,20 +159,31 @@ def _payment_firm(st, data):
 
 
 def _amount_matches(tariff, amount):
-    """Сверить сумму с ценой тарифа как Decimal с точностью до копеек."""
+    """Сумма заданного тарифа должна быть полной, положительной и точной до копейки.
+
+    Старый HMAC-протокол без цены оставляем для совместимости; он не является коммерческим заказом.
+    Не округляем пришедшую сумму или ошибочно заданную цену до подходящей величины.
+    """
     price = tariff.get("price")
-    if price in (None, "") or amount is None:
+    if price in (None, ""):
         return True
+    if amount is None:
+        return False
     try:
         cent = Decimal("0.01")
-        return Decimal(str(amount)).quantize(cent) == Decimal(str(price)).quantize(cent)
-    except (InvalidOperation, ValueError):
+        expected, actual = Decimal(str(price)), Decimal(str(amount))
+        return (expected.is_finite() and actual.is_finite() and expected > 0 and actual > 0
+                and expected == expected.quantize(cent) and actual == actual.quantize(cent)
+                and expected == actual)
+    except (InvalidOperation, TypeError, ValueError):
         return False
 
 
 def _record_tariff_payment(st, firm, data, provider, ext_id, allow_period_override=False):
     """Проверить платёж по тарифу и только затем продлить подписку."""
     tariff = _tariff(firm)
+    if provider == "yookassa" and tariff.get("price") in (None, ""):
+        return None, "Цена тарифа не задана."
     if not _amount_matches(tariff, data.get("amount")):
         return None, "Сумма платежа не соответствует тарифу."
     period = tariff.get("period_days")
@@ -186,7 +197,10 @@ def _record_tariff_payment(st, firm, data, provider, ext_id, allow_period_overri
             raise ValueError
     except (TypeError, ValueError):
         return None, "Некорректный период продления."
-    new_until = st.record_payment(firm["id"], provider, str(ext_id or ""), data.get("amount", ""), period)
+    try:
+        new_until = st.record_payment(firm["id"], provider, str(ext_id or ""), data.get("amount", ""), period)
+    except (ValueError, TypeError, OverflowError) as ex:
+        return None, str(ex)
     return new_until, None
 
 
@@ -436,9 +450,13 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             return jsonify({"error": "API ЮKassa вернул некорректный платёж."}), 502
         if payment.get("status") != "succeeded":
             return jsonify({"ok": True, "ignored": f"Статус платежа: {payment.get('status') or 'не задан'}."})
+        if str(payment.get("id") or "") != str(payment_id):
+            return jsonify({"error": "Идентификатор подтверждённого платежа не совпадает."}), 502
         amount = payment.get("amount")
         if not isinstance(amount, dict) or amount.get("value") in (None, ""):
             return jsonify({"error": "API ЮKassa вернул платёж без суммы."}), 502
+        if amount.get("currency") != "RUB":
+            return jsonify({"error": "Валюта подтверждённого платежа не соответствует RUB."}), 400
         # Продлеваем только по данным, полученным повторным запросом к API, а не из тела webhook.
         payment_data = {"metadata": payment.get("metadata"), "amount": amount["value"]}
         st = store()

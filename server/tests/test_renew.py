@@ -142,7 +142,7 @@ def test_auto_renew_succeeded_wrong_amount_does_not_extend(store):
     firm_id = _firm(store, before)
 
     def fake_create(*_args):
-        return {"id": "renew-wrong", "status": "succeeded", "amount": {"value": "1.00"}}
+        return {"id": "renew-wrong", "status": "succeeded", "amount": {"value": "1.00", "currency": "RUB"}}
 
     result = run_auto_renew(store, fetch=fake_create, now=NOW)
     assert result[0]["status"] == "failed"
@@ -262,3 +262,28 @@ def test_admin_tool_autorenew_command_and_firms_state(store, monkeypatch, capsys
     capsys.readouterr()
     firm = store.firm(firm_id)
     assert firm["auto_renew"] == 0 and firm["auto_renew_disabled_at"] is None
+
+
+def test_auto_renew_wrong_currency_does_not_extend(store):
+    before = NOW + timedelta(days=2)
+    firm_id = _firm(store, before)
+
+    def fake_create(*_args):
+        return {"id": "renew-wrong-currency", "status": "succeeded",
+                "amount": {"value": "1990.00", "currency": "USD"}}
+
+    result = run_auto_renew(store, fetch=fake_create, now=NOW)
+    assert result[0]["status"] == "failed"
+    assert store.firm(firm_id)["paid_until"] == _iso(before)
+    assert _payments(store) == []
+
+
+def test_auto_renew_does_not_charge_manually_blocked_account(store):
+    firm_id = _firm(store, NOW + timedelta(days=2))
+    store.set_status(firm_id, "blocked")
+
+    def unexpected_create(*_args):
+        pytest.fail("Payment service must not be called for a blocked account")
+
+    assert run_auto_renew(store, fetch=unexpected_create, now=NOW) == []
+    assert _payments(store) == []

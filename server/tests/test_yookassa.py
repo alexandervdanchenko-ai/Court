@@ -176,3 +176,28 @@ def test_yookassa_does_not_save_unsaved_payment_method(env, api_payment):
     api_payment["payment_method"] = {"id": "pm-new", "saved": False, "type": "bank_card"}
     assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
     assert st.firm(firm_id)["saved_payment_method_id"] == "pm-old"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("amount", {"value": "1990.00", "currency": "USD"}),
+    ("amount", {"value": "1990.00"}),
+    ("amount", {"value": "1990.001", "currency": "RUB"}),
+    ("amount", {"currency": "RUB"}),
+    ("id", "not-the-requested-payment"),
+])
+def test_yookassa_rejects_bad_verified_identity_or_amount(env, api_payment, field, value):
+    client, st, firm_id, _ = env
+    before = st.firm(firm_id)["paid_until"]
+    api_payment[field] = value
+    response = client.post("/api/webhook/yookassa", json=_notification())
+    assert response.status_code in (400, 502)
+    assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
+
+
+def test_yookassa_rejects_unpriced_tariff(env, api_payment):
+    client, st, _, _ = env
+    firm_id = st.create_firm("unpriced")
+    api_payment["metadata"]["firm_id"] = str(firm_id)
+    before = st.firm(firm_id)["paid_until"]
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
