@@ -31,6 +31,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
+from . import personal_test_scope as _test_scope
+
 COOKIE = "cmweb"
 DEFAULT_PORT = 8912
 ACTOR = "Веб-версия"
@@ -43,13 +45,25 @@ WATCH_EVERY = 300         # далее — каждые 5 минут
 WATCH_FAILS = 3           # столько неудач подряд — и туннель перезапускается
 
 
+def _reserved_test_path(path):
+    parts = str(path or "").replace("/", "\\").casefold().split("\\")
+    return _test_scope.TEST_DIRECTORY.casefold() in parts
+
+
+def _deny_reserved_path(path):
+    if _reserved_test_path(path):
+        raise _test_scope.PersonalTestScopeError("Веб-версия персональной тестовой редакции не принадлежит рабочей программе.")
+
+
 def _db():
+    _test_scope.deny_unverified_external_operation()
     from .db import Database
     from .paths import db_path
     return Database(db_path())
 
 
 def log(text):
+    _test_scope.deny_unverified_external_operation()
     try:
         from .paths import app_dir
         with (app_dir() / "web.log").open("a", encoding="utf-8") as f:
@@ -60,6 +74,7 @@ def log(text):
 
 # ====================================================================== настройки
 def cfg(db):
+    _test_scope.deny_unverified_external_operation()
     g = db.get_setting
     try:
         port = int(g("web_port", str(DEFAULT_PORT)) or DEFAULT_PORT)
@@ -70,6 +85,7 @@ def cfg(db):
 
 
 def secret(db):
+    _test_scope.deny_unverified_external_operation()
     s = db.get_setting("web_secret", "")
     if not s:
         s = secrets.token_hex(16)
@@ -79,6 +95,7 @@ def secret(db):
 
 def token(db):
     """Значение cookie входа: зависит от пароля — после смены пароля прежние входы недействительны."""
+    _test_scope.deny_unverified_external_operation()
     pw = cfg(db)["password"]
     return hmac.new(secret(db).encode(), ("v1:" + pw).encode("utf-8"), hashlib.sha256).hexdigest()
 
@@ -92,6 +109,7 @@ class Tunnel:
     появляется только после перезагрузки компьютера, сбоя туннеля или выключения веб-версии."""
 
     def __init__(self, server):
+        _test_scope.deny_unverified_external_operation()
         self.server = server
         self.proc = None
         self.pid = 0
@@ -103,21 +121,29 @@ class Tunnel:
 
     @staticmethod
     def exe_path():
+        _test_scope.deny_unverified_external_operation()
         from .paths import app_dir
-        return app_dir() / ("cloudflared.exe" if sys.platform == "win32" else "cloudflared")
+        path = app_dir() / ("cloudflared.exe" if sys.platform == "win32" else "cloudflared")
+        _deny_reserved_path(path)
+        return path
 
     @staticmethod
     def _state_file():
+        _test_scope.deny_unverified_external_operation()
         from .paths import app_dir
-        return app_dir() / "cloudflared.json"
+        path = app_dir() / "cloudflared.json"
+        _deny_reserved_path(path)
+        return path
 
     def _load_state(self):
+        _test_scope.deny_unverified_external_operation()
         try:
             return json.loads(self._state_file().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
 
     def _save_state(self):
+        _test_scope.deny_unverified_external_operation()
         try:
             self._state_file().write_text(json.dumps({"pid": self.pid, "url": self.url, "port": self.server.port}),
                                           encoding="utf-8")
@@ -127,21 +153,25 @@ class Tunnel:
     @staticmethod
     def _alive(pid):
         """Процесс pid — работающий cloudflared."""
+        _test_scope.deny_unverified_external_operation()
         if not pid:
             return False
         try:
             import psutil
             p = psutil.Process(int(pid))
-            return p.is_running() and p.status() != psutil.STATUS_ZOMBIE and "cloudflared" in (p.name() or "").lower()
+            return (p.is_running() and p.status() != psutil.STATUS_ZOMBIE
+                    and "cloudflared" in (p.name() or "").lower()
+                    and not _reserved_test_path(p.exe()))
         except Exception:  # noqa
             return False
 
     @staticmethod
     def _terminate(pid):
+        _test_scope.deny_unverified_external_operation()
         try:
             import psutil
             p = psutil.Process(int(pid))
-            if "cloudflared" in (p.name() or "").lower():
+            if "cloudflared" in (p.name() or "").lower() and not _reserved_test_path(p.exe()):
                 p.terminate()
                 try:
                     p.wait(5)
@@ -151,6 +181,7 @@ class Tunnel:
             pass
 
     def _exe(self):
+        _test_scope.deny_unverified_external_operation()
         import shutil
         path = self.exe_path()
         if path.exists() and path.stat().st_size > 1_000_000:
@@ -158,6 +189,7 @@ class Tunnel:
         if sys.platform != "win32":
             found = shutil.which("cloudflared")
             if found:
+                _deny_reserved_path(found)
                 return Path(found)
             raise RuntimeError("cloudflared не установлен")
         import requests
@@ -176,6 +208,7 @@ class Tunnel:
         return path
 
     def start(self):
+        _test_scope.deny_unverified_external_operation()
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -190,6 +223,7 @@ class Tunnel:
     def _resolve(host, timeout=10):
         """IP-адреса имени: сначала через DNS-over-HTTPS Cloudflare (1.1.1.1, без местного DNS — он на некоторых
         компьютерах не видит свежие адреса trycloudflare.com), затем обычным способом."""
+        _test_scope.deny_unverified_external_operation()
         ips = []
         try:
             import requests
@@ -211,6 +245,7 @@ class Tunnel:
         """Проверка адреса через Cloudflare, как с телефона. True — открывается; False — Cloudflare ответил, что
         туннеля нет (ошибка 530/1033 и т. п.); None — проверить не удалось (нет DNS или связи у компьютера), это не
         повод перезапускать туннель."""
+        _test_scope.deny_unverified_external_operation()
         import socket
         import ssl
         host = urlparse(url).hostname or ""
@@ -250,6 +285,7 @@ class Tunnel:
     @staticmethod
     def _internet(timeout=15):
         """Есть ли у компьютера связь с Cloudflare вообще (без неё перезапуск туннеля бесполезен)."""
+        _test_scope.deny_unverified_external_operation()
         try:
             import requests
             return requests.get("https://www.cloudflare.com/cdn-cgi/trace", timeout=timeout).status_code == 200
@@ -259,6 +295,7 @@ class Tunnel:
     def restart(self, reason=""):
         """Закрыть текущий cloudflared: цикл _run запустит новый и получит новый адрес (постоянный адрес и Telegram
         обновятся сами)."""
+        _test_scope.deny_unverified_external_operation()
         log(f"перезапуск туннеля{': ' + reason if reason else ''}")
         p, pid = self.proc, self.pid
         if p is not None and p.poll() is None:
@@ -273,6 +310,7 @@ class Tunnel:
         """Каждые WATCH_EVERY секунд проверяет, открывается ли адрес туннеля из интернета. После WATCH_FAILS неудач
         подряд (при работающем интернете) туннель перезапускается — «мёртвый» адрес trycloudflare.com не остаётся
         висеть неделями."""
+        _test_scope.deny_unverified_external_operation()
         fails = 0
         if self._stop.wait(WATCH_FIRST):
             return
@@ -294,6 +332,7 @@ class Tunnel:
 
     def stop(self, keep=False):
         """keep — оставить cloudflared работать (передача работы новой копии программы при обновлении)."""
+        _test_scope.deny_unverified_external_operation()
         self._stop.set()
         p, self.proc = self.proc, None
         pid, self.pid = self.pid, 0
@@ -313,6 +352,7 @@ class Tunnel:
 
     def _adopt(self):
         """Подхватить туннель, оставленный прежней копией программы. Возвращает True, пока он работает."""
+        _test_scope.deny_unverified_external_operation()
         st = self._load_state()
         pid, url = st.get("pid"), st.get("url") or ""
         if not (pid and url and st.get("port") == self.server.port and self._alive(pid)):
@@ -329,6 +369,7 @@ class Tunnel:
         return True
 
     def _run(self):
+        _test_scope.deny_unverified_external_operation()
         backoff = 15
         try:
             self._adopt()
@@ -388,6 +429,7 @@ class WebServer:
     """Веб-сервер программы. svc — служба программы (проверки дел запускаются через неё)."""
 
     def __init__(self, svc=None):
+        _test_scope.deny_unverified_external_operation()
         self.svc = svc
         self.httpd = None
         self.port = 0
@@ -399,6 +441,7 @@ class WebServer:
 
     # ---------------------------------------------------------------- управление
     def status(self):
+        _test_scope.deny_unverified_external_operation()
         stable = ""
         try:
             stable = _db().get_setting("web_stable_url", "")
@@ -410,6 +453,7 @@ class WebServer:
 
     def apply(self, db=None):
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
+        _test_scope.deny_unverified_external_operation()
         db = db or _db()
         c = cfg(db)
         want = c["enabled"] and bool(c["password"].strip()) and c["tunnel"]
@@ -425,6 +469,7 @@ class WebServer:
     def start(self, c):
         """Запуск в фоне. Пока порт занят (например, новая копия программы запущена, а прежняя ещё работает),
         попытки повторяются каждые 5 секунд."""
+        _test_scope.deny_unverified_external_operation()
         with self._lock:
             self._gen += 1
             gen = self._gen
@@ -457,6 +502,7 @@ class WebServer:
         threading.Thread(target=work, daemon=True, name="Веб-версия").start()
 
     def stop(self, keep_tunnel=False):
+        _test_scope.deny_unverified_external_operation()
         with self._lock:
             self._gen += 1
             httpd, self.httpd = self.httpd, None
@@ -472,6 +518,7 @@ class WebServer:
         """Адрес туннеля: в общие настройки (его видит бот на любом из компьютеров) и в обработчик постоянного адреса
         (Cloudflare Workers). Владельцу в Telegram сообщается, только если постоянного адреса нет — иначе адрес для
         телефона не меняется."""
+        _test_scope.deny_unverified_external_operation()
         log(f"адрес туннеля: {url}")
         try:
             db = _db()
@@ -509,6 +556,7 @@ class WebServer:
 
     def _pages(self, db, url):
         """Постоянный адрес на GitHub Pages: текущий адрес туннеля — в gist, страница создаётся при первом запуске."""
+        _test_scope.deny_unverified_external_operation()
         from . import ghpages
         if not ghpages.token(db):
             old = ghpages.pages_url(db)
@@ -545,6 +593,7 @@ class WebServer:
 
     @staticmethod
     def tell_owner(db, text):
+        _test_scope.deny_unverified_external_operation()
         from .tg_api import TgApi
         api = TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
         for u in db.tg_users():
@@ -556,6 +605,7 @@ class WebServer:
 
     def retarget(self):
         """Повторно направить постоянный адрес на текущий туннель (после настройки или сбоя обновления)."""
+        _test_scope.deny_unverified_external_operation()
         if self.tunnel.url:
             db = _db()
             db.set_setting("cf_target", "")
@@ -564,6 +614,7 @@ class WebServer:
 
     # ---------------------------------------------------------------- вход
     def check_login(self, db, password, now=None):
+        _test_scope.deny_unverified_external_operation()
         now = now or time.time()
         self._fails = [t for t in self._fails if now - t < 600]
         if len(self._fails) >= 8:
@@ -575,6 +626,7 @@ class WebServer:
         return token(db), None
 
     def authed(self, db, cookie_header):
+        _test_scope.deny_unverified_external_operation()
         c = SimpleCookie()
         try:
             c.load(cookie_header or "")
@@ -586,6 +638,7 @@ class WebServer:
     # ---------------------------------------------------------------- проверка дел
     def run_check(self, ids, source="веб-версия"):
         """Запуск проверки через службу программы (в основном потоке); без службы — в фоне здесь."""
+        _test_scope.deny_unverified_external_operation()
         svc = self.svc
         if svc is not None and hasattr(svc, "web_check"):
             if self.check_running():
@@ -605,6 +658,7 @@ class WebServer:
     def check_running(self):
         """Идёт проверка дел или разбор её результатов (папки дел, «Входящие», индекс): новая проверка сейчас не
         начнётся. Публичный Service.busy() (W5-A); без него (прежняя служба, проверки) - прежний признак."""
+        _test_scope.deny_unverified_external_operation()
         svc = self.svc
         if svc is not None and callable(getattr(svc, "busy", None)):
             return bool(svc.busy())
@@ -612,6 +666,7 @@ class WebServer:
 
     def check_refusal(self):
         """Почему проверка не запущена - текст службы (Service.check_refusal_text) или прежний."""
+        _test_scope.deny_unverified_external_operation()
         fn = getattr(self.svc, "check_refusal_text", None)
         if callable(fn):
             try:
@@ -623,6 +678,7 @@ class WebServer:
 
 # ====================================================================== обработчик запросов
 def _handler(server):
+    _test_scope.deny_unverified_external_operation()
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "CourtMonitor"
@@ -665,6 +721,7 @@ def _handler(server):
 
         # ------------------------------------------------ GET
         def do_GET(self):
+            _test_scope.deny_unverified_external_operation()
             u = urlparse(self.path)
             p = u.path
             if p in ("/", "/index.html"):
@@ -705,6 +762,7 @@ def _handler(server):
         do_HEAD = do_GET
 
         def _file(self, db, path, download):
+            _test_scope.deny_unverified_external_operation()
             from .mcp_server import _inside_case_folders
             fp = Path(path)
             if not path or not _inside_case_folders(db, fp):
@@ -721,6 +779,7 @@ def _handler(server):
 
         # ------------------------------------------------ POST
         def do_POST(self):
+            _test_scope.deny_unverified_external_operation()
             p = urlparse(self.path).path
             try:
                 data = self._body()
@@ -758,11 +817,13 @@ def _handler(server):
 
 # ====================================================================== действия
 def _session():
+    _test_scope.deny_unverified_external_operation()
     from . import assistant as A
     return A.Session(actor=ACTOR)
 
 
 def _case(db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import _find_case
     return _find_case(db, {"case_id": a.get("id") or a.get("case_id"), "number": a.get("number")})
 
@@ -784,6 +845,7 @@ def _kinds():
 
 
 def a_overview(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import __version__
     from . import calc236 as C
     from .mcp_server import t_upcoming
@@ -818,6 +880,7 @@ def a_overview(server, db, a):
 
 
 def a_cases(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .constants import CASE_STATES
     from .mcp_server import t_list_cases
     r = t_list_cases(db, {"query": a.get("query") or "", "state": a.get("state") or "active", "group": a.get("group") or "",
@@ -834,6 +897,7 @@ def a_cases(server, db, a):
 
 
 def a_case(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .assistant import EDITABLE
     from .constants import CASE_STATES, CATEGORIES, INSTANCES
     from .mcp_server import t_get_case
@@ -852,16 +916,19 @@ def a_case(server, db, a):
 
 
 def a_case_sums(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import sums
     return sums.get_sums(db, _case(db, a))
 
 
 def a_case_parties(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_case_parties
     return t_case_parties(db, {"case_id": _case(db, a)["id"]})
 
 
 def a_case_files(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_case_files
     c = _case(db, a)
     try:
@@ -874,6 +941,7 @@ def a_case_files(server, db, a):
 
 
 def a_case_brief(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import casebrief as CB
     c = _case(db, a)
     p = CB.existing_brief(c)
@@ -884,21 +952,25 @@ def a_case_brief(server, db, a):
 
 
 def a_case_contacts(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_court_contacts
     return t_court_contacts(db, {"case_id": _case(db, a)["id"]})
 
 
 def a_read_act(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_read_act
     return t_read_act(db, {"act_id": int(a["act_id"])})
 
 
 def a_read_file(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_read_file
     return t_read_file(db, {"path": a.get("path") or ""})
 
 
 def a_changes(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     kinds, hidden_default = _kinds()
     hidden = set(a["hidden"]) if isinstance(a.get("hidden"), list) else set(hidden_default)
     days = int(a.get("days") or 7)
@@ -921,6 +993,7 @@ def a_changes(server, db, a):
 
 
 def a_deadlines(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import deadlines as DL
     days = int(a.get("days") or 60)
     return {"items": [{"deadline_id": r["id"], "due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]),
@@ -931,27 +1004,32 @@ def a_deadlines(server, db, a):
 
 
 def a_writs(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_writs
     return t_writs(db, {})
 
 
 def a_plan(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_hearing_plan
     return t_hearing_plan(db, {"days": int(a.get("days") or 14)})
 
 
 def a_gas(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_list_gas_appeals
     return t_list_gas_appeals(db, {"query": a.get("query") or "", "limit": 300})
 
 
 def a_moslk(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_list_mos_lk
     return {"docs": t_list_mos_lk(db, {"kind": "docs", "limit": 200}),
             "access": t_list_mos_lk(db, {"kind": "access", "limit": 200}), "last": db.get_setting("mos_lk_last", "")}
 
 
 def a_stale(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_stale_requests
     r = t_stale_requests(db, {})
     return {"total": r.get("total", len(r.get("items") or [])),
@@ -962,16 +1040,19 @@ def a_stale(server, db, a):
 
 
 def a_courts(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_find_court
     return t_find_court(db, {"query": a.get("query") or ""})
 
 
 def a_court_contacts(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_court_contacts
     return t_court_contacts(db, {"court": a.get("court") or "", "query": a.get("query") or ""})
 
 
 def a_search_files(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_search_files
     if not (a.get("query") or "").strip():
         raise ValueError("введите текст для поиска")
@@ -982,6 +1063,7 @@ def a_search_files(server, db, a):
 
 
 def a_calc236(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_calc236
     args = {k: a[k] for k in ("amount", "due", "until", "date_from", "date_to") if a.get(k) not in (None, "")}
     for k in ("due", "until", "date_from", "date_to"):
@@ -997,6 +1079,7 @@ def a_calc236(server, db, a):
 
 def a_overview_program(server, db, a):
     """Состояние программы — по-русски, со ссылками на дела."""
+    _test_scope.deny_unverified_external_operation()
     from . import assistant as A
     o = A.program_overview(db)
 
@@ -1026,6 +1109,7 @@ def a_overview_program(server, db, a):
 
 # ---------------------------------------------------------------- изменения
 def a_add_note(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     c = _case(db, a)
     text = (a.get("text") or "").strip()
     if not text:
@@ -1038,6 +1122,7 @@ def a_add_note(server, db, a):
 
 
 def a_add_deadline(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import deadlines as DL
     c = _case(db, a)
     title = (a.get("title") or "").strip()
@@ -1055,6 +1140,7 @@ def a_add_deadline(server, db, a):
 
 
 def a_deadline_done(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     r = db.conn.execute("SELECT * FROM deadlines WHERE id = ?", (int(a["deadline_id"]),)).fetchone()
     if r is None:
         raise ValueError("срок не найден")
@@ -1067,6 +1153,7 @@ def a_deadline_done(server, db, a):
 
 
 def a_update_case(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     fields = dict(a.get("fields") or {})
     fields.pop("folder", None)          # папку дела можно указать только в окне программы
     c = _case(db, a)
@@ -1074,16 +1161,19 @@ def a_update_case(server, db, a):
 
 
 def a_set_groups(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     c = _case(db, a)
     return _session().set_groups(db, {"case_id": c["id"], "add": a.get("add") or [], "remove": a.get("remove") or []})
 
 
 def a_plan_item(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_plan_item
     return t_plan_item(db, {k: a[k] for k in ("item_id", "done", "text", "delete") if k in a})
 
 
 def a_add_plan_item(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import plan as PL
     c = _case(db, a)
     text = (a.get("text") or "").strip()
@@ -1097,6 +1187,7 @@ def a_add_plan_item(server, db, a):
 
 
 def a_add_receipt(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import calc236 as C
     c = _case(db, a)
     amount = C.kop(a.get("amount"))
@@ -1113,6 +1204,7 @@ def a_add_receipt(server, db, a):
 
 
 def a_delete_receipt(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from . import calc236 as C
     c = _case(db, a)
     rid = int(a["receipt_id"])
@@ -1124,6 +1216,7 @@ def a_delete_receipt(server, db, a):
 
 
 def a_set_writ(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     from .mcp_server import t_set_writ
     keys = ("writ_id", "case_id", "kind", "requested", "request_way", "request_ref", "issued", "number_writ",
             "recipient", "sent", "received", "note", "delete")
@@ -1134,6 +1227,7 @@ def a_set_writ(server, db, a):
 
 
 def a_check(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     if a.get("case_id"):
         c = _case(db, a)
         ids, what = [c["id"]], f"дела {c['number'] or c['id']}"
@@ -1148,6 +1242,7 @@ def a_check(server, db, a):
 
 
 def a_add_case(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     url = (a.get("url") or "").strip()
     if not re.match(r"^https?://", url):
         raise ValueError("укажите ссылку на карточку дела на сайте суда (sudrf.ru, mos-gorsud.ru)")
@@ -1170,6 +1265,7 @@ def a_add_case(server, db, a):
 
 
 def a_delete_case(server, db, a):
+    _test_scope.deny_unverified_external_operation()
     if not a.get("confirm"):
         raise ValueError("подтвердите удаление")
     c = _case(db, a)
