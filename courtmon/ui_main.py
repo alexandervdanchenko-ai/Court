@@ -2399,11 +2399,12 @@ class MainWindow(QMainWindow):
                                                                      "WritDialog", "DeadlineDialog", "LetterDialog",
                                                                      "PartiesWindow", "AIDialog", "AssistantWindow")]
         waited = getattr(self, "_install_waits", 0)
-        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and waited < 30:
+        from .build_config import COMMERCIAL_BUILD
+        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and (COMMERCIAL_BUILD or waited < 30):
             self._install_waits = waited + 1
             self._upd(f"Обновление {info['version']} загружено и будет установлено, "
-                      "как только закроются окна редактирования и завершится проверка дел "
-                      "(не позднее чем через полчаса).")
+                      "как только закроются окна редактирования и завершится проверка дел " +
+                      ("(без принудительного закрытия)." if COMMERCIAL_BUILD else "(не позднее чем через полчаса)."))
             QTimer.singleShot(60_000, self._try_install)
             return
         # установка - в фоновом потоке (распаковка и проверка пакета новой схемы), окно продолжает работать

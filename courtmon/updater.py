@@ -222,8 +222,10 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     if _commercial_mode():
         from . import signed_updates
         try:
-            # Условия выбираются только из подписанного envelope, а не изменяемого info.
-            return signed_updates.download(info, current_build(), versioned() if package is None else bool(package), progress)
+            # Only the isolated, versioned commercial installer can activate a signed package.
+            if package is False or (package is None and not versioned()):
+                raise UpdateError("Обновление из подписанного сервиса требует отдельной установки CourtMonitor-commercial.")
+            return signed_updates.download(info, current_build(), True, progress)
         except signed_updates.SignedUpdateError as ex:
             raise UpdateError(str(ex)) from None
     if package is None:
@@ -282,12 +284,36 @@ def launch_new(extra_args=()):
     выберет активную версию; в старой схеме на месте файла уже новая версия)."""
     from .paths import launcher_path
     from .selfproc import spawn
+    if _commercial_mode():
+        from . import commercial_install, layout
+        try:
+            commercial_install.verify_active_history(layout.version_root())
+        except (ValueError, OSError, TypeError, layout.LayoutError):
+            raise UpdateError("Запуск обновления не разрешён: активная версия не подтверждена.") from None
     spawn([str(launcher_path()), "--after-update", *extra_args])
 
 
 def install_and_restart(new_file: Path, extra_args=(), launch=True):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
+    if _commercial_mode():
+        from . import __version__, commercial_install, layout
+        from .product_scope import is_own_root
+        if not is_frozen() or not versioned() or not is_own_root(layout.version_root()):
+            raise UpdateError("Установка из подписанного сервиса требует отдельной коммерческой раскладки.")
+        root = layout.version_root()
+        current_vid = layout.vid_for(__version__, current_build())
+        if layout.version_dir().name != current_vid:
+            raise UpdateError("Исполняемый файл не совпадает с текущей коммерческой сборкой.")
+        try:
+            vid = commercial_install.activate(Path(new_file), root, current_vid, current_build(),
+                                               [commercial_db_schema_check, backup_before_switch])
+        except (ValueError, OSError, layout.LayoutError):
+            raise UpdateError("Коммерческое обновление не активировано. Проверьте подпись, "
+                              "целостность пакета и резервную копию; прежняя версия не заменена.") from None
+        if launch:
+            launch_new(extra_args)
+        return vid
     _require_legacy_update_channel()
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
@@ -443,6 +469,32 @@ def db_schema_check(vdir, manifest):
     if need > dbmod.SCHEMA_VERSION:
         _journal(f"Версия {manifest.get('vid')} изменит схему базы несовместимо с этой версией: работающие процессы "
                  "прежней версии (серверы Claude Desktop) завершатся с записью в журнал и будут запущены заново.")
+    return None
+
+
+def commercial_db_schema_check(vdir, manifest):
+    """Commercial switch fails closed on unreadable database or unknown compatibility."""
+    import sqlite3
+    from . import db as dbmod
+    from .paths import db_path
+    p = db_path()
+    if not p.exists():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=30)
+        try:
+            if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                return "Проверка базы не пройдена."
+            found = con.execute("PRAGMA user_version").fetchone()[0]
+            code = manifest["db_schema"]
+            if found > code:
+                row = con.execute("SELECT value FROM settings WHERE key=?", (dbmod.MIN_READER_KEY,)).fetchone()
+                if not row or not 1 <= int(row[0]) <= code:
+                    return "Совместимость схемы базы не подтверждена."
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        return "Не удалось безопасно проверить базу."
     return None
 
 
