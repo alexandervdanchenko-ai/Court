@@ -1189,22 +1189,18 @@ class CasesTab(QWidget):
             return
         from PySide6.QtWidgets import QApplication
         from . import monitor, sudrf
+        from .ui_instance_results import show_instance_results
         c = self.db.case(cid)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            found, errors = monitor.find_all_instances(sudrf.Session(), self.db, c)
+            try:
+                found, errors = monitor.find_all_instances(sudrf.Session(), self.db, c)
+            finally:
+                QApplication.restoreOverrideCursor()
         except sudrf.SudrfError as ex:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "Поиск в других инстанциях", str(ex)); return
-        QApplication.restoreOverrideCursor()
-        note = ("\n\nНе удалось проверить:\n" + "\n".join(errors[:8])) if errors else ""
-        if not found:
-            QMessageBox.information(self, "Поиск в других инстанциях",
-                                    "Дел с этим УИД в других инстанциях, которых ещё нет в реестре, не найдено." + note)
+            QMessageBox.warning(self, "Поиск в других инстанциях", str(ex))
             return
-        text = "\n".join(f"• {card.number} — {court['name']} ({card.title})" for court, url, card in found)
-        if QMessageBox.question(self, "Найдено в других инстанциях",
-                                f"Найдено:\n{text}{note}\n\nДобавить в мониторинг (в ту же цепочку)?") != QMessageBox.Yes:
+        if not show_instance_results(self, found, errors):
             return
         ids = [monitor.add_linked_case(self.db, c, court, url, card) for court, url, card in found]
         self.refresh()
