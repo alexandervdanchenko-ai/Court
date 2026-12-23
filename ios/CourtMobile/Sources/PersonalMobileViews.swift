@@ -48,6 +48,8 @@ struct PersonalCaseList: View {
     @State private var query=""
     @State private var period:PersonalAgendaPeriod = .upcoming
     @State private var registryFilter:PersonalRegistryFilter = .all
+    @State private var selection:PersonalReaderSelection?
+    @State private var showDetail=false
     @Environment(\.scenePhase) private var phase
 
     private var matching:[PersonalReaderCase] {
@@ -87,7 +89,15 @@ struct PersonalCaseList: View {
     }
 
     private func row(_ c:PersonalReaderCase,agenda:Bool) -> some View {
-        VStack(alignment:.leading,spacing:5) {
+        Button {
+            guard phase == .active,reader.checked,reader.access != nil,!reader.loading,
+                  let snapshot=reader.snapshot,
+                  let selected=PersonalReaderSelection(record:c,snapshot:snapshot) else { return }
+            selection=selected
+            showDetail=true
+        } label: {
+            HStack(alignment:.center,spacing:12) {
+                VStack(alignment:.leading,spacing:5) {
             Text("№ "+(c.number.isEmpty ? "не указан" : c.number)).font(.headline).foregroundStyle(CourtDesign.text)
             Text(c.court_name.isEmpty ? "Суд не указан" : c.court_name)
                 .font(.subheadline).foregroundStyle(CourtDesign.muted)
@@ -106,9 +116,15 @@ struct PersonalCaseList: View {
                 CourtStatusLabel(icon:"calendar",title:c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ?
                     "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",warning:!c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
-        }.padding(.horizontal,16).padding(.vertical,12)
-            .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Image(systemName:"chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundStyle(CourtDesign.muted).accessibilityHidden(true)
+            }.padding(.horizontal,16).padding(.vertical,12)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .background(CourtDesign.surface).contentShape(Rectangle())
+        }.buttonStyle(.plain)
             .accessibilityElement(children:.combine)
+            .accessibilityHint("Открыть сведения о деле")
     }
 
     @ViewBuilder
@@ -234,8 +250,16 @@ struct PersonalCaseList: View {
             }.background(CourtDesign.canvas)
                 .navigationTitle(hearingsOnly ? "Заседания" : "Дела")
                 .searchable(text:$query,prompt:"Номер дела или суд")
-                .onChange(of:phase) { value in if value != .active { query="" } }
-                .onChange(of:reader.paired) { value in if !value { query="" } }
+                .onChange(of:phase) { value in
+                    if value != .active { query=""; selection=nil; showDetail=false }
+                }
+                .onChange(of:reader.paired) { value in
+                    if !value { query=""; selection=nil; showDetail=false }
+                }
+                .onChange(of:showDetail) { value in if !value { selection=nil } }
+                .navigationDestination(isPresented:$showDetail) {
+                    PersonalCaseDetail(reader:reader,selection:selection)
+                }
                 .onChange(of:reader.message) { value in if value != nil && !reader.checked { query="" } }
                 .onChange(of:reader.loading) { value in if !value && !reader.checked { query="" } }
                 .refreshable { await reader.refreshAndWait() }
@@ -245,6 +269,67 @@ struct PersonalCaseList: View {
                         .accessibilityLabel("Обновить сведения")
                 }
         }
+    }
+}
+
+/// Navigation state stores no case fields. Display only an entry resolved
+/// against the same currently authorized snapshot; hide during refresh.
+@MainActor
+private struct PersonalCaseDetail: View {
+    @ObservedObject var reader:PersonalMobileReader
+    let selection:PersonalReaderSelection?
+    @Environment(\.scenePhase) private var phase
+
+    private func detailField(_ title:String,_ value:String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(title).font(.caption).foregroundStyle(CourtDesign.muted)
+            Text(value).font(.body).foregroundStyle(CourtDesign.text)
+                .fixedSize(horizontal:false,vertical:true)
+        }.padding(.horizontal,16).padding(.vertical,10)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(CourtDesign.surface)
+            .accessibilityElement(children:.combine)
+    }
+
+    var body:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:0) {
+                if phase == .active,reader.checked,reader.access != nil,!reader.loading,
+                   let snapshot=reader.snapshot,
+                   let record=selection?.resolve(in:snapshot) {
+                    CourtSectionHeading(title:"Сведения о деле")
+                    detailField("Вид судебного события","Не передан в снимке")
+                    detailField("Номер дела",record.number.isEmpty ? "Не указан" : record.number)
+                    if let hearing=PersonalHearingDate.parse(record.next_hearing) {
+                        detailField("Дата",PersonalAgenda.dateText(hearing.date))
+                        detailField("Время",hearing.hasKnownTime ? PersonalAgenda.timeText(hearing.date)+" · пояс не указан" : "Не указано")
+                    } else {
+                        detailField("Дата",record.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "Не указана" : "Не распознана")
+                        detailField("Время","Не подтверждено")
+                    }
+                    detailField("Суд",record.court_name.isEmpty ? "Не указан" : record.court_name)
+                    detailField("Инстанция",record.instance.isEmpty ? "Не указана" : record.instance)
+                    detailField("Кабинет / зал","Не передан в снимке")
+                    detailField("Истец","Не передан в снимке")
+                    detailField("Ответчик","Не передан в снимке")
+                    detailField("Официальная ссылка суда","Не передана в снимке")
+                    Text("Сведения ограничены текущим форматом защищённой синхронизации. Отсутствие поля не означает отсутствие данных на сайте суда.")
+                        .font(.caption).foregroundStyle(CourtDesign.muted).padding(16)
+                } else if phase != .active {
+                    CourtEmptyState(icon:"lock.shield",title:"Сведения скрыты",
+                                    message:"Откройте приложение, чтобы повторно проверить доступ.")
+                } else if reader.loading {
+                    CourtEmptyState(icon:"clock",title:"Проверяем доступ",
+                                    message:"Сведения скрыты до подтверждения снимка.")
+                } else {
+                    CourtEmptyState(icon:"tray",title:"Карточка недоступна",
+                                    message:"Если снимок обновился, вернитесь к списку и откройте дело снова.")
+                }
+            }
+        }.background(CourtDesign.canvas)
+            .navigationTitle("Карточка дела")
+            .navigationBarTitleDisplayMode(.inline)
+            .privacySensitive()
     }
 }
 

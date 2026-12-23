@@ -249,6 +249,29 @@ public struct PersonalReaderSnapshot: Codable, Equatable {
         Double(checkedAt)-Double(generated)>45*60
     }
 }
+/// Selection stores no case data and cannot resolve against a different
+/// authenticated snapshot. V3 has no stable per-case identifier; equal rows
+/// in the same snapshot contain exactly the same visible fields.
+public struct PersonalReaderSelection {
+    private let node:String
+    private let uploadID:String
+    private let index:Int
+
+    public init?(record:PersonalReaderCase,snapshot:PersonalReaderSnapshot) {
+        guard let index=snapshot.cases.firstIndex(of:record) else { return nil }
+        self.node=snapshot.node
+        self.uploadID=snapshot.upload_id
+        self.index=index
+    }
+
+    public func resolve(in snapshot:PersonalReaderSnapshot) -> PersonalReaderCase? {
+        guard snapshot.node==node,snapshot.upload_id==uploadID,snapshot.cases.indices.contains(index) else {
+            return nil
+        }
+        return snapshot.cases[index]
+    }
+}
+
 public struct PersonalReaderCursor: Codable, Equatable {
     public let sequence: Int64
     public let uploadID: String
