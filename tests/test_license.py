@@ -246,3 +246,107 @@ def test_enable_disable_reversible_with_backup(db, tmp_path):
 def test_diag_sanitize():
     t = DIAG.sanitize("Иванов И.И., +7 930 088-69-11, mail@test.ru, 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ0")
     assert "test.ru" not in t and "930 088" not in t and "123456:ABCDEFG" not in t
+
+
+@pytest.fixture
+def commercial(db, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+    monkeypatch.setattr(LIC, "DEFAULT_SERVER", "https://license.example.test")
+    monkeypatch.setattr(LIC, "SERVER_PUBLIC_KEY_PEM", key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    def sign(payload):
+        return json.dumps({"payload": payload, "sig": base64.b64encode(key.sign(LIC.canonical(payload))).decode("ascii")})
+    return db, sign
+
+
+def test_commercial_license_cannot_be_turned_off_locally(commercial):
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_ENABLED, "0")
+    db.set_setting(LIC.SETTING_LOCK_MODE, "soft")
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    assert LIC.enabled(db) and LIC.hard_locked(db)
+    assert not LIC.background_allowed(db) and not block_enabled(db, "civil")
+    assert LIC.server_url(db) == "https://license.example.test"
+
+
+def test_commercial_lease_age_and_paid_expiry_not_local_cache(commercial):
+    db, sign = commercial
+    now = _now()
+    payload = _license(db, _utc(now + timedelta(days=30)), lock_mode="soft")
+    payload["issued_at"] = _utc(now - timedelta(hours=73))
+    assert LIC.apply_license(db, sign(payload))[0]
+    db.conn.execute("UPDATE license_state SET last_ok=? WHERE id=1", (_utc(now),))
+    db.conn.commit()
+    assert LIC.block_details(db)["reason"] == "lease_expired" and LIC.hard_locked(db)
+    payload["issued_at"] = _utc(now)
+    assert LIC.apply_license(db, sign(payload))[0] and not LIC.hard_locked(db)
+    payload["paid_until"] = _utc(now - timedelta(seconds=1))
+    assert LIC.apply_license(db, sign(payload))[0] and LIC.hard_locked(db)
+    assert LIC.block_details(db)["reason"] == "expired"
+
+
+def test_commercial_rejects_unbound_or_wrong_format_license(commercial):
+    db, sign = commercial
+    payload = _license(db, _utc(_now() + timedelta(days=30)))
+    payload["install_id"] = ""
+    assert not LIC.apply_license(db, sign(payload))[0]
+    payload["install_id"] = LIC.install_id(db)
+    payload["format"] = "courtmon-role/1"
+    assert not LIC.apply_license(db, sign(payload))[0]
+    assert LIC.hard_locked(db)
+
+
+def test_commercial_network_failure_keeps_lease_but_explicit_refusal_locks(commercial, monkeypatch):
+    import requests
+    db, sign = commercial
+    db.set_setting(LIC.SETTING_KEY, "A" * 25 + "b" * 25 + "7")
+    assert LIC.apply_license(db, sign(_license(db, _utc(_now() + timedelta(days=30)))))[0]
+    def offline(*a, **k):
+        raise requests.ConnectionError("synthetic")
+    monkeypatch.setattr(LIC, "_post", offline)
+    assert not LIC.refresh(db)[0] and not LIC.hard_locked(db)
+    response = requests.Response()
+    response.status_code = 403
+    def denied(*a, **k):
+        raise requests.HTTPError(response=response)
+    monkeypatch.setattr(LIC, "_post", denied)
+    assert not LIC.refresh(db)[0] and LIC.hard_locked(db)
+
+
+def test_commercial_request_has_fixed_destination_and_no_redirect(commercial, monkeypatch):
+    import requests
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    def fake(url, **kwargs):
+        assert url == "https://license.example.test/api/license"
+        assert kwargs["allow_redirects"] is False
+        return type("Response", (), {"status_code": 307})()
+    monkeypatch.setattr(requests, "post", fake)
+    with pytest.raises(ValueError, match="Переадресация"):
+        LIC._post(db, "/api/license", {"key": "synthetic"})
+
+
+def test_commercial_relay_destination_pinned_and_master_key_not_in_qr(commercial):
+    from courtmon import mobile, relay_client
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    db.set_setting(LIC.SETTING_KEY, "A" * 25 + "b" * 25 + "7")
+    assert relay_client._settings(db, transport=object())[0] == "https://license.example.test"
+    assert mobile.relay_bootstrap(db, wifi=True) == {}
+
+
+def test_commercial_diagnostics_cannot_redirect_key_to_untrusted_host(commercial, monkeypatch):
+    import requests
+    db, _ = commercial
+    db.set_setting(LIC.SETTING_SERVER, "https://attacker.example")
+    db.set_setting(LIC.SETTING_KEY, "A" * 25 + "b" * 25 + "7")
+    db.set_setting(DIAG.SETTING_SEND, "1")
+    def fake(url, **kwargs):
+        assert url == "https://license.example.test/api/diag"
+        assert kwargs["allow_redirects"] is False
+        return type("Response", (), {"status_code": 307})()
+    monkeypatch.setattr(requests, "post", fake)
+    assert not DIAG.report(db, "test", "synthetic")[0]

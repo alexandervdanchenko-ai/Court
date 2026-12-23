@@ -28,8 +28,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 # Доверенный ключ и адрес по умолчанию задаются при сборке, а не переменными окружения пользователя.
-from .build_config import DEFAULT_SERVER, SERVER_PUBLIC_KEY_PEM
+from .build_config import COMMERCIAL_BUILD, DEFAULT_SERVER, SERVER_PUBLIC_KEY_PEM
 
+COMMERCIAL_OFFLINE_HOURS = 72
 GRACE_DAYS = 5                 # льготный период при недоступности сервера (дни)
 SETTING_ENABLED = "license_enabled"   # главный выключатель всего механизма (по умолчанию «0»)
 SETTING_KEY = "license_key"           # ключ активации фирмы (секрет, хранится через DPAPI)
@@ -43,7 +44,7 @@ LOCK_MODES = ("soft", "hard")  # soft - фоновые функции выклю
 # ----------------------------------------------------------------- базовое состояние
 def enabled(db) -> bool:
     """Включён ли механизм лицензирования. По умолчанию - нет, поведение программы не меняется."""
-    return (db.get_setting(SETTING_ENABLED, "0") or "0") == "1"
+    return COMMERCIAL_BUILD or (db.get_setting(SETTING_ENABLED, "0") or "0") == "1"
 
 
 def install_id(db) -> str:
@@ -79,6 +80,8 @@ def verify_blob(blob, public_key_pem: bytes = None):
     try:
         obj = json.loads(blob) if isinstance(blob, str) else blob
         payload, sig = obj["payload"], base64.b64decode(obj["sig"])
+        if not isinstance(payload, dict):
+            return None
     except Exception:  # noqa - любой разбор мог не удаться: лицензия недействительна
         return None
     try:
@@ -113,6 +116,8 @@ def apply_license(db, blob: str):
     if payload is None:
         return False, "Подпись лицензии неверна - лицензия не принята."
     iid = install_id(db)
+    if COMMERCIAL_BUILD and (payload.get("format") != "courtmon-license/1" or not payload.get("install_id")):
+        return False, "Некорректная коммерческая лицензия."
     if payload.get("install_id") and payload["install_id"] != iid:
         return False, "Лицензия выдана для другой установки."
     save_state(db, payload, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
@@ -149,7 +154,9 @@ def _now_iso() -> str:
 
 
 def _parse_dt(s):
-    s = (s or "").strip()
+    if not isinstance(s, str):
+        return None
+    s = s.strip()
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
         try:
             return datetime.strptime(s[:19] if "T" in s or ":" in s else s, fmt)
@@ -172,14 +179,26 @@ def _evaluate(db):
     payload = verify_blob(blob)
     if payload is None:
         return True, "invalid_signature", None  # подпись не сходится (повреждение или подделка)
+    if COMMERCIAL_BUILD and (payload.get("format") != "courtmon-license/1" or not payload.get("install_id")):
+        return True, "invalid_signature", None
     if payload.get("install_id") and payload["install_id"] != install_id(db):
         return True, "other_install", payload   # лицензия для другой установки
-    if payload.get("status") == "blocked":
+    if payload.get("status") == "blocked" or (COMMERCIAL_BUILD and payload.get("status") != "active"):
         return True, "server_blocked", payload
     paid = _parse_dt(payload.get("paid_until"))
     if paid is None:
         return True, "no_paid_until", payload
     now = _utcnow()
+    if COMMERCIAL_BUILD:
+        # Разрешение на офлайн не выходит за оплаченный срок и не полагается
+        # на редактируемый last_ok. Отзыв на отключённом ПК узнаём по окончании
+        # подписанного разрешения; это не защита от изменения самого EXE/часов.
+        issued = _parse_dt(payload.get("issued_at"))
+        if issued is None or issued > now + timedelta(minutes=5) or now > issued + timedelta(hours=COMMERCIAL_OFFLINE_HOURS):
+            return True, "lease_expired", payload
+        if now > paid:
+            return True, "expired", payload
+        return False, "", payload
     if now <= paid:
         return False, "", payload             # оплаченный период не истёк
     # период истёк: действует льготный период (в т.ч. на случай недоступности сервера)
@@ -212,6 +231,8 @@ def lock_mode(db) -> str:
     Режим из ПОДПИСАННОЙ лицензии (его задаёт владелец) имеет приоритет и не смягчается локальной настройкой:
     при серверном «hard» локальный «soft» доступ не возвращает. Локальная настройка действует, только когда
     лицензия режим не задаёт (старые лицензии). По умолчанию «soft» - прежнее поведение."""
+    if COMMERCIAL_BUILD:
+        return "hard"
     local = db.get_setting(SETTING_LOCK_MODE, "soft") or "soft"
     if local not in LOCK_MODES:
         local = "soft"
@@ -248,6 +269,8 @@ def block_allowed(db, name: str) -> bool:
     """Разрешён ли блок функций тарифом. Без лицензирования или без тарифа - разрешены все (поведение не меняется)."""
     if not enabled(db):
         return True
+    if COMMERCIAL_BUILD and is_blocked(db):
+        return False
     st = _load_state(db)
     blob = st.get("blob")
     payload = verify_blob(blob) if blob else None
@@ -273,6 +296,8 @@ def status_text(db) -> str:
     paid = _parse_dt(payload.get("paid_until"))
     firm = payload.get("firm", "")
     if is_blocked(db):
+        if COMMERCIAL_BUILD:
+            return block_details(db)["reason_text"] or "Доступ заблокирован."
         if lock_mode(db) == "hard":
             return f"Фирма «{firm}»: доступ к программе заблокирован (нет оплаты). Данные и документы сохранены."
         return f"Фирма «{firm}»: доступ заблокирован (нет оплаты). Просмотр и выгрузка дел доступны."
@@ -292,7 +317,9 @@ def block_details(db) -> dict:
         "other_install": "Лицензия выдана для другого компьютера. Активируйте эту установку своим ключом.",
         "server_blocked": "Подписка фирмы заблокирована. Обратитесь к разработчику или оплатите подписку.",
         "no_paid_until": "В лицензии не указан оплаченный период. Обратитесь к разработчику.",
-        "expired": "Оплаченный период и льготные 5 дней истекли. Оплатите подписку, чтобы продолжить работу.",
+        "expired": ("Оплаченный период истёк. Оплатите подписку." if COMMERCIAL_BUILD else
+                    "Оплаченный период и льготные 5 дней истекли. Оплатите подписку, чтобы продолжить работу."),
+        "lease_expired": "Истёк срок офлайн-разрешения. Подключитесь к интернету и проверьте лицензию.",
     }
     return {
         "blocked": blocked,
@@ -306,14 +333,23 @@ def block_details(db) -> dict:
 
 
 # ----------------------------------------------------------------- связь с админ-центром (только когда включено)
-def _server(db) -> str:
+def server_url(db) -> str:
+    """Коммерческий клиент не использует адрес из редактируемых локальных настроек."""
+    if COMMERCIAL_BUILD:
+        return DEFAULT_SERVER.rstrip("/")
     return (db.get_setting(SETTING_SERVER, DEFAULT_SERVER) or DEFAULT_SERVER).rstrip("/")
+
+
+def _server(db) -> str:
+    return server_url(db)
 
 
 def _post(db, path: str, body: dict, timeout=15):
     import requests
     url = _server(db) + path
-    r = requests.post(url, json=body, timeout=timeout)
+    r = requests.post(url, json=body, timeout=timeout, allow_redirects=False)
+    if 300 <= r.status_code < 400:
+        raise ValueError("Переадресация сервера лицензий запрещена.")
     r.raise_for_status()
     return r.json()
 
@@ -347,6 +383,16 @@ def refresh(db):
     try:
         res = _post(db, "/api/license", {"key": key, "install_id": install_id(db)})
     except Exception as ex:  # noqa - сервер недоступен: сохраняем кэш, работает льготный период
+        if COMMERCIAL_BUILD:
+            import requests
+            if (isinstance(ex, requests.HTTPError) and ex.response is not None
+                    and ex.response.status_code in (401, 403)):
+                # Явный отказ закреплённого HTTPS-сервера — не сбой сети.
+                # Удаляем только разрешение, не дела, документы или настройки.
+                db.conn.execute("DELETE FROM license_state WHERE id=1")
+                db.conn.commit()
+                return False, "Сервер отклонил авторизацию. Войдите заново."
+            return False, "Сервер лицензий недоступен."
         return False, f"сервер недоступен: {ex}"
     blob = res.get("license")
     if not blob:

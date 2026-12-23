@@ -45,7 +45,7 @@ def report(db, kind: str, message: str, app_version: str = ""):
     if not send_enabled(db):
         return False, "отправка диагностики выключена"
     from . import license as LIC
-    server = (db.get_setting(LIC.SETTING_SERVER, "") or "").rstrip("/")
+    server = LIC.server_url(db) if LIC.COMMERCIAL_BUILD else (db.get_setting(LIC.SETTING_SERVER, "") or "").rstrip("/")
     if not server:
         return False, "нет адреса сервера"
     body = {
@@ -57,7 +57,9 @@ def report(db, kind: str, message: str, app_version: str = ""):
     }
     try:
         import requests
-        r = requests.post(server + "/api/diag", json=body, timeout=15)
+        r = requests.post(server + "/api/diag", json=body, timeout=15, allow_redirects=False)
+        if 300 <= r.status_code < 400:
+            return False, "Переадресация диагностики запрещена."
         r.raise_for_status()
         return True, "отправлено"
     except Exception as ex:  # noqa - сбой отправки диагностики не должен мешать работе
