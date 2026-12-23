@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import requests
 from flask import jsonify, request
 
-from .storage import Storage
+from .storage import Storage, CheckoutRateLimit
 from .yookassa import YooKassaFetchError
 
 
@@ -83,7 +83,10 @@ def register_personal_checkout(app, service, payment_details):
                 if not details["payment_available"]:
                     return fail("Оплата временно недоступна.", 503)
                 order = st.create_payment_order(order_id, firm["id"], shop_id, details["price"],
-                                                details["period_days"], save_method=save_method)
+                                                details["period_days"], save_method=save_method, personal_limit=True)
+            # Ограничиваем и повторный запрос к провайдеру с тем же заказом.
+            if not service._reserve("checkout:account:" + str(owner["id"]), 12):
+                return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
             payload = {
                 "amount": {"value": order["amount"], "currency": order["currency"]},
                 "confirmation": {"type": "redirect", "return_url": base + "/account/payment-return"},
@@ -101,6 +104,8 @@ def register_personal_checkout(app, service, payment_details):
             target = confirmation.get("confirmation_url") if isinstance(confirmation, dict) else None
             if _https_url(target).hostname not in ("yookassa.ru", "yoomoney.ru"):
                 raise ValueError("Untrusted checkout host")
+        except CheckoutRateLimit:
+            return jsonify({"error": "Слишком много новых заказов. Повторите позже."}), 429, {"Retry-After": "3600"}
         except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
             return fail("Не удалось создать платёж. Повторите с тем же заказом.", 502)
         return jsonify({"order_id": order_id, "state": "pending", "confirmation_url": target})
