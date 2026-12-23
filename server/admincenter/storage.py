@@ -174,20 +174,27 @@ class Storage:
         self.conn = connect(self.path)
 
     # ---- фирмы ----
-    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None):
+    def _create_firm_locked(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None, now=None):
         if lock_mode not in LOCK_MODES:
             raise ValueError(f"Режим блокировки должен быть одним из {LOCK_MODES}")
         tariff_data = {"blocks": blocks or [], "seats": int(seats), "period_days": int(period_days)}
         if price is not None:
             tariff_data["price"] = str(price)
         tariff = json.dumps(tariff_data, ensure_ascii=False)
-        paid_until = _iso(_utcnow() + timedelta(days=int(days)))
+        moment = now or _utcnow()
+        paid_until = _iso(moment + timedelta(days=int(days)))
         cur = self.conn.execute(
             "INSERT INTO firms(name, tariff, paid_until, status, lock_mode, pay_token, created_at) "
             "VALUES (?,?,?,?,?,?,?)",
-            (name, tariff, paid_until, "active", lock_mode, _new_pay_token(self.conn), _iso(_utcnow())))
-        self.conn.commit()
+            (name, tariff, paid_until, "active", lock_mode, _new_pay_token(self.conn), _iso(moment)))
         return cur.lastrowid
+
+
+    def create_firm(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None):
+        firm_id = self._create_firm_locked(name, blocks=blocks, seats=seats, days=days, lock_mode=lock_mode,
+                                           period_days=period_days, price=price)
+        self.conn.commit()
+        return firm_id
 
     def firm(self, firm_id):
         row = self.conn.execute("SELECT * FROM firms WHERE id = ?", (firm_id,)).fetchone()
