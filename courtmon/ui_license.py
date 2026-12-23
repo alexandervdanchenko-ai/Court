@@ -38,6 +38,7 @@ class ActivationForm(QWidget):
         self.db = db
         self._payment_busy = False
         self._cabinet_check_armed = False
+        self._account_dialog_open = False
         self._payment_result.connect(self._payment_done, Qt.QueuedConnection)
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout(); form.setContentsMargins(0, 0, 0, 0)
@@ -77,10 +78,51 @@ class ActivationForm(QWidget):
         lay.addLayout(bh)
         if LIC.COMMERCIAL_BUILD:
             lay.addWidget(self.b_cabinet, alignment=Qt.AlignLeft)
+            account_actions = QHBoxLayout()
+            self.b_register = QPushButton("Создать аккаунт (7 дней бесплатно)")
+            self.b_register.setAutoDefault(False)
+            self.b_register.clicked.connect(lambda: self.open_account_challenge("register"))
+            self.b_reset = QPushButton("Восстановить пароль")
+            self.b_reset.setAutoDefault(False)
+            self.b_reset.clicked.connect(lambda: self.open_account_challenge("reset"))
+            account_actions.addWidget(self.b_register)
+            account_actions.addWidget(self.b_reset)
+            lay.addLayout(account_actions)
         self.result = QLabel(""); self.result.setWordWrap(True)
         self.result.setTextFormat(Qt.PlainText)
         self.result.setProperty("boundedInfo", True)
         lay.addWidget(self.result)
+
+    def open_account_challenge(self, purpose):
+        if not LIC.COMMERCIAL_BUILD or self._account_dialog_open or purpose not in ("register", "reset"):
+            return
+        if LIC._secure_account_token(self.db):
+            self.result.setText("Сначала выйдите из текущего сеанса или завершите его на сервере.")
+            return
+        if purpose == "register":
+            if (self.db.get_setting(LIC.SETTING_PROFILE_OWNER, "") or
+                    self.db.get_setting(LIC.SETTING_ACCOUNT_EMAIL, "")):
+                self.result.setText("Эта рабочая база уже связана с аккаунтом. Войдите под прежней почтой, восстановите пароль или используйте отдельный новый профиль Windows.")
+                return
+            from . import secretstore
+            if not secretstore.available():
+                self.result.setText("Защищённое хранилище Windows недоступно. Регистрацию следует выполнять после восстановления защищённого входа.")
+                return
+        from .ui_account_registration import EmailChallengeDialog
+        self.key.setText("")
+        dlg = EmailChallengeDialog(self.db, purpose, self.email.text().strip(), self)
+        self._account_dialog_open = True
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                # The server verifies the address encoded in the token, but
+                # does not echo it in the response. Prefill only the user's
+                # own input and require an explicit ordinary desktop login.
+                self.email.setText(dlg.email.text().strip())
+                self.result.setText(dlg.success_message)
+                self.key.setFocus()
+        finally:
+            self._account_dialog_open = False
+            dlg.deleteLater()
 
     def open_cabinet(self):
         if LIC.COMMERCIAL_BUILD:
@@ -221,7 +263,8 @@ class LockDialog(QDialog):
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
-        self.setWindowTitle("CourtMonitor — требуется оплата подписки")
+        self.setWindowTitle("CourtMonitor — вход или продление подписки" if LIC.COMMERCIAL_BUILD else
+                            "CourtMonitor — требуется оплата подписки")
         self.setModal(True)
         info = LIC.block_details(db)
         outer = QVBoxLayout(self)
@@ -244,7 +287,7 @@ class LockDialog(QDialog):
         self.reason.setTextFormat(Qt.PlainText)
         self.reason.setProperty("boundedInfo", True)
         v.addWidget(self.reason)
-        g = QGroupBox("Вход в личный аккаунт" if LIC.COMMERCIAL_BUILD else "Активация после оплаты"); gv = QVBoxLayout(g)
+        g = QGroupBox("Вход или регистрация личного аккаунта" if LIC.COMMERCIAL_BUILD else "Активация после оплаты"); gv = QVBoxLayout(g)
         self.form = ActivationForm(db)
         self.form.on_unlocked = self.accept
         gv.addWidget(self.form)
@@ -256,7 +299,8 @@ class LockDialog(QDialog):
                           "обратитесь к разработчику (контакты — в разделе «О программе»).")
         help_lbl.setWordWrap(True)
         if LIC.COMMERCIAL_BUILD:
-            help_lbl.setText("Если вы вошли на другом компьютере, дождитесь завершения предыдущего офлайн-разрешения. "
+            help_lbl.setText("Новый пользователь может зарегистрироваться здесь и подтвердить почту для 7 пробных дней. "
+                             "Если вы вошли на другом компьютере, дождитесь завершения предыдущего офлайн-разрешения. "
                              "Ваши локальные файлы сохраняются. Продление выполняется в личном кабинете. "
                              "Вернитесь в программу после оплаты или нажмите «Проверить оплату и лицензию».")
             self.b_support = QPushButton("Отчёт в техническую поддержку")
@@ -315,7 +359,7 @@ class LockDialog(QDialog):
 
     def _account_tick(self):
         if not LIC.hard_locked(self.db):
-            if not self._support_open:
+            if not self._support_open and not self.form._account_dialog_open:
                 self.accept()
         else:
             info = LIC.block_details(self.db)
