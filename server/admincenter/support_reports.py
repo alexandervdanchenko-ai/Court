@@ -139,19 +139,23 @@ class Reports:
         self.db.commit()
         return {"ticket":ticket,"expires_at":expires,"report":json.loads(payload)}
 
-    def import_mail(self, ticket, data):
+    def import_mail(self, ticket, data, *, authorize=None, on_import=None):
         payload = validate_report(data)
         if not isinstance(ticket,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",ticket):
             raise ValueError("Некорректный или просроченный номер обращения.")
-        now = self.service.now()
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            if authorize is not None:
+                authorize()
+            now = self.service.now()
             row = self.db.execute("SELECT * FROM support_mail_tickets WHERE ticket_hash=?",(_digest(ticket),)).fetchone()
             if (not row or row["consumed_at"] is not None or row["expires_at"] <= now
                     or not hmac.compare_digest(row["payload_hash"],_digest(payload))):
                 raise ValueError("Некорректный или просроченный номер обращения.")
             view = self._store_locked(row["account_id"],payload,"email")
             self.db.execute("UPDATE support_mail_tickets SET consumed_at=? WHERE ticket_hash=?",(now,_digest(ticket)))
+            if on_import is not None:
+                on_import(row["account_id"],view)
             self.db.commit()
             return view
         except BaseException:

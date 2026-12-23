@@ -238,6 +238,26 @@ class Staff:
             "FROM payment_orders WHERE firm_id=? ORDER BY created_at DESC LIMIT 50",(row["firm_id"],)).fetchall()]
         return view
 
+    def import_mail_report(self,raw,data):
+        """One-time attachment from the user's cabinet; never trust email From."""
+        user=self.session(raw)
+        if not user:
+            raise PermissionError()
+        if not self.accounts._reserve("staff:report-import:"+str(user["id"]),20):
+            raise RuntimeError("Слишком много попыток. Повторите позже.")
+        if set(data)!={"ticket","report"}:
+            raise ValueError("Нужен JSON-отчёт с номером обращения.")
+        result={}
+        def authorize():
+            fresh=self.session(raw)
+            if not fresh or fresh["id"]!=user["id"]:
+                raise PermissionError()
+        def record(account_id,view):
+            result["account_id"]=account_id
+            self.audit(user["id"],"report_email_import",view["report_id"],"support_work",None,"imported")
+        view=self.reports.import_mail(data["ticket"],data["report"],authorize=authorize,on_import=record)
+        return {"account_id":result["account_id"],"report_id":view["report_id"]}
+
     def change_report(self,staff,report_id,status):
         if status not in ("reviewing","resolved"):
             raise ValueError("Недопустимый статус.")
@@ -390,6 +410,23 @@ def register_staff(app,accounts,reports):
             return fail("Требуется вход.",401)
         detail=staff.account_detail(account_id)
         return jsonify(detail) if detail else fail("Аккаунт не найден.",404)
+
+    @app.post("/api/staff/reports/import-email")
+    def staff_import_email():
+        raw=authenticated()
+        if not staff.session(raw):
+            return fail("Требуется вход.",401)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]) or not request.is_json:
+            return fail("Недопустимый источник.",403)
+        try:
+            result=staff.import_mail_report(raw,body())
+        except PermissionError:
+            return fail("Недостаточно прав.",403)
+        except RuntimeError as ex:
+            return fail(str(ex),429)
+        except ValueError as ex:
+            return fail(str(ex),400)
+        return jsonify(result)
 
     @app.post("/api/staff/reports/<report_id>/status")
     def staff_report(report_id):

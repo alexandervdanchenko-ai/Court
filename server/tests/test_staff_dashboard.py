@@ -174,3 +174,51 @@ def test_mfa_schema_upgrades_password_only_staff_without_authorizing(tmp_path):
     seed=staff.reset_staff_mfa(OWNER)
     code=totp_for(base64.b32decode(seed+"="*((-len(seed))%8)),staff.now()//30)
     assert staff.login(OWNER,PASSWORD,code,"test-ip")[0]
+
+
+def test_staff_email_import_bound_to_ticket_and_audited(tmp_path):
+    app,c,staff,personal,_=setup(tmp_path)
+    data=report()
+    ticket=c.post("/api/account/support/mail-ticket",json=data,headers=_auth(personal)).json["ticket"]
+    env={"ticket":ticket,"report":data}
+    path="/api/staff/reports/import-email"
+    assert c.post(path,base_url=BASE,json=env,headers=_auth(personal)).status_code==401
+    assert login(c,SUPPORT).status_code==200
+    assert "mail-import" in c.get("/staff",base_url=BASE).text
+    header={"X-Court-Staff-CSRF":csrf(c),"Origin":BASE}
+    assert c.post(path,base_url=BASE,json=env,headers={"Origin":BASE}).status_code==401
+    assert c.post(path,base_url=BASE,json=env,headers={**header,"Origin":"https://evil.invalid"}).status_code==403
+    assert c.post(path,base_url=BASE,json={**env,"account_id":999},headers=header).status_code==400
+    assert c.post(path,base_url=BASE,json={**env,"report":{**data,"build":123456}},headers=header).status_code==400
+    response=c.post(path,base_url=BASE,json=env,headers=header)
+    assert response.status_code==200 and set(response.json)=={"account_id","report_id"}
+    r=response.json
+    detail=c.get(f"/api/staff/accounts/{r['account_id']}",base_url=BASE).json
+    assert detail["email"]==EMAIL
+    assert any(x["report_id"]==r["report_id"] and x["channel"]=="email" for x in detail["reports"])
+    assert c.post(path,base_url=BASE,json=env,headers=header).status_code==400
+    assert ticket not in str(response.json)
+    assert login(c,OWNER).status_code==200
+    audit=c.get("/api/staff/audit",base_url=BASE).json["audit"]
+    assert audit[0]["action"]=="report_email_import" and audit[0]["target"]==r["report_id"]
+    assert ticket not in str(audit)
+    reports=c.get("/api/account/support/reports",headers=_auth(personal)).json["reports"]
+    assert any(x["report_id"]==r["report_id"] for x in reports)
+
+
+def test_staff_email_import_atomic_audit_failure(tmp_path,monkeypatch):
+    app,c,staff,personal,_=setup(tmp_path)
+    data=report()
+    ticket=c.post("/api/account/support/mail-ticket",json=data,headers=_auth(personal)).json["ticket"]
+    assert login(c,SUPPORT).status_code==200
+    raw=c.get_cookie(COOKIE,domain="license.example.invalid").value
+    before=staff.db.execute("SELECT COUNT(*) FROM support_reports").fetchone()[0]
+    saved=staff.audit
+    def fail(*args):
+        raise OSError("test")
+    monkeypatch.setattr(staff,"audit",fail)
+    with pytest.raises(OSError):
+        staff.import_mail_report(raw,{"ticket":ticket,"report":data})
+    assert staff.db.execute("SELECT COUNT(*) FROM support_reports").fetchone()[0]==before
+    monkeypatch.setattr(staff,"audit",saved)
+    assert staff.import_mail_report(raw,{"ticket":ticket,"report":data})["report_id"]
