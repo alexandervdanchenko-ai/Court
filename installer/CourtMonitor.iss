@@ -22,12 +22,25 @@
 ; Параметры сборки: ISCC /DMyAppVersion=<версия> /DMyAppVid=<vid> /DMyAppVersionDir=<папка версии> installer\CourtMonitor.iss
 ; Папку версии и запускатель готовит tools/packaging/make_package.py (build.yml).
 
+#ifdef LocalPilotBuild
+  #ifndef CommercialBuild
+    #error Local pilot must use authenticated commercial initial setup
+  #endif
+#endif
 #ifdef CommercialBuild
+  #ifdef LocalPilotBuild
+    #define MyAppName "CourtMonitor — локальный тест"
+    #define MyAppUserModelID "Danchenko.CourtMonitor.LocalPilot"
+    #define MyAppRoot "CourtMonitor-local-pilot"
+    #define MyRunValue "CourtMonitorLocalPilot"
+    #define MySetupName "CourtMonitorLocalPilotSetup"
+  #else
   #define MyAppName "CourtMonitor — коммерческая версия"
   #define MyAppUserModelID "Danchenko.CourtMonitor.Commercial"
   #define MyAppRoot "CourtMonitor-commercial"
   #define MyRunValue "CourtMonitorCommercial"
   #define MySetupName "CourtMonitorCommercialSetup"
+  #endif
   #ifndef MyTrustedPackage
     #error Commercial setup requires a vendor-signed ZIP (MyTrustedPackage)
   #endif
@@ -54,8 +67,13 @@
 
 [Setup]
 #ifdef CommercialBuild
+  #ifdef LocalPilotBuild
+AppId={{6E5460BA-01B1-4DC4-A5AE-286CFD7A6113}}
+SetupMutex=CourtMonitorLocalPilotInitialSetup
+  #else
 AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMONCOMM01}}
 SetupMutex=CourtMonitorCommercialInitialSetup
+  #endif
 #else
 AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMON54000}}
 #endif
@@ -120,11 +138,15 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserM
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelID}"; Tasks: desktopicon
 
 [Run]
+#ifndef LocalPilotBuild
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+#endif
 
 [UninstallRun]
+#ifndef LocalPilotBuild
 ; свои записи Claude Desktop (команда - этот запускатель) снимаются; чужие и других установок остаются
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--before-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "CourtMonitorUnregister"
+#endif
 
 [UninstallDelete]
 ; запускатель ставится как CourtMonitor.exe.new и переименовывается в [Code]: в журнале удаления его нет
@@ -292,9 +314,31 @@ var
 begin
   Result := '';
   if CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\{#MyAppRoot}')) <> 0 then
-    Result := 'Коммерческая версия устанавливается только в собственный каталог CourtMonitor-commercial.'
+    Result := 'Installation requires the fixed profile directory {#MyAppRoot}.'
   else begin
     Attr := CommercialFileAttributes(ExpandConstant('{app}'));
+#ifdef LocalPilotBuild
+    if (CommercialFileAttributes(ExpandConstant('{localappdata}')) and $400) <> 0 then
+    begin
+      Result := 'Local pilot requires a non-redirected LocalAppData root.';
+      Exit;
+    end;
+    if FileExists(ExpandConstant('{autoprograms}\{#MyAppName}.lnk')) or FileExists(ExpandConstant('{autodesktop}\{#MyAppName}.lnk')) then
+    begin
+      Result := 'Existing local pilot shortcut must not be overwritten.';
+      Exit;
+    end;
+    if Attr <> $FFFFFFFF then
+    begin
+      Result := 'Local pilot initial setup requires a new installation directory.';
+      Exit;
+    end;
+    if CommercialFileAttributes(ExpandConstant('{localappdata}\CourtMonitor-local-pilot-data')) <> $FFFFFFFF then
+    begin
+      Result := 'Existing local pilot data must not be overwritten.';
+      Exit;
+    end;
+#endif
     if (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0) then
       Result := 'Каталог коммерческой версии не должен быть ссылкой или точкой соединения.'
     else if (CommercialFileAttributes(ExpandConstant('{app}\current')) <> $FFFFFFFF) or
@@ -358,12 +402,14 @@ begin
     end;
     RetargetAutostart();
 #endif
+#ifndef LocalPilotBuild
     RetargetDesktopIcon();
     { записи Claude Desktop прежней установки - на запускатель (только существующие; courtmon/claude_desktop.retarget).
       Здесь, а не в [Run]: записи [Run] выполняются до ssPostInstall, когда нового запускателя ещё нет на месте. }
     if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--after-install', ExpandConstant('{app}'), SW_HIDE,
                 ewWaitUntilTerminated, ResultCode) then
       Log('--after-install не запущен: код ' + IntToStr(ResultCode));
+#endif
   end;
 end;
 

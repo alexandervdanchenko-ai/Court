@@ -58,8 +58,13 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     lic_pem = lic.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     if pub in (lic_pem, DEV_SERVER_PUBLIC_KEY_PEM):
         raise ValueError("Подпись обновлений требует отдельный ключ, не dev и не ключ лицензий.")
+    S._require_manifest_origin(manifest_url)
+    if S.local_pilot():
+        from courtmon import build_config as cfg
+        if pub != cfg.UPDATE_PUBLIC_KEY_PEM or lic_pem != cfg.SERVER_PUBLIC_KEY_PEM:
+            raise ValueError("Local pilot signing keys must match the generated pilot config.")
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    payload = {"format": S.FORMAT, "channel": S.CHANNEL, "version": version, "build": build,
+    payload = {"format": S.FORMAT, "channel": S.package_channel(), "version": version, "build": build,
                "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                "expires_at": (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "notes": notes, "assets": {"exe": _asset(exe, exe_url, b"MZ"),

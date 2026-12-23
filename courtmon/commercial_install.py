@@ -193,6 +193,8 @@ def seed_initial(root,vid,expected_build):
 
 def activate(staged,root,current_vid,current_build,checks):
     """Fresh signed package, exclusive lock; current changes last. Stable launcher unchanged."""
+    if signed.local_pilot():
+        raise InstallError("Local pilot: updates and rollback are disabled.")
     root=_root(root)
     staged=Path(staged)
     if staged.suffix!=".zip" or package._reparse(staged.parent) or staged.resolve().parent!=signed.staging_dir().resolve():
@@ -249,6 +251,8 @@ def activate(staged,root,current_vid,current_build,checks):
 
 def rollback(root,checks,expected=None):
     """Only a previous version with its preserved, vendor-signed package can be selected."""
+    if signed.local_pilot():
+        raise InstallError("Local pilot: updates and rollback are disabled.")
     root=_root(root)
     with _locked(root):
         cur,prev=layout.read_pointer(root),layout.read_pointer(root,layout.PREVIOUS)

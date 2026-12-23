@@ -91,8 +91,15 @@ def _headers(token, binary=False):
     return h
 
 
+def _require_pilot_update_disabled():
+    from .signed_updates import local_pilot
+    if local_pilot():
+        raise UpdateError("Local pilot: updates and rollback are disabled.")
+
+
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
+    _require_pilot_update_disabled()
     if _commercial_mode():
         from . import signed_updates
         try:
@@ -165,6 +172,7 @@ def _refuse_rejected(version, build):
 def updates_dir() -> Path:
     """Папка для загрузки обновлений: локальная папка Windows (не OneDrive). Файл рядом с программой в папке OneDrive
     может быть занят службой синхронизации или антивирусом (ошибка «Permission denied»)."""
+    _require_pilot_update_disabled()
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or os.environ.get("TMP")
     if not base:
         import tempfile
@@ -189,6 +197,7 @@ def _target(info, ext=".exe"):
 def check_writable():
     """Папка программы должна быть доступна для записи: в «Program Files» без прав администратора файл программы
     заменить нельзя. Проверяется до загрузки, чтобы не скачивать обновление впустую."""
+    _require_pilot_update_disabled()
     if not is_frozen():
         return
     if versioned():
@@ -219,6 +228,7 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     """Загружает новую версию в локальную папку обновлений (не в папку программы): в новой раскладке - пакет
     версии (zip), в старой схеме - CourtMonitor.exe; package=True - пакет и в старой схеме (перевод на новую
     раскладку). Контрольная сумма считается потоком при записи."""
+    _require_pilot_update_disabled()
     if _commercial_mode():
         from . import signed_updates
         try:
@@ -282,6 +292,7 @@ def _retry(fn, attempts=8, pause=1.5):
 def launch_new(extra_args=()):
     """Запустить установленную (новую) версию программы: по постоянному пути (запускатель новой раскладки
     выберет активную версию; в старой схеме на месте файла уже новая версия)."""
+    _require_pilot_update_disabled()
     from .paths import launcher_path
     from .selfproc import spawn
     if _commercial_mode():
@@ -296,6 +307,7 @@ def launch_new(extra_args=()):
 def install_and_restart(new_file: Path, extra_args=(), launch=True, maintenance_token=None):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
+    _require_pilot_update_disabled()
     if _commercial_mode():
         import sqlite3
         from . import __version__, commercial_install, layout, maintenance
@@ -374,6 +386,7 @@ def commercial_current_matches():
 
 
 def commercial_previous():
+    _require_pilot_update_disabled()
     from . import layout
     if not commercial_current_matches():
         raise UpdateError("Текущая коммерческая сборка не подтверждена.")
@@ -386,6 +399,7 @@ def commercial_previous():
 
 def rollback_commercial(expected, maintenance_token):
     """Manual GUI only; signed historical archive and current DB verified by core."""
+    _require_pilot_update_disabled()
     import sqlite3
     from . import commercial_install, maintenance, layout
     from .paths import db_path

@@ -248,7 +248,8 @@ def make_manifest(vdir, version, build, exe, db_schema=None, db_min_reader=None)
          "files": files}
     from .product_scope import commercial
     if commercial():
-        m["channel"] = "commercial-windows-x64"
+        from .signed_updates import package_channel
+        m["channel"] = package_channel()
     if db_min_reader is not None:
         m["db_min_reader"] = int(db_min_reader)      # W3-A3: наименьшая версия кода, совместимая со схемой версии
     (vdir / MANIFEST).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")

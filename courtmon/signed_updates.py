@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 FORMAT = "courtmon-update/1"
 CHANNEL = "commercial-windows-x64"
+PILOT_CHANNEL = "local-pilot-v1"
+PILOT_STATIC_URL = "https://127.0.0.1:18443/pilot-static-disabled.json"
 MAX_MANIFEST = 64 * 1024
 MAX_ASSET = 1024 * 1024 * 1024
 MIN_ASSET = 1_000_000
@@ -25,6 +27,28 @@ MAX_VALIDITY = timedelta(days=7)
 
 class SignedUpdateError(ValueError):
     pass
+
+
+def local_pilot():
+    from . import build_config as cfg
+    return bool(getattr(cfg, "LOCAL_PILOT_BUILD", False))
+
+
+def package_channel():
+    return PILOT_CHANNEL if local_pilot() else CHANNEL
+
+
+def require_update_enabled():
+    if local_pilot():
+        raise SignedUpdateError("Local pilot: updates and rollback are disabled.")
+
+
+def _require_manifest_origin(url):
+    if local_pilot():
+        if url != PILOT_STATIC_URL:
+            raise SignedUpdateError("Local pilot requires its fixed static package URL.")
+    elif origin(url) == origin(PILOT_STATIC_URL):
+        raise SignedUpdateError("Local pilot origin is not a production update origin.")
 
 
 def canonical(payload):
@@ -85,6 +109,7 @@ def config():
     from . import build_config as cfg
     if not cfg.COMMERCIAL_BUILD or not cfg.UPDATE_PUBLIC_KEY_PEM or not cfg.UPDATE_MANIFEST_URL:
         raise SignedUpdateError("Коммерческие обновления требуют подписанного сервиса обновлений.")
+    _require_manifest_origin(cfg.UPDATE_MANIFEST_URL)
     origin(cfg.UPDATE_MANIFEST_URL)
     return cfg.UPDATE_PUBLIC_KEY_PEM, cfg.UPDATE_MANIFEST_URL
 
@@ -94,6 +119,7 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.exceptions import InvalidSignature
+    _require_manifest_origin(manifest_url)
     host = origin(manifest_url)
     envelope = _parse(raw)
     if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
@@ -111,7 +137,7 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
         key.verify(signature, canonical(payload))
     except (ValueError, TypeError, InvalidSignature, UnicodeError, RecursionError):
         raise SignedUpdateError("Подпись манифеста не подтверждена.") from None
-    if payload.get("format") != FORMAT or payload.get("channel") != CHANNEL:
+    if payload.get("format") != FORMAT or payload.get("channel") != package_channel():
         raise SignedUpdateError("Манифест предназначен для другого канала.")
     build = payload.get("build")
     if type(build) is not int or build <= 0 or build > 2**31 - 1 or build < current_build:
@@ -143,6 +169,7 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
 
 @contextmanager
 def _get(url):
+    require_update_enabled()
     import requests
     # Не используем окружение HTTP(S)_PROXY/.netrc: чужая конфигурация
     # не должна автоматически передавать реквизиты. TLS проверяется всегда.
@@ -154,6 +181,7 @@ def _get(url):
 
 
 def _read_manifest(url):
+    require_update_enabled()
     import requests
     try:
         with _get(url) as response:
@@ -170,6 +198,7 @@ def _read_manifest(url):
 
 
 def latest(current_build):
+    require_update_enabled()
     key, url = config()
     raw = _read_manifest(url)
     p = verify_manifest(raw, key, url, current_build)
@@ -183,6 +212,7 @@ def latest(current_build):
 
 
 def staging_dir():
+    require_update_enabled()
     base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
     p = Path(base) / "CourtMonitor-commercial" / "updates"
     p.mkdir(parents=True, exist_ok=True)
@@ -194,6 +224,7 @@ def _sidecar(path):
 
 
 def download(info, current_build, package, progress=lambda done, total: None):
+    require_update_enabled()
     if package is not True:
         raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
     import requests
@@ -246,6 +277,7 @@ def download(info, current_build, package, progress=lambda done, total: None):
 
 def verify_staged(path, current_build, package):
     """Повторно проверить подписанное разрешение и содержимое непосредственно перед установкой."""
+    require_update_enabled()
     if package is not True:
         raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
     key, url = config()

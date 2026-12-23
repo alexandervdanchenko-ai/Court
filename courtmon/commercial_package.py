@@ -124,7 +124,7 @@ def _manifest(zf,members,payload,vid):
     if (not isinstance(m,dict) or set(m)!={"schema","app","version","build","vid","exe","launcher",
                                             "db_schema","db_min_reader","channel","files"}
             or type(m["schema"]) is not int or m["schema"]!=1 or m["app"]!="CourtMonitor"
-            or m["channel"]!=signed.CHANNEL or m["version"]!=payload["version"]
+            or m["channel"]!=signed.package_channel() or m["version"]!=payload["version"]
             or type(m["build"]) is not int or m["build"]!=payload["build"] or m["vid"]!=vid
             or m["exe"]!=layout.exe_name(vid) or m["launcher"]!=layout.LAUNCHER_IN_VERSION
             or type(m["db_schema"]) is not int or type(m["db_min_reader"]) is not int
@@ -149,6 +149,8 @@ def verify_archive(path,raw,current_build,extract_to=None,*,historical=False):
     Historical signature time is only for previously installed rollback material,
     never for an incoming update or download. No activation is performed.
     """
+    if signed.local_pilot() and not historical:
+        raise PackageError("Local pilot only verifies initial or installed historical packages.")
     key,url=signed.config()
     if historical:
         envelope=signed._parse(raw)
