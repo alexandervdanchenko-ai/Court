@@ -248,6 +248,9 @@ def _open(port, url):
 def fill_access(port, data, url=ACCESS_ADD):
     """Ходатайство об ознакомлении с материалами дела. data: court, process, number, status, title, file, pages,
     authority [файлы], agree (bool). Возвращает перечень выполненного; «!» — что сделать вручную."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.dry_run("mos_access", data)
     ch = _open(port, url)
     rep = []
     with ch.tab(url.split("/lk/")[0], url) as t:
@@ -287,6 +290,9 @@ def fill_access(port, data, url=ACCESS_ADD):
 def fill_document_step1(port, data, url=DOCS_ADD):
     """«Подать документ», первый шаг. data: court, process, representative (bool), authority [файлы], diploma (файл),
     applicant_type, last, first, middle. Возвращает перечень выполненного; «!» — что сделать вручную."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.dry_run("mos_step1", data)
     ch = _open(port, url)
     rep = []
     with ch.tab(url.split("/lk/")[0], url) as t:
@@ -342,6 +348,9 @@ APPLICANT_FIELDS = [   # (ключ, варианты подписи поля н�
 def fill_applicant(port, data, url=DOCS_ADD):
     """Сведения о заявителе на первом шаге «Подать документ» (раздел «Заявители») — из окна «Стороны спора».
     Поля, которых на странице нет или подпись которых отличается, перечисляются для заполнения вручную."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.dry_run("mos_applicant", data)
     ch = _open(port, url)
     rep = []
     with ch.tab(url.split("/lk/")[0], url) as t:
@@ -378,6 +387,9 @@ def fill_applicant(port, data, url=DOCS_ADD):
 def fill_document_step2(port, data, url=DOCS_ADD):
     """«Подать документ», шаг «Электронный документ». data: doc_type, main (файл), attachments [файлы], receipt (файл),
     free (bool)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.dry_run("mos_step2", data)
     ch = _open(port, url)
     rep = []
     with ch.tab(url.split("/lk/")[0], url) as t:

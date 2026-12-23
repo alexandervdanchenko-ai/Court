@@ -452,7 +452,11 @@ class CaseDialog(QDialog):
         from .paths import cases_root
         d = QFileDialog.getExistingDirectory(self, "Папка дела", self.folder.text() or str(cases_root()))
         if d:
-            self.folder.setText(d)
+            from . import pilot_courts as PC
+            try:
+                self.folder.setText(PC.local_folder(d))
+            except PC.PilotError as exc:
+                QMessageBox.warning(self, "Папка пилота", str(exc))
 
     def _reload_folders(self):
         """Обновить список всех папок дела из базы (основная - первой, помечена)."""
@@ -477,6 +481,12 @@ class CaseDialog(QDialog):
     def open_selected_folder(self):
         path = self._selected_folder()
         if path:
+            from . import pilot_courts as PC
+            try:
+                path=PC.local_folder(path)
+            except PC.PilotError as exc:
+                QMessageBox.warning(self, "Папка пилота", str(exc))
+                return
             from PySide6.QtCore import QUrl
             from PySide6.QtGui import QDesktopServices
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
@@ -490,7 +500,12 @@ class CaseDialog(QDialog):
         d = QFileDialog.getExistingDirectory(self, "Добавить папку дела", self.folder.text() or str(cases_root()))
         if not d:
             return
-        self.db.add_case_folder(self._case_id, d)
+        from . import pilot_courts as PC
+        try:
+            self.db.add_case_folder(self._case_id, PC.local_folder(d))
+        except PC.PilotError as exc:
+            QMessageBox.warning(self, "Папка пилота", str(exc))
+            return
         self._reload_folders()
 
     def remove_folder(self):
@@ -598,6 +613,12 @@ class CaseDialog(QDialog):
         self.site_info.setText("; ".join(parts) or "—")
 
     def _accept(self):
+        from . import pilot_courts as PC
+        try:
+            PC.local_folder(self.folder.text().strip())
+        except PC.PilotError as exc:
+            QMessageBox.warning(self, "Папка пилота", str(exc))
+            return
         url = self.url.text().strip()
         court_id = self.court.currentData()
         if court_id is None:

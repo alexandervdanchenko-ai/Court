@@ -358,6 +358,13 @@ def _snapshot_html(html, url, what):
 def fetch(session, url, port=None):
     """HTML страницы. Если окно браузера программы открыто, страница читается через него (портал формирует часть
     страниц в браузере и может запросить проверку «Я не робот»); иначе — обычным запросом."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        try:
+            r = PC.selected(url)
+            return PC._fetch(r.url).decode("utf-8", errors="strict")
+        except (PC.PilotError, UnicodeError) as exc:
+            raise SudrfError("ПИЛОТ: доступ разрешён только к выбранным публичным карточкам.") from None
     kind = _kind(url)
     errors = []
     browser = False
@@ -404,6 +411,12 @@ def fetch(session, url, port=None):
 
 
 def fetch_card(session, url, port=None):
+    from . import pilot_courts as PC
+    if PC.enabled():
+        try:
+            return PC.fetch_card(url)
+        except PC.PilotError as exc:
+            raise SudrfError(str(exc)) from None
     url = url.replace("://mos-gorsud.ru", "://www.mos-gorsud.ru")
     return parse_card(fetch(session, url, port), url.split("?")[0] if "participant=" in url else url)
 
@@ -619,6 +632,9 @@ def download_doc(session, url, folder: Path, name, port=None):
     """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу.
     Ответ сайта пишется на диск потоком (без копии всего файла в памяти) во временный файл рядом с целевым;
     целевой файл появляется только после полного успешного скачивания (os.replace)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.download_doc(session, url, folder, name)
     from .monitor import safe_name
     stamp = f"{datetime.now():%Y-%m-%d} {name}"
     path, ext, why = None, "", ""

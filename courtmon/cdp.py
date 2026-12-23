@@ -80,6 +80,10 @@ def engine():
 
 def Chrome(profile: Path = None, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
     """Браузер программы. Явно указанный exe или ключи запуска (проверки) - всегда окно Chrome."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        from .gas import profile_dir
+        return ChromeWindow(profile_dir(), port)
     if exe is None and not extra_args and engine() == "ego":
         from .ego import Ego
         return Ego()
@@ -115,6 +119,9 @@ class ChromeWindow:
         return chrome_key(self.port)
 
     def running(self) -> bool:
+        from . import pilot_courts as PC
+        if PC.enabled():
+            return False
         try:
             return requests.get(self.base + "/json/version", timeout=2).ok
         except requests.RequestException:
@@ -124,6 +131,9 @@ class ChromeWindow:
         """Запуск окна. Одновременные вызовы в одном процессе (проверка КАД и mos-gorsud.ru в разных потоках) не
         запускают второе окно с тем же профилем. minimized - окно открывается свёрнутым (фоновая проверка: окно
         не появляется поверх работы пользователя и не забирает фокус)."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise CdpError(PC.NOTICE)
         with _launch_lock(self.port):
             if self.running():
                 return True
@@ -211,6 +221,9 @@ class ChromeWindow:
 
     def background_tab(self, url="about:blank"):
         """Вкладка в фоне; отдельная вкладка закрывается даже при сбое проверки."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise CdpError(PC.NOTICE)
         @contextlib.contextmanager
         def ctx():
             # Cross-process protection while a monitoring tab is in use.
@@ -233,6 +246,9 @@ class ChromeWindow:
         return ctx()
 
     def pages(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            return []
         try:
             return [t for t in requests.get(self.base + "/json/list", timeout=5).json() if t.get("type") == "page"]
         except (requests.RequestException, ValueError) as ex:
@@ -240,6 +256,9 @@ class ChromeWindow:
 
     def tab(self, host_prefix, url=None):
         """Вкладка, адрес которой начинается с host_prefix; если такой нет — открывается новая (url)."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise CdpError(PC.NOTICE)
         for t in self.pages():
             if t.get("url", "").startswith(host_prefix):
                 return Tab(t["webSocketDebuggerUrl"])
@@ -257,6 +276,9 @@ class ChromeWindow:
 
 class Tab:
     def __init__(self, ws_url, timeout=60, activity=True):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise CdpError(PC.NOTICE)
         """activity=False - обращения не считаются работой программы (осмотр вкладок в close_idle)."""
         import websocket
         try:
@@ -689,6 +711,9 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
 
     Ограничение: «пользователь работает» определяется по фокусу (document.hasFocus: окно браузера - активное окно
     Windows и вкладка выбрана). Если пользователь ушёл, оставив окно браузера активным, оно не закрывается."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return False
     say = log or (lambda _m: None)
     keep = ""
     if db is not None:

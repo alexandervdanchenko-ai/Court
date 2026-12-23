@@ -100,6 +100,25 @@ def open_url(url, db=None):
     url = with_scheme(url)
     if not is_web(url):
         return False
+    from . import pilot_courts as PC
+    if PC.enabled():
+        from .build_config import DEFAULT_SERVER
+        from urllib.parse import urlsplit
+        try:
+            u,local=urlsplit(url),urlsplit(DEFAULT_SERVER)
+            allowed=(u.scheme,u.netloc)==(local.scheme,local.netloc) and local.hostname=="127.0.0.1"
+        except ValueError:
+            allowed=False
+        if not allowed:
+            try:
+                from PySide6.QtCore import QThread
+                from PySide6.QtWidgets import QApplication,QMessageBox
+                app=QApplication.instance()
+                if app is not None and QThread.currentThread()==app.thread():
+                    QMessageBox.information(None,"ПИЛОТ","Внешний браузер отключён в локальном пилоте.")
+            except Exception:
+                pass
+            return False
     path, _ = resolve(db)
     if path:
         try:
@@ -130,11 +149,19 @@ def open_link(url, db=None, allow_local=True):
     if scheme in ("http", "https"):
         return open_url(q.toString(), db)
     if scheme in ("mailto", "tel"):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            return False
         return QDesktopServices.openUrl(q)
     if allow_local and q.isLocalFile():
         local = q.toLocalFile()
         if q.host() or local.startswith(("//", "\\\\")):
             return False                                      # сетевой путь (\\сервер\папка) не открывается
+        from . import pilot_courts as PC
+        try:
+            local=PC.local_file(local)
+        except PC.PilotError:
+            return False
         from .monitor import DOC_EXT
         if Path(local).suffix.lower() not in DOC_EXT | {".md", ".ics", ".eml", ".msg"}:
             return False                                      # только документы, не программы и ярлыки

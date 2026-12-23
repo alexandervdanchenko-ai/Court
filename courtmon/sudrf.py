@@ -115,6 +115,9 @@ class Session:
         return self._get(url, encoding, exact=True)
 
     def _get(self, url, encoding, exact=False) -> str:
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise SudrfError("ПИЛОТ: общий поиск и обращения к другим судам отключены.")
         import requests
         host = urlparse(url).netloc
         wait = PAUSE - (time.time() - self._last.get(host, 0))

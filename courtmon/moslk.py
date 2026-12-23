@@ -136,6 +136,9 @@ ROLES_JS = ("Array.from(document.querySelectorAll('a.role-choice__item')).map(a 
 def login(tab, cfg, status=None, timeout=300, stop_at_otp=False, logged_js=LOGGED_JS, login_url=LOGIN_URL):
     """Вход в личный кабинет mos-gorsud.ru через Госуслуги (логин и пароль из настроек, одноразовый код — вы или
     программа по ключу аутентификатора) и выбор роли («Войдите как»: частное лицо, ИП, юридическое лицо)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return False, PC.NOTICE
     from . import gas
     role = (cfg or {}).get("mos_role") or ROLES[0]
     state = {"navs": 0}
@@ -158,6 +161,9 @@ def login(tab, cfg, status=None, timeout=300, stop_at_otp=False, logged_js=LOGGE
 
 def open_and_login(port, cfg=None, status=None):
     """Открыть личный кабинет в окне браузера программы и, если настроен вход по логину и паролю Госуслуг, войти."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.NOTICE
     from .cdp import Chrome
     from .gas import profile_dir
     ch = Chrome(profile_dir(), port)
@@ -229,6 +235,9 @@ def _fetch_lists(ch, pages, say, known, read_totals):
 
 def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, totals_out=None):
     """Чтение списков личного кабинета. Одна повторная попытка после отдельного входа."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return {}, PC.NOTICE
     from .cdp import Chrome
     from .gas import profile_dir, _manual_pending, _hold
     say = status or (lambda _m: None)

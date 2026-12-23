@@ -185,8 +185,15 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
     known = {case_key(c["url"]): c for c in db.cases() if c["url"]}
     results = [None] * len(items)
     groups, seen = {}, set()
+    from . import pilot_courts as PC
     for i, it in enumerate(items):
         url = sudrf.https(it["url"].strip())
+        if PC.enabled():
+            try:
+                url = PC.selected(url).url
+            except PC.PilotError as exc:
+                results[i] = ("", str(exc), "", "", None)
+                continue
         key = case_key(url)
         if key in seen:
             results[i] = (url, "повтор в списке — пропущено", "", "", None); continue

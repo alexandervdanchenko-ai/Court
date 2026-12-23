@@ -817,6 +817,9 @@ class Database:
         ).fetchone()
 
     def save_case(self, data: dict, case_id=None) -> int:
+        from . import pilot_courts as PC
+        if data.get("folder"):
+            data = dict(data, folder=PC.local_folder(data["folder"]))
         from .kartoteki import normalize_uid
         if data.get("uid"):
             data = dict(data, uid=normalize_uid(data["uid"]))
@@ -932,6 +935,9 @@ class Database:
         return next((c for c in self.courts() if c["url"] and MG.is_mos(c["url"]) and MG.court_path(c["url"]) == path), None)
 
     def update_case_fields(self, case_id, **fields):
+        from . import pilot_courts as PC
+        if fields.get("folder"):
+            fields["folder"] = PC.local_folder(fields["folder"])
         if not fields:
             return
         self.conn.execute(
@@ -972,7 +978,8 @@ class Database:
 
     def add_case_folder(self, case_id, path, is_primary=False):
         """Привязать к делу папку. Первая папка дела (или is_primary=True) становится основной."""
-        path = (path or "").strip()
+        from . import pilot_courts as PC
+        path = (PC.local_folder(path) or "").strip()
         if not path:
             return
         first = not self.conn.execute("SELECT 1 FROM case_folders WHERE case_id = ?", (case_id,)).fetchone()
@@ -985,7 +992,8 @@ class Database:
 
     def set_primary_folder(self, case_id, path, _commit=True):
         """Сделать папку основной (добавив её, если ещё не привязана); cases.folder приводится к этой папке."""
-        path = (path or "").strip()
+        from . import pilot_courts as PC
+        path = (PC.local_folder(path) or "").strip()
         if not path:
             return
         self.conn.execute("INSERT OR IGNORE INTO case_folders(case_id, path, is_primary, added_at) VALUES (?,?,0,?)",
@@ -1328,6 +1336,9 @@ class Database:
 
     # --- настройки ---
     def get_setting(self, key, default=None):
+        from . import pilot_integrations as PI
+        if PI.blocked_setting(key) and PI.active():
+            return default
         row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         if not row:
             return default
@@ -1335,6 +1346,14 @@ class Database:
         return secretstore.unprotect(row[0]) if secretstore.is_secret(key) else row[0]
 
     def set_setting(self, key, value):
+        from . import pilot_integrations as PI
+        if PI.blocked_setting(key) and PI.active():
+            if value not in (None, ""):
+                raise ValueError(PI.NOTICE)
+            # An explicit clear is permitted without decrypting an old value.
+            self.conn.execute("DELETE FROM settings WHERE key=?", (key,))
+            self.conn.commit()
+            return
         from . import secretstore
         if key == "cases_dir":
             from .paths import _root_cache

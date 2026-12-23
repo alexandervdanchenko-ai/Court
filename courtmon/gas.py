@@ -207,6 +207,9 @@ def open_site(db=None, cfg=None, status=None):
     """Открыть окно ГАС «Правосудие». При входе по логину и паролю Госуслуг (cfg — см. login_config)
     программа сама заполняет форму входа; одноразовый код вводит пользователь (или программа — если в настройках
     указан секретный ключ приложения-аутентификатора). Возвращает текст о результате."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.NOTICE
     ch = chrome(db)
     if ch.running():
         with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
@@ -333,6 +336,9 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                on_other=None, done_text="Вход в ГАС «Правосудие» выполнен."):
     """Пошаговый вход: согласие и «Войти» на ej.sudrf.ru → логин и пароль на Госуслугах → одноразовый код.
     Возвращает (успех, сообщение). stop_at_otp — не ждать ввода кода пользователем (для фоновой проверки)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return False, PC.NOTICE
     import time
     say = status or (lambda _m: None)
     if not cfg.get("password"):
@@ -481,6 +487,9 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
 
 def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
     """Вход в ГАС «Правосудие» по логину и паролю Госуслуг в окне программы (порт — номер порта окна)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return False, PC.NOTICE
     from .cdp import CdpError
     ch = chrome(port)
     try:
@@ -725,6 +734,9 @@ def _collect(t, max_pages, out, seen):
 def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
     """Чтение истории в своих временных вкладках, не касаясь черновиков.
     Возвращает (список, None) или (сохранённые результаты, причина)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return [], PC.NOTICE
     ch = chrome(db)
     if not ch.running():
         return [], "окно ГАС «Правосудие» не открыто"
@@ -797,6 +809,9 @@ def receipt_url(url):
 
 def download(db, url, target: Path):
     """Файл истории из того же официального origin; неизвестный формат ссылки — только ручное открытие."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        raise RuntimeError(PC.NOTICE)
     url = receipt_url(url)
     if url is None:
         return None
@@ -1085,6 +1100,9 @@ FILL_JS = r"""(async (d) => {
 def fill_letter(db, data, cfg=None, status=None):
     """Заполнение формы «Обращения граждан» в окне ГАС «Правосудие». data: region, court, subject, text,
     response ('email'|'post'), files [пути]. Возвращает перечень выполненного; «!» — что сделать вручную."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.dry_run("gas_letter", data)
     ch = chrome(db)
     with _hold(ch, "подача обращения в ГАС «Правосудие»"):
         return _fill_letter(ch, data, cfg, status)
@@ -1183,6 +1201,9 @@ SEND_JS = r"""(async () => {
 
 def send_letter(db):
     """Нажать «Отправить» в заполненной форме «Обращения граждан» (вкладка, заполненная fill_letter)."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        raise RuntimeError(PC.NOTICE)
     ch = chrome(db)
     if not ch.running():
         raise RuntimeError("Окно ГАС «Правосудие» закрыто — заполните форму заново.")

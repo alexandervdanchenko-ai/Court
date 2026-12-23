@@ -91,7 +91,8 @@ def exe_path():
 
 
 def available() -> bool:
-    return bool(cli_path())
+    from . import pilot_courts as PC
+    return False if PC.enabled() else bool(cli_path())
 
 
 # ---------------------------------------------------------------- мост
@@ -320,6 +321,9 @@ class Ego:
         return ego_key(self.space)
 
     def rpc(self, op, timeout=70, _activity=True, **kw):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise CdpError(PC.NOTICE)
         """Команда мосту. _activity=False - не отмечать работу программы (проверка связи, осмотр в close_idle)."""
         if not self.port:
             raise CdpError("Браузер ego не подключён.")
@@ -342,6 +346,9 @@ class Ego:
         return data.get("r")
 
     def running(self) -> bool:
+        from . import pilot_courts as PC
+        if PC.enabled():
+            return False
         self._load()
         if not self.port:
             return False
@@ -352,6 +359,9 @@ class Ego:
 
     def launch(self, url="about:blank", wait=40, minimized=False):
         """minimized - для совместимости с cdp.ChromeWindow: мост ego своего окна не открывает."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            raise CdpError(PC.NOTICE)
         if self.running():
             if url and url != "about:blank":
                 self.rpc("open", url=url, fresh=True, timeout=60)

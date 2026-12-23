@@ -95,6 +95,9 @@ class GasTab(QWidget):
         self.svc.gas_done.connect(self.refresh)
         self._status(("Последнее обновление: " + db.get_setting("gas_last", "")) if db.get_setting("gas_last", "") else
                      "Нажмите «Открыть ГАС «Правосудие» и войти» — программа войдёт по логину и паролю Госуслуг из настроек и будет читать раздел «Обращения».")
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self._status(PC.NOTICE)
         self.refresh()
 
     # ---------- действия ----------
@@ -102,6 +105,10 @@ class GasTab(QWidget):
         self.state.setText(text)
 
     def open_site(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self._status(PC.NOTICE)
+            return
         def done(msg, err):
             self.open_btn.setEnabled(True)
             self._status(f"Не удалось открыть окно: {err}" if err else (msg or "Окно ГАС «Правосудие» открыто."))
@@ -120,6 +127,10 @@ class GasTab(QWidget):
         self._sigs.append(_run(lambda: gas.open_site(port, cfg, status), done))
 
     def load_archive(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self._status(PC.NOTICE)
+            return
         from PySide6.QtWidgets import QInputDialog
         try:
             default = int(self.db.get_setting("gas_archive_years", "3") or 3)
@@ -137,11 +148,19 @@ class GasTab(QWidget):
             self._status("Обновление уже выполняется — повторите позже.")
 
     def refresh_site(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self._status(PC.NOTICE)
+            return
         self._status("Читаю раздел «Обращения»…")
         if not self.svc.gas_refresh(manual=True):
             self._status("Обновление уже выполняется…")
 
     def setup_help(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self._status(PC.NOTICE)
+            return
         QMessageBox.information(self, "ГАС «Правосудие» — настройка", (
             "Программа работает в отдельном окне Google Chrome со своим постоянным профилем: вход и файлы cookie "
             "сохраняются между запусками. Основной профиль Chrome использовать нельзя — начиная с версии 136 Chrome "
@@ -400,9 +419,20 @@ class LetterDialog(QDialog):
         bb.accepted.connect(self.fill); bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self); lay.addLayout(f); lay.addWidget(note); lay.addWidget(self.result); lay.addWidget(bb)
         self.resize(760, 720)
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.setWindowTitle("ПИЛОТ · учебный черновик обращения")
+            self.auto_send.setChecked(False)
+            self.auto_send.hide()
+            self.go.setText("Проверить учебный черновик")
+            note.setText(PC.NOTICE)
 
     def _confirm_send(self, data, todo):
         """Отправка из программы — после подтверждения; при незаполненных пунктах — только вручную."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.result.setText(PC.NOTICE)
+            return
         if todo:
             self.result.setText(self.result.text() + "<br>Автоматическая отправка не выполнена: не всё заполнено.")
             return
@@ -442,6 +472,8 @@ class LetterDialog(QDialog):
         if not path:
             return
         try:
+            from . import pilot_courts as PC
+            path = PC.local_file(path)
             if path.lower().endswith(".docx"):
                 import docx
                 text = "\n".join(p.text for p in docx.Document(path).paragraphs)
@@ -464,7 +496,13 @@ class LetterDialog(QDialog):
             self, "Файлы к обращению", "",
             "Принимаются сайтом (*.pdf *.rtf *.doc *.docx *.xls *.xlsx *.odt *.jpg *.jpeg *.png);;Все файлы (*)")
         bad = []
+        from . import pilot_courts as PC
         for p in paths:
+            try:
+                p = PC.local_file(p)
+            except PC.PilotError as exc:
+                bad.append(str(exc))
+                continue
             why = gas.letter_file_problem(p)
             if why:
                 bad.append(f"{Path(p).name}: {why}")
@@ -486,6 +524,11 @@ class LetterDialog(QDialog):
         court = self.court.currentText().strip()
         if not court or not self.subject.text().strip() or not self.text.toPlainText().strip():
             QMessageBox.information(self, "Проверьте данные", "Укажите суд, тему и содержание обращения."); return
+        from . import pilot_courts as PC
+        if PC.enabled():
+            report=PC.dry_run("gas_letter", {"court":court,"subject":self.subject.text(),"text":self.text.toPlainText()})
+            self.result.setText("<br>".join(_h(x.lstrip("!")) for x in report))
+            return
         self.db.set_setting("letter_address", "addressActual" if self.addr_actual.isChecked() else "addressRegistration")
         self.db.set_setting("letter_auto_send", "1" if self.auto_send.isChecked() else "0")
         text = self.text.toPlainText().strip()

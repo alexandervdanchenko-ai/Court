@@ -19,9 +19,13 @@ def case_folder(c) -> Path:
     """Папка дела: указанная в карточке (например, существующая папка в OneDrive), иначе —
     «Папка для дел\\Доверитель\\Номер дела»."""
     own = (c["folder"] if "folder" in c.keys() else "") or ""
+    from . import pilot_courts as PC
+    if own:
+        own = PC.local_folder(own)
     if own and Path(own).exists():
         return Path(own)
     from . import paths
     p = paths.cases_root() / safe_name(c["client"] or "Без доверителя") / safe_name(c["number"] or c["uid"] or f"дело {c['id']}")
+    p = Path(PC.local_folder(p))
     p.mkdir(parents=True, exist_ok=True)
     return p

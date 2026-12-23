@@ -87,6 +87,11 @@ class MosTab(QWidget):
         self.state.setText(f"Последнее обновление: {last}" if last else
                            "Откройте личный кабинет, войдите через mos.ru и нажмите «Обновить» — программа прочитает "
                            "«Мои документы» и «Мои ходатайства» и будет сообщать об изменении статусов.")
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.autoadd.setChecked(False)
+            self.autoadd.setEnabled(False)
+            self.state.setText(PC.NOTICE)
         self.refresh()
 
     def _table(self, cols, widths):
@@ -234,6 +239,10 @@ class MosTab(QWidget):
         self.refresh()
 
     def open_site(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.state.setText(PC.NOTICE)
+            return
         from .gas import login_config, port_of
         port, cfg = port_of(self.db), login_config(self.db)
         cfg["interactive"] = True
@@ -249,11 +258,19 @@ class MosTab(QWidget):
         self._sigs.append(_run(lambda: moslk.open_and_login(port, cfg, status), done))
 
     def refresh_site(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.state.setText(PC.NOTICE)
+            return
         self.state.setText("Читаю личный кабинет mos-gorsud.ru…")
         if not self.svc.mos_refresh(manual=True):
             self.state.setText("Обновление уже выполняется…")
 
     def import_cases(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.state.setText(PC.NOTICE)
+            return
         items = moslk.missing_cases(self.db)
         if not items:
             QMessageBox.information(self, "Дела из личного кабинета",
@@ -301,6 +318,10 @@ class MosTab(QWidget):
         self._sigs.append(_run(work, done))
 
     def search_portal(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.state.setText(PC.NOTICE)
+            return
         def closed(_d):
             self.refresh()
             win = self.window()
@@ -324,6 +345,10 @@ class MosTab(QWidget):
             return None
 
     def help(self):
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.state.setText(PC.NOTICE)
+            return
         QMessageBox.information(self, "Мосгорсуд — как это работает", (
             "Дела судов г. Москвы (районные суды и Московский городской суд) отслеживаются по карточкам портала "
             "mos-gorsud.ru так же, как дела на сайтах sudrf.ru: движение дела, заседания, документы (опубликованные "
@@ -374,14 +399,22 @@ class _Files(QWidget):
                 self.list.clear()
         else:
             paths, _ = QFileDialog.getOpenFileNames(self, self.title, "", "Документы (*.pdf *.doc *.docx *.rtf *.jpg *.png *.tif *.sig);;Все файлы (*)")
+        from . import pilot_courts as PC
         for p in paths:
-            self.list.addItem(p)
+            try:
+                self.list.addItem(PC.local_file(p))
+            except PC.PilotError as exc:
+                QMessageBox.information(self, "Учебный файл", str(exc))
 
     def set(self, paths):
+        from . import pilot_courts as PC
         self.list.clear()
         for p in paths:
             if p:
-                self.list.addItem(p)
+                try:
+                    self.list.addItem(PC.local_file(p))
+                except PC.PilotError:
+                    continue
 
     def files(self):
         return [self.list.item(i).text() for i in range(self.list.count())]
@@ -395,6 +428,9 @@ def _court_short(db, case):
 
 
 def _report_html(rep):
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return "<br>".join(_h(x.lstrip("!")) for x in rep)
     from . import theme as _t
     ok = [x for x in rep if not x.startswith("!")]
     todo = [x[1:] for x in rep if x.startswith("!")]
@@ -440,6 +476,11 @@ class AccessDialog(QDialog):
                              "файлов автоматически. Нажать «Подать ходатайство» нужно вам."))
         lay.addLayout(f); lay.addWidget(self.result); lay.addLayout(bl)
         self.resize(760, 560)
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.setWindowTitle("ПИЛОТ · учебное ходатайство об ознакомлении")
+            self.go.setText("Проверить учебный черновик")
+            self.result.setText(PC.NOTICE)
 
     def fill(self):
         from . import mosforms as F
@@ -511,6 +552,12 @@ class DocDialog(QDialog):
                              "Затем — «Шаг «Электронный документ»»: тип документа и файлы. Отправляете вы сами."))
         lay.addLayout(f); lay.addWidget(self.result); lay.addLayout(bl)
         self.resize(820, 760)
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.setWindowTitle("ПИЛОТ · учебный процессуальный документ")
+            self.s1.setText("Учебный шаг 1: реквизиты")
+            self.s2.setText("Учебный шаг 2: документ")
+            self.result.setText(PC.NOTICE)
 
     def _types(self, process):
         from . import mosforms as F

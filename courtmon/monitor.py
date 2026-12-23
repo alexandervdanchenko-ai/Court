@@ -720,6 +720,14 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
     возникло исключение, изменения, которые уже сохранены в базе (и поэтому не будут найдены повторной проверкой),
     записываются в журнал до выхода исключения. Несохранённые изменения не записываются: их найдёт следующая
     проверка, без дублей."""
+    from . import pilot_courts as PC
+    if PC.enabled():
+        try:
+            download_acts, partial_result = PC.prepare_apply(db, c, card, session, download_acts)
+        except PC.PilotError as exc:
+            raise sudrf.SudrfError(str(exc)) from None
+        if partial_result is not None:
+            return partial_result
     done = []                           # изменения, сохранённые и записанные в журнал первой попыткой (повтор)
     for attempt in (1, 2):
         # (вид, подробности); [сколько изменений уже отражено в базе, журнал записан, события зафиксированы]
@@ -730,6 +738,8 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             out = _apply_card(db, c, card, session, download_acts, changes, saved)
             if own and db.conn.in_transaction:
                 db.conn.commit()
+            if PC.enabled() and session is not None:
+                session._pilot_act_scope=set()
             return done + out
         except BaseException as ex:
             locked = attempt == 1 and isinstance(ex, sqlite3.OperationalError) and "locked" in str(ex).lower()
@@ -754,6 +764,8 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
                         db.conn.commit()
                     except Exception:  # noqa - исходное исключение важнее
                         pass
+                if PC.enabled() and session is not None:
+                    session._pilot_act_scope=set()
                 try:                        # записанное в журнал - вызывающему для рассылки (bot._check_group)
                     ex.saved_changes = list(done)
                 except Exception:  # noqa - исключение без атрибутов: только журнал, как прежде
@@ -763,7 +775,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
                        f"повтор записи через {LOCK_RETRY_PAUSE} с")
             time.sleep(LOCK_RETRY_PAUSE)
             from . import highcourts as HC
-            if not HC.platform_of(card.url):
+            if not HC.platform_of(card.url) and not PC.enabled():
                 c = db.case(c["id"]) or c   # то, что успело сохраниться, повтор не найдёт заново - без дублей
             # A fetched higher-court response is pinned to the original
             # record's fingerprint; do not silently rebase it on a concurrent edit.
@@ -853,6 +865,9 @@ def _guard_highcourt_card(db, old, card):
 def _apply_card(db, c, card, session, download_acts, changes, saved):
     import json
     cid = c["id"]
+    from . import pilot_courts as PC
+    if PC.enabled():
+        PC.ensure_current(db, c, card)
     from . import highcourts as HC
     is_high = bool(HC.platform_of(card.url))
     if is_high:
@@ -1300,6 +1315,9 @@ def no_hearing_note(db, c, events, has_future, now=None):
 
 
 def check_case(session, db, c):
+    from . import pilot_courts as PC
+    if PC.enabled():
+        return PC.check_case(session, db, c)
     court = court_of(db, c)
     platform = (court["platform"] if court else None)
     from . import highcourts as HC

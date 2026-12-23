@@ -1141,7 +1141,23 @@ class Service(QObject):
         if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
             return False
         self._captcha_refusal = ""
-        ids, captcha_skipped = self._captcha_split_ids(ids)
+        from . import pilot_courts as PC
+        if PC.enabled():
+            try:
+                ids, excluded = PC.allowed_ids(self.db, ids)
+            except PC.PilotError as exc:
+                self._captcha_refusal = str(exc)
+                self.status.emit(self._captcha_refusal)
+                return False
+            if excluded:
+                self._captcha_refusal = f"ПИЛОТ: {excluded} дел вне разрешённого списка; их сайты не проверялись."
+                self.status.emit(self._captcha_refusal)
+            if not ids:
+                return False
+            checkpoint = None
+            captcha_skipped = []
+        else:
+            ids, captcha_skipped = self._captcha_split_ids(ids)
         if captcha_skipped:
             sites = ", ".join(sorted({site for _cid, site in captcha_skipped}))
             text = f"Ожидает проверки браузера: {sites}; проверка отложена для дел {len(captcha_skipped)}"
@@ -1156,14 +1172,14 @@ class Service(QObject):
             return False
         from . import actionlog
         actionlog.record(f"Проверка дел начата ({source}): дел {len(ids)}")
-        chain = setting(self.db, "auto_chain") == "1"
+        chain = setting(self.db, "auto_chain") == "1" and not PC.enabled()
 
         def work():
             res = None
             try:
                 from . import resources as R
                 with R.timed("Проверка дел", slow=0):
-                    options = {"workers": 3 if R.economy(Database(db_path())) else 6,
+                    options = {"workers": 1 if PC.enabled() else (3 if R.economy(Database(db_path())) else 6),
                                "cancel": current_cancel_event()}
                     if checkpoint is not None:
                         options["checkpoint"] = checkpoint
@@ -1221,6 +1237,12 @@ class Service(QObject):
                 minutes = 30
             self._retry_ids = [c["id"] for c in db.cases() if c["monitored"] and c["check_status"] == "error"
                                and (c["state"] or "") != "Архив"]
+            from . import pilot_courts as PC
+            if PC.enabled():
+                try:
+                    self._retry_ids, _ = PC.allowed_ids(db, self._retry_ids)
+                except PC.PilotError:
+                    self._retry_ids = []
             self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
         token = "" if pilot_active() else db.get_setting("tg_token", "")
         if token and res.get("changes"):
@@ -1576,6 +1598,10 @@ class Service(QObject):
         """ГАС «Правосудие»: поиск в разделе «Обращения» в окне браузера (в фоне) — за последние шесть месяцев,
         а при первом обновлении и по кнопке «Загрузить архив» — за несколько лет по шестимесячным периодам.
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.gas_status.emit(PC.NOTICE)
+            return True
         if self._captcha_source_paused("gas", self.gas_status, "ГАС «Правосудие»"):
             return False
         tok = self._begin("gas")
@@ -1654,6 +1680,9 @@ class Service(QObject):
     def portals_daily(self, interactive=False):
         """Ежедневное обновление: вход в ГАС «Правосудие» (окно браузера открывается, если закрыто), чтение обращений,
         затем личный кабинет mos-gorsud.ru в том же окне. Повторно в этот день не выполняется."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            return False
         if self._gas_running or self._mos_running or self._portals_chain:
             return False
         self.db.set_setting("portals_day", datetime.now().strftime("%Y-%m-%d"))
@@ -1715,6 +1744,10 @@ class Service(QObject):
         """Телефонный справочник судов: чтение сайтов судов в окне браузера программы (в фоне).
         courts — [(id, наименование, адрес сайта)] или None (суды, которым пора обновиться; вручную — все суды с делами).
         В Telegram ничего не отправляется."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.phonebook_status.emit("ПИЛОТ: только локальный справочник, внешнее обновление отключено.")
+            return True
         tok = self._begin("phonebook")
         if tok is None:
             return False
@@ -1747,6 +1780,10 @@ class Service(QObject):
     def mos_refresh(self, manual=False):
         """Личный кабинет mos-gorsud.ru: чтение «Мои документы» и «Мои ходатайства» в окне браузера программы (в фоне).
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.mos_status.emit(PC.NOTICE)
+            return True
         if self._captcha_source_paused("mos", self.mos_status, "Личный кабинет mos-gorsud.ru"):
             return False
         tok = self._begin("mos")
@@ -1807,6 +1844,10 @@ class Service(QObject):
 
     def actualize_sites(self, region):
         """Актуализация адресов сайтов судов субъекта РФ через окно браузера программы (в фоне)."""
+        from . import pilot_courts as PC
+        if PC.enabled():
+            self.sites_done.emit("", "ПИЛОТ: внешний поиск сайтов судов отключён.")
+            return True
         tok = self._begin("sites")
         if tok is None:
             return False
@@ -2179,7 +2220,8 @@ class Service(QObject):
         if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
             return
         mono = time.monotonic()
-        if mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
+        from . import pilot_courts as PC
+        if not PC.enabled() and mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
             self._next_captcha_tick = mono + 60.0
             self.captcha_tick()             # центр капчи: собственный минутный шаг внутри общего таймера
         self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
@@ -2213,7 +2255,7 @@ class Service(QObject):
             if not getattr(self,"_personal_mobile_suppressed",False) and P.enabled(self.db) and mono>=getattr(self,"_next_personal_mobile_mono",0.0):
                 self._next_personal_mobile_mono=mono+300.0
                 self.personal_mobile_action("publish")
-        portals_on = blocks.block_enabled(self.db, "portals")
+        portals_on = not PC.enabled() and blocks.block_enabled(self.db, "portals")
         daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
         if daily and portals_on:
             # один раз в день: при запуске программы (через минуту после запуска) — с возможностью ввести
@@ -2258,7 +2300,7 @@ class Service(QObject):
             from . import gas
             prof = gas.profile_dir()
             self._submit("load_log", lambda: R.log_snapshot(prof), "Замер нагрузки")
-        if blocks.block_enabled(self.db, "phonebook") and self.db.get_setting("phonebook_enabled", "1") == "1" \
+        if not PC.enabled() and blocks.block_enabled(self.db, "phonebook") and self.db.get_setting("phonebook_enabled", "1") == "1" \
                 and datetime.now() >= self._next_pb:
             self._next_pb = datetime.now() + timedelta(hours=6)
             from . import gas
