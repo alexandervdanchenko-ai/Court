@@ -374,6 +374,7 @@ class Service(QObject):
         self._captcha_refusal = ""
         self.bot = None
         self._license_draining = False
+        self._maintenance_paused = False
         self._retired_bot_threads = []
         self._flags = {}
         self._flags_lock = threading.Lock()
@@ -614,6 +615,8 @@ class Service(QObject):
 
     def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
+        if lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False):
+            return False
         pool, delay, limit, restart = TASK_LIMITS[kind or key]
         if lic.COMMERCIAL_BUILD and (kind or key) == "license":
             pool, delay, limit, restart = "license", 30, 30, False
@@ -698,6 +701,8 @@ class Service(QObject):
         При отсутствии связи программа сама повторяет попытку каждые 5 минут.
         Каждый запуск получает номер «поколения»: если во время подключения бот остановили или запустили заново,
         устаревшее подключение само завершается — двух ботов одновременно быть не может."""
+        if lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False):
+            return False
         self.stop_bot()
         if lic.is_blocked(self.db):   # нет действующей подписки: бот не запускается
             self.status.emit("Бот остановлен: нет действующей подписки")
@@ -1771,6 +1776,47 @@ class Service(QObject):
             botmod.log(f"Совместная работа, заявка {slot}: {ex}")
             return "won"
 
+    def pause_for_maintenance(self):
+        """Stop admitting new tasks; allow already executing operations to finish."""
+        if not lic.COMMERCIAL_BUILD or self._maintenance_paused:
+            return False
+        self._maintenance_paused = True
+        self._maintenance_bot_wanted = self._bot_wanted or self.bot is not None
+        self.timer.stop()
+        self.stop_bot()
+        self.wifi_stop()
+        self.web_keep_tunnel = False
+        self.web_stop()
+        return True
+
+    def maintenance_drained(self):
+        if not self._maintenance_paused:
+            return False
+        if any(p.stats()["running"] or p.stats()["queued"] for p in self._pools.values()):
+            return False
+        self._retired_bot_threads = [t for t in self._retired_bot_threads if t.is_alive()]
+        if self._retired_bot_threads or self.bot is not None or self._connecting or self._bot_wanted:
+            return False
+        if self.wifi_status()["running"] or self.web.httpd is not None or any(
+                t and t.is_alive() for t in (self.web.tunnel._thread, self.web.tunnel._watch)):
+            return False
+        # A task rejected before its callable ran may have left these flags.
+        # All pools and connection threads are now idle.
+        with self._flags_lock:
+            self._flags.clear()
+        with self._post_lock:
+            self._post_busy = self._post_again = False
+        self._running_check = False
+        return True
+
+    def resume_after_maintenance(self):
+        if not self._maintenance_paused:
+            return
+        self._maintenance_paused = False
+        self.timer.start(30_000)
+        if self._maintenance_bot_wanted and not lic.is_blocked(self.db):
+            self.start_bot()
+
     def begin_license_drain(self):
         if not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db):
             return
@@ -1816,6 +1862,8 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        if lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False):
+            return
         mono = time.monotonic()
         if mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
             self._next_captcha_tick = mono + 60.0

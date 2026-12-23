@@ -680,6 +680,15 @@ class SettingsTab(QWidget):
         f4.addRow("Токен GitHub:", self.gh_token)
         ub = QPushButton("Проверить обновления"); ub.clicked.connect(self.check_updates)
         f4.addRow("", ub)
+        if LIC.COMMERCIAL_BUILD:
+            # The private release token never reaches a commercial customer's settings.
+            self.gh_token.hide()
+            if f4.labelForField(self.gh_token):
+                f4.labelForField(self.gh_token).hide()
+            self.gh_token.setText("")
+            rb = QPushButton("Откат на предыдущую подписанную версию…")
+            rb.clicked.connect(lambda: __import__("courtmon.ui_maintenance", fromlist=["rollback_now"]).rollback_now(self.window()))
+            f4.addRow("", rb)
         lay.addWidget(g4)
 
         info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"

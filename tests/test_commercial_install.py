@@ -108,11 +108,20 @@ def test_updater_uses_signed_activation_only_isolated(tmp_path,key,initial,monke
     monkeypatch.setattr(layout,"version_dir",lambda:root/layout.VERSIONS/old)
     monkeypatch.setattr(updater,"commercial_db_schema_check",ok)
     monkeypatch.setattr(updater,"backup_before_switch",ok)
-    assert updater.install_and_restart(first,launch=False)==v42
+    from courtmon import maintenance
+    from courtmon.db import Database
+    from courtmon import paths
+    db=Database(tmp_path/"switch.db")
+    monkeypatch.setattr(paths,"db_path",lambda:db.path)
+    with pytest.raises(updater.UpdateError):
+        updater.install_and_restart(first,launch=False)
+    token=maintenance.acquire(db)
+    assert updater.install_and_restart(first,launch=False,maintenance_token=token)==v42
     assert layout.read_pointer(root)==v42
     # The still-running old process cannot switch again.
     with pytest.raises(updater.UpdateError):
-        updater.install_and_restart(first,launch=False)
+        updater.install_and_restart(first,launch=False,maintenance_token=token)
+    db.conn.close()
 
 
 def test_last_check_before_launch(tmp_path,key,initial):
@@ -191,3 +200,23 @@ def test_first_setup_refuses_invalid_material(tmp_path,key,monkeypatch,tamper):
         assert (root/layout.POINTER).read_text()=="do not overwrite"
     else:
         assert not (root/layout.POINTER).exists()
+
+
+def test_rollback_pointer_failure_restores_metadata(tmp_path,key,initial,monkeypatch):
+    root,old=initial
+    first,v42=staged(tmp_path,key,42)
+    second,v43=staged(tmp_path,key,43)
+    install.activate(first,root,old,41,[ok])
+    install.activate(second,root,v42,42,[ok])
+    original=install._atomic_text
+    def fail_pointer(root,name,text):
+        if name==layout.POINTER:
+            raise OSError("synthetic pointer failure")
+        return original(root,name,text)
+    monkeypatch.setattr(install,"_atomic_text",fail_pointer)
+    with pytest.raises(OSError):
+        install.rollback(root,[ok],expected=(v43,v42))
+    assert layout.read_pointer(root)==v43
+    assert layout.read_pointer(root,layout.PREVIOUS)==v42
+    assert v43 not in layout.read_rejected(root)
+    assert install.verify_active_history(root)==v43

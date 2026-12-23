@@ -293,11 +293,13 @@ def launch_new(extra_args=()):
     spawn([str(launcher_path()), "--after-update", *extra_args])
 
 
-def install_and_restart(new_file: Path, extra_args=(), launch=True):
+def install_and_restart(new_file: Path, extra_args=(), launch=True, maintenance_token=None):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
     if _commercial_mode():
-        from . import __version__, commercial_install, layout
+        import sqlite3
+        from . import __version__, commercial_install, layout, maintenance
+        from .paths import db_path
         from .product_scope import is_own_root
         if not is_frozen() or not versioned() or not is_own_root(layout.version_root()):
             raise UpdateError("Установка из подписанного сервиса требует отдельной коммерческой раскладки.")
@@ -305,6 +307,10 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
         current_vid = layout.vid_for(__version__, current_build())
         if layout.version_dir().name != current_vid:
             raise UpdateError("Исполняемый файл не совпадает с текущей коммерческой сборкой.")
+        try:
+            maintenance.require(db_path(), maintenance_token)
+        except (maintenance.MaintenanceBusy, OSError, ValueError, sqlite3.Error):
+            raise UpdateError("Сначала завершите операции и подготовьте безопасное переключение.") from None
         try:
             vid = commercial_install.activate(Path(new_file), root, current_vid, current_build(),
                                                [commercial_db_schema_check, backup_before_switch])
@@ -352,6 +358,45 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
     if launch:
         from .selfproc import spawn          # новая версия распаковывается в свою папку (не в папку этой копии)
         spawn([str(cur), "--after-update", *extra_args])
+
+
+def commercial_current_matches():
+    """Only the running active commercial executable can request a version switch."""
+    from . import __version__, layout
+    from .product_scope import is_own_root
+    if not _commercial_mode() or not is_frozen() or not versioned():
+        return False
+    root = layout.version_root()
+    if not is_own_root(root):
+        return False
+    vid = layout.vid_for(__version__, current_build())
+    return layout.version_dir().name == vid and layout.read_pointer(root) == vid
+
+
+def commercial_previous():
+    from . import layout
+    if not commercial_current_matches():
+        raise UpdateError("Текущая коммерческая сборка не подтверждена.")
+    root = layout.version_root()
+    cur, prev = layout.read_pointer(root), layout.read_pointer(root, layout.PREVIOUS)
+    if not prev or cur == prev or not layout.valid_vid(prev):
+        raise UpdateError("Нет предыдущей сборки для отката.")
+    return cur, prev
+
+
+def rollback_commercial(expected, maintenance_token):
+    """Manual GUI only; signed historical archive and current DB verified by core."""
+    import sqlite3
+    from . import commercial_install, maintenance, layout
+    from .paths import db_path
+    try:
+        maintenance.require(db_path(), maintenance_token)
+        if commercial_previous() != tuple(expected):
+            raise UpdateError("Выбранная предыдущая версия изменилась.")
+        return commercial_install.rollback(layout.version_root(),
+                                          [commercial_db_schema_check, backup_before_switch], expected)
+    except (maintenance.MaintenanceBusy, ValueError, OSError, layout.LayoutError, sqlite3.Error):
+        raise UpdateError("Откат не выполнен: требуется подтверждённая история и совместимая резервная копия.") from None
 
 
 def _journal(text):
@@ -430,7 +475,7 @@ def _setting(key, default=""):
     if not p.exists():
         return default
     try:
-        con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=30)
+        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
         try:
             row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         finally:
@@ -481,7 +526,7 @@ def commercial_db_schema_check(vdir, manifest):
     if not p.exists():
         return None
     try:
-        con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=30)
+        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
         try:
             if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 return "Проверка базы не пройдена."

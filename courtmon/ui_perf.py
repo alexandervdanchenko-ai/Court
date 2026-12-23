@@ -373,7 +373,8 @@ class PerfPanel(QObject):
                 bus.load.emit(text)
             except RuntimeError:        # окно закрыто
                 pass
-        threading.Thread(target=work, daemon=True, name="Замер нагрузки").start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Замер нагрузки")
         return True
 
     def _show_load(self, text):
@@ -423,7 +424,8 @@ class PerfPanel(QObject):
                 bus.freed.emit(text)
             except RuntimeError:
                 pass
-        threading.Thread(target=work, daemon=True, name="Освободить память").start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Освободить память")
 
     def _show_freed(self, text):
         self._freeing = False

@@ -587,12 +587,19 @@ def paid_operation(db):
         return
     import hashlib
     import sqlite3
-    op_id = uuid.uuid4().hex
+    import os
+    op_id = f"p{os.getpid()}-{uuid.uuid4().hex}"
     db.conn.execute("BEGIN IMMEDIATE")
     try:
         token = _secure_account_token(db)
-        if not token or not background_allowed(db):
-            raise LicenseDenied("Доступ заблокирован.")
+        from . import maintenance
+        if not token or not background_allowed(db) or maintenance.pending(db):
+            raise LicenseDenied("Доступ заблокирован или выполняется переключение версии.")
+        import sys
+        if getattr(sys, "frozen", False):
+            from . import updater
+            if not updater.commercial_current_matches():
+                raise LicenseDenied("Эта сборка уже не активна. Перезапустите программу.")
         db.conn.execute("INSERT INTO personal_active_ops(op_id,session_tag,created_at) VALUES(?,?,?)",
                         (op_id, hashlib.sha256(token.encode()).hexdigest(), _now_iso()))
         db.conn.commit()
@@ -632,6 +639,8 @@ def release_after_drain(db):
             db.conn.commit()
             return False
         tag = hashlib.sha256(token.encode()).hexdigest()
+        from . import maintenance
+        maintenance.prune_dead(db.conn)
         if db.conn.execute("SELECT 1 FROM personal_active_ops WHERE session_tag=? LIMIT 1", (tag,)).fetchone():
             db.conn.commit()
             return False

@@ -35,7 +35,8 @@ class _Runner(QObject):
                 self.done.emit(text, "", u)
             except Exception as ex:  # noqa
                 self.done.emit("", "Запрос остановлен или модель недоступна." if P.commercial() else str(ex), "")
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work)
 
 
 class AIDialog(QDialog):

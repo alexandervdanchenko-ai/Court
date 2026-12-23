@@ -166,6 +166,23 @@ def already_running() -> bool:
     return False
 
 
+def commercial_gui_lock(wait_ms=0):
+    """Exclusive commercial GUI lock, independently of the notification pipe.
+
+    No fallback after timeout, no forced exit of a live previous GUI. Qt may
+    remove a lock only when its owner process is gone (not merely because old).
+    """
+    from PySide6.QtCore import QLockFile
+    from courtmon.product_scope import local_root, is_own_root
+    root = local_root()
+    if not is_own_root(root):
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(root / ".commercial-gui.lock"))
+    lock.setStaleLockTime(0)
+    return lock if lock.tryLock(wait_ms) else None
+
+
 from courtmon.product_scope import app_user_model_id, home_env, commercial
 APP_USER_MODEL_ID = app_user_model_id()           # совпадает с ярлыками своей редакции
 
@@ -184,9 +201,11 @@ def set_app_id():
 
 SMOKE_EXIT = "--smoke-exit"
 SMOKE_SECONDS = 5
+_COMMERCIAL_GUI_LOCK = None   # keep through process teardown
 
 
 def main():
+    global _COMMERCIAL_GUI_LOCK
     # --smoke-exit: проверочный запуск окна (задание Packaging, замеры): окно закрывается через 5 с после показа;
     # без проверки второго экземпляра, переноса рабочей папки, канала команд, очистки версий и модальных окон
     smoke = SMOKE_EXIT in sys.argv
@@ -210,8 +229,30 @@ def main():
     app.setFont(QFont("Segoe UI", 10))
     from courtmon import icons
     app.setWindowIcon(icons.app_icon())
-    if not smoke and already_running():
-        return 0
+    gui_lock = None
+    if not smoke:
+        if commercial():
+            # The successor waits for the old GUI to leave voluntarily.
+            # It must never ask it to force-quit or start alongside it.
+            restart = "--after-update" in sys.argv or "--restart" in sys.argv
+            try:
+                gui_lock = commercial_gui_lock(60_000 if restart else 0)
+            except OSError:
+                return 2
+            if gui_lock is None:
+                if not restart:
+                    probe = _ping(500)
+                    if probe is not None:
+                        _send(probe, b"show")
+                        probe.disconnectFromServer()
+                return 0
+            _COMMERCIAL_GUI_LOCK = gui_lock
+            from courtmon import updater
+            if updater.is_frozen() and not updater.commercial_current_matches():
+                QMessageBox.warning(None, "CourtMonitor", "Запустите активную коммерческую версию через штатный ярлык.")
+                return 2
+        elif already_running():
+            return 0
     from courtmon import datamove
     moved = datamove.apply_pending() if not (smoke or os.environ.get(home_env())) else ""   # до открытия базы и журналов
     from courtmon import actionlog
@@ -223,8 +264,12 @@ def main():
     app.aboutToQuit.connect(docsearch.stop)     # канал к индексу; сам индексатор продолжает работать в трее
     server = QLocalServer()
     if not smoke:                            # проверочный запуск не занимает канал работающей копии
-        QLocalServer.removeServer(SERVER_NAME)   # после аварийного завершения мог остаться «мёртвый» канал
-        server.listen(SERVER_NAME)
+        QLocalServer.removeServer(SERVER_NAME)   # коммерческий режим уже владеет эксклюзивным GUI lock
+        if commercial():
+            server.setSocketOptions(QLocalServer.UserAccessOption)
+        listening = server.listen(SERVER_NAME)
+        if commercial() and not listening:
+            return 2
 
         from courtmon import updater
         updater.cleanup_old()
@@ -234,6 +279,18 @@ def main():
     preload()            # весь код сразу - кроме запуска запускателем без принудительной загрузки (courtmon/preload.py)
     from courtmon import backup
     restored = "" if smoke else backup.apply_pending_restore()     # восстановление из копии — до открытия базы
+    if commercial() and not smoke:
+        from courtmon import maintenance, updater
+        try:
+            if maintenance.pending_path(db_path()):
+                if updater.is_frozen():
+                    from courtmon import commercial_install, layout
+                    commercial_install.verify_active_history(layout.version_root())
+                maintenance.recover_gui_path(db_path())
+        except Exception:
+            QMessageBox.warning(None, "CourtMonitor", "Не удалось подтвердить безопасное завершение предыдущей версии. "
+                                "Данные не изменяйте; обратитесь в поддержку.")
+            return 2
     db = Database(db_path())
     from courtmon import theme
     from courtmon.service import setting
@@ -293,6 +350,8 @@ def main():
             c.write(b"ok"); c.flush()
         except RuntimeError:
             pass
+        if commercial() and cmd in (b"quit", b"ping"):
+            return  # no forced exit / handover from a notification pipe
         if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
             w._hard_exit = True
             w.quit_app()

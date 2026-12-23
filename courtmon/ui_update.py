@@ -93,17 +93,17 @@ class UpdateDialog(QDialog):
             return
         w = self.parent().window() if self.parent() else None
         from .build_config import COMMERCIAL_BUILD
-        if COMMERCIAL_BUILD and w is not None and hasattr(w, "svc"):
-            from .ui_windows import open_windows
-            editing = [item for item in open_windows() if type(item).__name__ in
-                       ("CaseDialog", "MoneyItemDialog", "ReceiptDialog", "WritDialog",
-                        "DeadlineDialog", "LetterDialog", "PartiesWindow", "AIDialog", "AssistantWindow")]
-            if w.svc.busy() or editing:
+        if COMMERCIAL_BUILD:
+            from .ui_maintenance import begin
+            if not begin(w, lambda token: updater.install_and_restart(path, launch=False, maintenance_token=token),
+                         lambda error: self._installed(w, error), allowed=self):
                 self.go.setEnabled(True)
                 self.bar.setVisible(False)
-                QMessageBox.information(self, "Обновление", "Завершите проверку дел и сохраните открытые изменения "
-                                        "перед установкой. Загруженный пакет не активирован.")
-                return
+                QMessageBox.information(self, "Обновление", "Завершите операции и сохраните открытые изменения. "
+                                        "Загруженный пакет не активирован.")
+            else:
+                self.setWindowTitle("Обновление программы - безопасное переключение…")
+            return
         self.bar.setRange(0, 0)
         self.setWindowTitle("Обновление программы - установка…")
         install_async(path, lambda err: self._installed(w, err), launch=not hasattr(w, "handover"))
@@ -126,6 +126,10 @@ class UpdateDialog(QDialog):
 
 def check_now(parent, db, silent_if_latest=False):
     """Ручная проверка обновлений (кнопка). Возвращает True, если найдено обновление."""
+    from .build_config import COMMERCIAL_BUILD
+    w = parent.window() if parent is not None else None
+    if COMMERCIAL_BUILD and getattr(w, "_commercial_switch", None) is not None:
+        return False
     token = db.get_setting("gh_token", "")
     QApplication.setOverrideCursor(Qt.WaitCursor)
     try:

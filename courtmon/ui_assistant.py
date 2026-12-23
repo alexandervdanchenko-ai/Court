@@ -178,7 +178,8 @@ class AssistantWindow(QDialog):
                 self.worker.done.emit(ans, "")
             except Exception as ex:  # noqa
                 self.worker.done.emit("", "Запрос остановлен или модель недоступна." if grant else str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work)
 
     def _event(self, md):
         self._append(md)

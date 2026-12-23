@@ -40,7 +40,8 @@ def _run(fn, cb):
             sig.done.emit(fn(), "")
         except Exception as ex:  # noqa
             sig.done.emit(None, str(ex))
-    threading.Thread(target=work, daemon=True).start()
+    from . import ui_jobs
+    ui_jobs.start(work, paid=True, denied=lambda: sig.done.emit(None, "Работа остановлена или недоступна."))
     return sig
 
 

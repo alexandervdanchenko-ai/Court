@@ -535,22 +535,40 @@ class Database:
             raise _incompatible(found, min_reader)
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA busy_timeout = 30000")
-        # журнал WAL: чтение (окно программы, бот) не ждёт завершения записи (проверка дел).
-        # Если база лежит в папке, синхронизируемой OneDrive (например, «Документы» перенесены в OneDrive),
-        # WAL не включается: служба синхронизации может скопировать основной файл без журнала.
-        if "onedrive" not in str(path).lower():
+        from .build_config import COMMERCIAL_BUILD
+        opened_id = None
+        if COMMERCIAL_BUILD:
+            from . import maintenance
             try:
-                self.conn.execute("PRAGMA journal_mode = WAL")
-            except sqlite3.OperationalError:
-                pass
-        self._migrate_all()
-        from . import secretstore
+                opened_id = maintenance.register_db_open(self.conn)
+            except BaseException:
+                self.conn.close()
+                raise
         try:
-            secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
-        except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
-            pass
-        self._stamp_schema(found)
-        self.conn.commit()
+            # журнал WAL: чтение (окно программы, бот) не ждёт завершения записи (проверка дел).
+            # Если база лежит в папке, синхронизируемой OneDrive (например, «Документы» перенесены в OneDrive),
+            # WAL не включается: служба синхронизации может скопировать основной файл без журнала.
+            if "onedrive" not in str(path).lower():
+                try:
+                    self.conn.execute("PRAGMA journal_mode = WAL")
+                except sqlite3.OperationalError:
+                    pass
+            self._migrate_all()
+            from . import secretstore
+            try:
+                secretstore.migrate(self.conn)   # пароли и токены прежних версий — в зашифрованный вид (Windows DPAPI)
+            except Exception:  # noqa — сбой шифрования не должен мешать запуску; значения остаются как были
+                pass
+            self._stamp_schema(found)
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            if COMMERCIAL_BUILD:
+                maintenance.finish_db_open(self.conn, opened_id)
+            self.conn.close()
+            raise
+        if COMMERCIAL_BUILD:
+            maintenance.finish_db_open(self.conn, opened_id)
 
     RACE_ERRORS = ("duplicate column", "already exists", "unique constraint failed: courts.name", "database is locked")
 

@@ -1385,7 +1385,8 @@ class CasesTab(QWidget):
                 state["error"] = ex
             state["finished"] = True
 
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work)
         loop = QEventLoop()
         timer = QTimer(); timer.setInterval(200)
 
@@ -2093,7 +2094,7 @@ class MainWindow(QMainWindow):
         лицензировании ничего не делает. Данные и папки дел не удаляются; выход без разблокировки - обычное
         завершение программы (мониторинг и бот при блокировке остановлены service.py)."""
         from . import license as LIC
-        if self._lock_dlg_open or not LIC.hard_locked(self.db):
+        if getattr(self, "_commercial_switch", None) is not None or self._lock_dlg_open or not LIC.hard_locked(self.db):
             return
         from .ui_license import LockDialog
         self._lock_dlg_open = True
@@ -2323,6 +2324,9 @@ class MainWindow(QMainWindow):
                     "pending_update": pend.get("version") if isinstance(pend, dict) else None,
                     "restarting": bool(getattr(self, "_handover", False)),
                     "checking_cases": bool(self.svc.busy())}
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD and cmd in ("update", "restart"):
+            return {"error": "Переключение версии доступно только из локального интерфейса."}
         if cmd == "update":
             if getattr(self, "_auto_updating", False):
                 return {"message": "Обновление уже выполняется: " + getattr(self, "_upd_state", "")}
@@ -2369,6 +2373,8 @@ class MainWindow(QMainWindow):
         import threading
         from PySide6.QtCore import QObject, Signal
         from . import updater
+        if getattr(self, "_commercial_switch", None) is not None:
+            return
         self._auto_updating = True
         self._upd(f"Загружается обновление до версии {info['version']}…")
 
@@ -2408,6 +2414,16 @@ class MainWindow(QMainWindow):
                                                                      "PartiesWindow", "AIDialog", "AssistantWindow")]
         waited = getattr(self, "_install_waits", 0)
         from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from . import updater
+            from .ui_maintenance import begin
+            if begin(self, lambda token: updater.install_and_restart(path, launch=False, maintenance_token=token),
+                     lambda error: self._auto_installed(info, error), automatic=True):
+                self._upd(f"Подготавливается безопасное обновление {info['version']}…")
+            else:
+                self._upd(f"Обновление {info['version']} загружено. Ожидаю завершения операций и сохранения изменений.")
+                QTimer.singleShot(60_000, self._try_install)
+            return
         if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and (COMMERCIAL_BUILD or waited < 30):
             self._install_waits = waited + 1
             self._upd(f"Обновление {info['version']} загружено и будет установлено, "
@@ -2448,6 +2464,8 @@ class MainWindow(QMainWindow):
     def show_normal(self):
         """Показать окно (из трея, при повторном запуске): развёрнутое окно остаётся развёрнутым."""
         from . import license as LIC
+        if getattr(self, "_commercial_switch", None) is not None:
+            return
         if LIC.hard_locked(self.db):         # неоплата: вместо окна - экран активации/оплаты
             self.enforce_license_lock()
             return
@@ -2483,6 +2501,17 @@ class MainWindow(QMainWindow):
     def restart_app(self):
         """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
         from . import selfproc
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from . import updater, commercial_install, layout
+            from .paths import launcher_path
+            from .ui_maintenance import begin
+            def launch():
+                commercial_install.verify_active_history(layout.version_root())
+                selfproc.spawn([str(launcher_path()), "--restart"])
+            if not begin(self, lambda token: None, lambda error: self.statusBar().showMessage(error), launch=launch):
+                self.statusBar().showMessage("Сохраните изменения и дождитесь окончания операций перед перезапуском.")
+            return
         self.handover(lambda: selfproc.spawn(selfproc.self_args(["--restart"])), "Перезапуск программы…")
 
     def handover(self, launch, text="Запускается новая версия программы…"):
@@ -2524,6 +2553,8 @@ class MainWindow(QMainWindow):
             self.quit_app()
 
     def quit_app(self):
+        if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
+            return
         self._quit = True
         # при передаче работы новой копии (обновление, перезапуск) туннель веб-версии не закрывается — адрес сохраняется
         self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
@@ -2532,6 +2563,9 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, ev):
+        if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
+            ev.ignore()
+            return
         self._save_window()
         if not self._quit and setting(self.db, "close_to_tray") == "1":
             ev.ignore(); self.hide()

@@ -216,7 +216,8 @@ class LockDialog(QDialog):
                 if temporary is not None:
                     temporary.conn.close()
                 self._polling = False
-        threading.Thread(target=run, daemon=True, name="Вход в личный аккаунт").start()
+        from . import ui_jobs
+        ui_jobs.start(run, name="Вход в личный аккаунт")
 
     def _account_tick(self):
         if not LIC.hard_locked(self.db):
@@ -277,7 +278,8 @@ class LockDialog(QDialog):
                 if temporary is not None:
                     temporary.conn.close()
                 self._release_polling = False
-        threading.Thread(target=run, daemon=True, name="Подтверждение выхода").start()
+        from . import ui_jobs
+        ui_jobs.start(run, name="Подтверждение выхода")
 
 
 class LicensePanel(QWidget):

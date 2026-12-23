@@ -68,7 +68,8 @@ class _Fetcher(QObject):
                 self.done.emit(card, "")
             except Exception as ex:  # noqa
                 self.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, paid=True, denied=lambda: self.done.emit(None, "Работа остановлена или недоступна."))
 
 
 class CaseDialog(QDialog):

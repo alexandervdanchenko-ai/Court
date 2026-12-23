@@ -112,8 +112,22 @@ def _switch(root,old,new):
     if layout.read_pointer(root)!=old:
         raise InstallError("Активная версия уже изменилась.")
     _ordinary(root/layout.LAUNCHER_NAME)
+    previous = layout.read_pointer(root,layout.PREVIOUS)
     _atomic_text(root,layout.PREVIOUS,layout.pointer_text(old)+"\r\n")
-    _atomic_text(root,layout.POINTER,layout.pointer_text(new)+"\r\n")
+    try:
+        _atomic_text(root,layout.POINTER,layout.pointer_text(new)+"\r\n")
+    except (OSError,InstallError):
+        # If pointer wasn't published, restore the previous metadata. A crash
+        # can still interrupt both writes; never infer a new active version.
+        if layout.read_pointer(root)==old:
+            try:
+                if previous:
+                    _atomic_text(root,layout.PREVIOUS,layout.pointer_text(previous)+"\r\n")
+                else:
+                    (root/layout.PREVIOUS).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def _checks(directory,verified,checks):
@@ -233,11 +247,13 @@ def activate(staged,root,current_vid,current_build,checks):
                 shutil.rmtree(work,ignore_errors=True)
 
 
-def rollback(root,checks):
+def rollback(root,checks,expected=None):
     """Only a previous version with its preserved, vendor-signed package can be selected."""
     root=_root(root)
     with _locked(root):
         cur,prev=layout.read_pointer(root),layout.read_pointer(root,layout.PREVIOUS)
+        if expected is not None and (cur,prev)!=tuple(expected):
+            raise InstallError("Выбранные версии уже изменились.")
         if not cur or not prev or cur==prev or prev in _rejected(root):
             raise InstallError("Нет разрешённой предыдущей версии.")
         _ordinary(root/layout.VERSIONS/cur,True)
@@ -249,10 +265,23 @@ def rollback(root,checks):
         package.verify_installed(target,prior)
         _checks(target,prior,checks)
         package.verify_installed(target,prior)
-        rejected=_rejected(root)|{cur}
-        # Persist rejection first; on a failed pointer write, current remains intact.
+        rejected_before=_rejected(root)
+        existed=(root/layout.REJECTED).exists()
+        rejected=rejected_before|{cur}
+        # Persist rejection first; restore metadata on a failed pointer write.
         _atomic_text(root,layout.REJECTED,"\n".join(sorted(rejected))+"\n")
-        _switch(root,cur,prev)
+        try:
+            _switch(root,cur,prev)
+        except (OSError,InstallError):
+            if layout.read_pointer(root)==cur:
+                try:
+                    if existed:
+                        _atomic_text(root,layout.REJECTED,"\n".join(sorted(rejected_before))+("\n" if rejected_before else ""))
+                    else:
+                        (root/layout.REJECTED).unlink(missing_ok=True)
+                except (OSError,InstallError):
+                    pass
+            raise
         return cur,prev
 
 
