@@ -65,6 +65,11 @@ def test_auto_renew_fields_migrate_with_safe_defaults(tmp_path):
     assert firm["auto_renew_disabled_at"] is None
 
 
+def _provider_response(request, shop_id, **overrides):
+    return {"recipient": {"account_id": shop_id}, "metadata": request["metadata"],
+            "amount": request["amount"], "paid": overrides.get("status") == "succeeded", **overrides}
+
+
 def test_auto_renew_creates_correct_payment_and_pending_blocks_duplicate(store):
     before = NOW + timedelta(days=2)
     firm_id = _firm(store, before)
@@ -72,7 +77,7 @@ def test_auto_renew_creates_correct_payment_and_pending_blocks_duplicate(store):
 
     def fake_create(payment_data, shop_id, secret_key, idempotence_key):
         calls.append((payment_data, shop_id, secret_key, idempotence_key))
-        return {"id": "renew-pending", "status": "pending", "amount": {"value": "1990.00"}}
+        return _provider_response(payment_data, shop_id, id="renew-pending", status="pending")
 
     result = run_auto_renew(store, fetch=fake_create, now=NOW)
     assert result[0]["status"] == "pending"
@@ -83,7 +88,7 @@ def test_auto_renew_creates_correct_payment_and_pending_blocks_duplicate(store):
         "payment_method_id": "pm-1",
         "capture": True,
         "description": "CourtMonitor: автопродление ООО Ромашка (30 дн.)",
-        "metadata": {"firm_id": firm_id},
+        "metadata": {"firm_id": str(firm_id), "order_id": key},
     }
     assert shop_id == "shop-1" and secret_key == "secret-1"
     assert key == renew_idempotence_key(firm_id, _iso(before)) and len(key) <= 64
@@ -117,10 +122,7 @@ def test_auto_renew_succeeded_uses_payment_path_and_extends_once(store):
 
     def fake_create(*args):
         calls.append(args)
-        return {
-            "id": "renew-success", "status": "succeeded",
-            "amount": {"value": "1990.00", "currency": "RUB"},
-        }
+        return _provider_response(args[0], args[1], id="renew-success", status="succeeded")
 
     result = run_auto_renew(store, fetch=fake_create, now=NOW)
     expected = _iso(before + timedelta(days=30))
@@ -142,7 +144,8 @@ def test_auto_renew_succeeded_wrong_amount_does_not_extend(store):
     firm_id = _firm(store, before)
 
     def fake_create(*_args):
-        return {"id": "renew-wrong", "status": "succeeded", "amount": {"value": "1.00"}}
+        return _provider_response(_args[0], _args[1], id="renew-wrong", status="succeeded",
+                                  amount={"value": "1.00", "currency": "RUB"})
 
     result = run_auto_renew(store, fetch=fake_create, now=NOW)
     assert result[0]["status"] == "failed"
@@ -162,7 +165,7 @@ def test_auto_renew_canceled_retries_with_next_deterministic_attempt(store):
 
     def fake_create(*args):
         calls.append(args)
-        return next(responses)
+        return _provider_response(args[0], args[1], **next(responses))
 
     failed = run_auto_renew(store, fetch=fake_create, now=NOW)
     assert failed[0]["status"] == "failed" and failed[0]["fail_count"] == 1
@@ -262,3 +265,43 @@ def test_admin_tool_autorenew_command_and_firms_state(store, monkeypatch, capsys
     capsys.readouterr()
     firm = store.firm(firm_id)
     assert firm["auto_renew"] == 0 and firm["auto_renew_disabled_at"] is None
+
+
+def test_auto_renew_wrong_currency_does_not_extend(store):
+    before = NOW + timedelta(days=2)
+    firm_id = _firm(store, before)
+
+    def fake_create(*_args):
+        return _provider_response(_args[0], _args[1], id="renew-wrong-currency", status="succeeded",
+                                  amount={"value": "1990.00", "currency": "USD"})
+
+    result = run_auto_renew(store, fetch=fake_create, now=NOW)
+    assert result[0]["status"] == "failed"
+    assert store.firm(firm_id)["paid_until"] == _iso(before)
+    assert _payments(store) == []
+
+
+def test_auto_renew_does_not_charge_manually_blocked_account(store):
+    firm_id = _firm(store, NOW + timedelta(days=2))
+    store.set_status(firm_id, "blocked")
+
+    def unexpected_create(*_args):
+        pytest.fail("Payment service must not be called for a blocked account")
+
+    assert run_auto_renew(store, fetch=unexpected_create, now=NOW) == []
+    assert _payments(store) == []
+
+
+def test_auto_renew_does_not_repeat_ambiguous_request_after_provider_window(store):
+    firm_id = _firm(store, NOW + timedelta(days=2))
+    calls = []
+
+    def lost_response(*args):
+        calls.append(args)
+        raise requests.ConnectionError("ambiguous response")
+
+    assert run_auto_renew(store, fetch=lost_response, now=NOW)[0]["status"] == "failed"
+    result = run_auto_renew(store, fetch=lost_response, now=NOW + timedelta(hours=25))
+    assert result[0]["status"] == "failed" and len(calls) == 1
+    assert not _payments(store)
+    assert store.renew_payment(firm_id, _iso(NOW + timedelta(days=2)))["status"] == "failed"

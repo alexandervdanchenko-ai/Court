@@ -75,14 +75,19 @@ server/
   `metadata.firm_id`, `firm_id`, `key`. Период продления берётся из `tariff.period_days`; параметр webhook
   `period_days` используется только для старого тарифа без этого поля. Если заданы `tariff.price` и `amount`,
   суммы сравниваются как `Decimal` с точностью до копеек. Несовпадение - HTTP 400 без продления и записи платежа.
-- `POST /api/webhook/yookassa` - уведомления ЮKassa. Для `payment.succeeded` сервер повторно запрашивает платёж
-  `GET https://api.yookassa.ru/v3/payments/{id}` с Basic-авторизацией (`YOOKASSA_SHOP_ID` /
-  `YOOKASSA_SECRET_KEY`, таймаут 12 секунд). Статус, сумма и `metadata.firm_id` берутся только из ответа API.
-  Проверка суммы и периода общая с обычным webhook; платёж записывается как `provider="yookassa"`, `ext_id=id`.
-  Без секретов - HTTP 503, при ошибке сети/API - HTTP 502, в обоих случаях без продления. Другие события и
-  неуспешный статус платежа возвращают HTTP 200 с `ignored` и не продлевают подписку. При успехе поле
-  `payment_method.id` сохраняется только если API вернул `payment_method.saved=true`; счётчик и текст ошибки
-  автопродления очищаются.
+- `POST /api/webhook/yookassa` - для `payment.succeeded` сервер повторно запрашивает платёж
+  через API с credentials магазина. Принимаются только платежи, связанные с локальным `payment_orders.order_id`,
+  созданным до вызова API. Проверяются ожидаемый магазин (`recipient.account_id`), ID, аккаунт, валюта,
+  сумма, `paid=true`, статус и отсутствие возврата на момент зачисления. Цена и период фиксируются в заказе,
+  а не берутся из текущего тарифа после оплаты. ID платежа, начисление срока и отметка выполнения заказа
+  фиксируются одной транзакцией. Повтор того же уведомления не меняет срок и не заменяет новый способ оплаты старым.
+  Создание оплаты использует тот же order ID в metadata и ключе идемпотентности; повтор той же формы не создаёт
+  новый заказ. Для автосписания повтор с неопределённым результатом прекращается по истечении 23 часов
+  (гарантия идемпотентности ЮKassa — 24 часа) либо при изменении способа оплаты.
+  **Миграция:** не подтверждённые ранее ЮKassa-платежи без локального заказа не начисляются автоматически;
+  их необходимо сверить вручную перед миграцией. Уже учтённые платежи не переучитываются. HMAC-маршрут
+  не принимает provider=yookassa. Реконсиляция пропущенных callback, отмена/возврат после начисления,
+  личный кабинет и платёжная приёмка с тестовым магазином остаются отдельными этапами.
 - `POST /api/diag` - приём журналов диагностики; данные дополнительно обезличиваются на сервере.
 
 Оба webhook идемпотентны по паре `provider`+`ext_id`. Отклонённый платёж не записывается и поэтому не мешает
@@ -204,7 +209,7 @@ python admin_tool.py installs 1
 python admin_tool.py primary 1 phone-p --backup pc-b1,pc-b2 --worker worker-1
 python admin_tool.py primary-clear 1  # снять primary и весь резерв; повтор безопасен
 python admin_tool.py logs --firm-id 1
-python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для генератора конфигурации клиента
+COURTMON_LICENSE_MODE=production LICENSE_PRIVATE_KEY="$PWD/keys/ed25519_private.pem" python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для генератора конфигурации клиента
 python admin_tool.py sign-webhook '{"firm_id":1,"ext_id":"p1","amount":"1990.00"}' --secret <секрет>
 ```
 
@@ -275,8 +280,7 @@ python admin_tool.py pubkey > ../courtmon_pubkey.pem
 cd ..
 ```
 
-Путь к закрытому ключу на сервере задаётся переменной `LICENSE_PRIVATE_KEY` или файлом
-`keys/ed25519_private.pem`. В клиент передаётся только ОТКРЫТЫЙ ключ. Из корня репозитория непосредственно перед
+В production путь к закрытому ключу задаётся явно переменной `LICENSE_PRIVATE_KEY`. В локальной разработке допустим файловый fallback; ошибочный явно указанный путь не скрывается dev-ключом. В клиент передаётся только ОТКРЫТЫЙ ключ. Из корня репозитория непосредственно перед
 обычной командой PyInstaller создайте игнорируемый `courtmon/_build.py`:
 
 ```
@@ -304,7 +308,7 @@ python tools/packaging/generate_build_config.py --commercial \
 
 ## Развёртывание на VPS в России (когда сервер появится)
 
-Сервис - обычное WSGI-приложение; разворачивается за gunicorn и nginx с TLS.
+Сервис разворачивается за gunicorn и nginx с TLS. Импорт `run:app` по умолчанию использует production: обязательный явно заданный закрытый ключ Ed25519, запрет dev-ключа, права файла не шире 0600. Ошибка ключа останавливает запуск; fallback на известный dev-ключ запрещён. `python run.py` допускается только для локальной разработки. Для прямого вызова factory `create_app` в production обязательно задайте `COURTMON_LICENSE_MODE=production`.
 
 1. Подготовка:
 
@@ -333,6 +337,7 @@ Environment=WEBHOOK_SECRET=<общий секрет с платёжным сер
 Environment=YOOKASSA_SHOP_ID=<идентификатор магазина ЮKassa>
 Environment=YOOKASSA_SECRET_KEY=<секретный ключ API ЮKassa>
 Environment=PUBLIC_BASE_URL=https://license.example.ru
+Environment=COURTMON_LICENSE_MODE=production
 Environment=LICENSE_PRIVATE_KEY=/opt/courtlic/keys/ed25519_private.pem
 ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
 Restart=always

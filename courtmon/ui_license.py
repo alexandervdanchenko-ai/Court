@@ -35,7 +35,8 @@ class ActivationForm(QWidget):
         self.db = db
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout(); form.setContentsMargins(0, 0, 0, 0)
-        self.server = QLineEdit(db.get_setting(LIC.SETTING_SERVER, LIC.DEFAULT_SERVER) or "")
+        self.server = QLineEdit(LIC.server_url(db))
+        self.server.setReadOnly(LIC.COMMERCIAL_BUILD)
         self.server.setPlaceholderText("https://адрес-админ-центра (выдаёт разработчик)")
         form.addRow("Сервер лицензий:", self.server)
         self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password)
@@ -56,7 +57,8 @@ class ActivationForm(QWidget):
         lay.addWidget(self.result)
 
     def _save_server(self):
-        self.db.set_setting(LIC.SETTING_SERVER, self.server.text().strip())
+        if not LIC.COMMERCIAL_BUILD:
+            self.db.set_setting(LIC.SETTING_SERVER, self.server.text().strip())
 
     def _done(self, ok, msg):
         self.result.setText(("✔ " if ok else "✖ ") + msg)
@@ -153,15 +155,18 @@ class LicensePanel(QWidget):
         idx = self.mode.findData(info["lock_mode"])
         self.mode.setCurrentIndex(max(0, idx))
         self.mode.blockSignals(False)
-        self.mode.setEnabled(server_mode is None)
-        if server_mode is not None:
+        self.mode.setEnabled(not LIC.COMMERCIAL_BUILD and server_mode is None)
+        if LIC.COMMERCIAL_BUILD:
+            self.mode_note.setText("В коммерческой версии действует обязательная полная блокировка.")
+        elif server_mode is not None:
             self.mode_note.setText("Режим задан подписанной лицензией владельца и не изменяется на компьютере.")
         else:
             self.mode_note.setText("Лицензия режим не задаёт — действует выбранный здесь. "
                                    "Изменение вступает в силу после перезапуска программы.")
 
     def _mode_changed(self):
-        self.db.set_setting(LIC.SETTING_LOCK_MODE, self.mode.currentData())
+        if not LIC.COMMERCIAL_BUILD:
+            self.db.set_setting(LIC.SETTING_LOCK_MODE, self.mode.currentData())
 
     def show_message(self, text):
         QMessageBox.information(self, "Лицензия", text)

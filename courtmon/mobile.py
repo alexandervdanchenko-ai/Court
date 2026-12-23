@@ -331,6 +331,10 @@ def relay_bootstrap(db, wifi=False):
     """Проверенные реквизиты первичной активации для QR; без сетевого запроса."""
     from urllib.parse import urlsplit
     from . import license as LIC, relay_channel
+    # Master-лицензия не должна попадать в QR коммерческого клиента. Для
+    # relay pairing необходим отдельный краткоживущий мобильный токен.
+    if LIC.COMMERCIAL_BUILD:
+        return {}
     server = (db.get_setting(LIC.SETTING_SERVER, "") or "").strip().rstrip("/")
     activation = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
     try:
