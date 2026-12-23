@@ -2,11 +2,12 @@
 from datetime import datetime
 import sqlite3
 
-from PySide6.QtCore import QMetaObject, Qt, Slot
+from PySide6.QtCore import QMetaObject, Qt, Slot, Signal
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from .calendar_local import ProfileCalendar, unlocked_owner, CalendarAccessError
 from .ui_internal_calendar import InternalCalendarView
+from .internal_calendar import project_calendar
 
 
 def case_identity(row):
@@ -32,7 +33,11 @@ def exact_case_id(db,ref,identity):
 
 
 class CalendarTab(QWidget):
-    """Created by MainWindow.LazyTab only on opening the calendar."""
+    """One local calendar controller; tab and optional desktop widget share it."""
+    snapshotChanged = Signal()
+    accessInvalidated = Signal()
+    statusChanged = Signal(str)
+
     def __init__(self,db,open_case,parent=None):
         super().__init__(parent)
         self.db=db
@@ -40,6 +45,10 @@ class CalendarTab(QWidget):
         self.store=None
         self.view=None
         self._court_identities={}
+        self._court_events=()
+        self._widget_active=False
+        self._view_stale=True
+        self._snapshot_status="Локальный снимок ещё не загружен."
         self._dirty=True
         self._queued=False
         self._closed=False
@@ -90,17 +99,53 @@ class CalendarTab(QWidget):
             self.store.close()
             self.store=None
         self._court_identities={}
+        self._court_events=()
+        self._widget_active=False
+        self._view_stale=True
+        self._snapshot_status="Личный календарь закрыт."
         self._dirty=True
         self._info.setText(text)
         for b in (self._backup,self._restore,self._update):b.setEnabled(False)
+        self.accessInvalidated.emit()
 
     def close_calendar(self):
         self._closed=True
         self.invalidate()
 
+    def _tab_active(self):
+        return self.isVisible() and not self.window().isMinimized()
+
+    def _active(self):
+        return self._tab_active() or self._widget_active
+
+    def set_widget_active(self,active):
+        """A minimized/hidden widget stops requesting projections."""
+        active=bool(active)
+        if self._closed or active==self._widget_active:return
+        self._widget_active=active
+        if active:
+            if self._dirty or self.store is None:self._queue()
+            else:self.snapshotChanged.emit()
+
+    def widget_projection(self,first,last,today):
+        if not self._widget_active or self.store is None:
+            return None
+        self.store.require()
+        return project_calendar(self.store,self._court_events,first=first,last=last,today=today)
+
+    def snapshot_status(self):
+        return self._snapshot_status
+
+    def _set_status(self,text):
+        self._snapshot_status=text
+        self.statusChanged.emit(text)
+
+    def _records_changed(self):
+        self.snapshotChanged.emit()
+
     def mark_dirty(self,*_):
         self._dirty=True
-        if self.isVisible():
+        if self._active():
             self._queue()
 
     def mark_synced(self,result):
@@ -119,12 +164,13 @@ class CalendarTab(QWidget):
 
     def showEvent(self,event):
         super().showEvent(event)
+        if self.view is None or self._view_stale:self._dirty=True
         if self._dirty:self._queue()
 
     @Slot()
     def _flush(self):
         self._queued=False
-        if self._closed or not self._dirty or not self.isVisible():
+        if self._closed or not self._dirty or not self._active():
             return
         if not self._access():
             self.invalidate("Личный календарь недоступен при блокировке программы.")
@@ -133,11 +179,13 @@ class CalendarTab(QWidget):
         try:
             if self.store is None:
                 self.store=ProfileCalendar.open(self.db)
-                self.view=InternalCalendarView(self.store,parent=self)
+            self.store.require()
+            if self._tab_active() and self.view is None:
+                self.view=InternalCalendarView(self.store,parent=self,court_events=self._court_events)
                 self.view.openCaseRequested.connect(self._case_requested)
+                self.view.recordsChanged.connect(self._records_changed)
                 self._layout.addWidget(self.view,1)
                 for b in (self._backup,self._restore,self._update):b.setEnabled(True)
-            self.store.require()
             from .calendar_sync import collect_internal
             # One local snapshot per explicit/queued refresh; never call the
             # network and do not rescan on hidden service signals.
@@ -146,22 +194,37 @@ class CalendarTab(QWidget):
             class SnapshotDB:
                 def cases(self):return cases
                 def __getattr__(proxy,name):return getattr(self.db,name)
-            events=collect_internal(SnapshotDB())
-            if self.view.set_court_events(events):
+            events=tuple(dict(e) for e in collect_internal(SnapshotDB()))
+            # Hidden full tab does not render or project. Validate the incoming
+            # local court snapshot once before replacing the shared copy.
+            from zoneinfo import ZoneInfo
+            today=datetime.now(ZoneInfo("Europe/Moscow")).date()
+            if self.view is not None and self._tab_active():
+                valid=self.view.set_court_events(events)
+            else:
+                project_calendar(self.store,events,first=today,last=today,today=today)
+                valid=True
+            if valid:
+                self._court_events=events
                 self._court_identities={e["case_ref"]:identities.get(e["case_ref"])
                                         for e in events if e.get("case_ref")}
                 self._dirty=False
+                self._view_stale=not self._tab_active()
                 self._info.setText("Личный календарь хранится отдельно на этом ПК. "
                                    "Резервная копия основной базы его не включает.")
+                self._set_status("Локальный снимок: "+datetime.now().strftime("%H:%M"))
+                self.snapshotChanged.emit()
             else:
                 self._info.setText("Судебный снимок не обновлён; сохранены прежние сведения.")
+                self._set_status("Ошибка чтения. Сохранён прежний снимок.")
         except CalendarAccessError:
             self.invalidate("Личный аккаунт изменился или доступ закрыт.")
-        except (sqlite3.Error,OSError,ValueError,TypeError,KeyError):
-            if self.store is not None and self.view is None:
+        except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            if self.store is not None and self.view is None and not self._widget_active:
                 self.invalidate("Не удалось открыть личный календарь; проверьте доступ и часовой пояс.")
             else:
                 self._info.setText("Не удалось обновить личный календарь. Повторите вручную.")
+                self._set_status("Ошибка чтения. Сохранён прежний снимок.")
 
     def _case_requested(self,ref):
         try:
@@ -173,14 +236,24 @@ class CalendarTab(QWidget):
             if not item or item.source!="court" or item.case_ref!=ref:
                 self._info.setText("Для личной записи точная привязка дела пока недоступна.")
                 return
+            self.open_court_ref(ref)
+        except (CalendarAccessError,sqlite3.Error):
+            self._info.setText("Карточка дела недоступна.")
+
+    def open_court_ref(self,ref):
+        """Same exact case routing for both views, never guess personal links."""
+        try:
+            if self.store is None:return False
+            self.store.require()
             identity=self._court_identities.get(ref)
             cid=exact_case_id(self.db,ref,identity)
             if cid is None:
                 self._info.setText("Карточка дела изменилась или недоступна. Обновите календарь.")
-                return
+                return False
             self.open_case(cid,identity)
+            return True
         except (CalendarAccessError,sqlite3.Error):
-            self._info.setText("Карточка дела недоступна.")
+            return False
 
     def _make_backup(self):
         store=self.store
@@ -211,6 +284,7 @@ class CalendarTab(QWidget):
         try:
             store.restore(chosen)
             if self.view is not None:self.view.refresh()
+            self.snapshotChanged.emit()
             self._info.setText("Личный календарь восстановлен; сохранена копия состояния до восстановления.")
         except (OSError,ValueError,sqlite3.Error,CalendarAccessError):
             self._info.setText("Восстановление не выполнено. Проверьте копию и её владельца.")

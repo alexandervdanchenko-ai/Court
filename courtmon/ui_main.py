@@ -1916,6 +1916,63 @@ class MainWindow(QMainWindow):
             app.aboutToQuit.connect(t.close_calendar)
         return t
 
+    def _calendar_widget_visibility(self, visible):
+        action = getattr(self, "calendar_widget_action", None)
+        if action is not None:
+            old = action.blockSignals(True)
+            action.setChecked(bool(visible))
+            action.blockSignals(old)
+        calendar = self._lazy_built("calendar")
+        if getattr(self, "_quit", False) or (calendar is not None and calendar._closed):
+            return
+        try:
+            value = "1" if visible else "0"
+            if visible:
+                from .calendar_local import unlocked_owner
+                owner = unlocked_owner(self.db)
+                if self.db.get_setting("calendar_widget_owner", "") != owner:
+                    self.db.set_setting("calendar_widget_owner", owner)
+            if self.db.get_setting("calendar_widget_visible", "0") != value:
+                self.db.set_setting("calendar_widget_visible", value)
+        except Exception:
+            pass
+
+    def _open_calendar_from_widget(self):
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db) or getattr(self, "_commercial_switch", None) is not None:
+            return
+        self.show_normal()
+        self.tabs.setCurrentWidget(self._lazy_tabs["calendar"])
+
+    def _toggle_calendar_widget(self, visible):
+        """One optional top-level QWidget, sharing the lazy calendar controller."""
+        widget = getattr(self, "_calendar_widget", None)
+        if not visible:
+            if widget is not None:
+                widget.hide()
+            self._calendar_widget_visibility(False)
+            return
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db) or getattr(self, "_commercial_switch", None) is not None:
+            self._calendar_widget_visibility(False)
+            return
+        try:
+            if widget is None:
+                from .ui_calendar_widget import DesktopCalendarWidget
+                from PySide6.QtWidgets import QApplication
+                calendar = self._lazy_tab("calendar")
+                widget = DesktopCalendarWidget(calendar, self.db, self._open_calendar_from_widget)
+                self._calendar_widget = widget
+                widget.visibilityChanged.connect(self._calendar_widget_visibility)
+                app = QApplication.instance()
+                if app is not None:
+                    app.aboutToQuit.connect(widget.shutdown)
+            widget.showNormal()
+            self._calendar_widget_visibility(True)
+        except Exception:
+            self._calendar_widget_visibility(False)
+            self.statusBar().showMessage("Не удалось открыть виджет календаря.")
+
     def _calendar_dirty(self, *_):
         t = self._lazy_built("calendar")
         if t is not None:
@@ -1933,6 +1990,7 @@ class MainWindow(QMainWindow):
         if not LIC.ui_allowed(self.db) or exact_case_id(self.db, str(cid), identity) != cid:
             self.statusBar().showMessage("Карточка дела недоступна. Обновите календарь.")
             return
+        self.show_normal()
         ct = self.cases_tab
         self.tabs.setCurrentWidget(ct)
         if (not ct.select_case(cid) or ct.current_id() != cid or
@@ -2050,6 +2108,16 @@ class MainWindow(QMainWindow):
             self._license_timer.timeout.connect(self.enforce_license_lock)
             self._license_timer.start()
             QTimer.singleShot(0, self.enforce_license_lock)   # и сразу после показа окна при запуске
+        # Default is off. Only an explicitly enabled widget is restored.
+        if db.get_setting("calendar_widget_visible", "0") == "1":
+            try:
+                from .calendar_local import unlocked_owner
+                if LIC.ui_allowed(db) and db.get_setting("calendar_widget_owner", "") == unlocked_owner(db):
+                    self._toggle_calendar_widget(True)
+                else:
+                    self._calendar_widget_visibility(False)
+            except Exception:
+                self._calendar_widget_visibility(False)
 
     def _make_captcha_ui(self):
         from .ui_captcha import CaptchaDialog, CaptchaQueueButton
@@ -2132,7 +2200,12 @@ class MainWindow(QMainWindow):
         лицензировании ничего не делает. Данные и папки дел не удаляются; выход без разблокировки - обычное
         завершение программы (мониторинг и бот при блокировке остановлены service.py)."""
         from . import license as LIC
-        if getattr(self, "_commercial_switch", None) is not None or self._lock_dlg_open:
+        if getattr(self, "_commercial_switch", None) is not None:
+            calendar = self._lazy_built("calendar")
+            if calendar is not None and (calendar.store is not None or calendar._widget_active):
+                calendar.invalidate("Личный календарь закрыт на время смены версии.")
+            return
+        if self._lock_dlg_open:
             return
         locked = LIC.hard_locked(self.db)
         calendar = self._lazy_built("calendar")
@@ -2300,6 +2373,10 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip(f"Мониторинг судебных дел - {author.CREDIT}")
         m = QMenu()
         m.addAction(icons.icon("open"), "Открыть", self.show_normal)
+        self.calendar_widget_action = m.addAction(icons.icon("calendar"), "Виджет календаря")
+        self.calendar_widget_action.setCheckable(True)
+        self.calendar_widget_action.setChecked(False)
+        self.calendar_widget_action.toggled.connect(self._toggle_calendar_widget)
         m.addAction(icons.icon("refresh"), "Проверить все дела", self.cases_tab.check_all)
         m.addAction(icons.icon("update"), "Проверить обновления", self.check_updates)
         m.addSeparator()
@@ -2520,6 +2597,9 @@ class MainWindow(QMainWindow):
         else:
             self.showNormal()
         self.raise_(); self.activateWindow()
+        calendar = self._lazy_built("calendar")
+        if calendar is not None and self.tabs.currentWidget() is self._lazy_tabs.get("calendar"):
+            calendar.refresh()
 
     # ---------- размер и положение главного окна ----------
     def _restore_window(self):
