@@ -17,9 +17,10 @@ from admincenter.yookassa import fetch_payment  # noqa: E402
 def api_payment():
     return {
         "id": "pay-1",
-        "status": "succeeded",
+        "status": "succeeded", "paid": True,
+        "recipient": {"account_id": "shop-1"},
         "amount": {"value": "1990.00", "currency": "RUB"},
-        "metadata": {"firm_id": "1"},
+        "metadata": {"firm_id": "1", "order_id": "order-1"},
     }
 
 
@@ -28,6 +29,7 @@ def env(tmp_path, monkeypatch, api_payment):
     db = tmp_path / "yookassa.db"
     st = Storage(db)
     firm_id = st.create_firm("ООО Ромашка", days=10, period_days=45, price="1990.00")
+    st.create_payment_order("order-1", firm_id, "shop-1", "1990.00", 45, save_method=True)
     calls = []
 
     def fake_fetch(payment_id, shop_id, secret_key):
@@ -201,3 +203,55 @@ def test_yookassa_rejects_unpriced_tariff(env, api_payment):
     before = st.firm(firm_id)["paid_until"]
     assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 400
     assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
+
+
+@pytest.mark.parametrize("change", ["unknown_order", "other_shop", "other_firm", "not_paid", "refunded"])
+def test_yookassa_requires_matching_local_order(env, api_payment, change):
+    client, st, firm_id, _ = env
+    before = st.firm(firm_id)["paid_until"]
+    if change == "unknown_order":
+        api_payment["metadata"]["order_id"] = "missing"
+    elif change == "other_shop":
+        api_payment["recipient"]["account_id"] = "someone-else"
+    elif change == "other_firm":
+        api_payment["metadata"]["firm_id"] = str(st.create_firm("other"))
+    elif change == "not_paid":
+        api_payment["paid"] = False
+    else:
+        api_payment["refunded_amount"] = {"currency": "RUB", "value": "1.00"}
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and not _payments(st)
+    assert st.payment_order("order-1")["provider_payment_id"] is None
+
+
+def test_yookassa_immutable_order_survives_tariff_change(env):
+    client, st, firm_id, _ = env
+    before = datetime.fromisoformat(st.firm(firm_id)["paid_until"])
+    st.conn.execute("UPDATE firms SET tariff=? WHERE id=?",
+                    ('{"price":"999.00","period_days":30}', firm_id))
+    st.conn.commit()
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    assert datetime.fromisoformat(st.firm(firm_id)["paid_until"]) == before + timedelta(days=45)
+    assert _payments(st)[0]["amount"] == "1990.00"
+
+
+def test_yookassa_second_payment_id_for_same_order_is_rejected(env, api_payment):
+    client, st, firm_id, _ = env
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    before = st.firm(firm_id)["paid_until"]
+    api_payment["id"] = "pay-2"
+    note = _notification()
+    note["object"]["id"] = "pay-2"
+    assert client.post("/api/webhook/yookassa", json=note).status_code == 400
+    assert st.firm(firm_id)["paid_until"] == before and len(_payments(st)) == 1
+
+
+def test_yookassa_replayed_event_does_not_replace_newer_payment_method(env, api_payment):
+    client, st, firm_id, _ = env
+    api_payment["payment_method"] = {"id": "old-method", "saved": True}
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    st.payment_succeeded(firm_id, "new-method")
+    st.record_renew_failure(firm_id, "later error")
+    assert client.post("/api/webhook/yookassa", json=_notification()).status_code == 200
+    assert st.firm(firm_id)["saved_payment_method_id"] == "new-method"
+    assert st.firm(firm_id)["renew_fail_count"] == 1

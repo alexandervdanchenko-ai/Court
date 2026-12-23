@@ -8,6 +8,7 @@ import json
 import secrets
 import sqlite3
 import string
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -59,6 +60,22 @@ CREATE TABLE IF NOT EXISTS payments (
     received_at  TEXT,
     new_paid_until TEXT,
     UNIQUE(provider, ext_id)
+);
+CREATE TABLE IF NOT EXISTS payment_orders (
+    order_id TEXT PRIMARY KEY,
+    firm_id INTEGER NOT NULL REFERENCES firms(id),
+    provider TEXT NOT NULL,
+    shop_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    period_days INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    save_method INTEGER NOT NULL DEFAULT 0,
+    method_fingerprint TEXT NOT NULL DEFAULT '',
+    provider_payment_id TEXT,
+    credited_until TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(provider, provider_payment_id)
 );
 CREATE TABLE IF NOT EXISTS renew_payments (
     firm_id      INTEGER NOT NULL REFERENCES firms(id),
@@ -274,8 +291,8 @@ class Storage:
     def finish_renew_payment(self, firm_id, period_end, status, payment_id=None, now=None):
         self.conn.execute(
             "UPDATE renew_payments SET status = ?, payment_id = ?, updated_at = ? "
-            "WHERE firm_id = ? AND period_end = ?",
-            (status, payment_id or None, _iso(now or _utcnow()), firm_id, period_end))
+            "WHERE firm_id = ? AND period_end = ? AND (status != 'succeeded' OR ? = 'succeeded')",
+            (status, payment_id or None, _iso(now or _utcnow()), firm_id, period_end, status))
         self.conn.commit()
 
     def mark_renew_payment_succeeded(self, payment_id, now=None):
@@ -399,13 +416,28 @@ class Storage:
         return out
 
     # ---- оплаты ----
-    def record_payment(self, firm_id, provider, ext_id, amount, period_days):
-        """Атомарно учесть оплату и продлить срок ровно один раз.
+    def _record_payment_locked(self, firm_id, provider, ext_id, amount, period_days):
+        dup = self.conn.execute("SELECT firm_id, new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
+                                (provider, ext_id)).fetchone()
+        if dup:
+            if dup["firm_id"] != firm_id:
+                raise ValueError("Платёж уже учтён для другой подписки.")
+            return dup["new_paid_until"]
+        firm = self.firm(firm_id)
+        if not firm:
+            raise ValueError("Подписка не найдена.")
+        moment = _utcnow()
+        current_end = self._parse(firm["paid_until"])
+        new_until = _iso(max(moment, current_end or moment) + timedelta(days=period_days))
+        self.conn.execute("UPDATE firms SET paid_until = ? WHERE id = ?", (new_until, firm_id))
+        self.conn.execute(
+            "INSERT INTO payments(firm_id, provider, ext_id, amount, period_days, received_at, new_paid_until) "
+            "VALUES (?,?,?,?,?,?,?)", (firm_id, provider, ext_id, str(amount), period_days,
+                                        _iso(moment), new_until))
+        return new_until
 
-        Блокировка BEGIN IMMEDIATE охватывает проверку дубликата, расчёт срока и запись платежа.
-        Платёж другой фирмы не является допустимым повтором. Ручная блокировка сохраняется:
-        оплата подтверждает сумму, но не отменяет решение администратора.
-        """
+    def record_payment(self, firm_id, provider, ext_id, amount, period_days):
+        """Legacy-учёт оплаты одной транзакцией. Для ЮKassa используется заказ."""
         provider, ext_id = str(provider or "").strip(), str(ext_id or "").strip()
         if not provider or not ext_id:
             raise ValueError("Не указан платёжный провайдер или идентификатор платежа.")
@@ -414,26 +446,110 @@ class Storage:
             raise ValueError("Некорректный период продления.")
         self.conn.execute("BEGIN IMMEDIATE")
         try:
-            dup = self.conn.execute("SELECT firm_id, new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
-                                    (provider, ext_id)).fetchone()
-            if dup:
-                if dup["firm_id"] != firm_id:
-                    raise ValueError("Платёж уже учтён для другой подписки.")
-                self.conn.commit()
-                return dup["new_paid_until"]
-            firm = self.firm(firm_id)
-            if not firm:
-                raise ValueError("Подписка не найдена.")
-            moment = _utcnow()
-            current_end = self._parse(firm["paid_until"])
-            new_until = _iso(max(moment, current_end or moment) + timedelta(days=period_days))
-            self.conn.execute("UPDATE firms SET paid_until = ? WHERE id = ?", (new_until, firm_id))
-            self.conn.execute(
-                "INSERT INTO payments(firm_id, provider, ext_id, amount, period_days, received_at, new_paid_until) "
-                "VALUES (?,?,?,?,?,?,?)", (firm_id, provider, ext_id, str(amount), period_days,
-                                            _iso(moment), new_until))
+            new_until = self._record_payment_locked(firm_id, provider, ext_id, amount, period_days)
             self.conn.commit()
             return new_until
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def payment_order(self, order_id):
+        row = self.conn.execute("SELECT * FROM payment_orders WHERE order_id=?", (order_id,)).fetchone()
+        return dict(row) if row else None
+
+    def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
+                             mode="manual", save_method=False, method_fingerprint="", now=None):
+        """Сохранить неизменяемые условия до запроса к платёжной системе."""
+        try:
+            price = Decimal(str(amount))
+            if not price.is_finite() or price <= 0 or price != price.quantize(Decimal("0.01")):
+                raise ValueError("Некорректная цена.")
+        except (InvalidOperation, TypeError):
+            raise ValueError("Некорректная цена.") from None
+        if not order_id or not shop_id or int(period_days) <= 0 or mode not in ("manual", "renew"):
+            raise ValueError("Некорректные данные заказа.")
+        fields = (firm_id, "yookassa", str(shop_id), f"{price:.2f}", "RUB",
+                  int(period_days), mode, int(bool(save_method)), str(method_fingerprint))
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,"
+                "period_days,mode,save_method,method_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (order_id, *fields, _iso(now or _utcnow())))
+            order = self.payment_order(order_id)
+            if not order or tuple(order[k] for k in ("firm_id","provider","shop_id","amount","currency",
+                                                      "period_days","mode","save_method","method_fingerprint")) != fields:
+                raise ValueError("Условия заказа уже зафиксированы.")
+            self.conn.commit()
+            return order
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def apply_order_payment(self, order_id, shop_id, payment, credit=False):
+        """Проверка ответа провайдера и привязка ID/зачисление в одной транзакции.
+        Вызывать только после HTTPS API с credentials данного магазина.
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            order = self.payment_order(order_id)
+            if not order or order["shop_id"] != str(shop_id):
+                raise ValueError("Заказ не найден в данном магазине.")
+            if not isinstance(payment, dict):
+                raise ValueError("Некорректный ответ платёжного сервиса.")
+            pid = payment.get("id")
+            metadata, recipient, amount = (payment.get(k) for k in ("metadata", "recipient", "amount"))
+            if (not isinstance(pid, str) or not pid or len(pid) > 256
+                    or not isinstance(metadata, dict) or metadata.get("order_id") != order_id
+                    or str(metadata.get("firm_id")) != str(order["firm_id"])
+                    or not isinstance(recipient, dict) or str(recipient.get("account_id")) != order["shop_id"]
+                    or not isinstance(amount, dict) or amount.get("currency") != order["currency"]):
+                raise ValueError("Платёж не соответствует заказу.")
+            try:
+                price = Decimal(str(amount.get("value")))
+                if not price.is_finite() or price != Decimal(order["amount"]):
+                    raise ValueError("Сумма платежа не соответствует заказу.")
+            except (InvalidOperation, TypeError):
+                raise ValueError("Некорректная сумма платежа.") from None
+            if order["provider_payment_id"] not in (None, pid):
+                raise ValueError("Заказ уже связан с другим платежом.")
+            other = self.conn.execute("SELECT order_id FROM payment_orders WHERE provider=? AND provider_payment_id=?",
+                                      ("yookassa", pid)).fetchone()
+            if other and other["order_id"] != order_id:
+                raise ValueError("Платёж уже связан с другим заказом.")
+            self.conn.execute("UPDATE payment_orders SET provider_payment_id=? WHERE order_id=?", (pid, order_id))
+            if credit:
+                if payment.get("status") != "succeeded" or payment.get("paid") is not True:
+                    raise ValueError("Платёж не завершён.")
+                refunded = payment.get("refunded_amount")
+                if refunded is not None:
+                    try:
+                        if not isinstance(refunded, dict) or refunded.get("currency") != order["currency"] or Decimal(str(refunded.get("value"))) != 0:
+                            raise ValueError("Платёж уже возвращён.")
+                    except (InvalidOperation, TypeError):
+                        raise ValueError("Некорректные данные возврата.") from None
+                if not order["credited_until"]:
+                    duplicate = self.conn.execute("SELECT 1 FROM payments WHERE provider=? AND ext_id=?",
+                                                  ("yookassa", pid)).fetchone()
+                    if duplicate:
+                        raise ValueError("Платёж уже учтён вне этого заказа.")
+                    new_until = self._record_payment_locked(order["firm_id"], "yookassa", pid,
+                                                            order["amount"], order["period_days"])
+                    self.conn.execute("UPDATE payment_orders SET credited_until=? WHERE order_id=?", (new_until, order_id))
+                    method = payment.get("payment_method")
+                    method_id = (str(method["id"]) if order["save_method"] and isinstance(method, dict)
+                                 and method.get("saved") is True and method.get("id") else None)
+                    self.conn.execute(
+                        "UPDATE firms SET saved_payment_method_id=COALESCE(?,saved_payment_method_id), "
+                        "renew_fail_count=0,last_renew_error=NULL WHERE id=?",
+                        (method_id, order["firm_id"]))
+                    if order["mode"] == "renew":
+                        self.conn.execute(
+                            "UPDATE renew_payments SET status='succeeded',payment_id=?,updated_at=? "
+                            "WHERE firm_id=? AND idempotence_key=?",
+                            (pid, _iso(_utcnow()), order["firm_id"], order_id))
+            self.conn.commit()
+            return self.payment_order(order_id)
         except BaseException:
             self.conn.rollback()
             raise
