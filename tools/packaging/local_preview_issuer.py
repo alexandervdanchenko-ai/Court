@@ -103,7 +103,7 @@ def desktop_only(app):
               and environ.get("REQUEST_METHOD") == "POST"
               and environ.get("PATH_INFO") in ROUTES and not environ.get("QUERY_STRING"))
         if not ok:
-            start_response("404 Not Found", [("Content-Type","application/json"), ("Cache-Control","no-store")])
+            start_response("404 Not Found", [("Content-Type","application/json"), ("Content-Length","2"), ("Cache-Control","no-store")])
             return [b'{}']
         return app(environ, start_response)
     return wrapped
