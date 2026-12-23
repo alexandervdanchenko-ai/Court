@@ -61,6 +61,8 @@ targets:
       - path: CourtMobile/Sources/PersonalMobileViews.swift
       - path: CourtMobile/Sources/Pickers.swift
       - path: CourtMobile/Assets.xcassets
+      - path: CourtMobile/CommercialResources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: CourtCore
     info:
