@@ -311,7 +311,7 @@ def _good(html, kind):
 def _browser_html(port, url, timeout=40, visible_wait=120):
     """Страница через окно браузера программы: сначала в фоновой вкладке; если портал показывает проверку
     «Я не робот» (Yandex SmartCaptcha), страница открывается на переднем плане и программа ждёт, пока вы её пройдёте."""
-    from .cdp import Chrome
+    from .cdp import Chrome, hold, handoff
     from .gas import profile_dir
     ch = Chrome(profile_dir(), port)
     if not port or not ch.running():
@@ -322,17 +322,21 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
         tab.navigate(url, timeout=timeout)
         ok = tab.wait(ready, 25)
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
-        if ok and _good(html, kind):
+        captcha = bool(tab.eval(CAPTCHA_JS))  # видимая проверка важнее старых данных под ней
+        if ok and _good(html, kind) and not captcha:
             return html
-        captcha = tab.eval(CAPTCHA_JS)
     if not captcha:
         _snapshot_html(html, url, "страница без сведений")
         return html
-    with ch.tab(url, url) as t:                  # проверка «Я не робот»: пройти её может только человек
+    with hold(ch.key, "ручная проверка браузера Мосгорсуда"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
-        if t.wait(ready, visible_wait):
-            return t.eval("document.documentElement.outerHTML", timeout=30) or ""
+        ok = t.wait(f"({ready}) && !({CAPTCHA_JS})", visible_wait)
         html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
+        captcha = bool(t.eval(CAPTCHA_JS))
+        if ok and _good(html, kind) and not captcha:
+            return html
+        if captcha:
+            handoff(t, "ручная проверка браузера Мосгорсуда")
     _snapshot_html(html, url, "проверка «Я не робот» не пройдена")
     raise SudrfError("портал mos-gorsud.ru запросил проверку «Я не робот» — пройдите её в окне браузера программы "
                      "и повторите")
@@ -387,7 +391,7 @@ def fetch(session, url, port=None):
         try:
             from .cdp import Chrome
             from .gas import profile_dir
-            Chrome(profile_dir(), port).launch("about:blank")
+            Chrome(profile_dir(), port).launch("about:blank", minimized=True)
             html = _browser_html(port, url)
             if html and _good(html, kind):
                 return html
@@ -655,7 +659,8 @@ def download_doc(session, url, folder: Path, name, port=None):
                   " return {data: btoa(s), cd: r.headers.get('content-disposition') || '', type: r.headers.get('content-type') || ''}; })()"
                   ) % json.dumps(url)
             with ch.background_tab(BASE + "/") as tab:
-                tab.wait("document.readyState === 'complete'", 20)
+                if not tab.wait("document.readyState === 'complete' && location.origin === " + json.dumps(BASE), 20):
+                    raise SudrfError("Не открылась страница Мосгорсуда для скачивания документа.")
                 res = tab.eval(js, timeout=120) or {}
             if res.get("error"):
                 why = f"сайт суда ответил ошибкой {res['error']}"

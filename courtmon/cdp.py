@@ -172,14 +172,16 @@ class ChromeWindow:
             time.sleep(0.5)
         raise CdpError("Chrome запущен, но не отвечает на порту управления. Закройте окно ГАС «Правосудие» и повторите.")
 
-    def shutdown(self):
-        """Закрыть окно браузера (все вкладки) через порт управления."""
+    def shutdown(self, expected_ws=None):
+        """Закрыть окно; при expected_ws никогда не переподключаться к другому браузеру."""
         if not self.running():
             return False
         try:
-            ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+            ws = requests.get(self.base + "/json/version", timeout=5, allow_redirects=False).json()["webSocketDebuggerUrl"]
         except (requests.RequestException, ValueError, KeyError) as ex:
             raise CdpError(f"Нет связи с окном браузера: {ex}")
+        if expected_ws is not None and ws != expected_ws:
+            return False
         t = Tab(ws, timeout=10)
         try:
             t.call("Browser.close", timeout=10)
@@ -189,34 +191,52 @@ class ChromeWindow:
             t.close()
         return True
 
-    def background_tab(self, url="about:blank"):
-        """Вкладка в фоне (не выходит на передний план и не мешает работе в окне); закрывается по завершении."""
-        import contextlib
+    def _close_background_target(self, browser, tid, expected_ws):
+        """Close only the fresh target created by background_tab (two bounded attempts)."""
+        if handed_off_target(self.key, tid):
+            return False
+        try:
+            if browser.call("Target.closeTarget", targetId=tid, timeout=10).get("success"):
+                own_remove(self.key, tid)
+                return True
+        except Exception:  # noqa - cleanup must not mask the original check error
+            pass
+        try:
+            # Fallback only to the same live browser and verified program profile.
+            # A different listener on the reused port may belong to a user.
+            current = requests.get(self.base + "/json/version", timeout=5, allow_redirects=False).json()["webSocketDebuggerUrl"]
+            if current != expected_ws or _verify_profile(self.port, self.profile) is not True:
+                return False
+            if tid in {p.get("id") for p in self.pages()}:
+                requests.get(f"{self.base}/json/close/{quote(tid, safe='')}", timeout=5, allow_redirects=False)
+            if tid not in {p.get("id") for p in self.pages()}:
+                own_remove(self.key, tid)
+                return True
+        except Exception:  # noqa - keep ownership for the next idle check
+            pass
+        return False
 
+    def background_tab(self, url="about:blank"):
+        """Вкладка в фоне; отдельная вкладка закрывается даже при сбое проверки."""
         @contextlib.contextmanager
         def ctx():
-            try:
-                ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
-            except (requests.RequestException, ValueError, KeyError) as ex:
-                raise CdpError(f"Нет связи с окном браузера: {ex}")
-            browser = Tab(ws)
-            try:
-                tid = browser.call("Target.createTarget", url=url, background=True)["targetId"]
-                own_add(self.key, tid)
+            # Cross-process protection while a monitoring tab is in use.
+            with hold(self.key, "фоновая вкладка проверки"):
                 try:
-                    tab = Tab(f"ws://127.0.0.1:{self.port}/devtools/page/{tid}")
+                    ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+                except (requests.RequestException, ValueError, KeyError) as ex:
+                    raise CdpError(f"Нет связи с окном браузера: {ex}")
+                browser = Tab(ws)
+                try:
+                    tid = browser.call("Target.createTarget", url=url, background=True)["targetId"]
+                    own_add(self.key, tid)
                     try:
-                        yield tab
+                        with Tab(f"ws://127.0.0.1:{self.port}/devtools/page/{tid}") as tab:
+                            yield tab
                     finally:
-                        tab.close()
+                        self._close_background_target(browser, tid, ws)
                 finally:
-                    try:
-                        browser.call("Target.closeTarget", targetId=tid, timeout=10)
-                        own_remove(self.key, tid)
-                    except CdpError:
-                        pass
-            finally:
-                browser.close()
+                    browser.close()
         return ctx()
 
     def pages(self):
@@ -520,6 +540,14 @@ def _same_place(a, b):
     return (pa.netloc.lower(), pa.path.rstrip("/")) == (pb.netloc.lower(), pb.path.rstrip("/"))
 
 
+def handed_off_target(key, target):
+    """An explicit handoff of this fresh target must survive immediate cleanup."""
+    try:
+        return (state_dir() / f"handoff-{key}-{_safe(target)}").exists()
+    except OSError:
+        return True  # uncertain ownership: leave it for the ordinary idle guard
+
+
 def handoffs(key, pages=None, now=None):
     """Действующие отметки «форма у человека»: [причина]. pages - [{'id', 'url'}] текущих вкладок: отметки
     закрытых вкладок и вкладок, ушедших с адреса формы, снимаются; без pages снимаются только просроченные."""
@@ -595,35 +623,32 @@ def _is_blank(url):
 
 
 def _verify_profile(port, profile):
-    """Порт управления принадлежит браузеру с профилем программы? True/False; None - проверить нельзя.
-    Только чтение командных строк процессов; процессы не завершаются."""
+    """True only for the actual loopback listener with the program's profile. Unknown is not ownership."""
     if profile is None:
         return None
     try:
         import psutil
-    except Exception:  # noqa
+        listeners = []
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.status != psutil.CONN_LISTEN or not conn.laddr:
+                continue
+            host, local_port = conn.laddr[:2]
+            if local_port == int(port) and host in ("127.0.0.1", "0.0.0.0", "::"):
+                listeners.append((host, conn.pid))
+        if not listeners or any(pid is None for _host, pid in listeners):
+            return None
+        pids = {pid for _host, pid in listeners}
+        # A wildcard listener or more than one PID is not proven to be our dedicated loopback browser.
+        if len(pids) != 1 or any(host != "127.0.0.1" for host, _pid in listeners):
+            return False
+        cmd = psutil.Process(next(iter(pids))).cmdline()
+    except Exception:  # noqa - access denied or process disappeared: fail closed
         return None
     want_port = f"--remote-debugging-port={int(port)}"
     want_prof = os.path.normcase(os.path.abspath(str(profile)))
-    seen = False
-    try:
-        it = psutil.process_iter(["cmdline"])
-    except Exception:  # noqa
-        return None
-    for pr in it:
-        try:
-            cmd = pr.info.get("cmdline") or []
-        except Exception:  # noqa
-            continue
-        if want_port not in cmd:
-            continue
-        seen = True
-        for a in cmd:
-            if a.startswith("--user-data-dir="):
-                got = os.path.normcase(os.path.abspath(a[16:].strip('"')))
-                if got == want_prof:
-                    return True
-    return False if seen else None
+    profiles = [os.path.normcase(os.path.abspath(a[16:].strip('"'))) for a in cmd if a.startswith("--user-data-dir=")]
+    ports = [a for a in cmd if a.startswith("--remote-debugging-port=")]
+    return ports == [want_port] and profiles == [want_prof]
 
 
 def _busy(busy):
@@ -670,8 +695,8 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
     управления, только если по командной строке процесса подтверждено, что это окно с профилем программы). Не
     закрывается ничего, если пользователь работает в окне (фокус), если на любой вкладке вход, капча, заполненная
     форма или выбранный файл, если идёт вход / капча / подача в любом процессе программы (hold), если простой меньше
-    idle_s. Если в окне есть вкладки, открытые не программой, или владельца окна проверить нельзя - закрываются
-    только вкладки программы. ego: закрываются только вкладки и пространство задач CourtMonitor (ego.close_idle).
+    idle_s. Если в окне есть вкладки, открытые не программой, закрываются только вкладки программы. Если
+    владельца слушающего порта проверить нельзя - не трогаем окно. ego: закрываются только вкладки и пространство задач CourtMonitor (ego.close_idle).
     Процессы браузеров по имени не завершаются никогда.
 
     Ограничение: «пользователь работает» определяется по фокусу (document.hasFocus: окно браузера - активное окно
@@ -705,6 +730,9 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
     if why:
         say(f"Окно браузера программы не закрыто: {why}")
         return False
+    if _verify_profile(win.port, win.profile) is not True:
+        say("Окно браузера программы не закрыто: не удалось подтвердить, что это окно программы")
+        return False
     try:
         pages = win.pages()
     except CdpError as ex:
@@ -731,39 +759,55 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
         if why:
             say(f"Окно браузера программы не закрыто: {why} ({(st or {}).get('url', p.get('url', ''))[:80]})")
             return False
-    foreign = [p for p in pages if p.get("id") not in own and not _is_blank(p.get("url"))]
+    foreign = [p for p in pages if p.get("id") not in own]  # even a user's blank tab is not ours
     # повторная проверка перед действием: за время осмотра вкладок могла начаться работа (другой процесс)
     why = idle_reason(key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
     if why:
         say(f"Окно браузера программы не закрыто: {why}")
         return False
-    whole = not foreign and _verify_profile(win.port, win.profile) is True
+    if _verify_profile(win.port, win.profile) is not True:
+        say("Окно браузера программы не закрыто: не удалось подтвердить, что это окно программы")
+        return False
+    whole = not foreign
     mine = [p for p in pages if p.get("id") in own]
     if not whole:
-        # окно не только программы (или владельца не проверить): закрываются только её вкладки, окно остаётся
+        # окно не только программы: закрываются только её вкладки, окно остаётся
         keep_one = len(mine) == len(pages)          # закрытие последней вкладки закрыло бы и окно
         closed = 0
         for p in mine[:-1] if keep_one else mine:
             try:
-                requests.get(f"{win.base}/json/close/{p['id']}", timeout=5)
-                own_remove(key, p["id"])
-                closed += 1
-            except requests.RequestException:
+                requests.get(f"{win.base}/json/close/{quote(p['id'], safe='')}", timeout=5, allow_redirects=False)
+                # HTTP can report success before the target really disappears.
+                if p["id"] not in {q.get("id") for q in win.pages()}:
+                    own_remove(key, p["id"])
+                    closed += 1
+            except (requests.RequestException, CdpError):
                 pass
         say(f"Простой браузера: закрыто вкладок программы {closed}; окно оставлено "
             + ("(в нём есть вкладки пользователя)" if foreign else "(не удалось подтвердить, что это окно программы)"))
         return closed > 0
-    for p in mine:
-        try:
-            requests.get(f"{win.base}/json/close/{p['id']}", timeout=5)
-        except requests.RequestException:
-            pass
-        own_remove(key, p["id"])
+    # Close only the pinned browser endpoint. Closing its last page first
+    # could free the port, allowing a different browser to occupy it.
     try:
-        if win.running():
-            win.shutdown()
-    except CdpError as ex:
+        expected_ws = requests.get(win.base + "/json/version", timeout=5, allow_redirects=False).json()["webSocketDebuggerUrl"]
+        if _verify_profile(win.port, win.profile) is not True:
+            return False
+        fresh = win.pages()
+        if {(p.get("id"), p.get("url")) for p in fresh} != {(p.get("id"), p.get("url")) for p in pages} or handoffs(key, fresh):
+            return False
+        if idle_reason(key, idle_s=idle_s, busy=busy, next_work_s=next_work_s):
+            return False
+        if not win.shutdown(expected_ws=expected_ws):
+            return False
+        for _attempt in range(3):
+            if not win.running():
+                for p in mine:
+                    own_remove(key, p["id"])
+                say(f"Окно браузера программы закрыто после простоя {int(idle_s // 60)} мин и более")
+                return True
+            time.sleep(0.25)
+    except (CdpError, requests.RequestException, ValueError, KeyError) as ex:
         say(f"Окно браузера программы не закрыто: {ex}")
         return False
-    say(f"Окно браузера программы закрыто после простоя {int(idle_s // 60)} мин и более")
-    return True
+    say("Окно браузера программы: закрытие не подтвердилось; повтор позже")
+    return False

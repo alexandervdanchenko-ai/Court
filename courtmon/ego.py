@@ -166,11 +166,12 @@ async function handle(q) {
     case "screenshot":
       return await page(q.label).screenshot({ path: q.path });
     case "close":
-      try { await page(q.label).close(); } catch {}
+      // A refused close is an error, not success. Already-closed labels are idempotent.
+      if ((await task.pages()).some((p) => p.label === q.label)) await page(q.label).close();
       return true;
     case "finish":
-      // Закрыть все вкладки программы; пространство остаётся (входы на сайты сохраняются в профиле ego).
-      for (const p of await task.pages()) { try { await p.close(); } catch {} }
+      // Refused close must stop the finish/quit sequence, not kill user-controlled tabs.
+      for (const p of await task.pages()) await p.close();
       return true;
     case "quit":
       quitting = true;
@@ -203,7 +204,7 @@ await fs.writeFile(STATE, JSON.stringify({ port: PORT, space: task.spaceId, star
 
 // Простой: вкладки программы не закрываются, пока пользователь работает в пространстве (фокус) или на вкладке
 // вход, капча, заполненная форма или выбранный файл (план оптимизации, раздел 7.5). Состояние не определилось -
-// как прежде, мост завершается по простою.
+// сохраняем вкладки пользователя, а не угадываем отсутствие работы.
 // Отметки программы (общая папка состояния браузера): «форма передана человеку» и «вход / капча / подача».
 async function marked(labels) {
   if (!KEEP_DIR) return false;
@@ -226,17 +227,19 @@ async function keepOpen() {
   try {
     const labels = (await task.pages()).map((p) => String(p.label));
     if (await marked(labels)) return true;
-  } catch {}
+  } catch { return true; }
   try {
     for (const p of await task.pages()) {
-      let st = null;
-      try {
-        const r = await p.cdp("Runtime.evaluate", { expression: STATE_JS, returnByValue: true }, { timeout: 10000 });
-        st = r && r.result ? r.result.value : null;
-      } catch {}
-      if (st && (st.focus || st.captcha || st.login || st.form)) return true;
+      const r = await p.cdp("Runtime.evaluate", { expression: STATE_JS, returnByValue: true }, { timeout: 10000 });
+      const st = r && r.result ? r.result.value : null;
+      if (!st) {
+        const u = await p.url();
+        if (u === "about:blank" || u.startsWith("chrome://new-tab-page")) continue;
+        return true;
+      }
+      if (st.focus || st.captcha || st.login || st.form) return true;
     }
-  } catch {}
+  } catch { return true; }
   return false;
 }
 
@@ -419,18 +422,37 @@ class Ego:
 
     def background_tab(self, url="about:blank"):
         import contextlib
+        from .cdp import hold, handoffs, handed_off_target
 
         @contextlib.contextmanager
         def ctx():
-            r = self.rpc("open", url=url, fresh=True, timeout=60)
-            tab = EgoTab(self, r["label"])
-            try:
-                yield tab
-            finally:
+            with hold(self.key, "фоновая вкладка проверки"):
+                # Get the exact label before navigating. If navigation fails we can still close it.
+                r = self.rpc("open", url="about:blank", fresh=True, timeout=60)
+                label = r["label"]
                 try:
-                    self.rpc("close", label=r["label"], timeout=20)
-                except CdpError:
-                    pass
+                    tab = EgoTab(self, label)
+                    if url and url != "about:blank":
+                        tab.call("Page.navigate", url=url, timeout=40)
+                    yield tab
+                finally:
+                    # Never interfere with explicit user control; an ordinary transient
+                    # failure permits just one repeat close of the same fresh label.
+                    for _attempt in range(2):
+                        if handed_off_target(self.key, label):
+                            break
+                        try:
+                            self.rpc("close", label=label, timeout=20)
+                            break
+                        except CdpError as ex:
+                            if "ждёт действий пользователя" in str(ex):
+                                break
+                            try:
+                                pages = self.pages()
+                                if label not in {p.get("id") for p in pages} or handoffs(self.key, pages):
+                                    break
+                            except CdpError:
+                                break
         return ctx()
 
 
