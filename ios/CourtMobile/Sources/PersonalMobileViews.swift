@@ -485,6 +485,15 @@ struct PersonalAccountView:View {
                                 .buttonStyle(.bordered).disabled(reader.loading)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(CourtDesign.surface)
+                    // Informational availability only. No purchase or download
+                    // destination until the official free PC installer page
+                    // is verified and its App Store review scope is confirmed.
+                    CourtSectionHeading(title:"Программа для Windows")
+                    VStack(alignment:.leading,spacing:8) {
+                        CourtStatusLabel(icon:"arrow.down.circle",title:"Скачать на компьютер · Скоро")
+                        Text("Официальная ссылка на загрузку пока не настроена.")
+                            .font(.subheadline).foregroundStyle(CourtDesign.muted)
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(CourtDesign.surface)
                 }
             }
             .background(CourtDesign.canvas)
