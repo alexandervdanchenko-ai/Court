@@ -72,7 +72,7 @@ class ActivationForm(QWidget):
             bh.addWidget(self.b_forget)
             self.b_cabinet = QPushButton("Личный кабинет / оплата")
             self.b_cabinet.clicked.connect(self.open_cabinet)
-            self.b_cabinet.setToolTip("После оплаты вернитесь в программу — проверим оплату и лицензию.")
+            self.b_cabinet.setToolTip("Открывает веб-кабинет в браузере. После оплаты вернитесь в программу — проверим оплату и лицензию.")
             QApplication.instance().applicationStateChanged.connect(self._application_state_changed)
         bh.addStretch()
         lay.addLayout(bh)
@@ -266,7 +266,6 @@ class LockDialog(QDialog):
         self.setWindowTitle("CourtMonitor — вход или продление подписки" if LIC.COMMERCIAL_BUILD else
                             "CourtMonitor — требуется оплата подписки")
         self.setModal(True)
-        info = LIC.block_details(db)
         outer = QVBoxLayout(self)
         title = QLabel("<b>Доступ к программе приостановлен</b>")
         title.setTextFormat(Qt.RichText)
@@ -277,11 +276,16 @@ class LockDialog(QDialog):
         scroll = QScrollArea(); scroll.setObjectName("lockContentScroll"); scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True); scroll.setWidget(body)
         outer.addWidget(scroll, 1)
-        lines = [info["reason_text"] or "Подписка не активна."]
-        if info["firm"]:
-            lines.append(f"Фирма: {info['firm']}")
-        if info["paid_until"]:
-            lines.append(f"Оплаченный период закончился: {info['paid_until']}")
+        if LIC.COMMERCIAL_BUILD:
+            from .personal_cabinet import summary_text
+            lines = [summary_text(db)]
+        else:
+            info = LIC.block_details(db)
+            lines = [info["reason_text"] or "Подписка не активна."]
+            if info["firm"]:
+                lines.append(f"Фирма: {info['firm']}")
+            if info["paid_until"]:
+                lines.append(f"Оплаченный период закончился: {info['paid_until']}")
         lines.append("Все дела, документы и настройки сохранены — после оплаты работа продолжится с того же места.")
         self.reason = QLabel("\n".join(lines)); self.reason.setWordWrap(True)
         self.reason.setTextFormat(Qt.PlainText)
@@ -362,8 +366,8 @@ class LockDialog(QDialog):
             if not self._support_open and not self.form._account_dialog_open:
                 self.accept()
         else:
-            info = LIC.block_details(self.db)
-            self.reason.setText((info["reason_text"] or "Требуется вход.") +
+            from .personal_cabinet import summary_text
+            self.reason.setText(summary_text(self.db) +
                                 "\nВсе дела, документы и настройки сохранены на компьютере.")
             self._maybe_release()
 
@@ -428,6 +432,9 @@ class LicensePanel(QWidget):
         self.db = db
         v = QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0)
         self.status = QLabel(""); self.status.setWordWrap(True)
+        if LIC.COMMERCIAL_BUILD:
+            self.status.setTextFormat(Qt.PlainText)
+            self.status.setProperty("boundedInfo", True)
         v.addWidget(self.status)
         self.form = ActivationForm(db)
         self.form.on_unlocked = self.refresh_panel
@@ -459,6 +466,15 @@ class LicensePanel(QWidget):
         self.refresh_panel()  # current local signed state; no extra network cycle
 
     def refresh_panel(self):
+        if LIC.COMMERCIAL_BUILD:
+            from .personal_cabinet import summary_text
+            self.status.setText(summary_text(self.db))
+            self.mode.blockSignals(True)
+            self.mode.setCurrentIndex(max(0, self.mode.findData("hard")))
+            self.mode.blockSignals(False)
+            self.mode.setEnabled(False)
+            self.mode_note.setText("В коммерческой версии действует обязательная полная блокировка.")
+            return
         self.status.setText(LIC.status_text(self.db))
         info = LIC.block_details(self.db)
         server_mode = LIC.server_lock_mode(self.db)
@@ -466,10 +482,8 @@ class LicensePanel(QWidget):
         idx = self.mode.findData(info["lock_mode"])
         self.mode.setCurrentIndex(max(0, idx))
         self.mode.blockSignals(False)
-        self.mode.setEnabled(not LIC.COMMERCIAL_BUILD and server_mode is None)
-        if LIC.COMMERCIAL_BUILD:
-            self.mode_note.setText("В коммерческой версии действует обязательная полная блокировка.")
-        elif server_mode is not None:
+        self.mode.setEnabled(server_mode is None)
+        if server_mode is not None:
             self.mode_note.setText("Режим задан подписанной лицензией владельца и не изменяется на компьютере.")
         else:
             self.mode_note.setText("Лицензия режим не задаёт — действует выбранный здесь. "

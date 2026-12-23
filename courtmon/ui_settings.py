@@ -32,10 +32,15 @@ class SettingsTab(QWidget):
         self.db, self.svc = db, service
         self.subtabs = QTabWidget()
         self._pages = {}
+        self._page_widgets = {}
+        from . import license as LIC
         for key, title in SETTINGS_PAGES:
             page = QWidget(); pl = QVBoxLayout(page)
             sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(page)
             self._pages[key] = pl
+            self._page_widgets[key] = sc
+            if key == "license" and LIC.COMMERCIAL_BUILD:
+                title = "Личный кабинет CourtMonitor"
             self.subtabs.addTab(sc, title)
         lay = self._pages["cases"]        # «неразобранные» группы попадают сюда
 
@@ -782,8 +787,16 @@ class SettingsTab(QWidget):
         v.addWidget(holder)
         self._pages["notify"].addWidget(g)
 
+    def open_personal_cabinet(self):
+        """Navigate to the single existing account panel; no network or new form."""
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            self.subtabs.setCurrentWidget(self._page_widgets["license"])
+            self.license_panel.refresh_panel()
+
     def _build_license_page(self):
-        g = QGroupBox("Лицензия"); v = QVBoxLayout(g)
+        from . import license as LIC
+        g = QGroupBox("Личный кабинет CourtMonitor" if LIC.COMMERCIAL_BUILD else "Лицензия"); v = QVBoxLayout(g)
         from .ui_license import LicensePanel
         self.license_panel = LicensePanel(self.db)
         v.addWidget(self.license_panel)

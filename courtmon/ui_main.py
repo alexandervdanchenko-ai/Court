@@ -1999,6 +1999,19 @@ class MainWindow(QMainWindow):
             return
         ct.edit_case()
 
+    def open_personal_cabinet(self):
+        """Shortcut to the existing native account panel (not the browser)."""
+        from . import license as LIC
+        if not LIC.COMMERCIAL_BUILD:
+            return
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        self.tabs.setCurrentWidget(self._lazy_tabs["settings"])
+        panel = self.settings_tab
+        if panel is not None:
+            panel.open_personal_cabinet()
+
     def _make_settings_tab(self):
         from .ui_settings import SettingsTab
         t = SettingsTab(self.db, self.svc)
@@ -2044,6 +2057,12 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            self.b_personal_cabinet = QPushButton("Личный кабинет")
+            self.b_personal_cabinet.setToolTip("Открыть личный кабинет CourtMonitor внутри программы")
+            self.b_personal_cabinet.clicked.connect(self.open_personal_cabinet)
+            self.tabs.setCornerWidget(self.b_personal_cabinet, Qt.TopRightCorner)
         # Existing Alt+ indexes remain unchanged. No calendar module/DB until opened.
         self._lazy_tabs["calendar"] = LazyTab(self._make_calendar_tab)
         self.tabs.addTab(self._lazy_tabs["calendar"], "Календарь")
