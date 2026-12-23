@@ -176,3 +176,10 @@ def test_check_case_routes_kad(db, monkeypatch):
         browser_port = None
     res = M.check_case(S(), db, db.case(c["id"]))
     assert called.get("hit") == c["id"] and res == ["ok"]
+
+
+def test_apply_card_invalid_hearing_time_preserves_date(db):
+    c = _case(db)
+    card = kad.ArbCard(url=c["url"], calendar=[kad.ArbHearing(date="31.12.2099", time="25:61")])
+    arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=[], appt_list=[])
+    assert db.case(c["id"])["next_hearing"] == "2099-12-31"

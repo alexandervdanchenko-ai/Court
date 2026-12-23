@@ -308,7 +308,7 @@ class SettingsTab(QWidget):
         self.mobile_gist.setChecked(db.get_setting("mobile_gist_enabled", "0") == "1")
         f11.addRow("", self.mobile_gist)
         self.mobile_token = QLineEdit(db.get_setting("mobile_token", "")); self.mobile_token.setEchoMode(QLineEdit.Password)
-        self.mobile_token.setPlaceholderText("токен GitHub: классический с отметкой «gist» или Account permissions → Gists (если пусто — токен календаря)")
+        self.mobile_token.setPlaceholderText("отдельный токен iPhone: «gist» или Account permissions → Gists (не токен обновлений, календаря или Pages)")
         f11.addRow("Токен для iPhone:", self.mobile_token)
         self.sync_info = QLabel(""); self.sync_info.setWordWrap(True); self.sync_info.setTextFormat(Qt.RichText)
         f11.addRow("Состояние:", self.sync_info)
@@ -1358,6 +1358,14 @@ class SettingsTab(QWidget):
         self._claude_state()
 
     def save(self):
+        from .secretstore import SecretProtectionError
+        try:
+            return self._save_impl()
+        except SecretProtectionError as ex:
+            QMessageBox.warning(self, "Защита настроек", f"{ex}\nЧасть обычных настроек могла быть сохранена.")
+            return None
+
+    def _save_impl(self):
         from .service import parse_times
         if not parse_times(self.check_times.text()) and self.check_times.text().strip():
             QMessageBox.warning(self, "Проверьте", "Время проверок укажите через запятую, например: 07:30, 13:00, 18:00")
