@@ -2,6 +2,7 @@ package ru.danchenko.courtmonitor.personal
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -64,6 +65,11 @@ class PersonalActivity:Activity() {
     private var calendarAnchor:LocalDate?=null
     private var codeInput:EditText?=null
     private var detail:AlertDialog?=null
+    private var pairingDialog:AlertDialog?=null
+    private var localOnly=false
+    private var scannerOpen=false
+    private var pendingQr:String?=null
+    private var pendingScanNotice:String?=null
     private val refreshTimer=Runnable { if(isActive()) refresh() }
     private val moscow=ZoneId.of("Europe/Moscow")
     private val instantFormat=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm",Locale("ru")).withZone(moscow)
@@ -87,18 +93,22 @@ class PersonalActivity:Activity() {
     override fun onResume() {
         super.onResume()
         synchronized(gate){active=true}
-        refresh()
+        if(pendingQr!=null || pendingScanNotice!=null) completeScanReturn()
+        else if(!scannerOpen) refresh()
     }
     override fun onPause() {
         synchronized(gate){active=false;epoch++}
         main.removeCallbacks(refreshTimer)
         codeInput?.text?.clear();query=""
+        pairingDialog?.dismiss();pairingDialog=null
         hideData();loading=false;message=null
         render()
         super.onPause()
     }
     override fun onDestroy() {
         synchronized(gate){active=false;epoch++}
+        pairingDialog?.dismiss();pairingDialog=null
+        pendingQr=null;pendingScanNotice=null
         main.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         super.onDestroy()
@@ -111,7 +121,7 @@ class PersonalActivity:Activity() {
     private fun hideData() {
         main.removeCallbacks(refreshTimer)
         detail?.dismiss();detail=null
-        snapshot=null;access=null
+        snapshot=null;access=null;localOnly=false
     }
     private fun begin():Long? {
         val id=synchronized(gate){if(!active)null else ++epoch} ?: return null
@@ -121,10 +131,6 @@ class PersonalActivity:Activity() {
 
     private fun refresh() {
         val id=begin() ?: return
-        if(BuildConfig.PERSONAL_ORIGIN.isEmpty()) {
-            loading=false;message="Адрес сервера не настроен для этой сборки."
-            render();return
-        }
         worker.execute {
             try {
                 val record=store().load()
@@ -140,6 +146,75 @@ class PersonalActivity:Activity() {
                 } }
             }
         }
+    }
+
+    private fun startQrScanner() {
+        if(!isActive() || loading || scannerOpen)return
+        codeInput?.text?.clear()
+        scannerOpen=true
+        // Explicit internal Activity, not an external scan/camera intent.
+        try {
+            startActivityForResult(Intent(this,PersonalQrScanActivity::class.java),PersonalQrScanActivity.REQUEST)
+        }catch(_:Exception) {
+            scannerOpen=false
+            message="Камера недоступна. Введите код подключения вручную."
+            render()
+        }
+    }
+
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=PersonalQrScanActivity.REQUEST)return
+        scannerOpen=false
+        val code=if(resultCode==RESULT_OK)data?.getStringExtra(PersonalQrScanActivity.EXTRA_CODE) else null
+        data?.removeExtra(PersonalQrScanActivity.EXTRA_CODE)
+        pendingQr=code?.takeIf{it.toByteArray(Charsets.UTF_8).size<=2048}
+        pendingScanNotice=if(pendingQr==null) "Сканирование не завершено. Можно ввести код вручную." else null
+        // Activity result may arrive before onResume; no request is started
+        // until the activity is again foreground and the user confirms.
+        if(isActive())completeScanReturn()
+    }
+
+    private fun completeScanReturn() {
+        if(!isActive())return
+        val code=pendingQr
+        val note=pendingScanNotice
+        pendingQr=null;pendingScanNotice=null
+        if(code!=null)confirmPair(code)
+        else if(note!=null) {
+            tab=2
+            synchronized(gate){epoch++}
+            hideData();loading=false;message=note;render()
+        }
+    }
+
+    private fun confirmPair(code:String) {
+        if(!isActive())return
+        codeInput?.text?.clear()
+        val candidate=try {
+            PersonalReaderPair.parse(code,BuildConfig.PERSONAL_ORIGIN)
+        }catch(_:Exception) {
+            synchronized(gate){epoch++}
+            tab=2;hideData();loading=false
+            message="Код подключения не принят. Получите QR в приложении на ПК и повторите."
+            render();return
+        }
+        // Never allow an unparsed QR to pick a network destination. Even a
+        // valid pinned LAN code must be explicitly confirmed by its recipient.
+        synchronized(gate){epoch++}
+        tab=2;hideData();loading=false;message=null;render()
+        val target=candidate.origin.host+
+            if(candidate.origin.port>0) ":"+candidate.origin.port else ""
+        val source=if(candidate.isLan)"Сеть Wi-Fi — ваш ПК" else "Сервер личной синхронизации"
+        pairingDialog?.dismiss()
+        val dialog=AlertDialog.Builder(this).setTitle("Подключить телефон?")
+            .setMessage("$source\nАдрес: $target\nПроверьте адрес на экране ПК. Разрешение только на чтение реестра и заседаний.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Подключить"){_,_->if(isActive())pair(code)}
+            .create()
+        pairingDialog=dialog
+        dialog.setOnDismissListener{if(pairingDialog===dialog)pairingDialog=null}
+        dialog.show()
     }
 
     private fun pair(text:String) {
@@ -161,7 +236,7 @@ class PersonalActivity:Activity() {
                 if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now))
                     throw PersonalReadException(if(result.access.accessUntil<=now) PersonalReadKind.ACCESS_DENIED else PersonalReadKind.INVALID_RESPONSE)
                 // The authenticated cursor is committed before showing a snapshot.
-                store().save(PersonalReaderRecord(record.code,result.cursor))
+                store().save(PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor))
             }
             main.post { if(current(id)) accept(result) }
         } catch(error:Exception) {
@@ -189,7 +264,7 @@ class PersonalActivity:Activity() {
             hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
         paired=true;loading=false;message=null
-        snapshot=result.snapshot;access=result.access;render()
+        snapshot=result.snapshot;access=result.access;localOnly=result.localOnly;render()
         val delay=(result.access.accessUntil-now).coerceIn(1,60)*1000
         main.postDelayed(refreshTimer,delay)
     }
@@ -545,19 +620,27 @@ class PersonalActivity:Activity() {
     private fun account(draft:String):View {
         val body=vertical()
         val status=vertical().apply { setBackgroundColor(surface);pad(this) }
-        status.addView(text("Подписка и доступ",17f,ink,true))
+        status.addView(text("Подключение и доступ",17f,ink,true))
         val a=access
         if(a!=null) {
-            status.addView(text("Подписка подтверждена",15f,ink,true))
-            status.addView(text("Действует до "+epochText(a.subscriptionUntil),14f,muted))
+            if(localOnly) {
+                status.addView(text("Локальный доступ ПК подтверждён",15f,ink,true))
+                status.addView(text("Доступ через Wi-Fi. Подписка не требуется для этого личного подключения.",14f,muted))
+            } else {
+                status.addView(text("Подписка подтверждена",15f,ink,true))
+                status.addView(text("Действует до "+epochText(a.subscriptionUntil),14f,muted))
+            }
             status.addView(text("Разрешение телефона до "+epochText(a.accessUntil),14f,muted))
-        }else status.addView(text("Статус подписки не подтверждён",15f,muted))
+        }else status.addView(text("Доступ пока не подтверждён",15f,muted))
         body.addView(status)
         body.addView(label("Подключение телефона"))
+        body.addView(label("На ПК откройте компонент локального подключения CourtMonitor. Подключите телефон к той же сети Wi-Fi."))
         if(BuildConfig.PERSONAL_ORIGIN.isEmpty()) {
-            body.addView(label("Сборка пока без подтверждённого адреса сервера."))
-        }else{
-            body.addView(label("Код формируется в кабинете ПК и позволяет только просматривать снимок."))
+            body.addView(label("Серверный способ не настроен; доступно личное подключение по QR в локальной сети."))
+        }
+        body.addView(button("Сканировать QR-код с ПК"){startQrScanner()}.apply{isEnabled=!loading&&!scannerOpen})
+        run {
+            body.addView(label("Можно также ввести код вручную. Код даёт разрешение только на просмотр; не пересылайте его."))
             val field=EditText(this).apply {
                 hint="Код подключения";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 setSingleLine(true);setText(draft);isSaveEnabled=false
@@ -568,7 +651,7 @@ class PersonalActivity:Activity() {
             codeInput=field;body.addView(field)
             body.addView(button("Применить код"){
                 val entered=field.text.toString();field.text.clear()
-                if(entered.isNotEmpty()&&!loading)pair(entered)
+                if(entered.isNotEmpty()&&!loading)confirmPair(entered)
             }.apply{isEnabled=!loading})
             body.addView(button("Обновить статус"){refresh()}.apply{isEnabled=!loading})
             if(paired)body.addView(button("Отключить телефон"){

@@ -33,6 +33,8 @@ kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 dependencies {
     implementation(project(":core"))
     implementation(libs.androidx.core.ktx)
+    // On-device QR decoding, Apache-2.0; pinned Maven Central artifact.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     androidTestImplementation(libs.androidx.test.core.ktx)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)

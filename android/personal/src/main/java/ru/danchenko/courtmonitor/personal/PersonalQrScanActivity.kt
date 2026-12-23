@@ -1,0 +1,127 @@
+package ru.danchenko.courtmonitor.personal
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.google.zxing.BarcodeFormat
+import com.journeyapps.barcodescanner.BarcodeCallback
+import com.journeyapps.barcodescanner.BarcodeResult
+import com.journeyapps.barcodescanner.DecoratedBarcodeView
+import com.journeyapps.barcodescanner.DefaultDecoderFactory
+
+/**
+ * Internal camera-only scanner; launched solely by a user action in PersonalActivity.
+ * It never opens links, performs network requests, saves pictures or displays a QR's contents.
+ */
+class PersonalQrScanActivity : Activity() {
+    companion object {
+        const val REQUEST=4107
+        const val EXTRA_CODE="ru.danchenko.courtmonitor.personal.PAIR_QR"
+        private const val CAMERA_PERMISSION=4108
+    }
+
+    private lateinit var scanner:DecoratedBarcodeView
+    private var foreground=false
+    private var running=false
+    private var finishedScan=false
+
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setResult(RESULT_CANCELED)
+        if(!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
+            finish();return
+        }
+        val panel=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(57,64,75))
+        }
+        panel.addView(TextView(this).apply {
+            text="Наведите камеру на QR-код подключения CourtMonitor на ПК"
+            setTextColor(Color.WHITE)
+            textSize=16f
+            setPadding(16,16,16,16)
+        })
+        scanner=DecoratedBarcodeView(this).apply {
+            barcodeView.decoderFactory=DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
+            setStatusText("Только QR-код подключения")
+        }
+        panel.addView(scanner,LinearLayout.LayoutParams(-1,0,1f))
+        panel.addView(Button(this).apply {
+            text="Отмена — ввести код вручную"
+            isAllCaps=false
+            setOnClickListener{finish()}
+        })
+        setContentView(panel)
+        scanner.decodeSingle(object:BarcodeCallback {
+            override fun barcodeResult(result:BarcodeResult?) {
+                if(!foreground || finishedScan)return
+                val scan=result ?: return
+                val raw=scan.text ?: return
+                finishedScan=true;stopCamera()
+                // Constrain the transferred value before it enters the parent.
+                // Full format/endpoint validation belongs to PersonalReaderPair.
+                if(scan.barcodeFormat==BarcodeFormat.QR_CODE &&
+                   raw.startsWith("courtmon://pair-personal?") &&
+                   raw.toByteArray(Charsets.UTF_8).size<=2048) {
+                    setResult(RESULT_OK,Intent().putExtra(EXTRA_CODE,raw))
+                }
+                finish()
+            }
+        })
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA),CAMERA_PERMISSION)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground=true
+        startCameraIfAllowed()
+    }
+
+    override fun onPause() {
+        foreground=false
+        stopCamera()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        foreground=false
+        stopCamera()
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode!=CAMERA_PERMISSION)return
+        if(grantResults.firstOrNull()!=PackageManager.PERMISSION_GRANTED) {
+            finish();return
+        }
+        startCameraIfAllowed()
+    }
+
+    private fun startCameraIfAllowed() {
+        if(!foreground || running || finishedScan || isFinishing || !::scanner.isInitialized ||
+            checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)return
+        try {
+            scanner.resume()
+            running=true
+        }catch(_:Exception) {
+            finish()
+        }
+    }
+    private fun stopCamera() {
+        if(::scanner.isInitialized && running) {
+            running=false
+            try { scanner.pause() } catch(_:Exception) {}
+        }
+    }
+}
