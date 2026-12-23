@@ -183,3 +183,28 @@ def test_apply_card_invalid_hearing_time_preserves_date(db):
     card = kad.ArbCard(url=c["url"], calendar=[kad.ArbHearing(date="31.12.2099", time="25:61")])
     arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=[], appt_list=[])
     assert db.case(c["id"])["next_hearing"] == "2099-12-31"
+
+
+def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
+    from pathlib import Path
+    c = _case(db)
+    old = tmp_path / "old.pdf"
+    doc = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    url = f"https://kad.arbitr.ru/Document/Pdf/12345678-1234-1234-1234-123456789abc/{doc}/act.pdf"
+    db.add_arb_act(c["id"], doc, name="Определение", saved_path=str(old))
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id=doc, name="Определение", date="23.12.2026", url=url)])
+    calls = []
+    def download(session, act, folder, port):
+        calls.append(act.ext_id)
+        path = kad.act_destination(folder, act)
+        path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        return path
+    monkeypatch.setattr(arb, "_ai_cfg", lambda _db: None)
+    monkeypatch.setattr(kad, "download_act", download)
+    first = arb.apply_arb_card(db, c, card, session=None)
+    second = arb.apply_arb_card(db, c, card, session=None)
+    assert calls == [doc]
+    rows = db.arb_acts(c["id"])
+    assert len(rows) == 1 and Path(rows[0]["saved_path"]).is_file() and rows[0]["saved_path"] != str(old)
+    assert any("восстановлен в папке дела" in x for x in first)
+    assert not any("восстановлен" in x for x in second)
