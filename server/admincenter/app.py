@@ -465,14 +465,15 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify({"error": "Некорректное уведомление."}), 400
-        if data.get("event") != "payment.succeeded":
-            return jsonify({"ok": True, "ignored": data.get("event") or "Событие не задано."})
+        event = data.get("event")
+        if event not in ("payment.succeeded", "refund.succeeded"):
+            return jsonify({"ok": True, "ignored": event or "Событие не задано."})
         shop_id = os.environ.get("YOOKASSA_SHOP_ID", "")
         secret_key = os.environ.get("YOOKASSA_SECRET_KEY", "")
         if not shop_id or not secret_key:
             return jsonify({"error": "Не настроены YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY."}), 503
         obj = data.get("object")
-        payment_id = obj.get("id") if isinstance(obj, dict) else None
+        payment_id = obj.get("payment_id" if event == "refund.succeeded" else "id") if isinstance(obj, dict) else None
         if not isinstance(payment_id, str) or not payment_id or len(payment_id) > 256:
             return jsonify({"error": "В уведомлении не указан id платежа."}), 400
         try:
@@ -482,6 +483,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
         if not isinstance(payment, dict):
             return jsonify({"error": "API ЮKassa вернул некорректный платёж."}), 502
         if payment.get("status") != "succeeded":
+            if event == "refund.succeeded":
+                return jsonify({"error": "Возврат ещё не подтверждён."}), 409
             return jsonify({"ok": True, "ignored": f"Статус платежа: {payment.get('status') or 'не задан'}."})
         if str(payment.get("id") or "") != str(payment_id):
             return jsonify({"error": "Идентификатор подтверждённого платежа не совпадает."}), 502
@@ -497,7 +500,17 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
             return jsonify({"error": "Платёж не связан с локальным заказом."}), 400
         st = store()
         try:
-            order = st.apply_order_payment(order_id, shop_id, payment, credit=True)
+            original = st.payment_order(order_id)
+            if not original:
+                raise ValueError("Заказ не найден.")
+            refunded = st.verified_refund_amount(payment, original)
+            if event == "refund.succeeded" and not refunded:
+                return jsonify({"error": "Возврат ещё не подтверждён."}), 409
+            order = st.observe_order_payment(order_id, shop_id, payment)
+            if refunded:
+                if event == "refund.succeeded":
+                    return jsonify({"ok": True, "refund_recorded": True})
+                return jsonify({"error": "Платёж уже возвращён."}), 400
         except (ValueError, TypeError, OverflowError) as ex:
             return jsonify({"error": str(ex)}), 400
         new_until = order["credited_until"]

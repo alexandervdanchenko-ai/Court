@@ -74,10 +74,24 @@ CREATE TABLE IF NOT EXISTS payment_orders (
     method_fingerprint TEXT NOT NULL DEFAULT '',
     provider_payment_id TEXT,
     credited_until TEXT,
+    provider_status TEXT,
+    refunded_amount TEXT NOT NULL DEFAULT '0.00',
+    observed_at TEXT,
+    reconcile_attempt_at TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(provider, provider_payment_id)
 );
 CREATE INDEX IF NOT EXISTS idx_orders_firm_mode_created ON payment_orders(firm_id,mode,created_at);
+CREATE TABLE IF NOT EXISTS payment_review_holds (
+    order_id TEXT PRIMARY KEY REFERENCES payment_orders(order_id),
+    firm_id INTEGER NOT NULL REFERENCES firms(id),
+    refunded_amount TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolution_note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_payment_review_firm ON payment_review_holds(firm_id,resolved_at);
 CREATE TABLE IF NOT EXISTS renew_payments (
     firm_id      INTEGER NOT NULL REFERENCES firms(id),
     period_end   TEXT NOT NULL,                 -- paid_until, для которого создан автоплатёж
@@ -143,6 +157,11 @@ def connect(path):
             ("auto_renew_disabled_at", "TEXT")):
         if name not in cols:
             conn.execute(f"ALTER TABLE firms ADD COLUMN {name} {definition}")
+    order_cols = {r[1] for r in conn.execute("PRAGMA table_info(payment_orders)")}
+    for name, definition in (("provider_status", "TEXT"), ("refunded_amount", "TEXT NOT NULL DEFAULT '0.00'"),
+                             ("observed_at", "TEXT"), ("reconcile_attempt_at", "TEXT")):
+        if name not in order_cols:
+            conn.execute(f"ALTER TABLE payment_orders ADD COLUMN {name} {definition}")
     # Старые фирмы получают ссылку при открытии базы; уже выданные токены не меняются.
     for row in conn.execute("SELECT id FROM firms WHERE pay_token IS NULL OR pay_token = ''").fetchall():
         conn.execute("UPDATE firms SET pay_token = ? WHERE id = ?", (_new_pay_token(conn), row[0]))
@@ -558,7 +577,60 @@ class Storage:
             self.conn.rollback()
             raise
 
-    def apply_order_payment(self, order_id, shop_id, payment, credit=False):
+    @staticmethod
+    def verified_refund_amount(payment, order):
+        value = payment.get("refunded_amount")
+        if value is None:
+            return Decimal("0.00")
+        try:
+            if not isinstance(value, dict) or value.get("currency") != order["currency"]:
+                raise ValueError("Некорректная валюта возврата.")
+            amount = Decimal(str(value.get("value")))
+            if (not amount.is_finite() or amount < 0 or amount > Decimal(order["amount"])
+                    or amount != amount.quantize(Decimal("0.01"))):
+                raise ValueError("Некорректная сумма возврата.")
+            return amount
+        except (InvalidOperation, TypeError):
+            raise ValueError("Некорректная сумма возврата.") from None
+
+    def payment_review_pending(self, firm_id):
+        return self.conn.execute(
+            "SELECT 1 FROM payment_review_holds WHERE firm_id=? AND resolved_at IS NULL LIMIT 1",
+            (firm_id,)).fetchone() is not None
+
+    def resolve_payment_review(self, order_id, note, now=None):
+        """Operator acknowledges a verified refund after determining entitlement.
+        Does not extend, shorten, or unblock a manually blocked subscription.
+        A larger subsequent refund reopens the hold.
+        """
+        if not isinstance(note, str) or not note.strip() or len(note) > 500:
+            raise ValueError("Требуется причина сверки возврата.")
+        cur = self.conn.execute(
+            "UPDATE payment_review_holds SET resolved_at=?, resolution_note=? WHERE order_id=? AND resolved_at IS NULL",
+            (_iso(now or _utcnow()), note.strip(), order_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def observe_order_payment(self, order_id, shop_id, payment):
+        """Trusted provider GET observation; credit once, or record cancellation/refund.
+        Caller must check that the fetched payment ID is exactly the requested one.
+        """
+        order = self.payment_order(order_id)
+        if not order or not isinstance(payment, dict):
+            raise ValueError("Заказ не найден.")
+        status = payment.get("status")
+        if status not in ("pending", "waiting_for_capture", "succeeded", "canceled"):
+            raise ValueError("Неизвестный статус платежа.")
+        if status == "succeeded" and payment.get("paid") is not True:
+            raise ValueError("Платёж не завершён.")
+        refunded = self.verified_refund_amount(payment, order)
+        if refunded and status != "succeeded":
+            raise ValueError("Возврат не соответствует статусу платежа.")
+        return self.apply_order_payment(order_id, shop_id, payment,
+                                        credit=status == "succeeded" and refunded == 0,
+                                        observe=True)
+
+    def apply_order_payment(self, order_id, shop_id, payment, credit=False, observe=False):
         """Проверка ответа провайдера и привязка ID/зачисление в одной транзакции.
         Вызывать только после HTTPS API с credentials данного магазина.
         """
@@ -590,16 +662,33 @@ class Storage:
             if other and other["order_id"] != order_id:
                 raise ValueError("Платёж уже связан с другим заказом.")
             self.conn.execute("UPDATE payment_orders SET provider_payment_id=? WHERE order_id=?", (pid, order_id))
+            if observe or credit:
+                current_refund = self.verified_refund_amount(payment, order)
+                previous_refund = Decimal(order["refunded_amount"] or "0.00")
+                if current_refund < previous_refund:
+                    raise ValueError("Устаревшие данные о возврате.")
+                provider_status = payment.get("status")
+                if ((order["credited_until"] and provider_status != "succeeded") or
+                        (order["provider_status"] in ("succeeded", "canceled") and provider_status != order["provider_status"])):
+                    raise ValueError("Противоречащий конечный статус платежа.")
+                moment = _iso(_utcnow())
+                self.conn.execute("UPDATE payment_orders SET provider_status=?,refunded_amount=?,observed_at=? WHERE order_id=?",
+                                  (provider_status, f"{current_refund:.2f}", moment, order_id))
+                if current_refund > previous_refund and order["credited_until"]:
+                    # Не вычитаем произвольные 30 дней: после платежа могли быть
+                    # ручные продления/другие платежи. Удержание до сверки
+                    # отдельно от ручной блокировки. Повтор события не открывает
+                    # уже разрешённое удержание.
+                    self.conn.execute(
+                        "INSERT INTO payment_review_holds(order_id,firm_id,refunded_amount,created_at,updated_at) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(order_id) DO UPDATE SET refunded_amount=excluded.refunded_amount,updated_at=excluded.updated_at,"
+                        "resolved_at=NULL,resolution_note=NULL",
+                        (order_id, order["firm_id"], f"{current_refund:.2f}", moment, moment))
             if credit:
                 if payment.get("status") != "succeeded" or payment.get("paid") is not True:
                     raise ValueError("Платёж не завершён.")
-                refunded = payment.get("refunded_amount")
-                if refunded is not None:
-                    try:
-                        if not isinstance(refunded, dict) or refunded.get("currency") != order["currency"] or Decimal(str(refunded.get("value"))) != 0:
-                            raise ValueError("Платёж уже возвращён.")
-                    except (InvalidOperation, TypeError):
-                        raise ValueError("Некорректные данные возврата.") from None
+                if current_refund or previous_refund:
+                    raise ValueError("Платёж уже возвращён.")
                 if not order["credited_until"]:
                     duplicate = self.conn.execute("SELECT 1 FROM payments WHERE provider=? AND ext_id=?",
                                                   ("yookassa", pid)).fetchone()

@@ -12,6 +12,7 @@ import requests
 from flask import jsonify, request
 
 from .storage import Storage, CheckoutRateLimit
+from .reconciliation import reconcile_known_order
 from .yookassa import YooKassaFetchError
 
 
@@ -74,6 +75,8 @@ def register_personal_checkout(app, service, payment_details):
                     return fail("Заказ недоступен.", 409)
                 if bool(order["save_method"]) != save_method:
                     return fail("Условия заказа уже зафиксированы.", 409)
+                if order["refunded_amount"] != "0.00" or order["provider_status"] == "canceled":
+                    return jsonify(order_view(order))
                 if order["credited_until"]:
                     return jsonify({"order_id": order_id, "state": "credited"})
                 if datetime.now(timezone.utc).replace(tzinfo=None) - Storage._parse(order["created_at"]) >= timedelta(hours=23):
@@ -118,9 +121,31 @@ def register_personal_checkout(app, service, payment_details):
         order = service.st.payment_order(order_id)
         if not order or order["firm_id"] != owner["firm_id"] or order["mode"] != "manual":
             return fail("Заказ недоступен.", 404)
-        return jsonify({"order_id": order_id, "state": "credited" if order["credited_until"] else "pending",
-                        "amount": order["amount"], "currency": order["currency"],
-                        "period_days": order["period_days"]})
+        return jsonify(order_view(order))
+
+    def order_view(order):
+        state = ("refunded" if order["refunded_amount"] != "0.00" else
+                 "credited" if order["credited_until"] else
+                 "canceled" if order["provider_status"] == "canceled" else "pending")
+        return {"order_id": order["order_id"], "state": state, "amount": order["amount"],
+                "currency": order["currency"], "period_days": order["period_days"],
+                "refunded_amount": order["refunded_amount"]}
+
+    @app.post("/api/account/checkout/<order_id>/reconcile")
+    def personal_checkout_reconcile(order_id):
+        owner = account()
+        if not owner:
+            return fail("Требуется вход.", 401)
+        order = service.st.payment_order(order_id)
+        if not order or order["firm_id"] != owner["firm_id"] or order["mode"] != "manual":
+            return fail("Заказ недоступен.", 404)
+        if not service._reserve("reconcile:account:" + str(owner["id"]), 6):
+            return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
+        try:
+            observed = reconcile_known_order(service.st, order, app.config["YOOKASSA_FETCH"])
+        except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
+            return fail("Не удалось сверить платёж. Повторите позже или обратитесь в поддержку.", 502)
+        return jsonify(order_view(observed))
 
     @app.get("/account/payment-return")
     def personal_payment_return():
