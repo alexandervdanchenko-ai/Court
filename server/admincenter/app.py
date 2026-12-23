@@ -256,6 +256,7 @@ def _sanitize(text, limit):
 
 def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=None,
                yookassa_create=None, public_base_url=None):
+    KEYS.validate_startup()
     app = Flask(__name__)
     app.config["STORE"] = Storage(db_path)
     app.config["WEBHOOK_SECRET"] = (webhook_secret if webhook_secret is not None

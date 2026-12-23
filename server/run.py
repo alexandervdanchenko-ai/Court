@@ -8,6 +8,8 @@ import os
 
 from admincenter import create_app
 
+os.environ.setdefault("COURTMON_LICENSE_MODE", "development" if __name__ == "__main__" else "production")
+
 DB_PATH = os.environ.get("ADMINCENTER_DB", "admincenter.db")
 
 # объект WSGI для gunicorn: gunicorn "run:app"
@@ -17,4 +19,6 @@ app = create_app(DB_PATH)
 if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8000"))
+    if os.environ["COURTMON_LICENSE_MODE"].strip().lower() != "development" or host not in ("127.0.0.1", "::1", "localhost"):
+        raise SystemExit("Встроенный сервер разрешён только для локальной разработки.")
     app.run(host=host, port=port)

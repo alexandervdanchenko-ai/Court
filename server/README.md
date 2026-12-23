@@ -204,7 +204,7 @@ python admin_tool.py installs 1
 python admin_tool.py primary 1 phone-p --backup pc-b1,pc-b2 --worker worker-1
 python admin_tool.py primary-clear 1  # снять primary и весь резерв; повтор безопасен
 python admin_tool.py logs --firm-id 1
-python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для генератора конфигурации клиента
+COURTMON_LICENSE_MODE=production LICENSE_PRIVATE_KEY="$PWD/keys/ed25519_private.pem" python admin_tool.py pubkey > ../courtmon_pubkey.pem   # открытый ключ для генератора конфигурации клиента
 python admin_tool.py sign-webhook '{"firm_id":1,"ext_id":"p1","amount":"1990.00"}' --secret <секрет>
 ```
 
@@ -275,8 +275,7 @@ python admin_tool.py pubkey > ../courtmon_pubkey.pem
 cd ..
 ```
 
-Путь к закрытому ключу на сервере задаётся переменной `LICENSE_PRIVATE_KEY` или файлом
-`keys/ed25519_private.pem`. В клиент передаётся только ОТКРЫТЫЙ ключ. Из корня репозитория непосредственно перед
+В production путь к закрытому ключу задаётся явно переменной `LICENSE_PRIVATE_KEY`. В локальной разработке допустим файловый fallback; ошибочный явно указанный путь не скрывается dev-ключом. В клиент передаётся только ОТКРЫТЫЙ ключ. Из корня репозитория непосредственно перед
 обычной командой PyInstaller создайте игнорируемый `courtmon/_build.py`:
 
 ```
@@ -304,7 +303,7 @@ python tools/packaging/generate_build_config.py --commercial \
 
 ## Развёртывание на VPS в России (когда сервер появится)
 
-Сервис - обычное WSGI-приложение; разворачивается за gunicorn и nginx с TLS.
+Сервис разворачивается за gunicorn и nginx с TLS. Импорт `run:app` по умолчанию использует production: обязательный явно заданный закрытый ключ Ed25519, запрет dev-ключа, права файла не шире 0600. Ошибка ключа останавливает запуск; fallback на известный dev-ключ запрещён. `python run.py` допускается только для локальной разработки. Для прямого вызова factory `create_app` в production обязательно задайте `COURTMON_LICENSE_MODE=production`.
 
 1. Подготовка:
 
@@ -333,6 +332,7 @@ Environment=WEBHOOK_SECRET=<общий секрет с платёжным сер
 Environment=YOOKASSA_SHOP_ID=<идентификатор магазина ЮKassa>
 Environment=YOOKASSA_SECRET_KEY=<секретный ключ API ЮKassa>
 Environment=PUBLIC_BASE_URL=https://license.example.ru
+Environment=COURTMON_LICENSE_MODE=production
 Environment=LICENSE_PRIVATE_KEY=/opt/courtlic/keys/ed25519_private.pem
 ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
 Restart=always
