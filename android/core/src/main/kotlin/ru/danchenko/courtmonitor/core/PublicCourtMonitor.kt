@@ -192,6 +192,11 @@ object PublicCourtMonitor {
     fun check(case:PersonalReaderCase,previous:PublicCourtObservation?=null,
               transport:PublicCourtTransport=DirectPublicCourtTransport,
               now:Long=System.currentTimeMillis()/1000):PublicCourtResult {
+        if(KadManualAdapter.manualLink(case)!=null) {
+            // No direct request to KAD. Expose manual requirement even when explicitly asked.
+            val old=previous?.takeIf{it.caseRef==case.caseRef&&it.publicUrl==case.publicUrl&&it.uid==case.uid}
+            return PublicCourtResult(PublicCourtStatus.MANUAL_REQUIRED,old)
+        }
         if(VsrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)return VsrfPublicAdapter.check(case,transport,previous,now)
         if(SudrfPublicAdapter.canonicalUrl(case.publicUrl)!=null)
             return SudrfPublicAdapter.check(case,SudrfPublicAdapter.verifiedCourtZone(case),transport,previous,now)
