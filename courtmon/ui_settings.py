@@ -735,6 +735,10 @@ class SettingsTab(QWidget):
         self._build_blocks_page()
         self._build_notify_page()
         self._build_license_page()
+        if LIC.COMMERCIAL_BUILD:
+            from .ui_settings_extras import AppDownloadsGroup, InformationGroup
+            self._pages["look"].addWidget(AppDownloadsGroup())
+            self._pages["look"].addWidget(InformationGroup(self.db))
 
         for pl in self._pages.values():
             pl.addStretch()

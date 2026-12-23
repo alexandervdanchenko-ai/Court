@@ -44,7 +44,22 @@ _TEMPLATE = """<!doctype html>
 <option value="nonpayment">Неоплата</option><option value="owner_decision">Решение владельца</option></select>
 <label for="days">Количество дней (1–365)</label><input id="days" type="number" min="1" max="365" value="30">
 <button id="extend" type="button">Продлить</button><button id="block" type="button">Изменить статус</button></div>
-<h3>Сессии Windows</h3><ul id="permits"></ul>
+<h3>Устройства и доступ</h3>
+<div class="staff-device-grid" aria-label="Типы устройств">
+  <section class="staff-device-card" aria-labelledby="device-desktop-title">
+    <h4 id="device-desktop-title">Компьютер · 1 место</h4>
+    <p id="device-desktop-state" class="device-state" aria-live="polite">Состояние не проверено</p>
+    <p id="device-desktop-until"></p>
+    <p class="device-note">Подписанное разрешение не подтверждает, что компьютер сейчас в сети. Перенос выполняется из аккаунта пользователя; удалённый отзыв отдельного ПК здесь недоступен.</p>
+  </section>
+  <section class="staff-device-card" aria-labelledby="device-mobile-title">
+    <h4 id="device-mobile-title">Телефоны · отдельный доступ</h4>
+    <p id="device-mobile-state" class="device-state" aria-live="polite">Локальные устройства не отображаются на сервере</p>
+    <p class="device-note">Телефон не занимает место компьютера. Локальное управление доверенными устройствами предусмотрено на сопряжённом компьютере. Удалённый отзыв телефона в этой панели пока не реализован.</p>
+  </section>
+</div>
+<p id="device-access-checked" class="device-note"></p>
+<details class="staff-device-history"><summary>История разрешений Windows</summary><ul id="permits"></ul></details>
 <h3>Платежи</h3><ul id="payments"></ul>
 <h3>Отчёты об ошибках</h3><div id="reports"></div></div></section>
 </div>

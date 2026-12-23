@@ -255,6 +255,38 @@ class Staff:
             "SELECT p.lease_until,p.released_at,s.revoked_at,s.expires_at FROM account_sessions s "
             "JOIN desktop_permits p ON p.token_hash=s.token_hash WHERE s.account_id=? "
             "ORDER BY s.expires_at DESC LIMIT 10",(account_id,)).fetchall()]
+        # Aggregate all outstanding signed permits, not just the ten history rows.
+        # This is permission state (not online presence). No device identifiers
+        # or LAN connection metadata are collected or returned.
+        now=self.now()
+        leases=self.db.execute(
+            "SELECT MAX(p.lease_until) AS outstanding, "
+            "MAX(CASE WHEN s.revoked_at IS NULL AND s.expires_at>? "
+            "THEN p.lease_until END) AS current FROM account_sessions s "
+            "JOIN desktop_permits p ON p.token_hash=s.token_hash "
+            "WHERE s.account_id=? AND s.kind='desktop' AND p.released_at IS NULL "
+            "AND p.lease_until>?",(now,account_id,now)).fetchone()
+        paid=self.accounts.st._parse(row["paid_until"])
+        if row["status"]!="active":
+            lease_state="blocked"
+        elif view["payment_review"]:
+            lease_state="review"
+        elif not paid or int(paid.replace(tzinfo=timezone.utc).timestamp())<=now:
+            lease_state="inactive"
+        elif leases["current"] is not None:
+            lease_state="issued"
+        elif leases["outstanding"] is not None:
+            lease_state="previous_session"
+        else:
+            lease_state="awaiting_desktop"
+        view["device_access"]={
+            "checked_at":now,
+            "desktop":{"state":lease_state,
+                       "lease_until":leases["current"] or leases["outstanding"]},
+            # Future LAN grants are local to trusted peers. The staff dashboard
+            # is not an authoritative registry of them and has no revoke route.
+            "mobile":{"visibility":"local_only","remote_revoke":False},
+        }
         view["orders"]=[dict(r) for r in self.db.execute(
             "SELECT amount,currency,period_days,mode,provider_status,credited_until,refunded_amount,created_at "
             "FROM payment_orders WHERE firm_id=? ORDER BY created_at DESC LIMIT 50",(row["firm_id"],)).fetchall()]

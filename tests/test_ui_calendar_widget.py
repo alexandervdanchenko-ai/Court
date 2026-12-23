@@ -72,6 +72,17 @@ class WidgetTests(unittest.TestCase):
         self.widget.show()
         self.app.processEvents()
 
+    def test_actual_controller_collapse(self):
+        self.show_widget()
+        before=self.collect.call_count
+        self.widget.set_collapsed(True);self.app.processEvents()
+        self.tab.mark_dirty();self.app.processEvents()
+        self.assertEqual(self.collect.call_count,before)
+        self.assertFalse(self.tab._widget_active)
+        self.widget.set_collapsed(False);self.app.processEvents()
+        self.assertEqual(self.collect.call_count,before+1)
+        self.assertIn("court:hearing-1",self.widget._items)
+
     def test_widget_only_lazy_shared_no_second_monitor(self):
         self.assertIsNone(self.tab.store)
         self.assertIsNone(self.tab.view)

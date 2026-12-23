@@ -20,13 +20,23 @@ def _open_editor(w, allowed):
                and item.isVisible() for item in QApplication.topLevelWidgets())
 
 
+def automatic_install_enabled(w):
+    """Read the saved preference, not a stale result or staged form value."""
+    try:
+        return w is not None and w.db.get_setting("auto_install", "1") == "1"
+    except Exception:
+        # Unreadable settings cannot authorize an automatic transition.
+        return False
+
+
 class Switch(QObject):
     done = Signal(str, bool)
 
-    def __init__(self, w, token, action, callback, allowed=None, launch=None):
+    def __init__(self, w, token, action, callback, allowed=None, launch=None, automatic=False):
         super().__init__(w)
         self.w, self.token, self.action, self.callback, self.allowed = w, token, action, callback, allowed
         self.launch = launch or updater.launch_new
+        self.automatic = automatic
         self.deadline = time.monotonic() + 45
         self.worker_started = False
         self.done.connect(self._finish, Qt.QueuedConnection)
@@ -59,6 +69,10 @@ class Switch(QObject):
             if time.monotonic() >= self.deadline:
                 self.timer.stop()
                 self._finish("Завершите фоновые операции. Переключение не выполнено.", False)
+            return
+        if self.automatic and not automatic_install_enabled(self.w):
+            self.timer.stop()
+            self._finish("Автоматическая установка отключена. Обновление не применено.", False)
             return
         try:
             maintenance.require(self.w.db.path, self.token)
@@ -119,6 +133,8 @@ class Switch(QObject):
 
 def begin(w, action, callback, *, allowed=None, automatic=False, launch=None):
     """Returns False if unsafe to start. Caller may retry after edits/operations finish."""
+    if automatic and not automatic_install_enabled(w):
+        return False
     if w is None or getattr(w, "_commercial_switch", None) is not None or not updater.commercial_current_matches():
         return False
     from . import ui_jobs
@@ -143,7 +159,7 @@ def begin(w, action, callback, *, allowed=None, automatic=False, launch=None):
             pass
         return False
     try:
-        w._commercial_switch = Switch(w, token, action, callback, allowed, launch)
+        w._commercial_switch = Switch(w, token, action, callback, allowed, launch, automatic)
     except Exception:
         try:
             maintenance.release(w.db, token)

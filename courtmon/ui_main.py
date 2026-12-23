@@ -2484,6 +2484,9 @@ class MainWindow(QMainWindow):
 
     def _update_found(self, info):
         from .service import setting
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD and setting(self.db, "auto_update") != "1":
+            return     # saved setting changed while a background request was in flight
         if setting(self.db, "auto_install") == "1" and not getattr(self, "_auto_updating", False):
             return self._auto_update(info)
         self._notify_update(info)
@@ -2594,7 +2597,10 @@ class MainWindow(QMainWindow):
         иначе повтор через минуту — несохранённый ввод не теряется."""
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
-        info, path = self._ready_update
+        ready = getattr(self, "_ready_update", None)
+        if ready is None:
+            return
+        info, path = ready
         from .ui_windows import open_windows
         editing = [w for w in open_windows() if type(w).__name__ in ("CaseDialog", "MoneyItemDialog", "ReceiptDialog",
                                                                      "WritDialog", "DeadlineDialog", "LetterDialog",
@@ -2603,7 +2609,15 @@ class MainWindow(QMainWindow):
         from .build_config import COMMERCIAL_BUILD
         if COMMERCIAL_BUILD:
             from . import updater
-            from .ui_maintenance import begin
+            from .ui_maintenance import automatic_install_enabled, begin
+            if not automatic_install_enabled(self):
+                # A downloaded signed package is not permission to install
+                # after the user switched automatic installation off.
+                self._ready_update = None
+                self._auto_updating = False
+                self._upd("Автоматическая установка отключена. Обновление можно установить вручную.")
+                self._notify_update(info)
+                return
             if begin(self, lambda token: updater.install_and_restart(path, launch=False, maintenance_token=token),
                      lambda error: self._auto_installed(info, error), automatic=True):
                 self._upd(f"Подготавливается безопасное обновление {info['version']}…")

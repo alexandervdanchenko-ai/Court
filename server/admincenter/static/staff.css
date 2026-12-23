@@ -2,3 +2,17 @@
 @media(max-width:800px){.staff-grid{grid-template-columns:1fr}.staff-shell{padding:16px}.staff-header{flex-wrap:wrap}}
 
 #recent-payments{list-style:none;padding:0;margin:12px 0}#recent-payments li{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}#recent-payments li p{margin:5px 0}#recent-payments li button{margin:4px 0 0}
+
+/* Compact device widgets, same light administrative design. */
+.staff-device-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.staff-device-card{min-width:0;background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;overflow-wrap:anywhere}
+.staff-device-card h4{font-size:15px;margin:0 0 10px;color:var(--ink)}
+.staff-device-card p{margin:7px 0;line-height:1.4}
+.staff-device-card .device-state{font-weight:600;color:var(--accent)}
+.staff-device-card .device-state[data-state="previous_session"],.staff-device-card .device-state[data-state="review"]{color:#895500}
+.staff-device-card .device-state[data-state="blocked"],.staff-device-card .device-state[data-state="inactive"]{color:#8a293b}
+.device-note{font-size:13px;line-height:1.5;color:var(--ink);opacity:.82}
+.staff-device-history{margin:12px 0;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.staff-device-history summary{cursor:pointer;font-weight:600}
+.staff-device-history ul{padding-left:20px;margin-bottom:0}
+@media(max-width:1050px){.staff-device-grid{grid-template-columns:1fr}}

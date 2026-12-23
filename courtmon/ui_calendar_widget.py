@@ -18,16 +18,17 @@ from .calendar_local import CalendarAccessError
 
 GEOMETRY_KEY="calendar_widget_geometry"
 TOP_KEY="calendar_widget_on_top"
+COLLAPSED_KEY="calendar_widget_collapsed"
 
 
-def clamp_geometry(saved,areas):
+def clamp_geometry(saved,areas,*,minimum=(310,340),fallback=(390,470)):
     """Clamp to an available screen, including negative multi-monitor origins."""
     areas=[QRect(a) for a in areas if a.isValid() and a.width()>0 and a.height()>0]
     if not areas:
-        return QRect(20,20,390,470)
+        return QRect(20,20,*fallback)
     if not isinstance(saved,QRect) or not saved.isValid():
         a=areas[0]
-        saved=QRect(a.right()-400,a.top()+45,390,470)
+        saved=QRect(a.right()-fallback[0]-10,a.top()+45,*fallback)
     def overlap(a):
         rect=a.intersected(saved)
         return rect.width()*rect.height() if rect.isValid() else 0
@@ -36,8 +37,8 @@ def clamp_geometry(saved,areas):
     # retain as much visible content as possible; layout can still scroll.
     if a.width()>50 and a.height()>70:
         a=a.adjusted(8,30,-8,-8)
-    width=min(max(310,saved.width()),a.width())
-    height=min(max(340,saved.height()),a.height())
+    width=min(max(minimum[0],saved.width()),a.width())
+    height=min(max(minimum[1],saved.height()),a.height())
     x=max(a.left(),min(saved.x(),a.right()-width+1))
     y=max(a.top(),min(saved.y(),a.bottom()-height+1))
     return QRect(x,y,width,height)
@@ -84,6 +85,8 @@ class DesktopCalendarWidget(QWidget):
         self._changing_flags=False
         self._closing=False
         self._invalidating=False
+        self._collapsed=False
+        self._expanded_size=None
         self.setWindowTitle("CourtMonitor · Календарь")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating,True)
         self.setObjectName("desktopCalendar")
@@ -104,7 +107,9 @@ class DesktopCalendarWidget(QWidget):
         self.period=QLabel();self.period.setObjectName("monthTitle")
         self.period.setTextFormat(Qt.TextFormat.PlainText)
         self.now=QPushButton("Сегодня")
-        top.addWidget(self.prev);top.addWidget(self.period,1);top.addWidget(self.next);top.addWidget(self.now)
+        self.collapse=QPushButton("Свернуть")
+        self.collapse.setAccessibleName("Свернуть или развернуть виджет календаря")
+        top.addWidget(self.prev);top.addWidget(self.period,1);top.addWidget(self.next);top.addWidget(self.now);top.addWidget(self.collapse)
         root.addLayout(top)
         self.grid=QTableWidget(6,7)
         self.grid.setAccessibleName("Компактный календарь месяца")
@@ -126,13 +131,14 @@ class DesktopCalendarWidget(QWidget):
         self.more=QLabel("")
         self.more.setTextFormat(Qt.TextFormat.PlainText)
         self.more.setWordWrap(True);self.more.hide();root.addWidget(self.more)
-        actions=QHBoxLayout()
+        self.actions_box=QWidget()
+        actions=QHBoxLayout(self.actions_box);actions.setContentsMargins(0,0,0,0)
         self.open=QPushButton("Календарь")
         self.case=QPushButton("Карточка")
         self.case.setEnabled(False)
         self.hide_button=QPushButton("Скрыть")
         actions.addWidget(self.open);actions.addWidget(self.case);actions.addWidget(self.hide_button)
-        root.addLayout(actions)
+        root.addWidget(self.actions_box)
         self.pin=QCheckBox("Поверх окон")
         self.pin.setChecked(db.get_setting(TOP_KEY,"0")=="1")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.pin.isChecked())
@@ -150,12 +156,14 @@ class DesktopCalendarWidget(QWidget):
         self.case.clicked.connect(self._open_selected)
         self.hide_button.clicked.connect(self.hide)
         self.pin.toggled.connect(self._pin)
+        self.collapse.clicked.connect(lambda:self.set_collapsed(not self._collapsed))
         controller.snapshotChanged.connect(self.refresh)
         controller.statusChanged.connect(self._status_update)
         controller.accessInvalidated.connect(self.invalidate)
         app=QGuiApplication.instance()
         if app:app.screenRemoved.connect(self._screen_changed)
         self.setGeometry(clamp_geometry(_saved_rect(db),_screen_areas()))
+        if db.get_setting(COLLAPSED_KEY,"0")=="1":self.set_collapsed(True,persist=False)
 
     @property
     def today(self):
@@ -164,21 +172,62 @@ class DesktopCalendarWidget(QWidget):
     def _active(self):
         return self.isVisible() and not self.isMinimized() and not self._closing
 
+    def _projection_active(self):
+        return self._active() and not self._collapsed
+
     def _status_update(self,text):
-        if self._active():self.status.setText(text)
+        if self._projection_active():self.status.setText(text)
 
     def _screen_changed(self,*_):
         if self._active():self._clamp()
 
     def _clamp(self):
-        rect=clamp_geometry(self.geometry(),_screen_areas())
+        if self._collapsed:
+            size=self.sizeHint()
+            rect=clamp_geometry(QRect(self.x(),self.y(),max(280,size.width()),size.height()),_screen_areas(),
+                                minimum=(max(280,size.width()),size.height()),fallback=(300,size.height()))
+        else:
+            rect=clamp_geometry(self.geometry(),_screen_areas())
         if rect!=self.geometry():self.setGeometry(rect)
 
     def _save_geometry(self):
         if self.isMinimized():return
         g=self.geometry()
-        try:self.db.set_setting(GEOMETRY_KEY,json.dumps([g.x(),g.y(),g.width(),g.height()]))
+        size=self._expanded_size if self._collapsed and self._expanded_size is not None else g.size()
+        try:self.db.set_setting(GEOMETRY_KEY,json.dumps([g.x(),g.y(),size.width(),size.height()]))
         except Exception:pass
+
+    def set_collapsed(self,collapsed,*,persist=True):
+        """Compact independent header; no calendar polling while collapsed."""
+        if type(collapsed) is not bool or self._collapsed==collapsed:return
+        if collapsed:self._expanded_size=self.size()
+        self._collapsed=collapsed
+        for child in (self.prev,self.next,self.now,self.grid,self.agenda_title,self.agenda,
+                      self.actions_box,self.pin,self.status):
+            child.setVisible(not collapsed)
+        self.more.hide()
+        self.collapse.setText("Развернуть" if collapsed else "Свернуть")
+        if collapsed:
+            # No stale personal/court fields remain in hidden widget controls.
+            self._items={}
+            self.grid.blockSignals(True);self.grid.clearContents();self.grid.blockSignals(False)
+            self.agenda.clear()
+            self.more.clear();self.agenda_title.setText("Ближайшие события")
+            self.status.clear()
+            self.case.setEnabled(False)
+            self.period.setText("Календарь · "+self.today.strftime("%d.%m"))
+        self.layout().invalidate();self.layout().activate()
+        if collapsed:
+            self._clamp()
+        else:
+            if self._expanded_size is not None:self.resize(self._expanded_size)
+            self._clamp()
+        if persist:
+            try:self.db.set_setting(COLLAPSED_KEY,"1" if collapsed else "0")
+            except Exception:pass
+        # Existing controller coalesces marks while inactive and requests one
+        # fresh projection on expand. No second timer or service is introduced.
+        self.controller.set_widget_active(self._projection_active())
 
     def _pin(self,on):
         try:self.db.set_setting(TOP_KEY,"1" if on else "0")
@@ -198,7 +247,8 @@ class DesktopCalendarWidget(QWidget):
         if self._changing_flags:return
         self._clamp()
         self.visibilityChanged.emit(True)
-        self.controller.set_widget_active(not self.isMinimized())
+        if self._collapsed:self.period.setText("Календарь · "+self.today.strftime("%d.%m"))
+        self.controller.set_widget_active(self._projection_active())
 
     def hideEvent(self,event):
         super().hideEvent(event)
@@ -211,8 +261,7 @@ class DesktopCalendarWidget(QWidget):
     def changeEvent(self,event):
         super().changeEvent(event)
         if event.type()==QEvent.Type.WindowStateChange and not self._changing_flags:
-            active=self._active()
-            self.controller.set_widget_active(active)
+            self.controller.set_widget_active(self._projection_active())
 
     def closeEvent(self,event):
         if self._closing:
@@ -260,7 +309,7 @@ class DesktopCalendarWidget(QWidget):
         return first,first+timedelta(days=41)
 
     def refresh(self):
-        if not self._active() or self._rendering:return
+        if not self._projection_active() or self._rendering:return
         try:
             first,last=self._range()
             result=self.controller.widget_projection(first,max(last,self.anchor+timedelta(days=6)),self.today)
@@ -346,7 +395,7 @@ class DesktopCalendarWidget(QWidget):
         self.case.setEnabled(bool(item and item.source=="court" and item.case_ref))
 
     def _open_selected(self):
-        if not self._active():return
+        if not self._projection_active():return
         item=self._item()
         if item and item.source=="court" and item.case_ref:
             if not self.controller.open_court_ref(item.case_ref):
