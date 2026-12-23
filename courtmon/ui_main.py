@@ -363,8 +363,27 @@ class CasesTab(QWidget):
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
             if theme.is_branded():
-                hidden = self.db.get_setting("pane_hidden") == "1"
+                compact_actions = theme.current() == "fluent_light"
+                preference = self.db.get_setting("pane_hidden")
+                hidden = preference == "1" or (compact_actions and preference != "0")
                 pane.frame.setVisible(not hidden)
+                if compact_actions:
+                    from PySide6.QtWidgets import QMenu, QToolButton
+                    more = QToolButton(tb)
+                    more.setText("Действия")
+                    more.setAccessibleName("Дополнительные действия с делами")
+                    more.setToolTip("Все дополнительные действия без боковой панели")
+                    more.setPopupMode(QToolButton.InstantPopup)
+                    more.setFocusPolicy(Qt.StrongFocus)
+                    actions = QMenu(more)
+                    for existing in tb2.actions():
+                        if existing.isVisible():
+                            actions.addAction(existing)
+                    if blocks.block_enabled(db, "ai"):
+                        actions.addAction(icons.icon("ai"), "Документ по делу (ИИ)", self.ai_document)
+                    more.setMenu(actions)
+                    self.more_actions = more
+                    tb.insertWidget(tb.actions()[0], more)
                 tg = QAction(icons.icon("pane_show" if hidden else "pane_hide"), "", self)
                 tg.setToolTip("Показать или скрыть боковую панель действий")
                 tg.triggered.connect(lambda: self._toggle_pane(tg))
@@ -2030,7 +2049,13 @@ class MainWindow(QMainWindow):
         self.svc.gas_status.connect(lambda t: self._remember("gas", t))
         self.svc.mos_status.connect(lambda t: self._remember("mos", t))
         self.svc.phonebook_status.connect(lambda t: self._remember("phonebook", t))
-        self.tabs = QTabWidget()
+        from . import theme
+        compact_nav = theme.current() == "fluent_light"
+        if compact_nav:
+            from .ui_compact_navigation import CompactTabs
+            self.tabs = CompactTabs()
+        else:
+            self.tabs = QTabWidget()
         self.cases_tab = CasesTab(db, self.svc)
         self.changes_tab = ChangesTab(db)
         self.tabs.addTab(self.cases_tab, "Дела")
@@ -2058,7 +2083,8 @@ class MainWindow(QMainWindow):
             self.b_personal_cabinet = QPushButton("Личный кабинет")
             self.b_personal_cabinet.setToolTip("Открыть личный кабинет CourtMonitor внутри программы")
             self.b_personal_cabinet.clicked.connect(self.open_personal_cabinet)
-            self.tabs.setCornerWidget(self.b_personal_cabinet, Qt.TopRightCorner)
+            if not compact_nav:
+                self.tabs.setCornerWidget(self.b_personal_cabinet, Qt.TopRightCorner)
         # Existing Alt+ indexes remain unchanged. No calendar module/DB until opened.
         self._lazy_tabs["calendar"] = LazyTab(self._make_calendar_tab)
         self.tabs.addTab(self._lazy_tabs["calendar"], "Календарь")
@@ -2086,7 +2112,13 @@ class MainWindow(QMainWindow):
         if brand:
             self.tabs.setDocumentMode(True)
             central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
-            cl.addWidget(self._brand_bar()); cl.addWidget(self.tabs)
+            cl.addWidget(self._brand_bar())
+            if compact_nav:
+                from .ui_compact_navigation import CompactNavigation
+                self.navigation = CompactNavigation(self.tabs, getattr(self, "b_personal_cabinet", None))
+                cl.addWidget(self.navigation, 1)
+            else:
+                cl.addWidget(self.tabs, 1)
             self.setCentralWidget(central)
             self.cases_tab.on_stats = self._show_stats
             self.cases_tab.refresh()
