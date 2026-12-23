@@ -204,20 +204,86 @@ def load_v4(db):
     _V4.clear(); _V4.update(_v4_store(db))
 
 
-def uid_candidates(session, court, uid, kart):
-    """Карточки дел с данным УИД на сайте суда (без капчи): переход по УИД, а для кассационных
-    судов с проверенной картотекой — поиск по УИД через форму (капчи там нет)."""
+# Общий предел ожидания адресной проверки, а не количества дел или судов.
+INSTANCE_SEARCH_TIME_BUDGET = 180.0
+INSTANCE_SEARCH_TIMEOUT_NOTE = (
+    "Истекло время адресной проверки: часть карточек источника не проверена. "
+    "Найденные карточки сохранены в результатах."
+)
+
+
+def _instance_search_expired(deadline, notes, source):
+    if deadline is None or time.monotonic() < deadline:
+        return False
+    message = f"{source}: {INSTANCE_SEARCH_TIMEOUT_NOTE}"
+    if notes is not None and message not in notes:
+        notes.append(message)
+    return True
+
+
+def _same_court_card_url(court, url):
+    try:
+        p = urlparse(url)
+        origin = urlparse(court["url"])
+        actual_host = p.hostname or ""
+        origin_host = origin.hostname or ""
+        # Alias v4 допустим только внутри доменной зоны sudrf.ru (не test--sudrf.ru).
+        same_host = actual_host == origin_host or (
+            actual_host.endswith(".sudrf.ru") and origin_host.endswith(".sudrf.ru") and
+            actual_host.replace("--", ".").removeprefix("www.") ==
+            origin_host.replace("--", ".").removeprefix("www."))
+        return (p.scheme in ("http", "https") and bool(actual_host) and same_host and
+                p.username is None and p.password is None and
+                p.port in (None, 80, 443) and p.path == "/modules.php" and
+                sudrf.is_card_url(url))
+    except ValueError:
+        return False
+
+
+def uid_candidates(session, court, uid, kart, *, notes=None, deadline=None, first_match=False):
+    """Карточки с данным УИД: все возвращённые адреса и здания, без искусственного среза результатов."""
     uid = K.normalize_uid(uid)
+    out, seen = [], set()
+
+    def report(ex):
+        if notes is None:
+            raise ex
+        notes.append(f"{court['name']}: {ex}")
+
+    def check_rows(rows, fetch):
+        for row in rows:
+            if _instance_search_expired(deadline, notes, court["name"]):
+                break
+            if row.url in seen:
+                continue
+            seen.add(row.url)
+            if not _same_court_card_url(court, row.url):
+                report(sudrf.SudrfError("Пропущена ссылка вне карточек проверяемого суда."))
+                continue
+            try:
+                card = fetch(row.url)
+            except sudrf.SudrfError as ex:
+                report(ex)
+                continue
+            if K.normalize_uid(card.uid) == uid:
+                out.append((row.url, card))
+                if first_match:
+                    break
+
     v4 = v4_servers(court)
     if v4:
-        out = []
         for srv in v4:
+            if _instance_search_expired(deadline, notes, court["name"]):
+                break
             url = sudrf.v4_uid_url(court["url"], uid, srv)
-            for row in sudrf.parse_search(session.get(url), url)[:6]:
-                card = sudrf.fetch_card(session, row.url)
-                if K.normalize_uid(card.uid) == uid and row.url not in [u for u, _c in out]:
-                    out.append((row.url, card))
-            if out:
+            try:
+                rows = sudrf.parse_search(session.get(url), url)
+            except sudrf.SudrfError as ex:
+                report(ex)
+                continue
+            check_rows(rows, lambda card_url: sudrf.fetch_card(session, card_url))
+            # При обычном открытии одной карточки УИД сохраняем прежний быстрый переход.
+            if out and first_match:
                 break
         return out
     vnkod = court["vnkod"] or sudrf.KNOWN_VNKOD.get(urlparse(sudrf.base_url(court["url"])).netloc.lower().replace("--", "."))
@@ -229,17 +295,15 @@ def uid_candidates(session, court, uid, kart):
         url = sudrf.search_url(court["url"], kart, uid=uid)
     else:
         return []
+    if _instance_search_expired(deadline, notes, court["name"]):
+        return out
     html = session.get(url)
     try:
         card = sudrf.parse_card(html, url)
         return [(url, card)] if K.normalize_uid(card.uid) == uid else []
     except sudrf.SudrfError:
         pass
-    out = []
-    for row in sudrf.parse_search(html, url)[:6]:
-        card = sudrf.parse_card(session.get(row.url), row.url)
-        if K.normalize_uid(card.uid) == uid:
-            out.append((row.url, card))
+    check_rows(sudrf.parse_search(html, url), lambda card_url: sudrf.parse_card(session.get(card_url), card_url))
     return out
 
 
@@ -252,7 +316,7 @@ def resolve_card_url(session, db, c):
     if c["uid"] and court and court["url"]:
         kart = K.for_case(db, c["category"], court["level"])
         if kart:
-            found = uid_candidates(session, court, c["uid"], kart)
+            found = uid_candidates(session, court, c["uid"], kart, first_match=True)
             if found:
                 return found[0][0]
     raise NeedsCaptcha()
@@ -282,18 +346,37 @@ def _same_lower(card, fi_court, fi_number):
     return bool(numbers(num) & numbers(fi_number)) and (not court or not fi_court or court_stem(court) == court_stem(fi_court))
 
 
-def _search_by_lower(session, court, kart, fi_court, fi_number):
-    """Поиск в вышестоящем суде по номеру дела первой инстанции — только там, где сайт не требует капчи."""
+def _search_by_lower(session, court, kart, fi_court, fi_number, *, notes=None, deadline=None):
+    """Поиск по номеру дела первой инстанции только без капчи; отбор всех подтверждённых строк."""
+    if _instance_search_expired(deadline, notes, court["name"]):
+        return []
     form = session.get(sudrf.search_form_url(court["url"], kart))
     png, _ = sudrf.extract_captcha(form)
     if png:
         return None      # нужна капча — автоматически не ищем
+    if _instance_search_expired(deadline, notes, court["name"]):
+        return []
     kart = sudrf.complete_kartoteka(session, court["url"], kart)
     num = fi_number.split("~")[0].split("(")[0].strip()
     url = sudrf.search_url(court["url"], kart, number_i=num)
-    out = []
-    for row in sudrf.parse_search(session.get(url), url)[:8]:
-        card = sudrf.parse_card(session.get(row.url), row.url)
+    out, seen = [], set()
+    if _instance_search_expired(deadline, notes, court["name"]):
+        return out
+    for row in sudrf.parse_search(session.get(url), url):
+        if _instance_search_expired(deadline, notes, court["name"]):
+            break
+        if row.url in seen:
+            continue
+        seen.add(row.url)
+        try:
+            if not _same_court_card_url(court, row.url):
+                raise sudrf.SudrfError("Пропущена ссылка вне карточек проверяемого суда.")
+            card = sudrf.parse_card(session.get(row.url), row.url)
+        except sudrf.SudrfError as ex:
+            if notes is None:
+                raise
+            notes.append(f"{court['name']}: {ex}")
+            continue
         if _same_lower(card, fi_court, fi_number):
             out.append((row.url, card))
     return out
@@ -394,7 +477,8 @@ def find_all_instances(session, db, c):
 
     if any(_mos_link_key(x["url"]) for x in chain):
         try:
-            for court, url, card in mos_linked(session, db, c, known, notes=notes):
+            for court, url, card in mos_linked(session, db, c, known, notes=notes,
+                                                 deadline=time.monotonic() + INSTANCE_SEARCH_TIME_BUDGET):
                 add(court, url, card)
                 have_levels.add(court["level"])
         except sudrf.SudrfError as ex:
@@ -408,16 +492,17 @@ def find_all_instances(session, db, c):
         kart = K.for_case(db, kind_cat, court["level"])
         if not kart:
             continue
+        deadline = time.monotonic() + INSTANCE_SEARCH_TIME_BUDGET
         try:
             if uid:
                 if not _region_ok(court, uid):
                     continue
                 if court["level"] == "district" and not (court["vnkod"] == uid[:8] or court_stem(court["name"]) in fi_courts):
                     continue
-                for url, card in uid_candidates(session, court, uid, kart):
+                for url, card in uid_candidates(session, court, uid, kart, notes=notes, deadline=deadline):
                     add(court, url, card)
             elif court["level"] == "cassation" and "cassation" not in have_levels:
-                found = _search_by_lower(session, court, kart, fi_court, fi_number)
+                found = _search_by_lower(session, court, kart, fi_court, fi_number, notes=notes, deadline=deadline)
                 if found is None:
                     captcha_notes.append(f"{court['name']}: поиск по номеру дела первой инстанции требует проверочного кода — "
                                  "выполните его через «Поиск дел» (критерий «Номер дела в 1-й инстанции»)")
@@ -1275,7 +1360,7 @@ def _mos_link_key(url):
         return None
 
 
-def mos_linked(session, db, c, known, notes=None):
+def mos_linked(session, db, c, known, notes=None, deadline=None):
     """Обход ссылок обеих инстанций: каждый адрес один раз, ошибка одной карточки не отменяет остальные."""
     from collections import deque
     from .chains import members
@@ -1301,6 +1386,8 @@ def mos_linked(session, db, c, known, notes=None):
         if _mos_link_key(x["url"]):
             enqueue(x["url"], seed=True)
     while todo:
+        if _instance_search_expired(deadline, notes, "mos-gorsud.ru"):
+            break
         url, seed = todo.popleft()
         try:
             card = MG.fetch_card(session, url, port)
