@@ -85,5 +85,48 @@ class FormRegistryTests(unittest.TestCase):
         self.assertEqual(result.count("selected="), 1)
         self.assertNotIn("secret", result.lower())
 
+    def test_external_required_control_in_both_orders(self):
+        field = '<input form="caseForm" id="court" required>'
+        form = '<form id="caseForm"></form>'
+        rule = FieldRule("court", "id", "court", "input", "text")
+        for raw in (field + form, form + field, '<form>' + field + '</form>' + form):
+            fixture = sanitize_snapshot(raw, APPROVED)
+            with self.assertRaisesRegex(SnapshotError, "Unknown required field"):
+                validate_registry(fixture, "caseForm", [])
+            self.assertEqual(len(validate_registry(fixture, "caseForm", [rule])), 64)
+
+    def test_explicit_owner_overrides_nesting_without_disclosure(self):
+        for owner in ('form="SECRET_ACCOUNT"', 'form=""', 'form'):
+            fixture = sanitize_snapshot(BASE.replace(' required', ' required ' + owner), APPROVED)
+            self.assertNotIn("SECRET", fixture)
+            with self.assertRaisesRegex(SnapshotError, "missing or ambiguous"):
+                validate_registry(fixture, "caseForm", [FieldRule("court", "id", "court", "input", "text")])
+
+    def test_duplicate_owner_id(self):
+        fixture = sanitize_snapshot('<div id="caseForm"></div>' + BASE, APPROVED)
+        with self.assertRaisesRegex(SnapshotError, "Form missing or ambiguous"):
+            validate_registry(fixture, "caseForm", [FieldRule("court", "id", "court", "input", "text")])
+
+    def test_unavailable_options(self):
+        rule = FieldRule("court", "id", "court", "select", option_values=("civil",))
+        for attrs in ("disabled", "hidden", 'aria-hidden="true"'):
+            for tag in ("option", "optgroup"):
+                raw = ('<form id="caseForm"><select id="court" required><optgroup>'
+                       '<option value="civil"></option></optgroup></select></form>')
+                fixture = sanitize_snapshot(raw.replace("<" + tag, "<" + tag + " " + attrs), APPROVED)
+                with self.assertRaisesRegex(SnapshotError, "options changed"):
+                    validate_registry(fixture, "caseForm", [rule])
+
+    def test_multiple_requires_explicit_review(self):
+        raw = '<form id="caseForm"><select id="court" required multiple><option value="civil"></option></select></form>'
+        for multiple in (True, False):
+            rule = FieldRule("court", "id", "court", "select", option_values=("civil",), multiple=multiple)
+            fixture = sanitize_snapshot(raw if multiple else raw.replace(" multiple", ""), APPROVED)
+            self.assertEqual(len(validate_registry(fixture, "caseForm", [rule])), 64)
+            changed = FieldRule("court", "id", "court", "select", option_values=("civil",), multiple=not multiple)
+            with self.assertRaisesRegex(SnapshotError, "changed or not writable"):
+                validate_registry(fixture, "caseForm", [changed])
+
+
 if __name__ == "__main__":
     unittest.main()

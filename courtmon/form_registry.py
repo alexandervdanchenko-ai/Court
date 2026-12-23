@@ -94,6 +94,9 @@ class _Extractor(HTMLParser):
             for key, v in attrs.items():
                 if key in _BOOLEANS:
                     safe[key] = ""
+                elif key == "form" and tag in _CONTROL:
+                    # Explicit ownership overrides nesting, including an empty reference.
+                    safe[key] = self._identifier("id", v or "")
                 elif not isinstance(v, str) or not v:
                     continue
                 elif key in _IDS:
@@ -181,6 +184,7 @@ class FieldRule:
     input_type: str | None = None
     required: bool = True
     option_values: tuple[str, ...] = ()
+    multiple: bool = False
 
 
 class _FormInspector(HTMLParser):
@@ -190,21 +194,24 @@ class _FormInspector(HTMLParser):
         self.stack = []
         self.active = False
         self.forms = 0
+        self.owner_ids = 0
         self.controls = []
         self.options = {}
         self.select_index = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        self.owner_ids += int(a.get("id") == self.form_id)
         if tag == "form":
             if any(t == "form" for t, _ in self.stack):
                 raise SnapshotError("Nested forms")
             self.active = a.get("id") == self.form_id
             self.forms += int(self.active)
         inactive = ("hidden" in a or a.get("aria-hidden") == "true" or
-                    (tag == "fieldset" and "disabled" in a) or
+                    (tag in {"fieldset", "optgroup"} and "disabled" in a) or
                     bool(self.stack and self.stack[-1][1]))
-        if self.active and tag in _CONTROL and a.get("type") not in {"hidden", "submit", "reset", "button", "image", "password"}:
+        belongs = a["form"] == self.form_id if "form" in a else self.active
+        if belongs and tag in _CONTROL and a.get("type") not in {"hidden", "submit", "reset", "button", "image", "password"}:
             i = len(self.controls)
             self.controls.append((tag, a, inactive))
             if tag == "select":
@@ -213,7 +220,8 @@ class _FormInspector(HTMLParser):
                 self.select_index = i
                 self.options[i] = []
         elif tag == "option" and self.select_index is not None:
-            self.options[self.select_index].append(a.get("value"))
+            available = not inactive and "disabled" not in a
+            self.options[self.select_index].append(a.get("value") if available else None)
         if tag not in _VOID:
             self.stack.append((tag, inactive))
 
@@ -242,7 +250,7 @@ def validate_registry(sanitized_html: str, form_id: str, rules: Iterable[FieldRu
     inspector = _FormInspector(form_id)
     inspector.feed(sanitized_html)
     inspector.close()
-    if inspector.stack or inspector.forms != 1:
+    if inspector.stack or inspector.forms != 1 or inspector.owner_ids != 1:
         raise SnapshotError("Form missing or ambiguous")
     matched = set()
     seen_keys = set()
@@ -259,6 +267,7 @@ def validate_registry(sanitized_html: str, form_id: str, rules: Iterable[FieldRu
         if (i in matched or tag != rule.tag or
                 (tag == "input" and a.get("type", "text") != rule.input_type) or
                 (tag != "input" and rule.input_type is not None) or
+                ("multiple" in a) != rule.multiple or
                 ("required" in a) != rule.required or "disabled" in a or "readonly" in a or inactive):
             raise SnapshotError("Registry field changed or not writable")
         choices = None
