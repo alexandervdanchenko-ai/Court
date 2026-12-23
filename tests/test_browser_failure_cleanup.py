@@ -122,7 +122,7 @@ def test_foreign_blank_tab_keeps_own_window_open():
     w = cdp.ChromeWindow("/tmp/profile", port=9999)
     pages = [{"id": "owned", "url": "about:blank", "webSocketDebuggerUrl": "ws://own"},
              {"id": "foreign", "url": "about:blank", "webSocketDebuggerUrl": "ws://foreign"}]
-    with patch.object(w, "pages", return_value=pages), patch.object(w, "shutdown") as shutdown, \
+    with patch.object(w, "pages", side_effect=[pages, [pages[1]]]), patch.object(w, "shutdown") as shutdown, \
          patch.object(cdp, "idle_reason", return_value=""), patch.object(cdp, "own_ids", return_value={"owned"}), \
          patch.object(cdp, "handoffs", return_value=[]), \
          patch.object(cdp, "Tab") as tab, patch.object(cdp, "own_remove"), \

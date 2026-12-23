@@ -734,6 +734,49 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
     return _close_window_idle(win, idle_s=idle_s, busy=reason, next_work_s=next_job_in, say=say) or done
 
 
+def _valid_idle_pages(pages):
+    """A malformed/ambiguous listing cannot prove the disappearance of a target."""
+    if not isinstance(pages, list):
+        return False
+    ids = []
+    for p in pages:
+        if not isinstance(p, dict) or not isinstance(p.get("id"), str) or not p["id"]:
+            return False
+        ids.append(p["id"])
+    return len(ids) == len(set(ids))
+
+
+def _close_idle_owned_targets(win, targets, *, blocked):
+    """Attempt each previously selected owned target once, then re-list.
+
+    An HTTP response (including a 200) is not evidence that a target is gone.
+    Keep ownership when the endpoint/list cannot confirm disappearance, so a
+    later normal idle pass can retry without treating our tab as a foreign one.
+    """
+    attempted = set()
+    for p in targets:
+        if blocked():
+            break
+        tid = p["id"]
+        attempted.add(tid)
+        try:
+            requests.get(f"{win.base}/json/close/{quote(str(tid), safe='')}", timeout=5)
+        except requests.RequestException:
+            pass
+    if not attempted:
+        return set(), None, False
+    try:
+        remaining = win.pages()
+    except (CdpError, TypeError, AttributeError):
+        return set(), None, True
+    if not _valid_idle_pages(remaining):
+        return set(), None, True
+    gone = attempted - {p.get("id") for p in remaining}
+    for tid in gone:
+        own_remove(win.key, tid)
+    return gone, remaining, True
+
+
 def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
     key = win.key
     why = idle_reason(key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
@@ -742,8 +785,11 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
         return False
     try:
         pages = win.pages()
-    except CdpError as ex:
+    except (CdpError, TypeError, AttributeError) as ex:
         say(f"Окно браузера программы не закрыто: {ex}")
+        return False
+    if not _valid_idle_pages(pages):
+        say("Окно браузера программы не закрыто: список вкладок не подтверждён")
         return False
     own = own_ids(key)
     for d in own - {p.get("id") for p in pages}:     # вкладки, которых уже нет
@@ -774,31 +820,45 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
         return False
     whole = not foreign and _verify_profile(win.port, win.profile) is True
     mine = [p for p in pages if p.get("id") in own]
+    def blocked():
+        why = idle_reason(key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
+        if not why and handoffs(key):       # do not prune a newly created handoff using an older page list
+            why = "форма передана пользователю"
+        if why:
+            say(f"Закрытие вкладок программы остановлено: {why}")
+        return bool(why)
+
     if not whole:
         # окно не только программы (или владельца не проверить): закрываются только её вкладки, окно остаётся
-        keep_one = len(mine) == len(pages)          # закрытие последней вкладки закрыло бы и окно
-        closed = 0
-        for p in mine[:-1] if keep_one else mine:
-            try:
-                requests.get(f"{win.base}/json/close/{p['id']}", timeout=5)
-                own_remove(key, p["id"])
-                closed += 1
-            except requests.RequestException:
-                pass
-        say(f"Простой браузера: закрыто вкладок программы {closed}; окно оставлено "
+        keep_one = len(mine) == len(pages)  # закрытие последней вкладки закрыло бы и окно
+        gone, _, _ = _close_idle_owned_targets(win, mine[:-1] if keep_one else mine, blocked=blocked)
+        say(f"Простой браузера: подтверждено исчезновение вкладок программы {len(gone)}; окно оставлено "
             + ("(в нём есть вкладки пользователя)" if foreign else "(не удалось подтвердить, что это окно программы)"))
-        return closed > 0
-    for p in mine:
-        try:
-            requests.get(f"{win.base}/json/close/{p['id']}", timeout=5)
-        except requests.RequestException:
-            pass
-        own_remove(key, p["id"])
+        return bool(gone)
+
+    gone, remaining, attempted = _close_idle_owned_targets(win, mine, blocked=blocked) if mine else (set(), pages, False)
+    if not win.running():
+        # The last tab may have closed the endpoint. Keep ownership of any
+        # target whose disappearance could not be verified from /json/list.
+        say("Порт браузера недоступен; неподтверждённые отметки сохранены")
+        return bool(gone) or attempted
+    if remaining is None or remaining:
+        # Do not use Browser.close to hide a failed exact-target close or
+        # close a user/new tab that appeared during the first inspection.
+        say("Окно браузера программы оставлено: пустой список вкладок не подтверждён")
+        return bool(gone)
+    if blocked() or _verify_profile(win.port, win.profile) is not True:
+        return bool(gone)
     try:
-        if win.running():
-            win.shutdown()
-    except CdpError as ex:
+        # Last bounded re-list immediately before closing an empty verified
+        # profile. Any new/foreign target or inspection failure keeps it open.
+        if win.pages() != [] or blocked():
+            say("Окно браузера программы оставлено: появились новые вкладки или работа")
+            return bool(gone)
+        closed = win.shutdown()
+    except (CdpError, TypeError, AttributeError) as ex:
         say(f"Окно браузера программы не закрыто: {ex}")
-        return False
-    say(f"Окно браузера программы закрыто после простоя {int(idle_s // 60)} мин и более")
-    return True
+        return bool(gone)
+    if closed:
+        say(f"Окно браузера программы закрыто после простоя {int(idle_s // 60)} мин и более")
+    return bool(gone) or bool(closed)
