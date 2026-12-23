@@ -19,6 +19,8 @@ import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 SERVER_NAME = "court-monitor"
 PROTOCOL = "2025-06-18"
 MAX_TEXT = 60000
@@ -37,6 +39,7 @@ INSTRUCTIONS = (
 
 # ---------------------------------------------------------------- вспомогательное
 def _db():
+    _test_scope.deny_unverified_external_operation()
     from .db import Database
     from .paths import db_path
     return Database(db_path())
@@ -1280,6 +1283,7 @@ COURT = Server(SERVER_NAME, "Мониторинг судебных дел", INST
 
 def handle(msg, db_factory=_db, srv=None):
     """Обработка одного сообщения JSON-RPC; возвращает ответ или None (для уведомлений)."""
+    _test_scope.deny_unverified_external_operation()
     srv = srv or COURT
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if mid is None:
@@ -1551,6 +1555,7 @@ def _streams():
 def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
     """Чтение запросов и запись ответов. parallel — запросы tools/call выполняются одновременно (Claude Desktop может
     прислать несколько вызовов сразу; заполнение формы на сайте не должно задерживать чтение реестра)."""
+    _test_scope.deny_unverified_external_operation()
     import threading
     import time
     lock = threading.Lock()
@@ -1595,6 +1600,7 @@ def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
 
 
 def main(srv=None):
+    _test_scope.deny_unverified_external_operation()
     srv = srv or COURT
     _log_state["name"] = _log_file_name(srv.name)
     fin, fout = _streams()

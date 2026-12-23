@@ -1,0 +1,109 @@
+# Personal Windows test edition — required isolation and release gate
+
+**Current status: not safe to build/install as a separate test edition.**
+The source-only preflight is intentionally nonzero. It does not create files,
+launch a process, change Windows settings, install, migrate or read a user
+profile/database. It has no override. It can diagnose known stable consumers:
+
+```text
+python tools/personal_test_preflight.py --source-root <explicit source checkout>
+```
+
+Exit 2 = blocked. Marker absence alone never passes. The long-term
+implementation must replace the diagnostic gate with a reviewed build gate
+that actually verifies the separate edition and native acceptance evidence.
+
+## Proposed compile-time test identity
+
+- Personal LINE, same noncommercial/no-account semantics as the owner's
+  stable program; not the commercial local pilot or a license bypass.
+- Fixed per-user roots: `%LOCALAPPDATA%\CourtMonitor-personal-test\app`
+  and `%LOCALAPPDATA%\CourtMonitor-personal-test\data`. The app and data
+  must be separately owned and uninstall must retain data. Cases, DB,
+  logs, caches, browser profile/state and backups all remain under data.
+- Unique AppId `{7EC5A194-9AE1-4B5D-B753-AF7C4AAD3939}`, AUMID
+  `Danchenko.CourtMonitor.PersonalTest`, Start label
+  `CourtMonitor — персональная тестовая версия`,
+  launcher `CourtMonitorPersonalTest.exe`, version executable/product
+  manifest equally distinct. IPC namespace `CourtMonitor-PersonalTest-v1`
+  plus hash of exact Windows SID; same namespace for Ego tasks but own state.
+- Always resolve LocalAppData from Windows and verify canonical ACL, owner,
+  volume and reparse-free path. Never accept /DIR or COURTMON_HOME as
+  sufficient isolation. Reject foreign listener, named pipe, browser profile,
+  process path/creation-time/owner mismatch; never kill based on executable
+  name alone. CDP/GAS/test browser port must be allocated independently,
+  bound only to loopback, and ownership confirmed; no reuse stable endpoint.
+- No stable home.txt/migration or Documents, OneDrive, old profiles/settings,
+  case folder defaults or data import. New synthetic empty registry by
+  default. Real-data import is a separate deliberately approved copy workflow.
+- Initially no autostart, scheduled monitor, automatic updates, external
+  sync, calendar publishing, Telegram, web/tunnel, remote MCP, or Cloudflare;
+  no installer after-install/before-uninstall retargeting of stable Claude
+  Desktop/MCP config; no inherited credentials or automatic external calls.
+  Explicit court-source smoke/monitor activation is future separate acceptance
+  on isolated synthetic/public cases, not this gate.
+- No commercial licensing/account code added. No signed release or user
+  installation from this candidate.
+
+## Proven blockers in personal source 28cc69c8ba4345790526da1ba1f6f914182c92ff
+
+| Source | Isolation work still required |
+|---|---|
+| installer/CourtMonitor.iss | stable AppId, AUMID, root, launcher, desktop/Run retarget and Claude install/uninstall hooks |
+| launcher/launcher.c, courtmon/layout.py | stable version prefix, manifest, launcher/root/rollback and cleanup; isolated publisher and version pointer |
+| main.py | stable AUMID, external hooks before UI, migration, update cleanup and startup service calls |
+| courtmon/datamove.py, paths.py | stable home pointer and Documents/custom-case-path fallback |
+| courtmon/appctl.py | stable named pipe, broad image-name discovery/maintenance; exact own process identity |
+| courtmon/service.py | stable Run value; normal automatic external monitoring/services must not activate by default |
+| courtmon/updater.py | stable update/download/legacy scan; no stable requests/retarget/cleanup |
+| courtmon/ego.py, cdp.py, gas.py | shared Ego space, profile/port/state; distinct private test browser endpoint |
+| courtmon/claude_desktop.py | global MCP names, config retarget; test never modifies these |
+| .github/workflows/build.yml | stable package/release artifact naming; no CI/release repurposing |
+
+## Native acceptance before an installer exists
+
+1. Ordinary Windows user, separate synthetic home; verify canonical exact
+   install/data paths and ownership, no junction/reparse, no admin service.
+2. Install while stable program is open. Verify distinct registry uninstall
+   ID, Start shortcut, taskbar/window, launcher, version pointer, IPC,
+   browser profile and process identity. Stable DB, settings, home pointer,
+   registry Run entry, shortcut, Claude config, browser and processes remain
+   byte-for-byte unchanged where safe to assert without accessing private data
+   (use synthetic stable fixture first, not the user's real profile).
+3. Empty synthetic case DB, no connection or service startup; explicit
+   isolated court fixture checks only. Test public access, error/retry cleanup,
+   denied occupied ports/foreign PID, no accidental stable process closure.
+4. Close/rollback/update simulation/uninstall test edition. Never delete
+   stable files or the test data root; no leftover listening endpoint,
+   background process, global rule, or Run entry.
+5. Native tests and reviewed exact source/package hashes, then explicit
+   approval for test installer delivery. Do not overwrite stable release.
+
+## First consumer integration (source-only)
+
+`courtmon/personal_test_config.py` is default-false and has no runtime env/CLI switch. `courtmon/personal_test_scope.py` calculates the proposed identity using Windows shell LocalAppData and process-token SID; native calls, ACL/owner and race-free path creation remain unverified. It rejects existing reparse points. The first entry in `main.py` refuses TEST mode before layout locks, installer maintenance hooks, MCP, DB or application startup. `layout.py` selects isolated root and launcher/executable namespace, refuses a stable version root and external retarget; `paths.py` ignores stable/home/custom-case settings in TEST mode; `datamove.py` does not apply or consume a move plan and refuses transfer/rewrites/process inspection; `appctl.py` derives isolated IPC and refuses transport/process/update commands while isolation is incomplete. Stable default and existing path behavior unchanged.
+
+This is NOT a runnable installer. The gate and bootstrap remain blocked. Still required: launcher C + dedicated manifest and Inno product identity; exact package verification and native ownership; Run/Claude/MCP external consumers; updater and cleanup; startup services, backup/case UI and external transports; browser/Ego/CDP/GAS endpoint ownership and separate profile. No actual user or stable profile has been accessed. Native Windows API, process/user ownership and all runtime consumers must be tested before allowing TEST bootstrap.
+
+## Second consumer block: installer/launcher/manifest identity (source only)
+
+- New dedicated Inno source `installer/CourtMonitorPersonalTest.iss`: unique identity and fixed app root, dedicated Setup name, staged version paths, only Start shortcut; no registry/Run/desktop/Claude hooks or recursive uninstall deletion. It unconditionally refuses compilation and both InitializeSetup/InitializeUninstall return false. The proper native transaction and exact-root ownership checks are still required.
+- Dedicated C translation unit `launcher/personal_test_launcher.c` selects the distinct `CourtMonitorPersonalTest-` version executable prefix and exact VID match; compile-time #error and runtime return before any file/process operation remain. Default stable launcher uses the original prefix. Native C/Inno build has NOT been run.
+- Python manifest declares a distinct `CourtMonitorPersonalTest` / `personal-test` product identity. Test verification refuses stable manifests, missing test launcher, reparse links and wrong identity; stable verification retains legacy compatibility while rejecting explicit TEST manifests. Package creation and all layout mutation paths refuse TEST mode before touching source or destination. TEST pointer reads only its exact root/current/previous. Main bootstrap still blocked.
+
+No setup, package, native executable, user file or system change was produced by this block. Future steps remain exactly the runtime, native ownership, staged installation and uninstall boundaries from the prior section.
+
+
+## Third consumer block: legacy updater containment (source only)
+
+TEST disables legacy release lookup, download/cache, migration, old-install cleanup, handover, schema/backup hooks, and Run/Claude/shortcut retarget before touching input, network, settings or filesystem. Startup cleanup is a no-op in TEST. Stable migration keeps ordinary behavior but excludes the dedicated TEST executable prefix and profile root from old-executable command detection, shortcut retarget and retirement candidates. The compiled default flag remains false; no separate update channel has been enabled. Four offline regression methods (including 28 denied call subtests) passed in an isolated in-memory Python run; no native registry, COM, process ownership, build or installation was tested. Main, installer, launcher and layout mutation gates remain closed. Direct startup service/Run/Claude hooks and browser ownership remain separate blockers.
+
+
+## Fourth consumer block: external startup hooks (source only)
+
+Before accessing the database, timers or pools, TEST refuses creation of the legacy Service. Direct task scheduling, ticks, Telegram client/token/pair/invite/start/stop, web apply/stop and sync-now refuse the same scope. Windows Run status is false without registry access; both enable and disable refuse before any registry operation. All Claude Desktop configuration/registration/retarget/removal/status/report paths refuse before file discovery, even with caller-provided explicit paths and entries. Direct MCP database factory, request handler, transport and main refuse before database, protocol or logging; consultant MCP routes through that main. The stable personal default retains unauthenticated MCP ping, registration shape and normal Run behavior. Four test methods including 29 denial cases pass in actual in-memory Python with Qt/provider stubs and mocked registry, without Windows service/native calls. No installer, build, real settings or external service was touched. Remaining native browser ownership/isolation, standalone external transports, backup and startup consumers require review; all existing TEST compilation/bootstrap/mutation gates remain closed.
+
+
+## Fifth consumer block: browser transport containment (source only)
+
+TEST refuses the legacy Chrome/CDP browser factory, profile launch/attach, WebSocket, tab operations, idle cleanup and shared state markers before network, process, profile or file operations. Ego refuses discovery, bridge port and state, launch, RPC, tab and closure operations. GAS refuses profile/port/credential reads and every guarded browser operation (including direct supplied tabs, login, snapshots and form submission helpers); parsing and unrelated pure helpers remain available. Stable explicit browser paths and cleanup refuse the reserved TEST profile root and Ego namespace, without altering the default stable engine, port or space. Existing stable CDP idle cleanup still requires actual profile ownership; future TEST must verify exact native profile/endpoint/process ownership, user SID/ACL, collision-free port choice and dedicated Ego isolation before bootstrap. Five regression methods, including 81 denial subtests, passed in actual in-memory Python with requests/paths mocked; no native browser, network, user system or files were accessed. All compilation/bootstrap/mutation gates remain closed. Other standalone external transports and native acceptance remain unverified.

@@ -30,6 +30,16 @@
 #define _UNICODE
 #include <windows.h>
 
+/* The TEST launcher source is deliberately non-buildable until native root,
+ * reparse/ACL and child ownership are verified. No stable launcher changes. */
+#if defined(COURTMON_PERSONAL_TEST_BUILD)
+#error Personal test launcher isolation is incomplete; do not build
+#define CM_VERSION_PREFIX L"CourtMonitorPersonalTest-"
+#define EXIT_TEST_BLOCKED 96
+#else
+#define CM_VERSION_PREFIX L"CourtMonitor-"
+#endif
+
 /* без CRT: компилятор сам может вставить вызовы memset и memcpy (обнуление структур, копирование) */
 #pragma function(memset)
 void *__cdecl memset(void *dst, int c, size_t n)
@@ -170,7 +180,22 @@ static BOOL pointer_shape(const wchar_t *rel, int n)
     if (!starts_ci(rel, n, L"versions\\") && !starts_ci(rel, n, L"versions/")) return FALSE;
     for (i = 0; i < n; i++) if (rel[i] == L'\\' || rel[i] == L'/') { seps++; last = i; }
     if (seps != 2 || last <= 9 || last + 1 >= n) return FALSE;
-    if (!starts_ci(rel + last + 1, n - last - 1, L"CourtMonitor-")) return FALSE;
+    if (!starts_ci(rel + last + 1, n - last - 1, CM_VERSION_PREFIX)) return FALSE;
+#if defined(COURTMON_PERSONAL_TEST_BUILD)
+    {
+        int vid_len = last - 9;
+        int prefix_len = (int)wlen(CM_VERSION_PREFIX);
+        int start = last + 1 + prefix_len;
+        if (vid_len <= 0 || vid_len > 64 || n != start + vid_len + 4) return FALSE;
+        for (i = 0; i < vid_len; i++) {
+            wchar_t v = rel[9 + i];
+            if (!((v >= L'0' && v <= L'9') || (v >= L'A' && v <= L'Z') ||
+                  (v >= L'a' && v <= L'z') || (i > 0 && (v == L'.' || v == L'_' || v == L'-'))))
+                return FALSE;
+            if (lower(v) != lower(rel[start + i])) return FALSE;
+        }
+    }
+#endif
     return n >= 4 && starts_ci(rel + n - 4, 4, L".exe");
 }
 
@@ -368,6 +393,10 @@ int run(void)
     char vid[VID_MAX];
     ULONGLONG started;
 
+#if defined(COURTMON_PERSONAL_TEST_BUILD)
+    /* Secondary fail-closed guard before file reads, logs and process creation. */
+    return EXIT_TEST_BLOCKED;
+#endif
     g_heap = GetProcessHeap();
     self = self_path();
     if (!self) return EXIT_NO_MEMORY;

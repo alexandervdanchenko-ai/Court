@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
+from . import personal_test_scope as _test_scope
 from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 
 DEFAULT_PORT = 9223
@@ -34,8 +35,22 @@ _engine = None              # выбор, заданный программой 
 _cache = (0.0, None)
 
 
+def _reserved_test_path(path):
+    # Stable cleanup and explicit overrides may never target the dedicated TEST root.
+    if path is None:
+        return False
+    parts = str(path).replace("/", "\\").casefold().split("\\")
+    return _test_scope.TEST_DIRECTORY.casefold() in parts
+
+
+def _deny_reserved_path(path):
+    if _reserved_test_path(path):
+        raise CdpError("Профиль персональной тестовой версии не принадлежит рабочей программе.")
+
+
 def set_engine(name):
     """Задать исполнитель явно (окно настроек после сохранения). None - снова читать из настроек."""
+    _test_scope.deny_unverified_external_operation()
     global _engine, _cache
     _engine = name if name in ENGINES else None
     _cache = (0.0, None)
@@ -44,6 +59,7 @@ def set_engine(name):
 def configured_engine():
     """Выбор в настройках («browser_engine», по умолчанию ego). Читается не чаще раза в 30 секунд: сервер
     инструментов Claude - отдельный процесс и узнаёт о смене выбора из базы."""
+    _test_scope.deny_unverified_external_operation()
     global _cache
     if _engine:
         return _engine
@@ -71,6 +87,7 @@ def configured_engine():
 
 def engine():
     """Фактический исполнитель: ego, если выбран и установлен; иначе окно Chrome."""
+    _test_scope.deny_unverified_external_operation()
     if configured_engine() == "ego":
         from . import ego
         if ego.available():
@@ -80,6 +97,7 @@ def engine():
 
 def Chrome(profile: Path = None, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
     """Браузер программы. Явно указанный exe или ключи запуска (проверки) - всегда окно Chrome."""
+    _test_scope.deny_unverified_external_operation()
     if exe is None and not extra_args and engine() == "ego":
         from .ego import Ego
         return Ego()
@@ -93,6 +111,7 @@ _launch_locks = {}
 
 
 def _launch_lock(port):
+    _test_scope.deny_unverified_external_operation()
     import threading
     return _launch_locks.setdefault(int(port), threading.Lock())
 
@@ -101,6 +120,8 @@ class ChromeWindow:
     kind = "chrome"
 
     def __init__(self, profile: Path, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
+        _test_scope.deny_unverified_external_operation()
+        _deny_reserved_path(profile)
         self.profile = Path(profile)
         self.port = port
         self.exe = exe
@@ -115,6 +136,7 @@ class ChromeWindow:
         return chrome_key(self.port)
 
     def running(self) -> bool:
+        _test_scope.deny_unverified_external_operation()
         try:
             return requests.get(self.base + "/json/version", timeout=2).ok
         except requests.RequestException:
@@ -124,6 +146,7 @@ class ChromeWindow:
         """Запуск окна. Одновременные вызовы в одном процессе (проверка КАД и mos-gorsud.ru в разных потоках) не
         запускают второе окно с тем же профилем. minimized - окно открывается свёрнутым (фоновая проверка: окно
         не появляется поверх работы пользователя и не забирает фокус)."""
+        _test_scope.deny_unverified_external_operation()
         with _launch_lock(self.port):
             if self.running():
                 return True
@@ -134,6 +157,7 @@ class ChromeWindow:
 
     def minimize(self):
         """Свернуть окно браузера программы (Browser.setWindowBounds). Ошибка не мешает работе."""
+        _test_scope.deny_unverified_external_operation()
         try:
             pages = self.pages()
             if not pages:
@@ -147,6 +171,7 @@ class ChromeWindow:
             return False
 
     def _launch(self, url, wait):
+        _test_scope.deny_unverified_external_operation()
         exe = self.exe
         if not exe:
             from .browser import find
@@ -174,6 +199,7 @@ class ChromeWindow:
 
     def shutdown(self, expected_ws=None):
         """Закрыть окно; при expected_ws никогда не переподключаться к другому браузеру."""
+        _test_scope.deny_unverified_external_operation()
         if not self.running():
             return False
         try:
@@ -193,6 +219,7 @@ class ChromeWindow:
 
     def _close_background_target(self, browser, tid, expected_ws):
         """Close only the fresh target created by background_tab (two bounded attempts)."""
+        _test_scope.deny_unverified_external_operation()
         if handed_off_target(self.key, tid):
             return False
         try:
@@ -218,6 +245,7 @@ class ChromeWindow:
 
     def background_tab(self, url="about:blank"):
         """Вкладка в фоне; отдельная вкладка закрывается даже при сбое проверки."""
+        _test_scope.deny_unverified_external_operation()
         @contextlib.contextmanager
         def ctx():
             # Cross-process protection while a monitoring tab is in use.
@@ -240,6 +268,7 @@ class ChromeWindow:
         return ctx()
 
     def pages(self):
+        _test_scope.deny_unverified_external_operation()
         try:
             return [t for t in requests.get(self.base + "/json/list", timeout=5).json() if t.get("type") == "page"]
         except (requests.RequestException, ValueError) as ex:
@@ -247,6 +276,7 @@ class ChromeWindow:
 
     def tab(self, host_prefix, url=None):
         """Вкладка, адрес которой начинается с host_prefix; если такой нет — открывается новая (url)."""
+        _test_scope.deny_unverified_external_operation()
         for t in self.pages():
             if t.get("url", "").startswith(host_prefix):
                 return Tab(t["webSocketDebuggerUrl"])
@@ -265,6 +295,7 @@ class ChromeWindow:
 class Tab:
     def __init__(self, ws_url, timeout=60, activity=True):
         """activity=False - обращения не считаются работой программы (осмотр вкладок в close_idle)."""
+        _test_scope.deny_unverified_external_operation()
         import websocket
         try:
             self.ws = websocket.create_connection(ws_url, timeout=timeout, suppress_origin=True)
@@ -281,6 +312,7 @@ class Tab:
         self.target_id = m.group(1) if m else None
 
     def close(self):
+        _test_scope.deny_unverified_external_operation()
         try:
             self.ws.close()
         except Exception:  # noqa
@@ -293,6 +325,7 @@ class Tab:
         self.close()
 
     def call(self, method, timeout=60, **params):
+        _test_scope.deny_unverified_external_operation()
         if self._key:
             touch(self._key)              # работа программы во вкладке - не простой (close_idle)
         self._id += 1
@@ -345,6 +378,7 @@ class Tab:
 
     def wait_for(self, pred, timeout=15):
         """Ожидание события протокола, удовлетворяющего условию pred(событие)."""
+        _test_scope.deny_unverified_external_operation()
         for i, ev in enumerate(self.events):
             if pred(ev):
                 return self.events.pop(i)
@@ -392,13 +426,16 @@ def state_dir() -> Path:
     """Общая для процессов программы на этом компьютере папка состояния браузера: отметки активности, вкладки
     программы, признаки «вход / капча / подача». Не в рабочей папке: она может синхронизироваться OneDrive, а эти
     сведения относятся только к браузеру этого компьютера."""
+    _test_scope.deny_unverified_external_operation()
     d = Path(os.environ.get("COURTMON_BROWSER_STATE") or (Path(tempfile.gettempdir()) / "CourtMonitor-browser"))
+    _deny_reserved_path(d)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def touch(key, force=False):
     """Отметка «программа работает с браузером» (общая для окна, серверов MCP и бота). Ошибка диска не мешает работе."""
+    _test_scope.deny_unverified_external_operation()
     now = time.time()
     if not force and now - _touched.get(key, 0) < _TOUCH_EVERY:
         return
@@ -413,6 +450,7 @@ def touch(key, force=False):
 
 def last_activity(key):
     """Время последней отметки активности или None (отметки нет - простой не считается доказанным)."""
+    _test_scope.deny_unverified_external_operation()
     try:
         return (state_dir() / f"activity-{key}").stat().st_mtime
     except OSError:
@@ -420,10 +458,12 @@ def last_activity(key):
 
 
 def _own_dir(key):
+    _test_scope.deny_unverified_external_operation()
     return state_dir() / f"own-{key}"
 
 
 def own_add(key, target_id):
+    _test_scope.deny_unverified_external_operation()
     if not target_id:
         return
     try:
@@ -435,6 +475,7 @@ def own_add(key, target_id):
 
 
 def own_remove(key, target_id):
+    _test_scope.deny_unverified_external_operation()
     try:
         (_own_dir(key) / str(target_id)).unlink()
     except OSError:
@@ -442,6 +483,7 @@ def own_remove(key, target_id):
 
 
 def own_ids(key):
+    _test_scope.deny_unverified_external_operation()
     try:
         return {p.name for p in _own_dir(key).iterdir()}
     except OSError:
@@ -460,6 +502,7 @@ def _pid_alive(pid):
 def hold(key, reason):
     """Признак «вход, капча, подача документов»: пока он есть (в любом процессе программы), закрытие по простою
     запрещено. Снимается при выходе из блока; остаток аварийно завершённого процесса не учитывается."""
+    _test_scope.deny_unverified_external_operation()
     p = None
     try:
         p = state_dir() / f"hold-{key}-{os.getpid()}-{time.monotonic_ns()}"
@@ -481,6 +524,7 @@ def hold(key, reason):
 
 def holds(key, now=None):
     """Действующие признаки «вход / капча / подача»: [причина]."""
+    _test_scope.deny_unverified_external_operation()
     now = time.time() if now is None else now
     out = []
     try:
@@ -511,6 +555,7 @@ def handoff(tab, reason, url=None):
     """Отметка «программа заполнила форму (или открыла вход) и передала её человеку». Пока отметка действует,
     браузер программы не закрывается по простою - независимо от фокуса. Снимается, когда вкладку закрыли, когда
     вкладка ушла с адреса формы (отправка, переход) или через HANDOFF_TTL_S. Ошибка диска не мешает работе."""
+    _test_scope.deny_unverified_external_operation()
     key, target = _tab_ident(tab)
     if not key or not target:
         return False
@@ -542,6 +587,7 @@ def _same_place(a, b):
 
 def handed_off_target(key, target):
     """An explicit handoff of this fresh target must survive immediate cleanup."""
+    _test_scope.deny_unverified_external_operation()
     try:
         return (state_dir() / f"handoff-{key}-{_safe(target)}").exists()
     except OSError:
@@ -551,6 +597,7 @@ def handed_off_target(key, target):
 def handoffs(key, pages=None, now=None):
     """Действующие отметки «форма у человека»: [причина]. pages - [{'id', 'url'}] текущих вкладок: отметки
     закрытых вкладок и вкладок, ушедших с адреса формы, снимаются; без pages снимаются только просроченные."""
+    _test_scope.deny_unverified_external_operation()
     now = time.time() if now is None else now
     out = []
     try:
@@ -624,6 +671,9 @@ def _is_blank(url):
 
 def _verify_profile(port, profile):
     """True only for the actual loopback listener with the program's profile. Unknown is not ownership."""
+    _test_scope.deny_unverified_external_operation()
+    if _reserved_test_path(profile):
+        return False
     if profile is None:
         return None
     try:
@@ -663,6 +713,7 @@ def _busy(busy):
 
 def idle_reason(key, *, idle_s=IDLE_CLOSE_S, busy=False, next_work_s=None, now=None):
     """Общая часть решения: причина не закрывать или пустая строка (простой доказан)."""
+    _test_scope.deny_unverified_external_operation()
     now = time.time() if now is None else now
     b = _busy(busy)
     if b:
@@ -701,6 +752,7 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
 
     Ограничение: «пользователь работает» определяется по фокусу (document.hasFocus: окно браузера - активное окно
     Windows и вкладка выбрана). Если пользователь ушёл, оставив окно браузера активным, оно не закрывается."""
+    _test_scope.deny_unverified_external_operation()
     say = log or (lambda _m: None)
     keep = ""
     if db is not None:
@@ -725,6 +777,9 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
 
 
 def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
+    _test_scope.deny_unverified_external_operation()
+    if _reserved_test_path(getattr(win, "profile", None)):
+        return False
     key = win.key
     why = idle_reason(key, idle_s=idle_s, busy=busy, next_work_s=next_work_s)
     if why:

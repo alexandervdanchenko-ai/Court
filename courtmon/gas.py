@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
 from .paths import app_dir
 
 
@@ -63,10 +64,12 @@ REGION_ALIASES = {"г. Москва": "Город Москва", "г. Санкт
 
 
 def profile_dir():
+    _test_scope.deny_unverified_external_operation()
     return app_dir() / "ГАС-браузер"
 
 
 def files_dir():
+    _test_scope.deny_unverified_external_operation()
     p = app_dir() / "ГАС Правосудие"
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -148,6 +151,7 @@ def _parse_history(tr):
 # ---------- работа в окне браузера ----------
 def port_of(db=None):
     """Порт управления окном браузера ГАС. Читается из базы в том потоке, где база открыта."""
+    _test_scope.deny_unverified_external_operation()
     from .cdp import DEFAULT_PORT
     try:
         return int((db.get_setting("gas_port", "") if db is not None else "") or DEFAULT_PORT)
@@ -157,6 +161,7 @@ def port_of(db=None):
 
 def chrome(db_or_port=None):
     """Окно браузера ГАС. Принимает номер порта (для фоновых задач) либо базу (только в её собственном потоке)."""
+    _test_scope.deny_unverified_external_operation()
     from .cdp import Chrome
     port = db_or_port if isinstance(db_or_port, int) else port_of(db_or_port)
     return Chrome(profile_dir(), port)
@@ -164,6 +169,7 @@ def chrome(db_or_port=None):
 
 def _hold(ch, reason):
     """Признак «вход / подача документов» на время операции: закрытие браузера по простою запрещено."""
+    _test_scope.deny_unverified_external_operation()
     import contextlib
     from .cdp import hold
     key = getattr(ch, "key", None)
@@ -174,6 +180,7 @@ def keep_browser_reason(db):
     """Причина держать браузер программы открытым по настройкам (для cdp.close_idle(busy=...)) или пустая строка:
     при чтении ГАС «Правосудие» и личного кабинета «по интервалу» фоновая служба читает порталы, только если окно
     открыто, - закрытие по простою отключило бы это чтение."""
+    _test_scope.deny_unverified_external_operation()
     try:
         from . import blocks
         if not blocks.block_enabled(db, "portals"):
@@ -191,6 +198,7 @@ def open_site(db=None, cfg=None, status=None):
     """Открыть окно ГАС «Правосудие». При входе по логину и паролю Госуслуг (cfg — см. login_config)
     программа сама заполняет форму входа; одноразовый код вводит пользователь (или программа — если в настройках
     указан секретный ключ приложения-аутентификатора). Возвращает текст о результате."""
+    _test_scope.deny_unverified_external_operation()
     ch = chrome(db)
     if ch.running():
         with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
@@ -217,6 +225,7 @@ LOGIN_METHODS = {"password": "Логин и пароль Госуслуг (+ о�
 
 def login_config(db):
     """Параметры входа из настроек. Читать в потоке базы, в фоновые задачи передавать готовый словарь."""
+    _test_scope.deny_unverified_external_operation()
     return {"method": db.get_setting("gas_login_method", "password") or "password",
             "login": (db.get_setting("esia_login", "") or "").strip(),
             "password": db.get_setting("esia_password", "") or "",
@@ -290,6 +299,7 @@ CLICK_JS = r"""((sel, text) => {
 
 def _type(t, selector, text):
     """Ввод текста в поле так, как это делает человек (поддерживается любыми формами сайта)."""
+    _test_scope.deny_unverified_external_operation()
     ok = t.eval("(() => { const e = document.querySelector(%s); if (!e) return false; e.focus();"
                 " if (e.select) e.select(); return true; })()" % json.dumps(selector))
     if ok:
@@ -300,6 +310,7 @@ def _type(t, selector, text):
 
 def _enter_code(t, code, n):
     """Одноразовый код: по одной цифре в каждое поле (если поле одно — весь код в него)."""
+    _test_scope.deny_unverified_external_operation()
     if n <= 1:
         _type(t, 'input[autocomplete="one-time-code"]', code)
         return
@@ -310,6 +321,7 @@ def _enter_code(t, code, n):
 
 
 def _click(t, selector, text=""):
+    _test_scope.deny_unverified_external_operation()
     return bool(t.eval(CLICK_JS + "(%s, %s)" % (json.dumps(selector), json.dumps(text))))
 
 
@@ -317,6 +329,7 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                on_other=None, done_text="Вход в ГАС «Правосудие» выполнен."):
     """Пошаговый вход: согласие и «Войти» на ej.sudrf.ru → логин и пароль на Госуслугах → одноразовый код.
     Возвращает (успех, сообщение). stop_at_otp — не ждать ввода кода пользователем (для фоновой проверки)."""
+    _test_scope.deny_unverified_external_operation()
     import time
     say = status or (lambda _m: None)
     if not cfg.get("password"):
@@ -455,6 +468,7 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
 
 def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
     """Вход в ГАС «Правосудие» по логину и паролю Госуслуг в окне программы (порт — номер порта окна)."""
+    _test_scope.deny_unverified_external_operation()
     from .cdp import CdpError
     ch = chrome(port)
     try:
@@ -480,6 +494,7 @@ LOGGED_JS = r"""(() => {
 
 def state(db=None):
     """Состояние: {'browser': bool, 'loggedIn': bool, 'user': str, 'url': str}."""
+    _test_scope.deny_unverified_external_operation()
     ch = chrome(db)
     if not ch.running():
         return {"browser": False, "loggedIn": False, "user": "", "url": ""}
@@ -571,6 +586,7 @@ def periods(years=3, today=None):
 
 def snapshot(t, what):
     """Копия страницы в окне браузера — в папку «Отчёты об ошибках» (для разбора, если сайт повёл себя неожиданно)."""
+    _test_scope.deny_unverified_external_operation()
     try:
         from . import actionlog
         html = t.eval("document.documentElement.outerHTML", timeout=20) or ""
@@ -587,6 +603,7 @@ def snapshot(t, what):
 
 def _open_appeals(t, cfg=None, status=None, url=APPEALS_URL):
     """Страница истории обращений с проверкой входа (при входе по паролю — повторный вход). Возвращает причину неудачи или None."""
+    _test_scope.deny_unverified_external_operation()
     t.navigate(url)
     t.wait(PAGE_LOADED_JS, 40)
     st = t.eval(LOGGED_JS) or {}
@@ -607,6 +624,7 @@ def _open_appeals(t, cfg=None, status=None, url=APPEALS_URL):
 
 def _set_period(t, start, end):
     """Период поиска «Дата регистрации с … по …» (даты — datetime.date). Возвращает True, если установлен."""
+    _test_scope.deny_unverified_external_operation()
     for idx, d in ((0, start), (1, end)):
         text = d.strftime("%d.%m.%Y")
         cur = t.eval(DATE_JS + f"({idx})")
@@ -627,6 +645,7 @@ def _set_period(t, start, end):
 def _api_call(t, action_js, timeout=40):
     """Действие на странице (нажатие «Найти», переход на следующую страницу) с ожиданием ответа сайта.
     Возвращает число обращений в ответе (или None, если его не удалось определить)."""
+    _test_scope.deny_unverified_external_operation()
     t.events.clear()
     if not t.eval(action_js):
         return 0
@@ -664,6 +683,7 @@ FIND_JS = """(() => {
 
 def _collect(t, max_pages, out, seen):
     """Все страницы результатов текущего поиска (с историей рассмотрения)."""
+    _test_scope.deny_unverified_external_operation()
     for page in range(max(1, max_pages)):
         html = t.eval(EXPAND_JS, timeout=90) or ""
         for a in parse_appeals(html):
@@ -679,6 +699,7 @@ def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
     """Обращения из раздела «Обращения» вместе с историей рассмотрения. Поиск на сайте выполняется кнопкой «Найти»
     за период не более шести месяцев: без period_list — за последние шесть месяцев (как предлагает сайт),
     иначе — по каждому периоду [(с, по)] из списка. Возвращает (список, None) или ([], причина)."""
+    _test_scope.deny_unverified_external_operation()
     ch = chrome(db)
     if not ch.running():
         return [], "окно ГАС «Правосудие» не открыто"
@@ -718,6 +739,7 @@ def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
 
 def download(db, url, target: Path):
     """Скачивание файла из истории обращения в открытом сеансе (через браузер)."""
+    _test_scope.deny_unverified_external_operation()
     ch = chrome(db)
     js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
           " const cd = r.headers.get('content-disposition') || ''; const b = new Uint8Array(await r.arrayBuffer());"
@@ -928,6 +950,7 @@ def refresh(db, pages=10, cfg=None, status=None, archive_years=None):
     """Полный цикл: поиск в разделе «Обращения» и сохранение. Обычное обновление — за последние шесть месяцев;
     archive_years — загрузка архива за указанное число лет (по шестимесячным периодам).
     Возвращает (изменения, причина неудачи или None)."""
+    _test_scope.deny_unverified_external_operation()
     plist = periods(archive_years) if archive_years else None
     appeals, problem = fetch_appeals(db, pages, plist, cfg, status)
     if problem and not appeals:
@@ -1006,12 +1029,14 @@ FILL_JS = r"""(async (d) => {
 def fill_letter(db, data, cfg=None, status=None):
     """Заполнение формы «Обращения граждан» в окне ГАС «Правосудие». data: region, court, subject, text,
     response ('email'|'post'), files [пути]. Возвращает перечень выполненного; «!» — что сделать вручную."""
+    _test_scope.deny_unverified_external_operation()
     ch = chrome(db)
     with _hold(ch, "подача обращения в ГАС «Правосудие»"):
         return _fill_letter(ch, data, cfg, status)
 
 
 def _fill_letter(ch, data, cfg, status):
+    _test_scope.deny_unverified_external_operation()
     if not ch.running():
         if cfg and cfg.get("method") == "password" and cfg.get("password"):
             ch.launch(APPEALS_URL)
@@ -1104,6 +1129,7 @@ SEND_JS = r"""(async () => {
 
 def send_letter(db):
     """Нажать «Отправить» в заполненной форме «Обращения граждан» (вкладка, заполненная fill_letter)."""
+    _test_scope.deny_unverified_external_operation()
     ch = chrome(db)
     if not ch.running():
         raise RuntimeError("Окно ГАС «Правосудие» закрыто — заполните форму заново.")
@@ -1199,6 +1225,7 @@ def file_comment(path):
 def _attach(t, files):
     """Прикрепление файлов к обращению. На сайте кнопка «Добавить файл» открывает окно: в нём выбирается файл,
     заполняется обязательное поле «Описание» и нажимается «Добавить» — так для каждого файла."""
+    _test_scope.deny_unverified_external_operation()
     import time
     done = []
     for f in files:

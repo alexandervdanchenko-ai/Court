@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from . import personal_test_scope as _test_scope
 from . import bot as botmod
 from . import blocks
 from . import license as lic
@@ -364,6 +365,7 @@ class Service(QObject):
     del _flag
 
     def __init__(self, db):
+        _test_scope.deny_unverified_external_operation()
         super().__init__()
         self.db = db
         self.bot = None
@@ -427,6 +429,7 @@ class Service(QObject):
             QTimer.singleShot(3000, self.web_apply)
 
     def web_apply(self):
+        _test_scope.deny_unverified_external_operation()
         if lic.is_blocked(self.db):   # нет действующей подписки: веб-версия не поднимается
             self.web_stop()
             return self.web.status()
@@ -437,6 +440,7 @@ class Service(QObject):
             return self.web.status()
 
     def web_stop(self):
+        _test_scope.deny_unverified_external_operation()
         try:
             self.web.stop(keep_tunnel=getattr(self, "web_keep_tunnel", False))
         except Exception:  # noqa
@@ -458,6 +462,7 @@ class Service(QObject):
 
     def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
+        _test_scope.deny_unverified_external_operation()
         pool, delay, limit, restart = TASK_LIMITS[kind or key]
         timeout = timeout or limit
         return self._pools[pool].submit(
@@ -515,9 +520,11 @@ class Service(QObject):
 
     # ---------- бот ----------
     def token(self):
+        _test_scope.deny_unverified_external_operation()
         return self.db.get_setting("tg_token", "")
 
     def tg_api(self, db=None):
+        _test_scope.deny_unverified_external_operation()
         db = db or self.db
         return TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
 
@@ -526,6 +533,7 @@ class Service(QObject):
         При отсутствии связи программа сама повторяет попытку каждые 5 минут.
         Каждый запуск получает номер «поколения»: если во время подключения бот остановили или запустили заново,
         устаревшее подключение само завершается — двух ботов одновременно быть не может."""
+        _test_scope.deny_unverified_external_operation()
         self.stop_bot()
         if lic.is_blocked(self.db):   # нет действующей подписки: бот не запускается
             self.status.emit("Бот остановлен: нет действующей подписки")
@@ -579,6 +587,7 @@ class Service(QObject):
         return True
 
     def stop_bot(self):
+        _test_scope.deny_unverified_external_operation()
         self._bot_since = None
         with self._bot_lock:
             self._bot_wanted = False
@@ -595,12 +604,14 @@ class Service(QObject):
         return b is not None and b.thread is not None and b.thread.is_alive()
 
     def new_pair_code(self):
+        _test_scope.deny_unverified_external_operation()
         from .bot import new_code
         code = new_code()
         self.db.set_setting("tg_pair_code", code)
         return code
 
     def new_invite(self, role="member", client=None):
+        _test_scope.deny_unverified_external_operation()
         from .bot import new_code
         code = new_code()
         self.db.tg_new_invite(code, role, client)
@@ -626,6 +637,7 @@ class Service(QObject):
 
     def test_connection(self, token, proxy="", api_base=""):
         """Проверка: доступен ли Telegram, верен ли токен. Возвращает (успех, текст)."""
+        _test_scope.deny_unverified_external_operation()
         try:
             me = TgApi(token, proxy, api_base).me()
             return True, f"Связь с Telegram есть, токен верный. Бот: @{me.get('username')} ({me.get('first_name')})."
@@ -1258,6 +1270,7 @@ class Service(QObject):
 
     def sync_now(self):
         """Цикл синхронизации в фоне: выгрузка своих изменений, применение чужих, отметка компьютера."""
+        _test_scope.deny_unverified_external_operation()
         tok = self._begin("sync")
         if tok is None:
             return False
@@ -1381,6 +1394,7 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
+        _test_scope.deny_unverified_external_operation()
         self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
         # Коммерческая версия: периодическая проверка лицензии на сервере. Пока лицензирование выключено,
         # lic.enabled() == False и этот блок ничего не делает - поведение не меняется.
@@ -1609,6 +1623,8 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def autostart_enabled():
+    if _test_scope.enabled():
+        return False
     if sys.platform != "win32":
         return False
     import winreg
@@ -1621,6 +1637,7 @@ def autostart_enabled():
 
 
 def set_autostart(on: bool):
+    _test_scope.deny_unverified_external_operation()
     if sys.platform != "win32":
         return
     import winreg

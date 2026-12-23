@@ -15,6 +15,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 MCP_FLAGS = ("--mcp", "--mcp-consultant", "--mcp-flash")
 WAIT_WINDOWS_S = 15        # прежнее окно после перезапуска завершается не мгновенно
 LOCK_TIMEOUT_S = 5         # запрет записи (BEGIN IMMEDIATE) на прежней базе на время копирования
@@ -26,6 +28,8 @@ BACKUP_TIMEOUT_S = 1800    # предел копирования базы: ба�
 
 
 def config_dir() -> Path:
+    if _test_scope.enabled():
+        return _test_scope.test_data_root()
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
     return Path(base) / "CourtMonitor"
 
@@ -40,6 +44,8 @@ def plan_file() -> Path:
 
 def custom_home():
     """Расположение рабочей папки, выбранное пользователем (или None)."""
+    if _test_scope.enabled():
+        return _test_scope.test_data_root()
     try:
         p = Path(pointer_file().read_text(encoding="utf-8").strip())
         return p if str(p) and p.exists() else None
@@ -57,6 +63,8 @@ def _inside(child: Path, parent: Path) -> bool:
 
 def check_target(src: Path, dst: Path):
     """Проверка до перезапуска. Возвращает текст ошибки или ''."""
+    if _test_scope.enabled():
+        return "Перенос рабочей папки отключён в персональной тестовой версии."
     src, dst = Path(src), Path(dst)
     if not dst.is_absolute():
         return "Укажите полный путь новой папки."
@@ -81,6 +89,7 @@ def other_processes(me=None):
     """Другие процессы программы на этом компьютере (кроме этого процесса, его родителей - запускателя - и его
     дочерних): [(pid, "mcp" | "app")]. Серверы для Claude Desktop держат открытой базу рабочей папки: пока они
     работают, перенос нельзя выполнять (их записи после копирования ушли бы в прежнюю базу). Без psutil - []."""
+    _test_scope.deny_unverified_external_operation()
     try:
         import psutil
     except ImportError:
@@ -208,6 +217,7 @@ def _skip_db_files(src: Path):
 
 
 def schedule(src: Path, dst: Path):
+    _test_scope.deny_unverified_external_operation()
     config_dir().mkdir(parents=True, exist_ok=True)
     plan_file().write_text(json.dumps({"from": str(src), "to": str(dst)}, ensure_ascii=False), encoding="utf-8")
 
@@ -227,6 +237,7 @@ def _swap(value: str, src: str, dst: str) -> str:
 
 def rewrite_paths(db_file: Path, src: Path, dst: Path) -> int:
     """Пути к файлам внутри рабочей папки, сохранённые в базе, — на новое расположение."""
+    _test_scope.deny_unverified_external_operation()
     s, d = str(src), str(dst)
     con = sqlite3.connect(str(db_file), timeout=30)
     n = 0
@@ -257,6 +268,8 @@ def _inventory(root: Path):
 def apply_pending():
     """При запуске (до открытия базы): выполнить запланированный перенос. Возвращает текст для пользователя
     или ''."""
+    if _test_scope.enabled():
+        return ""  # never read, consume or apply a stable or test move plan
     pf = plan_file()
     if not pf.exists():
         return ""
