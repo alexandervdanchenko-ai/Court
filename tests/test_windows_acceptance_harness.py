@@ -229,3 +229,54 @@ def test_public_metadata_requires_canonical_distinct_public_keys_and_exact_bytes
     cfg.SERVER_PUBLIC_KEY_PEM=priv
     with pytest.raises(ValueError):
         packaging.verify_public_metadata(as_file(priv),as_file(upd),cfg)
+
+
+def _synthetic_install_identity():
+    from tools.packaging import commercial_ci_check as pkg
+    root=r"C:\Synthetic\Local\CourtMonitor-commercial"
+    link=r"C:\Synthetic\Programs\Мониторинг судебных дел (Commercial).lnk"
+    return root,{"expected":link,
+                 "links":[{"path":link,"target":root+r"\CourtMonitor.exe","arguments":"",
+                           "app_id":pkg.APP_USER_MODEL_ID}],
+                 "registrations":[{"key":"{B7E3B2B4-7B4E-4C2E-9E3B-COURTMONCOMM01}_is1",
+                                   "name":pkg.APP_NAME,"location":root+"\\",
+                                   "uninstall":'"'+root+r'\unins000.exe"'}]}
+
+
+def test_install_identity_fixed_launcher_and_registry_across_versions():
+    from copy import deepcopy
+    from tools.packaging import commercial_ci_check as pkg
+    root,state=_synthetic_install_identity()
+    identity=pkg.validate_install_identity(state,root)
+    same=deepcopy(state)
+    same["links"][0]["target"]=same["links"][0]["target"].lower()
+    same["registrations"][0]["location"]=root
+    assert pkg.validate_install_identity(same,root)==identity
+    assert pkg.validate_install_identity({"links":[],"registrations":[]},root,uninstalled=True) is None
+    with pytest.raises(RuntimeError,match="after uninstall"):
+        pkg.validate_install_identity(state,root,uninstalled=True)
+
+
+@pytest.mark.parametrize("change",["version_target","duplicate_link","new_app_id","arguments",
+                                   "duplicate_registration","stable_registry","other_root","wrong_uninstaller"])
+def test_install_identity_rejects_version_shortcut_and_new_registration(change):
+    from tools.packaging import commercial_ci_check as pkg
+    root,state=_synthetic_install_identity()
+    if change=="version_target":
+        state["links"][0]["target"]=root+r"\versions\0.70.0-b1002\CourtMonitor-0.70.0-b1002.exe"
+    elif change=="duplicate_link":
+        state["links"].append(dict(state["links"][0]))
+    elif change=="new_app_id":
+        state["links"][0]["app_id"]=pkg.APP_USER_MODEL_ID+".1002"
+    elif change=="arguments":
+        state["links"][0]["arguments"]="--demo"
+    elif change=="duplicate_registration":
+        state["registrations"].append(dict(state["registrations"][0]))
+    elif change=="stable_registry":
+        state["registrations"][0]["key"]="{B7E3B2B4-7B4E-4C2E-9E3B-COURTMON54000}_is1"
+    elif change=="other_root":
+        state["registrations"][0]["location"]=r"C:\Synthetic\Local\CourtMonitor"
+    elif change=="wrong_uninstaller":
+        state["registrations"][0]["uninstall"]=root+r"\versions\unins000.exe"
+    with pytest.raises(RuntimeError):
+        pkg.validate_install_identity(state,root)

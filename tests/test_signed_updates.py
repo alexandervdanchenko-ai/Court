@@ -75,6 +75,7 @@ def test_signed_latest_download_and_reverify_without_token(channel, monkeypatch)
         return Response(ZIP)
     monkeypatch.setattr(U.requests.Session, "get", fake)
     info = U.latest("secret-should-not-be-sent")
+    assert info["download_url"] == info["package"]["download_url"] == "https://updates.example.invalid/42.zip"
     # mutable GUI info cannot redirect the file or replace content hash
     info["package"]["download_url"] = "https://attacker.invalid/evil.zip"
     info["package"]["sha256"] = "0" * 64
@@ -145,14 +146,14 @@ def test_wrong_key_tamper_and_duplicate_fields_rejected(channel):
 def test_signed_download_rejects_bad_asset_and_leaves_no_file(channel, monkeypatch, variant):
     key, _ = channel
     raw = _sign(key, _payload())
-    data = EXE + b"z" if variant == "oversize" else EXE[:-1] if variant == "short" else b"MZ"+b"z"*999998 if variant == "wrong_hash" else EXE
+    data = ZIP + b"z" if variant == "oversize" else ZIP[:-1] if variant == "short" else b"PK"+b"z"*999998 if variant == "wrong_hash" else ZIP
     def fake(session, url, **kwargs):
         assert session.trust_env is False
         assert kwargs["allow_redirects"] is False
         return Response(data, 307 if variant == "redirect" else 200)
     monkeypatch.setattr(U.requests.Session, "get", fake)
     with pytest.raises(S.SignedUpdateError):
-        S.download({"_signed_manifest": raw}, 42 if variant == "already_current" else 41, False)
+        S.download({"_signed_manifest": raw}, 42 if variant == "already_current" else 41, True)
     assert list(S.staging_dir().iterdir()) == []
 
 
@@ -171,13 +172,26 @@ def test_manifest_redirect_size_limit_and_missing_config(channel, monkeypatch):
 def test_staging_sidecar_is_required_and_no_replay_after_new_build(channel, monkeypatch):
     key, _ = channel
     raw = _sign(key, _payload())
-    monkeypatch.setattr(U.requests.Session, "get", lambda *a, **k: Response(EXE))
-    path = S.download({"_signed_manifest": raw}, 41, False)
+    monkeypatch.setattr(U.requests.Session, "get", lambda *a, **k: Response(ZIP))
+    path = S.download({"_signed_manifest": raw}, 41, True)
     with pytest.raises(S.SignedUpdateError):
-        S.verify_staged(path, 42, False)
+        S.verify_staged(path, 42, True)
     S._sidecar(path).unlink()
     with pytest.raises(S.SignedUpdateError):
-        S.verify_staged(path, 41, False)
+        S.verify_staged(path, 41, True)
+
+
+def test_commercial_loose_executable_download_and_staging_denied_before_io(monkeypatch):
+    def forbidden(*a, **kw):
+        raise AssertionError("Loose EXE must be rejected before config, network or filesystem I/O")
+    monkeypatch.setattr(S,"config",forbidden)
+    monkeypatch.setattr(S,"staging_dir",forbidden)
+    monkeypatch.setattr(S,"_get",forbidden)
+    for flag in (False,None,1,"exe"):
+        with pytest.raises(S.SignedUpdateError,match="ZIP"):
+            S.download({},0,flag)
+        with pytest.raises(S.SignedUpdateError,match="ZIP"):
+            S.verify_staged("unused.exe",0,flag)
 
 
 def test_offline_manifest_signing_roundtrip(tmp_path):

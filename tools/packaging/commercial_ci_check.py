@@ -1,5 +1,7 @@
 """Disposable Windows Actions runner or explicitly marked isolated VM only."""
 import argparse
+import json
+import ntpath
 import os
 from pathlib import Path
 import shutil
@@ -74,6 +76,86 @@ def require_clean_profile(local,documents,environ):
         raise RuntimeError("Inherited CourtMonitor home overrides are not allowed")
 
 
+APP_NAME="Мониторинг судебных дел (Commercial)"
+APP_USER_MODEL_ID="Danchenko.CourtMonitor.Commercial"
+COMMERCIAL_APP_ID_TOKEN="COURTMONCOMM01"
+
+
+_INSTALL_IDENTITY_PS=r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$root = $env:CM_COMMERCIAL_ROOT.TrimEnd('\') + '\'
+$w = New-Object -ComObject WScript.Shell
+$sh = New-Object -ComObject Shell.Application
+$programs = [string]$w.SpecialFolders.Item('Programs')
+if (-not $programs) { throw 'User Programs folder unavailable' }
+$expected = Join-Path $programs ($env:CM_COMMERCIAL_NAME + '.lnk')
+$links = @(
+    if (Test-Path -LiteralPath $programs -PathType Container) {
+    Get-ChildItem -LiteralPath $programs -Filter '*.lnk' -File -Recurse | ForEach-Object {
+        $lnk = $w.CreateShortcut($_.FullName)
+        if ($_.FullName -eq $expected -or ($lnk.TargetPath -and $lnk.TargetPath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase))) {
+            $folder = $sh.NameSpace($_.DirectoryName)
+            $item = $folder.ParseName($_.Name)
+            [ordered]@{path=$_.FullName; target=[string]$lnk.TargetPath; arguments=[string]$lnk.Arguments;
+                       app_id=[string]$item.ExtendedProperty('System.AppUserModel.ID')}
+        }
+    }
+    }
+)
+$registrations = @(
+    foreach ($base in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+                         'HKCU:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+        if (Test-Path $base) {
+            Get-ChildItem $base | ForEach-Object {
+                $v = Get-ItemProperty -LiteralPath $_.PSPath
+                if ($v.DisplayName -eq $env:CM_COMMERCIAL_NAME -or $_.PSChildName -like '*COURTMONCOMM01*') {
+                    [ordered]@{key=$_.PSChildName; name=[string]$v.DisplayName;
+                               location=[string]$v.InstallLocation; uninstall=[string]$v.UninstallString}
+                }
+            }
+        }
+    }
+)
+[ordered]@{expected=$expected; links=$links; registrations=$registrations} | ConvertTo-Json -Depth 5 -Compress
+"""
+
+
+def read_install_identity(root):
+    """Read actual per-user Start-menu links and uninstall registration without changing them."""
+    env=dict(os.environ,CM_COMMERCIAL_ROOT=str(root),CM_COMMERCIAL_NAME=APP_NAME)
+    result=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",_INSTALL_IDENTITY_PS],
+                          env=env,capture_output=True,encoding="utf-8",timeout=60,check=True)
+    return json.loads(result.stdout)
+
+
+def _windows_path(value):
+    return ntpath.normcase(ntpath.normpath(str(value)))
+
+
+def validate_install_identity(state,root,*,uninstalled=False):
+    """Return stable identity for equality across setup, update and rollback."""
+    links,rows=state["links"],state["registrations"]
+    if uninstalled:
+        if links or rows:
+            raise RuntimeError("Commercial shortcut or registration remains after uninstall")
+        return None
+    if len(links)!=1 or len(rows)!=1:
+        raise RuntimeError("Expected exactly one commercial Start-menu shortcut and uninstall registration")
+    link,row=links[0],rows[0]
+    target=_windows_path(ntpath.join(str(root),"CourtMonitor.exe"))
+    if (_windows_path(link["path"])!=_windows_path(state["expected"])
+            or _windows_path(link["target"])!=target
+            or link["arguments"] or link["app_id"]!=APP_USER_MODEL_ID):
+        raise RuntimeError("Commercial Start-menu shortcut must use the fixed launcher and AppUserModelID")
+    if (COMMERCIAL_APP_ID_TOKEN not in row["key"].upper() or not row["key"].lower().endswith("_is1")
+            or row["name"]!=APP_NAME or _windows_path(row["location"])!=_windows_path(root)
+            or _windows_path(row["uninstall"].strip('"'))!=_windows_path(ntpath.join(str(root),"unins000.exe"))):
+        raise RuntimeError("Commercial uninstall registration is not the fixed app identity")
+    return (_windows_path(link["path"]),target,link["app_id"],row["key"].lower(),
+            _windows_path(row["location"]),_windows_path(row["uninstall"].strip('"')))
+
+
 def main(argv=None):
     if not __debug__:
         raise RuntimeError("Smoke assertions must be enabled")
@@ -114,7 +196,10 @@ def main(argv=None):
                               0, historical=True)
     pointer = f"versions\\{vid}\\CourtMonitor-{vid}.exe"
     setup = ROOT / "installer_out/CourtMonitorCommercialSetup.exe"
+    # No stale commercial shortcut or registration, even if installation files are absent.
+    validate_install_identity(read_install_identity(commercial),commercial,uninstalled=True)
     run(setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+    install_identity=validate_install_identity(read_install_identity(commercial),commercial)
     assert (commercial / "current").read_text().strip() == pointer
     verify_installed(commercial / "versions" / vid, verified)
     assert sentinel.read_text() == "unchanged"
@@ -161,11 +246,13 @@ def main(argv=None):
         assert commercial_install.activate(staged,commercial,vid,current_build,checks)==next_vid
         assert commercial_install.verify_active_history(commercial)==next_vid
         assert layout.read_pointer(commercial)==next_vid
+        assert validate_install_identity(read_install_identity(commercial),commercial)==install_identity
         run(sys.executable, ROOT/"tools/packaging/commercial_ci_smoke.py",commercial/"CourtMonitor.exe","--timeout","180","--expect-license-lock","--window",timeout=800)
         maintenance.require(db_path(), token)
         assert commercial_install.rollback(commercial,checks,expected=(next_vid,vid))==(next_vid,vid)
         assert commercial_install.verify_active_history(commercial)==vid
         assert layout.read_pointer(commercial)==vid
+        assert validate_install_identity(read_install_identity(commercial),commercial)==install_identity
         maintenance.recover_gui_path(db_path())
         assert not maintenance.pending_path(db_path())
         db=Database(db_path())
@@ -196,7 +283,8 @@ def main(argv=None):
     assert (data / "sample.txt").read_text() == "keep"
     assert not os.path.lexists(stable_docs), "Commercial smoke affected stable data directory"
     assert not (commercial / "current").exists()
-    print("Commercial signed package, install / MCP lock / no fallback / isolated uninstall OK")
+    validate_install_identity(read_install_identity(commercial),commercial,uninstalled=True)
+    print("Commercial signed package, fixed Start-menu identity / MCP lock / rollback / isolated uninstall OK")
 
 if __name__ == "__main__":
     main()

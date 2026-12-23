@@ -175,7 +175,9 @@ def latest(current_build):
     p = verify_manifest(raw, key, url, current_build)
     def asset_info(a):
         return {"asset_url": a["url"], "download_url": a["url"], "size": a["size"], "sha256": a["sha256"]}
-    return dict(asset_info(p["assets"]["exe"]), tag=f"v{p['version']}-build{p['build']}",
+    # The loose executable remains signed metadata for the internal version;
+    # every advertised download is the installed-version update package.
+    return dict(asset_info(p["assets"]["package"]), tag=f"v{p['version']}-build{p['build']}",
                 build=p["build"], version=p["version"], notes=p.get("notes", ""),
                 package=asset_info(p["assets"]["package"]), _signed_manifest=raw)
 
@@ -192,14 +194,16 @@ def _sidecar(path):
 
 
 def download(info, current_build, package, progress=lambda done, total: None):
+    if package is not True:
+        raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
     import requests
     key, url = config()
     raw = info.get("_signed_manifest") if isinstance(info, dict) else None
     verified = verify_manifest(raw, key, url, current_build)
     if verified["build"] <= current_build:
         raise SignedUpdateError("Эта сборка уже установлена.")
-    asset = verified["assets"]["package" if package else "exe"]
-    extension = ".zip" if package else ".exe"
+    asset = verified["assets"]["package"]
+    extension = ".zip"
     try:
         fd, filename = tempfile.mkstemp(prefix=f"CourtMonitor-{verified['build']}-", suffix=".part", dir=staging_dir())
     except OSError:
@@ -223,7 +227,7 @@ def download(info, current_build, package, progress=lambda done, total: None):
         if done != asset["size"] or digest.hexdigest() != asset["sha256"]:
             raise SignedUpdateError("Размер или SHA256 файла не соответствует подписи.")
         with partial.open("rb") as file:
-            if file.read(2) != (b"PK" if package else b"MZ"):
+            if file.read(2) != b"PK":
                 raise SignedUpdateError("Некорректный формат файла обновления.")
         os.replace(partial, target)
         with sidecar.open("xb") as file:
@@ -242,6 +246,8 @@ def download(info, current_build, package, progress=lambda done, total: None):
 
 def verify_staged(path, current_build, package):
     """Повторно проверить подписанное разрешение и содержимое непосредственно перед установкой."""
+    if package is not True:
+        raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
     key, url = config()
     path = Path(path)
     try:
@@ -250,14 +256,14 @@ def verify_staged(path, current_build, package):
         with _sidecar(path).open("rb") as file:
             raw = file.read(MAX_MANIFEST + 1)
         p = verify_manifest(raw, key, url, current_build)
-        asset = p["assets"]["package" if package else "exe"]
-        if p["build"] <= current_build or path.suffix != (".zip" if package else ".exe"):
+        asset = p["assets"]["package"]
+        if p["build"] <= current_build or path.suffix != ".zip":
             raise SignedUpdateError("Некорректная версия/формат staging.")
         if path.stat().st_size != asset["size"]:
             raise SignedUpdateError("Размер staging изменился.")
         digest = hashlib.sha256()
         with path.open("rb") as file:
-            if file.read(2) != (b"PK" if package else b"MZ"):
+            if file.read(2) != b"PK":
                 raise SignedUpdateError("Некорректный формат staging.")
             file.seek(0)
             done = 0
