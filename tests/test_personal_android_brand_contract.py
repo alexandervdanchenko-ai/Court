@@ -27,15 +27,28 @@ def test_launcher_artwork_is_exact_working_ico_png():
 def test_desktop_palette_and_scanner_style_are_consistent():
     light=ET.parse(APP/"res/values/themes.xml").getroot()
     night=ET.parse(APP/"res/values-night/themes.xml").getroot()
-    items=lambda tree:{item.attrib["name"]:item.text for item in tree.findall("style/item")}
-    day=items(light);dark=items(night)
-    assert day["android:windowBackground"]=="#ECF4F7"
-    assert day["android:colorAccent"]=="#910029"
-    assert day["android:textColorPrimary"]=="#2A3039"
+    styles={style.attrib["name"]:{item.attrib["name"]:item.text for item in style.findall("item")} for style in light.findall("style")}
+    day=styles["Theme.CourtPersonal.Base"]
+    previous=styles["Theme.CourtPersonal.LegacyLight.Base"]
+    dark=styles["Theme.CourtPersonal.LegacyDark"]
+    assert day["android:windowBackground"]=="#F6F7FA"
+    assert day["android:colorAccent"]=="#5B3980"
+    assert day["android:textColorPrimary"]=="#252A34"
+    assert day["android:statusBarColor"]==day["android:navigationBarColor"]=="#F6F7FA"
+    assert previous["android:windowBackground"]=="#ECF4F7"
+    assert previous["android:colorAccent"]=="#910029"
     assert dark["android:windowBackground"]=="#181D24"
     assert dark["android:colorAccent"]=="#F5A5B9"
-    for theme in (day,dark):
+    for theme in (previous,dark):
         assert theme["android:statusBarColor"]==theme["android:navigationBarColor"]=="#39404B"
+    assert night.findall("style")==[]
+    assert light.find("style[@name='Theme.CourtPersonal']").attrib["parent"]=="Theme.CourtPersonal.Base"
+    v29=ET.parse(APP/"res/values-v29/themes.xml").getroot()
+    for theme in ("Theme.CourtPersonal","Theme.CourtPersonal.LegacyLight"):
+        assert v29.find(f"style[@name='{theme}']/item[@name='android:forceDarkAllowed']").text=="false"
+
+    for theme in (day,previous,dark):
+        assert theme["android:fontFamily"]=="@font/inter_family"
     base=APP/"java/ru/danchenko/courtmonitor/personal"
     scanner=(base/"PersonalQrScanActivity.kt").read_text(encoding="utf-8")
     helper=(base/"CourtUi.kt").read_text(encoding="utf-8")
@@ -49,7 +62,8 @@ def test_desktop_palette_and_scanner_style_are_consistent():
 def test_main_personal_screens_use_brand_controls():
     activity=(APP/"java/ru/danchenko/courtmonitor/personal/PersonalActivity.kt").read_text(encoding="utf-8")
     assert "private val ui by lazy { CourtUi(this) }" in activity
-    assert "ui.status(text(status(),13f,muted))" in activity
+    assert "val statusText=text(status(),13f,muted)" in activity
+    assert "val bar=ui.status(statusText)" in activity
     assert "ui.style(this,role)" in activity
     assert "CourtUi.Action.PRIMARY" in activity and "CourtUi.Action.DANGER" in activity
     assert "button(name,CourtUi.Action.TAB)" in activity and "b.isSelected=tab==index" in activity

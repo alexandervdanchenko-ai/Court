@@ -70,7 +70,7 @@ internal class PersonalCalendarPanel(
     private fun horizontal()=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
     private fun text(value:String,size:Float=15f,bold:Boolean=false,color:Int=ui.ink)=TextView(activity).apply {
         text=value;textSize=size;setTextColor(color)
-        if(bold)setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        typeface=ui.font(bold)
         setPadding(dp(12),dp(8),dp(12),dp(8))
     }
     private fun button(value:String,role:CourtUi.Action=CourtUi.Action.SECONDARY,run:()->Unit)=Button(activity).apply{
@@ -137,22 +137,30 @@ internal class PersonalCalendarPanel(
         val offset=if(preserveScroll)shownList?.getChildAt(0)?.top ?: 0 else 0
         val fresh=imported();importedRows=fresh.rows;importedLabel=fresh.notice
         shownList=null;root.removeAllViews()
-        val filters=horizontal()
-        listOf(AgendaMode.DAY,AgendaMode.WEEK,AgendaMode.MONTH).forEach{m->
-            filters.fill(button(m.title,CourtUi.Action.TAB){mode=m;gridExpanded=false;render()}.apply{isSelected=mode==m})
-        }
-        root.addView(filters)
+        val toolbar=horizontal()
+        val modes=listOf(AgendaMode.DAY,AgendaMode.WEEK,AgendaMode.MONTH)
+        lateinit var modeButton:Button
+        modeButton=button(mode.title+" ▾"){
+            ui.menu(modeButton,modes.map{CourtUi.MenuOption(it.ordinal,it.title)},mode.ordinal){id->
+                if(opened&&active()){modes.firstOrNull{it.ordinal==id}?.let{mode=it;gridExpanded=false;render()}}
+            }
+        }.apply{contentDescription="Режим календаря: "+mode.title+". Открыть список"}
+        toolbar.fill(modeButton)
+        lateinit var actions:Button
+        actions=button("Действия ▾"){
+            ui.menu(actions,listOf(CourtUi.MenuOption(1,"Сегодня"),CourtUi.MenuOption(2,"Обновить",!busy))){id->
+                if(opened&&active())when(id){1->{anchor=today();render()};2->{if(!busy)reload()}}
+            }
+        }.apply{contentDescription="Открыть действия календаря"}
+        toolbar.fill(actions)
+        toolbar.fill(button("Добавить",CourtUi.Action.PRIMARY){edit(null)}.apply{isEnabled=!busy&&state!=null})
+        root.addView(toolbar)
         val nav=horizontal()
         nav.fill(button("‹"){anchor=CalendarAgenda.shift(mode,anchor,-1);render()})
         nav.addView(text(CalendarAgenda.periodLabel(mode,anchor,today()),15f,true),
             LinearLayout.LayoutParams(0,-2,3f))
         nav.fill(button("›"){anchor=CalendarAgenda.shift(mode,anchor,1);render()})
         root.addView(nav)
-        val actions=horizontal()
-        actions.fill(button("Сегодня"){anchor=today();render()})
-        actions.fill(button("Обновить"){reload()}.apply{isEnabled=!busy})
-        actions.fill(button("Добавить",CourtUi.Action.PRIMARY){edit(null)}.apply{isEnabled=!busy&&state!=null})
-        root.addView(actions)
         if(state==null&&!busy)root.addView(button("Повторить чтение"){reload()})
         root.addView(ui.status(text(listOf(status,"Личные записи на телефоне · время по Москве")
             .filter{it.isNotBlank()}.joinToString("\n"),13f,color=ui.muted)))
@@ -192,7 +200,8 @@ internal class PersonalCalendarPanel(
                             anchor=cell.date;mode=AgendaMode.DAY;render()
                         }.apply{
                             isSelected=cell.date==anchor
-                            alpha=if(cell.inPeriod)1f else .65f
+                            // Keep readable contrast even for adjacent-month days.
+                            alpha=1f
                             contentDescription=CalendarAgenda.dateLabel(cell.date)+", личных записей и заседаний: "+cell.count
                         })
                     }
@@ -243,8 +252,9 @@ internal class PersonalCalendarPanel(
                     val r=rows[position]
                     return (convertView as? TextView ?: text("")).apply{
                         text=r.text;textSize=if(r.heading)13f else 15f
-                        setTypeface(Typeface.DEFAULT,if(r.heading)Typeface.BOLD else Typeface.NORMAL)
-                        setTextColor(if(r.heading)ui.muted else ui.ink)
+                        typeface=ui.font(r.heading)
+                        minimumHeight=if(r.record!=null)dp(48) else 0
+                        setTextColor(when{r.heading->ui.muted;r.text.startsWith("Срок задачи")->ui.warning;else->ui.ink})
                         setBackgroundColor(if(r.heading)ui.raised else ui.surface)
                     }
                 }
@@ -298,7 +308,7 @@ internal class PersonalCalendarPanel(
         val notes=field("Заметки",editor.notes,true)
         val reminders=field("Напоминания (минуты до события, через запятую)",editor.reminders)
         form.addView(text("Пока только сохраняются настройки напоминаний; системные уведомления ещё не подключены.",13f,color=ui.muted))
-        val error=text("",13f,color=ui.accent);form.addView(error)
+        val error=text("",13f,color=ui.danger);form.addView(error)
         val scroll=ScrollView(activity).apply{addView(form)}
         val builder=AlertDialog.Builder(activity).setTitle(if(record==null)"Новая запись" else "Редактирование")
             .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null)

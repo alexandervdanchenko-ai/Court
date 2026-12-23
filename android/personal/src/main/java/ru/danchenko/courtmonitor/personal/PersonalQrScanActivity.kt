@@ -36,7 +36,13 @@ class PersonalQrScanActivity : Activity() {
     private var finishedScan=false
 
     override fun onCreate(savedInstanceState:Bundle?) {
+        val appearance=CourtAppearance.read(this)
+        setTheme(appearance.theme(this))
         super.onCreate(savedInstanceState)
+        WindowCompat.getInsetsController(window,window.decorView).apply{
+            isAppearanceLightStatusBars=appearance==CourtAppearance.FLUENT_LIGHT
+            isAppearanceLightNavigationBars=appearance==CourtAppearance.FLUENT_LIGHT
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         WindowCompat.setDecorFitsSystemWindows(window,false)
         setResult(RESULT_CANCELED)
@@ -46,7 +52,7 @@ class PersonalQrScanActivity : Activity() {
         val ui=CourtUi(this)
         val panel=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
-            setBackgroundColor(ui.graphite)
+            setBackgroundColor(ui.header)
         }
         val header=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
@@ -54,23 +60,23 @@ class PersonalQrScanActivity : Activity() {
         }
         header.addView(TextView(this).apply {
             text="CourtMonitor"
-            setTextColor(Color.WHITE)
-            textSize=13f
-            setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD)
+            setTextColor(ui.headerBrand)
+            textSize=12f
+            typeface=ui.font(true)
         })
         header.addView(TextView(this).apply {
             text="Подключение телефона"
-            setTextColor(Color.WHITE)
+            setTextColor(ui.headerInk)
             textSize=22f
-            setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD)
+            typeface=ui.font(true)
         })
         header.addView(TextView(this).apply {
             text="Наведите камеру на QR-код подключения на ПК."
-            setTextColor(Color.rgb(236,244,247))
+            setTextColor(ui.headerMuted);typeface=ui.font()
             textSize=14f
         })
         panel.addView(header)
-        panel.addView(android.view.View(this).apply { setBackgroundColor(ui.brandLine) },LinearLayout.LayoutParams(-1,ui.dp(3)))
+        panel.addView(android.view.View(this).apply { setBackgroundColor(if(ui.fluent)ui.line else ui.brandLine) },LinearLayout.LayoutParams(-1,ui.dp(if(ui.fluent)1 else 3)))
         scanner=DecoratedBarcodeView(this).apply {
             barcodeView.decoderFactory=DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
             setStatusText("Только QR-код подключения")

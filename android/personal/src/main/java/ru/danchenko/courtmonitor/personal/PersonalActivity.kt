@@ -122,10 +122,26 @@ class PersonalActivity:Activity() {
     private val line:Int get()=ui.line
 
     override fun onCreate(savedInstanceState:Bundle?) {
+        val appearance=CourtAppearance.read(this)
+        setTheme(appearance.theme(this))
         super.onCreate(savedInstanceState)
+        // Preserve only navigation, never credentials, case text, notes or QR.
+        tab=(savedInstanceState?.getInt("appearance-tab",0) ?: 0).coerceIn(0,3)
+        caseLocal=savedInstanceState?.getBoolean("appearance-case-local",false) ?: false
+        calendarLocal=savedInstanceState?.getBoolean("appearance-calendar-local",true) ?: true
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         WindowCompat.setDecorFitsSystemWindows(window,false)
+        WindowCompat.getInsetsController(window,window.decorView).apply{
+            isAppearanceLightStatusBars=appearance==CourtAppearance.FLUENT_LIGHT
+            isAppearanceLightNavigationBars=appearance==CourtAppearance.FLUENT_LIGHT
+        }
         render()
+    }
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putInt("appearance-tab",tab)
+        outState.putBoolean("appearance-case-local",caseLocal)
+        outState.putBoolean("appearance-calendar-local",calendarLocal)
+        super.onSaveInstanceState(outState)
     }
     override fun onResume() {
         super.onResume()
@@ -440,7 +456,7 @@ class PersonalActivity:Activity() {
     private fun horizontal()=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
     private fun text(value:String,size:Float=15f,color:Int=ink,bold:Boolean=false)=TextView(this).apply {
         text=value;textSize=size;setTextColor(color)
-        if(bold)setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        typeface=ui.font(bold)
     }
     private fun pad(view:View,h:Int=16,v:Int=12) { view.setPadding(dp(h),dp(v),dp(h),dp(v)) }
     private fun label(value:String):TextView=text(value,13f,muted).apply { pad(this) }
@@ -594,13 +610,13 @@ class PersonalActivity:Activity() {
         val draft=if(isActive() && tab==2)codeInput?.text?.toString().orEmpty() else ""
         codeInput=null
         val root=vertical().apply { setBackgroundColor(canvas) }
-        val header=vertical().apply { setBackgroundColor(graphite);pad(this,16,14) }
-        header.addView(text("CourtMonitor",13f,Color.WHITE,true))
+        val header=vertical().apply { setBackgroundColor(ui.header);pad(this,16,10) }
+        header.addView(text("CourtMonitor",12f,ui.headerBrand,true))
         val title=when(tab){0->if(caseLocal)"Мой реестр дел" else "Реестр дел с ПК";1->if(calendarLocal)"Мой календарь" else "Календарь заседаний";2->"Личный аккаунт";else->"Мониторинг"}
-        header.addView(text(title,24f,Color.WHITE,true))
-        header.addView(text(if(tab==3)"Личная проверка · открытые карточки судов" else if(localScreen>=0)"Личные записи на телефоне · ПК не изменяется" else "Личный просмотр · данные с компьютера",13f,Color.rgb(236,244,247)))
+        header.addView(text(title,22f,ui.headerInk,true))
+        header.addView(text(if(tab==3)"Личная проверка · открытые карточки судов" else if(localScreen>=0)"Личные записи на телефоне · ПК не изменяется" else "Личный просмотр · данные с компьютера",13f,ui.headerMuted))
         root.addView(header)
-        root.addView(View(this).apply{setBackgroundColor(brandLine)},LinearLayout.LayoutParams(-1,dp(3)))
+        root.addView(View(this).apply{setBackgroundColor(if(ui.fluent)line else brandLine)},LinearLayout.LayoutParams(-1,dp(if(ui.fluent)1 else 3)))
         val statusText=text(status(),13f,muted)
         val bar=ui.status(statusText)
         if(tab!=3)root.addView(bar)
@@ -1015,14 +1031,14 @@ class PersonalActivity:Activity() {
         box.addView(text("Поиск заседания по номеру или суду",13f,muted,true).apply{pad(this,16,6)})
         box.addView(search,LinearLayout.LayoutParams(-1,-2).apply{setMargins(dp(12),0,dp(12),dp(4))})
         val modes=horizontal().apply { setBackgroundColor(surface) }
-        AgendaMode.values().forEach { mode ->
-            val selected=calendarMode==mode
-            val b=button(mode.title,CourtUi.Action.TAB){calendarMode=mode;calendarAnchor=anchor;render()}.apply {
-                isSelected=selected
-                contentDescription=if(mode==AgendaMode.UPCOMING)"Все предстоящие заседания" else mode.title
+        lateinit var modeButton:Button
+        modeButton=button(calendarMode.title+" ▾"){
+            ui.menu(modeButton,AgendaMode.values().map{CourtUi.MenuOption(it.ordinal,it.title)},calendarMode.ordinal){id->
+                if(isActive()){calendarMode=AgendaMode.values()[id];calendarAnchor=anchor;render()}
             }
-            modes.addView(b,LinearLayout.LayoutParams(0,-2,1f))
-        }
+        }.apply{contentDescription="Режим календаря: "+calendarMode.title+". Открыть список"}
+        modes.addView(modeButton,LinearLayout.LayoutParams(0,-2,1f))
+        modes.addView(button("Сегодня"){calendarMode=AgendaMode.DAY;calendarAnchor=today;render()},LinearLayout.LayoutParams(0,-2,1f))
         box.addView(modes)
         val period=horizontal().apply { gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(surface) }
         if(calendarMode!=AgendaMode.UPCOMING) {
@@ -1040,10 +1056,6 @@ class PersonalActivity:Activity() {
             }.apply{contentDescription="Следующий период";minimumWidth=0;minWidth=0},
                 LinearLayout.LayoutParams(dp(48),-2))
         }
-        period.addView(button("Сегодня"){
-            calendarMode=AgendaMode.DAY;calendarAnchor=today;render()
-        }.apply{textSize=12f;minimumWidth=0;minWidth=0;setPadding(dp(3),0,dp(3),0)},
-            LinearLayout.LayoutParams(dp(82),-2))
         box.addView(period)
         val list=ListView(this).apply {
             divider=ColorDrawable(line);dividerHeight=dp(1);setBackgroundColor(surface)
@@ -1128,9 +1140,9 @@ class PersonalActivity:Activity() {
                     !cell.inPeriod -> muted
                     else -> ink
                 })
-                day.setTypeface(Typeface.DEFAULT,if(cell.count>0 || isToday)Typeface.BOLD else Typeface.NORMAL)
+                day.typeface=ui.font(cell.count>0 || isToday)
                 day.isSelected=selected
-                day.setBackgroundColor(if(selected)graphite else if(isToday)canvas else surface)
+                day.setBackgroundColor(if(selected)ui.primary else if(isToday)canvas else surface)
                 day.contentDescription=CalendarAgenda.dateLabel(cell.date)+", записей в снимке: "+cell.count+
                     (if(isToday)", сегодня" else "")+(if(selected)", выбрано" else "")
                 day.setOnClickListener {
@@ -1167,7 +1179,7 @@ class PersonalActivity:Activity() {
         override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View =
             when(val row=getItem(position)) {
                 is AgendaRow.Day -> (convertView as? TextView ?: text("",14f,ink,true).apply {
-                    pad(this,12,8);setBackgroundColor(canvas);setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+                    pad(this,12,8);setBackgroundColor(canvas);typeface=ui.font(true)
                 }).apply { text=CalendarAgenda.groupTitle(row.date,today) }
                 is AgendaRow.Item -> {
                     val cell=convertView as? LinearLayout ?: vertical().apply {
@@ -1215,6 +1227,16 @@ class PersonalActivity:Activity() {
         render()
     }
 
+    private fun chooseAppearance(){
+        val modes=CourtAppearance.values();val current=CourtAppearance.read(this)
+        val dialog=AlertDialog.Builder(this).setTitle("Оформление CourtMonitor")
+            .setSingleChoiceItems(modes.map{it.title}.toTypedArray(),current.ordinal){d,index->
+                val selected=modes[index];d.dismiss()
+                if(selected!=current){CourtAppearance.write(this,selected);recreate()}
+            }.setNegativeButton("Закрыть",null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show();dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
     private fun account(draft:String):View {
         val body=vertical()
         val status=vertical().apply { setBackgroundColor(surface);pad(this) }
@@ -1235,6 +1257,7 @@ class PersonalActivity:Activity() {
             status.addView(text("Сведения на телефоне не обновляются без ПК. Отключение телефона удаляет копию.",13f,muted))
         }
         body.addView(status)
+        body.addView(button("Оформление: "+CourtAppearance.read(this).title+" ▾"){chooseAppearance()})
         if(copyConsent()!=null)body.addView(button("Выключить хранение локальной копии",CourtUi.Action.SECONDARY){disableLocalCopy()})
         else if(localOnly && liveCurrent() && snapshot!=null)body.addView(button("Сохранять локальную копию",CourtUi.Action.SECONDARY){enableLocalCopy()}.apply{isEnabled=!loading})
         body.addView(label("Подключение телефона"))

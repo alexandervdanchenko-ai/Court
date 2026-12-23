@@ -60,8 +60,7 @@ internal class LocalRegistryPanel(
     private val add=button("Добавить дело",CourtUi.Action.PRIMARY){showAdd()}
     private val importButton=button("Импорт с ПК"){showImport()}
     private val archive=button("Архив"){archivedOnly=!archivedOnly;render()}
-    private val reload=button("Обновить"){load(state==null)}
-    private val reconcile=button("Сверить импорт с ПК"){reconcileImported()}
+    private val actions=button("Действия ▾"){showActions()}.apply{contentDescription="Открыть действия реестра"}
     private val rows=Rows()
     private val list=ListView(context)
 
@@ -91,9 +90,8 @@ internal class LocalRegistryPanel(
             addView(LinearLayout(context).apply{
                 orientation=HORIZONTAL
                 addView(archive,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(0,ui.dp(6),ui.dp(3),0)})
-                addView(reload,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(ui.dp(3),ui.dp(6),0,0)})
+                addView(actions,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(ui.dp(3),ui.dp(6),0,0)})
             })
-            addView(reconcile,LinearLayout.LayoutParams(-1,-2))
             addView(count.apply { textSize=13f;setTextColor(ui.muted);setPadding(0,ui.dp(8),0,0) })
         }
         addView(tools)
@@ -146,7 +144,6 @@ internal class LocalRegistryPanel(
         authorizedPc=if(visibleScreen)currentPc() else null
         if(dialogPc?.let{!samePc(it)}==true){currentDialog?.dismiss();currentDialog=null;dialogPc=null}
         importButton.isEnabled=visibleScreen&&!busy&&state!=null&&authorizedPc!=null
-        reconcile.isEnabled=importButton.isEnabled
     }
 
     private fun requirePc(captured:RegistryPcView){
@@ -162,7 +159,7 @@ internal class LocalRegistryPanel(
     }
     private fun text(value:String,size:Float,color:Int,bold:Boolean=false)=TextView(context).apply{
         text=value;textSize=size;setTextColor(color)
-        if(bold)setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD)
+        typeface=ui.font(bold)
     }
     private fun button(value:String,role:CourtUi.Action=CourtUi.Action.SECONDARY,run:()->Unit)=Button(context).apply{
         text=value;ui.style(this,role);setOnClickListener{run()}
@@ -184,9 +181,17 @@ internal class LocalRegistryPanel(
         refreshAuthorization()
         archive.isEnabled=visibleScreen&&!busy&&state!=null
         archive.text=if(archivedOnly)"Активные" else "Архив"
-        reload.isEnabled=visibleScreen&&!busy
+        actions.isEnabled=visibleScreen&&!busy
         list.isEnabled=visibleScreen&&!busy
         renderRows()
+    }
+    private fun showActions(){
+        if(!visibleScreen||busy)return
+        refreshAuthorization()
+        ui.menu(actions,listOf(CourtUi.MenuOption(1,"Обновить реестр"),
+            CourtUi.MenuOption(2,"Сверить импорт с ПК",importButton.isEnabled))){id->
+            if(visibleScreen&&!busy)when(id){1->load(state==null);2->reconcileImported()}
+        }
     }
     private fun load(create:Boolean) {
         if(!visibleScreen||busy)return
@@ -245,7 +250,7 @@ internal class LocalRegistryPanel(
                 body.addView(this,LinearLayout.LayoutParams(-1,-2).apply{setMargins(0,ui.dp(3),0,ui.dp(10))})
             }
         }
-        val error=text("",13f,ui.accent)
+        val error=text("",13f,ui.danger)
         body.addView(error)
         val dialog=AlertDialog.Builder(context).setTitle(title).setView(ScrollView(context).apply{addView(body)})
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create()
@@ -288,7 +293,7 @@ internal class LocalRegistryPanel(
             addView(text(listOf(fields.court,fields.instance).filter{it.isNotBlank()}.joinToString(" · "),14f,ui.muted))
             fields.publicUrl?.let{addView(text(it,13f,ui.muted))}
             if(record.notes.isNotBlank())addView(text(record.notes,15f,ui.ink))
-            if(record.pc?.identityConflict==true)addView(text("Сопоставление требует проверки.",14f,ui.accent,true))
+            if(record.pc?.identityConflict==true)addView(text("Сопоставление требует проверки.",14f,ui.warning,true))
         }
         val dialog=AlertDialog.Builder(context).setTitle(record.title.ifBlank{"Локальное дело"})
             .setView(ScrollView(context).apply{addView(body)})
@@ -406,7 +411,7 @@ internal class LocalRegistryPanel(
             (row.getChildAt(1) as TextView).text=listOf(fields?.number.orEmpty(),fields?.court.orEmpty(),fields?.instance.orEmpty())
                 .filter{it.isNotBlank()}.joinToString(" · ")
             (row.getChildAt(2) as TextView).apply{
-                setTextColor(if(item.pc?.identityConflict==true)ui.accent else ui.muted)
+                setTextColor(if(item.pc?.identityConflict==true)ui.warning else ui.muted)
                 text=when{item.pc?.identityConflict==true->"Требуется сверка";item.pc!=null->"Связано с ПК";else->"Локальная запись"}
             }
             return row

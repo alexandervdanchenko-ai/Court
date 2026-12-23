@@ -146,7 +146,7 @@ internal class LocalDocumentFlow(
             LinearLayout.LayoutParams(-1,-2))
     }
     private fun addText(body:LinearLayout,value:String){
-        body.addView(TextView(activity).apply{text=value;textSize=14f;setTextColor(ui.ink)
+        body.addView(TextView(activity).apply{text=value;textSize=14f;typeface=ui.font();setTextColor(ui.ink)
             setPadding(0,ui.dp(5),0,ui.dp(5))})
     }
     private fun showList(documents:List<LocalDocument>,start:Int,note:String?){
