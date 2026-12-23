@@ -9,6 +9,7 @@ REQUIRED = {
     "realKeystorePersistsEncryptedPairingAcrossInstances",
     "wrongKeyAndTamperingFailClosed",
     "resetKeepsOnlyTechnicalIdentity",
+    "resetRotatesNodeAndIsolatesOutboxPendingProgress",
     "atomicOutboxRestoresSamePacketAndAuthorCounters",
     "atomicProgressRestoresPerAuthorCursorsAndRejectsRollback",
     "atomicEncryptedSnapshotRestoresAcrossInstancesAndRejectsRollback",

@@ -33,7 +33,9 @@ class EncryptedPairingStore(
 
     @Synchronized
     fun savePairing(pair: PairInfo, wifiPairToken: String? = null): PairingState {
-        val next = loadOrCreate().withPairing(pair, wifiPairToken)
+        val current = loadOrCreate()
+        if (current.isPaired) throw CoreException.badData("замена pairing требует reset с новым узлом")
+        val next = current.withPairing(pair, wifiPairToken)
         writeState(next)
         return next
     }

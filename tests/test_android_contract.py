@@ -164,7 +164,7 @@ def test_android_apply_is_encrypted_atomic_and_coordinated():
         "progress.apply(it.snapshot, viaWifi)", "val sent = send()",
     ):
         assert marker in coordinator
-    assert "fun progress(context: Context, key: SyncKey)" in factory
+    assert "fun progress(context: Context, nodeId: String, key: SyncKey)" in factory
     for test_name in (
         "encrypted snapshot and both cursors survive store recreation atomically",
         "failed apply write retains previous snapshot and both cursors",
@@ -293,6 +293,31 @@ def test_android_activation_flow_commits_pairing_and_signed_access_atomically():
         "primary flow rejects reactivation and refresh before relay pairing without network",
     ):
         assert test_name in tests
+
+
+def test_android_repair_rotates_node_and_namespaces_every_channel_state():
+    state = (CORE / "PairingState.kt").read_text(encoding="utf-8")
+    store = (CORE / "PairingStore.kt").read_text(encoding="utf-8")
+    factory = (APP / "AndroidSyncStoreFactory.kt").read_text(encoding="utf-8")
+    verifier = (ANDROID / "tools" / "verify_instrumented_tests.py").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+
+    assert "fun reset(): PairingState = PairingState(installId, freshNodeId())" in state
+    assert 'internal fun freshNodeId(): String = "android" + newGid().take(10)' in state
+    assert 'if (current.isPaired) throw CoreException.badData("замена pairing требует reset с новым узлом")' in store
+    assert "fun progress(context: Context, nodeId: String, key: SyncKey)" in factory
+    assert '"sync/$nodeId/progress-v1.json"' in factory
+    assert '"sync/progress-v1.json"' not in factory
+    assert "if (!PairInfo.validNode(nodeId)) throw CoreException.badData" in factory
+    for marker in ('"sync/$nodeId/outbox-v1.json"', '"sync/$nodeId/pending-v1.json"'):
+        assert marker in factory
+    assert "reset preserves install identity and rotates node to isolate old channels" in tests
+    assert "reset rotates node and subsequent activation keeps fresh channel identity" in tests
+    assert "resetRotatesNodeAndIsolatesOutboxPendingProgress" in instrumented
+    assert "resetRotatesNodeAndIsolatesOutboxPendingProgress" in verifier
 
 
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():

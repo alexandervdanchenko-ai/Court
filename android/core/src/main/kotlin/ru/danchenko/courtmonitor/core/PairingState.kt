@@ -97,8 +97,8 @@ class PairingState internal constructor(
         roleBlob = access.roleBlob,
     )
 
-    /** Полный сброс сохраняет только техническую идентичность установки/узла, не pairing, license/role или счётчики. */
-    fun reset(): PairingState = PairingState(installId, nodeId)
+    /** Сброс сохраняет install_id, но выдаёт новый node_id: старые канальные состояния нельзя переиспользовать. */
+    fun reset(): PairingState = PairingState(installId, freshNodeId())
 
     override fun toString(): String = "PairingState(paired=$isPaired)"
 
@@ -120,8 +120,10 @@ class PairingState internal constructor(
     companion object {
         fun fresh(): PairingState = PairingState(
             installId = UUID.randomUUID().toString(),
-            nodeId = "android" + newGid().take(10),
+            nodeId = freshNodeId(),
         )
+
+        internal fun freshNodeId(): String = "android" + newGid().take(10)
 
         internal fun from(data: PairingStateData): PairingState {
             if (data.v != PairingStateData.VERSION) throw CoreException.badData("версия состояния")

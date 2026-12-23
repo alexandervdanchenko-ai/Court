@@ -9,6 +9,7 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -152,6 +153,30 @@ class RelayActivationFlowTest {
     }
 
     @Test
+    fun `reset rotates node and subsequent activation keeps fresh channel identity`() {
+        val storage = MemoryStorage()
+        val cipher = TestCipher(SyncKey(ByteArray(32) { 26 }))
+        val store = seedActivated(storage, cipher)
+        val oldNode = store.load()!!.nodeId
+
+        val reset = store.reset()
+
+        assertEquals(fixtureInstallId, reset.installId)
+        assertNotEquals(oldNode, reset.nodeId)
+        assertFalse(reset.isPaired)
+        assertEquals(reset.nodeId, store.load()!!.nodeId)
+        val transport = FakeTransport().also { it.reply(200, licenseResponse(license(), role())) }
+        val flow = RelayActivationFlow(store, clock = { NOW }) { RelayClient(it, transport) }
+
+        val activated = flow.activate(PairInfo.parse(PAIR), WIFI_TOKEN)
+
+        assertEquals(reset.nodeId, activated.nodeId)
+        assertNotEquals(oldNode, activated.nodeId)
+        assertEquals(fixtureInstallId, activated.access(NOW).role!!.primary)
+        assertEquals(listOf("/root/api/activate"), transport.calls)
+    }
+
+    @Test
     fun `refresh cannot transfer signed access to pairing replaced during network call`() {
         val storage = MemoryStorage()
         val cipher = TestCipher(SyncKey(ByteArray(32) { 25 }))
@@ -161,7 +186,10 @@ class RelayActivationFlowTest {
             "courtmon://pair?k=$otherKey&v=2&r=https%3A%2F%2Fother.example&a=other-secret",
         )
         val transport = FakeTransport().also {
-            it.beforeExecute = { store.savePairing(otherPair) }
+            it.beforeExecute = {
+                store.reset()
+                store.savePairing(otherPair)
+            }
             it.reply(200, licenseResponse(license(), role()))
         }
         val flow = RelayActivationFlow(store, clock = { NOW }) { RelayClient(it, transport) }

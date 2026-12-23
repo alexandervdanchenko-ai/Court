@@ -186,6 +186,13 @@ Telegram, реальные LAN/VPS/устройства, background, мигра�
 не заменяют прежнее состояние; восстановленный доступ подключён к `SignedAccessGate`. Полный локальный Python/Flask-набор —
 **431 passed, 5 warnings**. Сканер и UI не добавлены. Повторная активация поверх pairing запрещена до отдельной реализации
 безопасного reset/re-pairing с очисткой outbox/pending/progress того же `nodeId`; готовый пользовательский релиз не заявляется.
+В текущем Android re-pairing-срезе reset сохраняет `install_id`, но выдаёт новый `nodeId`; прямой `savePairing` поверх активного
+pairing запрещён. Outbox, pending overlay и progress/applied snapshot размещаются в отдельных каталогах `sync/<nodeId>/`, поэтому
+новое подключение начинается без старых очередей и курсоров, а прежние encrypted/sealed файлы сохраняются изолированно. Автоматической
+миграции или удаления старых файлов нет: это не secure wipe и не межфайловая транзакция. В Ubuntu CI прошли **75 JVM-тестов** и
+**12 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **432 passed, 5 warnings**. QR-сканер,
+пользовательский UI и рабочий цикл приложения не добавлены; реальные LAN/VPS/устройства, Telegram, background и signed release
+остаются обязательными, пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

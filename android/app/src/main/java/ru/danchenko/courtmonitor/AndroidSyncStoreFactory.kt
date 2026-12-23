@@ -3,6 +3,8 @@ package ru.danchenko.courtmonitor
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
+import ru.danchenko.courtmonitor.core.CoreException
+import ru.danchenko.courtmonitor.core.PairInfo
 import ru.danchenko.courtmonitor.core.PendingOverlayStore
 import ru.danchenko.courtmonitor.core.RelayOutbox
 import ru.danchenko.courtmonitor.core.SyncKey
@@ -15,9 +17,10 @@ object AndroidSyncStoreFactory {
         return createOutboxAt(File(root, "sync/$nodeId/outbox-v1.json"), nodeId)
     }
 
-    fun progress(context: Context, key: SyncKey): SyncProgressStore {
+    fun progress(context: Context, nodeId: String, key: SyncKey): SyncProgressStore {
+        if (!PairInfo.validNode(nodeId)) throw CoreException.badData("идентификатор узла progress")
         val root = context.applicationContext.noBackupFilesDir
-        return createProgressAt(File(root, "sync/progress-v1.json"), key)
+        return createProgressAt(File(root, "sync/$nodeId/progress-v1.json"), key)
     }
 
     fun pending(context: Context, nodeId: String, key: SyncKey): PendingOverlayStore {

@@ -7,10 +7,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.security.KeyStore
 import java.util.UUID
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -20,6 +23,8 @@ import org.junit.runner.RunWith
 import ru.danchenko.courtmonitor.core.CoreException
 import ru.danchenko.courtmonitor.core.EncryptedPairingStore
 import ru.danchenko.courtmonitor.core.PairInfo
+import ru.danchenko.courtmonitor.core.SnapshotStamp
+import ru.danchenko.courtmonitor.core.SyncKey
 
 @RunWith(AndroidJUnit4::class)
 class AndroidPairingStoreTest {
@@ -90,13 +95,50 @@ class AndroidPairingStoreTest {
         val restored = store().load()!!
 
         assertEquals(paired.installId, reset.installId)
-        assertEquals(paired.nodeId, reset.nodeId)
+        assertNotEquals(paired.nodeId, reset.nodeId)
         assertEquals(reset.installId, restored.installId)
         assertEquals(reset.nodeId, restored.nodeId)
         assertFalse(restored.isPaired)
         assertNull(restored.firmKey())
         assertNull(restored.activationKey)
         assertNull(restored.wifiPairToken)
+    }
+
+    @Test
+    fun resetRotatesNodeAndIsolatesOutboxPendingProgress() {
+        val paired = store().savePairing(PairInfo.parse(fullPairCode()), wifiToken)
+        val oldKey = paired.firmKey()!!
+        val oldOutbox = AndroidSyncStoreFactory.outbox(context, paired.nodeId)
+        val oldPending = AndroidSyncStoreFactory.pending(context, paired.nodeId, oldKey)
+        oldPending.enqueueEdit(
+            oldOutbox,
+            "cases",
+            "case-old",
+            buildJsonObject { put("notes", "сведения старого подключения") },
+        )
+        val oldProgress = AndroidSyncStoreFactory.progress(context, paired.nodeId, oldKey)
+        assertTrue(oldProgress.recordApplied(SnapshotStamp("pc-old", 4, 1_700_000_000_000)))
+
+        val reset = store().reset()
+        val newKey = SyncKey(ByteArray(32) { (it + 1).toByte() })
+        val newOutbox = AndroidSyncStoreFactory.outbox(context, reset.nodeId)
+        val newPending = AndroidSyncStoreFactory.pending(context, reset.nodeId, newKey)
+        val newProgress = AndroidSyncStoreFactory.progress(context, reset.nodeId, newKey)
+
+        assertNotEquals(paired.nodeId, reset.nodeId)
+        assertEquals(0, newOutbox.count())
+        assertEquals(0, newPending.count())
+        assertEquals(0, newProgress.highWater("pc-old"))
+        assertNull(newProgress.applied())
+        assertFalse(File(context.noBackupFilesDir, "sync/${reset.nodeId}/progress-v1.json").exists())
+        assertTrue(File(context.noBackupFilesDir, "sync/${paired.nodeId}/progress-v1.json").isFile)
+
+        assertEquals(1, AndroidSyncStoreFactory.outbox(context, paired.nodeId).count())
+        assertEquals(1, AndroidSyncStoreFactory.pending(context, paired.nodeId, oldKey).count())
+        assertEquals(4, AndroidSyncStoreFactory.progress(context, paired.nodeId, oldKey).highWater("pc-old"))
+
+        File(context.noBackupFilesDir, "sync/${paired.nodeId}").deleteRecursively()
+        File(context.noBackupFilesDir, "sync/${reset.nodeId}").deleteRecursively()
     }
 
     private fun store(): EncryptedPairingStore = AndroidPairingStoreFactory.createAt(file, alias)
