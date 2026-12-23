@@ -461,6 +461,9 @@ def register_accounts(app, storage, mailer=None, clock=None):
             return ""
         return header[7:]
 
+    from .web_auth import (authenticated_token, browser_token, trusted_origin,
+                           set_browser_cookie, clear_browser_cookie)
+
     @app.after_request
     def account_no_store(response):
         if request.path.startswith("/api/account/"):
@@ -517,6 +520,21 @@ def register_accounts(app, storage, mailer=None, clock=None):
             return jsonify({"error": "Неверная почта или пароль."}), 401
         return jsonify({"token": token, "token_type": "Bearer", "expires_in": SESSION_TTL})
 
+    @app.post("/api/account/browser/login")
+    def browser_login():
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]) or not request.is_json:
+            return jsonify({"error": "Недопустимый источник запроса."}), 403
+        data = body()
+        token, throttled = service.login(data.get("email"), data.get("password"), ip())
+        if throttled:
+            return jsonify({"error": "Слишком много попыток. Повторите через 15 минут."}), 429, {"Retry-After": str(WINDOW)}
+        if not token:
+            return jsonify({"error": "Неверная почта или пароль."}), 401
+        previous = browser_token()
+        if previous and service.session(previous):
+            service.logout(previous)
+        return set_browser_cookie(jsonify({"ok": True}), token, SESSION_TTL)
+
     @app.post("/api/account/desktop/login")
     def desktop_login():
         data = body()
@@ -559,14 +577,14 @@ def register_accounts(app, storage, mailer=None, clock=None):
 
     @app.get("/api/account/me")
     def account_me():
-        account = service.session(auth())
+        account = service.session(authenticated_token())
         if not account:
             return jsonify({"error": "Требуется вход."}), 401
         return jsonify(service.profile(account))
 
     @app.post("/api/account/autorenew")
     def account_autorenew():
-        owner = service.session(auth())
+        owner = service.session(authenticated_token())
         if not owner:
             return jsonify({"error": "Требуется вход."}), 401
         data = body()
@@ -590,5 +608,11 @@ def register_accounts(app, storage, mailer=None, clock=None):
 
     @app.post("/api/account/logout")
     def account_logout():
-        service.logout(auth())
-        return jsonify({"ok": True})
+        raw = authenticated_token()
+        if not service.session(raw):
+            return jsonify({"error": "Требуется вход."}), 401
+        service.logout(raw)
+        response = jsonify({"ok": True})
+        if "Authorization" not in request.headers:
+            clear_browser_cookie(response)
+        return response
