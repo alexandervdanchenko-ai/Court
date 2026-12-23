@@ -188,6 +188,9 @@ def _set_flag(conn, k, v):
 
 
 def enabled(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return False
     return _flag(db.conn, "on") is not None
 
 
@@ -1025,6 +1028,9 @@ def enable_local(db, passphrase, name=""):
     ``wifi_snapshot``, а записи телефона принимает локальный HTTPS. Переключение
     на PC↔PC каналы позже использует тот же ``sync_node`` и ключ фирмы.
     """
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise SyncError("Совместная работа на нескольких ПК недоступна в коммерческой версии.")
     key = derive_key(passphrase)
     if name:
         db.set_setting("sync_name", name.strip())
@@ -1039,6 +1045,9 @@ def enable_local(db, passphrase, name=""):
 
 def enable(db, folder, passphrase, name=""):
     """Включить синхронизацию на этом компьютере (проверка фразы, служебные таблицы, первая выгрузка)."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise SyncError("Совместная работа на нескольких ПК недоступна в коммерческой версии.")
     key = derive_key(passphrase)
     db.set_setting("sync_dir", str(folder))
     if name:
@@ -1067,6 +1076,9 @@ def disable(db):
 
 
 def key_of(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise SyncError("Устаревший общий ключ недоступен в коммерческой версии.")
     k = db.get_setting("sync_key", "")
     if not k:
         raise SyncError("Не задана парольная фраза синхронизации.")
@@ -1075,6 +1087,9 @@ def key_of(db):
 
 def run_once(db, pull_gist=True):
     """Цикл синхронизации: выгрузить свои изменения, применить чужие (pull_gist — правки телефона через интернет)."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise SyncError("Устаревшая синхронизация недоступна в коммерческой версии.")
     key = key_of(db)
     rootp = root(db)
     if not rootp.exists():

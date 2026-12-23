@@ -338,6 +338,12 @@ class SettingsTab(QWidget):
         hint.setWordWrap(True)
         f11.addRow("", hint)
         self._pages["sync"].addWidget(g11)
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            g11.hide()
+            self._pages["sync"].addWidget(QLabel("Совместная работа нескольких ПК отключена. Личный календарь на телефоне настраивается отдельно."))
+            self.tg_sync_on.setChecked(False)
+            self.wifi_on.setChecked(False)
         self.svc.synced.connect(lambda _r: self._sync_state())
         self._sync_state()
 
@@ -780,8 +786,10 @@ class SettingsTab(QWidget):
             self.sync_dir.setText(d)
 
     def _sync_state(self):
-        from . import sync as SY
+        from . import sync as SY, license as LIC
         from datetime import datetime
+        if LIC.COMMERCIAL_BUILD:
+            return
         try:
             st = SY.status(self.db)
         except Exception as ex:  # noqa
@@ -807,8 +815,10 @@ class SettingsTab(QWidget):
 
     def _tg_sync_save(self):
         """Сохранить opt-in и переходы канала до обработки Wi-Fi."""
-        from . import sync as SY
+        from . import sync as SY, license as LIC
         from . import telegram_channel
+        if LIC.COMMERCIAL_BUILD:
+            return
         on = self.tg_sync_on.isChecked()
         chat_id = self.tg_sync_chat.text().strip()
         if on and not telegram_channel.CHAT_RE.fullmatch(chat_id):
@@ -825,7 +835,9 @@ class SettingsTab(QWidget):
 
     def _wifi_save(self):
         """Сохранить явный выбор Wi-Fi, не отключая существующий PC↔PC канал."""
-        from . import sync as SY
+        from . import sync as SY, license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            return
         on = self.wifi_on.isChecked()
         self.db.set_setting("wifi_enabled", "1" if on else "0")
         mode = (self.db.get_setting("sync_channel", "") or "").strip().lower()

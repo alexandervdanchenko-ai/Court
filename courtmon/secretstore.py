@@ -21,7 +21,7 @@ ENTROPY = b"CourtMonitor-settings-v1"
 # они передаются расшифрованными (журнал зашифрован общим ключом), а на каждом компьютере хранятся под его DPAPI.
 SECRET_KEYS = {"esia_password", "esia_totp", "caldav_password", "gh_token", "mobile_token", "cal_feed_token",
                "sync_key", "tg_token", "tg_proxy", "ai_proxy", "web_password", "web_secret", "cf_token",
-               "cons_password", "license_key", "web_pages_token", "account_session_token"}
+               "cons_password", "license_key", "web_pages_token", "account_session_token", "personal_relay_bundle"}
 SECRET_PREFIXES = ("ai_key_",)
 
 

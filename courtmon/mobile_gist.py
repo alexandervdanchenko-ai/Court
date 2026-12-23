@@ -22,6 +22,9 @@ class GistError(Exception):
 
 
 def enabled(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return False
     return db.get_setting("mobile_gist_enabled", "0") == "1"
 
 
@@ -43,6 +46,9 @@ def _req(session, tok, method, path, **kw):
 
 def publish(db, blob: bytes, session=None):
     """Положить зашифрованный снимок в gist (создаётся при первом обращении). Возвращает id gist."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise GistError("Устаревшая синхронизация недоступна.")
     session = session or requests.Session()
     tok = token(db)
     gid = db.get_setting("mobile_gist", "")
@@ -65,6 +71,9 @@ def publish(db, blob: bytes, session=None):
 
 def pull_journals(db, rootp, session=None):
     """Перенести журналы телефонов из gist в общую папку синхронизации. Возвращает число обновлённых журналов."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise GistError("Устаревшая синхронизация недоступна.")
     gid = db.get_setting("mobile_gist", "")
     if not gid:
         return 0
