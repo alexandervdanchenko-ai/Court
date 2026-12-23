@@ -30,6 +30,10 @@ BRIEF_LIMIT = 150_000
 EVENTS_LIMIT = 80
 CHANGES_LIMIT = 300
 PAIR_PREFIX = "courtmon://pair?k="
+# Compatibility: iOS/Android legacy parties field is nullable; full roster stays
+# outside the phone snapshot. Legacy shared desktop journals remain separate.
+_PARTICIPANT_CHANGE_KIND = "Участники"
+_PARTICIPANT_CHANGE_PREFIXES = ("новый участник:", "исключён участник:", "исключен участник:")
 
 
 def _g(db, t, rid):
@@ -41,8 +45,23 @@ def _rows(db, sql, args=()):
     return db.conn.execute(sql, args).fetchall()
 
 
+def _change_for_phone(row):
+    """Preserve timeline metadata, not the roster names in participant deltas."""
+    kind = row["kind"] if "kind" in row.keys() else None
+    description = row["description"]
+    if (kind == _PARTICIPANT_CHANGE_KIND or
+            (isinstance(description, str) and
+             description.strip().lower().startswith(_PARTICIPANT_CHANGE_PREFIXES))):
+        description = "Состав участников изменился. Подробности доступны на компьютере."
+    return kind, description
+
+
 def build(db):
-    """Снимок данных для телефона (словарь)."""
+    """Снимок данных для телефона (словарь).
+
+    Поле полного списка участников и имена в типовых изменениях состава
+    исключены. Это минимизация снимка, а не разграничение старых общих журналов.
+    """
     from . import __version__
     from . import casebrief as CB
     from . import plan as PL
@@ -77,9 +96,10 @@ def build(db):
         cases.append({
             "g": _g(db, "cases", cid), "id": cid,
             **{k: (c[k] if k in c.keys() else None) for k in (
-                "number", "uid", "url", "client", "status", "state", "instance", "category", "judge", "parties",
+                "number", "uid", "url", "client", "status", "state", "instance", "category", "judge",
                 "opponent", "next_hearing", "result", "notes", "monitored", "last_checked", "check_status",
                 "check_error", "entry_date", "decision_date", "fi_number", "fi_court")},
+            "parties": None,  # nullable in both native legacy clients
             "court": c["court_name"],
             "groups": [groups[g]["name"] for g in members.get(cid, []) if g in groups],
             "writ": writ, "brief": brief, "contacts": contacts,
@@ -98,9 +118,11 @@ def build(db):
                        "recipient": w["recipient"], "sent": w["sent"], "received": w["received"], "note": w["note"]}
                       for w in WR.requests(db, cid)],
         })
-    changes = [{"case": _g(db, "cases", r["case_id"]) if r["case_id"] else None, "at": r["detected_at"],
-                "kind": r["kind"] if "kind" in r.keys() else None, "text": r["description"]}
-               for r in _rows(db, "SELECT * FROM changes ORDER BY id DESC LIMIT ?", (CHANGES_LIMIT,))]
+    changes = []
+    for r in _rows(db, "SELECT * FROM changes ORDER BY id DESC LIMIT ?", (CHANGES_LIMIT,)):
+        kind, description = _change_for_phone(r)
+        changes.append({"case": _g(db, "cases", r["case_id"]) if r["case_id"] else None,
+                        "at": r["detected_at"], "kind": kind, "text": description})
     gas = [{"number": r["number"], "date": r["reg_date"], "court": r["court"], "case_number": r["case_number"],
             "kind": r["kind"], "status": r["status"], "case": _g(db, "cases", r["case_id"]) if r["case_id"] else None}
            for r in _rows(db, "SELECT * FROM gas_appeals ORDER BY id DESC LIMIT 300")]
