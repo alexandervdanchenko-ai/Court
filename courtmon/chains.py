@@ -253,12 +253,12 @@ def build(db, cases=None):
                                          else (b["fi_court"], b["fi_number"]))
             key = (HC._identity_text(lower_court), HC._identity_text(b["client"]))
             if all(key):
-                for n in _numbers_c(lower_number):
+                for n in HC._lower_numbers(lower_number):
                     by_identity.setdefault((key, n), []).append(b)
         for a in supreme:
             try:
                 snap = json.loads(a["site_snapshot"] or "{}")
-                if (not isinstance(snap, dict) or not isinstance(snap.get("info"), dict)
+                if (not isinstance(snap, dict) or snap.get("highcourt_partial") or not isinstance(snap.get("info"), dict)
                         or not all(isinstance(k, str) and isinstance(v, str) for k, v in snap["info"].items())):
                     continue
                 parties = snap.get("parties")
@@ -272,7 +272,7 @@ def build(db, cases=None):
                 continue  # нет подтверждённой загруженной карточки
             key = (HC._identity_text(a["fi_court"]), HC._identity_text(a["client"]))
             roots = {}
-            for n in _numbers_c(a["fi_number"]):
+            for n in HC._lower_numbers(a["fi_number"]):
                 for b in by_identity.get((key, n), ()):
                     dl, dh = _date(b["entry_date"]), _date(a["entry_date"])
                     if dl and dh and dh < dl:

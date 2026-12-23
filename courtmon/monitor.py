@@ -762,7 +762,11 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             _lock_note(f"Проверка дела {c['id']}: база занята другим процессом дольше ожидания ({ex}); "
                        f"повтор записи через {LOCK_RETRY_PAUSE} с")
             time.sleep(LOCK_RETRY_PAUSE)
-            c = db.case(c["id"]) or c       # то, что успело сохраниться, повтор не найдёт заново - без дублей
+            from . import highcourts as HC
+            if not HC.platform_of(card.url):
+                c = db.case(c["id"]) or c   # то, что успело сохраниться, повтор не найдёт заново - без дублей
+            # A fetched higher-court response is pinned to the original
+            # record's fingerprint; do not silently rebase it on a concurrent edit.
 
 
 LOCK_RETRY_PAUSE = 5     # пауза перед повтором записи сведений дела после «database is locked», с
@@ -787,9 +791,72 @@ def _lock_note(text):
         pass
 
 
+def _guard_highcourt_card(db, old, card):
+    """Apply a verified result only to the same current register record."""
+    from . import highcourts as HC
+    from . import highcourt_search as HS
+    current = db.case(old["id"])
+    if current is None or any(current[k] != old[k] for k in (
+            "court_id", "number", "url", "uid", "client", "instance", "chain_override", "site_snapshot")):
+        raise sudrf.SudrfError("Карточка высшего суда в реестре изменилась во время проверки.")
+    platform = HC.platform_of(card.url)
+    if not platform or card.instance != (HC.INST_VS if platform == "vsrf" else HC.INST_KS):
+        raise sudrf.SudrfError("Ответ относится к другому суду.")
+    HC._official_url(card.url, platform)
+    key = HS._identity(platform, card.url, card.number)
+    if not HS.number_matches(platform, card.number):
+        raise sudrf.SudrfError("Некорректный номер производства высшего суда.")
+    court = court_of(db, current)
+    if court and court["platform"] in ("vsrf", "ksrf") and court["platform"] != platform:
+        raise sudrf.SudrfError("Суд в реестре не совпадает с проверенной карточкой.")
+    expected = (current["number"] or "").strip()
+    if expected and (not HS.number_matches(platform, expected) or expected.casefold() != card.number.casefold()):
+        raise sudrf.SudrfError("Номер карточки высшего суда изменился; проверьте ссылку вручную.")
+    previous_url = current["url"] or ""
+    if previous_url:
+        if HC.platform_of(previous_url) != platform:
+            raise sudrf.SudrfError("Ссылка реестра ведёт в другой суд.")
+        if platform == "vsrf" and HS._vs_url(previous_url):
+            if key[1] != urlparse(previous_url).path.rstrip("/"):
+                raise sudrf.SudrfError("Получено другое производство Верховного Суда.")
+        if platform == "ksrf":
+            from urllib.parse import parse_qs
+            previous_number = (parse_qs(urlparse(previous_url).query).get("decNumber") or [""])[0].strip()
+            if previous_number and previous_number != card.number:
+                raise sudrf.SudrfError("Получено другое обращение Конституционного Суда.")
+    # No public act downloads are inferred from unverified links on the
+    # high-court pages. Both parsers currently expose status/history only.
+    if card.acts or card.inline_acts:
+        raise sudrf.SudrfError("Ссылки на судебные акты высшего суда не подтверждены.")
+    try:
+        import json
+        snap = json.loads(current["site_snapshot"] or "{}")
+        old_info = snap.get("info", {})
+    except (ValueError, TypeError, AttributeError):
+        old_info = {}
+    if platform == "ksrf":
+        before = HC._identity_text(old_info.get("Заявитель"))
+        after = HC._identity_text(card.info.get("Заявитель"))
+        if before and before != after:
+            raise sudrf.SudrfError("Заявитель КС РФ не совпал с ранее проверенным обращением.")
+    else:
+        old_court = HC._identity_text(old_info.get("Суд (судебный участок) первой инстанции"))
+        new_court = HC._identity_text(card.lower("Суд (судебный участок) первой инстанции"))
+        old_numbers = HC._lower_numbers(old_info.get("Номер дела в первой инстанции"))
+        new_numbers = HC._lower_numbers(card.lower("Номер дела в первой инстанции"))
+        if ((old_court and new_court and old_court != new_court)
+                or (old_numbers and new_numbers and not old_numbers & new_numbers)):
+            raise sudrf.SudrfError("Изменились реквизиты ранее проверенного нижестоящего дела ВС РФ.")
+    return platform
+
+
 def _apply_card(db, c, card, session, download_acts, changes, saved):
     import json
     cid = c["id"]
+    from . import highcourts as HC
+    is_high = bool(HC.platform_of(card.url))
+    if is_high:
+        _guard_highcourt_card(db, c, card)
     # первая загрузка — ещё нет ни событий, ни сохранённых сведений (у обращений в КС РФ движения нет вовсе)
     first_load = db.events_count(cid) == 0 and not (c["site_snapshot"] if "site_snapshot" in c.keys() else None)
 
@@ -807,7 +874,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     missing = [t for t in old_snap.get("tabs", []) if t not in card.tabs]
     if missing:
         miss_count = old_snap.get("miss", 0) + 1
-        if miss_count >= MISSING_TAB_LIMIT:
+        if miss_count >= MISSING_TAB_LIMIT and not is_high:
             # вкладка долго отсутствует — считаем, что суд перестал её публиковать
             changes.append((KIND_INFO, "Вкладки больше не публикуются на сайте: " + ", ".join(f"«{t.capitalize()}»" for t in missing)))
         else:
@@ -819,7 +886,23 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     move_tab = any(("ДВИЖЕНИЕ" in t or "СЛУШАНИЯ" in t) for t in missing + card.empty_tabs)
     if not move_tab and not card.events and db.events_count(cid) and any(("ДВИЖЕНИЕ" in t or "СЛУШАНИЯ" in t) for t in old_snap.get("tabs", ["ДВИЖЕНИЕ"])):
         problems.append("не отображается движение дела")
+    if is_high and old_snap:
+        # Higher courts expose an append-only procedural history, often with
+        # temporary collapsed/empty sections. Never infer historical deletion
+        # from a missing row or a partial card, even after many retries.
+        keys = {(e.name, e.date, e.time or "") for e in card.events}
+        if any((e["name"], e["event_date"], e["event_time"] or "") not in keys
+               for e in db.all_events(cid) if not e["removed"]):
+            problems.append("не полностью отображается ранее проверенная история высшего суда")
+        if {tuple(p) for p in old_snap.get("parties", [])} - {tuple(p) for p in snap_new["parties"]}:
+            problems.append("не полностью отображаются ранее проверенные участники высшего суда")
+        if is_high and HC.platform_of(card.url) == "vsrf":
+            identity_keys = ("Суд (судебный участок) первой инстанции", "Номер дела в первой инстанции")
+            if any(old_snap.get("info", {}).get(k) and not card.info.get(k) for k in identity_keys):
+                problems.append("не отображаются ранее проверенные реквизиты нижестоящего дела")
     partial = bool(problems)
+    if partial and is_high:
+        snap_new["highcourt_partial"] = True
     if partial:
         # сохраняем прежние сведения, которых сейчас нет на странице, чтобы при восстановлении не было ложных «новых» записей
         for k, v in old_snap.get("info", {}).items():
@@ -868,7 +951,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         fields["category"] = K.KINDS[kind]
     K.learn(db, card.title, card.delo_id, card.new)
     remember_v4(db, card)
-    if card.uid:
+    if card.uid and not is_high:
         u = K.normalize_uid(card.uid)
         if u != (c["uid"] or ""):
             fields["uid"] = u
@@ -916,7 +999,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     future = [(_dt(e.date, e.time), e) for e in card.events if HEARING_RE.search(e.name)
               and (not (e.result or "").strip() or re.match(r"назнач", e.result.strip(), re.I))]
     future = sorted([x for x in future if x[0] and x[0] >= now], key=lambda x: x[0])
-    new_hearing = future[0][0].strftime("%Y-%m-%d %H:%M") if future else None
+    new_hearing = future[0][0].strftime("%Y-%m-%d %H:%M") if future else (c["next_hearing"] if is_high and partial else None)
     fields["next_hearing"] = new_hearing
     old_hearing = c["next_hearing"]
     if not first_load and old_hearing != new_hearing:
@@ -1041,9 +1124,10 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
 
     # процессуальные сроки обжалования (по решению, вступлению в силу)
     try:
-        from . import chains as CH, deadlines as DL
-        chain, _ = CH.members(db, cid)
-        changes += DL.refresh_case(db, db.case(cid), chain)
+        if not (is_high and partial):
+            from . import chains as CH, deadlines as DL
+            chain, _ = CH.members(db, cid)
+            changes += DL.refresh_case(db, db.case(cid), chain)
     except Exception as ex:  # noqa — расчёт сроков не должен мешать проверке дела
         changes.append((KIND_ERROR, f"Не удалось рассчитать процессуальные сроки: {ex}"))
     for kind_, text in changes:
@@ -1051,7 +1135,8 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     saved[1] = True
     try:     # стороны, доверитель и ответчик — по делам с тем же УИД (в отдельных производствах сведения скрыты)
         from . import parties as PT
-        PT.share(db, [cid])
+        if not (is_high and partial):
+            PT.share(db, [cid])
     except Exception:  # noqa — восполнение сведений не должно мешать проверке дела
         pass
     out = [f"{k}: {t}" for k, t in changes]
@@ -1217,6 +1302,31 @@ def no_hearing_note(db, c, events, has_future, now=None):
 def check_case(session, db, c):
     court = court_of(db, c)
     platform = (court["platform"] if court else None)
+    from . import highcourts as HC
+    url_platform = HC.platform_of(c["url"])
+    if url_platform or platform in ("vsrf", "ksrf"):
+        if c["url"] and (not url_platform or platform in ("vsrf", "ksrf") and platform != url_platform):
+            raise sudrf.SudrfError("Указанный суд и ссылка высшего суда не совпадают.")
+        url = c["url"] or (HC.url_for(court, (c["number"] or "").strip()) if court else "")
+        if not url:
+            raise NeedsCaptcha()      # нет ни ссылки, ни номера — сообщение «нет ссылки на карточку»
+        expected = (c["number"] or "").strip()
+        from . import highcourt_search as HS
+        selected = HC.platform_of(url)
+        if expected and not HS.number_matches(selected, expected):
+            raise sudrf.SudrfError("Для мониторинга высшего суда нужен его собственный номер, а не УИД или номер нижестоящего дела.")
+        # Старые записи по ссылке поиска КС могли не иметь закреплённого номера в URL.
+        # Проверяем именно уже известное обращение, не новый единственный результат по ФИО.
+        if HC.platform_of(url) == "ksrf" and HC.KS_NUMBER_RE.fullmatch(expected):
+            from urllib.parse import parse_qs
+            pinned = (parse_qs(urlparse(url).query).get("decNumber") or [""])[0].strip()
+            if pinned and pinned != expected:
+                raise sudrf.SudrfError("Номер обращения КС РФ в ссылке и реестре различается.")
+            url = HC.ksrf_url(expected)
+        card = HC.fetch(session, url)
+        if expected and card.number.casefold() != expected.casefold():
+            raise sudrf.SudrfError("Номер карточки высшего суда изменился; проверьте ссылку вручную.")
+        return apply_card(db, c, card, session)
     if c["url"]:
         platform = "sudrf" if "sudrf.ru" in c["url"] else ("mos-gorsud" if "mos-gorsud.ru" in c["url"] else platform)
     if platform == "kad" or (c["url"] and "kad.arbitr.ru" in c["url"]):
@@ -1227,21 +1337,6 @@ def check_case(session, db, c):
         session.browser_port = _browser_port(db)
         url = c["url"] if MG.is_card_url(c["url"] or "") else find_mos_card(session, db, c)
         return apply_card(db, c, MG.fetch_card(session, url, session.browser_port), session)
-    from . import highcourts as HC
-    if HC.is_supported(c["url"]) or platform in ("vsrf", "ksrf"):
-        url = c["url"] or (HC.url_for(court, (c["number"] or "").strip()) if court else "")
-        if not url:
-            raise NeedsCaptcha()      # нет ни ссылки, ни номера — сообщение «нет ссылки на карточку»
-        expected = (c["number"] or "").strip()
-        # Старые записи по ссылке поиска КС могли не иметь закреплённого номера в URL.
-        # Проверяем именно уже известное обращение, не новый единственный результат по ФИО.
-        if HC.platform_of(url) == "ksrf" and HC.KS_NUMBER_RE.fullmatch(expected):
-            url = HC.ksrf_url(expected)
-        card = HC.fetch(session, url)
-        is_high_number = HC.VS_NUMBER_RE.fullmatch(expected) or HC.KS_NUMBER_RE.fullmatch(expected)
-        if is_high_number and card.number.casefold() != expected.casefold():
-            raise sudrf.SudrfError("Номер карточки высшего суда изменился; проверьте ссылку вручную.")
-        return apply_card(db, c, card, session)
     url = resolve_card_url(session, db, c)
     card = sudrf.fetch_card(session, url)
     return apply_card(db, c, card, session)

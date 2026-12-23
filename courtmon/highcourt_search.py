@@ -56,7 +56,7 @@ def find_candidates(session, platform, fio="", number=""):
         candidates = [Candidate(platform, u, n, name, status=status) for u, n, name, status in rows
                       if not number or n == number]
     else:
-        html = session.get(HC.vsrf_search_url(number=number, fio=fio), encoding="utf-8")
+        html = HC._get(session, HC.vsrf_search_url(number=number, fio=fio))
         soup, lines = HC._lines(html)
         start = next((i for i, v in enumerate(lines) if v.startswith("Найдено")), 0)
         blocks = HC._vs_blocks(lines[start:])
@@ -109,6 +109,10 @@ def verify_candidate(session, candidate):
     if candidate.platform == "ksrf" and (not candidate.parties.strip() or
             HC._identity_text(card.info.get("Заявитель")) != HC._identity_text(candidate.parties)):
         raise SudrfError("Заявитель в карточке КС РФ изменился. Повторите поиск.")
+    if candidate.platform == "vsrf" and candidate.parties:
+        actual = "; ".join(f"{r}: {v}" for r, v in card.parties)
+        if HC._identity_text(actual) != HC._identity_text(candidate.parties):
+            raise SudrfError("Участники ВС РФ изменились между поиском и загрузкой. Повторите поиск.")
     return card
 
 
@@ -147,7 +151,20 @@ def bind_existing(db, original, card):
         raise SudrfError("Выбранное производство относится к другому суду.")
     if not number_matches(platform, card.number):
         raise SudrfError("Номер выбранной карточки некорректен.")
-    _identity(platform, card.url, card.number)
+    selected = _identity(platform, card.url, card.number)
+    # A same-number URL to a different opaque production is not an edit of
+    # the existing history. Do not attach prior events to a replacement card.
+    try:
+        pinned = _identity(platform, current["url"] or "", current["number"] or "")
+    except SudrfError:
+        pinned = None
+    if pinned and pinned[:2] != selected[:2]:
+        raise SudrfError("В реестре уже закреплено другое производство. Существующую историю не заменяем.")
+    if platform == "ksrf" and HC.platform_of(current["url"]) == "ksrf":
+        from urllib.parse import parse_qs
+        previous = (parse_qs(urlparse(current["url"]).query).get("decNumber") or [""])[0].strip()
+        if previous and previous != card.number:
+            raise SudrfError("В реестре уже закреплено другое обращение КС РФ.")
     expected = (current["number"] or "").strip()
     if number_matches(platform, expected) and expected.casefold() != card.number.casefold():
         raise SudrfError("Выбранный номер отличается от известного номера карточки реестра.")
