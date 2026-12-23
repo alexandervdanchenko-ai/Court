@@ -4,7 +4,8 @@
 Экран блокировки НЕ показывает содержимое дел; данные и папки дел не удаляются ни при каком режиме.
 Ключ активации - секрет: не выводится в журналы и диагностику, хранится через DPAPI (secretstore).
 """
-from PySide6.QtCore import Qt, QTimer, QThread
+from PySide6.QtCore import Qt, QTimer, QThread, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -63,10 +64,19 @@ class ActivationForm(QWidget):
             self.b_forget = QPushButton("Забыть сеанс")
             self.b_forget.clicked.connect(self.forget)
             bh.addWidget(self.b_forget)
+            self.b_cabinet = QPushButton("Личный кабинет / оплата")
+            self.b_cabinet.clicked.connect(self.open_cabinet)
         bh.addStretch()
         lay.addLayout(bh)
+        if LIC.COMMERCIAL_BUILD:
+            lay.addWidget(self.b_cabinet, alignment=Qt.AlignLeft)
         self.result = QLabel(""); self.result.setWordWrap(True)
         lay.addWidget(self.result)
+
+    def open_cabinet(self):
+        if LIC.COMMERCIAL_BUILD:
+            # Fixed trusted server address; never add a token or password to the URL.
+            QDesktopServices.openUrl(QUrl(LIC.server_url(self.db).rstrip("/") + "/account"))
 
     def _save_server(self):
         if not LIC.COMMERCIAL_BUILD:
@@ -160,6 +170,10 @@ class LockDialog(QDialog):
         if LIC.COMMERCIAL_BUILD:
             help_lbl.setText("Если вы вошли на другом компьютере, дождитесь завершения предыдущего офлайн-разрешения. "
                              "Ваши локальные файлы сохраняются. Продление и восстановление выполняются в личном кабинете.")
+            self.b_support = QPushButton("Отчёт в техническую поддержку")
+            self.b_support.clicked.connect(self.open_support)
+            v.addWidget(self.b_support, alignment=Qt.AlignLeft)
+            self._support_open = False
             self._release_polling = False
             self._release_ready_ticks = 0
             self._release_next = 0.0
@@ -174,6 +188,14 @@ class LockDialog(QDialog):
                 self._account_poll_timer.timeout.connect(self._poll_account)
                 self._account_poll_timer.start(30_000)
         v.addWidget(help_lbl)
+
+    def open_support(self):
+        from .ui_personal_diagnostics import SupportReportDialog
+        self._support_open = True
+        try:
+            SupportReportDialog(self.db, self).exec()
+        finally:
+            self._support_open = False
 
     def _poll_account(self):
         if self._polling or not LIC._secure_account_token(self.db):
@@ -198,7 +220,8 @@ class LockDialog(QDialog):
 
     def _account_tick(self):
         if not LIC.hard_locked(self.db):
-            self.accept()
+            if not self._support_open:
+                self.accept()
         else:
             info = LIC.block_details(self.db)
             self.reason.setText((info["reason_text"] or "Требуется вход.") +
@@ -279,8 +302,16 @@ class LicensePanel(QWidget):
         self.mode_note.setStyleSheet("color:#667085")
         gv.addWidget(self.mode_note)
         v.addWidget(g)
+        if LIC.COMMERCIAL_BUILD:
+            self.b_support = QPushButton("Отчёт в техническую поддержку")
+            self.b_support.clicked.connect(self.open_support)
+            v.addWidget(self.b_support, alignment=Qt.AlignLeft)
         v.addStretch()
         self.refresh_panel()
+
+    def open_support(self):
+        from .ui_personal_diagnostics import SupportReportDialog
+        SupportReportDialog(self.db, self).exec()
 
     def refresh_panel(self):
         self.status.setText(LIC.status_text(self.db))
