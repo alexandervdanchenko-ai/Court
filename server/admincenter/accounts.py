@@ -121,10 +121,13 @@ def _token(value):
 class Accounts:
     def __init__(self, storage, clock=None):
         self.st = storage
-        self.db = storage.conn
         self.clock = clock or time.time
         self.db.executescript(ACCOUNT_SCHEMA)
         self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
+
+    @property
+    def db(self):
+        return self.st.conn
 
     def now(self):
         return int(self.clock())

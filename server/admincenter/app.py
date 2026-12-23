@@ -289,6 +289,10 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
     def store():
         return app.config["STORE"]
 
+    @app.teardown_appcontext
+    def close_storage(_error):
+        store().close_current()
+
     def render_pay_page(firm, token, error=None, checkout_nonce=None):
         return render_template_string(
             _PAY_PAGE_TEMPLATE, token=token, error=error, checkout_nonce=checkout_nonce or str(uuid.uuid4()),

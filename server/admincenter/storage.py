@@ -6,6 +6,8 @@
 """
 import json
 import hashlib
+import os
+import threading
 import secrets
 import sqlite3
 import string
@@ -145,11 +147,19 @@ def _new_pay_token(conn):
             return token
 
 
-def connect(path):
-    conn = sqlite3.connect(str(path))
+def _open_connection(path):
+    conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
+    return conn
+
+
+def connect(path):
+    conn = _open_connection(path)
     conn.executescript(SCHEMA)
+    # Serialize read/check/ALTER across startup workers.
+    conn.execute("BEGIN IMMEDIATE")
     # Миграции существующих баз идемпотентны и не меняют уже назначенные primary/backup.
     role_cols = {r[1] for r in conn.execute("PRAGMA table_info(node_roles)")}
     if "worker_install_id" not in role_cols:
@@ -206,8 +216,38 @@ class CheckoutRateLimit(ValueError):
 
 class Storage:
     def __init__(self, path):
-        self.path = Path(path)
-        self.conn = connect(self.path)
+        self.path = Path(path).absolute() if str(path) != ":memory:" else Path(path)
+        self._local = threading.local()
+        self._local.conn = connect(self.path)
+        self._local.pid = os.getpid()
+        self._memory_owner = threading.get_ident() if str(path) == ":memory:" else None
+
+    @property
+    def conn(self):
+        # SQLite connections are thread-bound and cannot be shared across
+        # forked WSGI workers. Schema setup happens once, not on request.
+        old = getattr(self._local, "conn", None)
+        if old is not None and getattr(self._local, "pid", None) == os.getpid():
+            return old
+        if self._memory_owner is not None:
+            raise RuntimeError("In-memory database is confined to its creating thread/process.")
+        if old is not None:
+            old.close()
+        self._local.conn = _open_connection(self.path)
+        self._local.pid = os.getpid()
+        return self._local.conn
+
+    def close_current(self):
+        """Close only the current request/thread's connection; roll back abandoned writes."""
+        if self._memory_owner is not None:
+            return  # same-thread in-memory tests retain their database
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            finally:
+                self._local.conn = None
+                self._local.pid = None
 
     # ---- фирмы ----
     def _create_firm_locked(self, name, blocks=None, seats=1, days=30, lock_mode="hard", period_days=30, price=None, now=None):
