@@ -5,8 +5,8 @@ struct HearingsView: View {
     @EnvironmentObject var store: Store
 
     var days: [(String, [Snapshot.Case])] {
-        let start = Calendar.current.startOfDay(for: Date())
-        let items = (store.snapshot?.cases ?? []).filter { ($0.hearingDate ?? .distantPast) >= start }
+        let start = CourtDesign.moscowCalendar.startOfDay(for: Date())
+        let items = (store.snapshot?.cases ?? []).filter { !$0.isArchive && ($0.hearingDate ?? .distantPast) >= start }
             .sorted { $0.hearingDate! < $1.hearingDate! }
         var out: [(String, [Snapshot.Case])] = []
         for c in items {
@@ -17,47 +17,70 @@ struct HearingsView: View {
     }
 
     static func dayTitle(_ d: Date) -> String {
-        let cal = Calendar.current
+        let cal = CourtDesign.moscowCalendar
         if cal.isDateInToday(d) { return "Сегодня" }
         if cal.isDateInTomorrow(d) { return "Завтра" }
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
+        f.timeZone = cal.timeZone
         f.dateFormat = "EEEE, d MMMM"
         return f.string(from: d).capitalized
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                StatusBanner()
-                if days.isEmpty { Text("Назначенных заседаний нет").foregroundStyle(.secondary) }
-                ForEach(days, id: \.0) { title, items in
-                    Section(title) {
-                        ForEach(items) { c in
-                            NavigationLink(value: c.id) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(timeOf(c)).font(.headline)
-                                    Text("№ \(c.shortNumber) · \(c.client ?? "")")
-                                    Text(c.court ?? "").font(.caption).foregroundStyle(.secondary)
-                                    let open = (c.plan ?? []).filter { $0.done != true }.count
-                                    if open > 0 { Text("План: невыполненных действий — \(open)").font(.caption).foregroundStyle(.blue) }
-                                }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    CourtBrandHeader(title: "Заседания", subtitle: "Расписание по последнему снимку · МСК")
+                    StatusBanner().padding(.horizontal, 16).padding(.vertical, 10)
+                    if days.isEmpty {
+                        CourtEmptyState(icon: "calendar", title: store.snapshot == nil ? "Данные не загружены" : "Нет назначений в снимке",
+                                        message: "Это не подтверждение отсутствия заседаний на сайте суда. Проверьте актуальность данных.")
+                    }
+                    ForEach(days, id: \.0) { title, items in
+                        CourtSectionHeading(title: title, detail: "\(items.count)")
+                        VStack(spacing: 0) {
+                            ForEach(items) { c in
+                                NavigationLink(value: c.id) {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(CourtDesign.hearingClock(c))
+                                                .font(CourtDesign.hasKnownTime(c.next_hearing) ? .headline : .caption)
+                                                .fontWeight(.semibold)
+                                                .monospacedDigit()
+                                                .foregroundStyle(CourtDesign.burgundy)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }.frame(minWidth: 68, maxWidth: 100, alignment: .leading)
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text("№ \(c.shortNumber)").font(.headline).foregroundStyle(CourtDesign.text)
+                                            Text(c.court ?? "Суд не указан").font(.subheadline).foregroundStyle(CourtDesign.muted)
+                                            if let client = c.client, !client.isEmpty {
+                                                Text(client).font(.caption).foregroundStyle(CourtDesign.muted)
+                                            }
+                                            let open = (c.plan ?? []).filter { $0.done != true }.count
+                                            if open > 0 {
+                                                CourtStatusLabel(icon: "checklist", title: "Действий по плану: \(open)")
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                            .foregroundStyle(CourtDesign.muted).accessibilityHidden(true)
+                                    }
+                                    .padding(.horizontal, 16).padding(.vertical, 12)
+                                    .frame(minHeight: 44).contentShape(Rectangle())
+                                    .accessibilityElement(children: .combine)
+                                }.buttonStyle(.plain)
+                                Divider().overlay(CourtDesign.line).padding(.leading, 16)
                             }
-                        }
+                        }.background(CourtDesign.surface)
                     }
                 }
             }
+            .background(CourtDesign.canvas)
             .navigationTitle("Заседания")
             .navigationDestination(for: String.self) { id in CaseDetailView(caseId: id) }
             .refreshable { await store.reload() }
         }
-    }
-
-    func timeOf(_ c: Snapshot.Case) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        f.timeZone = TimeZone(identifier: "Europe/Moscow")
-        return c.hearingDate.map { f.string(from: $0) } ?? ""
     }
 }
 
@@ -103,6 +126,8 @@ struct DeadlinesView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(CourtDesign.canvas)
             .navigationTitle("Сроки")
             .navigationDestination(for: String.self) { id in CaseDetailView(caseId: id) }
             .refreshable { await store.reload() }
@@ -147,6 +172,8 @@ struct JournalView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(CourtDesign.canvas)
             .navigationTitle("Журнал")
             .navigationDestination(for: String.self) { id in CaseDetailView(caseId: id) }
             .refreshable { await store.reload() }

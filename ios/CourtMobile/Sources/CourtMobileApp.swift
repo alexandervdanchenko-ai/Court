@@ -14,6 +14,7 @@ struct CourtMobileApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .tint(CourtDesign.burgundy)
                 .environmentObject(store)
                 .environmentObject(monitor)
                 .task { await store.reload(); await store.resendJournal() }
@@ -57,14 +58,29 @@ struct StatusBanner: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        if let e = store.error {
-            Label(e, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red)
-        } else if store.pendingCount > 0 {
-            Label("Правок ждут компьютера: \(store.pendingCount)", systemImage: "arrow.triangle.2.circlepath")
-                .font(.footnote).foregroundStyle(.secondary)
-        } else if let s = store.snapshot {
-            Text("Данные на \(s.generated)" + (s.node_name.map { " · \($0)" } ?? ""))
-                .font(.footnote).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 5) {
+            if let e = store.error {
+                CourtStatusLabel(icon: "exclamationmark.triangle", title: "Ошибка обмена: \(e)", emphasis: true)
+            } else if store.loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Обновление данных").font(.footnote).foregroundStyle(CourtDesign.muted)
+                }
+            }
+            if store.pendingCount > 0 {
+                CourtStatusLabel(icon: "arrow.triangle.2.circlepath", title: "Правок ждут компьютера: \(store.pendingCount)")
+            }
+            if let snapshot = store.snapshot {
+                CourtStatusLabel(icon: "clock", title: "Снимок на \(snapshot.generated)")
+            } else if !store.loading {
+                CourtStatusLabel(icon: "exclamationmark.circle", title: "Подтверждённого снимка пока нет", emphasis: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(CourtDesign.raised)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(store.error != nil ? CourtDesign.burgundy : CourtDesign.line).frame(width: 3)
         }
     }
 }

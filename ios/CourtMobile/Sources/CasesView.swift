@@ -31,22 +31,68 @@ struct CasesView: View {
         return d.keys.sorted().map { ($0, d[$0]!) }
     }
 
+    var todayCount: Int {
+        let calendar = CourtDesign.moscowCalendar
+        return (store.snapshot?.cases ?? []).filter { c in
+            !c.isArchive && c.hearingDate.map { calendar.isDateInToday($0) } == true
+        }.count
+    }
+
+    var attentionCount: Int {
+        (store.snapshot?.cases ?? []).filter { !$0.isArchive && ($0.check_status == "error" || $0.check_status == "partial") }.count
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                StatusBanner()
-                Picker("", selection: $scope) {
-                    Text("В работе").tag(0); Text("Все").tag(1); Text("Архив").tag(2)
-                }
-                .pickerStyle(.segmented)
-                ForEach(sections, id: \.0) { title, items in
-                    Section(title) {
-                        ForEach(items) { c in
-                            NavigationLink(value: c.id) { CaseRow(c: c) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    CourtBrandHeader(title: "Реестр дел", subtitle: "Ваше судебное рабочее пространство")
+                    StatusBanner().padding(.horizontal, 16).padding(.vertical, 10)
+                    if store.snapshot != nil {
+                        VStack(alignment: .leading, spacing: 7) {
+                            CourtSectionHeading(title: "Сегодня")
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(String(todayCount)).font(.title2.weight(.bold)).monospacedDigit()
+                                        .foregroundStyle(CourtDesign.text)
+                                    Text("Заседаний по снимку").font(.caption).foregroundStyle(CourtDesign.muted)
+                                }
+                                Spacer(minLength: 4)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(String(attentionCount)).font(.title2.weight(.bold)).monospacedDigit()
+                                        .foregroundStyle(attentionCount > 0 ? CourtDesign.burgundy : CourtDesign.text)
+                                    Text("Ошибок проверки").font(.caption).foregroundStyle(CourtDesign.muted)
+                                }
+                            }.padding(.horizontal, 16).padding(.bottom, 14)
+                        }.background(CourtDesign.surface)
+                    }
+                    Picker("Фильтр дел", selection: $scope) {
+                        Text("В работе").tag(0); Text("Все").tag(1); Text("Архив").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(16)
+                    CourtSectionHeading(title: "Дела", detail: "\(filtered.count)")
+                    if filtered.isEmpty {
+                        CourtEmptyState(icon: "folder", title: store.snapshot == nil ? "Данные не загружены" : "Нет дел в выборке",
+                                        message: store.snapshot == nil ? "Обновите снимок или проверьте подключение." : "Измените фильтр или поисковый запрос.")
+                    }
+                    ForEach(sections, id: \.0) { title, items in
+                        if !title.isEmpty {
+                            CourtSectionHeading(title: title, detail: "\(items.count)")
                         }
+                        VStack(spacing: 0) {
+                            ForEach(items) { c in
+                                NavigationLink(value: c.id) {
+                                    CaseRow(c: c)
+                                }
+                                .buttonStyle(.plain)
+                                Divider().overlay(CourtDesign.line).padding(.leading, 16)
+                            }
+                        }.background(CourtDesign.surface)
                     }
                 }
             }
+            .background(CourtDesign.canvas)
             .navigationTitle("Дела (\(filtered.count))")
             .navigationDestination(for: String.self) { id in CaseDetailView(caseId: id) }
             .searchable(text: $query, prompt: "Номер, доверитель, суд, стороны")
@@ -78,28 +124,39 @@ struct CaseRow: View {
     let c: Snapshot.Case
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text("№ \(c.shortNumber)").font(.headline)
-                Spacer()
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("№ \(c.shortNumber)")
+                    .font(.headline)
+                    .foregroundStyle(CourtDesign.text)
+                Text(c.court ?? "Суд не указан").font(.subheadline)
+                    .foregroundStyle(CourtDesign.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let hearing = CourtDesign.hearingLabel(c) {
+                    CourtStatusLabel(icon: "calendar", title: hearing,
+                                     emphasis: c.hearingDate.map { $0 >= CourtDesign.moscowCalendar.startOfDay(for: Date()) && $0 < Date().addingTimeInterval(3 * 86400) } ?? false)
+                } else if let st = c.state {
+                    Text(st).font(.caption).foregroundStyle(CourtDesign.muted)
+                }
                 if (c.plan ?? []).contains(where: { $0.done != true }) {
-                    Image(systemName: "checklist").foregroundStyle(.blue)
+                    CourtStatusLabel(icon: "checklist", title: "Есть действия по плану")
                 }
                 if let w = c.writ?.state, w == "delayed" || w == "need_request" {
-                    Image(systemName: "doc.badge.clock").foregroundStyle(w == "delayed" ? Color.red : Color.orange)
+                    CourtStatusLabel(icon: "doc.badge.clock", title: "Исполнительный лист требует внимания", emphasis: true)
                 }
                 if c.check_status == "error" || c.check_status == "partial" {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    CourtStatusLabel(icon: "exclamationmark.triangle", title: "Проверка неполная или с ошибкой", emphasis: true)
                 }
             }
-            Text(c.court ?? "").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            if let d = c.hearingDate {
-                Text("Заседание: \(DateParse.ru(d))").font(.subheadline)
-                    .foregroundStyle(d < Date().addingTimeInterval(3 * 86400) ? Color.red : Color.primary)
-            } else if let st = c.state {
-                Text(st).font(.caption).foregroundStyle(.secondary)
-            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                .foregroundStyle(CourtDesign.muted).accessibilityHidden(true)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 

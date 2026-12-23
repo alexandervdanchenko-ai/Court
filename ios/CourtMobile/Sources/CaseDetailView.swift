@@ -15,6 +15,10 @@ struct CaseDetailView: View {
     var body: some View {
         if let c = c {
             List {
+                CourtCaseHero(c: c)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(CourtDesign.surface)
                 Section {
                     Info("Суд", c.court)
                     Info("Доверитель", c.client)
@@ -26,7 +30,7 @@ struct CaseDetailView: View {
                     Info("УИД", c.uid)
                     Info("Ответчик", c.opponent)
                     Info("Стороны", c.parties)
-                    if let d = c.hearingDate { Info("Заседание", DateParse.ru(d)) }
+                    Info("Заседание", CourtDesign.hearingLabel(c))
                     Info("Результат", c.result)
                     Info("1-я инстанция", c.fi_number.map { $0 + (c.fi_court.map { " · " + $0 } ?? "") })
                     Info("Группы", (c.groups ?? []).joined(separator: ", "))
@@ -160,7 +164,10 @@ struct CaseDetailView: View {
                     }
                 }
             }
-            .navigationTitle("№ \(c.shortNumber)")
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(CourtDesign.canvas)
+            .navigationTitle("Карточка дела")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Изменить") { editing = true } }
             .refreshable { await store.reload() }
@@ -168,7 +175,7 @@ struct CaseDetailView: View {
             .sheet(isPresented: $addingPlan) { AddPlanSheet(c: c) }
             .sheet(isPresented: $addingWrit) { AddWritSheet(c: c) }
         } else {
-            Text("Дело не найдено").foregroundStyle(.secondary)
+            CourtEmptyState(icon: "folder", title: "Дело не найдено", message: "Обновите данные или вернитесь к реестру.")
         }
     }
 }

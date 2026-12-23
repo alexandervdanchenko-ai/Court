@@ -230,6 +230,12 @@ public enum DateParse {
         return nil
     }
 
+    // A date-only appointment is not a midnight appointment.
+    public static func hasKnownTime(_ raw: String?) -> Bool {
+        guard let raw = raw, any(raw) != nil else { return false }
+        return raw.range(of: #"\b(?:[01]?\d|2[0-3]):[0-5]\d\b"#, options: .regularExpression) != nil
+    }
+
     public static func ru(_ d: Date, time: Bool = true) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")

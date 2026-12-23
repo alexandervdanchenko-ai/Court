@@ -59,6 +59,12 @@ final class CourtCoreTests: XCTestCase {
         XCTAssertNotNil(DateParse.any("05.10.2026 10:40"))
         XCTAssertNotNil(DateParse.any("2026-10-05"))
         XCTAssertNil(DateParse.any(""))
+        XCTAssertTrue(DateParse.hasKnownTime("05.10.2026 10:40"))
+        XCTAssertTrue(DateParse.hasKnownTime("2026-10-05 00:00"))
+        XCTAssertFalse(DateParse.hasKnownTime("2026-10-05"))
+        XCTAssertFalse(DateParse.hasKnownTime("05.10.2026"))
+        XCTAssertFalse(DateParse.hasKnownTime("2026-10-05 25:61"))
+        XCTAssertFalse(DateParse.hasKnownTime(nil))
     }
 }
 
