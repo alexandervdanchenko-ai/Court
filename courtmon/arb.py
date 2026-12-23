@@ -12,6 +12,8 @@
 используется - только дефис.
 """
 import re
+import sqlite3
+from pathlib import Path
 from datetime import datetime, timedelta
 
 from . import arb_extract as AX
@@ -53,7 +55,9 @@ def _analyze_acts(db, c, card, session, port):
     from . import inbox as IB
     cid = c["id"]
     cfg = _ai_cfg(db)
-    folder = IB.acts_dir(db, db.case(cid))
+    current = db.case(cid)
+    folder = None
+    roots = None
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
     for act in card.acts:
         text = _act_text(db, c, act, session, port)
@@ -62,23 +66,96 @@ def _analyze_acts(db, c, card, session, port):
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
         known = db.arb_act_known(cid, act.ext_id)
-        if not act.url or (known and _arb_saved(db, cid, act.ext_id)):
+        if not act.url:
             continue
         try:
-            saved[act.ext_id] = str(kad.download_act(session, act, folder, port))
-            if known:                        # акт уже в реестре, но в прошлый раз не скачался - докачан
-                db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
-                                (saved[act.ext_id], cid, act.ext_id))
-                db.conn.commit()
-        except kad.KadError as ex:
-            if not known:                    # об ошибке - один раз; повторные попытки - молча при каждой проверке
-                changes.append((M.KIND_ERROR, f"Не удалось скачать акт «{act.name}»: {ex}"))
+            if roots is None:
+                roots = _act_case_roots(db, current, IB)
+            if known and _arb_saved(db, cid, act.ext_id, roots):
+                continue
+            if folder is None:
+                approved = _case_path(IB.acts_dir(db, current), roots, directory=True)
+                if approved is None:
+                    raise OSError("папка актов находится вне разрешённых папок дела")
+                folder = approved
+            result = kad.download_act(session, act, folder, port)
+            # Do not publish a path string before the actual complete PDF and
+            # its approved location are verified.
+            path = _case_path(result, roots)
+            if path is None or path.parent != folder or not kad._complete_act_pdf(path):
+                raise OSError("скачанный PDF не подтверждён в папке актов")
+            spath = str(path)
+            if known:
+                try:
+                    cur = db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
+                                          (spath, cid, act.ext_id))
+                    if cur.rowcount != 1:
+                        raise sqlite3.DatabaseError("запись судебного акта не подтверждена")
+                    db.conn.commit()
+                except sqlite3.Error:
+                    db.conn.rollback()
+                    raise
+                changes.append((M.KIND_ARB_ACT, f"Судебный акт «{act.name}» восстановлен в папке дела"))
+            saved[act.ext_id] = spath
+        except (kad.KadError, OSError, sqlite3.Error) as ex:
+            # Keep previous DB path and files on failure. Limit repeated errors
+            # for the same document without hiding the first failed restore.
+            name = f"{act.name} [КАД {act.ext_id}]"
+            note = M._act_save_note(db, cid, name, ex, disk=isinstance(ex, OSError))
+            if note:
+                changes.append((M.KIND_ERROR, note))
     return acts_with_analysis, appt_list, saved, changes
 
 
-def _arb_saved(db, cid, ext_id):
+def _act_case_roots(db, c, inbox):
+    """Only case directories explicitly bound by the user or the existing case fallback."""
+    roots = set()
+    folders = list(inbox.case_folders(db, c))
+    try:
+        folders.append(M.case_folder(c))
+    except OSError:
+        if not folders:
+            raise
+    for value in folders:
+        try:
+            p = Path(value)
+            if p.is_absolute() and p.is_dir():
+                roots.add((p.absolute(), p.resolve(strict=True)))
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return tuple(roots)
+
+
+def _case_path(value, roots, *, directory=False):
+    """Resolve a file only after lexical containment; reject escaped links."""
+    if not value:
+        return None
+    try:
+        p = Path(value)
+        if not p.is_absolute():
+            return None
+        for root, resolved_root in roots:
+            if not (p.is_relative_to(root) or p.is_relative_to(resolved_root)):
+                continue
+            # A symlink explicitly selected as a case root may be an approved
+            # directory; an arbitrary saved act symlink is never treated as saved.
+            if p.is_symlink() and (not directory or not any(p == root for root, _ in roots)):
+                return None
+            resolved = p.resolve(strict=True)
+            if not resolved.is_relative_to(resolved_root):
+                continue
+            if (resolved.is_dir() if directory else resolved.is_file()):
+                return resolved
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def _arb_saved(db, cid, ext_id, roots):
     r = db.conn.execute("SELECT saved_path FROM arb_acts WHERE case_id = ? AND ext_id = ?", (cid, ext_id)).fetchone()
-    return bool(r and r["saved_path"])
+    # Do not read every existing PDF again on each background pass. A
+    # previously registered path must still name a regular file in this case.
+    return bool(r and _case_path(r["saved_path"], roots) is not None)
 
 
 def _event_of(ev: kad.ArbEvent):
@@ -186,8 +263,9 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
             subject=analysis.subject, subtype=analysis.subtype, applicant=analysis.applicant,
             respondent=analysis.respondent, amount_kop=analysis.amount_kop)
         if not first_load:
+            result = "сохранён в папку дела" if saved.get(act.ext_id) else "PDF пока не сохранён"
             changes.append((M.KIND_ARB_ACT, f"Опубликован судебный акт «{act.name}»"
-                            + (f" от {act.date}" if act.date else "") + " - сохранён в папку дела"))
+                            + (f" от {act.date}" if act.date else "") + f" - {result}"))
 
     # ближайшее заседание дела; в журнал - только когда оно изменилось (иначе запись при каждой проверке)
     future = kad.upcoming_hearings(card)
