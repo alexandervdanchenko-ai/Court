@@ -307,9 +307,12 @@ def test_author_everywhere():
     from courtmon import author, bot, webdemo
     from courtmon.web_ui import PAGE
     html = author.about_html("1.2.3")
-    assert author.AUTHOR in html and author.PHONE in html and author.EMAIL in html and "1.2.3" in html
+    assert author.AUTHOR in html and author.COMPANY in html and "1.2.3" in html
+    assert "Адрес поддержки будет добавлен" in html and "mailto:" not in html
+    assert not author.EMAIL and not author.PHONE
     assert author.CREDIT in bot.HELP
     assert "{{CREDIT}}" in PAGE and "{{CREDIT}}" not in webdemo.demo_page()
-    assert author.EMAIL in webdemo.DEMO_ORDER_CONTACT
+    assert not webdemo.DEMO_ORDER_CONTACT
+    assert "Адрес для сотрудничества будет добавлен" in webdemo.demo_page()
     vi = author.version_info("0.59.0", 77)
     assert "(0, 59, 0, 77)" in vi and "LegalCopyright" in vi and author.COMPANY in vi

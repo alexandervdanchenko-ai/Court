@@ -29,8 +29,8 @@ from urllib.parse import parse_qs, urlparse
 
 # ВПИШИТЕ СЮДА СВОЙ КОНТАКТ ДЛЯ ЗАКАЗА (ссылка Telegram, mailto:, адрес сайта и т. п.).
 # Это плейсхолдер - демо само по себе никуда не отправляет заявки, кнопка ведёт по этому адресу.
-from .author import AUTHOR_SHORT as _AUTHOR, COMPANY as _COMPANY, EMAIL as _EMAIL, PHONE as _PHONE
-DEMO_ORDER_CONTACT = f"mailto:{_EMAIL}?subject=CourtMonitor"
+from .author import AUTHOR_SHORT as _AUTHOR, COMPANY as _COMPANY
+DEMO_ORDER_CONTACT = ""  # No public contact approved yet.
 
 DEFAULT_PORT = 8777
 MARK = "Пример / демонстрационные данные"
@@ -784,8 +784,8 @@ def demo_page():
 
     bar = ('<div class="demobar"><b>' + MARK + '.</b> Это ознакомительная демоверсия программы. '
            'Данные вымышленные, суды не опрашиваются. '
-           '<a href="' + DEMO_ORDER_CONTACT + '">Заказать у разработчика</a> &nbsp;·&nbsp; '
-           f'Разработчик: {_AUTHOR}, {_COMPANY}, <a href="tel:{_PHONE.replace(" ", "").replace("-", "")}">{_PHONE}</a></div>')
+           'Адрес для сотрудничества будет добавлен. &nbsp;·&nbsp; '
+           f'Разработчик: {_AUTHOR}, {_COMPANY}</div>')
     page = page.replace("<body>", "<body>\n" + bar, 1)
     return page
 
@@ -795,7 +795,7 @@ _DEMO_JS = r"""
 /* ------- демо-режим ------- */
 const DEMO_ORDER=%(order)s;
 const DEMO_EXPL=%(expl)s;
-function demoOrder(){return '<div class="demo-order"><a href="'+DEMO_ORDER+'" target="_blank" rel="noopener">Заказать у разработчика</a></div>'}
+function demoOrder(){return '<div class="demo-order">Адрес для сотрудничества будет добавлен.</div>'}
 function demoInfo(t){var el=document.getElementById("demoinfo");if(!el)return;
   var x=DEMO_EXPL[t]||"";el.innerHTML=(x?'<div class="demonote"><b>Что умеет программа.</b> '+x+'</div>':'')+demoOrder()}
 showLogin=function(){start()};

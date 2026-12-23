@@ -801,6 +801,12 @@ class SettingsTab(QWidget):
             self.subtabs.setCurrentWidget(self._page_widgets["license"])
             self.license_panel.refresh_panel()
 
+    def open_support(self):
+        """Use the existing support page and reveal the single About group."""
+        page = self._page_widgets["look"]
+        self.subtabs.setCurrentWidget(page)
+        page.ensureWidgetVisible(self.about_group)
+
     def _build_license_page(self):
         from . import license as LIC
         g = QGroupBox("Личный кабинет CourtMonitor" if LIC.COMMERCIAL_BUILD else "Лицензия"); v = QVBoxLayout(g)
@@ -809,13 +815,14 @@ class SettingsTab(QWidget):
         v.addWidget(self.license_panel)
         self._pages["license"].addWidget(g)
         from . import __version__, author
-        g2 = QGroupBox("Разработчик и правообладатель"); v2 = QVBoxLayout(g2)
+        g2 = QGroupBox("О программе"); v2 = QVBoxLayout(g2)
         from . import theme as _th
         lab = QLabel(author.about_html(__version__, _th.color("accentText", "")))
         lab.setWordWrap(True); lab.setOpenExternalLinks(True)
         lab.setTextInteractionFlags(Qt.TextBrowserInteraction)
         v2.addWidget(lab)
-        self._pages["license"].addWidget(g2)
+        self.about_group = g2
+        self._pages["look"].addWidget(g2)
 
     def refresh(self):
         self.refresh_users()

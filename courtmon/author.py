@@ -7,28 +7,30 @@
 AUTHOR = "Александр Васильевич Данченко"
 AUTHOR_SHORT = "А.В. Данченко"
 COMPANY = "Агентство «Данченко и Партнеры»"
-PHONE = "+7 930 088-69-11"
-EMAIL = "adanchenko.lawyer@gmail.com"
+PHONE = ""  # No approved public support phone yet.
+EMAIL = ""  # Legacy alias; no private address in distributable code.
+SUPPORT_EMAIL = ""
+COOPERATION_EMAIL = ""
 YEAR = "2026"
 PRODUCT = "CourtMonitor - Мониторинг судебных дел"
 
 CREDIT = f"Разработка: {AUTHOR_SHORT}, {COMPANY}"
 COPYRIGHT = f"© {YEAR} {AUTHOR}, {COMPANY}. Все права защищены."
-CONTACTS = f"{PHONE} · {EMAIL}"
+CONTACTS = "Адрес поддержки будет добавлен"
 
 
 def about_html(version="", link_color=""):
     """Текст окна «О программе» (Qt rich text); link_color - цвет ссылки под оформление."""
     ver = f"Версия {version}<br>" if version else ""
-    lc = f" style='color:{link_color}'" if link_color else ""
+    # link_color retained for backward-compatible callers; no unapproved links.
     from .product_scope import commercial, display_name
     title = f"<b>{display_name()}</b>" if commercial() else "<b>Мониторинг судебных дел</b> (CourtMonitor)"
     return (f"<p style='font-size:15px'>{title}</p>"
             f"<p>{ver}Программа для юристов: реестр судебных дел, автоматическая проверка сайтов судов, "
             "судебные акты в папках дел, заседания, сроки и уведомления в Telegram.</p>"
             f"<p><b>Разработчик и правообладатель</b><br>{AUTHOR}<br>{COMPANY}</p>"
-            f"<p><b>Приобретение, подключение и поддержка</b><br>Телефон: {PHONE}<br>"
-            f"Почта: <a href='mailto:{EMAIL}'{lc}>{EMAIL}</a></p>"
+            "<p><b>Поддержка и сотрудничество</b><br>Адрес поддержки будет добавлен.<br>"
+            "Адрес для сотрудничества будет добавлен.</p>"
             f"<p style='font-size:12px'>{COPYRIGHT}<br>Копирование, распространение и изменение программы "
             "без письменного согласия правообладателя не допускаются.</p>")
 
@@ -43,7 +45,7 @@ def version_info(version, build=0):
         "CompanyName": COMPANY, "FileDescription": display_name(), "FileVersion": version,
         "InternalName": "CourtMonitor", "LegalCopyright": COPYRIGHT, "OriginalFilename": "CourtMonitor.exe",
         "ProductName": display_name() if commercial() else PRODUCT, "ProductVersion": version,
-        "Comments": f"Разработчик: {AUTHOR}. Связь: {PHONE}, {EMAIL}",
+        "Comments": f"Разработчик: {AUTHOR}.",
     }
     strings = ",\n".join(f"            StringStruct({k!r}, {v!r})" for k, v in fields.items())
     return f"""# UTF-8

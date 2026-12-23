@@ -2037,7 +2037,7 @@ class MainWindow(QMainWindow):
     def __init__(self, db):
         super().__init__()
         self.db = db
-        self.setWindowTitle(f"{display_name()} — {__version__}")
+        self.setWindowTitle(self._workspace_title())
         self.svc = Service(db)
         try:                                   # окно ввода одноразового кода Госуслуг при входе на порталы
             from . import ui_otp
@@ -2304,15 +2304,10 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
-        title = QLabel(display_name()); title.setObjectName("brandTitle")
+        title = QLabel(self._workspace_title()); title.setObjectName("brandTitle")
         title.setProperty("nowrap", True); title.setWordWrap(False)
         h.addWidget(title)
-        from . import author
-        credit = QPushButton(author.CREDIT); credit.setObjectName("brandAuthor"); credit.setFlat(True)
-        credit.setCursor(Qt.PointingHandCursor); credit.setFocusPolicy(Qt.TabFocus)
-        credit.setToolTip("О программе: разработчик, контакты для приобретения и поддержки")
-        credit.clicked.connect(self.show_about)
-        h.addWidget(credit); h.addStretch()
+        h.addStretch()
         self._chips = {}
         for key, cls, tip, filt in (("active", "stat", "Показать все дела, кроме архива", "active"),
                                     ("week", "statWarn", "Заседания в ближайшие 7 дней. Показать дела, требующие контроля", "control"),
@@ -2323,21 +2318,26 @@ class MainWindow(QMainWindow):
             h.addWidget(b); self._chips[key] = b
         return bar
 
+    @staticmethod
+    def _workspace_title():
+        """Keep the workspace clean; retain an explicit local/synthetic warning."""
+        from . import build_config
+        from urllib.parse import urlsplit
+        host = urlsplit(getattr(build_config, "DEFAULT_SERVER", "")).hostname or ""
+        synthetic = host.lower().endswith(".invalid")
+        pilot = getattr(build_config, "LOCAL_PILOT_BUILD", False)
+        return "CourtMonitor - локальный тест" if synthetic or pilot else "CourtMonitor"
+
     def show_about(self):
-        """Окно «О программе»: версия, разработчик и правообладатель, контакты."""
-        from PySide6.QtWidgets import QDialog, QDialogButtonBox
-        from . import __version__, author, icons
-        dlg = QDialog(self); dlg.setWindowTitle("О программе"); dlg.setMinimumWidth(460)
-        v = QVBoxLayout(dlg); top = QHBoxLayout()
-        logo = QLabel(); pm = icons.logo_pixmap(128); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
-        logo.setAlignment(Qt.AlignTop); top.addWidget(logo)
-        from . import theme
-        text = QLabel(author.about_html(__version__, theme.color("accentText", "")))
-        text.setWordWrap(True); text.setOpenExternalLinks(True)
-        text.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        top.addWidget(text, 1); v.addLayout(top)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok); bb.accepted.connect(dlg.accept); v.addWidget(bb)
-        dlg.exec()
+        """Open the single About block in the existing Settings/Support page."""
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        self.tabs.setCurrentWidget(self._lazy_tabs["settings"])
+        panel = self._lazy_tabs["settings"].build()
+        if panel is not None:
+            panel.open_support()
 
     def _show_stats(self, active, week, failed):
         if not getattr(self, "_chips", None):
@@ -2405,10 +2405,9 @@ class MainWindow(QMainWindow):
         b.setMenu(m)
         self.statusBar().addPermanentWidget(b)
         self._theme_btn = b
-        from . import author
         link = theme.color("muted", "")
         st = f" style='color:{link};text-decoration:none'" if link else ""
-        ab = QLabel(f"<a href='about'{st}>© {author.AUTHOR_SHORT}</a>"); ab.setToolTip("О программе")
+        ab = QLabel(f"<a href='about'{st}>Поддержка</a>"); ab.setToolTip("Поддержка и сведения о программе")
         ab.setProperty("nowrap", True); ab.setWordWrap(False)     # перенос строк ломает раскладку строки состояния
         ab.setContentsMargins(4, 0, 8, 0); ab.linkActivated.connect(lambda _=None: self.show_about())
         self.statusBar().addPermanentWidget(ab)

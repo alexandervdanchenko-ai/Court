@@ -55,8 +55,8 @@ def test_demo_page_has_mark_and_order_button(demo):
     page = _get(demo["base"], "/")
     assert "Пример" in page                       # пометка демонстрационных данных
     assert webdemo.MARK in page
-    assert webdemo.DEMO_ORDER_CONTACT in page     # плейсхолдер контакта для заказа
-    assert "Заказать у разработчика" in page
+    assert not webdemo.DEMO_ORDER_CONTACT       # no approved external order contact
+    assert "Адрес для сотрудничества будет добавлен" in page
     assert "demobar" in page
 
 
