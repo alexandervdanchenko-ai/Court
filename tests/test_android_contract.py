@@ -64,14 +64,15 @@ def test_android_ci_builds_tests_and_uploads_debug_apk_without_release_permissio
     assert "gh release" not in workflow and "gh issue" not in workflow
 
 
-def test_android_launcher_has_no_fake_controls_or_unneeded_sensitive_permissions():
+def test_android_launcher_binds_real_activation_without_unneeded_sensitive_permissions():
     manifest = (ANDROID / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
     activity = (ANDROID / "app" / "src" / "main" / "java" / "ru" / "danchenko" / "courtmonitor" / "MainActivity.kt").read_text(encoding="utf-8")
     assert 'android:allowBackup="false"' in manifest
     assert 'android:usesCleartextTraffic="false"' in manifest
     assert '<uses-permission android:name="android.permission.INTERNET" />' in manifest
     assert "android.permission.CAMERA" not in manifest
-    assert "Button(" not in activity and "setOnClickListener" not in activity
+    assert "Button(" in activity and "setOnClickListener" in activity
+    assert "flow.activate(pair)" in activity and "flow::refresh" in activity and "store::reset" in activity
     assert "WindowInsetsCompat.Type.systemBars()" in activity
 
 
@@ -318,6 +319,36 @@ def test_android_repair_rotates_node_and_namespaces_every_channel_state():
     assert "reset rotates node and subsequent activation keeps fresh channel identity" in tests
     assert "resetRotatesNodeAndIsolatesOutboxPendingProgress" in instrumented
     assert "resetRotatesNodeAndIsolatesOutboxPendingProgress" in verifier
+
+
+def test_android_activation_ui_uses_real_flow_and_protects_pair_code():
+    activity = (APP / "MainActivity.kt").read_text(encoding="utf-8")
+    pair = (CORE / "PairInfo.kt").read_text(encoding="utf-8")
+    strings = (ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml").read_text(encoding="utf-8")
+    tests = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "core" / "src" / "test").rglob("*.kt"))
+    instrumented = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ANDROID / "app" / "src" / "androidTest").rglob("*.kt")
+    )
+    verifier = (ANDROID / "tools" / "verify_instrumented_tests.py").read_text(encoding="utf-8")
+
+    assert "fun forRelayActivation(): PairInfo" in pair
+    assert "PairInfo(key, gist, token, version, relay, activationKey, null, telegramBotUserId)" in pair
+    assert "relay activation explicitly drops wifi one time code and rejects non relay pairs" in tests
+    for marker in (
+        "Executors.newSingleThreadExecutor()", "PairInfo.parse(raw).forRelayActivation()",
+        "runStateTask({ flow.activate(pair) }, ::renderState)", "runStateTask(flow::refresh, ::renderState)",
+        "runStateTask(store::reset)", "AlertDialog.Builder(this)", "View.IMPORTANT_FOR_AUTOFILL_NO",
+        "isSaveEnabled = false", "pairInput.text.clear()", "state.access(now)",
+        "worker.shutdownNow()", "if (destroyed) return@post",
+    ):
+        assert marker in activity
+    assert activity.count("pairInput.text.clear()") == 2
+    assert "Log." not in activity and "core_stage_status" not in activity + strings
+    for test_name in (
+        "activationScreenRejectsInvalidCodeWithoutPersistingSecrets",
+        "pairedScreenResetRotatesNodeAfterExplicitConfirmation",
+    ):
+        assert test_name in instrumented and test_name in verifier
 
 
 def test_android_network_uses_bounded_https_pinned_wifi_and_frozen_packets():

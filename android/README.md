@@ -1,6 +1,6 @@
 # CourtMonitor для Android
 
-Первый нативный срез К4. `core` — чистый Kotlin/JVM-модуль, `app` — Android launcher с реальным
+Первый нативный срез К4. `core` — чистый Kotlin/JVM-модуль, `app` — Android-экран реальной relay-активации с
 `applicationId=ru.danchenko.courtmonitor`. Это ещё не пользовательский релиз.
 
 ## Что реализовано
@@ -49,6 +49,9 @@
 - безопасный re-pairing начинается с reset: `install_id` сохраняется, `nodeId` заменяется, а прямой `savePairing` поверх активного
   pairing запрещён. Outbox, pending и progress/applied snapshot изолированы в `sync/<nodeId>/`; старые encrypted/sealed файлы не
   удаляются и не мигрируют автоматически. Это не secure wipe и не межфайловая транзакция.
+- `MainActivity` вызывает реальные relay activate/refresh и подтверждённый reset через один фоновый worker. Совмещённый QR явно
+  используется только для relay через `PairInfo.forRelayActivation()`; Wi-Fi code не сохраняется. Введённый секрет очищается, исключается
+  из autofill и saved view state, а ошибки не показывают произвольный exception text. QR-сканер и реестр не имитируются.
 
 ## Инструменты
 
@@ -108,6 +111,14 @@ Keystore/AtomicFile. Старые файлы не удаляются и не м�
 Telegram, реальные LAN/VPS, физические устройства/API 26–36, background, миграция raw progress и release не проверены или не
 реализованы; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
+**Проверка activation UI 23.12.2026:** **76 JVM-тестов** и **14 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтвердил все четырнадцать тестов. Полный Python/Flask-набор —
+**433 passed, 5 warnings**. JVM проверяет явный выбор relay из совмещённого QR и отказ для QR без relay. Реальные Activity на
+эмуляторе проверяют очистку неверного секретного ввода без его показа в ошибке и подтверждённый reset с поворотом `nodeId`.
+Успешный ответ реального relay в UI-тесте не выполнялся; визуальная и интерактивная приёмка на физическом устройстве не проводилась.
+QR-сканер, реестр/правки, рабочий sync-цикл, Telegram, background, миграция raw progress и signed release остаются обязательными;
+пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -121,15 +132,15 @@ JVM читает его через test system property, Android — из assets
 
 Telegram transport, сканер QR, экран реестра и фоновые задачи ещё не реализованы. Persistent pending overlay/staging
 уже хранится и применяется координатором, но ещё не подключён к пользовательским правкам. Сеть, outbox, persistent apply
-и access gate соединены координатором. `RelayActivationFlow` реализует первичную активацию и refresh в core, но QR-сканер,
-пользовательский UI и рабочий цикл ещё не подключены. Повторное сопряжение требует отдельного `EncryptedPairingStore.reset()` и
-последующей первичной активации: reset меняет `nodeId`, а outbox/pending/progress создаются заново уже для нового узла. Старые
-файлы остаются изолированными, не удаляются и не мигрируют; это не secure wipe. UI эту последовательность пока не вызывает.
+и access gate соединены координатором в core, но рабочий sync-цикл приложения ещё не запущен. `MainActivity` вызывает реальные
+relay activate/refresh и подтверждённый reset, однако QR вставляется текстом: сканер отсутствует. Повторное сопряжение меняет
+`nodeId`; outbox/pending/progress должны создаваться заново для нового узла. Старые файлы остаются изолированными, не удаляются
+и не мигрируют; это не secure wipe.
 Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
 пользователям. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий
-прикладной канал. Launcher не содержит неработающих кнопок.
+прикладной канал. Экран не содержит неработающих кнопок или имитации реестра.
 Для реальных HTTPS-адаптеров запрашивается INTERNET; CAMERA пока не запрашивается. Наличие CI APK не означает подписанный release или готовность магазинов.
-Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и UI не проверены.
+Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и ручная визуальная приёмка не проверены.
 
 Для локального instrumented-прогона после настройки SDK и эмулятора:
 
