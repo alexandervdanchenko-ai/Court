@@ -120,3 +120,22 @@ def test_license_panel_local_mode_saved(db, app):
     panel.mode.setCurrentIndex(panel.mode.findData("hard"))
     assert db.get_setting(LIC.SETTING_LOCK_MODE) == "hard"
     panel.close()
+
+
+def test_commercial_lock_form_uses_email_password_not_legacy_key(db, app, monkeypatch):
+    from courtmon.ui_license import LockDialog
+    monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+    calls = []
+    def login(database, email, password):
+        calls.append((email, password))
+        return False, "Ожидается выход с предыдущего компьютера."
+    monkeypatch.setattr(LIC, "desktop_login", login)
+    dlg = LockDialog(db)
+    dlg.form.email.setText("lawyer@example.invalid")
+    dlg.form.key.setText("synthetic password")
+    dlg.form.activate()
+    assert calls == [("lawyer@example.invalid", "synthetic password")]
+    assert dlg.form.key.text() == ""
+    assert "Ожидается" in dlg.form.result.text()
+    assert dlg.form.server.isReadOnly()
+    dlg.close()

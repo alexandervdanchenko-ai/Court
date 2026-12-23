@@ -387,6 +387,8 @@ class Service(QObject):
         self.long = TaskPool("длительные", 64 if legacy else 4, 64 if legacy else 32, report=self._task_report)
         self.checks = TaskPool("проверка дел", 1, 4, spare=0, report=self._task_report)
         self._pools = {"urgent": self.urgent, "long": self.long, "check": self.checks}
+        if lic.COMMERCIAL_BUILD:
+            self._pools["license"] = TaskPool("лицензия", 1, 1, spare=0, report=self._task_report)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
@@ -608,6 +610,8 @@ class Service(QObject):
     def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
         pool, delay, limit, restart = TASK_LIMITS[kind or key]
+        if lic.COMMERCIAL_BUILD and (kind or key) == "license":
+            pool, delay, limit, restart = "license", 30, 30, False
         timeout = timeout or limit
         return self._pools[pool].submit(
             key, fn, name=name, max_delay=delay, timeout=timeout, restart=restart, on_hung=on_hung)
@@ -1747,13 +1751,20 @@ class Service(QObject):
         self._watch()                    # сторож фоновых задач: задержки, зависания, сон компьютера
         # Коммерческая версия: периодическая проверка лицензии на сервере. Пока лицензирование выключено,
         # lic.enabled() == False и этот блок ничего не делает - поведение не меняется.
-        if lic.enabled(self.db) and datetime.now() >= getattr(self, "_next_license", datetime.min):
+        if lic.COMMERCIAL_BUILD:
+            # Частота отзыва не зависит от переводов локальных часов.
+            if mono >= getattr(self, "_next_license_mono", 0.0):
+                self._next_license_mono = mono + 30.0
+                self._submit("license", lambda: lic.refresh(Database(db_path())), "Проверка лицензии")
+        elif lic.enabled(self.db) and datetime.now() >= getattr(self, "_next_license", datetime.min):
             self._next_license = datetime.now() + timedelta(hours=6)
             self._submit("license", lambda: lic.refresh(Database(db_path())), "Проверка лицензии")
         if lic.is_blocked(self.db):
             # Нет действующей подписки: фоновые функции (мониторинг, бот, веб, портал, синхронизация) остановлены.
             # Резервные копии своих данных продолжают делаться, просмотр и выгрузка дел доступны.
             self.wifi_stop()
+            if lic.COMMERCIAL_BUILD:
+                self.web_stop()
             if self.bot is not None or self._bot_wanted:
                 self.stop_bot()
             day0 = datetime.now().strftime("%Y-%m-%d")

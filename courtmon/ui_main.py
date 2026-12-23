@@ -1999,7 +1999,7 @@ class MainWindow(QMainWindow):
         if LIC.enabled(db):                    # контроль подписки: жёсткая блокировка при неоплате (К1)
             from PySide6.QtCore import QTimer
             self._license_timer = QTimer(self)
-            self._license_timer.setInterval(300_000)   # проверка каждые 5 минут во время работы
+            self._license_timer.setInterval(1000 if LIC.COMMERCIAL_BUILD else 300_000)
             self._license_timer.timeout.connect(self.enforce_license_lock)
             self._license_timer.start()
             QTimer.singleShot(0, self.enforce_license_lock)   # и сразу после показа окна при запуске
@@ -2091,7 +2091,10 @@ class MainWindow(QMainWindow):
         self._lock_dlg_open = True
         self.hide()                          # реестр и карточки дел не видны за экраном блокировки
         try:
-            LockDialog(self.db, self).exec()
+            dialog = LockDialog(self.db, self)
+            if LIC.COMMERCIAL_BUILD:
+                dialog.showFullScreen()
+            dialog.exec()
         finally:
             self._lock_dlg_open = False
         if LIC.hard_locked(self.db):         # пользователь вышел без разблокировки - данные сохранены

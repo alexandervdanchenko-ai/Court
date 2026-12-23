@@ -194,3 +194,15 @@ def test_desktop_permission_is_signed_and_tied_to_session(env):
     public.verify(base64.b64decode(signed["sig"]), keys.canonical(payload))
     assert payload["session_tag"] == hashlib.sha256(data["token"].encode()).hexdigest()
     assert payload["session_tag"] != data["token"]
+
+
+def test_revoke_without_release_keeps_previous_lease(env):
+    client, svc, _, _ = env
+    a = _login(client, PC_A)
+    r = client.post("/api/account/desktop/revoke", headers=_auth(a["token"]), json={"install_id": PC_A})
+    assert r.status_code == 200
+    assert _lease(client, a["token"], PC_A).status_code == 403
+    b = _login(client, PC_B)
+    assert b["state"] == "waiting_for_previous"
+    assert _release(client, a["token"], PC_A).status_code == 200
+    assert _lease(client, b["token"], PC_B).get_json()["state"] == "active"

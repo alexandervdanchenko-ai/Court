@@ -54,7 +54,9 @@ def _node(db, node_id=None):
 
 
 def _settings(db, transport=None):
-    server = LIC.server_url(db) if LIC.COMMERCIAL_BUILD else (db.get_setting(LIC.SETTING_SERVER, "") or "").rstrip("/")
+    if LIC.COMMERCIAL_BUILD:
+        raise RelayError("Коммерческий ретранслятор требует отдельного токена устройства.", code="scoped_token_required")
+    server = (db.get_setting(LIC.SETTING_SERVER, "") or "").rstrip("/")
     key = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
     if not server:
         raise RelayError("Не указан адрес админ-центра.", code="server_not_configured")

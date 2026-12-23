@@ -124,6 +124,11 @@ def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_
 
 
 def main(argv=None):
+    # Windows CI/старый CP1252: сообщение о готовности не должно срывать сборку.
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--public-key", help="путь к PEM открытого ключа Ed25519 сервера")
     parser.add_argument("--server", help="базовый адрес сервера лицензий")

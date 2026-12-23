@@ -4,7 +4,7 @@
 Экран блокировки НЕ показывает содержимое дел; данные и папки дел не удаляются ни при каком режиме.
 Ключ активации - секрет: не выводится в журналы и диагностику, хранится через DPAPI (secretstore).
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -39,19 +39,28 @@ class ActivationForm(QWidget):
         self.server.setReadOnly(LIC.COMMERCIAL_BUILD)
         self.server.setPlaceholderText("https://адрес-админ-центра (выдаёт разработчик)")
         form.addRow("Сервер лицензий:", self.server)
+        if LIC.COMMERCIAL_BUILD:
+            self.email = QLineEdit(db.get_setting(LIC.SETTING_ACCOUNT_EMAIL, "") or "")
+            self.email.setPlaceholderText("Электронная почта")
+            form.addRow("Электронная почта:", self.email)
         self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password)
-        self.key.setPlaceholderText("Ключ активации фирмы (не менее 50 символов)")
+        self.key.setPlaceholderText("Пароль аккаунта" if LIC.COMMERCIAL_BUILD else "Ключ активации фирмы (не менее 50 символов)")
         show = QCheckBox("показать")
         show.toggled.connect(lambda v: self.key.setEchoMode(QLineEdit.Normal if v else QLineEdit.Password))
         kh = QHBoxLayout(); kh.addWidget(self.key); kh.addWidget(show)
-        form.addRow("Ключ активации:", kh)
+        form.addRow("Пароль:" if LIC.COMMERCIAL_BUILD else "Ключ активации:", kh)
         lay.addLayout(form)
         bh = QHBoxLayout()
-        self.b_activate = QPushButton("Активировать"); self.b_activate.setDefault(True)
+        self.b_activate = QPushButton("Войти" if LIC.COMMERCIAL_BUILD else "Активировать"); self.b_activate.setDefault(True)
         self.b_activate.clicked.connect(self.activate)
         self.b_refresh = QPushButton("Проверить лицензию")
         self.b_refresh.clicked.connect(self.refresh)
-        bh.addWidget(self.b_activate); bh.addWidget(self.b_refresh); bh.addStretch()
+        bh.addWidget(self.b_activate); bh.addWidget(self.b_refresh)
+        if LIC.COMMERCIAL_BUILD:
+            self.b_logout = QPushButton("Выйти из аккаунта")
+            self.b_logout.clicked.connect(self.logout)
+            bh.addWidget(self.b_logout)
+        bh.addStretch()
         lay.addLayout(bh)
         self.result = QLabel(""); self.result.setWordWrap(True)
         lay.addWidget(self.result)
@@ -69,6 +78,15 @@ class ActivationForm(QWidget):
         """Переопределяется: что делать после успешной разблокировки (закрыть диалог, обновить панель)."""
 
     def activate(self):
+        if LIC.COMMERCIAL_BUILD:
+            email, password = self.email.text().strip(), self.key.text()
+            self.key.clear()
+            if not email or not password:
+                self.result.setText("Введите электронную почту и пароль.")
+                return
+            ok, msg = _wait_cursor(lambda: LIC.desktop_login(self.db, email, password))
+            self._done(ok, msg)
+            return
         self._save_server()
         key = self.key.text().strip()
         if not key:
@@ -76,6 +94,12 @@ class ActivationForm(QWidget):
             return
         ok, msg = _wait_cursor(lambda: LIC.activate(self.db, key))
         self._done(ok, msg)
+
+    def logout(self):
+        if LIC.COMMERCIAL_BUILD:
+            self.key.clear()
+            ok, msg = _wait_cursor(lambda: LIC.desktop_logout(self.db))
+            self.result.setText(msg)
 
     def refresh(self):
         self._save_server()
@@ -106,9 +130,9 @@ class LockDialog(QDialog):
         if info["paid_until"]:
             lines.append(f"Оплаченный период закончился: {info['paid_until']}")
         lines.append("Все дела, документы и настройки сохранены — после оплаты работа продолжится с того же места.")
-        text = QLabel("\n".join(lines)); text.setWordWrap(True)
-        v.addWidget(text)
-        g = QGroupBox("Активация после оплаты"); gv = QVBoxLayout(g)
+        self.reason = QLabel("\n".join(lines)); self.reason.setWordWrap(True)
+        v.addWidget(self.reason)
+        g = QGroupBox("Вход в личный аккаунт" if LIC.COMMERCIAL_BUILD else "Активация после оплаты"); gv = QVBoxLayout(g)
         self.form = ActivationForm(db)
         self.form.on_unlocked = self.accept
         gv.addWidget(self.form)
@@ -119,7 +143,49 @@ class LockDialog(QDialog):
         help_lbl = QLabel("Если ключ активации утерян или оплата уже прошла, а программа не разблокировалась — "
                           "обратитесь к разработчику (контакты — в разделе «О программе»).")
         help_lbl.setWordWrap(True)
+        if LIC.COMMERCIAL_BUILD:
+            help_lbl.setText("Если вы вошли на другом компьютере, дождитесь завершения предыдущего офлайн-разрешения. "
+                             "Ваши локальные файлы сохраняются. Продление и восстановление выполняются в личном кабинете.")
+            self._account_timer = QTimer(self)
+            self._account_timer.timeout.connect(self._account_tick)
+            self._account_timer.start(1000)
+            if parent is None:
+                # На первом входе MainWindow/Service ещё не создаются.
+                # Pending lease проверяется отдельным потоком, не блокируя диалог.
+                self._polling = False
+                self._account_poll_timer = QTimer(self)
+                self._account_poll_timer.timeout.connect(self._poll_account)
+                self._account_poll_timer.start(30_000)
         v.addWidget(help_lbl)
+
+    def _poll_account(self):
+        if self._polling or not LIC._secure_account_token(self.db):
+            return
+        import threading
+        self._polling = True
+        path = self.db.path
+
+        def run():
+            from .db import Database
+            temporary = None
+            try:
+                temporary = Database(path)
+                LIC.refresh(temporary)
+            except Exception:
+                pass
+            finally:
+                if temporary is not None:
+                    temporary.conn.close()
+                self._polling = False
+        threading.Thread(target=run, daemon=True, name="Вход в личный аккаунт").start()
+
+    def _account_tick(self):
+        if not LIC.hard_locked(self.db):
+            self.accept()
+        else:
+            info = LIC.block_details(self.db)
+            self.reason.setText((info["reason_text"] or "Требуется вход.") +
+                                "\nВсе дела, документы и настройки сохранены на компьютере.")
 
 
 class LicensePanel(QWidget):

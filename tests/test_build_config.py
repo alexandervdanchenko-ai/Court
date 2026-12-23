@@ -176,3 +176,13 @@ def test_runtime_rejects_reused_update_key(tmp_path):
                       update_pem=pem, update_manifest="https://updates.example.invalid/latest.json")
     with pytest.raises(RuntimeError, match="отдельный Ed25519"):
         _load_generated(tmp_path, text)
+
+
+def test_generator_console_cp1252_does_not_break_build(tmp_path):
+    import os
+    import subprocess
+    result = subprocess.run([sys.executable, str(GENERATOR_PATH), "--output", str(tmp_path / "_build.py")],
+                            env=dict(os.environ, PYTHONIOENCODING="cp1252"),
+                            capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr.decode("latin1")
+    assert (tmp_path / "_build.py").is_file()
