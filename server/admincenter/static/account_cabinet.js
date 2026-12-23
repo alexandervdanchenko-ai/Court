@@ -85,6 +85,7 @@ if (!csrf) {
     profile = current;
     get("email").textContent = current.email;
     get("status").textContent = current.payment_review ? "Требуется проверка платежа" : current.active ? "Активна" : "Неактивна";
+    get("status").dataset.state = current.payment_review || !current.active ? "attention" : "active";
     get("until").textContent = date(current.paid_until);
     get("trial").textContent = date(current.trial_until);
     get("price").textContent = current.price_rub + " ₽ / " + current.period_days + " дней";

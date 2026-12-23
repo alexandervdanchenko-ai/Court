@@ -3,3 +3,36 @@
 @media(max-width:600px){.shell{margin:0 auto;padding:24px 20px}h1{font-size:25px}}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:20px;margin-top:18px}h2{font-size:19px;margin:0 0 12px;color:var(--ink)}dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 12px}dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:600;overflow-wrap:anywhere}button+button{margin-left:8px}.check{display:flex;align-items:flex-start;gap:10px;font-weight:400}.check input{width:auto;margin-top:5px;flex-shrink:0}ul{padding-left:20px;overflow-wrap:anywhere}a{color:var(--accent)}
 @media(max-width:440px){button{width:100%}button+button{margin-left:0}.card{padding:16px}}
+
+/* Fluent 2 inspired cabinet; scoped to /account, challenge pages unchanged. */
+.account-view{--surface:#fff;--background:#F6F7FA;--ink:#252A34;--muted:#4B5565;--line:#D1D5DF;--accent:#5B3980;--action:#5B3980;--attention:#815000;font:15px/1.5 "Golos Text",Inter,"Segoe UI",Arial,sans-serif;background:var(--background);color:var(--ink)}
+.account-shell{max-width:1056px;margin:0 auto;padding:28px 20px}
+.account-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px}
+.account-header .brand{border:0;padding:0;margin-bottom:8px;letter-spacing:.03em}
+.account-header h1{font-size:26px;margin-bottom:3px}.account-header .subtitle{margin:0;font-size:14px}
+.account-shell #message{margin:0 0 12px;border-left:3px solid var(--accent);background:#fff;padding:7px 10px}.account-shell #message:empty{display:none}
+.account-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
+.account-shell .card{padding:16px;margin:0;min-width:0;border-radius:6px}
+.account-shell h2{font-size:17px;font-weight:650;margin:0 0 12px}
+.account-shell p{margin:0 0 10px}.subscription-card{grid-column:1/-1}
+.account-shell .account-email{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.account-shell dl{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 18px;max-width:580px;margin-bottom:0}
+.account-shell dd{font-weight:600;text-align:left}.account-shell .status-value{color:var(--accent)}
+.account-shell .status-value[data-state="attention"]{color:var(--attention)}
+.account-shell label{margin:10px 0 6px;font-size:14px}.account-shell .check{margin:0 0 12px}
+.account-shell input{padding:8px 10px;min-height:36px;border-radius:4px;max-width:360px;border-color:#8792A3}
+.account-shell .check input{min-height:0;margin-top:4px;accent-color:var(--accent)}
+.account-shell button{width:auto;min-height:36px;margin:0;padding:7px 12px;font-size:14px;border:1px solid var(--action);border-radius:4px}
+.account-shell .secondary{color:var(--ink);background:var(--surface);border-color:#8792A3}
+.account-shell button:focus-visible,.account-shell input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.account-shell .actions{display:flex;flex-wrap:wrap;gap:8px}
+.account-shell ul{list-style:none;margin:0 0 12px;padding:0}.account-shell li{overflow-wrap:anywhere;padding:8px 0;border-bottom:1px solid var(--line)}
+.account-shell li:last-child{border-bottom:0}.account-shell .auth-card{max-width:480px}
+.account-shell .auth-card input{display:block;margin-bottom:10px}.account-shell .auth-card form{margin-bottom:12px}
+.account-shell .device-card{grid-column:1/-1}
+@media(max-width:680px){
+.account-shell{padding:16px 12px}.account-grid{grid-template-columns:minmax(0,1fr)}
+.account-shell .card{grid-column:auto;padding:14px}.account-header h1{font-size:23px}
+.account-header{align-items:flex-start}.account-shell dl{gap:8px 12px}
+.account-shell .actions button{max-width:100%;overflow-wrap:anywhere}
+}

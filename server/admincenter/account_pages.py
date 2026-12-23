@@ -49,37 +49,37 @@ _CABINET = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {% if csrf %}<meta name="court-csrf" content="{{ csrf }}">{% endif %}
 <title>Личный кабинет | CourtMonitor</title><link rel="stylesheet" href="/static/account.css"></head>
-<body><main class="shell"><div class="brand">CourtMonitor</div>
-<h1>Личный кабинет</h1>
+<body class="account-view"><main class="shell account-shell"><header class="account-header"><div><div class="brand">CourtMonitor</div><h1>Личный кабинет</h1><p class="subtitle">Подписка, учётная запись и поддержка</p></div>{% if csrf %}<button type="button" class="secondary" id="logout">Выйти</button>{% endif %}</header>
 <p id="message" role="status" aria-live="polite"></p>
 {% if csrf %}
-<section id="cabinet" aria-label="Подписка">
-<div class="card"><h2>Личная подписка</h2><p id="email"></p>
-<dl><dt>Статус</dt><dd id="status">Загрузка...</dd>
+<section id="cabinet" class="account-grid" aria-label="Подписка">
+<div class="card subscription-card"><h2>Подписка и доступ</h2><p class="account-email" id="email"></p>
+<dl><dt>Статус</dt><dd id="status" class="status-value" data-state="loading">Загрузка...</dd>
 <dt>Действует до</dt><dd id="until"></dd>
 <dt>Пробный период до</dt><dd id="trial"></dd>
 <dt>Стоимость продления</dt><dd id="price"></dd>
-<dt>Количество дел</dt><dd>Без ограничений</dd></dl>
+<dt>Количество дел</dt><dd>Без ограничений</dd></dl></div>
+<div class="card renewal-card"><h2>Продление подписки</h2>
 <label class="check"><input id="save-method" type="checkbox"> Разрешить провайдеру сохранить счёт СБП для будущего автопродления (доступно в поддерживающих банках)</label>
 <p id="payment-note"></p>
-<button type="button" id="pay" disabled>Оплатить по СБП</button>
-<button type="button" id="reconcile" disabled>Проверить оплату</button></div>
-<div class="card"><h2>Автопродление</h2><p id="renew-status"></p>
-<button type="button" id="renew" disabled>Изменить автопродление</button></div>
-<div class="card"><h2>История платежей</h2><ul id="orders" aria-label="Заказы"></ul></div>
-<div class="card"><h2>Обращения в поддержку</h2><ul id="support-reports" aria-label="Обращения"></ul>
-<p id="support-note"></p><button type="button" id="support-refresh">Обновить обращения</button></div>
-<button type="button" id="logout">Выйти</button>
+<div class="actions"><button type="button" id="pay" disabled>Оплатить по СБП</button>
+<button type="button" class="secondary" id="reconcile" disabled>Проверить оплату</button></div></div>
+<div class="card auto-card"><h2>Автопродление</h2><p id="renew-status"></p>
+<button type="button" class="secondary" id="renew" disabled>Изменить автопродление</button></div>
+<div class="card history-card"><h2>История платежей</h2><ul id="orders" aria-label="Заказы"></ul></div>
+<div class="card support-card"><h2>Обращения в поддержку</h2><ul id="support-reports" aria-label="Обращения"></ul>
+<p id="support-note"></p><button type="button" class="secondary" id="support-refresh">Обновить обращения</button></div>
+<div class="card device-card"><h2>Устройства и сеансы</h2><p>Один активный ПК по личной подписке. Управление подключением в настольной программе.</p><p>Выход из веб-кабинета завершает только сеанс браузера.</p></div>
 </section>
 {% else %}
-<p>Войдите по электронной почте и паролю или запросите письмо для регистрации.</p>
+<section class="card auth-card"><h2>Учётная запись</h2><p>Войдите по электронной почте и паролю или запросите письмо для регистрации.</p>
 <form id="login"><label for="email">Электронная почта</label>
 <input id="email" type="email" autocomplete="username" required maxlength="254">
 <label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" maxlength="128" required>
 <button type="submit" id="enter">Войти</button>
 </form>
-<button type="button" id="register">Регистрация</button>
-<button type="button" id="reset">Забыли пароль?</button>
+<div class="actions"><button type="button" class="secondary" id="register">Регистрация</button>
+<button type="button" class="secondary" id="reset">Забыли пароль?</button></div></section>
 {% endif %}
 <noscript>Для личного кабинета необходим JavaScript.</noscript>
 </main><script src="/static/account_cabinet.js" defer></script></body></html>"""
