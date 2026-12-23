@@ -298,9 +298,6 @@ def _with_chrono(tab, html):
 
 def fetch(session, url, port=None, on_manual=None, expected_number=""):
     """HTML страницы КАД. Требует окна браузера программы (прямые запросы сайт блокирует)."""
-    from . import pilot_courts as PC
-    if PC.enabled():
-        raise KadError("ПИЛОТ: КАД отключена; доступны только две выбранные карточки МГС.")
     if not is_card_url(url):
         raise KadError("Недопустимый адрес карточки КАД.")
     if not port:
@@ -920,11 +917,14 @@ def download_act(session, act: "ArbAct", folder, port=None):
 
     TODO(сверка на живом сайте): ссылки на PDF в КАД отдаются только с валидной сессией браузера -
     проверить, что загрузка через окно браузера работает на живых документах."""
-    from . import pilot_courts as PC
-    if PC.enabled():
-        raise KadError("ПИЛОТ: загрузка актов КАД отключена.")
     from pathlib import Path
     from .monitor import mark_downloaded
+    from . import pilot_courts as PC
+    if PC.enabled():
+        try:
+            PC.public_url(act.url)
+            folder=Path(PC.local_folder(folder))
+        except PC.PilotError as exc: raise KadError(str(exc)) from None
     if not _act_identity(act.url):
         raise KadError("Недопустимая ссылка на судебный акт КАД.")
     folder = Path(folder)

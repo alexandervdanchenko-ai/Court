@@ -178,7 +178,8 @@ def _analyze_acts(db, c, card, session, port):
             spath = ""  # наличие записи в реестре ещё не доказывает наличие самого файла
         if spath and retry_key:
             M._act_fail_clear(db,cid,retry_key)
-        if act.url and not spath and M._act_attempt_due(db,cid,retry_key):
+        from . import pilot_courts as PC
+        if act.url and not spath and PC.automatic_public_downloads() and M._act_attempt_due(db,cid,retry_key):
             try:
                 folder = IB.acts_dir(db, db.case(cid))
                 candidate = str(kad.download_act(session, act, folder, port))

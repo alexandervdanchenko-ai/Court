@@ -381,7 +381,7 @@ def find_all_instances(session, db, c):
     known = known_keys(db)
     fi_courts = {court_stem(x["fi_court"]) for x in chain if x["fi_court"]}
     fi_court, fi_number = next(((a, b) for a, b in (identity(x) for x in chain) if a and b), ("", ""))
-    if not uid and not fi_number:
+    if not uid and not fi_number and not any(MG.is_card_url(x["url"] or "") for x in chain):
         raise sudrf.SudrfError("У дела нет ни УИД, ни сведений о деле первой инстанции (суд и номер); "
                                "другие инстанции можно связать вручную («Связать с делом…»).")
     kind_cat = c["category"]
@@ -392,6 +392,7 @@ def find_all_instances(session, db, c):
         if not is_known(known, court, url, card.number) and not dup:
             out.append((court, url, card))
 
+    from . import pilot_courts as PC
     if any(MG.is_card_url(x["url"] or "") for x in chain):
         try:
             for court, url, card in mos_linked(session, db, c, known):
@@ -399,6 +400,13 @@ def find_all_instances(session, db, c):
                 have_levels.add(court["level"])
         except sudrf.SudrfError as ex:
             notes.append(f"mos-gorsud.ru: {ex}")
+        if PC.enabled() and "district" not in have_levels:
+            try:
+                for court, url, card in _pilot_mos_lower(session,db,c,uid,fi_court,fi_number):
+                    add(court,url,card)
+                    have_levels.add(court["level"])
+            except sudrf.SudrfError as ex:
+                notes.append(f"Первая инстанция Мосгорсуда: {ex}")
 
     for court in db.courts():
         if court["platform"] != "sudrf" or not court["url"] or not court["enabled"] and court["level"] == "district":
@@ -464,6 +472,49 @@ def find_all_instances(session, db, c):
             notes.append(f"Дело первой инстанции № {fi_number} ({lower['name']}): найдите его кнопкой «Найти карточку "
                          "на сайте» (сайт требует проверочный код) или добавьте по ссылке — оно свяжется с цепочкой.")
     return out, notes
+
+
+def _pilot_mos_lower(session,db,c,uid,fi_court,fi_number):
+    """Public MGS search fallback if the appeal card had no direct lower link."""
+    from . import pilot_courts as PC
+    from .chains import numbers
+    courts=[x for x in db.courts() if x["platform"]=="mos-gorsud"
+            and x["level"]=="district" and x["url"]
+            and fi_court and _court_canon(x["name"])==_court_canon(fi_court)]
+    criteria={"uid":uid} if uid else {}
+    if not uid:
+        if len(courts)!=1 or not fi_number:
+            raise sudrf.SudrfError("Нет однозначного суда и номера первой инстанции.")
+        criteria={"number":fi_number,"court":courts[0]["url"]}
+    elif len(courts)==1:
+        criteria["court"]=courts[0]["url"]
+    port=getattr(session,"browser_port",None) or _browser_port(db)
+    rows=MG.search(session,port,**criteria)
+    candidates=[]
+    for row in rows:
+        url=row["url"]
+        if not MG.is_card_url(url) or MG.instance_of(url)!="Первая инстанция":
+            continue
+        if courts and MG.court_path(url) not in {MG.court_path(x["url"]) for x in courts}:
+            continue
+        if fi_number and not numbers(fi_number).intersection(numbers(row.get("number",""))|numbers(row.get("alt",""))):
+            continue
+        if url not in candidates:candidates.append(url)
+    if len(candidates)>10:
+        raise sudrf.SudrfError("Неоднозначная выдача первой инстанции; выполните ручной поиск.")
+    found=[]
+    for url in candidates:
+        card=MG.fetch_card(session,url,port)
+        court=db.mos_court(url,card.court_name)
+        if not court or court["level"]!="district" or card.instance!="Первая инстанция":continue
+        if uid and not PC.validate_related_uid(card,uid):continue
+        if fi_number and not numbers(fi_number).intersection(numbers(card.number)):continue
+        if fi_court and _court_canon(card.court_name)!=_court_canon(fi_court):continue
+        if not uid and (len(courts)!=1 or court["id"]!=courts[0]["id"]):continue
+        found.append((court,url,card))
+    if len(found)>1:
+        raise sudrf.SudrfError("Несколько совпадений первой инстанции; выберите вручную.")
+    return found
 
 
 def find_other_instances(session, db, c):
@@ -722,12 +773,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
     проверка, без дублей."""
     from . import pilot_courts as PC
     if PC.enabled():
-        try:
-            download_acts, partial_result = PC.prepare_apply(db, c, card, session, download_acts)
-        except PC.PilotError as exc:
-            raise sudrf.SudrfError(str(exc)) from None
-        if partial_result is not None:
-            return partial_result
+        download_acts=bool(download_acts and PC.automatic_public_downloads())
     done = []                           # изменения, сохранённые и записанные в журнал первой попыткой (повтор)
     for attempt in (1, 2):
         # (вид, подробности); [сколько изменений уже отражено в базе, журнал записан, события зафиксированы]
@@ -738,8 +784,6 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             out = _apply_card(db, c, card, session, download_acts, changes, saved)
             if own and db.conn.in_transaction:
                 db.conn.commit()
-            if PC.enabled() and session is not None:
-                session._pilot_act_scope=set()
             return done + out
         except BaseException as ex:
             locked = attempt == 1 and isinstance(ex, sqlite3.OperationalError) and "locked" in str(ex).lower()
@@ -764,8 +808,6 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
                         db.conn.commit()
                     except Exception:  # noqa - исходное исключение важнее
                         pass
-                if PC.enabled() and session is not None:
-                    session._pilot_act_scope=set()
                 try:                        # записанное в журнал - вызывающему для рассылки (bot._check_group)
                     ex.saved_changes = list(done)
                 except Exception:  # noqa - исключение без атрибутов: только журнал, как прежде
@@ -775,7 +817,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
                        f"повтор записи через {LOCK_RETRY_PAUSE} с")
             time.sleep(LOCK_RETRY_PAUSE)
             from . import highcourts as HC
-            if not HC.platform_of(card.url) and not PC.enabled():
+            if not HC.platform_of(card.url):
                 c = db.case(c["id"]) or c   # то, что успело сохраниться, повтор не найдёт заново - без дублей
             # A fetched higher-court response is pinned to the original
             # record's fingerprint; do not silently rebase it on a concurrent edit.
@@ -865,9 +907,6 @@ def _guard_highcourt_card(db, old, card):
 def _apply_card(db, c, card, session, download_acts, changes, saved):
     import json
     cid = c["id"]
-    from . import pilot_courts as PC
-    if PC.enabled():
-        PC.ensure_current(db, c, card)
     from . import highcourts as HC
     is_high = bool(HC.platform_of(card.url))
     if is_high:
@@ -1315,9 +1354,6 @@ def no_hearing_note(db, c, events, has_future, now=None):
 
 
 def check_case(session, db, c):
-    from . import pilot_courts as PC
-    if PC.enabled():
-        return PC.check_case(session, db, c)
     court = court_of(db, c)
     platform = (court["platform"] if court else None)
     from . import highcourts as HC
@@ -1346,6 +1382,10 @@ def check_case(session, db, c):
             raise sudrf.SudrfError("Номер карточки высшего суда изменился; проверьте ссылку вручную.")
         return apply_card(db, c, card, session)
     if c["url"]:
+        from . import pilot_courts as PC
+        if PC.enabled():
+            try: PC.public_url(sudrf.https(c["url"]))
+            except PC.PilotError as exc: raise sudrf.SudrfError(str(exc)) from None
         platform = "sudrf" if "sudrf.ru" in c["url"] else ("mos-gorsud" if "mos-gorsud.ru" in c["url"] else platform)
     if platform == "kad" or (c["url"] and "kad.arbitr.ru" in c["url"]):
         from . import arb
@@ -1410,6 +1450,9 @@ def mos_linked(session, db, c, known):
                 continue
             seen.add(link)
             lc = MG.fetch_card(session, link, port)
+            from . import pilot_courts as PC
+            if PC.enabled() and card.uid and lc.uid and not PC.validate_related_uid(lc,card.uid):
+                raise sudrf.SudrfError("Связанная карточка содержит другой УИД; привяжите вручную.")
             court = db.mos_court(link, lc.court_name)
             if court and not is_known(known, court, link, lc.number):
                 out.append((court, link, lc))
@@ -1430,6 +1473,9 @@ def follow_material(session, db, c, known=None):
         if r["url"].split("?")[0] == own or MATERIAL_NUM_RE.match(r["number"] or ""):
             continue
         lc = MG.fetch_card(session, r["url"], port)
+        from . import pilot_courts as PC
+        if PC.enabled() and not PC.validate_related_uid(lc,c["uid"]):
+            continue
         court = db.mos_court(r["url"], lc.court_name)
         if court and not is_known(known, court, r["url"], lc.number):
             out.append((court, r["url"], lc))

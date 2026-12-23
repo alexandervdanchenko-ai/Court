@@ -94,7 +94,21 @@ def BeautifulSoup(*args, **kwargs):
 class Session:
     def __init__(self):
         import requests             # сетевой стек - при первом сеансе (план 7.2 п. 1, Н15)
-        self.s = requests.Session()
+        from . import pilot_courts as PC
+        if PC.enabled():
+            class PublicSession(requests.Session):
+                def send(self, request, **kwargs):
+                    try:
+                        PC.public_url(request.url)
+                    except PC.PilotError as exc:
+                        raise requests.exceptions.InvalidURL(str(exc)) from None
+                    if request.method not in ("GET","HEAD","POST"):
+                        raise requests.exceptions.InvalidURL("Недопустимый метод публичного запроса.")
+                    return super().send(request, **kwargs)
+            self.s=PublicSession()
+            self.s.trust_env=False
+        else:
+            self.s = requests.Session()
         self.s.headers.update({"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"})
         self._last = {}
 
@@ -115,23 +129,30 @@ class Session:
         return self._get(url, encoding, exact=True)
 
     def _get(self, url, encoding, exact=False) -> str:
+        import requests
         from . import pilot_courts as PC
         if PC.enabled():
-            raise SudrfError("ПИЛОТ: общий поиск и обращения к другим судам отключены.")
-        import requests
+            try: PC.public_url(url)
+            except PC.PilotError as exc: raise SudrfError(str(exc)) from None
         host = urlparse(url).netloc
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:
             time.sleep(wait)
         for attempt in range(3):
             try:
-                r = self.s.get(url, timeout=TIMEOUT, allow_redirects=False) if exact else self.s.get(url, timeout=TIMEOUT)
+                if PC.enabled():
+                    r=self.s.get(url,timeout=(5,10),allow_redirects=not exact,stream=True)
+                else:
+                    r = self.s.get(url, timeout=TIMEOUT, allow_redirects=False) if exact else self.s.get(url, timeout=TIMEOUT)
             except requests.RequestException as e:
                 raise SudrfError(f"Сайт {host} не отвечает: {e}")
             finally:
                 self._last[host] = time.time()
             if r.status_code not in (429, 503) or attempt == 2:
                 break
+            if PC.enabled():
+                r.close()
+                raise SudrfError(f"Сайт {host} ограничил обращения; повторите позже.")
             # сайт ограничил частоту обращений («слишком много запросов») — пауза и повтор
             try:
                 delay = min(120, max(5, int(r.headers.get("Retry-After", "") or 0)))
@@ -139,8 +160,10 @@ class Session:
                 delay = 0
             time.sleep(delay or (20 * (attempt + 1)))
         if r.status_code == 429:
+            if PC.enabled(): r.close()
             raise SudrfError(f"Сайт {host} временно ограничил число обращений (код 429); проверка будет повторена позже")
         if r.status_code != 200:
+            if PC.enabled(): r.close()
             raise SudrfError(f"Сайт {host} вернул код {r.status_code}")
         if exact:
             from urllib.parse import parse_qsl
@@ -151,7 +174,18 @@ class Session:
                     or sorted(parse_qsl(opened.query, keep_blank_values=True)) !=
                        sorted(parse_qsl(response.query, keep_blank_values=True))):
                 raise SudrfError("Адрес ответа высшего суда отличается от запрошенного.")
-        text = r.content.decode(encoding, errors="replace")
+        if PC.enabled():
+            data=bytearray(); deadline=time.monotonic()+25
+            try:
+                for chunk in r.iter_content(64*1024):
+                    if len(data)+len(chunk)>4*1024*1024 or time.monotonic()>deadline:
+                        raise SudrfError("Превышено допустимое время или размер ответа суда.")
+                    data.extend(chunk)
+                text=bytes(data).decode(encoding,errors="replace")
+            finally:
+                r.close()
+        else:
+            text = r.content.decode(encoding, errors="replace")
         if UNAVAILABLE_RE.search(text) and "casenumber" not in text and 'id="tablcont"' not in text:
             raise SudrfError(f"Сайт {host}: раздел «Судебное делопроизводство» временно недоступен (сообщение сайта).")
         final = urlparse(r.url).netloc

@@ -360,11 +360,8 @@ def fetch(session, url, port=None):
     страниц в браузере и может запросить проверку «Я не робот»); иначе — обычным запросом."""
     from . import pilot_courts as PC
     if PC.enabled():
-        try:
-            r = PC.selected(url)
-            return PC._fetch(r.url).decode("utf-8", errors="strict")
-        except (PC.PilotError, UnicodeError) as exc:
-            raise SudrfError("ПИЛОТ: доступ разрешён только к выбранным публичным карточкам.") from None
+        try: PC.public_url(url)
+        except PC.PilotError as exc: raise SudrfError(str(exc)) from None
     kind = _kind(url)
     errors = []
     browser = False
@@ -411,12 +408,6 @@ def fetch(session, url, port=None):
 
 
 def fetch_card(session, url, port=None):
-    from . import pilot_courts as PC
-    if PC.enabled():
-        try:
-            return PC.fetch_card(url)
-        except PC.PilotError as exc:
-            raise SudrfError(str(exc)) from None
     url = url.replace("://mos-gorsud.ru", "://www.mos-gorsud.ru")
     return parse_card(fetch(session, url, port), url.split("?")[0] if "participant=" in url else url)
 
@@ -634,7 +625,11 @@ def download_doc(session, url, folder: Path, name, port=None):
     целевой файл появляется только после полного успешного скачивания (os.replace)."""
     from . import pilot_courts as PC
     if PC.enabled():
-        return PC.download_doc(session, url, folder, name)
+        try:
+            PC.public_url(url)
+            if not is_doc_url(url): raise PC.PilotError("Нужна публичная ссылка на судебный акт.")
+            folder=Path(PC.local_folder(folder))
+        except PC.PilotError as exc: raise SudrfError(str(exc)) from None
     from .monitor import safe_name
     stamp = f"{datetime.now():%Y-%m-%d} {name}"
     path, ext, why = None, "", ""
