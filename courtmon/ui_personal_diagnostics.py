@@ -3,8 +3,8 @@ import json
 
 from PySide6.QtCore import QIODevice, QSaveFile, QThread, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QLabel, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QScrollArea, QFrame, QWidget,
 )
 
 from . import personal_diagnostics as diag
@@ -61,9 +61,13 @@ class SupportReportDialog(QDialog):
         self.preview = None
         self.worker = None
         self.setWindowTitle("Отчёт в техническую поддержку")
-        self.setMinimumSize(500, 530)
         self.setModal(True)
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        body = QWidget()
+        layout = QVBoxLayout(body); layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(); scroll.setObjectName("supportContentScroll"); scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True); scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         intro = QLabel("Выберите, где возникла ошибка, и её тип. Отчёт не содержит "
                        "номеров дел, документов, имён, путей или журналов работы.")
         intro.setWordWrap(True)
@@ -88,22 +92,26 @@ class SupportReportDialog(QDialog):
         layout.addWidget(label)
         self.payload = QPlainTextEdit()
         self.payload.setReadOnly(True)
+        self.payload.setMinimumHeight(100)
         self.payload.setPlaceholderText("Здесь будет точное содержание отчёта")
         layout.addWidget(self.payload, 1)
-        self.consent = QCheckBox("Я проверил содержание и согласен отправить этот отчёт.")
+        self.consent = QCheckBox("Проверил отчёт и согласен отправить")
         layout.addWidget(self.consent)
-        actions = QHBoxLayout()
+        from .ui_common import FlowLayout
+        actions = FlowLayout()
         self.send_button = QPushButton("Отправить на сервер")
         self.mail_button = QPushButton("Подготовить файл для почты")
         self.close_button = QPushButton("Закрыть")
         actions.addWidget(self.send_button)
         actions.addWidget(self.mail_button)
         actions.addWidget(self.close_button)
-        layout.addLayout(actions)
+        actions_widget = QWidget(); actions_widget.setLayout(actions)
+        outer.addWidget(actions_widget)
         self.status = QLabel("")
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        self.status.setProperty("boundedInfo", True)
+        outer.addWidget(self.status)
         self.component.currentIndexChanged.connect(self.invalidate)
         self.code.currentIndexChanged.connect(self.invalidate)
         self.count.valueChanged.connect(self.invalidate)
@@ -113,6 +121,8 @@ class SupportReportDialog(QDialog):
         self.mail_button.clicked.connect(lambda: self._start(True))
         self.close_button.clicked.connect(self.reject)
         self._buttons()
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 580, 600)
 
     def _buttons(self):
         idle = self.worker is None

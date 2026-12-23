@@ -176,10 +176,15 @@ class SearchDialog(QDialog):
             self.crit.addItem(t, k)
         self.date_from = QLineEdit(); self.date_from.setPlaceholderText("поступило с (ДД.ММ.ГГГГ)")
         self.date_to = QLineEdit(); self.date_to.setPlaceholderText("по (ДД.ММ.ГГГГ)")
+        self.date_from.setProperty("compactChars", 12)
+        self.date_to.setProperty("compactChars", 12)
         self.kind = QComboBox()
         for k, t in K.KINDS.items():
             if k != "offense":
                 self.kind.addItem(t, t)
+        for combo in (self.kind, self.crit):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
         go = QPushButton("Искать"); go.clicked.connect(self.search)
         top = QVBoxLayout()
         r1 = QHBoxLayout(); r1.addWidget(QLabel("Вид дел:")); r1.addWidget(self.kind, 1)
@@ -192,7 +197,7 @@ class SearchDialog(QDialog):
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select",
                                 available=lambda c: (c["platform"] == "sudrf" and bool(c["url"])) or c["platform"] == "mos-gorsud")
-        self.courts.setMinimumHeight(140)
+        self.courts.setMinimumHeight(60)
         cb = QHBoxLayout()
         for text, slot in [("Отметить все", lambda: self.courts.set_all(True)), ("Снять все", lambda: self.courts.set_all(False)),
                            ("Развернуть", self.courts.expandAll), ("Свернуть", self.courts.collapseAll)]:
@@ -209,8 +214,16 @@ class SearchDialog(QDialog):
         self.table.setWordWrap(True)
         add = QPushButton("Добавить выбранное дело в мониторинг"); add.clicked.connect(self.add_selected)
         self.status = QLabel("")
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setProperty("boundedInfo", True)
 
-        lay = QVBoxLayout(self)
+        from PySide6.QtWidgets import QScrollArea, QFrame
+        outer = QVBoxLayout(self)
+        body = QWidget()
+        lay = QVBoxLayout(body); lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(); scroll.setObjectName("searchContentScroll"); scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True); scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         lay.addLayout(top)
         lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
                              "Если сайт требует проверочный код, программа покажет его (у кассационных судов кода нет). "
@@ -219,8 +232,11 @@ class SearchDialog(QDialog):
         split = QSplitter(Qt.Vertical)
         top_w = QWidget(); tl = QVBoxLayout(top_w); tl.setContentsMargins(0, 0, 0, 0); tl.addLayout(cb); tl.addWidget(self.courts)
         split.addWidget(top_w); split.addWidget(self.table); split.setSizes([220, 400])
-        lay.addWidget(split); lay.addWidget(self.status); lay.addWidget(add)
-        from .ui_common import fit_to_screen
+        lay.addWidget(split)
+        outer.addWidget(self.status)
+        outer.addWidget(add)
+        from .ui_common import wrap_rows, fit_to_screen
+        wrap_rows(self, min_width=300)
         fit_to_screen(self, 1150, 720)
         self.rows = []
 

@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, QThread, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QMessageBox, QPushButton, QVBoxLayout, QWidget, QScrollArea, QFrame,
 )
 
 from . import license as LIC
@@ -71,6 +71,8 @@ class ActivationForm(QWidget):
         if LIC.COMMERCIAL_BUILD:
             lay.addWidget(self.b_cabinet, alignment=Qt.AlignLeft)
         self.result = QLabel(""); self.result.setWordWrap(True)
+        self.result.setTextFormat(Qt.PlainText)
+        self.result.setProperty("boundedInfo", True)
         lay.addWidget(self.result)
 
     def open_cabinet(self):
@@ -142,12 +144,17 @@ class LockDialog(QDialog):
         self.db = db
         self.setWindowTitle("CourtMonitor — требуется оплата подписки")
         self.setModal(True)
-        self.setMinimumWidth(520)
         info = LIC.block_details(db)
-        v = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
         title = QLabel("<b>Доступ к программе приостановлен</b>")
         title.setTextFormat(Qt.RichText)
-        v.addWidget(title)
+        title.setWordWrap(True)
+        outer.addWidget(title)
+        body = QWidget()
+        v = QVBoxLayout(body); v.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(); scroll.setObjectName("lockContentScroll"); scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True); scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         lines = [info["reason_text"] or "Подписка не активна."]
         if info["firm"]:
             lines.append(f"Фирма: {info['firm']}")
@@ -155,6 +162,8 @@ class LockDialog(QDialog):
             lines.append(f"Оплаченный период закончился: {info['paid_until']}")
         lines.append("Все дела, документы и настройки сохранены — после оплаты работа продолжится с того же места.")
         self.reason = QLabel("\n".join(lines)); self.reason.setWordWrap(True)
+        self.reason.setTextFormat(Qt.PlainText)
+        self.reason.setProperty("boundedInfo", True)
         v.addWidget(self.reason)
         g = QGroupBox("Вход в личный аккаунт" if LIC.COMMERCIAL_BUILD else "Активация после оплаты"); gv = QVBoxLayout(g)
         self.form = ActivationForm(db)
@@ -163,7 +172,7 @@ class LockDialog(QDialog):
         v.addWidget(g)
         self.b_quit = QPushButton("Выйти из программы")
         self.b_quit.clicked.connect(self.reject)
-        v.addWidget(self.b_quit, alignment=Qt.AlignLeft)
+        outer.addWidget(self.b_quit, alignment=Qt.AlignLeft)
         help_lbl = QLabel("Если ключ активации утерян или оплата уже прошла, а программа не разблокировалась — "
                           "обратитесь к разработчику (контакты — в разделе «О программе»).")
         help_lbl.setWordWrap(True)
@@ -172,7 +181,7 @@ class LockDialog(QDialog):
                              "Ваши локальные файлы сохраняются. Продление и восстановление выполняются в личном кабинете.")
             self.b_support = QPushButton("Отчёт в техническую поддержку")
             self.b_support.clicked.connect(self.open_support)
-            v.addWidget(self.b_support, alignment=Qt.AlignLeft)
+            outer.addWidget(self.b_support, alignment=Qt.AlignLeft)
             self._support_open = False
             self._release_polling = False
             self._release_ready_ticks = 0
@@ -188,6 +197,11 @@ class LockDialog(QDialog):
                 self._account_poll_timer.timeout.connect(self._poll_account)
                 self._account_poll_timer.start(30_000)
         v.addWidget(help_lbl)
+        # Keep the application lock modal; only the internal content scrolls.
+        # Exit/support remain outside the scroll region at large Windows scaling.
+        from .ui_common import wrap_rows, fit_to_screen
+        wrap_rows(self, min_width=300)
+        fit_to_screen(self, 620, 560)
 
     def open_support(self):
         from .ui_personal_diagnostics import SupportReportDialog

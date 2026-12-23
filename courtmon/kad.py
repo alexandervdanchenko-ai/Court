@@ -229,7 +229,7 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
 
     TODO(сверка на живом сайте): селекторы READY_JS/CAPTCHA_JS и момент готовности
     карточки и календаря нужно проверить на kad.arbitr.ru в будний день."""
-    from .cdp import Chrome, hold
+    from .cdp import Chrome, hold, handoff
     from .gas import profile_dir
     if not port:
         return None
@@ -266,6 +266,7 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
     with hold(ch.key, "проверка браузера КАД"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
         if on_manual is not None:
+            handoff(t, "ручная проверка КАД")
             on_manual(state)
             raise KadError("Обработчик ручной проверки КАД не остановил очередь")
         if t.wait(f"({READY_JS}) && !({CAPTCHA_JS})", visible_wait):
@@ -273,6 +274,8 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
             from .kad_captcha import CARD, classify_html
             if classify_html(visible_html, expected_number) == CARD:
                 return _with_chrono(t, visible_html)
+        if t.eval(CAPTCHA_JS):
+            handoff(t, "ручная проверка КАД")
     raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы и повторите")
 
 

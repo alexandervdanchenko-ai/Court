@@ -81,13 +81,73 @@ def instance_label(c):
     return "Кассация" if "кассационн" in court.lower() else ""
 
 
-def collect(db, today=None, *, public_feed=False, public_parties=False):
-    """Список событий календаря: [{uid, kind, summary, start, end|all_day, location, description, alarms}]."""
+def collect(db, today=None, *, public_feed=False, public_parties=False, past_days=PAST_DAYS):
+    """События существующего ICS/CalDAV/Gist: по умолчанию прежний период и UID."""
+    return _collect(db, today, public_feed=public_feed, public_parties=public_parties,
+                    past_days=past_days)
+
+
+def collect_internal(db, today=None, *, past_days=None):
+    """Локальный источник внутреннего календаря, отдельный от экспорта.
+
+    UID строки движения устойчив при изменении результата/зала, но НЕ
+    обещает тождества заседаний после переноса: DB ekey включает дату/время,
+    а ekey не обновляется в db.update_event. Смена даты может создать новую
+    строку. Скаляр next_hearing — лишь текущая карточка ближайшего заседания,
+    не ID заседания. Не связывать личную запись с этим UID; case_ref —
+    локальный ID дела, не глобальный идентификатор и не разрешение на экспорт.
+    """
+    # Dates in the source are Moscow civil dates; a non-Moscow view can
+    # request a two-day look-back buffer before its own exact 30-day filter.
+    from .internal_calendar import PAST_COURT_DAYS
+    if today is not None and not isinstance(today, datetime):
+        from datetime import date
+        if type(today) is not date:
+            raise ValueError("Invalid calendar day")
+        today = datetime.combine(today, datetime.min.time())
+    elif today is not None and today.utcoffset() is not None:
+        today = today.astimezone(MSK).replace(tzinfo=None)
+    return _collect(db, today, past_days=PAST_COURT_DAYS if past_days is None else past_days,
+                    internal=True)
+
+
+def _local_row_uid(case_id, row, index):
+    # Local SQLite id is normally available; detected_at + immutable ekey
+    # mitigate id reuse after deletion. This identity is neither portable
+    # across restored databases nor a guaranteed court-issued hearing ID.
+    import hashlib
+    keys = row.keys()
+    rid = row["id"] if "id" in keys else None
+    if type(rid) is int and rid > 0:
+        data = (row["detected_at"] if "detected_at" in keys else "",
+                row["ekey"] if "ekey" in keys else "",
+                row["name"], row["event_date"], row["event_time"])
+        label = f"row-{rid}"
+        source = "local_row"
+    else:
+        # Without a source id, retain separate candidates by occurrence:
+        # do not collapse unrelated hearings with equal date/time/title.
+        data = (row["name"], row["event_date"], row["event_time"], row["result"],
+                row["place"] if "place" in keys else "")
+        label = f"snapshot-{index}"
+        source = "snapshot_only"
+    digest = hashlib.sha256(json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:24]
+    return f"hearing-{case_id}-{label}-{digest}@courtmonitor-local", source
+
+
+def _collect(db, today=None, *, public_feed=False, public_parties=False,
+             past_days=PAST_DAYS, internal=False):
+    if type(past_days) is not int or not 0 <= past_days <= 366:
+        raise ValueError("Invalid calendar history window")
+    if internal and public_feed:
+        raise ValueError("Internal calendar data cannot be a public feed")
     from .bot_views import defn, hall
     from . import kad
     from .display import court_short, initials
     import html
     today = today or datetime.now(MSK).replace(tzinfo=None)
+    day = today.date()
+    cutoff = type(day).fromordinal(max(day.toordinal()-past_days,1))
     out = []
     for c in db.cases():
         if (c["state"] or "") == "Архив":
@@ -100,17 +160,17 @@ def collect(db, today=None, *, public_feed=False, public_parties=False):
             who = defendant(c["parties"] or "") if public_parties else ""
         seen = set()
         cands = []
-        for ev in db.events(c["id"]):
-            # For KAD, event_date is the date of the act (not of its assigned
-            # hearing). Until a separately validated hearing snapshot exists,
-            # only publish the explicit next_hearing from its case card.
-            if kad.is_card_url(c["url"] or ""):
-                break
+        # For KAD event_date is the act date, not the assigned hearing.
+        # Only the explicit next_hearing is safe until hearing data is validated.
+        rows = () if kad.is_card_url(c["url"] or "") else db.events(c["id"])
+        for index, ev in enumerate(rows):
             if not HEARING_RE.search(ev["name"] or ""):
                 continue
             try:
                 dt = datetime.strptime(ev["event_date"], "%d.%m.%Y")
             except (ValueError,TypeError):
+                continue
+            if internal and dt.date() < cutoff:
                 continue
             clock = (ev["event_time"] or "").strip()
             unknown = not bool(clock)
@@ -121,22 +181,41 @@ def collect(db, today=None, *, public_feed=False, public_parties=False):
                 except (ValueError,TypeError):
                     unknown=True
             place = ev["place"] if "place" in ev.keys() else ""
-            cands.append((dt,unknown,ev["name"],ev["result"] or "",place or ""))
+            uid, source = _local_row_uid(c["id"], ev, index) if internal else (None, None)
+            missing = ev["missing_since"] if internal and "missing_since" in ev.keys() else None
+            cands.append((dt,unknown,ev["name"],ev["result"] or "",place or "",uid,source,missing))
         if c["next_hearing"]:
             raw=c["next_hearing"].strip()
+            slot_uid = f"hearing-{c['id']}-next-slot@courtmonitor-local" if internal else None
+            slot_source = "case_next_slot" if internal else None
             try:
-                cands.append((datetime.strptime(raw,"%Y-%m-%d %H:%M"),False,"Судебное заседание","",""))
+                next_dt = datetime.strptime(raw,"%Y-%m-%d %H:%M")
+                # _dt in the older monitor can derive 00:00 for missing
+                # clocks. Without an explicit matching court row don't
+                # present midnight as an assigned hearing time.
+                next_unknown = (internal and next_dt.hour == next_dt.minute == 0
+                                and not any(dt == next_dt and not unknown
+                                            for dt, unknown, *_ in cands))
+                cands.append((next_dt,next_unknown,"Судебное заседание","","",slot_uid,slot_source,None))
             except ValueError:
                 try:
-                    cands.append((datetime.strptime(raw,"%Y-%m-%d"),True,"Судебное заседание","",""))
+                    cands.append((datetime.strptime(raw,"%Y-%m-%d"),True,"Судебное заседание","","",slot_uid,slot_source,None))
                 except ValueError:
                     pass
-        for dt, unknown, name, result, place in cands:
+        for dt, unknown, name, result, place, uid, source, missing in cands:
             key=(dt.date(),None if unknown else dt.time())
-            if dt.date() < (today - timedelta(days=PAST_DAYS)).date() or key in seen:
+            # Preserve distinct local rows even if times overlap. A scalar
+            # next_hearing with precisely matching date/time is merely a
+            # redundant card summary, not an additional asserted hearing.
+            # If precision differs, show the explicitly labelled separate slot.
+            if dt.date() < cutoff:
+                continue
+            if key in seen and (not internal or source == "case_next_slot"):
                 continue
             seen.add(key)
-            h = place if unknown else hall(db,c,dt)
+            # hall() falls back to another hearing's room. For internal rows
+            # only use the exact source's place, no guessed/other hearing room.
+            h = place if (internal or unknown) else hall(db,c,dt)
             if h and not re.search(r"зал|каб",h,re.I):
                 h="зал "+h
             desc=[f"Дело № {num}",html.unescape(who)]
@@ -146,7 +225,11 @@ def collect(db, today=None, *, public_feed=False, public_parties=False):
                 desc.append(f"Доверитель: {c['client']}")
             if c["judge"] and not public_feed:
                 desc.append(f"Судья: {initials(c['judge'])}")
-            if not public_feed and result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
+            if internal and result and result.strip() != place.strip():
+                # Keep the actual source text, including future changes, but
+                # do not guess that removal/cancellation occurred.
+                desc.append(f"Сведения суда: {result}")
+            elif not public_feed and not internal and result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
                 desc.append(f"Результат: {result}")
             url=_public_case_url(c["url"]) if public_feed else c["url"] or ""
             if url:
@@ -155,15 +238,28 @@ def collect(db, today=None, *, public_feed=False, public_parties=False):
             stage=instance_label(c)
             label="Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
             summary=f"{label}: {side} — {num}" if side else f"{label}: {num}"
+            if source == "case_next_slot":
+                summary = "Ближайшее по карточке: " + summary
+                desc.append("Дата ближайшего заседания из карточки; идентификатор конкретного заседания отсутствует.")
+            if missing:
+                summary += " (требуется проверка)"
+                desc.append("Событие временно не найдено при проверке сайта; перенос или отмена не подтверждены.")
             if unknown:
                 summary+=" (время не указано)"
+            legacy_uid = (f"hearing-{c['id']}-{dt:%Y%m%d}-unknown@courtmonitor" if unknown
+                          else f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor")
             item={
-                "uid":f"hearing-{c['id']}-{dt:%Y%m%d}-unknown@courtmonitor" if unknown else f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",
+                "uid":uid if internal else legacy_uid,
                 "summary":summary,"stage":stage,
                 "location":court_short(c["court_name"] or "")+(f", {h}" if h else ""),
                 "description":"\n".join(x for x in desc if x),
                 "alarms":["-PT15H"] if unknown else ["-P1D","-PT2H"],"url":url,
             }
+            if internal:
+                item.update(kind="hearing",case_ref=str(c["id"]),source_identity=source,
+                            status="unconfirmed" if missing else "open",
+                            last_checked=c["last_ok"] if "last_ok" in c.keys() else None,
+                            check_status=c["check_status"] if "check_status" in c.keys() else None)
             if unknown:
                 item["all_day"]=dt.date()  # a reminder, never an invented time of hearing
             else:
@@ -178,7 +274,7 @@ def collect(db, today=None, *, public_feed=False, public_parties=False):
         c = db.case(r["case_id"])
         num = ((c["number"] if c else "") or "дело").split("~")[0].strip()
         who = re.sub(r"<[^>]+>", "", defn(c)) if c else ""
-        out.append({
+        item = {
             "uid": f"deadline-{r['id']}@courtmonitor",
             "summary": f"⚠ Срок: {r['title']} — {num}",
             "all_day": due,
@@ -187,7 +283,13 @@ def collect(db, today=None, *, public_feed=False, public_parties=False):
                                                  r["note"] or "", c["url"] if c and c["url"] else "") if x),
             # за 3 дня и накануне, в 9:00
             "alarms": ["-P2DT15H", "-PT15H"], "url": (c["url"] if c else "") or "",
-        })
+        }
+        if internal:
+            item.update(kind="deadline",case_ref=str(r["case_id"]) if c else None,
+                        source_identity="local_deadline_row",
+                        last_checked=c["last_ok"] if c and "last_ok" in c.keys() else None,
+                        check_status=c["check_status"] if c and "check_status" in c.keys() else None)
+        out.append(item)
     return out
 
 

@@ -170,6 +170,22 @@ def _hold(ch, reason):
     return hold(key, reason) if key else contextlib.nullcontext()
 
 
+def _manual_pending(ch):
+    """Не начинаем новый вход поверх формы/кода, уже переданных пользователю."""
+    from urllib.parse import urlparse
+    from .cdp import handoffs
+    key = getattr(ch, "key", None)
+    if not key:
+        return False
+    try:
+        pages = ch.pages()
+        # Даже без явной отметки уже открытая страница Госуслуг может быть входом другого портала.
+        return bool(handoffs(key, pages)) or any(
+            urlparse(p.get("url") or "").hostname == "esia.gosuslugi.ru" for p in pages)
+    except Exception:  # noqa - состояние не подтверждено: не трогаем чужой сеанс
+        return True
+
+
 def keep_browser_reason(db):
     """Причина держать браузер программы открытым по настройкам (для cdp.close_idle(busy=...)) или пустая строка:
     при чтении ГАС «Правосудие» и личного кабинета «по интервалу» фоновая служба читает порталы, только если окно
@@ -331,15 +347,23 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
     ask_tries = 0
     entered_at = 0.0
     other_since = None
+    read_failures = 0
     while time.time() - t0 < timeout:
         try:
-            if logged_js and t.eval(f"(() => {{ try {{ return !!({logged_js}); }} catch (e) {{ return false; }} }})()"):
+            if logged_js and t.eval(f"(() => {{ try {{ return !!({logged_js}); }} catch (e) {{ return false; }} }})()",
+                                    timeout=10):
                 say(done_text)
                 return True, done_text
-            st = t.eval(STAGE_JS) or {}
-        except Exception:  # noqa — страница перезагружается
+            st = t.eval(STAGE_JS, timeout=10) or {}
+            if not isinstance(st, dict) or not st.get("stage"):
+                raise RuntimeError("Этап входа не определён")
+        except Exception:  # noqa - перезагрузка страницы, но не бесконечные обращения к потерянной вкладке
+            read_failures += 1
+            if read_failures >= 3:
+                return False, "Связь со страницей входа потеряна после трёх попыток. Повторите вход позже."
             time.sleep(1)
             continue
+        read_failures = 0
         stage = st.get("stage")
         if logged_js and stage == "logged":
             stage = "other"          # признак входа другого сайта (ГАС) здесь не применяется
@@ -428,6 +452,8 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                     t.call("Page.bringToFront")
                 except Exception:  # noqa
                     pass
+                from .cdp import handoff
+                handoff(t, "вход через Госуслуги ждёт одноразового кода")
                 say("Введите в окне браузера одноразовый код из приложения-аутентификатора.")
                 if stop_at_otp:
                     return False, "Госуслуги ждут одноразовый код: введите его в окне ГАС «Правосудие»."
@@ -461,7 +487,8 @@ def auto_login(port, cfg, status=None, timeout=300, stop_at_otp=False):
         with _hold(ch, "вход в ГАС «Правосудие»"):
             if not ch.running():
                 ch.launch(APPEALS_URL)
-            with ch.tab(LOGIN_TABS, APPEALS_URL) as t:
+            # История и страница авторизации, но не произвольная вкладка ГАС с черновиком.
+            with ch.tab((APPEALS_URL, ESIA), APPEALS_URL) as t:
                 return login_loop(t, cfg, status, timeout, stop_at_otp)
     except CdpError as ex:
         return False, f"Нет связи с окном браузера: {ex}"
@@ -479,17 +506,37 @@ LOGGED_JS = r"""(() => {
 
 
 def state(db=None):
-    """Состояние: {'browser': bool, 'loggedIn': bool, 'user': str, 'url': str}."""
+    """Состояние уже открытых страниц, без запуска браузера и новых вкладок."""
+    from urllib.parse import urlparse
+    from .cdp import Tab
+    result = {"browser": False, "loggedIn": False, "user": "", "url": ""}
     ch = chrome(db)
     if not ch.running():
-        return {"browser": False, "loggedIn": False, "user": "", "url": ""}
+        return result
+    result["browser"] = True
     try:
-        with ch.tab(EJ, APPEALS_URL) as t:
-            r = t.eval(LOGGED_JS) or {}
+        is_ego = getattr(ch, "kind", "") == "ego"
+        pages = ch.rpc("pages", timeout=10, _activity=False) if is_ego else ch.pages()
+        # Неограниченный обход открытых страниц не нужен для индикатора состояния.
+        own_pages = [p for p in (pages or []) if urlparse(p.get("url") or "").hostname == "ej.sudrf.ru"]
+        own_pages.sort(key=lambda p: not (p.get("url") or "").startswith(HISTORY_URLS))
+        for page in own_pages[:3]:
+            try:
+                if is_ego:
+                    r = ch.rpc("cdp", timeout=15, _activity=False, label=page["label"],
+                               method="Runtime.evaluate",
+                               params={"expression": LOGGED_JS, "returnByValue": True}, timeout_ms=10000)
+                    st = ((r or {}).get("result") or {}).get("value")
+                else:
+                    with Tab(page["webSocketDebuggerUrl"], timeout=10, activity=False) as t:
+                        st = t.eval(LOGGED_JS, timeout=10)
+                if isinstance(st, dict) and st.get("loggedIn"):
+                    return {**result, **st, "browser": True}
+            except Exception:  # noqa - вкладку могли закрыть во время чтения
+                continue
     except Exception as ex:  # noqa
-        return {"browser": True, "loggedIn": False, "user": "", "url": "", "error": str(ex)}
-    r["browser"] = True
-    return r
+        result["error"] = str(ex)
+    return result
 
 
 EXPAND_JS = """(async () => {
@@ -676,44 +723,53 @@ def _collect(t, max_pages, out, seen):
 
 
 def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
-    """Обращения из раздела «Обращения» вместе с историей рассмотрения. Поиск на сайте выполняется кнопкой «Найти»
-    за период не более шести месяцев: без period_list — за последние шесть месяцев (как предлагает сайт),
-    иначе — по каждому периоду [(с, по)] из списка. Возвращает (список, None) или ([], причина)."""
+    """Чтение истории в своих временных вкладках, не касаясь черновиков.
+    Возвращает (список, None) или (сохранённые результаты, причина)."""
     ch = chrome(db)
     if not ch.running():
         return [], "окно ГАС «Правосудие» не открыто"
     say = status or (lambda _m: None)
-    with ch.tab(EJ, APPEALS_URL) as t:
-        t.call("Network.enable")
-        out, seen, problems = [], set(), []
-        for url in HISTORY_URLS:
-            part = "обращения граждан" if url == LETTERS_HISTORY_URL else "процессуальные обращения"
-            problem = _open_appeals(t, cfg, status, url)
-            if problem:
-                snapshot(t, f"{part} — " + problem.split(":")[0])
-                if problem.startswith("требуется вход"):
-                    return out, problem
-                problems.append(f"{part}: {problem}")
-                continue
-            for i, per in enumerate(period_list or [None]):
-                if per is not None:
-                    say(f"{part.capitalize()} за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
-                    if not _set_period(t, *per):
-                        snapshot(t, "период поиска не установлен")
-                        problems.append(f"{part}: не удалось установить период поиска {per[0]:%d.%m.%Y} — "
-                                        f"{per[1]:%d.%m.%Y}; архив не загружен")
-                        if i == 0:                   # хотя бы последние шесть месяцев (период сайта по умолчанию)
-                            t.navigate(url)
-                            t.wait(PAGE_LOADED_JS, 40)
-                            if _api_call(t, FIND_JS) != 0:
-                                _collect(t, pages, out, seen)
-                        break
-                if _api_call(t, FIND_JS) == 0:
+    out, seen, problems = [], set(), []
+    login_attempted = False
+    for url in HISTORY_URLS:
+        part = "обращения граждан" if url == LETTERS_HISTORY_URL else "процессуальные обращения"
+        while True:
+            # При необходимости входа временная вкладка сначала закрывается.
+            # Иначе ch.tab(...) может захватить эту же вкладку, и её finally закроет введённый пользователем OTP.
+            with ch.background_tab() as t:
+                t.call("Network.enable")
+                problem = _open_appeals(t, None, status, url)
+                if not problem:
+                    for i, per in enumerate(period_list or [None]):
+                        if per is not None:
+                            say(f"{part.capitalize()} за период {per[0]:%d.%m.%Y} — {per[1]:%d.%m.%Y} ({i + 1} из {len(period_list)})…")
+                            if not _set_period(t, *per):
+                                snapshot(t, "период поиска не установлен")
+                                problems.append(f"{part}: не удалось установить период поиска {per[0]:%d.%m.%Y} — "
+                                                f"{per[1]:%d.%m.%Y}; архив не загружен")
+                                if i == 0:  # хотя бы последние шесть месяцев (период сайта по умолчанию)
+                                    t.navigate(url)
+                                    t.wait(PAGE_LOADED_JS, 40)
+                                    if _api_call(t, FIND_JS) != 0:
+                                        _collect(t, pages, out, seen)
+                                break
+                        if _api_call(t, FIND_JS) != 0:
+                            _collect(t, pages, out, seen)
+                elif not problem.startswith("требуется вход"):
+                    snapshot(t, f"{part} — " + problem.split(":")[0])
+                    problems.append(f"{part}: {problem}")
+            if not problem or not problem.startswith("требуется вход"):
+                break
+            if (cfg and cfg.get("method") == "password" and cfg.get("password") and not login_attempted
+                    and not _manual_pending(ch)):
+                login_attempted = True
+                ok, msg = auto_login(ch.port, cfg, status, timeout=300 if cfg.get("interactive") else 120,
+                                     stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
+                if ok:
                     continue
-                _collect(t, pages, out, seen)
-        if problems and not out:
-            return [], "; ".join(problems)
-        return out, ("; ".join(problems) or None)
+                return out, f"требуется вход в ГАС «Правосудие»: {msg}"
+            return out, problem
+    return out, ("; ".join(problems) or None)
 
 
 def download(db, url, target: Path):
@@ -723,7 +779,11 @@ def download(db, url, target: Path):
           " const cd = r.headers.get('content-disposition') || ''; const b = new Uint8Array(await r.arrayBuffer());"
           " let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
           " return {data: btoa(s), cd: cd, type: r.headers.get('content-type') || ''}; })()") % json.dumps(url)
-    with ch.tab(EJ, APPEALS_URL) as t:
+    if not ch.running():
+        return None
+    with ch.background_tab(APPEALS_URL) as t:
+        if not t.wait("document.readyState === 'complete' && location.origin === " + json.dumps(EJ), 20):
+            return None
         r = t.eval(js, timeout=120) or {}
     if r.get("error") or not r.get("data"):
         return None

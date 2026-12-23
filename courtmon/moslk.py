@@ -172,19 +172,9 @@ def _handoff_login(t):
         pass
 
 
-def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, totals_out=None):
-    """Чтение списков личного кабинета в окне браузера программы.
-    Возвращает ({kind: [записи]}, None) или ({}, причина).
-    Все страницы списка читаются, только если в программе записей меньше, чем на сайте, и число записей на сайте
-    изменилось со времени предыдущего полного чтения (read_totals: {kind: число}); иначе — первые pages страниц.
-    В totals_out записывается число записей на сайте по каждому списку."""
-    from .cdp import Chrome
-    from .gas import profile_dir
-    say = status or (lambda _m: None)
-    ch = Chrome(profile_dir(), port)
-    if not ch.running():
-        return {}, "окно браузера программы не открыто"
-    out = {}
+def _fetch_lists(ch, pages, say, known, read_totals):
+    """Одна попытка чтения всех списков в отдельной временной вкладке."""
+    out, totals = {}, {}
     with ch.background_tab() as tab:
         for kind, (title, base) in KINDS.items():
             items, seen = [], set()
@@ -199,23 +189,14 @@ def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, to
                          "!document.querySelector('a[href*=\"/lk/logout\"]')", 25)
                 html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
                 if not MG.lk_logged_in(html):
-                    if cfg and cfg.get("method") == "password" and cfg.get("password") and not cfg.get("_tried"):
-                        cfg = dict(cfg, _tried=True)
-                        with ch.tab((MG.BASE, "https://esia.gosuslugi.ru", "https://mos-gorsud.ru"), LK_URL) as vt:
-                            vt.call("Page.bringToFront")
-                            ok, msg = login(vt, cfg, status, timeout=300 if cfg.get("interactive") else 120,
-                                            stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
-                        if ok:
-                            continue               # та же страница — уже после входа
-                        return {}, f"требуется вход в личный кабинет mos-gorsud.ru: {msg}"
-                    return {}, "требуется вход в личный кабинет mos-gorsud.ru"
+                    return {}, {}, "требуется вход в личный кабинет mos-gorsud.ru"
                 last = MG.lk_pages(html)
                 total = MG.lk_total(html)
-                if page == 1 and totals_out is not None and total:
-                    totals_out[kind] = total
+                if page == 1 and total:
+                    totals[kind] = total
                 if page == 1 and total and (known or {}).get(kind, 0) < total \
                         and (read_totals or {}).get(kind) != total:
-                    limit = 30               # на сайте появились записи, которых нет в программе, — читаются все страницы
+                    limit = 30
                 elif page == 1:
                     limit = pages
                 rows = MG.parse_lk_docs(html, url) if kind == "doc" else MG.parse_lk_access(html, url)
@@ -225,10 +206,34 @@ def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, to
                 if not rows:
                     break
                 page += 1
-                # адрес следующей страницы — как в ссылках самой страницы (у «Мои ходатайства» в них есть порядок сортировки)
                 next_url = MG.lk_page_url(html, page, url) or f"{base}?page={page}"
             out[kind] = items
-    return out, None
+    return out, totals, None
+
+
+def fetch(port, pages=1, status=None, cfg=None, known=None, read_totals=None, totals_out=None):
+    """Чтение списков личного кабинета. Одна повторная попытка после отдельного входа."""
+    from .cdp import Chrome
+    from .gas import profile_dir, _manual_pending, _hold
+    say = status or (lambda _m: None)
+    ch = Chrome(profile_dir(), port)
+    if not ch.running():
+        return {}, "окно браузера программы не открыто"
+    out, totals, problem = _fetch_lists(ch, pages, say, known, read_totals)
+    if (problem and cfg and cfg.get("method") == "password" and cfg.get("password")
+            and not cfg.get("_tried") and not _manual_pending(ch)):
+        # Вкладка чтения уже закрыта. Вход не будет случайно выполнен во временной вкладке.
+        with _hold(ch, "вход в личный кабинет mos-gorsud.ru"), \
+                ch.tab((LOGIN_URL, "https://esia.gosuslugi.ru"), LOGIN_URL) as vt:
+            vt.call("Page.bringToFront")
+            ok, msg = login(vt, cfg, status, timeout=300 if cfg.get("interactive") else 120,
+                            stop_at_otp=not cfg.get("interactive") and not cfg.get("totp"))
+        if not ok:
+            return {}, f"требуется вход в личный кабинет mos-gorsud.ru: {msg}"
+        out, totals, problem = _fetch_lists(ch, pages, say, known, read_totals)
+    if not problem and totals_out is not None:
+        totals_out.update(totals)
+    return out, problem
 
 
 def refresh(db, port, status=None, cfg=None):
