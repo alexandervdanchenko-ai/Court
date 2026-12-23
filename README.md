@@ -193,6 +193,13 @@ pairing запрещён. Outbox, pending overlay и progress/applied snapshot �
 **12 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **432 passed, 5 warnings**. QR-сканер,
 пользовательский UI и рабочий цикл приложения не добавлены; реальные LAN/VPS/устройства, Telegram, background и signed release
 остаются обязательными, пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+В Android добавлен реальный экран relay-активации: вставленный код проходит `PairInfo.forRelayActivation()` и существующий
+`RelayActivationFlow`, а activate/refresh/reset выполняются последовательно вне UI-потока. Совмещённый QR явно используется только
+для relay без сохранения Wi-Fi code; введённый секрет очищается, исключается из autofill и saved view state. Новое подключение требует
+подтверждённого reset с поворотом `nodeId`. В Ubuntu CI прошли **76 JVM-тестов** и **14 instrumented-тестов** на API 35, lint/debug
+APK успешны; полный Python/Flask-набор — **433 passed, 5 warnings**. UI-тесты покрывают ошибочный ввод и подтверждённый reset, но не
+успешный ответ реального relay. QR-сканер, реестр, рабочий sync-цикл, Telegram, background, физические устройства и signed release
+остаются обязательными; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

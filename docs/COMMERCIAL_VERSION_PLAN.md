@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.19 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.20 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -68,6 +68,13 @@ pairing запрещён. Outbox, pending overlay и progress/applied snapshot �
 на API 35, lint/debug APK успешны; полный Python/Flask-набор — **432 passed, 5 warnings**. QR-сканер, пользовательский UI и рабочий
 цикл приложения не добавлены; реальные LAN/VPS/устройства, Telegram, background и signed release остаются обязательными;
 пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+Изменение 1.20: Android launcher заменён реальным экраном relay-активации на `RelayActivationFlow`. Activate, refresh и подтверждённый
+reset выполняются последовательно вне UI-потока; ошибки показываются без секретов. `PairInfo.forRelayActivation()` явно выбирает relay
+из совмещённого QR без сохранения Wi-Fi code, а введённый код очищается и исключается из autofill/saved state. В Ubuntu CI прошли
+**76 JVM-тестов** и **14 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **433 passed, 5 warnings**.
+UI-тесты проверяют ошибочный ввод и reset, но не успешный ответ реального relay или визуальную приёмку. QR-сканер, реестр, рабочий
+sync-цикл, Telegram, background, физические устройства и signed release остаются обязательными; пп. 89–94 и статус
+**BLOCKED / PENDING MANUAL** сохраняются.
 
 ## 1. Цель
 
