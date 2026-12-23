@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.widget.ImageView
+import ru.danchenko.courtmonitor.core.LocalDocumentPreviewPolicy as Policy
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import android.widget.Button
@@ -19,7 +22,7 @@ import ru.danchenko.courtmonitor.core.LocalDocument
 import ru.danchenko.courtmonitor.core.LocalDocumentController
 
 /** Local document list and explicit Storage Access Framework import. No path,
- * persistent URI grant, plaintext export, viewer, network or background polling.
+ * persistent URI grant, plaintext export, network or background polling.
  * The result is retained in memory only while returning from the system picker.
  */
 internal class LocalDocumentFlow(
@@ -54,6 +57,9 @@ internal class LocalDocumentFlow(
     }
     private val ui=CourtUi(activity)
     private var dialog:AlertDialog?=null
+    private var previewClient:LocalPreviewClient?=null
+    private var previewPage:PreviewPage?=null
+    private var previewImage:ImageView?=null
     private var caseId:String?=null
     private var pickerCase:String?=null
     private var returned:Returned?=null
@@ -69,8 +75,13 @@ internal class LocalDocumentFlow(
     private fun dismissDialog(){
         val previous=dialog;dialog=null;previous?.dismiss()
     }
+    private fun clearRender(){
+        previewClient?.cancel();previewClient=null
+        previewImage?.setImageDrawable(null);previewImage=null
+        previewPage?.close();previewPage=null
+    }
     private fun conceal(){
-        generation++;controller.hide();dismissDialog();caseId=null;returned=null
+        generation++;controller.hide();dismissDialog();clearRender();caseId=null;returned=null
     }
     /** A system picker temporarily pauses the Activity; its one in-memory
      * outstanding case id is the only selection state allowed across this pause. */
@@ -109,6 +120,7 @@ internal class LocalDocumentFlow(
         val id=caseId ?:return
         val token=generation
         if(!valid(id,token))return
+        dismissDialog();clearRender()
         message("Читаем защищённый перечень документов…")
         val started=controller.list(id){result->if(valid(id,token))accept(result,note)}
         if(!started)message("Предыдущая операция завершается. Повторите проверку.",true)
@@ -145,7 +157,7 @@ internal class LocalDocumentFlow(
         val body=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL
             setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8))}
         note?.let{addText(body,it)}
-        addText(body,"Только на телефоне. PDF, PNG, JPEG до 16 МБ. Просмотр содержимого и экспорт пока недоступны.")
+        addText(body,"Только на телефоне. PDF, PNG, JPEG до 16 МБ. Просмотр на Android 11 и новее, без экспорта.")
         addButton(body,"Импортировать файл",CourtUi.Action.PRIMARY){if(valid(id,token))choose(id)}
         addButton(body,"Обновить"){if(valid(id,token))load()}
         if(documents.isEmpty())addText(body,"В данном деле нет локальных документов.")
@@ -154,12 +166,58 @@ internal class LocalDocumentFlow(
             addText(body,"Документы ${offset+1}–$end из ${documents.size}")
             for(item in documents.subList(offset,end)){
                 addText(body,"${item.displayName} · ${item.size} байт")
+                addButton(body,"Просмотреть"){if(valid(id,token))openPreview(item,0)}
                 addButton(body,"Удалить локальную копию",CourtUi.Action.DANGER){if(valid(id,token))confirmDelete(item)}
             }
             if(offset>0)addButton(body,"Назад"){showList(documents,maxOf(0,offset-PAGE),note)}
             if(end<documents.size)addButton(body,"Далее"){showList(documents,end,note)}
         }
         show(AlertDialog.Builder(activity).setTitle("Документы дела")
+            .setView(ScrollView(activity).apply{addView(body)})
+            .setNegativeButton("Закрыть",null).create())
+    }
+    private fun openPreview(item:LocalDocument,page:Int){
+        val id=caseId ?:return
+        val token=generation
+        if(!valid(id,token) || item.caseId!=id)return
+        dismissDialog();clearRender()
+        if(Build.VERSION.SDK_INT<30){message("Локальный просмотр без временных файлов требует Android 11 или новее.",true);return}
+        message("Готовим изолированный просмотр выбранной страницы…")
+        val started=controller.preview<PreviewInput>(id,item.id,true,{meta,bytes->
+            Policy.input(meta.mime,bytes.size.toLong(),page)
+            PreviewInput(LocalPreviewMemory.create(bytes),meta.mime,bytes.size)
+        }){prepared->
+            if(!valid(id,token)){prepared?.close();return@preview}
+            if(prepared==null){message("Не удалось подтвердить чтение выбранного документа.",true);return@preview}
+            try {
+                val client=LocalPreviewClient(activity,worker,prepared,page){result->
+                    if(!valid(id,token)){result?.close();return@LocalPreviewClient}
+                    previewClient=null
+                    if(result==null)message("Невозможно безопасно показать страницу. Документ сохранён без изменений.",true)
+                    else showPreview(item,result)
+                }
+                previewClient=client;client.start()
+            }catch(_:Exception){prepared.close();message("Просмотр недоступен.",true)}
+        }
+        if(!started)message("Предыдущая операция завершается.",true)
+    }
+    private fun showPreview(item:LocalDocument,result:PreviewPage){
+        val id=caseId ?:run{result.close();return}
+        val token=generation
+        if(!valid(id,token)){result.close();return}
+        previewPage=result
+        val body=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL
+            setPadding(ui.dp(10),ui.dp(8),ui.dp(10),ui.dp(8))}
+        addText(body,"Страница ${result.page+1} из ${result.count}. Локальный просмотр без экспорта.")
+        body.addView(ImageView(activity).apply{
+            adjustViewBounds=true;scaleType=ImageView.ScaleType.FIT_CENTER
+            contentDescription="Локальный предпросмотр страницы"
+            setImageBitmap(result.bitmap)
+        }.also{previewImage=it},LinearLayout.LayoutParams(-1,-2))
+        if(result.page>0)addButton(body,"Предыдущая страница"){if(valid(id,token))openPreview(item,result.page-1)}
+        if(result.page+1<result.count)addButton(body,"Следующая страница"){if(valid(id,token))openPreview(item,result.page+1)}
+        addButton(body,"К перечню документов"){if(valid(id,token))load()}
+        show(AlertDialog.Builder(activity).setTitle("Просмотр документа")
             .setView(ScrollView(activity).apply{addView(body)})
             .setNegativeButton("Закрыть",null).create())
     }

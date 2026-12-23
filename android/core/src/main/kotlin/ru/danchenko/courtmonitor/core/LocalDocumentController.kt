@@ -73,6 +73,33 @@ class LocalDocumentController(private val vault:()->LocalDocumentVault,
         },done)
     }
 
+    /** An explicit preview transfers exactly one verified original to a bounded
+     * in-memory adapter. Erase the source byte array even on failure. A result
+     * whose screen closed before delivery is always closed, never leaked. */
+    fun <T:AutoCloseable> preview(caseId:String,id:String,confirmed:Boolean,
+        prepare:(LocalDocument,ByteArray)->T,done:(T?)->Unit):Boolean {
+        if(!confirmed)return false
+        val token=synchronized(gate){if(busy)return false;busy=true;serial++;epoch to serial}
+        try {
+            worker.execute {
+                val run=synchronized(gate){token.first==epoch}
+                val prepared=if(run)try{
+                    val v=vault();val metadata=v.list(caseId).single{it.id==id}
+                    val data=v.readOriginal(caseId,id)
+                    try{prepare(metadata,data)}finally{data.fill(0)}
+                }catch(_:Exception){null}catch(_:OutOfMemoryError){null}else null
+                synchronized(gate){busy=false}
+                fun discard(){try{prepared?.close()}catch(_:Exception){}}
+                try{deliver{
+                    if(synchronized(gate){token.first==epoch&&token.second==serial}){
+                        try{done(prepared)}catch(_:Exception){discard()}
+                    }else discard()
+                }}catch(_:Exception){discard()}
+            }
+        }catch(_:Exception){synchronized(gate){busy=false};return false}
+        return true
+    }
+
     fun hide(){synchronized(gate){epoch++}}
 
     private fun submit(action:()->DocumentUiResult,done:(DocumentUiResult)->Unit):Boolean {

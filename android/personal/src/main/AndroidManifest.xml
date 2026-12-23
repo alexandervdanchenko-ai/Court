@@ -11,6 +11,8 @@
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" tools:node="remove"/>
         <activity android:name=".PersonalQrScanActivity" android:exported="false"
             android:hardwareAccelerated="true"/>
+        <service android:name=".IsolatedDocumentRenderer" android:exported="false"
+            android:isolatedProcess="true" android:process=":document_preview" android:stopWithTask="true"/>
         <activity android:name=".PersonalActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

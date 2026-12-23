@@ -532,7 +532,9 @@ class PersonalActivity:Activity() {
                     opened.onSuccess{store->
                         val controller=LocalRegistryController(store,registryDocumentWorker){action->main.post{action()}}
                         val vault={localDocumentVault(applicationContext,store)}
-                        val docs=LocalDocumentController(vault,registryDocumentWorker){action->main.post{action()}}
+                        val docs=LocalDocumentController(vault,registryDocumentWorker){action->
+                            if(!main.post{action()})throw IllegalStateException("UI unavailable")
+                        }
                         val flow=LocalDocumentFlow(this,docs,worker,{active->main.post{active()}},{desiredLocalScreen()==0})
                         documentFlow=flow
                         registryPanel=LocalRegistryPanel(this,controller,::registryPc,flow::open,

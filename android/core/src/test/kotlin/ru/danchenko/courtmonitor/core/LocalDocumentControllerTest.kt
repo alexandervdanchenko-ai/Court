@@ -113,4 +113,35 @@ class LocalDocumentControllerTest {
             assertEquals(DocumentDelete.REMOVED,vault.deleteDocument(case,doc.id,true))
         }
     }
+    private class PreviewResource:AutoCloseable {
+        var closed=false
+        override fun close(){closed=true}
+    }
+    @Test fun explicitPreviewWipesOriginalAndClosesUndeliveredResource(){
+        fixture{_,vault->
+            val doc=vault.importDocument(case,"x.pdf","application/pdf",ByteArrayInputStream(pdf),true).document
+            val tasks=ArrayDeque<Runnable>();val callbacks=ArrayDeque<()->Unit>()
+            val controller=LocalDocumentController({vault},Executor{tasks.add(it)},{callbacks.add(it)})
+            var received:PreviewResource?=null;var source:ByteArray?=null;var preparations=0
+            val resource=PreviewResource()
+            val prepare:(LocalDocument,ByteArray)->PreviewResource={meta,bytes->
+                assertEquals(doc,meta);assertArrayEquals(pdf,bytes);source=bytes;preparations++;resource
+            }
+            assertFalse(controller.preview(case,doc.id,false,prepare){received=it})
+            assertTrue(tasks.isEmpty())
+            assertTrue(controller.preview(case,doc.id,true,prepare){received=it})
+            controller.hide();tasks.remove().run();callbacks.remove()()
+            assertEquals(0,preparations);assertNull(received)
+            assertTrue(controller.preview(case,doc.id,true,prepare){received=it})
+            tasks.remove().run();assertTrue(source!!.all{it==0.toByte()});assertFalse(resource.closed)
+            controller.hide();callbacks.remove()();assertTrue(resource.closed);assertNull(received)
+            assertEquals(1,preparations)
+            assertEquals(doc,vault.list(case).single())
+            val accepted=PreviewResource()
+            assertTrue(controller.preview(case,doc.id,true,{_,_->accepted}){received=it})
+            tasks.remove().run();callbacks.remove()()
+            assertSame(accepted,received);assertFalse(accepted.closed);accepted.close()
+        }
+    }
+
 }
