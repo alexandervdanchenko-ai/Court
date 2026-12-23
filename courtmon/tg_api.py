@@ -1,6 +1,8 @@
 """Минимальный клиент Telegram Bot API (длинный опрос getUpdates)."""
 import json
 
+from . import personal_test_scope as _test_scope
+
 
 import re as _re
 
@@ -34,6 +36,7 @@ def explain(status, description):
 
 class TgApi:
     def __init__(self, token: str, proxy: str = "", api_base: str = ""):
+        _test_scope.deny_unverified_external_operation()
         # токен иногда копируется с пробелами, переносами или префиксом «bot»
         t = "".join((token or "").split())
         if t.lower().startswith("bot") and ":" in t[3:]:
@@ -46,6 +49,7 @@ class TgApi:
             self.s.proxies = {"http": proxy.strip(), "https": proxy.strip()}
 
     def call(self, method, files=None, timeout=40, **params):
+        _test_scope.deny_unverified_external_operation()
         import requests
         data = {}
         for k, v in params.items():
@@ -69,19 +73,23 @@ class TgApi:
         return res["result"]
 
     def _url(self, method):
+        _test_scope.deny_unverified_external_operation()
         return f"{self.base}/bot{self.token}/{method}"
 
     def me(self):
+        _test_scope.deny_unverified_external_operation()
         return self.call("getMe")
 
     def delete_webhook(self):
         """Если бот ранее был подключён к другому сервису через webhook, getUpdates не работает (ошибка 409)."""
+        _test_scope.deny_unverified_external_operation()
         try:
             self.call("deleteWebhook", drop_pending_updates="false")
         except TgError:
             pass
 
     def updates(self, offset=None, timeout=25):
+        _test_scope.deny_unverified_external_operation()
         # параметр timeout метода и таймаут HTTP-запроса различаются: HTTP ждёт дольше
         import requests
         data = {"offset": offset, "timeout": timeout,
@@ -97,6 +105,7 @@ class TgApi:
         return res["result"]
 
     def send(self, chat_id, text, buttons=None, reply_to=None, force_reply=False):
+        _test_scope.deny_unverified_external_operation()
         markup = None
         if buttons:
             markup = {"inline_keyboard": buttons}
@@ -120,19 +129,23 @@ class TgApi:
         return last
 
     def photo(self, chat_id, png: bytes, caption="", force_reply=True):
+        _test_scope.deny_unverified_external_operation()
         markup = {"force_reply": True, "selective": True} if force_reply else None
         return self.call("sendPhoto", chat_id=chat_id, caption=caption, reply_markup=markup,
                          files={"photo": ("captcha.png", png, "image/png")}, timeout=60)
 
     def document(self, chat_id, content: bytes, filename: str, caption=""):
+        _test_scope.deny_unverified_external_operation()
         return self.call("sendDocument", chat_id=chat_id, caption=caption,
                          files={"document": (filename, content)}, timeout=120)
 
     def answer(self, callback_id, text=None):
+        _test_scope.deny_unverified_external_operation()
         try:
             self.call("answerCallbackQuery", callback_query_id=callback_id, text=text)
         except TgError:
             pass
 
     def set_commands(self, commands):
+        _test_scope.deny_unverified_external_operation()
         self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])

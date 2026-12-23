@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 
+from . import personal_test_scope as _test_scope
 from . import deadlines as DL
 from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 from .monitor import HEARING_RE
@@ -250,6 +251,7 @@ class CalDavError(Exception):
 
 class CalDav:
     def __init__(self, url, user, password, timeout=40):
+        _test_scope.deny_unverified_external_operation()
         self.base = url or "https://caldav.icloud.com/"
         self.s = requests.Session()
         self.s.auth = (user, password)
@@ -257,6 +259,7 @@ class CalDav:
         self.timeout = timeout
 
     def _req(self, method, url, body=None, depth=None, ctype="application/xml; charset=utf-8", ok=(200, 201, 204, 207)):
+        _test_scope.deny_unverified_external_operation()
         h = {"Content-Type": ctype}
         if depth is not None:
             h["Depth"] = str(depth)
@@ -273,12 +276,14 @@ class CalDav:
         return r
 
     def _propfind(self, url, props, depth=0):
+        _test_scope.deny_unverified_external_operation()
         body = ('<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" '
                 'xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>' + props + "</d:prop></d:propfind>")
         r = self._req("PROPFIND", url, body, depth)
         return r.url, ET.fromstring(r.content)
 
     def calendar_url(self, name):
+        _test_scope.deny_unverified_external_operation()
         from urllib.parse import urljoin
         url, x = self._propfind(self.base, "<d:current-user-principal/>")
         href = x.find(".//d:current-user-principal/d:href", NS)
@@ -305,10 +310,12 @@ class CalDav:
         return new
 
     def put(self, cal_url, e):
+        _test_scope.deny_unverified_external_operation()
         text = calendar_text([e])
         self._req("PUT", cal_url + _fname(e["uid"]), text, ctype="text/calendar; charset=utf-8", ok=(200, 201, 204))
 
     def delete(self, cal_url, uid):
+        _test_scope.deny_unverified_external_operation()
         self._req("DELETE", cal_url + _fname(uid), ok=(200, 204, 404))
 
 
@@ -324,6 +331,7 @@ def _digest(e):
 def sync(db, client=None):
     """Синхронизация с календарём CalDAV. Возвращает (добавлено/обновлено, удалено).
     Отправляются только изменившиеся события (по контрольной сумме)."""
+    _test_scope.deny_unverified_external_operation()
     user, pwd = db.get_setting("caldav_user", ""), db.get_setting("caldav_password", "")
     if not (user and pwd) and client is None:
         raise CalDavError("Не указаны Apple ID и пароль приложения.")
@@ -354,6 +362,8 @@ def sync(db, client=None):
 
 
 def enabled(db):
+    if _test_scope.enabled():
+        return False
     return db.get_setting("caldav_enabled", "0") == "1" and bool(db.get_setting("caldav_user", ""))
 
 
@@ -372,15 +382,21 @@ class FeedError(Exception):
 
 
 def feed_enabled(db):
+    if _test_scope.enabled():
+        return False
     return db.get_setting("cal_feed_enabled", "0") == "1"
 
 
 def feed_url(db):
+    if _test_scope.enabled():
+        return ""
     gid, login = db.get_setting("cal_feed_gist", ""), db.get_setting("cal_feed_login", "")
     return f"https://gist.githubusercontent.com/{login}/{gid}/raw/{FEED_FILE}" if gid and login else ""
 
 
 def webcal_url(db):
+    if _test_scope.enabled():
+        return ""
     u = feed_url(db)
     return "webcal://" + u.split("://", 1)[1] if u else ""
 
@@ -392,6 +408,7 @@ def feed_events(db, minimal=None):
     case number, parties, client, judge, case URL, result, note and deadline
     title/basis are not emitted. Full publication remains a separate opt-in.
     """
+    _test_scope.deny_unverified_external_operation()
     if minimal is None:
         minimal = db.get_setting("cal_feed_full", "0") != "1"
     events = collect(db)
@@ -412,6 +429,7 @@ def feed_events(db, minimal=None):
 
 
 def _gh(session, token, method, path, **kw):
+    _test_scope.deny_unverified_external_operation()
     if not token:
         raise FeedError("Не указан токен GitHub для публикации календаря (классический токен с отметкой «gist» или детализированный "
                         "с разрешением «Gists: Read and write» в разделе «Account permissions»).")
@@ -433,12 +451,14 @@ FEED_TOKEN_ERROR = (
 
 
 def _feed_token(db):
+    _test_scope.deny_unverified_external_operation()
     from .github_tokens import dedicated_token
     return dedicated_token(db, "cal_feed_token")
 
 
 def publish_feed(db, session=None, force=False):
     """Опубликовать календарь по ссылке. Возвращает (ссылка, обновлён ли файл)."""
+    _test_scope.deny_unverified_external_operation()
     token = _feed_token(db)
     if not token:
         raise FeedError(FEED_TOKEN_ERROR)
@@ -470,6 +490,7 @@ def publish_feed(db, session=None, force=False):
 
 def rotate_feed(db, session=None):
     """Новая ссылка: прежний gist удаляется (старая ссылка перестаёт работать у всех), создаётся новый."""
+    _test_scope.deny_unverified_external_operation()
     token = _feed_token(db)
     if not token:
         raise FeedError(FEED_TOKEN_ERROR + " Прежняя ссылка сохранена.")
