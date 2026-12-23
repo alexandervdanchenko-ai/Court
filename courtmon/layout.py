@@ -21,7 +21,9 @@ import sys
 import time
 from pathlib import Path, PurePath, PureWindowsPath
 
-LAUNCHER_NAME = "CourtMonitor.exe"
+from . import personal_test_scope as _test_scope
+
+LAUNCHER_NAME = _test_scope.TEST_LAUNCHER if _test_scope.enabled() else "CourtMonitor.exe"
 POINTER = "current"
 PREVIOUS = "previous"
 VERSIONS = "versions"
@@ -42,6 +44,8 @@ class LayoutError(Exception):
 # ---------------------------------------------------------------- пути
 def default_root() -> Path:
     """Корень установки: %LOCALAPPDATA%\\CourtMonitor (вне OneDrive; требование 11)."""
+    if _test_scope.enabled():
+        return _test_scope.test_install_root()
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
     return Path(base) / "CourtMonitor"
 
@@ -56,7 +60,12 @@ def version_root(exe=None):
     try:
         vdir = p.parent
         if vdir.parent.name.lower() == VERSIONS and valid_vid(vdir.name):
-            return vdir.parent.parent
+            root = vdir.parent.parent
+            if _test_scope.enabled() and (
+                    not _same(root, _test_scope.test_install_root())
+                    or p.name.lower() != exe_name(vdir.name).lower()):
+                return None
+            return root
     except (ValueError, OSError):
         pass
     return None
@@ -75,6 +84,8 @@ def versioned(exe=None) -> bool:
 def launcher_path() -> Path:
     """Постоянный путь программы для внешней конфигурации (Claude Desktop, автозапуск, перезапуск): в новой
     раскладке - запускатель в корне установки, а не exe версии; в старой схеме и из исходников - sys.executable."""
+    if _test_scope.enabled():
+        return _test_scope.test_install_root() / _test_scope.TEST_LAUNCHER
     if versioned():
         return version_root() / LAUNCHER_NAME
     return Path(sys.executable)
@@ -85,6 +96,7 @@ def external_path() -> Path:
     схемы, если на компьютере уже есть новая раскладка (запускатель и указатель в %LOCALAPPDATA%\\CourtMonitor),
     пишет запускатель: две установки рядом не переписывают записи друг у друга (рецензия W3-A2, С1). Перезапуск и
     обновление старой копии по-прежнему идут через её собственный файл (launcher_path)."""
+    _test_scope.deny_unverified_external_operation()
     if versioned():
         return launcher_path()
     if getattr(sys, "frozen", False):
@@ -131,6 +143,8 @@ def vid_for(version: str, build) -> str:
 
 
 def exe_name(vid: str) -> str:
+    if _test_scope.enabled():
+        return f"CourtMonitorPersonalTest-{vid}.exe"
     return f"CourtMonitor-{vid}.exe"
 
 

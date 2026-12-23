@@ -24,7 +24,9 @@ import subprocess
 import sys
 import time
 
-PIPE_NAME = f"CourtMonitor-{getpass.getuser()}"
+from . import personal_test_scope as _test_scope
+
+PIPE_NAME = _test_scope.test_ipc_name() if _test_scope.enabled() else f"CourtMonitor-{getpass.getuser()}"
 COMMANDS = ("status", "update", "restart", "show")
 _APP = []
 
@@ -45,6 +47,7 @@ def send(cmd: str, timeout_ms=4000):
     Обмен прежний: команда ASCII без перевода строки; ответ - JSON (status, update, restart) или «ok»; программа
     соединение не закрывает, конец ответа - 200 мс тишины после данных. COURTMON_APPCTL_QT=1 - прежний клиент
     QLocalSocket (откат на два выпуска, план 12.3)."""
+    _test_scope.deny_unverified_external_operation()
     if cmd not in COMMANDS:
         raise ValueError(f"Неизвестная команда: {cmd}")
     if os.environ.get("COURTMON_APPCTL_QT") == "1":
@@ -246,6 +249,7 @@ def _parse(reply):
 def processes():
     """Процессы CourtMonitor.exe (Windows): номер процесса и занятая память. Сервер инструментов — тоже процесс
     CourtMonitor.exe (с ключом --mcp), поэтому их число на один больше числа окон программы."""
+    _test_scope.deny_unverified_external_operation()
     if os.name != "nt":
         return []
     try:
@@ -294,6 +298,7 @@ def _latest(db):
 
 def browser_status():
     """Исполнитель работы с сайтами: ego lite (основной) или окно Chrome программы, и отвечает ли он."""
+    _test_scope.deny_unverified_external_operation()
     from . import cdp, ego
     eng = cdp.engine()
     r = {"engine": eng, "configured": cdp.configured_engine(), "ego_cli": ego.cli_path() or ""}
@@ -314,6 +319,7 @@ def _launcher():
 
 
 def status(db=None, check_latest=True):
+    _test_scope.deny_unverified_external_operation()
     from . import __version__, updater
     gui = _parse(send("status"))
     out = {"running": gui is not None,
@@ -339,6 +345,7 @@ def status(db=None, check_latest=True):
 
 def start():
     """Запустить программу, если она не запущена (повторный запуск лишь покажет окно)."""
+    _test_scope.deny_unverified_external_operation()
     from . import selfproc
     if send("status") is not None:
         return {"started": False, "message": "Программа уже запущена."}
@@ -353,6 +360,7 @@ def start():
 
 def command(cmd):
     """update / restart / show: передать команду запущенной программе."""
+    _test_scope.deny_unverified_external_operation()
     reply = _parse(send(cmd))
     if reply is None:
         return {"ok": False, "message": "Программа не запущена. Запустите её (app_start) и повторите."}
@@ -368,6 +376,7 @@ def rollback(restart=True):
     выполнен откат, не ставится автообновлением снова (до следующего выпуска). Запущенное окно перезапускается
     (через запускатель - уже предыдущая версия); серверы Claude Desktop переходят на неё после перезапуска
     Claude Desktop. Возвращает словарь для ответа (ok, message, from, to)."""
+    _test_scope.deny_unverified_external_operation()
     from . import layout, updater
     root = layout.version_root() if layout.versioned() else layout.default_root()
     if not layout.read_pointer(root):

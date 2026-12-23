@@ -1,6 +1,9 @@
 """Точка входа: Мониторинг судебных дел."""
 import sys
 
+from courtmon import personal_test_scope as _test_scope
+_test_scope.assert_bootstrap_allowed()  # before layout, maintenance, MCP and external hooks
+
 from courtmon import layout as _layout
 
 # новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит

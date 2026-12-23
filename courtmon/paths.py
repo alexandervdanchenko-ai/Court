@@ -2,9 +2,13 @@
 import os
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 
 def documents_dir() -> Path:
     """Папка «Документы» текущего пользователя Windows (или домашняя папка в иных ОС)."""
+    if _test_scope.enabled():
+        return _test_scope.test_data_root()
     if os.name == "nt":
         try:
             import ctypes
@@ -37,7 +41,9 @@ def external_path() -> Path:
 def app_dir() -> Path:
     # COURTMON_HOME — другая рабочая папка (проверки, переносная установка); иначе — папка, выбранная в настройках
     # («Перенести рабочую папку…», см. datamove.py); иначе — «Документы\Мониторинг дел»
-    if os.environ.get("COURTMON_HOME"):
+    if _test_scope.enabled():
+        p = _test_scope.test_data_root()
+    elif os.environ.get("COURTMON_HOME"):
         p = Path(os.environ["COURTMON_HOME"])
     else:
         from .datamove import custom_home
@@ -56,6 +62,10 @@ _root_cache = {}
 def cases_root() -> Path:
     """Папка для дел: из настроек (например, папка внутри OneDrive) или «Документы\Мониторинг дел\Дела».
     Значение запоминается на минуту (при сборке снимка для телефона и отчётов оно нужно для каждого дела)."""
+    if _test_scope.enabled():
+        p = _test_scope.test_cases_root()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     import time
     key = str(db_path())
     hit = _root_cache.get(key)
@@ -67,6 +77,10 @@ def cases_root() -> Path:
 
 
 def _cases_root() -> Path:
+    if _test_scope.enabled():
+        p = _test_scope.test_cases_root()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     import sqlite3
     custom = ""
     try:

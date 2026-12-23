@@ -78,3 +78,9 @@ that actually verifies the separate edition and native acceptance evidence.
    background process, global rule, or Run entry.
 5. Native tests and reviewed exact source/package hashes, then explicit
    approval for test installer delivery. Do not overwrite stable release.
+
+## First consumer integration (source-only)
+
+`courtmon/personal_test_config.py` is default-false and has no runtime env/CLI switch. `courtmon/personal_test_scope.py` calculates the proposed identity using Windows shell LocalAppData and process-token SID; native calls, ACL/owner and race-free path creation remain unverified. It rejects existing reparse points. The first entry in `main.py` refuses TEST mode before layout locks, installer maintenance hooks, MCP, DB or application startup. `layout.py` selects isolated root and launcher/executable namespace, refuses a stable version root and external retarget; `paths.py` ignores stable/home/custom-case settings in TEST mode; `datamove.py` does not apply or consume a move plan and refuses transfer/rewrites/process inspection; `appctl.py` derives isolated IPC and refuses transport/process/update commands while isolation is incomplete. Stable default and existing path behavior unchanged.
+
+This is NOT a runnable installer. The gate and bootstrap remain blocked. Still required: launcher C + dedicated manifest and Inno product identity; exact package verification and native ownership; Run/Claude/MCP external consumers; updater and cleanup; startup services, backup/case UI and external transports; browser/Ego/CDP/GAS endpoint ownership and separate profile. No actual user or stable profile has been accessed. Native Windows API, process/user ownership and all runtime consumers must be tested before allowing TEST bootstrap.
