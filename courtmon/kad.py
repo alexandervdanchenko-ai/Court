@@ -16,6 +16,7 @@ http-запросы блокируются. Поэтому страницы КА
 Длинное тире не используется - только дефис.
 """
 import re
+from urllib.parse import urlsplit, unquote
 from dataclasses import dataclass, field
 
 from . import arb_extract as AX
@@ -25,7 +26,7 @@ BASE = "https://kad.arbitr.ru"
 READY_JS = "document.querySelector('.js-case-header-case_num, #chrono_list_content, .b-case-chrono') !== null"
 # проверка браузера / капча КАД: модальное окно капчи ВИДИМО и содержимого карточки ещё нет
 CAPTCHA_JS = ("(function(){var m=document.querySelector('.b-pravocaptcha-modal_wrapper, #captcha, .b-checking');"
-              "return !!(m && m.offsetParent !== null) && !document.querySelector('.js-case-header-case_num');})()")
+              "return !!(m && m.offsetParent !== null && (m.children.length || m.textContent.trim()));})()")
 
 
 # Раскрытие хронологии в окне браузера: по умолчанию записи производств не загружены (заголовки свёрнуты),
@@ -95,17 +96,35 @@ def court_code(number: str) -> str:
     return f"А{m.group(1)}" if m else ""
 
 
+def _url_parts(url):
+    """Only the fixed court origin. No userinfo, control characters, or alternate host."""
+    if not isinstance(url,str) or not url or any(ord(c)<32 or c.isspace() for c in url) or "\\" in url:
+        return None
+    try:
+        p,b=urlsplit(url),urlsplit(BASE)
+        if (p.scheme,p.hostname,p.port)!=(b.scheme,b.hostname,b.port) or p.username or p.password:
+            return None
+        decoded=unquote(p.path)
+        if "\\" in decoded or any(ord(c)<32 for c in decoded) or any(t in (".","..") for t in decoded.split("/")) \
+                or re.search(r"%2f|%5c",p.path,re.I):
+            return None
+        return p
+    except (ValueError,TypeError):
+        return None
+
+
 def is_kad_url(url: str) -> bool:
-    return "kad.arbitr.ru" in (url or "").lower()
+    return _url_parts(url) is not None
 
 
 def is_card_url(url: str) -> bool:
-    return bool(re.search(r"kad\.arbitr\.ru/Card/[0-9a-f-]{8,}", url or "", re.I))
+    return bool(card_id_from_url(url))
 
 
 def card_id_from_url(url: str) -> str:
-    m = re.search(r"kad\.arbitr\.ru/Card/([0-9a-f-]{8,})", url or "", re.I)
-    return m.group(1) if m else ""
+    p=_url_parts(url)
+    m=re.fullmatch(r"/Card/([0-9a-f-]{8,64})/?",p.path,re.I) if p else None
+    return m.group(1).lower() if m else ""
 
 
 def card_url(card_id: str) -> str:
@@ -136,6 +155,7 @@ class ArbAct:
     url: str = ""         # ссылка на PDF
     instance: str = ""    # инстанция (первая, апелляция, округ)
     text: str = ""        # извлечённый текст (после скачивания/распознавания)
+    judge: str = ""       # судья из вкладки «Электронное дело» (если указан)
 
 
 @dataclass
@@ -148,6 +168,7 @@ class ArbHearing:
     subject: str = ""     # предмет - заполняется после сопоставления с определением
     subtype: str = ""
     act_ext_id: str = ""  # определение, которым заседание назначено (если найдено)
+    questions: list = field(default_factory=list)  # вопросы заседания из хронологии (collect_hearing_questions)
 
 
 @dataclass
@@ -164,6 +185,8 @@ class ArbEvent:
     hearing_place: str = ""
     url: str = ""         # ссылка на PDF, если документ опубликован
     ext_id: str = ""      # идентификатор документа в КАД (data-id), если есть
+    publish_at: str = ""  # «Дата публикации» документа на сайте (может отличаться от даты акта)
+    judges: str = ""      # судебный состав / судья-докладчик (rollover записи)
 
 
 @dataclass
@@ -179,6 +202,11 @@ class ArbCard:
     instances: list = field(default_factory=list)  # перечень производств в одной карточке: {id, label, court, ...}
     events: list = field(default_factory=list)     # [ArbEvent] - полная хронология (все страницы)
     judge: str = ""                                # судья основного производства (суд по номеру дела)
+    numbers: list = field(default_factory=list)    # все номера из шапки (напр. 09АП-.../ГГГГ и А40-.../ГГГГ)
+    category: str = ""                             # категория спора из шапки (у банкротства - «о несостоятельности...»)
+    stage: str = ""                                # «первая инстанция» / «апелляционная инстанция» (шапка)
+    entry_date: str = ""                           # дата поступления дела в суд из шапки («30 декабря 2025»)
+    age: str = ""                                  # длительность рассмотрения из шапки («10 месяцев 6 дней»)
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -218,24 +246,21 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
         ok = tab.wait(READY_JS, 30)
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
         captcha = bool(tab.eval(CAPTCHA_JS))
-        if on_manual is None:
-            if ok and "kad.arbitr.ru" in html and not captcha:
+        from .kad_captcha import CAPTCHA, CARD, LAYOUT_CHANGED, UNEXPECTED_CARD, classify_html
+        state = classify_html(html, expected_number)
+        # A visible human verification always wins, even if a stale card is behind it.
+        if captcha:
+            state = CAPTCHA
+        if state == CARD:
+            if ok:
                 return _with_chrono(tab, html)
-        else:
-            from .kad_captcha import CAPTCHA, CARD, LAYOUT_CHANGED, UNEXPECTED_CARD, classify_html
-            state = classify_html(html, expected_number)
-            if captcha and state != CARD:
-                state = CAPTCHA
-            if state == CARD:
-                if ok:
-                    return _with_chrono(tab, html)
-                raise KadError("КАД показал содержимое карточки, но страница не достигла состояния готовности")
-            if state == UNEXPECTED_CARD:
-                raise KadError("КАД вернул карточку другого дела; сведения не применены")
-            if state not in (CAPTCHA, LAYOUT_CHANGED):
-                raise KadError("КАД вернул нераспознанный ответ; это не распознано как капча")
-    if on_manual is None and not captcha:
-        return html
+            raise KadError("КАД показал содержимое карточки, но страница не достигла состояния готовности")
+        if state == UNEXPECTED_CARD:
+            raise KadError("КАД вернул карточку другого дела; сведения не применены")
+        if state not in (CAPTCHA, LAYOUT_CHANGED):
+            raise KadError("КАД вернул нераспознанный ответ; это не распознано как капча")
+        if state == LAYOUT_CHANGED and on_manual is None:
+            raise KadError("Изменилась разметка КАД; требуется проверка человеком.")
     # Видимая вкладка остаётся на странице проверки. Адаптер регистрирует запрос и
     # прерывает только оставшуюся очередь КАД; человек подтверждает прохождение сам.
     with hold(ch.key, "проверка браузера КАД"), ch.tab(url, url) as t:
@@ -243,7 +268,7 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
         if on_manual is not None:
             on_manual(state)
             raise KadError("Обработчик ручной проверки КАД не остановил очередь")
-        if t.wait(READY_JS, visible_wait):
+        if t.wait(f"({READY_JS}) && !({CAPTCHA_JS})", visible_wait):
             visible_html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
             from .kad_captcha import CARD, classify_html
             if classify_html(visible_html, expected_number) == CARD:
@@ -265,6 +290,8 @@ def _with_chrono(tab, html):
 
 def fetch(session, url, port=None, on_manual=None, expected_number=""):
     """HTML страницы КАД. Требует окна браузера программы (прямые запросы сайт блокирует)."""
+    if not is_card_url(url):
+        raise KadError("Недопустимый адрес карточки КАД.")
     if not port:
         raise KadError("Для картотеки КАД нужно окно браузера программы (прямые запросы kad.arbitr.ru блокирует). "
                        "Откройте окно браузера программы и повторите.")
@@ -327,6 +354,104 @@ def _short_judge(name):
     return re.sub(r"([А-ЯЁA-Z])\.\s+(?=[А-ЯЁA-Z]\.)", r"\1.", (name or "").strip())
 
 
+# ---------------------------------------------------------------- шапка карточки
+_STAGE_WORDS = {"первой": "первая", "апелляционной": "апелляционная", "кассационной": "кассационная",
+                "надзорной": "надзорная"}
+_AGE_RE = re.compile(r"((?:\d+\s+(?:год|года|лет|месяц|месяца|месяцев|день|дня|дней)\s*)+)$")
+_ENTRY_RE = re.compile(r"\d{2}\s+[а-яё]+\s+\d{4}")
+
+
+def _parse_header(card, htext: str):
+    """Шапка карточки КАД (сверено на живых страницах А40-366112/2025 и А40-77343/2025):
+    «<номера> Рассматривается в апелляционной инстанции <категория спора> <срок рассмотрения>
+    <дата поступления ДД месяц ГГГГ> Отслеживать дело ...». У банкротного дела категория -
+    «о несостоятельности (банкротстве) организаций и граждан», у обычного - например «экономические
+    споры по гражданским правоотношениям». Стадия шапки - инстанция, где дело находится сейчас;
+    перечень производств (все инстанции) разбирается отдельно по заголовкам хронологии."""
+    m = re.search(r"Рассматривается в ([а-яё]+) инстанции", htext or "")
+    if m:
+        card.stage = _STAGE_WORDS.get(m.group(1), m.group(1)) + " инстанция"
+    rest = htext[m.end():] if m else (htext or "")
+    me = _ENTRY_RE.search(rest)
+    if me:
+        card.entry_date = me.group(0)
+    before = (rest[:me.start()] if me else rest).strip()
+    ma = _AGE_RE.search(before)
+    if ma:
+        card.age = re.sub(r"\s+", " ", ma.group(1)).strip()
+        before = before[:ma.start()]
+    card.category = re.sub(r"\s+", " ", before).strip(" ,")
+
+
+def collect_hearing_questions(card):
+    """Вопросы каждого заседания из хронологии карточки (без текстов актов).
+
+    На одно заседание могут быть назначены несколько вопросов разными определениями: у каждой записи
+    хронологии с «Дата и время судебного заседания» есть своя дата, вид и содержание. Группируем их по
+    (дата, время, производство). Записи «Информация о принятом судебном акте» и «Событие» (например,
+    «Назначено онлайн-заседание») - подтверждения того же назначения, а не отдельные вопросы: они идут
+    следом за определением, но предмет вопроса даёт запись с PDF (обычно «Определение») либо заявление,
+    которое рассматривается. Точный предмет (кто заявитель и что решено) уточняется разбором текста акта
+    (arb_extract.analyze_act) - заголовок хронологии его не содержит."""
+    qs = {}
+    for ev in card.events:
+        if not ev.hearing_date:
+            continue
+        key = (ev.hearing_date, ev.hearing_time, ev.instance)
+        qs.setdefault(key, []).append({
+            "date": ev.date, "kind": ev.kind, "text": ev.text, "who": ev.who,
+            "ext_id": ev.ext_id, "url": ev.url, "has_pdf": bool(ev.url),
+        })
+    return qs
+
+
+def hearing_subject(questions):
+    """Краткий предмет заседания по его вопросам: содержание назначивших определений (без дублей
+    служебных записей «Информация о принятом судебном акте»)."""
+    texts = []
+    for q in questions or []:
+        if q.get("kind") == "Информация о принятом судебном акте":
+            continue
+        t = (q.get("text") or "").strip()
+        if t and t not in texts:
+            texts.append(t)
+    return "; ".join(texts)
+
+
+def hearing_time(value):
+    """Валидное время HH:MM; неизвестное или некорректное время не подменяем полуночью."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", (value or "").strip())
+    if not m:
+        return ""
+    hour, minute = map(int, m.groups())
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else ""
+
+
+def upcoming_hearings(card, now=None):
+    """Будущие заседания; неизвестное время оставляем до конца указанного дня.
+
+    На одну дату сначала идут оставшиеся заседания с известным временем, затем без времени.
+    Не изменяем исходную карточку и не выдумываем время явки.
+    """
+    from datetime import datetime
+    now = now or datetime.now()
+    out = []
+    for h in card.calendar:
+        try:
+            day = datetime.strptime(h.date, "%d.%m.%Y").date()
+        except (ValueError, TypeError):
+            continue
+        clock = hearing_time(h.time)
+        if day < now.date():
+            continue
+        if day == now.date() and clock:
+            hour, minute = map(int, clock.split(":"))
+            if (hour, minute, 0, 0) < (now.hour, now.minute, now.second, now.microsecond):
+                continue
+        out.append((day, not bool(clock), clock, h))
+    return [h for _, _, _, h in sorted(out, key=lambda p: p[:3])]
+
+
 def parse_card(html: str, url: str) -> ArbCard:
     """Разбор HTML карточки дела КАД (kad.arbitr.ru/Card/<id>). Разметка сверена на сохранённых страницах
     живой карточки (дело А40-366112/2025, ноябрь 2026):
@@ -351,6 +476,9 @@ def parse_card(html: str, url: str) -> ArbCard:
     # В карточке может быть несколько номеров (например, номер апелляции 09АП-.../ГГГГ и номер дела
     # первой инстанции А40-.../ГГГГ). Берём именно арбитражный номер дела (А..-../....).
     cands = [e.get_text(strip=True) for e in soup.select(".js-case-header-case_num")]
+    for v in cands:
+        if v and v not in card.numbers:
+            card.numbers.append(v)
     if soup.title:
         cands.append(soup.title.get_text(strip=True))
     num = ""
@@ -366,6 +494,7 @@ def parse_card(html: str, url: str) -> ArbCard:
     card.number = normalize_number(num)
     card.court = court_name(card.number)
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
+    _parse_header(card, htext)
 
     # стороны (роль, наименование, ИНН); имя берём из ссылки участника, адрес/«Данные скрыты» отбрасываем
     roles = dict(_PARTY_ROLES)
@@ -451,22 +580,26 @@ def parse_card(html: str, url: str) -> ArbCard:
         if href.startswith("/"):
             href = BASE + href
         doc = it.get("data-id") or _doc_id(href)
+        pub = it.select_one(".b-case-publish_info")
+        pub_m = re.search(r"\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}:\d{2})?", _txt(pub))
+        roll = _txt(it.select_one(".js-judges-rolloverHtml"))
         key = (iid, date, kind, text, who, hd, ht)
         if key in seen_ev or not (date or text):
             continue
         seen_ev.add(key)
         rec = inst_by_id.get(iid)
         ev = ArbEvent(date=date, kind=kind, text=text, who=who, instance=(rec or {}).get("label", ""),
-                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "")
+                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "",
+                      publish_at=pub_m.group(0) if pub_m else "", judges=roll[:200])
         card.events.append(ev)
-        if href and (doc or _doc_id(href)) and (doc or _doc_id(href)) not in known_acts:
+        if _act_identity(href) and (doc or _doc_id(href)) and (doc or _doc_id(href)) not in known_acts:
             ext = doc or _doc_id(href)
             known_acts.add(ext)
             kind_ = kind or _act_type_from_url(href)
             card.acts.append(ArbAct(ext_id=ext, name=f"{kind_}: {text}" if text else kind_, date=date, url=href,
                                     instance=ev.instance))
 
-    # «Электронное дело»: все опубликованные акты со ссылками на PDF
+    # «Электронное дело»: все опубликованные акты со ссылками на PDF; судья по каждому акту
     for li in soup.select(".b-case-chrono-ed-item"):
         a = li.select_one("a.b-case-chrono-ed-item-link[href]")
         if a is None:
@@ -474,14 +607,20 @@ def parse_card(html: str, url: str) -> ArbCard:
         href = a["href"]
         if href.startswith("/"):
             href = BASE + href
-        ext = _doc_id(href)
+        ext = _doc_id(href) if _act_identity(href) else ""
+        j = li.select_one(".b-case-chrono-ed-item-declarers-name")
+        judge_ = _short_judge((j.get("title") or _txt(j)) if j is not None else "")
+        if ext and judge_:
+            for act in card.acts:
+                if act.ext_id == ext and not act.judge:
+                    act.judge = judge_
         if not ext or ext in known_acts:
             continue
         known_acts.add(ext)
         date = _txt(li.select_one(".b-case-chrono-ed-item-date"))
         court_ = _txt(li.select_one(".b-case-chrono-ed-item-declarers b")).rstrip(",")
         card.acts.append(ArbAct(ext_id=ext, name=f"{_act_type_from_url(href)}: {_txt(a)}", date=date, url=href,
-                                instance=court_))
+                                instance=court_, judge=judge_))
 
     # судья основного производства (суд по номеру дела): последний указанный в его хронологии
     main_ids = [r["id"] for r in card.instances if card.court and r["court"] == card.court] or \
@@ -507,6 +646,12 @@ def parse_card(html: str, url: str) -> ArbCard:
             have.add((ev.hearing_date, ev.hearing_time, ev.instance))
             card.calendar.append(ArbHearing(date=ev.hearing_date, time=ev.hearing_time, place=ev.hearing_place,
                                             instance=ev.instance))
+    # вопросы заседаний из хронологии: на одно заседание - все назначившие его записи
+    questions = collect_hearing_questions(card)
+    for h in card.calendar:
+        h.questions = questions.get((h.date, h.time, h.instance), [])
+        if not h.subject:
+            h.subject = hearing_subject(h.questions)
     return card
 
 
@@ -545,13 +690,23 @@ ACT_MAX = 512 * 1024 * 1024        # больше - не акт; защита о
 
 FETCH_KEEP_JS = r"""(async (u, k) => {
   try {
-    const r = await fetch(u, {credentials: 'include'});
+    const r = await fetch(u, {credentials: 'same-origin', redirect: 'error'});
     if (!r.ok) return {error: r.status};
-    const b = new Uint8Array(await r.arrayBuffer());
+    const limit=512*1024*1024;
+    if (Number(r.headers.get('content-length')||0)>limit) return {error:'size'};
+    const rd=r.body.getReader(); const chunks=[]; let total=0;
+    while(true){const x=await rd.read();if(x.done)break; total+=x.value.length;
+      if(total>limit){await rd.cancel();return {error:'size'};}chunks.push(x.value);}
+    const b=new Uint8Array(total);let offset=0;
+    for(const c of chunks){b.set(c,offset);offset+=c.length;}
+    chunks.length=0;
     (window.__cmActs = window.__cmActs || {})[k] = b;
     const h = b.subarray(0, 256); let s = '';
     for (let i = 0; i < h.length; i++) s += String.fromCharCode(h[i]);
-    return {size: b.length, type: r.headers.get('content-type') || '', head: btoa(s)};
+    const ct=r.headers.get('content-type')||'';
+    const html = b.length<=2000000 && (ct.includes('html') || s.trimStart().toLowerCase().startsWith('<!doctype') || s.trimStart().toLowerCase().startsWith('<html'))
+                 ? new TextDecoder().decode(b) : '';
+    return {size: b.length, type: ct, head: btoa(s), viewer: html};
   } catch (e) { return {error: String(e)}; }
 })"""
 CHUNK_JS = r"""((k, o, n) => {
@@ -563,6 +718,116 @@ CHUNK_JS = r"""((k, o, n) => {
 DROP_JS = "((k) => { if (window.__cmActs) delete window.__cmActs[k]; return true; })"
 
 
+def _act_identity(url):
+    p=_url_parts(url)
+    if p is None:
+        return None
+    m=re.fullmatch(r"/(?:Kad/PdfDocument|Document/Pdf)/([^/]+)/([^/]+)/([^/]+\.pdf)",p.path,re.I)
+    return (m.group(1).lower(),m.group(2).lower()) if m else None
+
+
+def act_destination(folder, act):
+    import hashlib
+    from pathlib import Path
+    from .monitor import safe_name
+    identity=_act_identity(act.url)
+    if not identity:
+        raise KadError("Недопустимая ссылка на судебный акт КАД.")
+    # Same case and document through viewer and PDF URL obtain identical identity.
+    digest=hashlib.sha256(("|".join((*identity,str(act.ext_id)))).encode()).hexdigest()[:20]
+    stem=safe_name(f"{act.date or 'КАД'} {act.name}")[:90].rstrip(" .")
+    return Path(folder)/f"{stem} [{digest}].pdf"
+
+
+def _ordinary_pdf(path):
+    import os
+    from pathlib import Path
+    p=Path(path)
+    try:
+        st=p.lstat()
+        if p.is_symlink() or getattr(st,"st_file_attributes",0)&1024 or not p.is_file():
+            return False
+        if st.st_size<10 or st.st_size>ACT_MAX:
+            return False
+        with p.open("rb") as f:
+            if f.read(5)!=b"%PDF-":
+                return False
+            f.seek(max(0,st.st_size-65536))
+            return b"%%EOF" in f.read()
+    except OSError:
+        return False
+
+
+def _receipt_path(path):
+    # Hidden technical record ignored by the inbox sorter. No URLs or document text.
+    return path.with_name("." + path.name + ".cm-kad.json")
+
+
+def _identity_digest(destination, path):
+    import hashlib
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            h.update(chunk)
+    return {"v":1,"destination":destination.name,"sha256":h.hexdigest(),"size":path.stat().st_size}
+
+
+def _cached_act_or_free(dest):
+    import json
+    from pathlib import Path
+    dest=Path(dest)
+    for i in range(1,100):
+        p=dest if i==1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+        r=_receipt_path(p)
+        if p.is_symlink() or r.is_symlink():
+            continue
+        if not p.exists() and not r.exists():
+            return None,p
+        if not r.is_file() or r.stat().st_size>4096 or not _ordinary_pdf(p):
+            continue
+        try:
+            if json.loads(r.read_text(encoding="utf-8"))==_identity_digest(dest,p):
+                return p,p
+        except (OSError,ValueError):
+            pass
+    raise OSError("Не найдено свободное имя судебного акта.")
+
+
+def _write_receipt(destination,path):
+    import json
+    record=_identity_digest(destination,path)
+    # Exclusive: never overwrite an existing user file masquerading as receipt.
+    receipt=_receipt_path(path)
+    with receipt.open("x",encoding="utf-8") as f:
+        json.dump(record,f,separators=(",",":"))
+    from . import mosgorsud as MG
+    MG._set_attrs(receipt,MG._FILE_ATTRIBUTE_HIDDEN)
+
+
+def _publish_pdf(tmp,dest):
+    """Publish complete file without replacing an existing PDF or symlink."""
+    import os
+    from . import mosgorsud as MG
+    MG._set_attrs(tmp,MG._FILE_ATTRIBUTE_NORMAL)
+    for i in range(1,100):
+        target=dest if i==1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+        if target.exists() or target.is_symlink() or _receipt_path(target).exists() or _receipt_path(target).is_symlink():
+            continue
+        try:
+            if os.name=="nt":
+                # Windows rename does not replace an existing destination.
+                os.rename(tmp,target)
+            else:
+                os.link(tmp,target)
+                tmp.unlink()
+            return target
+        except FileExistsError:
+            continue
+        except PermissionError:
+            continue
+    raise OSError("Не удалось безопасно сохранить PDF без перезаписи файлов.")
+
+
 def download_act(session, act: "ArbAct", folder, port=None):
     """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ») через окно браузера программы (fetch с credentials внутри
     вкладки КАД). Файл передаётся из вкладки порциями во временный файл и появляется под своим именем только
@@ -572,11 +837,15 @@ def download_act(session, act: "ArbAct", folder, port=None):
     TODO(сверка на живом сайте): ссылки на PDF в КАД отдаются только с валидной сессией браузера -
     проверить, что загрузка через окно браузера работает на живых документах."""
     from pathlib import Path
-    from datetime import datetime
-    from .monitor import safe_name, mark_downloaded
+    from .monitor import mark_downloaded
+    if not _act_identity(act.url):
+        raise KadError("Недопустимая ссылка на судебный акт КАД.")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    dest = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {act.name} {act.date}") + ".pdf")
+    identity_dest=act_destination(folder,act)
+    cached,_free=_cached_act_or_free(identity_dest)
+    if cached is not None:
+        return cached
     path = None
     why = "нужно окно браузера программы"
     if port:
@@ -585,49 +854,55 @@ def download_act(session, act: "ArbAct", folder, port=None):
         ch = Chrome(profile_dir(), port)
         if ch.running():
             with ch.background_tab(BASE + "/") as tab:
-                # fetch с куки КАД - только со страницы КАД (не с about:blank новой вкладки, пока адрес не открылся)
-                tab.wait(_ready_on(BASE), 20)
-                for u in pdf_candidates(act.url):
-                    path, why2 = _fetch_pdf_to(tab, u, dest)
-                    if path:
-                        break
-                    why = why2 or why
-                    if why2 == "html" and u == act.url:      # страница-просмотрщик: ссылка на сам PDF в ней
-                        page = _fetch_text(tab, u)
-                        for inner in _pdf_links_in_html(page):
-                            path, why2 = _fetch_pdf_to(tab, inner, dest)
-                            if path:
+                if not tab.wait(_ready_on(BASE), 20):
+                    raise KadError("Не открылась страница КАД.")
+                # Use only the published URL. If this is a genuine document
+                # viewer, follow a same-origin link for the same document.
+                viewer={}
+                try:
+                    path,why=_fetch_pdf_to(tab,act.url,identity_dest,viewer)
+                    if path is None and why=="html":
+                        for inner in _pdf_links_in_html(viewer.get("html"),act.url):
+                            path,why=_fetch_pdf_to(tab,inner,identity_dest)
+                            if path or why!="не PDF":
                                 break
-                        if path:
-                            break
+                except OSError:
+                    raise
+                except Exception:
+                    raise KadError("Не удалось прочитать ответ окна браузера КАД.") from None
     if path is None:
-        if why == "html":
-            why = "КАД вернул страницу вместо PDF - возможно, нужна проверка браузера в окне программы"
+        if why=="html":
+            why="КАД вернул страницу вместо PDF; пройдите проверку браузера самостоятельно."
         raise KadError(f"не удалось скачать акт «{act.name}» ({why})")
-    mark_downloaded(path, act.url)
+    mark_downloaded(path,act.url)
+    try:
+        _write_receipt(identity_dest,path)
+    except OSError:
+        # The PDF is intact. A failed recovery receipt must not hide success.
+        pass
     return path
 
 
 def pdf_candidates(url):
-    """Адреса PDF акта. Ссылка карточки /Kad/PdfDocument/<дело>/<документ>/<файл>.pdf открывает в браузере
-    страницу просмотра; сам файл отдаётся по /Document/Pdf/<дело>/<документ>/<файл>.pdf?isAddStamp=True."""
-    out = [url]
-    m = re.search(r"/Kad/PdfDocument/([0-9a-f-]+)/([0-9a-f-]+)/([^?#]+)", url or "", re.I)
-    if m:
-        out.append(f"{BASE}/Document/Pdf/{m.group(1)}/{m.group(2)}/{m.group(3)}?isAddStamp=True")
+    """Only a genuine KAD document URL; no inferred link after access denial."""
+    return [url] if _act_identity(url) else []
+
+
+def _pdf_links_in_html(html, original=None):
+    if not isinstance(html,str) or not html or len(html)>2_000_000:
+        return []
+    # Challenge content is not a document viewer. Never click/solve it.
+    if re.search(r"pravocaptcha|captcha|проверка браузера|введите символы",html,re.I):
+        return []
+    identity=_act_identity(original) if original else None
+    links=re.findall(r"""(?:src|href|data)=["']([^"']*(?:/Document/Pdf/|\.pdf)[^"']*)["']""",html,re.I)
+    out=[]
+    for h in links:
+        h=h.replace("&amp;","&")
+        url=BASE+h if h.startswith("/") and not h.startswith("//") else h
+        if _act_identity(url) and (identity is None or _act_identity(url)==identity) and url not in out:
+            out.append(url)
     return out
-
-
-def _pdf_links_in_html(html):
-    links = re.findall(r"""(?:src|href|data)=["']([^"']*(?:/Document/Pdf/|\.pdf)[^"']*)""", html or "", re.I)
-    return [BASE + h if h.startswith("/") else h for h in links]
-
-
-def _fetch_text(tab, url):
-    import json
-    js = ("(async () => { try { const r = await fetch(%s, {credentials: 'include'}); return await r.text(); }"
-          " catch (e) { return ''; } })()") % json.dumps(url)
-    return tab.eval(js, timeout=60) or ""
 
 
 def _ready_on(base):
@@ -640,7 +915,7 @@ def _not_pdf(head, ctype):
         else "не PDF"
 
 
-def _fetch_pdf_to(tab, url, dest):
+def _fetch_pdf_to(tab, url, dest, viewer=None):
     """(путь, причина неудачи): файл через окно браузера (сессия и куки КАД) порциями во временный файл рядом с
     dest и os.replace. Принимается только PDF полной заявленной длины. Ошибки диска - OSError."""
     import base64
@@ -651,10 +926,14 @@ def _fetch_pdf_to(tab, url, dest):
     res = tab.eval(f"{FETCH_KEEP_JS}({json.dumps(url)}, {json.dumps(k)})", timeout=120) or {}
     try:
         if res.get("error"):
-            return None, f"ответ сайта: {res['error']}"
-        head = base64.b64decode(res.get("head") or "")
+            error=res["error"]
+            return None, f"ответ сайта: {error}" if type(error) is int else "не удалось получить ответ сайта"
+        head = base64.b64decode(res.get("head") or "", validate=True)
         if head[:5] != b"%PDF-":
-            return None, _not_pdf(head, res.get("type", ""))
+            why=_not_pdf(head, res.get("type", ""))
+            if viewer is not None and why=="html" and isinstance(res.get("viewer"),str):
+                viewer["html"]=res["viewer"][:2_000_000]
+            return None,why
         size = int(res.get("size") or 0)
         if size <= 0 or size > ACT_MAX:
             return None, f"неверный размер файла: {size}"
@@ -666,9 +945,9 @@ def _fetch_pdf_to(tab, url, dest):
                     b64 = tab.eval(f"{CHUNK_JS}({json.dumps(k)}, {done}, {ACT_CHUNK})", timeout=60)
                     if not b64:
                         break
-                    chunk = base64.b64decode(b64)
+                    chunk = base64.b64decode(b64, validate=True)
                     del b64
-                    if not chunk:
+                    if len(chunk)!=min(ACT_CHUNK,size-done):
                         break
                     f.write(chunk)
                     done += len(chunk)
@@ -676,7 +955,10 @@ def _fetch_pdf_to(tab, url, dest):
             if done != size:
                 MG._unlink(tmp)
                 return None, f"файл получен из окна браузера не полностью: {done} из {size} байт"
-            return MG.replace_file(tmp, dest), ""
+            if not _ordinary_pdf(tmp):
+                MG._unlink(tmp)
+                return None, "PDF повреждён или не завершён"
+            return _publish_pdf(tmp, dest), ""
         except BaseException:
             MG._unlink(tmp)
             raise
@@ -726,10 +1008,10 @@ def match_calendar_to_acts(calendar, act_appointments):
         if best is not None:
             ext_id, appt, analysis = best
             h.act_ext_id = ext_id
-            h.subject = analysis.subject or "предмет не установлен"
+            h.subject = analysis.subject or h.subject or "предмет не установлен"
             h.subtype = analysis.subtype
         else:
-            h.subject = "предмет не установлен"
+            h.subject = h.subject or "предмет не установлен"
     return calendar
 
 

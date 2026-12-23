@@ -187,3 +187,16 @@ def test_calendar_requires_dedicated_token_and_preserves_old_link(tmp_path, monk
     db.set_setting("cal_feed_token", "synthetic-calendar-token")
     assert CAL.publish_feed(db, s, force=True)[1]
     assert s.calls[-1][0] == "PATCH"
+
+
+def test_date_only_hearing_calendar_is_not_fake_hour(tmp_path,monkeypatch):
+    db,cid=_db(tmp_path,monkeypatch)
+    db.update_case_fields(cid,next_hearing="2099-01-10")
+    events=[e for e in CAL.collect(db) if e["uid"].startswith("hearing-")]
+    assert len(events)==1
+    assert "start" not in events[0] and "время не указано" in events[0]["summary"]
+    lines=CAL.vevent(events[0])
+    assert "DTSTART;VALUE=DATE:20990110" in lines
+    assert "DTEND;VALUE=DATE:20990111" in lines
+    assert not any(line.startswith("DTSTART:") for line in lines)
+    assert not any(line.startswith("URL:") for line in CAL.vevent(dict(events[0],url="https://example/\r\nX-BAD:1")))

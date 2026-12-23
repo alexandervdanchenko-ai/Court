@@ -99,44 +99,65 @@ def collect(db, today=None):
             if not HEARING_RE.search(ev["name"] or ""):
                 continue
             try:
-                dt = datetime.strptime(f"{ev['event_date']} {ev['event_time'] or '10:00'}", "%d.%m.%Y %H:%M")
-            except ValueError:
+                dt = datetime.strptime(ev["event_date"], "%d.%m.%Y")
+            except (ValueError,TypeError):
                 continue
-            cands.append((dt, ev["name"], ev["result"] or ""))
+            clock = (ev["event_time"] or "").strip()
+            unknown = not bool(clock)
+            if clock:
+                try:
+                    parsed=datetime.strptime(clock,"%H:%M")
+                    dt=dt.replace(hour=parsed.hour,minute=parsed.minute)
+                except (ValueError,TypeError):
+                    unknown=True
+            place = ev["place"] if "place" in ev.keys() else ""
+            cands.append((dt,unknown,ev["name"],ev["result"] or "",place or ""))
         if c["next_hearing"]:
+            raw=c["next_hearing"].strip()
             try:
-                cands.append((datetime.strptime(c["next_hearing"], "%Y-%m-%d %H:%M"), "Судебное заседание", ""))
+                cands.append((datetime.strptime(raw,"%Y-%m-%d %H:%M"),False,"Судебное заседание","",""))
             except ValueError:
-                pass
-        for dt, name, result in cands:
-            if dt < today - timedelta(days=PAST_DAYS) or dt in seen:
+                try:
+                    cands.append((datetime.strptime(raw,"%Y-%m-%d"),True,"Судебное заседание","",""))
+                except ValueError:
+                    pass
+        for dt, unknown, name, result, place in cands:
+            key=(dt.date(),None if unknown else dt.time())
+            if dt.date() < (today - timedelta(days=PAST_DAYS)).date() or key in seen:
                 continue
-            seen.add(dt)
-            h = hall(db, c, dt)
-            if h and not re.search(r"зал|каб", h, re.I):
-                h = "зал " + h
-            desc = [f"Дело № {num}", html.unescape(who)]
+            seen.add(key)
+            h = place if unknown else hall(db,c,dt)
+            if h and not re.search(r"зал|каб",h,re.I):
+                h="зал "+h
+            desc=[f"Дело № {num}",html.unescape(who)]
+            if unknown:
+                desc.append("Время заседания не указано судом. Проверьте карточку дела.")
             if c["client"]:
                 desc.append(f"Доверитель: {c['client']}")
             if c["judge"]:
                 desc.append(f"Судья: {initials(c['judge'])}")
-            if result and result.split(";")[0].strip() not in (h or "") and dt < today:
+            if result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
                 desc.append(f"Результат: {result}")
             if c["url"]:
                 desc.append(c["url"])
-            side = html.unescape(who).split(": ", 1)[-1].strip()
-            stage = instance_label(c)
-            # «Заседание: Ромашка — 2-1234/2026», «Апелляция: Ромашка — 33-1234/2026», «ВС РФ: …»
-            label = "Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
-            summary = f"{label}: {side} — {num}" if side else f"{label}: {num}"
-            out.append({
-                "uid": f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",
-                "summary": summary, "stage": stage,
-                "start": dt, "end": dt + timedelta(hours=1),
-                "location": court_short(c["court_name"] or "") + (f", {h}" if h else ""),
-                "description": "\n".join(x for x in desc if x),
-                "alarms": ["-P1D", "-PT2H"], "url": c["url"] or "",
-            })
+            side=html.unescape(who).split(": ",1)[-1].strip()
+            stage=instance_label(c)
+            label="Беседа" if is_talk(name) else stage or ("Предв. заседание" if "предвар" in name.lower() else "Заседание")
+            summary=f"{label}: {side} — {num}" if side else f"{label}: {num}"
+            if unknown:
+                summary+=" (время не указано)"
+            item={
+                "uid":f"hearing-{c['id']}-{dt:%Y%m%d}-unknown@courtmonitor" if unknown else f"hearing-{c['id']}-{dt:%Y%m%d%H%M}@courtmonitor",
+                "summary":summary,"stage":stage,
+                "location":court_short(c["court_name"] or "")+(f", {h}" if h else ""),
+                "description":"\n".join(x for x in desc if x),
+                "alarms":["-PT15H"] if unknown else ["-P1D","-PT2H"],"url":c["url"] or "",
+            }
+            if unknown:
+                item["all_day"]=dt.date()  # a reminder, never an invented time of hearing
+            else:
+                item.update(start=dt,end=dt+timedelta(hours=1))
+            out.append(item)
     for r in DL.open_deadlines(db):
         due = DL.parse_date(r["due_date"])
         if not due:
@@ -170,8 +191,10 @@ def vevent(e, stamp=None):
         lines.append(f"LOCATION:{_esc(e['location'])}")
     if e.get("description"):
         lines.append(f"DESCRIPTION:{_esc(e['description'])}")
-    if e.get("url"):
-        lines.append(f"URL:{e['url']}")
+    url=e.get("url")
+    # Raw URI property must not inject additional iCalendar lines.
+    if isinstance(url,str) and url.startswith(("https://","http://")) and not any(ord(ch)<32 for ch in url):
+        lines.append(f"URL:{url}")
     for trig in e.get("alarms", []):
         lines += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_esc(e['summary'])}", f"TRIGGER:{trig}", "END:VALARM"]
     lines.append("END:VEVENT")

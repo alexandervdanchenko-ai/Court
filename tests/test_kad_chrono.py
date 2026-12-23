@@ -73,12 +73,15 @@ def test_acts_from_chronology_and_electronic_case(card):
     assert all(a.instance and a.instance != "Первая инстанция" for a in card.acts)
 
 
-def test_pdf_candidates_include_document_pdf():
+def test_pdf_viewer_uses_only_same_document_link():
     u = ("https://kad.arbitr.ru/Kad/PdfDocument/7c689983-b9ae-45ef-9692-553d13396cc4/"
          "ce9e48b9-0162-4b60-94c3-29f7e946fa77/A40-366112-2025_20260922_Reshenija_i_postanovlenija.pdf")
     c = kad.pdf_candidates(u)
-    assert c[0] == u
-    assert c[1].startswith("https://kad.arbitr.ru/Document/Pdf/7c689983") and c[1].endswith("?isAddStamp=True")
+    assert c == [u]
+    inner=u.replace("/Kad/PdfDocument/","/Document/Pdf/")+"?isAddStamp=True"
+    other=inner.replace("ce9e48b9-0162-4b60-94c3-29f7e946fa77","ffffffff-ffff-ffff-ffff-ffffffffffff")
+    assert kad._pdf_links_in_html(f'<iframe src="{inner}"></iframe><a href="{other}">wrong</a>',u)==[inner]
+    assert kad._pdf_links_in_html(f'<html>pravocaptcha <a href="{inner}">file</a></html>',u)==[]
 
 
 def test_apply_writes_events_judge_next_hearing(db, card):

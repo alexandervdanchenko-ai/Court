@@ -191,6 +191,13 @@ CREATE TABLE IF NOT EXISTS arb_acts (
     detected_at TEXT,
     UNIQUE(case_id, ext_id)
 );
+CREATE TABLE IF NOT EXISTS arb_analysis_cache (
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    ext_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    analysis_json TEXT NOT NULL,
+    PRIMARY KEY(case_id, ext_id)
+);
 CREATE TABLE IF NOT EXISTS arb_respondent_watch (
     id INTEGER PRIMARY KEY,
     inn TEXT NOT NULL,             -- ИНН организации-ответчика, по которому ведётся поиск

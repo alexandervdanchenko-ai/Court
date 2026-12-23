@@ -176,3 +176,110 @@ def test_check_case_routes_kad(db, monkeypatch):
         browser_port = None
     res = M.check_case(S(), db, db.case(c["id"]))
     assert called.get("hit") == c["id"] and res == ["ok"]
+
+
+def test_background_act_analysis_is_local_even_if_ai_configured(db, monkeypatch):
+    from courtmon import ai
+    c = _case(db)
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="local1", text="Рассмотреть вопрос по существу.")])
+    monkeypatch.setattr(ai, "settings", lambda _db: {"key": "test-key", "web": True})
+    def no_cloud(*args, **kwargs):
+        pytest.fail("фоновый разбор не должен обращаться к внешнему ИИ")
+    monkeypatch.setattr(ai, "chat", no_cloud)
+    out, _, _, _ = arb._analyze_acts(db, c, card, session=None, port=None)
+    assert len(out) == 1 and out[0][1].source == "эвристика"
+
+
+def test_apply_card_invalid_hearing_time_preserves_date(db):
+    c = _case(db)
+    card = kad.ArbCard(url=c["url"], calendar=[kad.ArbHearing(date="31.12.2099", time="25:61")])
+    arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=[], appt_list=[])
+    assert db.case(c["id"])["next_hearing"] == "2099-12-31"
+
+
+def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
+    from pathlib import Path
+    c = _case(db)
+    old = tmp_path / "old.pdf"
+    db.add_arb_act(c["id"], "lost", name="Определение", saved_path=str(old))
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="lost", name="Определение", date="23.12.2026", url="https://kad.arbitr.ru/Document/Pdf/aaaa1111-2222-3333-4444-555566667777/y/a.pdf")])
+    calls = []
+    def download(session, act, folder, port):
+        calls.append(act.ext_id)
+        path = kad.act_destination(folder, act)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"%PDF-1.4\n%%EOF")
+        return path
+    monkeypatch.setattr(kad, "download_act", download)
+    first = arb.apply_arb_card(db, c, card, session=None)
+    second = arb.apply_arb_card(db, c, card, session=None)
+    assert calls == ["lost"]
+    rows = db.arb_acts(c["id"])
+    assert len(rows) == 1 and Path(rows[0]["saved_path"]).is_file() and rows[0]["saved_path"] != str(old)
+    assert any("восстановлен в папке дела" in x for x in first)
+    assert not any("восстановлен" in x for x in second)
+
+
+def test_kad_failed_download_is_visible_and_not_false_saved(db, monkeypatch, tmp_path):
+    c = _case(db)
+    db.add_arb_act(c["id"], "prior", name="Прежний акт")
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="new", name="Новый акт", url="https://kad.arbitr.ru/Document/Pdf/aaaa1111-2222-3333-4444-555566667777/y/a.pdf")])
+    def fail(*args):
+        raise OSError("нет доступа к папке")
+    monkeypatch.setattr(kad, "download_act", fail)
+    first = arb.apply_arb_card(db, c, card, session=None)
+    second = arb.apply_arb_card(db, c, card, session=None)
+    assert any("Не удалось сохранить судебный акт" in x for x in first)
+    assert any("PDF пока не сохранён" in x for x in first)
+    assert not any("сохранён в папку дела" in x for x in first)
+    assert not any("Не удалось сохранить судебный акт" in x for x in second)
+    assert db.arb_act_known(c["id"], "new")
+    assert next(r for r in db.arb_acts(c["id"]) if r["ext_id"] == "new")["saved_path"] == ""
+
+
+def test_kad_destination_is_stable_and_distinct_and_recovers_existing_pdf(tmp_path):
+    a = kad.ArbAct(ext_id="one", name="Определение", date="23.12.2026", url="https://kad.arbitr.ru/Document/Pdf/c/one/a.pdf")
+    b = kad.ArbAct(ext_id="two", name=a.name, date=a.date, url="https://kad.arbitr.ru/Document/Pdf/c/two/a.pdf")
+    dest1, dest2 = kad.act_destination(tmp_path, a), kad.act_destination(tmp_path, b)
+    assert dest1 != dest2 and dest1 == kad.act_destination(tmp_path, a)
+    dest1.write_bytes(b"%PDF-1.4\n%%EOF")
+    # A bare PDF is not proof of identity. Receipt is written only after verified download.
+    assert kad._cached_act_or_free(dest1)[0] is None
+    kad._write_receipt(dest1,dest1)
+    assert kad.download_act(None, a, tmp_path, None) == dest1
+    dest1.write_bytes(b"%PDF-1.4\naltered\n%%EOF")
+    assert kad._cached_act_or_free(dest1)[0] is None
+    dest2.write_bytes(b"%PDF-1.4\npartial")
+    cached, free = kad._cached_act_or_free(dest2)
+    assert cached is None and free != dest2 and dest2.read_bytes() == b"%PDF-1.4\npartial"
+
+def test_kad_cross_case_act_not_downloaded_or_parsed(db,monkeypatch):
+    c=_case(db)
+    act=kad.ArbAct(ext_id="foreign",name="Чужой акт",
+        url="https://kad.arbitr.ru/Document/Pdf/bbbb1111-2222-3333-4444-555566667777/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/a.pdf",
+        text="Чужой текст")
+    card=kad.ArbCard(url=c["url"],acts=[act])
+    monkeypatch.setattr(kad,"download_act",lambda *a: pytest.fail("скачивание чужого акта"))
+    monkeypatch.setattr(arb,"_analysis_for",lambda *a: pytest.fail("разбор чужого акта"))
+    result,_,saved,changes=arb._analyze_acts(db,c,card,None,None)
+    assert not result and not saved
+    assert any("не соответствует этому делу" in note for _,note in changes)
+
+
+def test_kad_local_cache_reuses_then_invalidates_and_rejects_bad_json(db,monkeypatch):
+    c=_case(db)
+    act=kad.ArbAct(ext_id="cache",text="Первый текст")
+    calls=[]
+    def analyze(t):
+        calls.append(t)
+        return AX.ActAnalysis(subject=t)
+    monkeypatch.setattr(AX,"analyze_act",analyze)
+    assert arb._analysis_for(db,c["id"],act,"").subject=="Первый текст"
+    assert arb._analysis_for(db,c["id"],act,"").subject=="Первый текст"
+    assert calls==["Первый текст"]
+    db.conn.execute("UPDATE arb_analysis_cache SET analysis_json='[]' WHERE case_id=?",(c["id"],))
+    db.conn.commit()
+    assert arb._analysis_for(db,c["id"],act,"").subject=="Первый текст"
+    act.text="Второй текст"
+    assert arb._analysis_for(db,c["id"],act,"").subject=="Второй текст"
+    assert calls==["Первый текст","Первый текст","Второй текст"]
