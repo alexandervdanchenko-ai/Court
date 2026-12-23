@@ -68,6 +68,21 @@ class IOSLocalRegistryContracts(unittest.TestCase):
         self.assertNotIn("Оплатить",source)
         self.assertNotIn("Подписка подтверждена",source)
 
+    def test_multiple_actions_have_explicit_independent_button_styles(self):
+        source=UI.read_text(encoding="utf-8")
+        row=source.split("private func entry(",1)[1].split("public var body:",1)[0]
+        link=row.split("Link(destination:destination)",1)[1].split("if MosgorsudPublicParser",1)[0]
+        check=row.split("model.beginCheck(value.url)",1)[1].split("} else {",1)[0]
+        remove=row.split('Button(role:.destructive) { removing=value.url',1)[1]
+        self.assertIn(".buttonStyle(.borderless)",link)
+        self.assertIn(".disabled(!model.available || phase != .active)",link)
+        self.assertIn(".buttonStyle(.bordered)",check)
+        self.assertIn(".disabled(!enabled || !model.available || phase != .active)",check)
+        self.assertIn(".buttonStyle(.borderless)",remove)
+        self.assertIn(".disabled(!model.available || phase != .active)",remove)
+        self.assertIn("rather than one row-wide action",row)
+        self.assertNotIn(".onTapGesture",row)
+
     def test_native_crypto_fixture_not_claimed_executed(self):
         source=(PKG / "Tests/CourtPublicMonitorTests/LocalRegistryStorageTests.swift").read_text(encoding="utf-8")
         for marker in ("testAESGCMRoundTripWrongKeyAndTamper","testUnknownVersionAndDuplicateEntriesFailValidation",

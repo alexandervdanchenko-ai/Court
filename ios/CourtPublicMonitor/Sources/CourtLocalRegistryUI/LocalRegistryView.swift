@@ -204,7 +204,8 @@ public struct CourtLocalRegistryView:View {
             if PublicCaseLink.canonical(value.url)==value.url,let destination=URL(string:value.url) {
                 Link(destination:destination) {
                     Label("Открыть официальный сайт",systemImage:"safari").frame(minHeight:44)
-                }
+                }.buttonStyle(.borderless)
+                    .disabled(!model.available || phase != .active)
             }
             if MosgorsudPublicParser.canonical(value.url) != nil {
                 Button {
@@ -212,14 +213,20 @@ public struct CourtLocalRegistryView:View {
                 } label: {
                     Label(model.checkingURL==value.url ? "Проверяем" : "Проверить вручную",systemImage:"arrow.clockwise")
                         .frame(minHeight:44)
-                }.disabled(!enabled || !model.available || phase != .active)
+                }.buttonStyle(.bordered)
+                    .disabled(!enabled || !model.available || phase != .active)
             } else {
                 Text("Ручная проверка приложением пока недоступна для этого источника.").font(.caption).foregroundStyle(.secondary)
             }
             Button(role:.destructive) { removing=value.url; removalDialog=true } label: {
                 Label("Удалить из локального реестра",systemImage:"trash").frame(minHeight:44)
-            }.disabled(!model.available)
-        }.padding(.vertical,6)
+            }.buttonStyle(.borderless)
+                .disabled(!model.available || phase != .active)
+        }
+        // List's automatic action style is row-dependent. Keep the three
+        // controls individually styled rather than one row-wide action.
+        .buttonStyle(.borderless)
+        .padding(.vertical,6)
     }
 
     public var body:some View {
