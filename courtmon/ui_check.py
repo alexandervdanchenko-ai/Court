@@ -72,11 +72,21 @@ def find_card_interactive(parent, db, case_id):
                                 "либо вставьте в карточку дела ссылку на страницу дела.")
         return False
     if court["platform"] in ("vsrf", "ksrf"):
-        if not c["number"]:
-            QMessageBox.information(parent, "Нужен номер", "Укажите в карточке дела номер производства (ВС РФ) или номер "
-                                    "обращения (КС РФ) — программа найдёт его на сайте без проверочного кода.")
+        from .ui_highcourt import HighCourtDialog
+        from . import highcourt_search as HS
+        # Заявитель — поисковый критерий; выбор всегда подтверждает пользователь.
+        platform = court["platform"]
+        number = (c["number"] or "").strip()
+        dialog = HighCourtDialog(parent, platform=platform, fio="" if HS.number_matches(platform, number) else (c["client"] or ""),
+                                 number=number if HS.number_matches(platform, number) else "")
+        if not dialog.exec() or dialog.selected_card is None:
             return False
-        return True      # сведения загрузятся при проверке по номеру
+        try:
+            HS.bind_existing(db, c, dialog.selected_card)
+        except sudrf.SudrfError as e:
+            QMessageBox.warning(parent, "Не удалось связать карточку", str(e))
+            return False
+        return True
     if court["platform"] == "mos-gorsud":
         from PySide6.QtWidgets import QApplication
         from . import monitor
@@ -186,13 +196,16 @@ class SearchDialog(QDialog):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(12)
         go = QPushButton("Искать"); go.clicked.connect(self.search)
+        high = QPushButton("ВС РФ и КС РФ…"); high.clicked.connect(self.search_highcourts)
+        high.setToolTip("Поиск по ФИО заявителя или номеру высшего суда с ручным выбором карточки")
         top = QVBoxLayout()
         r1 = QHBoxLayout(); r1.addWidget(QLabel("Вид дел:")); r1.addWidget(self.kind, 1)
         r1.addWidget(QLabel("Искать по:")); r1.addWidget(self.crit, 1)
         r2 = QHBoxLayout(); r2.addWidget(self.query, 3); r2.addWidget(QLabel("Поступило:"))
         r2.addWidget(self.date_from, 1); r2.addWidget(self.date_to, 1); r2.addWidget(go)
+        high_row = QHBoxLayout(); high_row.addWidget(high); high_row.addStretch()
         self.date_from.setPlaceholderText("с ДД.ММ.ГГГГ"); self.date_to.setPlaceholderText("по ДД.ММ.ГГГГ")
-        top.addLayout(r1); top.addLayout(r2)
+        top.addLayout(r1); top.addLayout(r2); top.addLayout(high_row)
 
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select",
@@ -275,6 +288,25 @@ class SearchDialog(QDialog):
                     self.table.setItem(n, col, cell)
             self.table.resizeRowsToContents()
         self.status.setText(f"Найдено дел: {len(self.rows)}." + (" Ошибки: " + "; ".join(errors) if errors else ""))
+
+    def search_highcourts(self):
+        from .ui_highcourt import HighCourtDialog
+        from . import highcourt_search as HS
+        query = self.query.text().strip()
+        platform = "vsrf" if HS.number_matches("vsrf", query) else "ksrf" if HS.number_matches("ksrf", query) else None
+        # Для нового поиска выбор суда не закреплён: пользователь сам указывает нужный.
+        d = HighCourtDialog(self, fio=query if self.crit.currentData() == "name" and platform is None else "",
+                            number=query if platform else "")
+        if platform:
+            d.platform.setCurrentIndex(d.platform.findData(platform))
+        if not d.exec() or d.selected_card is None:
+            return
+        try:
+            pre = HS.prefill_for(self.db, d.selected_card, self.kind.currentData())
+        except sudrf.SudrfError as e:
+            QMessageBox.warning(self, "Карточка высшего суда", str(e))
+            return
+        self.add_requested.emit(pre)
 
     def _add_row(self, court, r):
         self.rows.append((court, r))
