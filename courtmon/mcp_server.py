@@ -88,6 +88,18 @@ def _find_case(db, args):
 from .monitor_base import case_folder as _case_folder, safe_name as _safe_name  # noqa: E402
 
 
+def _read_case_folder(case):
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        return _case_folder(case)
+    own=(case["folder"] if "folder" in case.keys() else "") or ""
+    if own and Path(own).is_dir():
+        return Path(own)
+    from .paths import cases_root
+    return cases_root()/_safe_name(case["client"] or "Без доверителя")/_safe_name(
+        case["number"] or case["uid"] or f"дело {case['id']}")
+
+
 def _text_of(path: Path):
     """Текст сохранённого документа (txt, html, pdf, docx)."""
     ext = path.suffix.lower()
@@ -168,7 +180,7 @@ def t_get_case(db, a):
                      "first_instance_number": c["fi_number"], "first_instance_court": c["fi_court"],
                      "last_checked": c["last_checked"], "check_error": c["check_error"]}))
     try:
-        d["folder"] = str(_case_folder(c))
+        d["folder"] = str(_read_case_folder(c))
     except Exception:  # noqa
         pass
     ev = db.events(c["id"])
@@ -256,7 +268,10 @@ def t_read_act(db, a):
     r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
     if r is None:
         raise ValueError("судебный акт не найден")
-    if r["saved_path"] and not Path(r["saved_path"]).exists():
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD and (not r["saved_path"] or not _inside_case_folders(db,Path(r["saved_path"]))):
+        raise ValueError("Акт не находится в разрешённой папке документов.")
+    if not LIC.COMMERCIAL_BUILD and r["saved_path"] and not Path(r["saved_path"]).exists():
         from . import inbox as IB             # файл перенесён внутри папки дела — найти по имени
         if IB.relocate_acts(db):
             r = db.conn.execute("SELECT * FROM acts WHERE id = ?", (int(a["act_id"]),)).fetchone()
@@ -268,9 +283,16 @@ def t_read_act(db, a):
 
 def t_case_files(db, a):
     c = _find_case(db, a)
-    root = _case_folder(c)
+    from . import license as LIC
+    root = _read_case_folder(c)
     files = []
-    for p in sorted(root.rglob("*")):
+    roots=_document_roots(db) if LIC.COMMERCIAL_BUILD else None
+    iterator=root.rglob("*") if LIC.COMMERCIAL_BUILD else sorted(root.rglob("*"))
+    for number,p in enumerate(iterator):
+        if LIC.COMMERCIAL_BUILD and (number>=5000 or len(files)>=500):
+            break
+        if LIC.COMMERCIAL_BUILD and not _inside_case_folders(db,p,roots):
+            continue
         if p.is_file() and len(files) < 500:
             st = p.stat()
             files.append({"path": str(p), "name": str(p.relative_to(root)), "size": st.st_size,
@@ -392,21 +414,41 @@ def _norm(p: Path) -> Path:
     return Path(os.path.normcase(str(p.resolve())))
 
 
-def _inside_case_folders(db, path: Path):
-    """Файл лежит в «Папке для дел» или в папке одного из дел (проверка по полному пути, а не по началу строки:
-    папка «Дела-2» не считается вложенной в «Дела»). Папка программы целиком не входит: там база с настройками
-    и профиль браузера со входом в Госуслуги; из неё доступна только папка файлов ГАС «Правосудие»."""
+def _document_roots(db):
     from .paths import app_dir, cases_root
-    roots = [cases_root(), app_dir() / "ГАС Правосудие"]     # ответы и файлы обращений ГАС «Правосудие»
+    roots=[cases_root(),app_dir()/"ГАС Правосудие"]
     for c in db.cases():
-        for fp in db.case_folder_paths(c["id"]):     # все папки дела (к делу можно привязать несколько)
+        for fp in db.case_folder_paths(c["id"]):
             if fp:
                 roots.append(Path(fp))
+    return [_norm(r) for r in roots if str(r).strip()]
+
+
+def _inside_case_folders(db, path: Path, roots=None):
+    """Файл лежит в разрешённых папках, проверенных по разрешённому реальному пути."""
+    from .paths import app_dir
+    roots=_document_roots(db) if roots is None else roots
     rp = _norm(path)
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        if rp.suffix.lower() not in {".pdf",".docx",".txt",".md",".rtf",".html",".htm"}:
+            return False
+        # The app root may itself be selected by error. Only its case and
+        # GAS document subfolders may be exposed, never settings/browser files.
+        from .product_scope import local_root
+        home=_norm(app_dir())
+        if _within(rp,_norm(local_root())):
+            return False
+        if _within(rp,home) and not any(_within(rp,home/name) for name in ("Дела","ГАС Правосудие")):
+            return False
+        forbidden={"cookies","login data","local state","preferences","web data",
+                   "credentials","tokens","secrets","passwords","config","settings"}
+        if any(part.lower() in forbidden for part in rp.parts) or rp.stem.lower() in forbidden:
+            return False
     if rp.suffix.lower() in _DENY_SUFFIXES or any(part.lower() in ("гас-браузер", "резервные копии")
                                                    for part in rp.parts):
         return False
-    return any(_within(rp, _norm(r)) for r in roots if str(r).strip())
+    return any(_within(rp,r) for r in roots)
 
 
 def t_read_file(db, a):
@@ -1253,12 +1295,27 @@ TOOLS = [
 HANDLERS = {name: fn for name, _d, _s2, fn, _ro in TOOLS}
 
 
+def _visible_tools(tools):
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        return tools
+    from .mcp_policy import CATALOG
+    return [t for t in tools if t[0] in CATALOG]
+
+
+def _tool_entry(tool):
+    name,desc,schema,_fn,ro=tool
+    if _commercial() and name in ("case_parties","list_changes"):
+        field="import_from_site" if name=="case_parties" else "technical"
+        schema={**schema,"properties":{k:v for k,v in schema.get("properties",{}).items() if k!=field}}
+        desc=("Сведения об участниках дела из локальной базы, без импорта." if name=="case_parties"
+              else "Журнал обычных изменений по делам, без технических записей.")
+    return {"name":name,"description":desc,"inputSchema":schema,
+            "annotations":{"readOnlyHint":ro,"destructiveHint":False,"openWorldHint":not ro}}
+
+
 def tools_list():
-    out = []
-    for name, desc, schema, _fn, ro in TOOLS:
-        out.append({"name": name, "description": desc, "inputSchema": schema,
-                    "annotations": {"readOnlyHint": ro, "destructiveHint": False, "openWorldHint": not ro}})
-    return out
+    return [_tool_entry(tool) for tool in _visible_tools(TOOLS)]
 
 
 # ---------------------------------------------------------------- протокол
@@ -1270,17 +1327,26 @@ class Server:
         self.handlers = {n: fn for n, _d, _s2, fn, _ro in tools}
 
     def tools_list(self):
-        return [{"name": n, "description": d, "inputSchema": sch,
-                 "annotations": {"readOnlyHint": ro, "destructiveHint": False, "openWorldHint": not ro}}
-                for n, d, sch, _fn, ro in self.tools]
+        return [_tool_entry(t) for t in _visible_tools(self.tools)]
 
 
 COURT = Server(SERVER_NAME, "Мониторинг судебных дел", INSTRUCTIONS, TOOLS)
 
 
+def _commercial():
+    from . import license as LIC
+    return LIC.COMMERCIAL_BUILD
+
+
+def _denied(mid,message):
+    return {"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":message}],"isError":True}}
+
+
 def handle(msg, db_factory=_db, srv=None):
     """Обработка одного сообщения JSON-RPC; возвращает ответ или None (для уведомлений)."""
     srv = srv or COURT
+    if not isinstance(msg,dict):
+        return {"jsonrpc":"2.0","id":None,"error":{"code":-32600,"message":"Некорректный запрос."}}
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if mid is None:
         return None                      # уведомления (notifications/initialized и др.) ответа не требуют
@@ -1291,7 +1357,9 @@ def handle(msg, db_factory=_db, srv=None):
                 "protocolVersion": params.get("protocolVersion") or PROTOCOL,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": srv.name, "title": srv.title, "version": __version__},
-                "instructions": srv.instructions}}
+                "instructions": ("Коммерческий MCP: только разрешённое пользователем чтение. "
+                                 "Изменения, произвольные API-вызовы и заполнение форм недоступны."
+                                 if _commercial() else srv.instructions)}}
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
@@ -1300,22 +1368,53 @@ def handle(msg, db_factory=_db, srv=None):
             return {"jsonrpc": "2.0", "id": mid, "result": {method.split("/")[0]: []}}
         if method == "tools/call":
             name = params.get("name")
-            fn = srv.handlers.get(name)
+            fn = srv.handlers.get(name) if isinstance(name,str) else None
             if fn is None:
-                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"неизвестный инструмент {name}"}}
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message":
+                        "неизвестный инструмент" if _commercial() else f"неизвестный инструмент {name}"}}
             try:
                 db = db_factory()
-                result = fn(db, params.get("arguments") or {})
+                # Общий вход для всех трёх MCP-коннекторов. Наличие процесса,
+                # ранее открытого окна или tools/list не даёт права вызвать инструмент.
+                from . import license as LIC
+                if LIC.COMMERCIAL_BUILD or hasattr(db, "get_setting"):
+                    try:
+                        allowed = LIC.background_allowed(db)
+                    except Exception:
+                        allowed = False
+                    if not allowed:
+                        return {"jsonrpc": "2.0", "id": mid, "result": {
+                            "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
+                            "isError": True}}
+                try:
+                    with LIC.paid_operation(db):
+                        args=params.get("arguments",{})
+                        if LIC.COMMERCIAL_BUILD:
+                            from . import mcp_policy as policy
+                            if not policy.allowed(db,name,args):
+                                return _denied(mid,"Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.")
+                            with policy.readonly(db):
+                                result=fn(db,args)
+                        else:
+                            result = fn(db, args or {})
+                except LIC.LicenseDenied:
+                    return {"jsonrpc": "2.0", "id": mid, "result": {
+                        "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
+                        "isError": True}}
                 text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
                                                                "isError": False}}
             except Exception as ex:  # noqa — ошибка инструмента сообщается модели, сервер продолжает работу
+                if _commercial():
+                    _log("MCP: ошибка разрешённого инструмента.")
+                    return _denied(mid,"Не удалось выполнить запрос MCP. Проверьте состояние программы.")
                 _log(f"{name}: {traceback.format_exc()}")
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"Ошибка: {ex}"}],
                                                                "isError": True}}
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"метод {method} не поддерживается"}}
     except Exception as ex:  # noqa
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(ex)}}
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603,
+                "message":"Некорректный запрос MCP." if _commercial() else str(ex)}}
 
 
 # Журнал сервера: у каждого коннектора свой файл (их одновременно запускает Claude Desktop), файл не держится
@@ -1570,7 +1669,11 @@ def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
         t0 = time.time()
         out = handle(msg, db_factory, srv)
         if msg.get("method") == "tools/call":
-            _log(f"{(msg.get('params') or {}).get('name')}: {time.time() - t0:.1f} с"
+            label=(msg.get('params') or {}).get('name')
+            if _commercial():
+                from .mcp_policy import CATALOG
+                label=label if isinstance(label,str) and label in CATALOG else "unknown"
+            _log(f"{label}: {time.time() - t0:.1f} с"
                  + (" (ошибка)" if out and (out.get("error") or (out.get("result") or {}).get("isError")) else ""))
         write(out)
 

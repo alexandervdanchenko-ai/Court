@@ -411,6 +411,11 @@ class WebServer:
     def apply(self, db=None):
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
         db = db or _db()
+        from . import license as LIC
+        if not LIC.background_allowed(db):
+            self.stop()
+            self.error = "Доступ заблокирован: проверьте лицензию."
+            return self.status()
         c = cfg(db)
         want = c["enabled"] and bool(c["password"].strip()) and c["tunnel"]
         self.stop(keep_tunnel=want)          # работающий туннель подхватывается снова — адрес не меняется
@@ -511,6 +516,12 @@ class WebServer:
         """Постоянный адрес на GitHub Pages: текущий адрес туннеля — в gist, страница создаётся при первом запуске."""
         from . import ghpages
         if not ghpages.token(db):
+            old = ghpages.pages_url(db)
+            if old or db.get_setting("web_pages_token", ""):
+                db.set_setting("web_pages_error", "Для GitHub Pages нужен отдельный токен; токены обновлений и Gist не используются.")
+                # Старый адрес остаётся в web_pages_url. Не рекламируем устаревший redirect как рабочий.
+                if old and db.get_setting("web_stable_url", "") == old and db.get_setting("web_pages_target", "") != url:
+                    db.set_setting("web_stable_url", "")
             return
         try:
             if db.get_setting("web_pages_target", "") != url and ghpages.update_target(db, url):
@@ -525,6 +536,11 @@ class WebServer:
                     self.tell_owner(db, "🌐 <b>Веб-версия: постоянный адрес</b>\n" + purl + "\n\nНа iPhone: откройте "
                                     "ссылку в Safari → «Поделиться» → «На экран „Домой“». Адрес больше не меняется; "
                                     "первые 1-2 минуты страница может ещё не открываться.")
+            # Восстановление ранее сохранённой страницы после задания отдельного токена.
+            purl = ghpages.pages_url(db)
+            if purl and db.get_setting("web_pages_target", "") == url and not db.get_setting("web_stable_url", ""):
+                db.set_setting("web_stable_url", purl)
+            db.set_setting("web_pages_error", "")
         except ghpages.PagesError as ex:
             db.set_setting("web_pages_error", str(ex))
             log(f"постоянный адрес (GitHub Pages): {ex}")
@@ -673,6 +689,16 @@ def _handler(server):
             db = _db()
             if not server.authed(db, self.headers.get("Cookie")):
                 return self._send(401, "Требуется вход", "text/plain; charset=utf-8")
+            from . import license as LIC
+            if not LIC.background_allowed(db):
+                return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
+            try:
+                with LIC.paid_operation(db):
+                    return self._protected_get(db, p, u)
+            except LIC.LicenseDenied:
+                return self._send(403, "Доступ заблокирован: проверьте лицензию.", "text/plain; charset=utf-8")
+
+        def _protected_get(self, db, p, u):
             q = parse_qs(u.query)
             if p == "/file":
                 return self._file(db, (q.get("p") or [""])[0], (q.get("dl") or [""])[0] == "1")
@@ -716,6 +742,9 @@ def _handler(server):
                 return self._json(413, {"error": str(ex)})
             db = _db()
             if p == "/login":
+                from . import license as LIC
+                if not LIC.background_allowed(db):
+                    return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
                 tok, err = server.check_login(db, data.get("password"))
                 if err:
                     time.sleep(1.0)
@@ -729,12 +758,18 @@ def _handler(server):
                 return self._json(404, {"error": "не найдено"})
             if not server.authed(db, self.headers.get("Cookie")):
                 return self._json(401, {"error": "auth"})
+            from . import license as LIC
+            if not LIC.background_allowed(db):
+                return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
             action = p[5:]
             fn = API.get(action)
             if fn is None:
                 return self._json(404, {"error": "неизвестное действие"})
             try:
-                return self._json(200, fn(server, db, data or {}))
+                with LIC.paid_operation(db):
+                    return self._json(200, fn(server, db, data or {}))
+            except LIC.LicenseDenied:
+                return self._json(403, {"error": "Доступ заблокирован: проверьте лицензию."})
             except (ValueError, KeyError) as ex:
                 return self._json(400, {"error": str(ex).strip("'")})
             except Exception as ex:  # noqa

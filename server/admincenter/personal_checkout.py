@@ -1,0 +1,173 @@
+"""Hosted checkout for authenticated personal accounts.
+
+The browser supplies only an idempotency ID and explicit payment-method consent.
+No payment secrets, raw license keys, firm IDs or provider credentials leave the server.
+"""
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+import requests
+from flask import jsonify, request
+
+from .storage import Storage, CheckoutRateLimit, CheckoutPending
+from .web_auth import authenticated_token
+from .reconciliation import reconcile_known_order
+from .yookassa import YooKassaFetchError
+
+
+def _https_url(value):
+    if not isinstance(value, str) or not value or any(ord(c) < 33 for c in value) or "\\" in value:
+        raise ValueError("Invalid HTTPS URL")
+    u = urlsplit(value)
+    if u.scheme != "https" or not u.hostname or u.username or u.password or u.fragment:
+        raise ValueError("Invalid HTTPS URL")
+    if u.port not in (None, 443):
+        raise ValueError("Invalid HTTPS port")
+    return u
+
+
+def register_personal_checkout(app, service, payment_details):
+    def account():
+        return service.session(authenticated_token())
+
+    def fail(message, code):
+        return jsonify({"error": message}), code
+
+    @app.post("/api/account/checkout")
+    def personal_checkout():
+        owner = account()
+        if not owner:
+            return fail("Требуется вход.", 401)
+        request.max_content_length = 4096
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) - {"order_id", "save_payment_method"}:
+            return fail("Некорректный запрос заказа.", 400)
+        save_method = data.get("save_payment_method", False)
+        if type(save_method) is not bool:
+            return fail("Некорректное согласие на сохранение способа оплаты.", 400)
+        try:
+            order_id = str(uuid.UUID(data.get("order_id")))
+            if order_id != data.get("order_id") or uuid.UUID(order_id).version != 4:
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError):
+            return fail("Некорректный номер заказа.", 400)
+        st = service.st
+        firm = st.firm(owner["firm_id"])
+        shop_id = os.environ.get("YOOKASSA_SHOP_ID", "")
+        secret = os.environ.get("YOOKASSA_SECRET_KEY", "")
+        base = app.config["PUBLIC_BASE_URL"]
+        try:
+            u = _https_url(base)
+            if u.query or u.path not in ("", "/"):
+                raise ValueError()
+        except ValueError:
+            return fail("Оплата временно недоступна.", 503)
+        if not shop_id or not secret:
+            return fail("Оплата временно недоступна.", 503)
+        try:
+            order = st.payment_order(order_id)
+            if order:
+                if order["firm_id"] != owner["firm_id"] or order["shop_id"] != shop_id or order["mode"] != "manual":
+                    return fail("Заказ недоступен.", 409)
+                if bool(order["save_method"]) != save_method:
+                    return fail("Условия заказа уже зафиксированы.", 409)
+                if order["refunded_amount"] != "0.00" or order["provider_status"] == "canceled":
+                    return jsonify(order_view(order))
+                if order["credited_until"]:
+                    return jsonify({"order_id": order_id, "state": "credited"})
+                if datetime.now(timezone.utc).replace(tzinfo=None) - Storage._parse(order["created_at"]) >= timedelta(hours=23):
+                    return fail("Требуется сверка прежнего платежа.", 409)
+            else:
+                details = payment_details(firm)
+                if not details["payment_available"]:
+                    return fail("Оплата временно недоступна.", 503)
+                order = st.create_payment_order(order_id, firm["id"], shop_id, details["price"],
+                                                details["period_days"], save_method=save_method, personal_limit=True,
+                                                browser_single_pending="Authorization" not in request.headers)
+            # Ограничиваем и повторный запрос к провайдеру с тем же заказом.
+            if not service._reserve("checkout:account:" + str(owner["id"]), 12):
+                return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
+            payload = {
+                "amount": {"value": order["amount"], "currency": order["currency"]},
+                "confirmation": {"type": "redirect", "return_url": base + "/account/payment-return"},
+                "capture": True,
+                "description": "CourtMonitor: личная подписка",
+                "metadata": {"firm_id": str(order["firm_id"]), "order_id": order_id},
+            }
+            if save_method:
+                payload["save_payment_method"] = True
+            payment = app.config["YOOKASSA_CREATE"](payload, shop_id, secret, order_id)
+            order = st.apply_order_payment(order_id, shop_id, payment)
+            if order["credited_until"]:
+                return jsonify({"order_id": order_id, "state": "credited"})
+            confirmation = payment.get("confirmation")
+            target = confirmation.get("confirmation_url") if isinstance(confirmation, dict) else None
+            if _https_url(target).hostname not in ("yookassa.ru", "yoomoney.ru"):
+                raise ValueError("Untrusted checkout host")
+        except CheckoutPending:
+            return fail("Сначала завершите прежний платёж. Обновите кабинет.", 409)
+        except CheckoutRateLimit:
+            return jsonify({"error": "Слишком много новых заказов. Повторите позже."}), 429, {"Retry-After": "3600"}
+        except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
+            return fail("Не удалось создать платёж. Повторите с тем же заказом.", 502)
+        return jsonify({"order_id": order_id, "state": "pending", "confirmation_url": target})
+
+    @app.get("/api/account/checkout/<order_id>")
+    def personal_checkout_status(order_id):
+        owner = account()
+        if not owner:
+            return fail("Требуется вход.", 401)
+        order = service.st.payment_order(order_id)
+        if not order or order["firm_id"] != owner["firm_id"] or order["mode"] != "manual":
+            return fail("Заказ недоступен.", 404)
+        return jsonify(order_view(order))
+
+    def order_view(order):
+        state = ("refunded" if order["refunded_amount"] != "0.00" else
+                 "credited" if order["credited_until"] else
+                 "canceled" if order["provider_status"] == "canceled" else "pending")
+        return {"order_id": order["order_id"], "state": state, "amount": order["amount"],
+                "created_at": order["created_at"], "save_payment_method": bool(order["save_method"]), "mode": order["mode"],
+                "currency": order["currency"], "period_days": order["period_days"],
+                "refunded_amount": order["refunded_amount"]}
+
+    @app.get("/api/account/orders")
+    def orders():
+        owner = account()
+        if not owner:
+            return fail("Требуется вход.", 401)
+        # Always include unresolved manual orders first, even if older than history.
+        rows = service.st.conn.execute(
+            "SELECT * FROM payment_orders WHERE firm_id=? "
+            "ORDER BY CASE WHEN mode='manual' AND credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
+            "AND refunded_amount='0.00' THEN 0 ELSE 1 END, created_at DESC LIMIT 50",
+            (owner["firm_id"],)).fetchall()
+        return jsonify({"orders": [order_view(row) for row in rows]})
+
+    @app.post("/api/account/checkout/<order_id>/reconcile")
+    def personal_checkout_reconcile(order_id):
+        owner = account()
+        if not owner:
+            return fail("Требуется вход.", 401)
+        order = service.st.payment_order(order_id)
+        if not order or order["firm_id"] != owner["firm_id"] or order["mode"] != "manual":
+            return fail("Заказ недоступен.", 404)
+        if not service._reserve("reconcile:account:" + str(owner["id"]), 6):
+            return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
+        try:
+            observed = reconcile_known_order(service.st, order, app.config["YOOKASSA_FETCH"])
+        except (YooKassaFetchError, requests.RequestException, ValueError, TypeError):
+            return fail("Не удалось сверить платёж. Повторите позже или обратитесь в поддержку.", 502)
+        return jsonify(order_view(observed))
+
+    @app.get("/account/payment-return")
+    def personal_payment_return():
+        # Return from hosted checkout is never proof of payment.
+        return ('<!doctype html><html lang="ru"><meta charset="utf-8"><title>CourtMonitor</title>'
+                '<p>Вернитесь в личный кабинет CourtMonitor, чтобы сверить статус оплаты.</p>'
+                '<a href="/account">Открыть личный кабинет</a></html>', 200,
+                {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+                 "Referrer-Policy": "no-referrer", "Content-Security-Policy":
+                 "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})

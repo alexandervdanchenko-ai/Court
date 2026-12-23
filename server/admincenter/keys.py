@@ -1,11 +1,8 @@
 """Ключи подписи лицензий (Ed25519) и подпись.
 
 Закрытый ключ сервера подписывает лицензии; программа-клиент проверяет подпись встроенным открытым ключом.
-Порядок поиска закрытого ключа:
-  1) переменная окружения LICENSE_PRIVATE_KEY - путь к PEM закрытого ключа (рабочий режим на сервере);
-  2) файл server/keys/ed25519_private.pem, если он есть (рабочий режим);
-  3) файл server/keys/dev_ed25519_private.pem - ключ ДЛЯ РАЗРАБОТКИ И ТЕСТОВ (в поставке; на бой заменить).
-
+Режим production требует явно заданный LICENSE_PRIVATE_KEY, отдельный от открытого ключа разработки.
+Development допускает тестовый ключ только если рабочий путь не был задан.
 ВАЖНО (безопасность): рабочий закрытый ключ создаётся на сервере и НИКОГДА не попадает в репозиторий. См. README.
 """
 import base64
@@ -16,19 +13,58 @@ from pathlib import Path
 KEYS_DIR = Path(__file__).resolve().parent.parent / "keys"
 
 
+DEV_PUBLIC_PEM = b"""-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAuwKJ5BU1a9hnita4P+IgOKi4bltdK/MSVPZ9c+m53/0=
+-----END PUBLIC KEY-----
+"""
+
+
+def production_mode():
+    mode = os.environ.get("COURTMON_LICENSE_MODE", "development").strip().lower()
+    if mode not in ("development", "production"):
+        raise RuntimeError("Некорректный COURTMON_LICENSE_MODE.")
+    return mode == "production"
+
+
 def _private_key_pem() -> bytes:
+    production = production_mode()
     env = os.environ.get("LICENSE_PRIVATE_KEY")
-    if env and Path(env).exists():
-        return Path(env).read_bytes()
-    prod = KEYS_DIR / "ed25519_private.pem"
-    if prod.exists():
-        return prod.read_bytes()
-    return (KEYS_DIR / "dev_ed25519_private.pem").read_bytes()
+    if production and not env:
+        raise RuntimeError("В production требуется явный LICENSE_PRIVATE_KEY.")
+    if env:
+        path = Path(env)
+    else:
+        prod = KEYS_DIR / "ed25519_private.pem"
+        path = prod if prod.exists() else KEYS_DIR / "dev_ed25519_private.pem"
+    try:
+        # Не откатываемся на dev-ключ при ошибке пути или чтения.
+        if production and os.name == "posix" and path.stat().st_mode & 0o077:
+            raise RuntimeError("Закрытый ключ production должен быть доступен только владельцу.")
+        return path.read_bytes()
+    except OSError:
+        raise RuntimeError("Не удалось прочитать настроенный закрытый ключ лицензий.") from None
 
 
 def load_private():
     from cryptography.hazmat.primitives import serialization
-    return serialization.load_pem_private_key(_private_key_pem(), password=None)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    try:
+        key = serialization.load_pem_private_key(_private_key_pem(), password=None)
+    except (TypeError, ValueError):
+        raise RuntimeError("Настроенный закрытый ключ не является читаемым PEM Ed25519.") from None
+    if not isinstance(key, Ed25519PrivateKey):
+        raise RuntimeError("Для лицензий необходим закрытый ключ Ed25519.")
+    if production_mode():
+        pub = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                           serialization.PublicFormat.SubjectPublicKeyInfo)
+        if pub == DEV_PUBLIC_PEM:
+            raise RuntimeError("Известный ключ разработки запрещён в production.")
+    return key
+
+
+def validate_startup():
+    """Проверить ключ до открытия БД/приёма HTTP, а не при первом запросе."""
+    load_private()
 
 
 def public_pem() -> bytes:

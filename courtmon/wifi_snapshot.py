@@ -36,6 +36,9 @@ class LocalSnapshot:
 
 
 def enabled(db):
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return False
     return ((db.get_setting("sync_channel", "") or "").strip().lower() in ("auto", "wifi")
             and (db.get_setting("wifi_enabled", "0") or "0") == "1")
 

@@ -1,0 +1,193 @@
+"""Synthetic update transaction, trusted history, rollback and old pointer survival."""
+import shutil
+
+import pytest
+
+from courtmon import commercial_install as install, commercial_package as package
+from courtmon import layout, product_scope as scope, signed_updates as signed
+from test_commercial_package import key,make
+
+
+@pytest.fixture
+def initial(tmp_path,key,monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path/"local"))
+    root=scope.local_root()
+    vid=layout.vid_for("0.70.0",41)
+    vdir=root/layout.VERSIONS/vid
+    vdir.mkdir(parents=True)
+    (root/layout.LAUNCHER_NAME).write_bytes(b"MZ stable launcher")
+    exe=layout.exe_name(vid)
+    (vdir/exe).write_bytes(b"MZ initial")
+    layout.make_manifest(vdir,"0.70.0",41,exe,db_schema=10,db_min_reader=9)
+    layout.write_pointer(root,vid)
+    personal=root.parent/"CourtMonitor"
+    personal.mkdir()
+    (personal/"sentinel").write_text("unchanged")
+    return root,vid
+
+
+def staged(tmp_path,key,build):
+    path,raw,vid=make(tmp_path,key,build=build)
+    target=signed.staging_dir()/(vid+".zip")
+    shutil.copyfile(path,target)
+    signed._sidecar(target).write_bytes(raw)
+    return target,vid
+
+
+def ok(*_):
+    return None
+
+
+def test_atomic_activation_failed_check_retry_and_rollback(tmp_path,key,initial):
+    root,old=initial
+    first,v42=staged(tmp_path,key,42)
+    assert layout.read_pointer(root)==old
+    def fail(directory,manifest):
+        assert layout.read_pointer(root)==old
+        assert manifest["channel"]==signed.CHANNEL
+        return "backup failed"
+    with pytest.raises(install.InstallError):
+        install.activate(first,root,old,41,[fail])
+    assert layout.read_pointer(root)==old
+    assert install.activate(first,root,old,41,[ok])==v42
+    assert layout.read_pointer(root)==v42 and layout.read_pointer(root,layout.PREVIOUS)==old
+    assert (root/layout.LAUNCHER_NAME).read_bytes()==b"MZ stable launcher"
+    assert (root.parent/"CourtMonitor"/"sentinel").read_text()=="unchanged"
+    assert (root/install.HISTORY/v42/"package.zip").is_file()
+    # Initial setup has no independently signed archive here: do not fall back.
+    with pytest.raises(install.InstallError):
+        install.rollback(root,[ok])
+    assert layout.read_pointer(root)==v42
+    second,v43=staged(tmp_path,key,43)
+    assert install.activate(second,root,v42,42,[ok])==v43
+    assert install.rollback(root,[ok])==(v43,v42)
+    assert layout.read_pointer(root)==v42 and v43 in layout.read_rejected(root)
+    with pytest.raises(install.InstallError):
+        install.activate(second,root,v42,42,[ok])
+    assert layout.read_pointer(root)==v42
+
+
+def test_reject_tampered_prior_and_wrong_root(tmp_path,key,initial):
+    root,old=initial
+    first,v42=staged(tmp_path,key,42)
+    second,v43=staged(tmp_path,key,43)
+    with pytest.raises(install.InstallError):
+        install.activate(first,root.parent/"CourtMonitor",old,41,[ok])
+    install.activate(first,root,old,41,[ok])
+    install.activate(second,root,v42,42,[ok])
+    (root/layout.VERSIONS/v42/"_internal"/"example.dll").write_bytes(b"evil")
+    with pytest.raises(package.PackageError):
+        install.rollback(root,[ok])
+    assert layout.read_pointer(root)==v43
+
+
+def test_concurrent_lock_and_stale_current(tmp_path,key,initial):
+    root,old=initial
+    first,v42=staged(tmp_path,key,42)
+    (root/install.LOCK).write_text("in progress")
+    with pytest.raises(install.InstallError):
+        install.activate(first,root,old,41,[ok])
+    (root/install.LOCK).unlink()
+    with pytest.raises(install.InstallError):
+        install.activate(first,root,"0.70.0-b40",40,[ok])
+    assert layout.read_pointer(root)==old
+    with pytest.raises(install.InstallError):
+        install.activate(first,root,old,41,[])
+    assert layout.read_pointer(root)==old
+
+
+def test_updater_uses_signed_activation_only_isolated(tmp_path,key,initial,monkeypatch):
+    from courtmon import updater, __dict__ as package_dict
+    root,old=initial
+    first,v42=staged(tmp_path,key,42)
+    monkeypatch.setitem(package_dict,"__version__","0.70.0")
+    monkeypatch.setattr(updater,"current_build",lambda:41)
+    monkeypatch.setattr(updater,"is_frozen",lambda:True)
+    monkeypatch.setattr(updater,"versioned",lambda:True)
+    monkeypatch.setattr(layout,"version_root",lambda:root)
+    monkeypatch.setattr(layout,"version_dir",lambda:root/layout.VERSIONS/old)
+    monkeypatch.setattr(updater,"commercial_db_schema_check",ok)
+    monkeypatch.setattr(updater,"backup_before_switch",ok)
+    assert updater.install_and_restart(first,launch=False)==v42
+    assert layout.read_pointer(root)==v42
+    # The still-running old process cannot switch again.
+    with pytest.raises(updater.UpdateError):
+        updater.install_and_restart(first,launch=False)
+
+
+def test_last_check_before_launch(tmp_path,key,initial):
+    root,old=initial
+    first,v42=staged(tmp_path,key,42)
+    install.activate(first,root,old,41,[ok])
+    assert install.verify_active_history(root)==v42
+    (root/layout.VERSIONS/v42/"_internal"/"new.dll").write_bytes(b"evil")
+    with pytest.raises(package.PackageError):
+        install.verify_active_history(root)
+
+
+def test_commercial_db_check_fails_closed(tmp_path,monkeypatch):
+    from courtmon import updater,paths
+    p=tmp_path/"broken.db"
+    p.write_bytes(b"not a sqlite database")
+    monkeypatch.setattr(paths,"db_path",lambda:p)
+    assert updater.commercial_db_schema_check(None,{"db_schema":10})
+    p.unlink()
+    assert updater.commercial_db_schema_check(None,{"db_schema":10}) is None
+
+
+def setup_fixture(tmp_path,key,monkeypatch,expired=False):
+    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path/"local"))
+    root=scope.local_root()
+    (root/layout.VERSIONS).mkdir(parents=True)
+    path,raw,vid=make(tmp_path,key,build=41,expired=expired)
+    folder=root/install.HISTORY
+    folder.mkdir()
+    staging=folder/(".setup-"+vid)
+    staging.mkdir()
+    shutil.copyfile(path,staging/"package.zip")
+    (staging/"manifest.json").write_bytes(raw)
+    pkg=package.verify_archive(path,raw,0,root/layout.VERSIONS/vid,historical=True)
+    assert pkg.vid==vid
+    shutil.copyfile(root/layout.VERSIONS/vid/layout.LAUNCHER_IN_VERSION,root/layout.LAUNCHER_NAME)
+    return root,vid,staging
+
+
+@pytest.mark.parametrize("expired",[False,True])
+def test_first_signed_setup_and_rollback(tmp_path,key,monkeypatch,expired):
+    root,vid,staging=setup_fixture(tmp_path,key,monkeypatch,expired)
+    assert not (root/layout.POINTER).exists()
+    assert install.seed_initial(root,vid,41)==vid
+    assert not staging.exists()
+    assert install.verify_active_history(root)==vid
+    with pytest.raises(install.InstallError):
+        install.seed_initial(root,vid,41)
+    target,v42=staged(tmp_path,key,42)
+    assert install.activate(target,root,vid,41,[ok])==v42
+    assert install.rollback(root,[ok])==(v42,vid)
+    assert install.verify_active_history(root)==vid
+
+
+@pytest.mark.parametrize("tamper",["archive","manifest","launcher","installed","wrong_build","existing_pointer","history"])
+def test_first_setup_refuses_invalid_material(tmp_path,key,monkeypatch,tamper):
+    root,vid,staging=setup_fixture(tmp_path,key,monkeypatch)
+    expected=41
+    if tamper=="archive":
+        (staging/"package.zip").write_bytes(b"tamper")
+    elif tamper=="manifest":
+        (staging/"manifest.json").write_bytes(b"{}")
+    elif tamper=="launcher":
+        (root/layout.LAUNCHER_NAME).write_bytes(b"evil")
+    elif tamper=="installed":
+        (root/layout.VERSIONS/vid/layout.exe_name(vid)).write_bytes(b"bad")
+    elif tamper=="wrong_build":
+        expected=42
+    elif tamper=="existing_pointer":
+        (root/layout.POINTER).write_text("do not overwrite")
+    else:
+        (root/install.HISTORY/vid).mkdir()
+    with pytest.raises((install.InstallError,package.PackageError,signed.SignedUpdateError)):
+        install.seed_initial(root,vid,expected)
+    if tamper=="existing_pointer":
+        assert (root/layout.POINTER).read_text()=="do not overwrite"
+    else:
+        assert not (root/layout.POINTER).exists()

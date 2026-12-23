@@ -181,3 +181,30 @@ def test_delete_deadline_calendar_and_parallel(tmp_path, monkeypatch):
     M.serve(fin, fout, factory, parallel=True)
     got = sorted(json.loads(x)["id"] for x in fout.getvalue().decode().splitlines())
     assert got == [1, 2, 3, 4, 5, 6]
+
+
+def test_mcp_license_denies_all_tool_calls_when_commercial_locked(tmp_path, monkeypatch):
+    from courtmon import license as LIC
+    from courtmon import mcp_consultant as MC
+    db, a, _ = _db(tmp_path, monkeypatch)
+    monkeypatch.setattr(LIC, "COMMERCIAL_BUILD", True)
+    db.set_setting(LIC.SETTING_ENABLED, "0")
+    for srv in (M.COURT, MC.CONSULTANT, MC.FLASH):
+        name = next(iter(srv.handlers))
+        def unexpected(*_a):
+            raise AssertionError("locked tool handler must not run")
+        monkeypatch.setitem(srv.handlers, name, unexpected)
+        response = M.handle({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                             "params": {"name": name, "arguments": {}}}, lambda: db, srv)
+        assert response["result"]["isError"]
+        assert "Доступ заблокирован" in response["result"]["content"][0]["text"]
+
+
+def test_mcp_license_rechecks_after_prior_success(tmp_path, monkeypatch):
+    from courtmon import license as LIC
+    db, a, _ = _db(tmp_path, monkeypatch)
+    assert not _call(db, "list_cases")[1]
+    db.set_setting(LIC.SETTING_ENABLED, "1")
+    reply, err = _call(db, "list_cases")
+    assert err and "Доступ заблокирован" in reply
+    assert db.case(a) is not None

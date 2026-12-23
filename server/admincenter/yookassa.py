@@ -1,4 +1,4 @@
-"""Минимальный адаптер API ЮKassa: создание платежа и проверка входящих уведомлений."""
+"""API ЮKassa: credentials только в HTTPS запросах к фиксированному origin."""
 from urllib.parse import quote
 
 import requests
@@ -10,34 +10,31 @@ class YooKassaFetchError(Exception):
     """Ошибка обращения к API или некорректный ответ ЮKassa."""
 
 
-def fetch_payment(payment_id, shop_id, secret_key):
-    """Получить платёж по API; Basic-авторизация не даёт доверять непроверенному телу webhook."""
-    url = f"{API_URL}/{quote(str(payment_id), safe='')}"
+def _request(method, url, shop_id, secret_key, **kwargs):
     try:
-        response = requests.get(url, auth=(shop_id, secret_key), timeout=12)
-        response.raise_for_status()
-        payment = response.json()
+        # Не принимать прокси / .netrc из окружения и не следовать даже
+        # same-origin redirect: тело заказа и credential живут только здесь.
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.request(method, url, auth=(shop_id, secret_key),
+                                       timeout=12, allow_redirects=False, **kwargs)
+            if 300 <= response.status_code < 400:
+                raise YooKassaFetchError("Переадресация API ЮKassa запрещена.")
+            response.raise_for_status()
+            payment = response.json()
     except (requests.RequestException, ValueError) as exc:
-        raise YooKassaFetchError("Не удалось получить платёж из API ЮKassa.") from exc
+        raise YooKassaFetchError("Не удалось получить подтверждение от API ЮKassa.") from exc
     if not isinstance(payment, dict):
         raise YooKassaFetchError("API ЮKassa вернул некорректный платёж.")
     return payment
 
 
+def fetch_payment(payment_id, shop_id, secret_key):
+    """Получить платёж по API; не доверять непроверенному телу webhook."""
+    return _request("GET", f"{API_URL}/{quote(str(payment_id), safe='')}", shop_id, secret_key)
+
+
 def create_payment(payment_data, shop_id, secret_key, idempotence_key):
-    """Создать платёж; секреты передаются только в Basic-авторизации, ключ задаёт одну попытку."""
-    try:
-        response = requests.post(
-            API_URL,
-            json=payment_data,
-            auth=(shop_id, secret_key),
-            headers={"Idempotence-Key": idempotence_key},
-            timeout=12,
-        )
-        response.raise_for_status()
-        payment = response.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise YooKassaFetchError("Не удалось создать платёж в API ЮKassa.") from exc
-    if not isinstance(payment, dict):
-        raise YooKassaFetchError("API ЮKassa вернул некорректный ответ на создание платежа.")
-    return payment
+    """Создать платёж; ключ задаёт одну идемпотентную попытку."""
+    return _request("POST", API_URL, shop_id, secret_key,
+                    json=payment_data, headers={"Idempotence-Key": idempotence_key})

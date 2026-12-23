@@ -22,9 +22,26 @@
 ; Параметры сборки: ISCC /DMyAppVersion=<версия> /DMyAppVid=<vid> /DMyAppVersionDir=<папка версии> installer\CourtMonitor.iss
 ; Папку версии и запускатель готовит tools/packaging/make_package.py (build.yml).
 
-#define MyAppName "Мониторинг судебных дел"
+#ifdef CommercialBuild
+  #define MyAppName "Мониторинг судебных дел (Commercial)"
+  #define MyAppUserModelID "Danchenko.CourtMonitor.Commercial"
+  #define MyAppRoot "CourtMonitor-commercial"
+  #define MyRunValue "CourtMonitorCommercial"
+  #define MySetupName "CourtMonitorCommercialSetup"
+  #ifndef MyTrustedPackage
+    #error Commercial setup requires a vendor-signed ZIP (MyTrustedPackage)
+  #endif
+  #ifndef MyTrustedManifest
+    #error Commercial setup requires a vendor-signed envelope (MyTrustedManifest)
+  #endif
+#else
+  #define MyAppName "Мониторинг судебных дел"
+  #define MyAppUserModelID "Danchenko.CourtMonitor"
+  #define MyAppRoot "CourtMonitor"
+  #define MyRunValue "CourtMonitor"
+  #define MySetupName "CourtMonitorSetup"
+#endif
 #define MyAppExeName "CourtMonitor.exe"
-#define MyAppUserModelID "Danchenko.CourtMonitor"
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
@@ -36,7 +53,12 @@
 #endif
 
 [Setup]
+#ifdef CommercialBuild
+AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMONCOMM01}}
+SetupMutex=CourtMonitorCommercialInitialSetup
+#else
 AppId={{B7E3B2B4-7B4E-4C2E-9E3B-COURTMON54000}}
+#endif
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher=Агентство «Данченко и Партнеры»
@@ -50,7 +72,7 @@ VersionInfoDescription=Установка программы «Монитори�
 VersionInfoProductName=CourtMonitor - Мониторинг судебных дел
 ; только папка пользователя: без прав администратора и без выбора папки (прежняя установка в
 ; %LOCALAPPDATA%\Programs\CourtMonitor не используется повторно - UsePreviousAppDir=no)
-DefaultDirName={localappdata}\CourtMonitor
+DefaultDirName={localappdata}\{#MyAppRoot}
 UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -60,7 +82,7 @@ PrivilegesRequired=lowest
 CloseApplications=no
 RestartApplications=no
 OutputDir=..\installer_out
-OutputBaseFilename=CourtMonitorSetup
+OutputBaseFilename={#MySetupName}
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
@@ -79,6 +101,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#MyAppVersionDir}\launcher\CourtMonitor.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}.new"; Flags: ignoreversion
 Source: "{#MyAppVersionDir}\*"; DestDir: "{app}\versions\.setup-{#MyAppVid}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef CommercialBuild
+Source: "{#MyTrustedPackage}"; DestDir: "{app}\trusted-packages\.setup-{#MyAppVid}"; DestName: "package.zip"; Flags: ignoreversion
+Source: "{#MyTrustedManifest}"; DestDir: "{app}\trusted-packages\.setup-{#MyAppVid}"; DestName: "manifest.json"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelID}"
@@ -97,6 +123,10 @@ Type: files; Name: "{app}\{#MyAppExeName}"
 Type: filesandordirs; Name: "{app}\versions"
 Type: files; Name: "{app}\current"
 Type: files; Name: "{app}\previous"
+#ifdef CommercialBuild
+Type: filesandordirs; Name: "{app}\trusted-packages"
+Type: files; Name: "{app}\rejected"
+#endif
 Type: files; Name: "{app}\current.tmp-*"
 Type: files; Name: "{app}\previous.tmp-*"
 Type: files; Name: "{app}\launcher.log"
@@ -164,6 +194,11 @@ begin
   Result := True;
   if DirExists(Final) then
   begin
+#ifdef CommercialBuild
+    { Не используем ранее существующую папку только по совпадению manifest.json. }
+    Result := False;
+    Exit;
+#else
     if SameFileText(Staged + '\manifest.json', Final + '\manifest.json') and
        FileExists(Final + '\CourtMonitor-{#MyAppVid}.exe') then
     begin
@@ -177,6 +212,7 @@ begin
       Exit;
     end;
     DelTree(Trash, True, True, True);
+#endif
   end;
   Result := RenameFile(Staged, Final);
 end;
@@ -219,9 +255,9 @@ procedure RetargetAutostart();
 var
   Value: String;
 begin
-  if RegQueryStringValue(HKCU, RUN_KEY, 'CourtMonitor', Value) and (not InApp(Value)) and
+  if RegQueryStringValue(HKCU, RUN_KEY, '{#MyRunValue}', Value) and (not InApp(Value)) and
      (Pos('courtmonitor', Lowercase(Value)) > 0) then
-    RegWriteStringValue(HKCU, RUN_KEY, 'CourtMonitor', '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" --minimized');
+    RegWriteStringValue(HKCU, RUN_KEY, '{#MyRunValue}', '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" --minimized');
 end;
 
 { Ярлык на рабочем столе от прежнего установщика (то же имя) - на запускатель. }
@@ -238,6 +274,30 @@ begin
   end;
 end;
 
+#ifdef CommercialBuild
+function CommercialFileAttributes(lpFileName: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Attr: Cardinal;
+begin
+  Result := '';
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\{#MyAppRoot}')) <> 0 then
+    Result := 'Коммерческая версия устанавливается только в собственный каталог CourtMonitor-commercial.'
+  else begin
+    Attr := CommercialFileAttributes(ExpandConstant('{app}'));
+    if (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0) then
+      Result := 'Каталог коммерческой версии не должен быть ссылкой или точкой соединения.'
+    else if (CommercialFileAttributes(ExpandConstant('{app}\current')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\previous')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\CourtMonitor.exe')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\versions')) <> $FFFFFFFF) or
+            (CommercialFileAttributes(ExpandConstant('{app}\trusted-packages')) <> $FFFFFFFF) then
+      Result := 'Установщик предназначен только для первой установки. Для обновлений используйте подписанный канал.';
+  end;
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Cur: AnsiString;
@@ -249,13 +309,33 @@ begin
     { сначала папка версии и запускатель; указатель - последним: при сбое прежняя установка остаётся рабочей }
     if not PlaceVersion() then
     begin
+#ifdef CommercialBuild
+      RaiseException('Не удалось разместить первую коммерческую сборку.');
+#else
       MsgBox('Не удалось разместить папку версии {#MyAppVid}: она занята работающей программой. ' +
              'Закройте программу и повторите установку.', mbError, MB_OK);
       Exit;
+#endif
     end;
     if not PlaceLauncher() then
+    begin
+#ifdef CommercialBuild
+      RaiseException('Не удалось разместить коммерческий запускатель.');
+#else
       MsgBox('Не удалось заменить запускатель (' + ExpandConstant('{app}\{#MyAppExeName}') + '); ' +
              'прежний оставлен на месте.', mbError, MB_OK);
+#endif
+    end;
+#ifdef CommercialBuild
+    { Запускаем проверку непосредственно из доверенного установщика (не по current).
+      При несовпадении архива, файлов либо ключа указатель не создаётся. }
+    if not Exec(ExpandConstant('{app}\versions\{#MyAppVid}\CourtMonitor-{#MyAppVid}.exe'),
+                '--verify-commercial-setup', ExpandConstant('{app}'), SW_HIDE,
+                ewWaitUntilTerminated, ResultCode) then
+      RaiseException('Не удалось запустить проверку подписанной первой сборки.');
+    if (ResultCode <> 0) or not FileExists(ExpandConstant('{app}\current')) then
+      RaiseException('Подписанный архив первой сборки не подтверждён.');
+#else
     if LoadStringFromFile(ExpandConstant('{app}\current'), Cur) then
     begin
       CurText := Trim(String(Cur));
@@ -263,9 +343,12 @@ begin
         WritePointer('previous', CurText);
     end;
     if not WritePointer('current', PointerText('{#MyAppVid}')) then
+    begin
       MsgBox('Не удалось записать указатель активной версии (' + ExpandConstant('{app}\current') + ').',
              mbError, MB_OK);
+    end;
     RetargetAutostart();
+#endif
     RetargetDesktopIcon();
     { записи Claude Desktop прежней установки - на запускатель (только существующие; courtmon/claude_desktop.retarget).
       Здесь, а не в [Run]: записи [Run] выполняются до ssPostInstall, когда нового запускателя ещё нет на месте. }
@@ -280,6 +363,6 @@ var
   Value: String;
 begin
   { свой автозапуск (указывает на этот запускатель) снимается; чужой остаётся }
-  if (CurUninstallStep = usUninstall) and RegQueryStringValue(HKCU, RUN_KEY, 'CourtMonitor', Value) and InApp(Value) then
-    RegDeleteValue(HKCU, RUN_KEY, 'CourtMonitor');
+  if (CurUninstallStep = usUninstall) and RegQueryStringValue(HKCU, RUN_KEY, '{#MyRunValue}', Value) and InApp(Value) then
+    RegDeleteValue(HKCU, RUN_KEY, '{#MyRunValue}');
 end;

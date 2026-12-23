@@ -1239,6 +1239,14 @@ class CasesTab(QWidget):
         cid = self.current_id()
         if cid is None:
             QMessageBox.information(self, "Анализ дела", "Выберите дело в списке."); return
+        from . import ai_policy
+        if ai_policy.commercial():
+            from .ui_ai import AIDialog
+            w = show_window(AIDialog(self.db, cid, self), key=("ai", cid))
+            w.task_text.setPlainText("Подготовь проект сводки по делу на основании выбранных материалов. "
+                                     "Выдели хронологию, позиции сторон, сроки и план к заседанию. "
+                                     "Не выдумывай отсутствующие сведения. Сохранение и изменения выполнит пользователь.")
+            return
         c = self.db.case(cid)
         from .ui_assistant import AssistantWindow
         w = show_window(AssistantWindow(self.db, self, self), key="assistant")
@@ -1999,7 +2007,7 @@ class MainWindow(QMainWindow):
         if LIC.enabled(db):                    # контроль подписки: жёсткая блокировка при неоплате (К1)
             from PySide6.QtCore import QTimer
             self._license_timer = QTimer(self)
-            self._license_timer.setInterval(300_000)   # проверка каждые 5 минут во время работы
+            self._license_timer.setInterval(1000 if LIC.COMMERCIAL_BUILD else 300_000)
             self._license_timer.timeout.connect(self.enforce_license_lock)
             self._license_timer.start()
             QTimer.singleShot(0, self.enforce_license_lock)   # и сразу после показа окна при запуске
@@ -2090,8 +2098,13 @@ class MainWindow(QMainWindow):
         from .ui_license import LockDialog
         self._lock_dlg_open = True
         self.hide()                          # реестр и карточки дел не видны за экраном блокировки
+        if LIC.COMMERCIAL_BUILD:
+            self.svc.begin_license_drain()
         try:
-            LockDialog(self.db, self).exec()
+            dialog = LockDialog(self.db, self)
+            if LIC.COMMERCIAL_BUILD:
+                dialog.showFullScreen()
+            dialog.exec()
         finally:
             self._lock_dlg_open = False
         if LIC.hard_locked(self.db):         # пользователь вышел без разблокировки - данные сохранены
@@ -2394,11 +2407,12 @@ class MainWindow(QMainWindow):
                                                                      "WritDialog", "DeadlineDialog", "LetterDialog",
                                                                      "PartiesWindow", "AIDialog", "AssistantWindow")]
         waited = getattr(self, "_install_waits", 0)
-        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and waited < 30:
+        from .build_config import COMMERCIAL_BUILD
+        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and (COMMERCIAL_BUILD or waited < 30):
             self._install_waits = waited + 1
             self._upd(f"Обновление {info['version']} загружено и будет установлено, "
-                      "как только закроются окна редактирования и завершится проверка дел "
-                      "(не позднее чем через полчаса).")
+                      "как только закроются окна редактирования и завершится проверка дел " +
+                      ("(без принудительного закрытия)." if COMMERCIAL_BUILD else "(не позднее чем через полчаса)."))
             QTimer.singleShot(60_000, self._try_install)
             return
         # установка - в фоновом потоке (распаковка и проверка пакета новой схемы), окно продолжает работать

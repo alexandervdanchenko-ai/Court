@@ -66,7 +66,7 @@ def validate_server(server, commercial=False):
     return server.rstrip("/")
 
 
-def render(public_key_pem, server, build=None):
+def render(public_key_pem, server, build=None, commercial=False, update_pem=b"", update_manifest=""):
     """Сформировать Python-модуль с параметрами клиента и необязательным номером сборки."""
     if build is not None and build < 0:
         raise ValueError("номер сборки не может быть отрицательным")
@@ -74,13 +74,17 @@ def render(public_key_pem, server, build=None):
         '"""Сгенерировано tools/packaging/generate_build_config.py; не включать в git."""',
         f"SERVER_PUBLIC_KEY_PEM = {public_key_pem!r}",
         f"DEFAULT_SERVER = {server!r}",
+        f"COMMERCIAL_BUILD = {bool(commercial)!r}",
+        f"UPDATE_PUBLIC_KEY_PEM = {update_pem!r}",
+        f"UPDATE_MANIFEST_URL = {update_manifest!r}",
     ]
     if build is not None:
         lines.append(f"BUILD = {build}")
     return "\n".join(lines) + "\n"
 
 
-def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_OUTPUT, build=None):
+def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_OUTPUT, build=None,
+                 update_public_key=None, update_manifest=None):
     """Проверить параметры и атомарно записать generated override. Путь ключа - только к открытому PEM."""
     if commercial and not public_key:
         raise ValueError("коммерческая сборка требует --public-key")
@@ -95,7 +99,17 @@ def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_
         pem = DEV_SERVER_PUBLIC_KEY_PEM
     pem = validate_public_key(pem, commercial=commercial)
     server = validate_server(DEV_DEFAULT_SERVER if server is None else server, commercial=commercial)
-    text = render(pem, server, build=build)
+    update_pem, update_url = b"", ""
+    if update_public_key or update_manifest:
+        if not commercial or not update_public_key or not update_manifest:
+            raise ValueError("Канал обновлений требует --commercial, --update-public-key и --update-manifest вместе")
+        update_pem = validate_public_key(Path(update_public_key).read_bytes(), commercial=True)
+        if update_pem == pem:
+            raise ValueError("Ключ обновлений должен отличаться от ключа лицензий")
+        update_url = validate_server(update_manifest, commercial=True)
+        from courtmon.signed_updates import origin
+        origin(update_url)
+    text = render(pem, server, build=build, commercial=commercial, update_pem=update_pem, update_manifest=update_url)
     output = Path(output)
     tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")
     try:
@@ -110,16 +124,23 @@ def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_
 
 
 def main(argv=None):
+    # Windows CI/старый CP1252: сообщение о готовности не должно срывать сборку.
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--public-key", help="путь к PEM открытого ключа Ed25519 сервера")
     parser.add_argument("--server", help="базовый адрес сервера лицензий")
     parser.add_argument("--commercial", action="store_true",
                         help="строгий режим: обязательны production-ключ и HTTPS-адрес")
+    parser.add_argument("--update-public-key", help="отдельный открытый ключ Ed25519 подписи обновлений")
+    parser.add_argument("--update-manifest", help="фиксированный HTTPS URL подписанного манифеста")
     parser.add_argument("--build", type=int, help="необязательный номер BUILD для updater.current_build()")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        output = write_config(args.public_key, args.server, args.commercial, args.output, args.build)
+        output = write_config(args.public_key, args.server, args.commercial, args.output, args.build, args.update_public_key, args.update_manifest)
     except (OSError, ValueError) as ex:
         parser.error(str(ex))
     print(f"Конфигурация клиента создана: {output} ({'commercial' if args.commercial else 'development'})")

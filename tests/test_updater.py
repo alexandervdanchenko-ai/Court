@@ -85,3 +85,29 @@ def test_program_files_not_writable(tmp_path, monkeypatch):
     monkeypatch.setattr(U.Path, "write_bytes", deny)
     with pytest.raises(U.UpdateError, match="Program Files"):
         U.download({"build": 72, "download_url": "u"})
+
+
+def test_commercial_update_channel_fails_closed_before_network_or_file_access(tmp_path, monkeypatch):
+    from courtmon import build_config, appctl
+    monkeypatch.setattr(build_config, "COMMERCIAL_BUILD", True)
+    def forbidden(*a, **k):
+        pytest.fail("commercial updater must not contact GitHub or mutate installation")
+    monkeypatch.setattr(U.requests, "get", forbidden)
+    monkeypatch.setattr(U, "check_writable", forbidden)
+    monkeypatch.setattr(U, "layout_ready", forbidden)
+    sentinel = tmp_path / "existing.exe"
+    sentinel.write_bytes(b"synthetic untouched")
+    monkeypatch.setenv(U.PACKAGE_ENV, str(sentinel))
+    monkeypatch.setenv(U.PACKAGE_SHA_ENV, "synthetic")
+    for action in (lambda: U.latest("synthetic-vendor-token"),
+                   lambda: U.download({}, "synthetic-vendor-token"),
+                   lambda: U.install_and_restart(sentinel),
+                   lambda: U._install_package(sentinel),
+                   lambda: U._migration_package("synthetic-vendor-token"),
+                   lambda: U.migrate(tmp_path),
+                   lambda: U.handover(tmp_path, terminate=False)):
+        with pytest.raises(U.UpdateError, match="подписанного сервиса"):
+            action()
+    assert U.migrate_or_handover(tmp_path) == "commercial-migration-disabled"
+    assert appctl.rollback()["ok"] is False
+    assert sentinel.read_bytes() == b"synthetic untouched"

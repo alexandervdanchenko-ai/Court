@@ -7,6 +7,22 @@ from courtmon import layout as _layout
 # папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
 _layout.hold_version()
 
+if "--verify-commercial-setup" in sys.argv:
+    # Called directly by the trusted installer before the first current pointer.
+    # No account, case database, network call or user interface is opened.
+    try:
+        from courtmon import commercial_install as _ci, product_scope as _scope, __version__ as _ver
+        from courtmon.updater import current_build as _build
+        if not _scope.commercial() or not _layout.versioned() or len(sys.argv)!=2:
+            sys.exit(2)
+        _vid=_layout.vid_for(_ver,_build())
+        if _layout.version_dir().name!=_vid:
+            sys.exit(2)
+        _ci.seed_initial(_layout.version_root(),_vid,_build())
+    except Exception:
+        sys.exit(3)
+    sys.exit(0)
+
 if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
     # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
     # Desktop на запускатель или снять свои записи при удалении (рецензия W3-A2, С1 и Р5); окно не открывается
@@ -150,7 +166,8 @@ def already_running() -> bool:
     return False
 
 
-APP_USER_MODEL_ID = "Danchenko.CourtMonitor"      # тот же в ярлыках установщика (installer/CourtMonitor.iss)
+from courtmon.product_scope import app_user_model_id, home_env, commercial
+APP_USER_MODEL_ID = app_user_model_id()           # совпадает с ярлыками своей редакции
 
 
 def set_app_id():
@@ -174,11 +191,11 @@ def main():
     # без проверки второго экземпляра, переноса рабочей папки, канала команд, очистки версий и модальных окон
     smoke = SMOKE_EXIT in sys.argv
     if smoke:
-        if not os.environ.get("COURTMON_HOME"):
+        if not os.environ.get(home_env()):
             # проверочный запуск - только на временной рабочей папке: на рабочих данных он был бы вторым экземпляром
             # рядом с работающей программой (бот, веб-версия, база пользователя; рецензия W4-A, С1)
             try:
-                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной COURTMON_HOME; "
+                sys.stderr.write(f"{SMOKE_EXIT}: задайте временную рабочую папку в переменной {home_env()}; "
                                  "на рабочих данных проверочный запуск не выполняется\n")
             except Exception:  # noqa - у собранной программы (--windowed) stderr может отсутствовать
                 pass
@@ -189,14 +206,14 @@ def main():
     sys.excepthook = excepthook
     set_app_id()
     app = QApplication(sys.argv)
-    app.setApplicationName("Мониторинг судебных дел")
+    app.setApplicationName("Мониторинг судебных дел (Commercial)" if commercial() else "Мониторинг судебных дел")
     app.setFont(QFont("Segoe UI", 10))
     from courtmon import icons
     app.setWindowIcon(icons.app_icon())
     if not smoke and already_running():
         return 0
     from courtmon import datamove
-    moved = datamove.apply_pending() if not (smoke or os.environ.get("COURTMON_HOME")) else ""   # до открытия базы и журналов
+    moved = datamove.apply_pending() if not (smoke or os.environ.get(home_env())) else ""   # до открытия базы и журналов
     from courtmon import actionlog
     previous_crash = actionlog.setup(app_dir())
     report_exit_fault(app_dir())
@@ -239,6 +256,23 @@ def main():
     app.setQuitOnLastWindowClosed(False)  # программа продолжает работать в трее
     if smoke:
         smoke_guard()
+    from courtmon import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        # Не строим основной интерфейс и не запускаем Service до успешной лицензии.
+        # При недоступности сервера сохранённое подписанное разрешение действует до собственного срока.
+        if not smoke and LIC._secure_account_token(db):
+            LIC.refresh(db)
+        if LIC.hard_locked(db):
+            from courtmon.ui_license import LockDialog
+            from PySide6.QtCore import QTimer
+            login_dialog = LockDialog(db)
+            login_dialog.showFullScreen()
+            if smoke:
+                QTimer.singleShot(SMOKE_SECONDS * 1000, login_dialog.reject)
+            login_dialog.exec()
+            if LIC.hard_locked(db):
+                actionlog.shutdown()
+                return 0
     w = MainWindow(db)
 
     def on_message(c, data):

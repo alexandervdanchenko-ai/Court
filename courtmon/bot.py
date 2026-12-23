@@ -216,9 +216,16 @@ class Bot:
                 conflicts = 0
                 self.on_status(self.status_text())
             for u in ups:
+                if self.stop_flag.is_set():
+                    break
                 offset = u["update_id"] + 1
+                from . import license as LIC
                 try:
-                    self.handle(u)
+                    with LIC.paid_operation(self.db):
+                        self.handle(u)
+                except LIC.LicenseDenied:
+                    self.stop_flag.set()
+                    break
                 except Exception:
                     log(traceback.format_exc())
                     try:

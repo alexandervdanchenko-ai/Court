@@ -326,6 +326,12 @@ CREATE TABLE IF NOT EXISTS license_state (
     last_ok     TEXT,      -- время последней успешной проверки на сервере (для льготного периода), ISO UTC
     updated_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS personal_active_ops (
+    op_id TEXT PRIMARY KEY,
+    session_tag TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS personal_active_ops_session ON personal_active_ops(session_tag);
 """
 
 CASE_FIELDS = [

@@ -301,7 +301,9 @@ def publish(db, key=None, rootp=None, force=False, transport=None, relay_retries
     папки или relay; ``auto`` сначала обновляет локальный Wi-Fi-снимок, затем
     сохраняет прежнее поведение relay для обмена с остальными компьютерами.
     """
-    from . import sync
+    from . import sync, license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise RuntimeError("Устаревший обмен с телефоном недоступен в коммерческой версии.")
     key = key or sync.key_of(db)
     mode = (db.get_setting("sync_channel", "") or "").strip().lower()
     if mode == "telegram":
@@ -331,6 +333,10 @@ def relay_bootstrap(db, wifi=False):
     """Проверенные реквизиты первичной активации для QR; без сетевого запроса."""
     from urllib.parse import urlsplit
     from . import license as LIC, relay_channel
+    # Master-лицензия не должна попадать в QR коммерческого клиента. Для
+    # relay pairing необходим отдельный краткоживущий мобильный токен.
+    if LIC.COMMERCIAL_BUILD:
+        return {}
     server = (db.get_setting(LIC.SETTING_SERVER, "") or "").strip().rstrip("/")
     activation = (db.get_setting(LIC.SETTING_KEY, "") or "").strip()
     try:
@@ -353,11 +359,16 @@ def pair_code(db, wifi=None):
     Секретный код не сохраняется этим модулем и не включается в диагностику.
     """
     from urllib.parse import quote, urlsplit
-    from . import mobile_gist, sync
+    from . import mobile_gist, sync, license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise RuntimeError("Устаревший код подключения недоступен в коммерческой версии.")
     key = sync.key_of(db)
     code = PAIR_PREFIX + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
     if mobile_gist.enabled(db) and db.get_setting("mobile_gist", ""):
-        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(mobile_gist.token(db), safe='')}"
+        tok = mobile_gist.token(db)
+        if not tok:
+            raise mobile_gist.GistError("Для подключения по Gist укажите отдельный токен iPhone; токен обновлений или Pages не используется.")
+        code += f"&g={db.get_setting('mobile_gist', '')}&t={quote(tok, safe='')}"
     bootstrap = relay_bootstrap(db, wifi=wifi is not None)
     from . import telegram_channel
     telegram = telegram_channel.pair_bootstrap(db)
