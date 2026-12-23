@@ -20,8 +20,8 @@ def selected():
 def html(number="33-1/2026", court="Московский городской суд", event=True):
     movement=('<li class="tablist__tab" data-tab="events">Движение дела</li>'
               '<li class="tablist__panel" data-tab="events"><table>'
-              '<tr><th>Дата</th><th>Состояние</th></tr>'
-              '<tr><td>01.06.2026</td><td>Дело поступило</td></tr></table></li>') if event else ""
+              '<thead><tr><th>Дата</th><th>Состояние</th></tr></thead>'
+              '<tbody><tr><td>01.06.2026</td><td>Дело поступило</td></tr></tbody></table></li>') if event else ""
     return ('<html><body><ul class="breadcrumb"><li><a href="/mgs">'+court+'</a></li></ul>'
             '<div class="card-sud"><div class="row"><div class="left">Номер дела</div>'
             '<div class="right">'+number+'</div></div><div class="row"><div class="left">Дата регистрации</div>'
