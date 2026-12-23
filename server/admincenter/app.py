@@ -557,6 +557,12 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
     from .support_reports import register_support_reports
     register_support_reports(app, app.config["ACCOUNTS"])
 
+    from .staff import register_staff
+    register_staff(app, app.config["ACCOUNTS"], app.config["SUPPORT_REPORTS"])
+
+    from .staff_pages import register_staff_pages
+    register_staff_pages(app)
+
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
     from .relay import register_relay
     register_relay(app, app.config["STORE"])
