@@ -222,7 +222,15 @@ def parse_ksrf(html, url):
         if soup.find("form", attrs={"name": "statusSearchForm"}) is None:
             raise SudrfError("Страница Конституционного Суда не похожа на сведения об обращениях (возможно, изменилась разметка).")
         raise SudrfError("Обращение с таким номером на сайте Конституционного Суда не найдено.")
-    row = next((r for r in rows if r[0] == want), rows[0])
+    if want:
+        matches = [r for r in rows if r[0] == want]
+        if len(matches) != 1:
+            raise SudrfError("Точное обращение Конституционного Суда не найдено однозначно; проверьте номер.")
+        row = matches[0]
+    else:
+        if len(rows) != 1:
+            raise SudrfError("Найдено несколько обращений Конституционного Суда. Выберите конкретный номер.")
+        row = rows[0]
     card = CaseCard(url=url)
     card.number, card.court_name = row[0], KSRF_NAME
     card.title = f"{INST_KS} — обращение"
@@ -258,9 +266,14 @@ def fetch(session, url):
         q = parse_qs(urlparse(url).query)
         number = (q.get("number") or [""])[0]
         found = vsrf_find(session, number=number) if number else []
-        if not found:
-            raise SudrfError("Нужна ссылка на карточку производства ВС РФ (страница «Карточка производства»).")
-        return parse_vsrf_card(session.get(found[0][0], encoding="utf-8"), found[0][0])
+        found = [r for r in found if r[1].casefold() == number.casefold()]
+        if len({r[0] for r in found}) != 1:
+            raise SudrfError("Нужна однозначная ссылка на карточку производства ВС РФ; выберите точное производство.")
+        url = found[0][0]
+        card = parse_vsrf_card(session.get(url, encoding="utf-8"), url)
+        if card.number.casefold() != number.casefold():
+            raise SudrfError("Номер производства ВС РФ не совпал с запрошенным.")
+        return card
     if p == "ksrf":
         return parse_ksrf(session.get(url, encoding="utf-8"), url)
     raise SudrfError("Сайт не поддерживается.")
