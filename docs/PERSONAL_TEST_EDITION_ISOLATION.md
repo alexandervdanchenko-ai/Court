@@ -1,0 +1,80 @@
+# Personal Windows test edition — required isolation and release gate
+
+**Current status: not safe to build/install as a separate test edition.**
+The source-only preflight is intentionally nonzero. It does not create files,
+launch a process, change Windows settings, install, migrate or read a user
+profile/database. It has no override. It can diagnose known stable consumers:
+
+```text
+python tools/personal_test_preflight.py --source-root <explicit source checkout>
+```
+
+Exit 2 = blocked. Marker absence alone never passes. The long-term
+implementation must replace the diagnostic gate with a reviewed build gate
+that actually verifies the separate edition and native acceptance evidence.
+
+## Proposed compile-time test identity
+
+- Personal LINE, same noncommercial/no-account semantics as the owner's
+  stable program; not the commercial local pilot or a license bypass.
+- Fixed per-user roots: `%LOCALAPPDATA%\CourtMonitor-personal-test\app`
+  and `%LOCALAPPDATA%\CourtMonitor-personal-test\data`. The app and data
+  must be separately owned and uninstall must retain data. Cases, DB,
+  logs, caches, browser profile/state and backups all remain under data.
+- Unique AppId `{7EC5A194-9AE1-4B5D-B753-AF7C4AAD3939}`, AUMID
+  `Danchenko.CourtMonitor.PersonalTest`, Start label
+  `CourtMonitor — персональная тестовая версия`,
+  launcher `CourtMonitorPersonalTest.exe`, version executable/product
+  manifest equally distinct. IPC namespace `CourtMonitor-PersonalTest-v1`
+  plus hash of exact Windows SID; same namespace for Ego tasks but own state.
+- Always resolve LocalAppData from Windows and verify canonical ACL, owner,
+  volume and reparse-free path. Never accept /DIR or COURTMON_HOME as
+  sufficient isolation. Reject foreign listener, named pipe, browser profile,
+  process path/creation-time/owner mismatch; never kill based on executable
+  name alone. CDP/GAS/test browser port must be allocated independently,
+  bound only to loopback, and ownership confirmed; no reuse stable endpoint.
+- No stable home.txt/migration or Documents, OneDrive, old profiles/settings,
+  case folder defaults or data import. New synthetic empty registry by
+  default. Real-data import is a separate deliberately approved copy workflow.
+- Initially no autostart, scheduled monitor, automatic updates, external
+  sync, calendar publishing, Telegram, web/tunnel, remote MCP, or Cloudflare;
+  no installer after-install/before-uninstall retargeting of stable Claude
+  Desktop/MCP config; no inherited credentials or automatic external calls.
+  Explicit court-source smoke/monitor activation is future separate acceptance
+  on isolated synthetic/public cases, not this gate.
+- No commercial licensing/account code added. No signed release or user
+  installation from this candidate.
+
+## Proven blockers in personal source 28cc69c8ba4345790526da1ba1f6f914182c92ff
+
+| Source | Isolation work still required |
+|---|---|
+| installer/CourtMonitor.iss | stable AppId, AUMID, root, launcher, desktop/Run retarget and Claude install/uninstall hooks |
+| launcher/launcher.c, courtmon/layout.py | stable version prefix, manifest, launcher/root/rollback and cleanup; isolated publisher and version pointer |
+| main.py | stable AUMID, external hooks before UI, migration, update cleanup and startup service calls |
+| courtmon/datamove.py, paths.py | stable home pointer and Documents/custom-case-path fallback |
+| courtmon/appctl.py | stable named pipe, broad image-name discovery/maintenance; exact own process identity |
+| courtmon/service.py | stable Run value; normal automatic external monitoring/services must not activate by default |
+| courtmon/updater.py | stable update/download/legacy scan; no stable requests/retarget/cleanup |
+| courtmon/ego.py, cdp.py, gas.py | shared Ego space, profile/port/state; distinct private test browser endpoint |
+| courtmon/claude_desktop.py | global MCP names, config retarget; test never modifies these |
+| .github/workflows/build.yml | stable package/release artifact naming; no CI/release repurposing |
+
+## Native acceptance before an installer exists
+
+1. Ordinary Windows user, separate synthetic home; verify canonical exact
+   install/data paths and ownership, no junction/reparse, no admin service.
+2. Install while stable program is open. Verify distinct registry uninstall
+   ID, Start shortcut, taskbar/window, launcher, version pointer, IPC,
+   browser profile and process identity. Stable DB, settings, home pointer,
+   registry Run entry, shortcut, Claude config, browser and processes remain
+   byte-for-byte unchanged where safe to assert without accessing private data
+   (use synthetic stable fixture first, not the user's real profile).
+3. Empty synthetic case DB, no connection or service startup; explicit
+   isolated court fixture checks only. Test public access, error/retry cleanup,
+   denied occupied ports/foreign PID, no accidental stable process closure.
+4. Close/rollback/update simulation/uninstall test edition. Never delete
+   stable files or the test data root; no leftover listening endpoint,
+   background process, global rule, or Run entry.
+5. Native tests and reviewed exact source/package hashes, then explicit
+   approval for test installer delivery. Do not overwrite stable release.
