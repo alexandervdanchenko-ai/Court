@@ -81,18 +81,28 @@ $ErrorActionPreference='Stop'
 $p=$env:COURTMON_PILOT_ACL_PATH
 $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 if ($env:COURTMON_PILOT_ACL_SET -eq '1') {
-    $acl=[System.Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($sid)
+    $dir=[System.IO.DirectoryInfo]::new($p)
+    # A fresh directory must already be owned by this user. Do not request
+    # WRITE_OWNER/SeRestorePrivilege: only replace its DACL.
+    $ownerBefore=$dir.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner).GetOwner([System.Security.Principal.SecurityIdentifier])
+    if ($ownerBefore.Value -ne $sid.Value) { exit 8 }
+    $acl=$dir.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
     $acl.SetAccessRuleProtection($true,$false)
+    # Python's Windows mode=0700 can install explicit additional ACEs.
+    # This is a newly created, owner-verified pilot directory: narrow all
+    # existing explicit access to the one owner rule, then verify exact DACL.
+    foreach ($existing in @($acl.GetAccessRules($true,$false,[System.Security.Principal.SecurityIdentifier]))) {
+        $acl.RemoveAccessRuleSpecific($existing)
+    }
     $rule=[System.Security.AccessControl.FileSystemAccessRule]::new(
        $sid,[System.Security.AccessControl.FileSystemRights]::FullControl,
        [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
        [System.Security.AccessControl.PropagationFlags]::None,
        [System.Security.AccessControl.AccessControlType]::Allow)
     $acl.AddAccessRule($rule)
-    Set-Acl -LiteralPath $p -AclObject $acl
+    $dir.SetAccessControl($acl)
 }
-$actual=Get-Acl -LiteralPath $p
+$actual=[System.IO.DirectoryInfo]::new($p).GetAccessControl()
 $owner=$actual.GetOwner([System.Security.Principal.SecurityIdentifier])
 if ($owner.Value -ne $sid.Value -or -not $actual.AreAccessRulesProtected) { exit 3 }
 $rules=$actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
@@ -103,8 +113,9 @@ if ($r.IdentityReference.Value -ne $sid.Value -or $r.IsInherited -or
     $r.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl -or
     $r.InheritanceFlags -ne [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' -or
     $r.PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None) { exit 5 }
-foreach ($f in (ConvertFrom-Json $env:COURTMON_PILOT_ACL_FILES)) {
-    $fileAcl=Get-Acl -LiteralPath $f
+foreach ($f in ($env:COURTMON_PILOT_ACL_FILES -split "`n")) {
+    if (-not $f) { continue }
+    $fileAcl=[System.IO.FileInfo]::new($f).GetAccessControl()
     if ($fileAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { exit 6 }
     $fileRules=$fileAcl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
     if ($fileRules.Count -ne 1 -or $fileRules[0].IdentityReference.Value -ne $sid.Value -or
@@ -120,9 +131,11 @@ def _private_directory(root, *, initialize=False, files=()):
     if os.name == "nt":
         # Set and verify protected owner-only inheritable DACL. No shell,
         # localized user names, or untrusted path interpolated into script.
+        # .NET access-control APIs avoid PowerShell module autoload failures.
+        # Windows filenames cannot contain newline; only actual verified paths.
         env = dict(os.environ, COURTMON_PILOT_ACL_PATH=str(root),
                    COURTMON_PILOT_ACL_SET="1" if initialize else "0",
-                   COURTMON_PILOT_ACL_FILES=json.dumps([str(p) for p in files]))
+                   COURTMON_PILOT_ACL_FILES="\n".join(str(p) for p in files))
         try:
             result = subprocess.run(
                 ["powershell.exe","-NoProfile","-NonInteractive","-Command",_ACL_SCRIPT],
