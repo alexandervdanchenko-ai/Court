@@ -153,7 +153,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          printf 'TEST ONLY - SYNTHETIC COMMERCIAL PUBLIC KEY\nSource: %s\nRun: %s\nCannot activate. No live server. No Release. Disposable Windows only.\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > TEST-BUILD.txt
+          printf 'TEST ONLY - SYNTHETIC COMMERCIAL PUBLIC KEY\nSource: %s\nRun: %s\nBuild: %s\nCannot activate. No live server. No Release. Disposable Windows only.\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_NUMBER" > TEST-BUILD.txt
 
       - name: Журналы тестов и упаковки
         if: always()
@@ -179,6 +179,8 @@ jobs:
             TEST-BUILD.txt
             installer_out/CourtMonitorCommercialSetup.exe
             dist/package/synthetic-manifest.json
+            synthetic-public.pem
+            synthetic-update-public.pem
           retention-days: 7
           if-no-files-found: error
 

@@ -514,6 +514,10 @@ class SettingsTab(QWidget):
         gh = QGroupBox("Рабочая папка программы"); fh = QFormLayout(gh)
         self.home_label = QLabel(str(app_dir())); self.home_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         b_move = QPushButton("Перенести…"); b_move.clicked.connect(self.move_home)
+        from .product_scope import commercial
+        if commercial():
+            b_move.setEnabled(False)
+            b_move.setToolTip("Перенос коммерческой рабочей папки пока недоступен. Данные не изменяются.")
         b_home = QPushButton("Открыть")
         b_home.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
         hh = QHBoxLayout(); hh.addWidget(self.home_label, 1); hh.addWidget(b_move); hh.addWidget(b_home)
@@ -1220,6 +1224,10 @@ class SettingsTab(QWidget):
         from pathlib import Path
         from PySide6.QtWidgets import QFileDialog
         from . import datamove
+        from .product_scope import commercial
+        if commercial():
+            QMessageBox.warning(self, "Перенос рабочей папки", "Перенос коммерческой рабочей папки пока недоступен. Данные не изменены.")
+            return
         from .paths import app_dir
         src = app_dir()
         start = "D:\\" if Path("D:\\").exists() else str(src.parent)

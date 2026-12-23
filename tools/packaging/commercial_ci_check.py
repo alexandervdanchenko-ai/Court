@@ -1,4 +1,5 @@
-"""Disposable Windows runner only. Never run on a real workstation."""
+"""Disposable Windows Actions runner or explicitly marked isolated VM only."""
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -33,21 +34,76 @@ def verify_test_manifest_boundary(raw):
         raise RuntimeError("Test package crossed an independent trust boundary")
 
 
-def main():
-    if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("GITHUB_REF") != "refs/heads/test/audit-commercial-windows-v4"):
-        raise RuntimeError("Only exact test-only disposable Windows Actions runner")
+TEST_REF="refs/heads/test/audit-commercial-windows-v4"
+VM_MARKER="COURTMON DISPOSABLE WINDOWS VM"
+
+
+def require_runner_context(vm_marker, *, platform=None, environ=None):
+    """Return local-VM status. No fake GitHub environment accepted as VM opt-in."""
+    platform=os.name if platform is None else platform
+    environ=os.environ if environ is None else environ
+    if platform!="nt":
+        raise RuntimeError("Requires disposable Windows")
+    if environ.get("GITHUB_ACTIONS")=="true":
+        if vm_marker is not None or environ.get("GITHUB_REF")!=TEST_REF:
+            raise RuntimeError("Only exact test-only disposable Windows Actions runner")
+        return False
+    if (vm_marker is None
+            or vm_marker.read_text(encoding="utf-8").strip()!=VM_MARKER):
+        raise RuntimeError("Requires explicit disposable Windows VM marker")
+    return True
+
+
+def verify_public_metadata(license_path,update_path,config):
+    """Exportable metadata must be exactly the canonical public key bytes, no appended data."""
+    from tools.packaging.generate_build_config import validate_public_key
+    lic=license_path.read_bytes()
+    upd=update_path.read_bytes()
+    if (lic!=config.SERVER_PUBLIC_KEY_PEM or upd!=config.UPDATE_PUBLIC_KEY_PEM
+            or lic!=validate_public_key(lic,commercial=True)
+            or upd!=validate_public_key(upd,commercial=True) or lic==upd):
+        raise RuntimeError("Public verification metadata mismatch")
+
+
+def require_clean_profile(local,documents,environ):
+    candidates=(local/"CourtMonitor",local/"CourtMonitor-commercial",
+                documents/"Мониторинг дел",documents/"Мониторинг дел (CourtMonitor Commercial)")
+    if any(os.path.lexists(path) for path in candidates):
+        raise RuntimeError("Disposable runner must have no personal or commercial installation or data")
+    if any(environ.get(name) for name in ("COURTMON_HOME","COURTMON_COMMERCIAL_HOME")):
+        raise RuntimeError("Inherited CourtMonitor home overrides are not allowed")
+
+
+def main(argv=None):
+    if not __debug__:
+        raise RuntimeError("Smoke assertions must be enabled")
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("vid")
+    ap.add_argument("--next-vid")
+    ap.add_argument("--vm-marker",type=Path)
+    args=ap.parse_args(argv)
+    local_vm=require_runner_context(args.vm_marker)
+    # Actions supplies NEXT_VID from the exact workflow; local VM must be explicit.
+    next_vid=args.next_vid if local_vm else os.environ.get("NEXT_VID")
+    if (local_vm and not args.next_vid) or (not local_vm and args.next_vid is not None):
+        raise RuntimeError("Local VM requires --next-vid; Actions uses NEXT_VID")
+    vid=args.vid
+    if not layout.valid_vid(vid) or not layout.valid_vid(next_vid) or vid==next_vid:
+        raise RuntimeError("Invalid distinct test version IDs")
     from courtmon import build_config
     if not (build_config.COMMERCIAL_BUILD is True
             and build_config.DEFAULT_SERVER == "https://license.example.invalid"
             and build_config.UPDATE_MANIFEST_URL == "https://updates.example.invalid/latest.json"
             and not build_config.PERSONAL_MOBILE_EXPERIMENT):
         raise RuntimeError("Synthetic commercial keys and fixed test-only endpoints required")
-    vid = sys.argv[1]
+    verify_public_metadata(ROOT/"synthetic-public.pem",ROOT/"synthetic-update-public.pem",build_config)
     local = Path(os.environ["LOCALAPPDATA"])
     personal = local / "CourtMonitor"
     commercial = local / "CourtMonitor-commercial"
-    assert not personal.exists() and not commercial.exists(), "Runner must be clean"
+    from courtmon.paths import documents_dir
+    docs=documents_dir()
+    require_clean_profile(local,docs,os.environ)
+    stable_docs=docs/"Мониторинг дел"
     personal.mkdir()
     sentinel = personal / "personal-sentinel.txt"
     sentinel.write_text("unchanged", encoding="utf-8")
@@ -62,14 +118,26 @@ def main():
     assert (commercial / "current").read_text().strip() == pointer
     verify_installed(commercial / "versions" / vid, verified)
     assert sentinel.read_text() == "unchanged"
+    assert not os.path.lexists(stable_docs), "Test installer created stable data directory"
     assert (commercial / "CourtMonitor.exe").read_bytes() == (ROOT / "dist/launcher/CourtMonitor.exe").read_bytes()
     run(sys.executable, ROOT / "tools/packaging/commercial_ci_smoke.py", commercial / "CourtMonitor.exe", "--timeout", "180", "--expect-license-lock", "--window", timeout=800)
     assert commercial_install.verify_active_history(commercial)==vid
     # Short lock-only process probe; never present it as active monitoring or 24h acceptance.
+    probe_args=[]
+    if local_vm:
+        # The probe itself forbids an existing personal directory. Remove only
+        # our known sentinel and empty directory; never delete a real profile.
+        if list(personal.iterdir())!=[sentinel] or sentinel.read_text()!="unchanged":
+            raise RuntimeError("Unexpected content in synthetic personal directory")
+        sentinel.unlink()
+        personal.rmdir()
+        probe_args=["--vm-marker",args.vm_marker.resolve()]
     run(sys.executable, ROOT/"tools/packaging/locked_resource_probe.py",commercial/"CourtMonitor.exe",
-        "--out",ROOT/"locked-resource.json","--idle-seconds","10",timeout=800)
+        "--out",ROOT/"locked-resource.json","--idle-seconds","10",*probe_args,timeout=800)
+    if local_vm:
+        personal.mkdir()
+        sentinel.write_text("unchanged", encoding="utf-8")
     # Actual second PyInstaller package: real signed activation, local test DB backup and rollback.
-    next_vid=os.environ["NEXT_VID"]
     next_package=ROOT / "dist/next-package"
     verify_test_manifest_boundary((next_package/"synthetic-manifest.json").read_bytes())
     staged=signed_updates.staging_dir()/(next_vid+".zip")
@@ -126,6 +194,7 @@ def main():
     run(commercial / "unins000.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
     assert sentinel.read_text() == "unchanged"
     assert (data / "sample.txt").read_text() == "keep"
+    assert not os.path.lexists(stable_docs), "Commercial smoke affected stable data directory"
     assert not (commercial / "current").exists()
     print("Commercial signed package, install / MCP lock / no fallback / isolated uninstall OK")
 

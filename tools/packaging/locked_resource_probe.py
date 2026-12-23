@@ -42,9 +42,12 @@ def require_context(exe,vm_marker=None):
         if os.environ.get("GITHUB_REF")!=TEST_REF:
             raise RuntimeError("Wrong test-only ref")
     else:
+        from courtmon.paths import documents_dir
         if (vm_marker is None or vm_marker.read_text(encoding="utf-8").strip()!="COURTMON DISPOSABLE WINDOWS VM"
-                or (local/"CourtMonitor").exists()):
-            raise RuntimeError("Requires explicit disposable VM marker and no personal installation")
+                or os.path.lexists(local/"CourtMonitor")
+                or os.path.lexists(documents_dir()/"Мониторинг дел")
+                or any(os.environ.get(name) for name in ("COURTMON_HOME","COURTMON_COMMERCIAL_HOME"))):
+            raise RuntimeError("Requires explicit disposable VM marker and no personal installation, data or home overrides")
     if exe.resolve()!=(commercial/"CourtMonitor.exe").resolve():
         raise RuntimeError("Only the installed synthetic commercial launcher is allowed")
     # The locally generated synthetic signing key must verify the active history.

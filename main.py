@@ -293,6 +293,15 @@ def main():
                 return 2
         elif already_running():
             return 0
+    if commercial():
+        # Validate before any log, migration, restore or pending move opens a file.
+        from courtmon.paths import ProfilePathError
+        try:
+            app_dir()
+        except (ProfilePathError, OSError):
+            QMessageBox.warning(None, "CourtMonitor", "Коммерческая рабочая папка недоступна или не изолирована "
+                                "от личной версии. Укажите отдельную папку; данные не изменены.")
+            return 2
     from courtmon import datamove
     moved = datamove.apply_pending() if not (smoke or os.environ.get(home_env())) else ""   # до открытия базы и журналов
     from courtmon import actionlog

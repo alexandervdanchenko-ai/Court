@@ -173,3 +173,59 @@ def test_actual_test_manifest_boundary_uses_independent_key_and_origin(monkeypat
     monkeypatch.setattr(signed,"verify_manifest",lambda *a,**kw:payload)
     with pytest.raises(RuntimeError,match="trust boundary"):
         packaging.verify_test_manifest_boundary(raw)
+
+
+def test_packaging_smoke_local_vm_requires_exact_explicit_marker():
+    from tools.packaging import commercial_ci_check as packaging
+    ok=SimpleNamespace(read_text=lambda **kw:packaging.VM_MARKER+"\n")
+    no=SimpleNamespace(read_text=lambda **kw:"wrong marker")
+    assert packaging.require_runner_context(ok,platform="nt",environ={}) is True
+    assert packaging.require_runner_context(None,platform="nt",
+        environ={"GITHUB_ACTIONS":"true","GITHUB_REF":packaging.TEST_REF}) is False
+    for marker,platform,env in (
+        (None,"nt",{}),(no,"nt",{}),(ok,"posix",{}),
+        (ok,"nt",{"GITHUB_ACTIONS":"true","GITHUB_REF":packaging.TEST_REF}),
+        (None,"nt",{"GITHUB_ACTIONS":"true","GITHUB_REF":"refs/heads/main"}),
+    ):
+        with pytest.raises(RuntimeError):
+            packaging.require_runner_context(marker,platform=platform,environ=env)
+
+
+def test_packaging_smoke_refuses_existing_install_data_and_inherited_home(monkeypatch):
+    from pathlib import Path
+    from tools.packaging import commercial_ci_check as packaging
+    local,docs=Path("synthetic-local"),Path("synthetic-docs")
+    monkeypatch.setattr(packaging.os.path,"lexists",lambda path:False)
+    packaging.require_clean_profile(local,docs,{})
+    for path in (local/"CourtMonitor",local/"CourtMonitor-commercial",
+                 docs/"Мониторинг дел",docs/"Мониторинг дел (CourtMonitor Commercial)"):
+        monkeypatch.setattr(packaging.os.path,"lexists",lambda candidate:candidate==path)
+        with pytest.raises(RuntimeError,match="installation or data"):
+            packaging.require_clean_profile(local,docs,{})
+    monkeypatch.setattr(packaging.os.path,"lexists",lambda path:False)
+    for name in ("COURTMON_HOME","COURTMON_COMMERCIAL_HOME"):
+        with pytest.raises(RuntimeError,match="home overrides"):
+            packaging.require_clean_profile(local,docs,{name:"not-a-clean-home"})
+
+
+def test_public_metadata_requires_canonical_distinct_public_keys_and_exact_bytes():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tools.packaging import commercial_ci_check as packaging
+    key=Ed25519PrivateKey.generate()
+    pub=lambda k:k.public_key().public_bytes(serialization.Encoding.PEM,
+                                             serialization.PublicFormat.SubjectPublicKeyInfo)
+    lic=pub(key)
+    upd=pub(Ed25519PrivateKey.generate())
+    as_file=lambda value:SimpleNamespace(read_bytes=lambda:value)
+    cfg=SimpleNamespace(SERVER_PUBLIC_KEY_PEM=lic,UPDATE_PUBLIC_KEY_PEM=upd)
+    packaging.verify_public_metadata(as_file(lic),as_file(upd),cfg)
+    with pytest.raises(RuntimeError,match="metadata mismatch"):
+        packaging.verify_public_metadata(as_file(lic+b"trailing"),as_file(upd),cfg)
+    with pytest.raises(RuntimeError,match="metadata mismatch"):
+        packaging.verify_public_metadata(as_file(lic),as_file(upd+b"trailing"),cfg)
+    priv=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,
+                           serialization.NoEncryption())
+    cfg.SERVER_PUBLIC_KEY_PEM=priv
+    with pytest.raises(ValueError):
+        packaging.verify_public_metadata(as_file(priv),as_file(upd),cfg)

@@ -34,16 +34,95 @@ def external_path() -> Path:
     return _ep()
 
 
+class ProfilePathError(OSError):
+    """Commercial workspace cannot be proven separate from the stable edition."""
+
+
+def _overlap(a, b):
+    # Resolve before comparing to detect directory junctions and symlinks.
+    a = os.path.normcase(str(Path(a).resolve()))
+    b = os.path.normcase(str(Path(b).resolve()))
+    try:
+        common = os.path.commonpath((a, b))
+    except ValueError:  # different Windows drive
+        return False
+    return common in (a, b)
+
+
+def _pointer_path(pointer, *, strict=False):
+    """Read only the location marker, never the other edition's database."""
+    try:
+        raw = pointer.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        # Distinguish a missing marker from a dangling link.
+        if pointer.is_symlink():
+            raise ProfilePathError("Рабочая папка указана недействительной ссылкой.")
+        return None
+    except (OSError, UnicodeError) as exc:
+        raise ProfilePathError("Не удалось проверить указатель рабочей папки.") from exc
+    p = Path(raw)
+    if strict and (not raw or not p.is_absolute() or not p.is_dir()):
+        raise ProfilePathError("Ранее выбранная коммерческая рабочая папка недоступна.")
+    return p
+
+
+def validate_commercial_home(path):
+    """Reject aliasing before mkdir, SQLite open/migration or log writes.
+
+    A deliberate OS/database edit is outside this guard. Ordinary mistaken
+    paths, redirected Documents, copied home pointers and hardlinks fail closed.
+    """
+    import stat
+    from .product_scope import local_root, is_own_root
+    p = Path(path)
+    try:
+        own_install = local_root()
+        stable_install = own_install.with_name("CourtMonitor")
+        if not p.is_absolute() or not is_own_root(own_install):
+            raise ProfilePathError("Коммерческая рабочая папка или каталог установки не изолированы.")
+        protected = [stable_install, own_install, documents_dir() / "Мониторинг дел"]
+        personal_home = _pointer_path(stable_install / "home.txt")
+        if personal_home is not None:
+            protected.append(personal_home)
+        if os.environ.get("COURTMON_HOME"):
+            protected.append(Path(os.environ["COURTMON_HOME"]))
+        if any(_overlap(p, other) for other in protected):
+            raise ProfilePathError("Рабочая папка коммерческой версии совпадает с личной версией "
+                                   "или каталогом установки. Укажите отдельную папку, данные не изменены.")
+        if p.exists() and not p.is_dir():
+            raise ProfilePathError("Коммерческая рабочая папка не является каталогом.")
+        # SQLite sidecars can also alias active files of the other edition.
+        for name in ("court_monitor.db", "court_monitor.db-wal", "court_monitor.db-shm",
+                     "court_monitor.db-journal"):
+            f = p / name
+            try:
+                info = f.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, "st_file_attributes", 0) & 0x400):
+                raise ProfilePathError("Рабочая база коммерческой версии содержит ссылку или общий файл. "
+                                       "Данные не изменены.")
+    except ProfilePathError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ProfilePathError("Не удалось доказать изоляцию коммерческой рабочей папки.") from exc
+    return p
+
+
 def app_dir() -> Path:
     # COURTMON_HOME — другая рабочая папка (проверки, переносная установка); иначе — папка, выбранная в настройках
     # («Перенести рабочую папку…», см. datamove.py); иначе — «Документы\Мониторинг дел»
-    from .product_scope import home_env, documents_folder
+    from .product_scope import home_env, documents_folder, commercial
     override = home_env()
     if os.environ.get(override):
         p = Path(os.environ[override])
     else:
-        from .datamove import custom_home
-        p = custom_home() or documents_dir() / documents_folder()
+        from .datamove import custom_home, pointer_file
+        selected = _pointer_path(pointer_file(), strict=True) if commercial() else custom_home()
+        p = selected or documents_dir() / documents_folder()
+    if commercial():
+        p = validate_commercial_home(p)
     p.mkdir(parents=True, exist_ok=True)
     return p
 

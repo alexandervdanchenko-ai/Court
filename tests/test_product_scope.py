@@ -102,3 +102,109 @@ def test_installer_and_native_launcher_scope():
     assert '#ifdef CM_COMMERCIAL' in launcher
     assert 'if (!allow_legacy_fallback())' in launcher
     assert 'allow_legacy_fallback() && vid[0]' in launcher
+
+
+@pytest.fixture
+def isolated_roots(tmp_path, monkeypatch):
+    docs = tmp_path / "Documents"
+    local = tmp_path / "Local"
+    docs.mkdir()
+    local.mkdir()
+    monkeypatch.setattr(paths, "documents_dir", lambda: docs)
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.delenv("COURTMON_HOME", raising=False)
+    monkeypatch.delenv("COURTMON_COMMERCIAL_HOME", raising=False)
+    monkeypatch.setattr(build_config, "COMMERCIAL_BUILD", True)
+    personal = docs / "Мониторинг дел"
+    personal.mkdir()
+    sentinel = personal / "court_monitor.db"
+    sentinel.write_bytes(b"synthetic stable DB: never open or modify")
+    return docs, local, personal, sentinel
+
+
+def test_commercial_home_rejects_stable_overlap_before_creation(isolated_roots, monkeypatch):
+    docs, local, personal, sentinel = isolated_roots
+    for target in (personal, personal / "nested", docs, local / "CourtMonitor", local / "CourtMonitor-commercial"):
+        monkeypatch.setenv("COURTMON_COMMERCIAL_HOME", str(target))
+        with pytest.raises(paths.ProfilePathError):
+            paths.app_dir()
+        assert sentinel.read_bytes() == b"synthetic stable DB: never open or modify"
+    assert not (personal / "nested").exists()
+    assert not (local / "CourtMonitor").exists()
+    assert not (local / "CourtMonitor-commercial").exists()
+
+
+def test_commercial_home_rejects_legacy_custom_pointer_and_override(isolated_roots, monkeypatch, tmp_path):
+    docs, local, personal, sentinel = isolated_roots
+    legacy = local / "CourtMonitor"
+    legacy.mkdir()
+    custom = tmp_path / "legacy-custom"
+    custom.mkdir()
+    (legacy / "home.txt").write_text(str(custom), encoding="utf-8")
+    monkeypatch.setenv("COURTMON_COMMERCIAL_HOME", str(custom))
+    with pytest.raises(paths.ProfilePathError):
+        paths.app_dir()
+    legacy_override = tmp_path / "legacy-env"
+    monkeypatch.setenv("COURTMON_HOME", str(legacy_override))
+    monkeypatch.setenv("COURTMON_COMMERCIAL_HOME", str(legacy_override / "nested"))
+    with pytest.raises(paths.ProfilePathError):
+        paths.app_dir()
+    assert not legacy_override.exists()
+
+
+def test_commercial_home_rejects_directory_alias(isolated_roots):
+    docs, local, personal, sentinel = isolated_roots
+    alias = docs / "Мониторинг дел (CourtMonitor Commercial)"
+    try:
+        alias.symlink_to(personal, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlink unavailable")
+    with pytest.raises(paths.ProfilePathError):
+        paths.app_dir()
+    alias.unlink()
+    assert sentinel.read_bytes() == b"synthetic stable DB: never open or modify"
+
+
+def test_commercial_home_rejects_shared_db_file(isolated_roots):
+    import os
+    docs, local, personal, sentinel = isolated_roots
+    alias = docs / "Мониторинг дел (CourtMonitor Commercial)"
+    alias.mkdir()
+    try:
+        os.link(sentinel, alias / "court_monitor.db")
+    except OSError:
+        pytest.skip("hardlink unavailable")
+    with pytest.raises(paths.ProfilePathError):
+        paths.app_dir()
+    (alias / "court_monitor.db").unlink()
+    assert paths.app_dir() == alias
+    assert sentinel.read_bytes() == b"synthetic stable DB: never open or modify"
+
+
+def test_invalid_commercial_home_pointer_never_falls_back_to_new_profile(isolated_roots, tmp_path):
+    docs, local, personal, sentinel = isolated_roots
+    own = local / "CourtMonitor-commercial"
+    own.mkdir()
+    marker = own / "home.txt"
+    marker.write_text(str(tmp_path / "missing-workspace"), encoding="utf-8")
+    with pytest.raises(paths.ProfilePathError):
+        paths.app_dir()
+    assert not (docs / "Мониторинг дел (CourtMonitor Commercial)").exists()
+    marker.write_text(str(personal), encoding="utf-8")
+    with pytest.raises(paths.ProfilePathError):
+        paths.app_dir()
+
+
+def test_commercial_pending_move_never_copies_deletes_or_replaces(isolated_roots, tmp_path, monkeypatch):
+    docs, local, personal, sentinel = isolated_roots
+    own = local / "CourtMonitor-commercial"
+    own.mkdir()
+    dst = tmp_path / "would-overwrite"
+    marker = datamove.plan_file()
+    marker.write_text(json.dumps({"from": str(personal), "to": str(dst)}), encoding="utf-8")
+    before = marker.read_bytes()
+    with pytest.raises(OSError):
+        datamove.schedule(personal, dst)
+    assert "не выполнен" in datamove.apply_pending()
+    assert marker.read_bytes() == before and not dst.exists()
+    assert sentinel.read_bytes() == b"synthetic stable DB: never open or modify"
