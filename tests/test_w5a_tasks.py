@@ -370,6 +370,11 @@ def test_summary_sends_notes_and_clears(svc, monkeypatch):
     monkeypatch.setattr(sync, "enabled", lambda db: True)
     monkeypatch.setattr(sync, "pending_notice", lambda conn: "Синхронизация: 2 записей ожидают")
     monkeypatch.setattr(svc, "sync_enabled", lambda: False)  # isolate summary from sync I/O
+    # The summary test exercises the real tick/urgent worker, not unrelated
+    # long-lived network, browser or resource jobs that can race teardown.
+    for attr in ("_next_load_log", "_next_feed", "_next_pb", "_next_sync",
+                 "_next_idle_close", "_next_gas", "_next_mos"):
+        monkeypatch.setattr(svc, attr, datetime.max, raising=False)
     sent, summaries = [], []
     monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db, sent=None: summaries.append(1) or True)
     monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: sent.append(list(notes)) or True)
