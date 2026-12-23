@@ -51,6 +51,20 @@ class UpdateError(Exception):
     pass
 
 
+def _commercial_mode():
+    from .build_config import COMMERCIAL_BUILD
+    return COMMERCIAL_BUILD
+
+
+def _require_legacy_update_channel():
+    """Пока подписанный коммерческий канал не настроен, не используем personal GitHub.
+    У клиента нет vendor PAT, а старые метаданные GitHub не являются подписью владельца.
+    """
+    if _commercial_mode():
+        raise UpdateError("Коммерческие обновления требуют подписанного сервиса обновлений. "
+                          "До настройки этого сервиса скачивание и установка обновлений недоступны.")
+
+
 def current_build() -> int:
     try:
         from ._build import BUILD
@@ -79,6 +93,7 @@ def _headers(token, binary=False):
 
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
+    _require_legacy_update_channel()
     import time
     import requests
     r = None
@@ -197,6 +212,7 @@ def download(info, token="", progress=lambda done, total: None, package=None) ->
     """Загружает новую версию в локальную папку обновлений (не в папку программы): в новой раскладке - пакет
     версии (zip), в старой схеме - CourtMonitor.exe; package=True - пакет и в старой схеме (перевод на новую
     раскладку). Контрольная сумма считается потоком при записи."""
+    _require_legacy_update_channel()
     if package is None:
         check_writable()
         package = versioned()
@@ -259,6 +275,7 @@ def launch_new(extra_args=()):
 def install_and_restart(new_file: Path, extra_args=(), launch=True):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
+    _require_legacy_update_channel()
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
     if versioned():
@@ -309,6 +326,7 @@ def _journal(text):
 def _install_package(zip_path, extra_args=(), launch=True):
     """Новая раскладка: пакет -> versions\\<vid>, проверка манифеста и PRE_SWITCH_CHECKS, переключение указателя.
     При любой ошибке указатель не меняется и установка остаётся рабочей."""
+    _require_legacy_update_channel()
     from . import layout
     try:
         vid = layout.install_package(zip_path, layout.version_root(), checks=PRE_SWITCH_CHECKS)
@@ -462,6 +480,10 @@ def migrate_or_handover(root=None, delay=None, wait=False):
     старше этой версии - перевести внешние записи на запускатель и передать ему работу; иначе в фоне поставить пакет
     версии в %LOCALAPPDATA%\\CourtMonitor и перевести записи (работа продолжается в старой схеме с preload, со
     следующего запуска - новая). Прерывание на любом шаге оставляет рабочей старую или новую установку."""
+    if _commercial_mode():
+        # Не переходим из commercial onefile в возможную personal раскладку.
+        # Нужен отдельный проверенный коммерческий установщик.
+        return "commercial-migration-disabled"
     from . import layout
     root = Path(root) if root is not None else layout.default_root()
     ready = layout_ready(root)
@@ -514,6 +536,7 @@ def _sha256_file(path):
 def _migration_package(token):
     """Пакет версии для перевода: файл из PACKAGE_ENV (проверки; сумма PACKAGE_SHA_ENV обязательна) или пакет
     последнего выпуска (не старше этой версии; сумма от GitHub)."""
+    _require_legacy_update_channel()
     env = os.environ.get(PACKAGE_ENV)
     if env:
         want = (os.environ.get(PACKAGE_SHA_ENV) or "").strip().lower()
@@ -535,6 +558,7 @@ def migrate(root):
     """Перевод: пакет -> %LOCALAPPDATA%\\CourtMonitor (layout.install_package: распаковка, манифест, проверки
     PRE_SWITCH_CHECKS, запускатель, указатель последним), затем внешние записи. Возвращает vid или None (уже
     переведено, перевод отложен или его выполняет другой процесс)."""
+    _require_legacy_update_channel()
     import time
     from . import layout
     root = Path(root)
@@ -729,6 +753,7 @@ def _handover_done(root):
 def handover(root, terminate=True):
     """Запустить окно через запускатель новой раскладки и завершить эту копию (старая схема, до открытия базы).
     Новая копия (--restart) дожидается, пока эта освободит канал программы."""
+    _require_legacy_update_channel()
     import json
     import time
     from . import layout

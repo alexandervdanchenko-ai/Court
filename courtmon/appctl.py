@@ -378,6 +378,9 @@ def rollback(restart=True):
     выполнен откат, не ставится автообновлением снова (до следующего выпуска). Запущенное окно перезапускается
     (через запускатель - уже предыдущая версия); серверы Claude Desktop переходят на неё после перезапуска
     Claude Desktop. Возвращает словарь для ответа (ok, message, from, to)."""
+    from .build_config import COMMERCIAL_BUILD
+    if COMMERCIAL_BUILD:
+        return {"ok": False, "message": "Откат коммерческой версии требует подписанного канала обновлений."}
     from . import layout, updater
     root = layout.version_root() if layout.versioned() else layout.default_root()
     if not layout.read_pointer(root):
