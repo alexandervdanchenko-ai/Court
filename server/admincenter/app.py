@@ -566,5 +566,7 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
     from .relay import register_relay
     register_relay(app, app.config["STORE"])
+    from .personal_relay import register_personal_relay
+    register_personal_relay(app, app.config["ACCOUNTS"])
 
     return app
