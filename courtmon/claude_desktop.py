@@ -13,10 +13,9 @@ import os
 import sys
 from pathlib import Path
 
-KEY = "court-monitor"
-CONSULTANT_KEY = "consultant"
-FLASH_KEY = "consultant-flash"
-KEYS = (KEY, CONSULTANT_KEY, FLASH_KEY)
+from .product_scope import mcp_names
+KEYS = mcp_names()
+KEY, CONSULTANT_KEY, FLASH_KEY = KEYS
 
 
 def config_paths():

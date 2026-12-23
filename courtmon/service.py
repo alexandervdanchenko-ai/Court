@@ -2050,9 +2050,10 @@ def autostart_enabled():
     if sys.platform != "win32":
         return False
     import winreg
+    from .product_scope import run_value
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, "CourtMonitor")
+            winreg.QueryValueEx(k, run_value())
             return True
     except OSError:
         return False
@@ -2062,12 +2063,13 @@ def set_autostart(on: bool):
     if sys.platform != "win32":
         return
     import winreg
+    from .product_scope import run_value
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
             from .paths import external_path       # постоянный путь, не папка версии (план 7.1; рецензия W3-A2 С1)
-            winreg.SetValueEx(k, "CourtMonitor", 0, winreg.REG_SZ, f'"{external_path()}" --minimized')
+            winreg.SetValueEx(k, run_value(), 0, winreg.REG_SZ, f'"{external_path()}" --minimized')
         else:
             try:
-                winreg.DeleteValue(k, "CourtMonitor")
+                winreg.DeleteValue(k, run_value())
             except OSError:
                 pass

@@ -26,8 +26,8 @@ BACKUP_TIMEOUT_S = 1800    # предел копирования базы: ба�
 
 
 def config_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "CourtMonitor"
+    from .product_scope import local_root
+    return local_root()
 
 
 def pointer_file() -> Path:

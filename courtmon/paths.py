@@ -37,11 +37,13 @@ def external_path() -> Path:
 def app_dir() -> Path:
     # COURTMON_HOME — другая рабочая папка (проверки, переносная установка); иначе — папка, выбранная в настройках
     # («Перенести рабочую папку…», см. datamove.py); иначе — «Документы\Мониторинг дел»
-    if os.environ.get("COURTMON_HOME"):
-        p = Path(os.environ["COURTMON_HOME"])
+    from .product_scope import home_env, documents_folder
+    override = home_env()
+    if os.environ.get(override):
+        p = Path(os.environ[override])
     else:
         from .datamove import custom_home
-        p = custom_home() or documents_dir() / "Мониторинг дел"
+        p = custom_home() or documents_dir() / documents_folder()
     p.mkdir(parents=True, exist_ok=True)
     return p
 

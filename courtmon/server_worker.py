@@ -196,7 +196,8 @@ class ServerWorker:
         self.home = Path(home).resolve()
         self.home.mkdir(parents=True, exist_ok=True)
         # batch.add_many и bot.run_checks открывают отдельные соединения через общий db_path().
-        os.environ["COURTMON_HOME"] = str(self.home)
+        from .product_scope import home_env
+        os.environ[home_env()] = str(self.home)
         self.transport = transport
         self.clock = clock
         self.install_id = (install_id or "").strip()

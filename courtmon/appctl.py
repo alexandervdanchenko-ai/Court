@@ -25,7 +25,8 @@ import subprocess
 import sys
 import time
 
-PIPE_NAME = f"CourtMonitor-{getpass.getuser()}"
+from .product_scope import product_name
+PIPE_NAME = f"{product_name()}-{getpass.getuser()}"
 COMMANDS = ("status", "update", "restart", "show")
 _APP = []
 
