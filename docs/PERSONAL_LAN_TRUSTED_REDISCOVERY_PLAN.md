@@ -1,0 +1,38 @@
+# Trusted local rediscovery design (not activated)
+
+## Requirements and boundaries
+
+After one explicitly accepted pairing, a phone may re-find an authorized PC on the same private network without scanning QR again. No VPS is required. The common user-owned registry is a set of canonical public court-card URLs: each Android/iOS client can independently check those links when the user requests it or explicitly enables background monitoring. PC transport is optional enrichment, never the prerequisite for a phone's independent public monitoring.
+
+Commercial desktop licensing continues to allow one active **computer**. A phone has a separately scoped read-only device grant; it is never a desktop lease and never receives the desktop bearer, license key, payment credential or any filing/command authorization. Personal edition remains without commercial authentication. Do not share identity/grant stores across personal/commercial/TEST or legacy Wi-Fi.
+
+## Discovery is untrusted
+
+- Explicit local sync activation on both peers. Candidate discovery may use local mDNS `_courtmonitor._tcp` with a fresh opaque service-instance name, port and protocol major only. No account, user, phone ID, permanent node ID, case URL, source path, token, password, grant, fingerprint or exported record in advertised fields. DNS is merely endpoint discovery, not proof of identity.
+- Listen only on the explicitly configured private interface. Never expose a public port, create NAT mapping, change a firewall broadly, probe all IPs or silently search through VPN/Internet.
+- Client checks already trusted server **TLS SPKI pin** after certificate validity and key possession are established; do not send a token, device identifier or authorization before pin verification. Discovery addresses may change; opaque endpoint data is not trusted. Wrong pin/expired certificate/rotated identity requires a new user-confirmed pairing; do not adopt a pin from discovery.
+- Initial QR binds server pin and one-time invite; require positive PC-side confirmation tied to the same fresh phone pairing challenge before persisting either peer. Single-use invite, expiry, replay protection; do not treat a copied QR as a durable grant. No repeated QR for the original already confirmed peer.
+- Mutually authenticate each reconnect using fresh unpredictable challenge and per-device proof tied to protocol version, grant, server pin and direction. Atomic replay consumption, bounded pending challenges, expiration, no plaintext fallback. Challenge proof validates possession of device secret; wrong or revoked device cannot serve. Pure challenge vectors/negative tests are a separate workstream. Never send actual device secret to discovery, logs, QR screenshots, error reports or GitHub.
+
+## Durable protected storage gate
+
+Current PersonalLanServer creates a fresh temporary key/node per session and keep grants in memory; the sidecar expires after two hours. This behavior is intentionally left unchanged until the new durable trust implementation is verified. Existing Wi-Fi CertificateStore has an existing unrelated profile default; do not reuse its files or silently downgrade to plaintext private-key storage.
+
+- PC stores a separate TLS identity and individual narrow grant records in a verified owner-only edition/profile directory. Windows DPAPI CurrentUser is mandatory for secret payload; no plaintext fallback or transient decrypted key in an unverified temp directory. Validate owner, effective permissions, reparse points, stable handle identity and atomic replacement; TEST keeps hard-blocked until proven isolation. Use a separately verified encrypted blob format and lock/atomic update; decode only exact schema and fail closed if corrupt. No automatic re-creation after corruption or key rotation.
+- Android private KeyStore; iOS Keychain with app-specific access and no sync to another device. Pair state includes server SPKI and per-device credential, random grant ID and immutable scope. No desktop session token. Revocation deletes the grant on PC, disables further disclosure; retain explicit local public registry data independently if user added it, but remove revoked-PC cached private scope and stop automatic sync.
+- PC checks immutable edition + verified installation/profile identity + exact source identity + grant scope before serving; commercial additionally checks the current authoritative desktop account/license guard, not cached old status. A backup selected initially cannot be silently switched to live DB; replacing a source requires new explicit approval. A deleted/reused selected-case row cannot expand scope. Explicit all-cases grant may include future public cases in the same exact source; no arbitrary count limit. Scope can narrow/revoke; any expansion requires fresh positive user confirmation and a new grant.
+- Default grants registry-only (current v3/v4). v5 public details separately opted in. Project exact public names/roles, procedural event, date/time, room and canonical official link only when provenance verified; uncertain/unsupported source is field-unavailable, never guess. No documents, notes, client contacts, tokens, court credentials, private annotations; no cloud/Gist/Telegram/MCP expansion. Old clients continue strict v3/v4.
+
+## Read and offline semantics
+
+Phone stores last confirmed snapshot locally; interrupted network, malformed/oversized response (422), absence of peer, sleep or a single partial court update is transient: retain last good snapshot with a clear timestamp/refresh error. Do not display it as newly synchronized or hide/delete on a minute-by-minute connection check. Authenticated explicit revocation or binding mismatch is distinct from transient reachability; revoke cached PC-derived fields and require re-pair. Independently user-added public links and independently fetched public court facts remain, with their provenance.
+
+Independent link checks: canonical URL, deduplicate identity; no document downloads or account access; explicit manual/background setting, respect OS background limits, source rate limits and CAPTCHA failures, retain last good on partial/error. Merge per field with provenance and current timestamp/precision. Don't overwrite a known hearing with an ambiguous/failed response. No silent background network until opt-in.
+
+## Acceptance gates (not yet performed)
+
+1. Native isolated Windows grant creation/read/revoke/atomic failure case with synthetic device and source; read-only schema5 regression; verify no production path, stable database or credentials read.
+2. Negative trust vectors: pin mismatch, replay, wrong phone, expiry, changed source/account/edition, scope expansion, copied invite, corrupt protected store, restart with revoked grant. Discovery advertisement contains no sensitive fields; private route and no internet fallback.
+3. Android/iOS native synthetic two-peer same network: initial positive PC confirmation, restart both, PC IP changes, automatic reconnect without QR, peer sleep/offline retention, revocation and rotation. No third-party relay; test without VPN and with VPN present, never expose to WAN. No actual user account or real court data for acceptance.
+4. Commercial test: second PC still rejected while phone read grant works separately; expired/unpaid desktop context refuses licensed supply and never accepts phone as desktop. Independent user public-link checks are governed by edition entitlement design and do not bypass paid server actions.
+5. Release requires dedicated review of storage, authentication, replay, discovery and network scope. Until then no durable auto-discovery or auto-start is enabled.
