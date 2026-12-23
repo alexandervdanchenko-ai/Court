@@ -25,6 +25,8 @@ from . import personal_mobile as P
 INVITE_SECONDS = 120
 MAX_DEVICES = 8
 MAX_ACTIVE_REQUESTS = 4
+# Separate personal export consent, not an online lease or commercial entitlement.
+OFFLINE_COPY_DURATIONS = (0, 24 * 3600, 7 * 86400)
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
 DEVICE = re.compile(r"[a-z0-9]{32}\Z")
 TOKEN = re.compile(r"(?:pq1_|pl1_)[A-Za-z0-9_-]{43}\Z")
@@ -74,9 +76,17 @@ class _Device:
 
 
 class PersonalLanServer:
-    def __init__(self,db_path,guard,*,host,port=0,now=time.time,snapshot_provider=None):
+    def __init__(self,db_path,guard,*,host,port=0,now=time.time,snapshot_provider=None,offline_copy_seconds=0):
         if not private_ipv4(host) or type(port) is not int or not 0<=port<=65535:
             raise LanError("Выберите локальный IPv4-адрес этого ПК (10.x, 172.16–31.x или 192.168.x).")
+        if type(offline_copy_seconds) is not int or offline_copy_seconds not in OFFLINE_COPY_DURATIONS:
+            raise LanError("Недопустимый срок локальной копии.")
+        if offline_copy_seconds:
+            from . import build_config
+            if build_config.COMMERCIAL_BUILD or snapshot_provider is None:
+                raise LanError("Локальная копия разрешается только отдельным личным подключением ПК.")
+        # Immutable for this LAN session: changing scope/retention requires stop + new QR.
+        self._offline_copy_seconds=offline_copy_seconds
         self.db_path=db_path
         self.guard=guard
         self.host=host
@@ -202,7 +212,7 @@ class PersonalLanServer:
         finally:
             conn.close()
 
-    def _dispatch(self,method,path,device,authorization,send,schema=3):
+    def _dispatch(self,method,path,device,authorization,send,schema=3,offline_copy=False):
         """Transport boundary. send(status,bytes) executes while guard is held."""
         # No private/account data is touched before a scoped token match.
         if (not DEVICE.fullmatch(device or "") or not isinstance(authorization,str)
@@ -215,12 +225,15 @@ class PersonalLanServer:
             item=self._devices.get(device)
             if self._stop.is_set() or item is None:
                 send(403,b'{}');return
-            if type(schema) is not int or schema not in (3,4):
+            if (type(schema) is not int or schema not in (3,4) or type(offline_copy) is not bool
+                    or (offline_copy and schema!=4)):
                 send(400,b'{}');return
             pairing=method=="POST" and path=="/api/personal/pair"
             reading=method=="GET" and path==f"/api/personal/snapshot?node_id={self._node}&after=0"
             if not pairing and not reading:
                 send(404,b'{}');return
+            if offline_copy and not reading:
+                send(400,b'{}');return
             expected=item.invite_hash if pairing and item.token_hash is None else item.token_hash if reading else None
             if (expected is None or not token.startswith("pq1_" if pairing else "pl1_")
                     or not hmac.compare_digest(_digest(token),expected)):
@@ -268,6 +281,14 @@ class PersonalLanServer:
                     if type(generated) is not int or not 0<generated<=now:
                         raise LanError("Некорректное время снимка.")
                     obj={"v":schema,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
+                    # A separate, explicit local export grant inside AES-GCM only.
+                    # Never infer it from subscription_until, provider extras or
+                    # the online lease. Old clients send no capability header and
+                    # retain exact v3/v4. The per-device key and token bind scope.
+                    if offline_copy and self._offline_copy_seconds:
+                        copy_until=min(now+self._offline_copy_seconds,4_102_444_800)
+                        if copy_until<=now:raise LanError("Недопустимый срок локальной копии.")
+                        obj["offline_copy_until"]=copy_until
                     blob=P._seal(item.key,self._node,upload,obj)
                     # The guard is held; recheck the local lease and stop signal before sending.
                     if self._stop.is_set() or int(self.now())>=until:raise LanError("Разрешение истекло.")
@@ -362,8 +383,12 @@ class _Handler(BaseHTTPRequestHandler):
         schemas=self.headers.get_all("X-CourtMon-Snapshot-Schema",[])
         if schemas not in ([],["3"],["4"]):
             send(400,b'{}');return
+        copies=self.headers.get_all("X-CourtMon-Offline-Copy",[])
+        if copies not in ([],["1"]) or (copies and schemas!=["4"]):
+            send(400,b'{}');return
         self.server.owner._dispatch(self.command,self.path,single("X-CourtMon-Install-Id"),
-                                    single("Authorization"),send,schema=int(schemas[0]) if schemas else 3)
+                                    single("Authorization"),send,schema=int(schemas[0]) if schemas else 3,
+                                    offline_copy=bool(copies))
 
     do_GET=_route
     do_POST=_route

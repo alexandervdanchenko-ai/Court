@@ -53,6 +53,15 @@ class Sidecar(QWidget):
         self.public_links.setChecked(False)
         self.public_links.setToolTip("Выключено по умолчанию. Передаются только проверяемые адреса открытых карточек дел, без личных кабинетов и ФИО. На телефоне проверка включается отдельно вручную.")
         lay.addWidget(self.public_links)
+        self.offline_copy=QCheckBox("Хранить зашифрованную локальную копию на телефоне после отключения")
+        self.offline_copy.setChecked(False)
+        lay.addWidget(self.offline_copy)
+        rr=QHBoxLayout();rr.addWidget(QLabel("Срок хранения после последнего получения:"))
+        self.retention=QComboBox();self.retention.addItem("24 часа",86400);self.retention.addItem("7 дней",604800)
+        self.retention.setEnabled(False);rr.addWidget(self.retention);rr.addStretch();lay.addLayout(rr)
+        copy_hint=QLabel("Только выбранный реестр, шифрованная копия, не актуальные данные. ПК не может удалить её с отключённого телефона. При повторном подключении отзыв/отключение учитываются, а кнопка «Забыть» на телефоне удаляет копию сразу. По умолчанию хранение выключено.")
+        copy_hint.setWordWrap(True);lay.addWidget(copy_hint)
+        self.offline_copy.toggled.connect(self.retention_changed)
         self.table=QTableWidget(0,4)
         self.table.setHorizontalHeaderLabels(["Номер дела","Суд","Инстанция","Ближайшее заседание"])
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -82,6 +91,10 @@ class Sidecar(QWidget):
         self.timer.timeout.connect(self.stop)
         self.update_status()
 
+    def retention_changed(self,on):
+        if not on:self.retention.setCurrentIndex(0)
+        self.retention.setEnabled(on and self.server is None)
+
     def reload_addresses(self):
         if self.server is not None:return
         self.address.clear();self.address.addItems(private_ipv4_addresses());self.update_status()
@@ -89,7 +102,7 @@ class Sidecar(QWidget):
     def clear_source(self):
         if self.server is not None:return
         self.source=None;self.table.setRowCount(0);self.source_label.setText("Источник не выбран.")
-        self.all_cases.setChecked(False);self.public_links.setChecked(False);self.update_status()
+        self.all_cases.setChecked(False);self.public_links.setChecked(False);self.offline_copy.setChecked(False);self.retention.setCurrentIndex(0);self.update_status()
 
     def choose(self):
         if self.server is not None:return
@@ -130,6 +143,9 @@ class Sidecar(QWidget):
         if self.server is None:
             all_cases=self.all_cases.isChecked()
             include_public=self.public_links.isChecked()
+            offline_seconds=int(self.retention.currentData()) if self.offline_copy.isChecked() else 0
+            offline_text=(" Разрешена зашифрованная локальная копия на телефоне до "+self.retention.currentText()+
+                          " после последнего успешного получения. Это не живой мониторинг ПК; отозвать копию без связи нельзя. Вы можете удалить её на телефоне.") if offline_seconds else " Локальная копия после отключения не разрешается."
             selected=tuple(sorted({int(self.table.item(i.row(),0).data(Qt.UserRole))
                        for i in self.table.selectionModel().selectedRows()}))
             if not all_cases and not selected:
@@ -142,7 +158,8 @@ class Sidecar(QWidget):
             if QMessageBox.question(self,"Разрешить доступ своему телефону?",
                 ("Все дела, включая будущие." if all_cases else f"Выбрано дел: {len(selected)}.")+
                 (" Дополнительно передаются разрешённые публичные ссылки и УИД для автономного мониторинга; на телефоне он останется отключён, пока вы сами его не включите." if include_public else " Передаются только четыре поля реестра.")+
-                " Доступ до двух часов, только через локальную сеть; "
+                offline_text+
+                " Живой доступ до двух часов, только через локальную сеть; "
                 "QR покажите своему телефону. Сторонние устройства, Интернет и автоматическое продление не используются.")!=QMessageBox.Yes:
                 return
             try:
@@ -152,7 +169,7 @@ class Sidecar(QWidget):
                 self.expires=int(time.time())+7200
                 self.binding=secrets.token_hex(16)
                 self.server=PersonalLanServer(self.source.path,self.guard,host=host,port=0,
-                                             snapshot_provider=self.source.snapshot)
+                                             snapshot_provider=self.source.snapshot,offline_copy_seconds=offline_seconds)
                 self.server.start()
                 self.timer.start(7200000)
             except Exception:
@@ -199,8 +216,9 @@ class Sidecar(QWidget):
 
     def update_status(self):
         active=self.server is not None
-        for widget in (self.backup,self.pick,self.all_cases,self.public_links,self.address,self.refresh_addr):
+        for widget in (self.backup,self.pick,self.all_cases,self.public_links,self.offline_copy,self.address,self.refresh_addr):
             widget.setEnabled(not active)
+        self.retention.setEnabled(not active and self.offline_copy.isChecked())
         self.table.setEnabled(not active and not self.all_cases.isChecked())
         self.pair.setEnabled(self.source is not None and (active or self.address.count()>0))
         self.revoke.setEnabled(active)

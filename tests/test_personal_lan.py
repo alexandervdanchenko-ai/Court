@@ -2,6 +2,10 @@
 import base64
 import hashlib
 import json
+import io
+from email.message import Message
+from types import SimpleNamespace
+from unittest.mock import patch
 import sqlite3
 import tempfile
 import unittest
@@ -43,10 +47,10 @@ class PersonalLanTests(unittest.TestCase):
     def invite(self):
         return {k:v[0] for k,v in parse_qs(urlsplit(self.server.issue_qr().code).query).items()}
 
-    def call(self,method,path,device,token,schema=3):
+    def call(self,method,path,device,token,schema=3,offline_copy=False):
         responses=[]
         self.server._dispatch(method,path,device,"Bearer "+token,
-                              lambda status,body:responses.append((status,json.loads(body))),schema=schema)
+                              lambda status,body:responses.append((status,json.loads(body))),schema=schema,offline_copy=offline_copy)
         self.assertEqual(len(responses),1)
         return responses[0]
 
@@ -55,8 +59,8 @@ class PersonalLanTests(unittest.TestCase):
         self.assertEqual(status,200)
         return body["token"]
 
-    def read(self,qr,token,schema=3):
-        return self.call("GET","/api/personal/snapshot?node_id="+qr["n"]+"&after=0",qr["d"],token,schema)
+    def read(self,qr,token,schema=3,offline_copy=False):
+        return self.call("GET","/api/personal/snapshot?node_id="+qr["n"]+"&after=0",qr["d"],token,schema,offline_copy)
 
     def test_one_use_invite_device_scope_encryption_and_revocation(self):
         a,b=self.invite(),self.invite()
@@ -144,3 +148,94 @@ class PersonalLanTests(unittest.TestCase):
         self.assertEqual(row["case_ref"],ref);self.assertEqual(row["public_url"],url)
         self.assertNotIn("client",row)
         self.assertEqual(self.read(qr,token,5)[0],400)
+
+    def with_retention(self,seconds):
+        old=self.server
+        self.server=L.PersonalLanServer(None,old.guard,host=old.host,now=lambda:self.now,
+            snapshot_provider=old.snapshot_provider,offline_copy_seconds=seconds)
+        self.server._http=object()
+        self.server._binding=self.binding
+        self.server._origin=old._origin
+        self.server._pin=old._pin
+        self.server._node=old._node
+
+    def decoded_copy(self,qr,token,schema=4,offline_copy=True):
+        status,env=self.read(qr,token,schema,offline_copy)
+        self.assertEqual(status,200)
+        row=env["items"][0]
+        key=base64.urlsafe_b64decode(qr["k"]+"=")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        blob=base64.b64decode(row["blob_b64"])
+        snap=json.loads(AESGCM(key).decrypt(blob[:12],blob[12:],
+            f"courtmon-personal/3|{qr['n']}|{row['upload_id']}".encode("ascii")))
+        self.assertEqual(set(env["access"]),{"checked_at","subscription_until","access_until"})
+        self.assertEqual(env["access"]["access_until"]-env["access"]["checked_at"],60)
+        self.assertEqual(env["access"]["subscription_until"],self.now+3600)
+        self.assertNotIn("offline_copy_until",env)
+        return snap
+
+    def test_default_no_grant_even_if_new_reader_requests(self):
+        old=self.server.snapshot_provider
+        def provider(node,upload):
+            result=old(node,upload)
+            result["offline_copy_until"]=self.now+604800
+            return result
+        self.server.snapshot_provider=provider
+        qr=self.invite();token=self.claim(qr)
+        self.assertNotIn("offline_copy_until",self.decoded_copy(qr,token))
+        self.assertEqual(self.read(qr,token,3,True)[0],400)
+        self.assertEqual(self.read(qr,token,4,1)[0],400)
+
+    def test_explicit_retention_only_negotiated_authenticated_schema4(self):
+        for seconds in (86400,604800):
+            with self.subTest(seconds=seconds):
+                self.with_retention(seconds)
+                qr=self.invite();token=self.claim(qr)
+                self.assertNotIn("offline_copy_until",self.decoded_copy(qr,token,3,False))
+                self.assertNotIn("offline_copy_until",self.decoded_copy(qr,token,4,False))
+                copy=self.decoded_copy(qr,token,4,True)
+                self.assertEqual(copy["offline_copy_until"],self.now+seconds)
+                self.assertEqual(set(copy),{"v","node","upload_id","generated","cases","offline_copy_until"})
+                self.assertEqual(copy["generated"],NOW-3601) # backup time remains truthful
+                self.assertNotIn("PRIVATE",json.dumps(copy))
+                other=self.invite()
+                self.assertEqual(self.read(other,token,4,True)[0],403)
+                self.now+=10
+                self.assertEqual(self.decoded_copy(qr,token)["offline_copy_until"],self.now+seconds)
+                self.server.revoke(qr["d"])
+                self.assertEqual(self.read(qr,token,4,True)[0],403)
+
+    def test_retention_rejected_for_commercial_or_default_provider(self):
+        for value in (True,-1,1,3600,604801,"86400"):
+            with self.subTest(value=value),self.assertRaises(L.LanError):
+                L.PersonalLanServer(None,self.server.guard,host=self.server.host,
+                    snapshot_provider=self.server.snapshot_provider,offline_copy_seconds=value)
+        with self.assertRaises(L.LanError):
+            L.PersonalLanServer(None,self.server.guard,host=self.server.host,offline_copy_seconds=86400)
+        with patch("courtmon.build_config.COMMERCIAL_BUILD",True):
+            with self.assertRaises(L.LanError):
+                L.PersonalLanServer(None,self.server.guard,host=self.server.host,
+                    snapshot_provider=self.server.snapshot_provider,offline_copy_seconds=86400)
+
+    def test_http_negotiation_requires_single_exact_copy_header(self):
+        self.with_retention(86400)
+        qr=self.invite();token=self.claim(qr)
+        def request(schemas=(),copies=(),method="GET"):
+            h=object.__new__(L._Handler)
+            h.headers=Message()
+            h.headers["Authorization"]="Bearer "+token
+            h.headers["X-CourtMon-Install-Id"]=qr["d"]
+            for v in schemas:h.headers["X-CourtMon-Snapshot-Schema"]=v
+            for v in copies:h.headers["X-CourtMon-Offline-Copy"]=v
+            h.command=method;h.path="/api/personal/snapshot?node_id="+qr["n"]+"&after=0"
+            h.server=SimpleNamespace(owner=self.server);h.wfile=io.BytesIO();status=[]
+            h.send_response=lambda code:status.append(code)
+            h.send_header=lambda *_:None;h.end_headers=lambda:None
+            h._route()
+            return status[0],json.loads(h.wfile.getvalue())
+        for schemas,copies in (((),("1",)),(("3",),("1",)),(("4",),("1","1")),(("4",),("0",)),(("4","4"),("1",))):
+            with self.subTest(schemas=schemas,copies=copies):
+                self.assertEqual(request(schemas,copies)[0],400)
+        self.assertEqual(request(("4",),())[0],200)
+        self.assertEqual(request(("4",),("1",))[0],200)
+
