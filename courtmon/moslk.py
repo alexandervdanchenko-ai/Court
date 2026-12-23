@@ -126,34 +126,80 @@ def sync(db, kind, items):
 
 LK_URL = MG.BASE + "/lk"
 LOGIN_URL = MG.BASE + "/lk/login"
-LOGGED_JS = ("location.host.endsWith('mos-gorsud.ru') && !!document.querySelector('a[href*=\"/lk/logout\"]')"
+_MOS_ORIGINS = frozenset({"https://mos-gorsud.ru", "https://www.mos-gorsud.ru"})
+LOGGED_JS = ("['https://mos-gorsud.ru', 'https://www.mos-gorsud.ru'].includes(location.origin) && "
+             "!!document.querySelector('a[href*=\"/lk/logout\"]')"
              " && !document.querySelector('a.role-choice__item')")
 ROLES = ["Частное лицо", "Индивидуальный предприниматель", "Юридическое лицо"]
 ROLES_JS = ("Array.from(document.querySelectorAll('a.role-choice__item')).map(a => "
             "[a.innerText.replace(/\\s+/g, ' ').trim(), a.href])")
 
 
+class _ManualRoleRequired(Exception):
+    """Fixed diagnostic only; not a dump of account names or links."""
+
+
+def _role_target(origin, roles, configured):
+    """Choose one explicit verified role; never fall back to another account."""
+    def norm(text):
+        return " ".join(text.split()).casefold() if isinstance(text, str) else ""
+    role = norm(configured)
+    if origin not in _MOS_ORIGINS or not role or not isinstance(roles, list):
+        return None
+    # Custom editable value is a complete label, not a fuzzy organization name.
+    categories = {norm(x) for x in ROLES}
+    matches = []
+    for row in roles:
+        if not isinstance(row, (list, tuple)) or len(row) != 2 or not all(isinstance(x, str) for x in row):
+            return None
+        name, href = row
+        label = norm(name)
+        if label == role or (role in categories and label.startswith(role + " ")):
+            matches.append((label, href))
+    if len(matches) != 1:
+        return None
+    label, href = matches[0]
+    if sum(row[1] == href for row in roles) != 1:
+        return None  # a generic href cannot distinguish two organizations
+    # Only complete literal transitions from the existing fixture are
+    # supported; unknown URLs or role codes require explicit manual choice.
+    known = {"частное лицо": "1", "юридическое лицо": "3"}
+    code = next((v for k, v in known.items() if label == k or label.startswith(k + " ")), None)
+    if code is None or href != f"{origin}/lk/home?role={code}":
+        return None
+    return href
+
+
 def login(tab, cfg, status=None, timeout=300, stop_at_otp=False, logged_js=LOGGED_JS, login_url=LOGIN_URL):
-    """Вход в личный кабинет mos-gorsud.ru через Госуслуги (логин и пароль из настроек, одноразовый код — вы или
-    программа по ключу аутентификатора) и выбор роли («Войдите как»: частное лицо, ИП, юридическое лицо)."""
+    """Вход в личный кабинет mos-gorsud.ru через Госуслуги; неоднозначная роль требует человека."""
     from . import gas
-    role = (cfg or {}).get("mos_role") or ROLES[0]
+    role = (cfg or {}).get("mos_role")
     state = {"navs": 0}
 
     def on_other(t, _st):
         roles = t.eval(ROLES_JS) or []
         if roles:
-            pick = next((h for text, h in roles if text.startswith(role)), roles[0][1])
+            origin = t.eval("location.origin") or ""
+            pick = _role_target(origin, roles, role)
+            if pick is None:
+                raise _ManualRoleRequired
+            # Re-read just before navigation; do not use a stale list.
+            if t.eval("location.origin") != origin or t.eval(ROLES_JS) != roles:
+                raise _ManualRoleRequired
             t.navigate(pick)
             return True
-        host = t.eval("location.host") or ""
-        if "gosuslugi.ru" not in host and state["navs"] < 3:
+        origin = t.eval("location.origin") or ""
+        if origin in _MOS_ORIGINS and state["navs"] < 3:
             state["navs"] += 1
-            t.navigate(login_url)          # вход в личный кабинет перенаправляет на Госуслуги
+            t.navigate(login_url)
             return True
         return False
-    return gas.login_loop(tab, cfg, status, timeout, stop_at_otp, start_url=login_url, logged_js=logged_js,
-                          on_other=on_other, done_text="Вход в личный кабинет mos-gorsud.ru выполнен.")
+    try:
+        return gas.login_loop(tab, cfg, status, timeout, stop_at_otp, start_url=login_url, logged_js=logged_js,
+                              on_other=on_other, done_text="Вход в личный кабинет mos-gorsud.ru выполнен.")
+    except _ManualRoleRequired:
+        _handoff_login(tab)
+        return False, "Не удалось однозначно подтвердить выбранную роль личного кабинета. Выберите её вручную в окне браузера."
 
 
 def open_and_login(port, cfg=None, status=None):

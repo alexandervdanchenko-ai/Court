@@ -238,7 +238,7 @@ def login_config(db):
             "password": db.get_setting("esia_password", "") or "",
             "totp": (db.get_setting("esia_totp", "") or "").strip(),
             "auto": db.get_setting("gas_autologin", "1") == "1",
-            "mos_role": db.get_setting("mos_role", "Частное лицо") or "Частное лицо"}
+            "mos_role": db.get_setting("mos_role", "") or ""}
 
 
 def totp(secret, now=None, step=30, digits=6):
@@ -273,27 +273,26 @@ LOGOUT_JS = ("(document.getElementById('logout-link') || Array.from(document.que
 
 STAGE_JS = r"""(() => {
   const t = document.body ? document.body.innerText : '';
-  const esia = /gosuslugi\.ru$/.test(location.host);
+  const esia = location.origin === 'https://esia.gosuslugi.ru';
   const errs = () => Array.from(document.querySelectorAll('[class*="error"], [class*="Error"], .text-red, [role="alert"]'))
       .filter(e => e.offsetParent !== null).map(e => e.innerText.trim()).filter(Boolean).join(' ').slice(0, 300);
-  if (!esia && LOGOUT && !/Авторизация пользователя/.test(t) && !document.querySelector('button.esiaLogin')) return {stage: 'logged'};
+  if (!esia && LOGOUT && !/Авторизация пользователя/.test(t) && !document.querySelector('button.esiaLogin')) return {origin: location.origin, stage: 'logged'};
   if (document.querySelector('button.esiaLogin')) {
     const c = document.querySelector('#iAgree');
-    return {stage: 'ej-login', agreed: !c || c.checked};
+    return {origin: location.origin, stage: 'ej-login', agreed: !c || c.checked};
   }
   const otp = document.querySelectorAll('input[autocomplete="one-time-code"]');
-  if (otp.length) return {stage: 'otp', n: otp.length, err: errs(),
-                          filled: Array.from(otp).map(i => i.value).join('')};
+  if (otp.length) return {origin: location.origin, stage: 'otp', n: otp.length, err: errs()};
   const pw = document.querySelector('#password');
   if (pw) {
     const lg = document.querySelector('#login');
     const other = Array.from(document.querySelectorAll('button')).some(b => /Другой пользователь/.test(b.textContent));
-    return {stage: 'password', hasLogin: !!lg, loginVal: lg ? lg.value : '', other: other, err: errs(),
+    return {origin: location.origin, stage: 'password', hasLogin: !!lg, loginVal: lg ? lg.value : '', other: other, err: errs(),
             remembered: other ? ((t.match(/\+?\d[\d\s()-]{9,}\d/) || [''])[0]) : ''};
   }
-  if (esia) return {stage: 'esia-other', text: t.slice(0, 300)};
-  if (location.host === 'ej.sudrf.ru') return {stage: 'ej-other'};
-  return {stage: 'other', url: location.href};
+  if (esia) return {origin: location.origin, stage: 'esia-other', text: t.slice(0, 300)};
+  if (location.host === 'ej.sudrf.ru') return {origin: location.origin, stage: 'ej-other'};
+  return {origin: location.origin, stage: 'other', url: location.href};
 })()""".replace("LOGOUT", LOGOUT_JS)
 
 CLICK_JS = r"""((sel, text) => {
@@ -314,15 +313,84 @@ def _type(t, selector, text):
     return bool(ok)
 
 
+# The remote object is resolved before any secret is passed to CDP. Binding the
+# next call to that input, rather than global Input.insertText, means a replaced
+# document cannot receive the secret via a newly focused field.
+_CREDENTIAL_SET_JS = """function(value, origin) {
+    if (location.origin !== origin || window.top !== window ||
+        !(this instanceof HTMLInputElement) || this.ownerDocument !== document ||
+        !this.isConnected || this.disabled || this.readOnly || !this.getClientRects().length) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    if (typeof setter !== 'function') return false;
+    this.focus();
+    if (location.origin !== origin || this.ownerDocument !== document || !this.isConnected) return false;
+    setter.call(this, value);
+    if (this.value !== value) return false;
+    this.dispatchEvent(new Event('input', {bubbles: true}));
+    if (this.isConnected) this.dispatchEvent(new Event('change', {bubbles: true}));
+    return true;
+}"""
+
+
+def _credential_input(t, selector, text, *, index=0, count=1):
+    """Use only the exact ESIA top-level document and a bound input object."""
+    if type(index) is not int or type(count) is not int or not (0 <= index < count <= 16):
+        return False
+    oid = None
+    try:
+        # First resolve the input without any secret in the expression.
+        expr = ("(() => { if (location.origin !== %s || window.top !== window) return null;"
+                " const all = document.querySelectorAll(%s); if (all.length !== %d) return null;"
+                " const e = all[%d]; return e instanceof HTMLInputElement && !e.disabled && !e.readOnly"
+                " && e.isConnected && e.getClientRects().length ? e : null; })()" %
+                (json.dumps(ESIA), json.dumps(selector), count, index))
+        result = t.call("Runtime.evaluate", expression=expr, returnByValue=False, timeout=10)
+        if result.get("exceptionDetails"):
+            return False
+        oid = (result.get("result") or {}).get("objectId")
+        if not isinstance(oid, str) or not oid:
+            return False
+        # A redirect between resolution and this call destroys its remote
+        # object; CDP refuses the stale call instead of typing in the new page.
+        result = t.call("Runtime.callFunctionOn", objectId=oid, functionDeclaration=_CREDENTIAL_SET_JS,
+                        arguments=[{"value": text}, {"value": ESIA}], returnByValue=True, userGesture=True, timeout=10)
+        return not result.get("exceptionDetails") and (result.get("result") or {}).get("value") is True
+    except Exception:
+        return False  # never expose page errors or credential values
+    finally:
+        if isinstance(oid, str) and oid:
+            try:
+                t.call("Runtime.releaseObject", objectId=oid, timeout=5)
+            except Exception:
+                pass
+
+
 def _enter_code(t, code, n):
-    """Одноразовый код: по одной цифре в каждое поле (если поле одно — весь код в него)."""
-    if n <= 1:
-        _type(t, 'input[autocomplete="one-time-code"]', code)
-        return
-    for i, digit in enumerate(code[:n]):
-        t.eval("(() => { const e = document.querySelectorAll('input[autocomplete=\"one-time-code\"]')[%d];"
-               " if (e) { e.focus(); if (e.select) e.select(); } })()" % i)
-        t.call("Input.insertText", text=digit)
+    """Use the verified document for every digit; stop after a context change."""
+    if type(n) is not int or not 1 <= n <= 16:
+        return False
+    selector = 'input[autocomplete="one-time-code"]'
+    if n == 1:
+        return _credential_input(t, selector, code)
+    if len(code) != n:
+        return False
+    return all(_credential_input(t, selector, digit, index=i, count=n) for i, digit in enumerate(code))
+
+
+def _origin_click(t, selector, text, origin):
+    """Execute the click in the same expression as its origin check."""
+    try:
+        expr = ("(() => { if (location.origin !== %s || window.top !== window) return false;"
+                " const all = Array.from(document.querySelectorAll(%s)).filter(e => e.getClientRects().length"
+                " && !e.disabled && (!%s || e.textContent.trim() === %s));"
+                " if (all.length !== 1) return false; all[0].click(); return true; })()" %
+                (json.dumps(origin), json.dumps(selector), json.dumps(text), json.dumps(text)))
+        return t.eval(expr, timeout=10) is True
+    except Exception:
+        return False
+
+
+_AUTH_MANUAL = "Автоматический вход остановлен: адрес или поле не подтверждены. Откройте официальный вход и завершите его вручную."
 
 
 def _click(t, selector, text=""):
@@ -365,6 +433,13 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
             continue
         read_failures = 0
         stage = st.get("stage")
+        origin = st.get("origin")
+        if stage in ("password", "otp") and origin != ESIA:
+            return False, _AUTH_MANUAL
+        if stage == "ej-login" and origin != EJ:
+            return False, _AUTH_MANUAL
+        if stage == "logged" and not logged_js and origin != EJ:
+            return False, _AUTH_MANUAL
         if logged_js and stage == "logged":
             stage = "other"          # признак входа другого сайта (ГАС) здесь не применяется
         if stage not in ("ej-other", "other"):
@@ -376,8 +451,10 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
             if ej_clicks >= 3:
                 return False, "Страница входа ГАС «Правосудие» не переходит на Госуслуги — войдите вручную."
             if not st.get("agreed"):
-                _click(t, "#iAgree")
-            _click(t, "button.esiaLogin")
+                if not _origin_click(t, "#iAgree", "", EJ):
+                    return False, _AUTH_MANUAL
+            if not _origin_click(t, "button.esiaLogin", "", EJ):
+                return False, _AUTH_MANUAL
             ej_clicks += 1
             say("Переход на страницу входа Госуслуг…")
             time.sleep(3)
@@ -393,18 +470,22 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
             want = _digits(cfg.get("login"))
             have = _digits(st.get("remembered"))
             if st.get("other") and want and have and len(want) == 11 and want != have:
-                _click(t, "button", "Другой пользователь")        # на странице запомнен другой пользователь
+                if not _origin_click(t, "button", "Другой пользователь", ESIA):
+                    return False, _AUTH_MANUAL
                 time.sleep(2)
                 continue
             if st.get("hasLogin"):
                 if not cfg.get("login"):
                     return False, "В настройках не указан логин Госуслуг (телефон, эл. почта или СНИЛС)."
                 if (st.get("loginVal") or "").strip() != cfg["login"]:
-                    _type(t, "#login", cfg["login"])
-            _type(t, "#password", cfg["password"])
+                    if not _credential_input(t, "#login", cfg["login"]):
+                        return False, _AUTH_MANUAL
+            if not _credential_input(t, "#password", cfg["password"]):
+                return False, _AUTH_MANUAL
             time.sleep(0.3)
-            if not _click(t, "button.plain-button:not(.plain-button_white)", "Войти"):
-                _click(t, "button", "Войти")
+            if not _origin_click(t, "button.plain-button:not(.plain-button_white)", "Войти", ESIA):
+                if not _origin_click(t, "button", "Войти", ESIA):
+                    return False, _AUTH_MANUAL
             sent_pw = time.time()
             pw_tries += 1
             say("Логин и пароль Госуслуг введены…")
@@ -419,7 +500,8 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                 if code != last_code:
                     if last_code:
                         say("Код не принят — пробую следующий…")
-                    _enter_code(t, code, st.get("n") or 1)
+                    if not _enter_code(t, code, st.get("n") or 1):
+                        return False, _AUTH_MANUAL
                     last_code = code
                     say("Одноразовый код введён…")
                 time.sleep(2)
@@ -441,7 +523,8 @@ def login_loop(t, cfg, status=None, timeout=300, stop_at_otp=False, start_url=AP
                 code = re.sub(r"\D", "", code or "")
                 if code:
                     ask_tries += 1
-                    _enter_code(t, code, st.get("n") or 1)
+                    if not _enter_code(t, code, st.get("n") or 1):
+                        return False, _AUTH_MANUAL
                     entered_at = time.time()
                     say("Одноразовый код введён…")
                     continue
