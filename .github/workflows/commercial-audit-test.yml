@@ -33,6 +33,10 @@ jobs:
       - name: Проверка исходников на известные форматы секретов
         run: python tools/packaging/check_secrets.py
 
+      - name: Предварительная проверка обязательных Chromium и Node (без сетевых запросов)
+        run: |
+          python -c "from pathlib import Path; import shutil; from courtmon.browser import find; c=find('chrome') or shutil.which('chromium') or shutil.which('google-chrome'); n=shutil.which('node'); assert c and Path(c).is_file() and n, 'Required local Chromium/Chrome and Node must be installed'; print('Required local browser and Node present')"
+
       - name: Установка зависимостей
         run: |
           python -m pip install --upgrade pip
@@ -46,15 +50,19 @@ jobs:
           pip-audit -r requirements.txt -r server/requirements.txt --progress-spinner off 2>&1 | tee audit.log
 
       - name: Проверки (тесты) — при ошибке выпуск не публикуется
+        id: pytest
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
           COURTMON_ACCEPTANCE_OFFLINE: "1"
+          COURTMON_ACCEPTANCE_FULL: "1"
+          NO_PROXY: "localhost,127.0.0.1,::1"
         run: |
           set -o pipefail
-          python -c 'from PySide6.QtWidgets import QApplication; app=QApplication([]); import pytest; raise SystemExit(pytest.main(["-q","tests","server/tests","--timeout=300","--timeout-method=thread","-p","no:cacheprovider","-p","tools.packaging.acceptance_network_guard","--junitxml=windows-acceptance.xml"]))' 2>&1 | tee pytest.log
+          python -c 'from PySide6.QtWidgets import QApplication; app=QApplication([]); import pytest; raise SystemExit(pytest.main(["-q","tests","server/tests","--timeout=300","--timeout-method=thread","-p","no:cacheprovider","-p","tools.packaging.acceptance_network_guard","-p","tools.packaging.windows_acceptance_report","--junitxml=windows-acceptance.xml"]))' 2>&1 | tee pytest.log
 
       - name: Обязательные Windows-проверки без пропусков (локальные браузерные сценарии)
+        if: always() && (steps.pytest.outcome == 'success' || steps.pytest.outcome == 'failure')
         run: python tools/packaging/windows_acceptance_report.py windows-acceptance.xml --output windows-acceptance.json
 
       - name: Номер сборки и идентификатор версии

@@ -6,6 +6,7 @@ This is an AUTOMATED TEST-ONLY gate, not permission to release.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -64,8 +65,31 @@ REQUIRED = {
     ),
     "test_participant_display": ("test_large_kad_compact_summary_counts_occurrences_without_names",
                                  "test_same_surnames_not_collapsed_in_small_registry_summary"),
+    "test_cabinet_link_integrity": (
+        "test_mos_manual_link_survives_refresh_and_unlink_returns_strict_auto",
+        "test_gas_sync_multi_entry_manual_and_unknown_never_use_stale_card",
+        "test_gas_deadline_not_closed_in_heuristic_unconfirmed_chain",
+        "test_additive_mos_manual_migration_preserves_old_rows",
+        "test_case_picker_requires_explicit_row_for_manual_binding",
+        "test_mos_duplicate_official_id_needs_manual_choice_even_with_one_matching_person",
+        "test_mos_and_gas_ui_callbacks_use_explicit_picker_and_save_manual_link",
+        "test_stale_mos_picker_cannot_bind_changed_record",
+        "test_case_picker_revalidates_destination_identity_after_edit",
+    ),
+    "test_gas_receipt_origin": (
+        "test_invalid_receipt_urls_never_open_authorized_browser",
+        "test_receipt_relative_path_normalized_and_credentialed_fetch_disallows_redirect",
+        "test_save_files_skips_unverified_history_links_and_preserves_receipt_flow",
+    ),
+    "test_service_lifecycle": (
+        "test_quit_pool_parks_queue_without_cancelling_active_write",
+        "test_actual_shutdown_cancels_queue_and_signals_active_not_killing_it",
+        "test_service_quit_cancel_resumes_same_scheduler_then_actual_exit",
+        "test_system_exit_reports_incomplete_operation_without_force_kill",
+    ),
     "test_docsearch": ("test_default_settings_and_start_do_not_launch_component",
-                       "test_explicit_start_requires_successful_setup"),
+                       "test_explicit_start_requires_successful_setup",
+                       "test_install_verifies_checksum_and_replaces_old_bundle"),
     "test_resources": ("test_browser_closed_only_if_ours", "test_economy_default"),
 }
 
@@ -97,6 +121,68 @@ def check_required(root, required=REQUIRED):
             rows.append({"test":f"{module}::{name}","status":status,"instances":len(statuses)})
     return {"scope":"WINDOWS TEST ONLY - automated required cases; no release authorization",
             "passed":all(row["status"]=="PASS" for row in rows),"required":rows}
+
+
+def required_node_key(nodeid, required=REQUIRED):
+    """Sanitized module/function identifier from pytest nodeid, never parameter values."""
+    path,separator,tail=nodeid.replace("\\","/").partition("::")
+    if not separator:
+        return None
+    module=Path(path).stem
+    name=tail.split("[",1)[0].split("::")[-1]
+    return (module,name) if name in required.get(module,()) else None
+
+
+def missing_collected(nodeids, required=REQUIRED):
+    counts={}
+    for nodeid in nodeids:
+        key=required_node_key(nodeid,required)
+        if key:
+            counts[key]=counts.get(key,0)+1
+    return [f"{module}::{name}" for module,names in required.items() for name in names
+            if counts.get((module,name),0)<MIN_INSTANCES.get((module,name),1)]
+
+
+# Enabled only by the explicit full Windows workflow, never by ordinary pytest
+# or a developer rerunning a small local subset.
+def _full_acceptance():
+    return os.environ.get("COURTMON_ACCEPTANCE_FULL")=="1"
+
+
+_session=None
+
+
+def pytest_sessionstart(session):
+    global _session
+    if _full_acceptance():
+        _session=session
+
+
+def pytest_collection_modifyitems(config, items):
+    if not _full_acceptance():
+        return
+    import pytest
+    missing=missing_collected([item.nodeid for item in items])
+    if missing:
+        raise pytest.UsageError("Windows acceptance tests missing from collection: "+", ".join(missing))
+    # Stable sort; run mandatory cases first and run each only once.
+    items.sort(key=lambda i: required_node_key(i.nodeid) is None)
+
+
+def pytest_runtest_logreport(report):
+    if not _full_acceptance() or _session is None:
+        return
+    key=required_node_key(report.nodeid)
+    if key and (report.failed or report.skipped):
+        # Let pytest finish teardown of the current test; do not throw inside
+        # the hook and leave its browser/profile open. Save a partial JUnit.
+        _session.shouldstop="Required Windows acceptance test failed/skipped: "+"::".join(key)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    global _session
+    if _session is session:
+        _session=None
 
 
 def main(argv=None):

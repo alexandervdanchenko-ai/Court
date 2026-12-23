@@ -313,7 +313,24 @@ def test_outdated_component_is_detected(tmp_path, monkeypatch):
     (b / DS.RELEASE_MARK).write_text("osr-build-1", encoding="utf-8")
     assert DS.outdated()
 
-def test_default_settings_and_start_do_not_launch_component(monkeypatch, bundle):
+@pytest.fixture
+def installed_placeholder(tmp_path,monkeypatch):
+    """Portable installed-layout stub; these P0 tests must never run the native CLI."""
+    installed=tmp_path/"index_osr"
+    installed.mkdir()
+    (installed/DS.GUI_EXE).write_bytes(b"")
+    (installed/DS.CLI_EXE).write_bytes(b"")
+    monkeypatch.setenv("COURTMON_INDEX_OSR",str(installed))
+    monkeypatch.setenv("COURTMON_INDEX_DATA",str(tmp_path/"osr-data"))
+    DS._mcp.close()
+    assert DS.available()
+    try:
+        yield installed
+    finally:
+        DS._mcp.close()
+
+
+def test_default_settings_and_start_do_not_launch_component(monkeypatch, installed_placeholder):
     class EmptySettings:
         def get_setting(self, key, default=""):
             return default
@@ -321,7 +338,7 @@ def test_default_settings_and_start_do_not_launch_component(monkeypatch, bundle)
     monkeypatch.setattr(DS, "_gui_running", lambda: pytest.fail("неявный запуск"))
     assert not DS.start()
 
-def test_explicit_start_requires_successful_setup(monkeypatch, bundle):
+def test_explicit_start_requires_successful_setup(monkeypatch, installed_placeholder):
     launched = []
     monkeypatch.setattr(DS, "_gui_running", lambda: False)
     monkeypatch.setattr(DS, "_gui", None)

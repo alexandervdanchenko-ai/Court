@@ -15,7 +15,9 @@ def _loopback(host):
         # IPv6 scope identifiers are irrelevant to loopback.
         if isinstance(host,bytes):
             host=host.decode("ascii")
-        return ipaddress.ip_address(str(host).split("%",1)[0]).is_loopback
+        ip=ipaddress.ip_address(str(host).split("%",1)[0])
+        mapped=getattr(ip,"ipv4_mapped",None)
+        return ip.is_loopback or (mapped is not None and mapped.is_loopback)
     except (UnicodeError,ValueError):
         return False
 

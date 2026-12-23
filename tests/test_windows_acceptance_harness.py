@@ -46,6 +46,44 @@ def test_acceptance_socket_guard_denies_external_before_connect():
     with pytest.raises(OSError,match="non-loopback"):
         guard._check(sock,("192.0.2.1",443))
     assert guard._loopback("localhost") and not guard._loopback("example.invalid")
+    assert guard._loopback("::ffff:127.0.0.1")
+    assert not guard._loopback("::ffff:192.0.2.1")
+
+
+def test_collection_checks_exact_required_nodes_and_parameter_count():
+    required={"test_browser":("test_local","test_other")}
+    assert report.required_node_key("tests/test_browser.py::test_local[private::value]",required)==("test_browser","test_local")
+    assert report.required_node_key("tests/test_browser.py::test_not_required",required) is None
+    assert report.missing_collected(["tests/test_browser.py::test_local[1]"],required)==["test_browser::test_other"]
+
+
+def test_full_gate_collection_orders_required_once(monkeypatch):
+    monkeypatch.setenv("COURTMON_ACCEPTANCE_FULL","1")
+    nodes=[SimpleNamespace(nodeid=f"tests/{m}.py::{n}[{i}]")
+           for m,names in report.REQUIRED.items() for n in names
+           for i in range(report.MIN_INSTANCES.get((m,n),1))]
+    unrelated=SimpleNamespace(nodeid="tests/test_other.py::test_misc")
+    items=[unrelated,*nodes]
+    report.pytest_collection_modifyitems(None,items)
+    assert items==[*nodes,unrelated]
+    with pytest.raises(pytest.UsageError,match="missing from collection"):
+        report.pytest_collection_modifyitems(None,[unrelated])
+
+
+def test_full_gate_stops_only_on_required_skip_without_raising(monkeypatch):
+    monkeypatch.setenv("COURTMON_ACCEPTANCE_FULL","1")
+    session=SimpleNamespace(shouldstop=False)
+    monkeypatch.setattr(report,"_session",session)
+    report.pytest_sessionstart(session)
+    try:
+        report.pytest_runtest_logreport(SimpleNamespace(nodeid="tests/test_irrelevant.py::test_skip",
+                                                       failed=False,skipped=True))
+        assert not session.shouldstop
+        report.pytest_runtest_logreport(SimpleNamespace(nodeid="tests/test_docsearch.py::test_explicit_start_requires_successful_setup",
+                                                       failed=False,skipped=True))
+        assert "test_docsearch::test_explicit_start_requires_successful_setup" in session.shouldstop
+    finally:
+        report.pytest_sessionfinish(session,1)
 
 
 def test_locked_probe_does_not_make_missing_memory_counter_zero():
