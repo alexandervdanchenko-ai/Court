@@ -144,7 +144,7 @@ def failure_logs(home, mode):
     return first + rest
 
 
-def check_mode(base_cmd, mode, timeout, keep):
+def check_mode(base_cmd, mode, timeout, keep, expect_license_lock=False):
     name, must_tool, call = MODES[mode]
     home = Path(tempfile.mkdtemp(prefix="courtmon_smoke_"))
     t0 = time.monotonic()
@@ -171,7 +171,16 @@ def check_mode(base_cmd, mode, timeout, keep):
         if must_tool not in names:
             raise Fail(f"tools/list: нет инструмента {must_tool}")
         extra = ""
-        if call:
+        if expect_license_lock:
+            tool = call[0] if call else "consultant_status"
+            if tool not in names:
+                raise Fail(f"tools/list: нет безопасного проверочного инструмента {tool}")
+            res = s.request(3, "tools/call", {"name": tool, "arguments": call[1] if call else {}})
+            text = ((res.get("content") or [{}])[0] or {}).get("text", "")
+            if res.get("isError") is not True or "Доступ заблокирован" not in text:
+                raise Fail(f"tools/call {tool}: ожидалась обязательная блокировка коммерческой лицензии")
+            extra = f", {tool} - коммерческая блокировка подтверждена"
+        elif call:
             res = s.request(3, "tools/call", {"name": call[0], "arguments": call[1]})
             if res.get("isError"):
                 raise Fail(f"tools/call {call[0]}: ошибка инструмента: {str(res.get('content'))[:500]}")
@@ -245,6 +254,7 @@ def main(argv=None):
     ap.add_argument("--timeout", type=float, default=120.0, help="таймаут ответа и завершения, с (по умолчанию 120)")
     ap.add_argument("--keep", action="store_true", help="не удалять временные рабочие папки")
     ap.add_argument("--window", action="store_true", help="проверить и запуск окна (--smoke-exit)")
+    ap.add_argument("--expect-license-lock", action="store_true", help="ожидать блокировку всех MCP на пустом профиле commercial")
     a = ap.parse_args(argv)
     cmd = list(a.cmd)
     if len(cmd) == 1 and Path(cmd[0]).exists():
@@ -255,7 +265,7 @@ def main(argv=None):
     unknown = [m for m in modes if m not in MODES]
     if unknown:
         ap.error(f"неизвестные режимы: {unknown}")
-    ok = all([check_mode(cmd, m, a.timeout, a.keep) for m in modes])
+    ok = all([check_mode(cmd, m, a.timeout, a.keep, a.expect_license_lock) for m in modes])
     print("Проверка MCP пройдена" if ok else "Проверка MCP НЕ пройдена", flush=True)
     if a.window:
         win = check_window(cmd, a.timeout, a.keep)
