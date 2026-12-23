@@ -88,11 +88,14 @@ private class AndroidPersonalStorage(context:Context,private val cipher:AndroidP
     }
 
     override fun delete() {
+        // Revoke local decryptability first, but still try both operations if
+        // Keystore reports an error. Never present an unconfirmed disconnect.
+        var keyRemoved=false
+        try { cipher.deleteKey();keyRemoved=true } catch(_:Exception) { }
         file.delete()
         val path=file.baseFile
-        if(path.exists() || File(path.path+".bak").exists() || File(path.path+".new").exists())
-            throw IOException("record deletion unconfirmed")
-        cipher.deleteKey()
+        if(!keyRemoved || path.exists() || File(path.path+".bak").exists() || File(path.path+".new").exists())
+            throw IOException("personal deletion unconfirmed")
     }
 }
 

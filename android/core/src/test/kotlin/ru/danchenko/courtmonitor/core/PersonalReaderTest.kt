@@ -79,6 +79,52 @@ class PersonalReaderTest {
         denied(PersonalReadKind.ROLLBACK){PersonalReaderProtocol.decode(raw(empty),p,ok.cursor,now)}
         denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(raw(),p,null,now+1000)}
     }
+    @Test fun reenterSameSnapshotLineageDoesNotResetCursor() {
+        val p=pair()
+        val decoded=PersonalReaderProtocol.decode(raw(),p,null,now)
+        val old=PersonalReaderRecord(code,decoded.cursor)
+        val reordered=code.substringBefore('?')+"?"+code.substringAfter('?').split('&').reversed().joinToString("&")
+        val same=PersonalReaderPair.parse(reordered,origin)
+        assertEquals(decoded.cursor,PersonalReaderProtocol.replacementCursor(same,old,origin))
+        // Reissued token with the same node+key is still the same ciphertext lineage.
+        val rotatedToken=code.replace(Regex("ps1_[A-Za-z0-9_-]{43}"),"ps1_"+"Z".repeat(43))
+        assertEquals(decoded.cursor,PersonalReaderProtocol.replacementCursor(PersonalReaderPair.parse(rotatedToken,origin),old,origin))
+        val other=PersonalReaderPair.parse(code.replace("p-synthetic-node","p-other-fixture"),origin)
+        assertNull(PersonalReaderProtocol.replacementCursor(other,old,origin))
+        denied(PersonalReadKind.INVALID_PAIR){PersonalReaderProtocol.replacementCursor(p,PersonalReaderRecord("bad",decoded.cursor),origin)}
+        denied(PersonalReadKind.ROLLBACK){
+            PersonalReaderProtocol.decode(raw(changeItem("server_seq",JsonPrimitive(8))),same,
+                PersonalReaderProtocol.replacementCursor(same,old,origin),now)
+        }
+    }
+
+    @Test fun accessChecksCompletionClockNotRequestStart() {
+        val expiredAccess=JsonObject((envelope["access"] as JsonObject).toMutableMap().apply {
+            put("access_until",JsonPrimitive(now+1))
+        })
+        val e=JsonObject(envelope.toMutableMap().apply{put("access",expiredAccess)})
+        val transport=object:HttpTransport{
+            override fun execute(request:HttpRequest,maxResponseBytes:Int)=
+                HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),raw(e))
+        }
+        denied(PersonalReadKind.ACCESS_DENIED){
+            PersonalReaderProtocol.fetch(pair(),null,transport,completionClock={now+2})
+        }
+    }
+
+    @Test fun foregroundDisplayDistinguishesStaleSnapshotFromExpiredAccess() {
+        val a=PersonalReaderAccess(now,now+600,now+60)
+        val stale=PersonalReaderSnapshot(now-3601,listOf(PersonalReaderCase("SYN_CASE","SYN_COURT","","")))
+        assertTrue(PersonalReaderDisplayPolicy.accessCurrent(a,now))
+        assertTrue(PersonalReaderDisplayPolicy.snapshotStale(stale,now))
+        assertFalse(PersonalReaderDisplayPolicy.snapshotStale(stale.copy(generated=now-3600),now))
+        assertFalse(PersonalReaderDisplayPolicy.accessCurrent(a,now+60))
+        assertFalse(PersonalReaderDisplayPolicy.accessCurrent(a,now-301))
+        assertFalse(PersonalReaderDisplayPolicy.accessCurrent(a.copy(accessUntil=now+1000),now+301))
+        assertFalse(stale.toString().contains("SYN_CASE"))
+        assertFalse(stale.cases.first().toString().contains("SYN_COURT"))
+    }
+
     @Test fun encryptedRecordRoundtripAndDelete() {
         val p=pair();val decoded=PersonalReaderProtocol.decode(raw(),p,null,now)
         val key=SyncKey(ByteArray(32){it.toByte()})
@@ -96,6 +142,10 @@ class PersonalReaderTest {
         s.save(PersonalReaderRecord(code,decoded.cursor))
         assertFalse(String(disk!!,Charsets.UTF_8).contains(code))
         assertEquals(decoded.cursor,s.load()!!.cursor)
+        assertEquals(code,s.load()!!.code)
+        denied(PersonalReadKind.INVALID_PAIR){s.save(PersonalReaderRecord(code,decoded.cursor!!.copy(sequence=0)))}
+        assertEquals(decoded.cursor,s.load()!!.cursor)
+        denied(PersonalReadKind.INVALID_PAIR){s.save(PersonalReaderRecord("",null))}
         assertEquals(code,s.load()!!.code)
         s.disconnect();assertNull(s.load())
     }

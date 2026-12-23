@@ -60,6 +60,11 @@ class PersonalReaderPair private constructor(
 ) {
     override fun toString() = "PersonalReaderPair(redacted)"
 
+    // The ciphertext is bound to the origin/node/key, not to the spelling of
+    // the QR or a rotating bearer token. Re-entering it cannot reset a cursor.
+    internal fun sameSnapshotLineage(other:PersonalReaderPair):Boolean =
+        origin==other.origin && node==other.node && MessageDigest.isEqual(key,other.key)
+
     internal fun open(blob:ByteArray,uploadID:String):ByteArray {
         if (blob.size !in 28..(PersonalReaderProtocol.MAX_PLAIN_BYTES+28)) invalidResponse()
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
@@ -113,16 +118,41 @@ class PersonalReaderPair private constructor(
 }
 
 data class PersonalReaderAccess(val checkedAt:Long,val subscriptionUntil:Long,val accessUntil:Long)
-data class PersonalReaderCase(val number:String,val courtName:String,val instance:String,val nextHearing:String)
-data class PersonalReaderSnapshot(val generated:Long,val cases:List<PersonalReaderCase>)
+data class PersonalReaderCase(val number:String,val courtName:String,val instance:String,val nextHearing:String) {
+    override fun toString() = "PersonalReaderCase(redacted)"
+}
+data class PersonalReaderSnapshot(val generated:Long,val cases:List<PersonalReaderCase>) {
+    override fun toString() = "PersonalReaderSnapshot(redacted)"
+}
 data class PersonalReaderCursor(val sequence:Long,val uploadID:String,val sha256:String,val generated:Long)
 data class PersonalReaderResult(val access:PersonalReaderAccess,val cursor:PersonalReaderCursor?,val snapshot:PersonalReaderSnapshot?)
+
+/** Foreground display policy. A stale snapshot is last-known only, not current monitoring. */
+object PersonalReaderDisplayPolicy {
+    const val STALE_AFTER_SECONDS=3600L
+
+    fun accessCurrent(access:PersonalReaderAccess,now:Long):Boolean =
+        now in 1L..4_102_444_800L && access.checkedAt>0 &&
+            access.checkedAt in (now-300)..(now+300) &&
+            access.accessUntil>now && access.accessUntil>access.checkedAt &&
+            access.accessUntil<=access.subscriptionUntil
+
+    fun snapshotStale(snapshot:PersonalReaderSnapshot,now:Long):Boolean =
+        snapshot.generated<=0 || now-snapshot.generated>STALE_AFTER_SECONDS
+}
 
 object PersonalReaderProtocol {
     const val MAX_PLAIN_BYTES=4*1024*1024
     const val MAX_RESPONSE_BYTES=6*1024*1024
     private val digestPattern=Regex("[0-9a-f]{64}")
     private fun canonicalID(value:String)=UUID.fromString(value).toString()==value
+
+    fun replacementCursor(newPair:PersonalReaderPair,previous:PersonalReaderRecord?,
+                          trustedOrigin:String):PersonalReaderCursor? {
+        if(previous==null)return null
+        val oldPair=PersonalReaderPair.parse(previous.code,trustedOrigin)
+        return if(newPair.sameSnapshotLineage(oldPair)) previous.cursor else null
+    }
 
     fun request(pair:PersonalReaderPair):HttpRequest {
         val url=URI("https",null,pair.origin.host,pair.origin.port,"/api/sync/snapshot",
@@ -131,13 +161,15 @@ object PersonalReaderProtocol {
             "X-CourtMon-Install-Id" to pair.device,"Accept" to "application/json","Cache-Control" to "no-store"))
     }
     fun fetch(pair:PersonalReaderPair,previous:PersonalReaderCursor?,
-              transport:HttpTransport=HttpsTransport.relay(),now:Long=System.currentTimeMillis()/1000):PersonalReaderResult {
+              transport:HttpTransport=HttpsTransport.relay(),now:Long?=null,
+              completionClock:()->Long={System.currentTimeMillis()/1000}):PersonalReaderResult {
         val response=try { NetworkHttp.perform(transport,request(pair),MAX_RESPONSE_BYTES) }
         catch (_:Exception) { throw PersonalReadException(PersonalReadKind.UNAVAILABLE) }
         if (response.status in setOf(401,403)) throw PersonalReadException(PersonalReadKind.ACCESS_DENIED)
         if (response.status!=200) throw PersonalReadException(PersonalReadKind.UNAVAILABLE)
         if (response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()!="application/json") invalidResponse()
-        return decode(response.body,pair,previous,now)
+        // Evaluate freshness when the response arrives, not before network I/O.
+        return decode(response.body,pair,previous,now ?: completionClock())
     }
     fun decode(data:ByteArray,pair:PersonalReaderPair,previous:PersonalReaderCursor?,now:Long):PersonalReaderResult {
         try {
@@ -223,12 +255,18 @@ class EncryptedPersonalReaderStore(private val storage:PersonalReaderStorage,pri
                 value
             }
             val code=obj.string("code")
-            if(code.toByteArray().size>2048) invalidPair()
+            if(code.toByteArray(Charsets.UTF_8).size !in 1..2048) invalidPair()
             return PersonalReaderRecord(code,cursor)
         } catch (_:Exception) { invalidPair() }
     }
     @Synchronized fun save(record:PersonalReaderRecord) {
         try {
+            if(record.code.toByteArray(Charsets.UTF_8).size !in 1..2048) invalidPair()
+            record.cursor?.let { c ->
+                if(c.sequence<=0 || c.generated<=0 ||
+                    UUID.fromString(c.uploadID).toString()!=c.uploadID ||
+                    !c.sha256.matches(Regex("[0-9a-f]{64}"))) invalidPair()
+            }
             val obj=buildJsonObject {
                 put("code",record.code)
                 put("cursor",record.cursor?.let { c -> buildJsonObject {

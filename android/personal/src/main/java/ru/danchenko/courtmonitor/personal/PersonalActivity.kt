@@ -15,6 +15,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -36,6 +38,7 @@ import ru.danchenko.courtmonitor.core.PersonalReadException
 import ru.danchenko.courtmonitor.core.PersonalReadKind
 import ru.danchenko.courtmonitor.core.PersonalReaderAccess
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
+import ru.danchenko.courtmonitor.core.PersonalReaderDisplayPolicy
 import ru.danchenko.courtmonitor.core.PersonalReaderPair
 import ru.danchenko.courtmonitor.core.PersonalReaderProtocol
 import ru.danchenko.courtmonitor.core.PersonalReaderRecord
@@ -57,6 +60,8 @@ class PersonalActivity:Activity() {
     private var message:String?=null
     private var tab=0
     private var query=""
+    private var calendarMode=AgendaMode.WEEK
+    private var calendarAnchor:LocalDate?=null
     private var codeInput:EditText?=null
     private var detail:AlertDialog?=null
     private val refreshTimer=Runnable { if(isActive()) refresh() }
@@ -75,6 +80,7 @@ class PersonalActivity:Activity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         WindowCompat.setDecorFitsSystemWindows(window,false)
         render()
     }
@@ -146,9 +152,14 @@ class PersonalActivity:Activity() {
         if(!current(id))return
         try {
             val pair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
-            val result=PersonalReaderProtocol.fetch(pair,record.cursor)
+            val previous=if(replacement) PersonalReaderProtocol.replacementCursor(pair,store().load(),BuildConfig.PERSONAL_ORIGIN) else record.cursor
+            if(!current(id))return
+            val result=PersonalReaderProtocol.fetch(pair,previous)
             synchronized(gate) {
                 if(!active || epoch!=id)return
+                val now=System.currentTimeMillis()/1000
+                if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now))
+                    throw PersonalReadException(if(result.access.accessUntil<=now) PersonalReadKind.ACCESS_DENIED else PersonalReadKind.INVALID_RESPONSE)
                 // The authenticated cursor is committed before showing a snapshot.
                 store().save(PersonalReaderRecord(record.code,result.cursor))
             }
@@ -165,15 +176,17 @@ class PersonalActivity:Activity() {
             main.post { if(current(id)) {
                 if(!replacement)paired=!removed
                 hideData(); loading=false
-                message=(error as? PersonalReadException)?.kind?.message ?: PersonalReadKind.UNAVAILABLE.message
+                val reason=(error as? PersonalReadException)?.kind?.message ?: PersonalReadKind.UNAVAILABLE.message
+                message=if(replacement) reason+" Новое подключение не сохранено. Если было прежнее, оно не удалено; данные скрыты."
+                    else reason
                 render()
             } }
         }
     }
     private fun accept(result:PersonalReaderResult) {
         val now=System.currentTimeMillis()/1000
-        if(result.access.accessUntil<=now) {
-            hideData();loading=false;message=PersonalReadKind.ACCESS_DENIED.message;render();return
+        if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now)) {
+            hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
         paired=true;loading=false;message=null
         snapshot=result.snapshot;access=result.access;render()
@@ -206,45 +219,62 @@ class PersonalActivity:Activity() {
         text=value;isAllCaps=false;setTextColor(burgundy);minHeight=dp(48);setOnClickListener{action()}
     }
     private fun epochText(value:Long)=instantFormat.format(Instant.ofEpochSecond(value))
-    private fun day(raw:String):LocalDate? {
-        val head=raw.trim().substringBefore(' ')
-        return try { LocalDate.parse(head) } catch(_:Exception) {
-            try{ LocalDate.parse(head,DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale("ru")))}catch(_:Exception){null}
+    private fun hearing(raw:String):String? = CalendarAgenda.parse(raw)?.let(CalendarAgenda::title)
+
+    private fun showCaseDetail(c:PersonalReaderCase) {
+        // A detached ListView row must not revive data after the access lease.
+        val now=System.currentTimeMillis()/1000
+        val currentSnapshot=snapshot
+        if(!isActive() || currentSnapshot==null || access?.let{PersonalReaderDisplayPolicy.accessCurrent(it,now)}!=true) {
+            hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
+        if(currentSnapshot.cases.none{it===c})return
+        detail?.dismiss()
+        val dialog=AlertDialog.Builder(this).setTitle("№ "+c.number.ifEmpty{"не указан"}).setMessage(
+            listOfNotNull(c.courtName,c.instance,hearing(c.nextHearing)).filter{it.isNotEmpty()}.joinToString("\n"))
+            .setPositiveButton("Закрыть",null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        detail=dialog
+        dialog.show()
     }
-    private fun hearing(raw:String):String? {
-        val date=day(raw) ?: return null
-        val time=Regex("\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b").find(raw)?.value
-        return date.format(DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale("ru")))+" · "+(time ?: "время не указано")
-    }
+
     private fun status():String {
         val values=mutableListOf<String>()
         if(loading)values.add("Проверяем доступ и снимок")
         message?.let{values.add(it)}
         access?.let { values.add("Доступ подтверждён: "+epochText(it.checkedAt)) }
-        snapshot?.let{values.add("Снимок на "+epochText(it.generated))}
+        snapshot?.let{
+            values.add("Снимок на "+epochText(it.generated))
+            if(PersonalReaderDisplayPolicy.snapshotStale(it,System.currentTimeMillis()/1000))
+                values.add("Снимок старше часа. Это последние известные сведения; проверьте актуальность на ПК.")
+        }
+        if(access!=null && snapshot==null)values.add("Компьютер пока не передал снимок. Это не означает отсутствия дел.")
         if(access==null&&!loading)values.add("Подтверждённого доступа нет")
         if(access!=null)values.add("Снимок не подтверждает непрерывную работу мониторинга.")
         return values.joinToString("\n")
     }
 
     private fun render() {
+        // A foreground click after the access lease expires must not re-render data.
+        if(access?.let{!PersonalReaderDisplayPolicy.accessCurrent(it,System.currentTimeMillis()/1000)}==true) {
+            hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус."
+        }
         val draft=if(isActive() && tab==2)codeInput?.text?.toString().orEmpty() else ""
         codeInput=null
         val root=vertical().apply { setBackgroundColor(canvas) }
         val header=vertical().apply { setBackgroundColor(graphite);pad(this,16,14) }
         header.addView(text("CourtMonitor",13f,Color.WHITE,true))
-        val title=listOf("Реестр дел","Заседания","Личный аккаунт")[tab]
+        val title=listOf("Реестр дел","Календарь заседаний","Личный аккаунт")[tab]
         header.addView(text(title,24f,Color.WHITE,true))
         header.addView(text("Личный просмотр · данные с компьютера",13f,Color.rgb(236,244,247)))
         root.addView(header)
         root.addView(View(this).apply{setBackgroundColor(brandLine)},LinearLayout.LayoutParams(-1,dp(3)))
         val bar=text(status(),13f,muted).apply { pad(this);setBackgroundColor(surface) }
         root.addView(bar)
-        val content=if(tab==2)account(draft) else cases(tab==1)
+        val content=when(tab) { 2->account(draft);1->calendar();else->cases() }
         root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         val navigation=horizontal().apply { setBackgroundColor(surface) }
-        listOf("Дела","Заседания","Аккаунт").forEachIndexed { index,name ->
+        listOf("Дела","Календарь","Аккаунт").forEachIndexed { index,name ->
             val b=button(name){ codeInput?.text?.clear();query="";tab=index;render() }
             b.setTextColor(if(tab==index)burgundy else muted)
             b.isSelected=tab==index
@@ -261,11 +291,12 @@ class PersonalActivity:Activity() {
         ViewCompat.requestApplyInsets(root)
     }
 
-    private fun cases(hearingsOnly:Boolean):View {
+    private fun cases():View {
         val box=vertical()
         val search=EditText(this).apply {
             hint="Номер дела или суд";setTextColor(ink);setHintTextColor(muted);setSingleLine(true)
-            setText(query);isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO;pad(this)
+            setText(query);isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;pad(this)
         }
         box.addView(search)
         box.addView(button("Обновить"){refresh()})
@@ -277,14 +308,9 @@ class PersonalActivity:Activity() {
         val empty=label("Нет записей в выборке. Это не подтверждает отсутствие судебных событий.")
         box.addView(empty)
         val list=ListView(this).apply { divider=ColorDrawable(line);dividerHeight=dp(1);setBackgroundColor(surface) }
-        val adapter=CaseAdapter(hearingsOnly,data,query)
+        val adapter=CaseAdapter(data,query)
         list.adapter=adapter
-        list.setOnItemClickListener { _,_,position,_ ->
-            val c=adapter.getItem(position)
-            detail=AlertDialog.Builder(this).setTitle("№ "+c.number).setMessage(
-                listOfNotNull(c.courtName,c.instance,hearing(c.nextHearing)).filter{it.isNotEmpty()}.joinToString("\n"))
-                .setPositiveButton("Закрыть",null).show()
-        }
+        list.setOnItemClickListener { _,_,position,_ -> showCaseDetail(adapter.getItem(position)) }
         fun filtered(value:String) {
             query=value;adapter.applyQuery(value)
             empty.visibility=if(adapter.count==0)View.VISIBLE else View.GONE
@@ -299,16 +325,18 @@ class PersonalActivity:Activity() {
         return box
     }
 
-    private inner class CaseAdapter(val hearingsOnly:Boolean,private val all:List<PersonalReaderCase>,initial:String):BaseAdapter() {
+    private inner class CaseAdapter(all:List<PersonalReaderCase>,initial:String):BaseAdapter() {
+        private val sorted=all.map{it to CalendarAgenda.parse(it.nextHearing)}.sortedWith(
+            compareBy<Pair<PersonalReaderCase,HearingSlot?>>{it.second?.date ?: LocalDate.MAX}
+                .thenBy{it.second?.time!=null}.thenBy{it.second?.time}.thenBy{it.first.number})
+            .map{it.first}
         private var items:List<PersonalReaderCase> = emptyList()
         init { applyQuery(initial) }
         fun applyQuery(value:String) {
-            val today=LocalDate.now(moscow)
-            val needle=value.trim().lowercase()
-            items=all.filter { c ->
-                (!hearingsOnly || (day(c.nextHearing)?.let{!it.isBefore(today)}==true)) &&
-                (needle.isEmpty() || listOf(c.number,c.courtName,c.instance).any{it.lowercase().contains(needle)})
-            }.sortedWith(compareBy<PersonalReaderCase>{day(it.nextHearing) ?: LocalDate.MAX}.thenBy{it.nextHearing}.thenBy{it.number})
+            val needle=value.trim().lowercase(Locale.ROOT)
+            items=sorted.filter { c -> needle.isEmpty() ||
+                listOf(c.number,c.courtName,c.instance).any{it.lowercase(Locale.ROOT).contains(needle)}
+            }
             notifyDataSetChanged()
         }
         override fun getCount()=items.size
@@ -327,6 +355,191 @@ class PersonalActivity:Activity() {
             timing.visibility=if(timing.text.isEmpty())View.GONE else View.VISIBLE
             return row
         }
+    }
+
+    /** Native day/week/month agenda using only the already authenticated v3 snapshot. */
+    private fun calendar():View {
+        val box=vertical()
+        val data=snapshot?.cases
+        val available=access!=null && data!=null
+        if(!available) {
+            box.addView(button("Обновить"){refresh()}.apply{isEnabled=!loading})
+            box.addView(label("Календарь не показан без подтверждённого доступа и снимка с компьютера."))
+            return box
+        }
+        val today=LocalDate.now(moscow)
+        val anchor=calendarAnchor ?: today
+        val index=AgendaIndex(data.orEmpty())
+        val search=EditText(this).apply {
+            hint="Номер дела или суд";setTextColor(ink);setHintTextColor(muted);setSingleLine(true)
+            setText(query);isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;pad(this,12,6)
+        }
+        box.addView(search)
+        val modes=horizontal().apply { setBackgroundColor(surface) }
+        AgendaMode.values().forEach { mode ->
+            val selected=calendarMode==mode
+            val b=button(mode.title){calendarMode=mode;calendarAnchor=anchor;render()}.apply {
+                textSize=13f;minimumWidth=0;minWidth=0;setPadding(dp(2),0,dp(2),0)
+                isSelected=selected;setTextColor(if(selected)burgundy else muted)
+                contentDescription=if(mode==AgendaMode.UPCOMING)"Все предстоящие заседания" else mode.title
+            }
+            modes.addView(b,LinearLayout.LayoutParams(0,dp(48),1f))
+        }
+        box.addView(modes)
+        val period=horizontal().apply { gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(surface) }
+        if(calendarMode!=AgendaMode.UPCOMING) {
+            period.addView(button("‹"){
+                calendarAnchor=CalendarAgenda.shift(calendarMode,anchor,-1);render()
+            }.apply{contentDescription="Предыдущий период";minimumWidth=0;minWidth=0},
+                LinearLayout.LayoutParams(dp(42),dp(48)))
+        }
+        val heading=text(CalendarAgenda.periodLabel(calendarMode,anchor,today),14f,ink,true)
+            .apply{gravity=Gravity.CENTER;setPadding(dp(3),0,dp(3),0)}
+        period.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
+        if(calendarMode!=AgendaMode.UPCOMING) {
+            period.addView(button("›"){
+                calendarAnchor=CalendarAgenda.shift(calendarMode,anchor,1);render()
+            }.apply{contentDescription="Следующий период";minimumWidth=0;minWidth=0},
+                LinearLayout.LayoutParams(dp(42),dp(48)))
+        }
+        period.addView(button("Сегодня"){
+            calendarMode=AgendaMode.DAY;calendarAnchor=today;render()
+        }.apply{textSize=12f;minimumWidth=0;minWidth=0;setPadding(dp(3),0,dp(3),0)},
+            LinearLayout.LayoutParams(dp(72),dp(48)))
+        box.addView(period)
+        val list=ListView(this).apply {
+            divider=ColorDrawable(line);dividerHeight=dp(1);setBackgroundColor(surface)
+        }
+        // Scroll the grid with the agenda: a small/landscape viewport must not
+        // lose the list underneath a fixed six-week grid.
+        val header=vertical().apply{setBackgroundColor(surface)}
+        header.addView(label("В снимке только ближайшие заседания по делам. Полная история, личные задачи и сроки ещё не передаются."))
+        val grid=vertical()
+        if(calendarMode==AgendaMode.WEEK || calendarMode==AgendaMode.MONTH)header.addView(grid)
+        val caption=label("")
+        header.addView(caption)
+        header.addView(button("Обновить снимок"){refresh()}.apply{isEnabled=!loading})
+        list.addHeaderView(header,null,false)
+        val adapter=AgendaAdapter(today)
+        list.adapter=adapter
+        list.setOnItemClickListener { _,_,position,_ ->
+            (list.getItemAtPosition(position) as? AgendaRow.Item)?.let{showCaseDetail(it.entry.case)}
+        }
+        fun filtered(value:String) {
+            query=value
+            val selection=index.select(calendarMode,anchor,today,value)
+            adapter.applySelection(selection)
+            val count=selection.days.sumOf{it.entries.size}
+            caption.text=if(count==0)
+                "Нет записей в выбранном периоде. Это не подтверждает отсутствие судебных событий."
+            else "Записей в этом снимке: $count"
+            if(calendarMode==AgendaMode.WEEK || calendarMode==AgendaMode.MONTH)
+                populateCalendarGrid(grid,CalendarAgenda.cells(calendarMode,anchor,today,selection.counts),anchor,today)
+        }
+        filtered(query)
+        search.addTextChangedListener(object:TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){filtered(s?.toString().orEmpty())}
+            override fun afterTextChanged(s:Editable?){}
+        })
+        box.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        return box
+    }
+
+    private fun populateCalendarGrid(grid:LinearLayout,cells:List<AgendaCell>,anchor:LocalDate,today:LocalDate) {
+        val weeks=cells.chunked(7)
+        if(grid.childCount!=weeks.size+1) {
+            grid.removeAllViews()
+            val weekdays=horizontal()
+            listOf("Пн","Вт","Ср","Чт","Пт","Сб","Вс").forEach { title ->
+                val label=text(title,12f,muted,true).apply{gravity=Gravity.CENTER}
+                weekdays.addView(label,LinearLayout.LayoutParams(0,dp(27),1f))
+            }
+            grid.addView(weekdays)
+            weeks.forEach { week ->
+                val row=horizontal()
+                week.forEach { _ ->
+                    val day=text("",14f,ink).apply {
+                        gravity=Gravity.CENTER;isClickable=true;isFocusable=true
+                    }
+                    val params=LinearLayout.LayoutParams(0,dp(48),1f).apply {
+                        setMargins(dp(1),dp(1),dp(1),dp(1))
+                    }
+                    row.addView(day,params)
+                }
+                grid.addView(row)
+            }
+        }
+        // Reuse the native cells on every search, instead of allocating 42
+        // new TextViews for each keystroke.
+        weeks.forEachIndexed { rowIndex,week ->
+            val row=grid.getChildAt(rowIndex+1) as LinearLayout
+            week.forEachIndexed { column,cell ->
+                val selected=cell.date==anchor
+                val isToday=cell.date==today
+                val day=row.getChildAt(column) as TextView
+                day.text=cell.date.dayOfMonth.toString()+(if(cell.count>0)"\n"+cell.count else "")
+                day.setTextColor(when {
+                    selected -> Color.WHITE
+                    cell.count>0 -> burgundy
+                    !cell.inPeriod -> muted
+                    else -> ink
+                })
+                day.setTypeface(Typeface.DEFAULT,if(cell.count>0 || isToday)Typeface.BOLD else Typeface.NORMAL)
+                day.isSelected=selected
+                day.setBackgroundColor(if(selected)graphite else if(isToday)canvas else surface)
+                day.contentDescription=CalendarAgenda.dateLabel(cell.date)+", записей в снимке: "+cell.count+
+                    (if(isToday)", сегодня" else "")+(if(selected)", выбрано" else "")
+                day.setOnClickListener {
+                    if(cell.date.year in 1900..9998) {
+                        calendarMode=AgendaMode.DAY;calendarAnchor=cell.date;render()
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed interface AgendaRow {
+        data class Day(val date:LocalDate):AgendaRow
+        data class Item(val entry:AgendaEntry):AgendaRow
+    }
+    private inner class AgendaAdapter(private val today:LocalDate):BaseAdapter() {
+        private var items:List<AgendaRow> = emptyList()
+        fun applySelection(selection:AgendaSelection) {
+            items=buildList {
+                selection.days.forEach { day ->
+                    add(AgendaRow.Day(day.date))
+                    day.entries.forEach{add(AgendaRow.Item(it))}
+                }
+            }
+            notifyDataSetChanged()
+        }
+        override fun getCount()=items.size
+        override fun getItem(position:Int)=items[position]
+        override fun getItemId(position:Int)=position.toLong()
+        override fun getViewTypeCount()=2
+        override fun getItemViewType(position:Int)=if(getItem(position) is AgendaRow.Day)0 else 1
+        override fun areAllItemsEnabled()=false
+        override fun isEnabled(position:Int)=getItem(position) is AgendaRow.Item
+        override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View =
+            when(val row=getItem(position)) {
+                is AgendaRow.Day -> (convertView as? TextView ?: text("",14f,ink,true).apply {
+                    pad(this,12,8);setBackgroundColor(canvas);setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+                }).apply { text=CalendarAgenda.groupTitle(row.date,today) }
+                is AgendaRow.Item -> {
+                    val cell=convertView as? LinearLayout ?: vertical().apply {
+                        pad(this,12,10);minimumHeight=dp(48);setBackgroundColor(surface)
+                        addView(text("",14f,burgundy,true));addView(text("",16f,ink,true));addView(text("",13f,muted))
+                    }
+                    val entry=row.entry
+                    (cell.getChildAt(0) as TextView).text=entry.slot.timeLabel()
+                    (cell.getChildAt(1) as TextView).text="№ "+entry.case.number.ifEmpty{"не указан"}
+                    (cell.getChildAt(2) as TextView).text=listOf(entry.case.courtName,entry.case.instance)
+                        .filter{it.isNotEmpty()}.joinToString(" · ")
+                    cell
+                }
+            }
     }
 
     private fun account(draft:String):View {
@@ -348,6 +561,7 @@ class PersonalActivity:Activity() {
             val field=EditText(this).apply {
                 hint="Код подключения";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 setSingleLine(true);setText(draft);isSaveEnabled=false
+                imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 setTextColor(ink);setHintTextColor(muted);pad(this)
             }

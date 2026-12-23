@@ -2,6 +2,7 @@ package ru.danchenko.courtmonitor.personal
 
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -19,6 +20,7 @@ class PersonalActivityInstrumentedTest {
         assertTrue(BuildConfig.PERSONAL_ORIGIN.isEmpty())
         ActivityScenario.launch(PersonalActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
+                assertTrue((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
                 val labels=texts(activity.window.decorView)
                 assertTrue(labels.any{it.contains("CourtMonitor")})
                 assertTrue(labels.any{it.contains("Адрес сервера не настроен") || it.contains("Подтверждённого доступа нет")})
