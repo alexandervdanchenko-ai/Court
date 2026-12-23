@@ -1,6 +1,6 @@
 """Read-only-in-use, local named-pipe ownership *fixture* for personal TEST.
 
-Creates no production IPC name and accepts no connections. This is native
+Creates no production IPC name; the public ownership probe accepts no connections. This is native
 evidence of first-instance exclusion, descriptor ownership and server PID
 only, not a permission to start TEST or communicate with a peer.
 """
@@ -51,6 +51,13 @@ def observe_exclusive_fixture(name):
     caller gets observation booleans. A second reservation is denied without
     trying to connect to, remove, or otherwise manipulate the first owner.
     """
+    with _reserve_fixture(name) as (_handle, evidence):
+        yield evidence
+
+
+@contextmanager
+def _reserve_fixture(name):
+    """Private, checked fixture reservation for the synthetic peer probe only."""
     path = _fixture_path(name)  # reject all external/stable/production names first
     if os.name != "nt":
         raise scope.PersonalTestScopeError("Native Windows pipe fixture required")
@@ -128,7 +135,7 @@ def observe_exclusive_fixture(name):
             raise scope.PersonalTestScopeError("Cannot inspect actual IPC security descriptor")
         if descriptor_text(actual) != descriptor_text(requested):
             raise scope.PersonalTestScopeError("Actual IPC descriptor differs from required descriptor")
-        yield PipeFixtureEvidence(True, True, True)
+        yield handle, PipeFixtureEvidence(True, True, True)
     finally:
         close_ok = handle is None or bool(close(handle))
         if actual:
