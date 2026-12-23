@@ -126,3 +126,36 @@ def test_wrapped_root_hbox_does_not_retain_old_layout_holders(app):
         root.deleteLater()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
         assert len(QApplication.topLevelWidgets()) <= before
+
+
+
+def test_bounded_info_does_not_consume_flow_row_minimum(app):
+    """At high DPI a four-pixel clipped final control is still a broken dialog."""
+    from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialogButtonBox, QScrollArea
+    from courtmon.ui_windows import show_window
+    dlg = QDialog()
+    layout = QVBoxLayout(dlg)
+    row = QHBoxLayout()
+    layout.addLayout(row)
+    buttons = [QPushButton(f"Проверить сведения по делу {i}") for i in range(5)]
+    for button in buttons:
+        row.addWidget(button)
+    info = QLabel("Длинная инструкция " * 120)
+    info.setProperty("boundedInfo", True)
+    layout.addWidget(info)
+    actions = QDialogButtonBox(QDialogButtonBox.Close)
+    actions.rejected.connect(dlg.reject)
+    layout.addWidget(actions)
+    show_window(dlg)
+    app.processEvents()
+    try:
+        scroll = info.parentWidget().parentWidget()
+        assert isinstance(scroll, QScrollArea)
+        assert scroll.minimumHeight() == scroll.minimumSizeHint().height() == 48
+        assert scroll.verticalScrollBar().maximum() > 0
+        assert dlg.screen().availableGeometry().contains(dlg.frameGeometry())
+        assert actions.isVisible() and dlg.rect().contains(actions.geometry())
+        assert all(button.parentWidget().rect().contains(button.geometry()) for button in buttons)
+    finally:
+        dlg.close()
+        app.processEvents()

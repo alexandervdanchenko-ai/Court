@@ -203,7 +203,7 @@ def prepare_window_content(w):
         del item
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
-        scroll.setMinimumHeight(64)
+        scroll.setMinimumHeight(48)
         scroll.setMaximumHeight(150)
         scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         lbl.setTextInteractionFlags(lbl.textInteractionFlags() | Qt.TextSelectableByMouse)
