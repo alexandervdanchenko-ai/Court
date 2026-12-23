@@ -38,6 +38,7 @@ SETTING_ACCOUNT_TOKEN = "account_session_token"
 SETTING_ACCOUNT_EMAIL = "account_email"
 SETTING_ACCOUNT_STATUS = "account_session_status"
 SETTING_ACCOUNT_WAIT = "account_wait_until"
+SETTING_PROFILE_OWNER = "commercial_profile_owner_v1"
 SETTING_KEY = "license_key"           # ключ активации фирмы (секрет, хранится через DPAPI)
 SETTING_SERVER = "license_server"     # адрес админ-центра, напр. https://license.example.ru
 SETTING_LOCK_MODE = "license_lock_mode"  # локальный режим по умолчанию (soft/hard), если лицензия режим не задаёт
@@ -135,10 +136,66 @@ def _secure_account_token(db):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", value) else ""
 
 
+def _profile_email(value):
+    """Match the account server's canonical email; no network or new dependencies."""
+    import re
+    if not isinstance(value, str) or len(value) > 254:
+        return ""
+    value = value.strip()
+    if value.count("@") != 1:
+        return ""
+    local, domain = value.rsplit("@", 1)
+    if (not 1 <= len(local) <= 64 or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+", local)
+            or local.startswith(".") or local.endswith(".") or ".." in local):
+        return ""
+    try:
+        domain = domain.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return ""
+    labels = domain.split(".")
+    if len(labels) < 2 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                  for label in labels):
+        return ""
+    result = local.lower() + "@" + domain
+    return result if len(result) <= 254 else ""
+
+
+def _profile_owner(email):
+    import hashlib
+    normalized = _profile_email(email)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
+
+
+def _profile_matches(db, email, *, allow_unbound=False):
+    """Do not let a different subscription expose locally retained cases/settings.
+
+    The previous authenticated email is the migration authority for old profiles.
+    This is local isolation, not protection against a user editing their own DB.
+    """
+    owner = _profile_owner(email)
+    if not owner:
+        return False
+    marker = db.get_setting(SETTING_PROFILE_OWNER, "") or ""
+    previous = db.get_setting(SETTING_ACCOUNT_EMAIL, "") or ""
+    if marker:
+        return marker == owner and (not previous or _profile_owner(previous) == owner)
+    if previous:
+        return _profile_owner(previous) == owner
+    return allow_unbound
+
+
+def _profile_idle_locked(db):
+    from . import maintenance
+    maintenance.prune_dead(db.conn)
+    return (not maintenance.pending(db)
+            and db.conn.execute("SELECT 1 FROM personal_active_ops LIMIT 1").fetchone() is None)
+
+
 def _personal_permit_valid(db, payload):
     import hashlib
     token = _secure_account_token(db)
-    if (not token or payload.get("account_kind") != "personal"
+    if (not token or not _profile_matches(db, db.get_setting(SETTING_ACCOUNT_EMAIL, ""))
+            or payload.get("account_kind") != "personal"
             or payload.get("format") != "courtmon-license/1"
             or payload.get("install_id") != install_id(db)
             or payload.get("session_tag") != hashlib.sha256(token.encode("utf-8")).hexdigest()):
@@ -477,6 +534,7 @@ def _apply_desktop_state(db, response, expected_token):
                 _clear_permit_locked(db, "signed_out")
                 db.conn.commit()
                 return False, "Подписанное разрешение не принято."
+            _store_setting_locked(db, SETTING_PROFILE_OWNER, _profile_owner(db.get_setting(SETTING_ACCOUNT_EMAIL, "")))
             _save_state_locked(db, payload, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
             _store_setting_locked(db, SETTING_ACCOUNT_STATUS, "active")
             _store_setting_locked(db, SETTING_ACCOUNT_WAIT, "")
@@ -501,10 +559,29 @@ def desktop_login(db, email, password):
     import re
     if not secretstore.available():
         return False, "Защищённое хранилище Windows недоступно."
-    if _secure_account_token(db):
-        return False, "Уже есть сеанс. Проверьте лицензию или выйдите из него."
-    if not _clear_permit(db, "signed_out", expected_token=""):
-        return False, "Сеанс уже изменился."
+    email = _profile_email(email)
+    if not email:
+        return False, "Некорректный адрес электронной почты."
+    owner_error = ("Эта рабочая база принадлежит другому личному аккаунту. "
+                   "Войдите под прежней почтой или используйте отдельный новый профиль Windows "
+                   "с новой рабочей базой. Данные не удалены.")
+    busy_error = "Предыдущие операции ещё завершаются. Повторите вход позже."
+    db.conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _profile_matches(db, email, allow_unbound=True):
+            db.conn.commit()
+            return False, owner_error
+        if _secure_account_token(db):
+            db.conn.commit()
+            return False, "Уже есть сеанс. Проверьте лицензию или выйдите из него."
+        if not _profile_idle_locked(db):
+            db.conn.commit()
+            return False, busy_error
+        _clear_permit_locked(db, "signed_out")
+        db.conn.commit()
+    except BaseException:
+        db.conn.rollback()
+        raise
     try:
         status, response = _account_post(db, "/api/account/desktop/login",
                                          {"email": email.strip(), "password": password, "install_id": install_id(db)})
@@ -521,10 +598,12 @@ def desktop_login(db, email, password):
             raise secretstore.SecretProtectionError("Сеанс не сохранён.")
         db.conn.execute("BEGIN IMMEDIATE")
         try:
-            if _secure_account_token(db):
-                raise ValueError("Другой сеанс уже сохранён.")
+            if (_secure_account_token(db) or not _profile_matches(db, email, allow_unbound=True)
+                    or not _profile_idle_locked(db)):
+                raise ValueError("Другой сеанс уже сохранён или предыдущие операции не завершены.")
+            _store_setting_locked(db, SETTING_PROFILE_OWNER, _profile_owner(email))
             _store_setting_locked(db, SETTING_ACCOUNT_TOKEN, protected)
-            _store_setting_locked(db, SETTING_ACCOUNT_EMAIL, email.strip())
+            _store_setting_locked(db, SETTING_ACCOUNT_EMAIL, email)
             _store_setting_locked(db, SETTING_ACCOUNT_STATUS, "connecting")
             db.conn.commit()
         except BaseException:
@@ -562,7 +641,7 @@ def forget_desktop_session(db):
     """Явное забывание заблокированного сеанса без claims об остановке на сервере."""
     db.conn.execute("BEGIN IMMEDIATE")
     try:
-        if not is_blocked(db):
+        if not is_blocked(db) or not _profile_idle_locked(db):
             db.conn.commit()
             return False
         _clear_permit_locked(db, "signed_out")

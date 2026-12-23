@@ -139,6 +139,16 @@ class ActivationForm(QWidget):
             self.on_unlocked()
         else:
             self.on_payment_checked()
+            self._schedule_hard_lock()
+
+    def _schedule_hard_lock(self):
+        if LIC.COMMERCIAL_BUILD and LIC.hard_locked(self.db):
+            # Reuse the one existing MainWindow guard, after the current slot returns.
+            for window in QApplication.topLevelWidgets():
+                enforce = getattr(window, "enforce_license_lock", None)
+                if callable(enforce):
+                    QTimer.singleShot(0, enforce)
+                    break
 
     def on_payment_checked(self):
         """Refresh a visible subscription status even when payment is pending."""
@@ -178,6 +188,7 @@ class ActivationForm(QWidget):
             self.key.clear()
             ok, msg = _wait_cursor(lambda: LIC.desktop_logout(self.db))
             self.result.setText(msg)
+            self._schedule_hard_lock()
 
     def forget(self):
         if not LIC.COMMERCIAL_BUILD or not LIC.is_blocked(self.db):
@@ -185,10 +196,12 @@ class ActivationForm(QWidget):
         if QMessageBox.question(self, "Забыть сеанс",
                                 "Защищённый токен будет удалён с ПК. Если сервер ещё не подтвердил "
                                 "выход, следующему входу может потребоваться дождаться окончания "
-                                "предыдущего разрешения. Ваши дела и документы останутся на ПК.") != QMessageBox.Yes:
+                                "предыдущего разрешения. Ваши дела и документы останутся на ПК. Войти в эту базу можно под прежней почтой.") != QMessageBox.Yes:
             return
         if LIC.forget_desktop_session(self.db):
-            self.result.setText("Сеанс удалён с этого компьютера. Войдите заново.")
+            self.result.setText("Сеанс удалён с этого компьютера. Войдите под прежней почтой.")
+        else:
+            self.result.setText("Предыдущие операции ещё завершаются. Повторите позже.")
 
     def refresh(self):
         if LIC.COMMERCIAL_BUILD:

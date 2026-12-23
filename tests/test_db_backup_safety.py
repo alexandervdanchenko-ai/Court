@@ -351,3 +351,39 @@ def test_restore_blocks_incompatible_historical_lease_schema(profile, tmp_path, 
     backup.request_restore(snap)
     assert "несовместимая структура" in backup.apply_pending_restore()
     assert before == _auth(profile)
+
+
+def test_restore_bound_profile_cannot_replace_owner_or_open_unbound(profile, tmp_path, monkeypatch):
+    from courtmon import build_config
+    from hashlib import sha256
+    monkeypatch.setattr(build_config, "COMMERCIAL_BUILD", True)
+    owner = sha256("owner@example.test".encode()).hexdigest()
+    _set_auth(profile, token="dpapi:v1:historic", email="owner@example.test", install="old-install")
+    con=sqlite3.connect(profile)
+    con.execute("INSERT INTO settings(key,value) VALUES('commercial_profile_owner_v1',?)",(owner,))
+    con.commit()
+    con.close()
+    snap=backup.make_backup(tmp_path/"snapshots",profile)
+    con=sqlite3.connect(profile)
+    con.execute("DELETE FROM settings WHERE key='commercial_profile_owner_v1'")
+    con.commit()
+    con.close()
+    _set_auth(profile, install="new-install", status="signed_out")
+    backup.request_restore(snap)
+    assert "подтвердите владельца" in backup.apply_pending_restore()
+    assert "commercial_profile_owner_v1" not in _auth(profile)[0]
+    # Current owner marker survives an older account-email-only backup.
+    old=sqlite3.connect(snap)
+    old.execute("DELETE FROM settings WHERE key='commercial_profile_owner_v1'")
+    old.commit()
+    old.close()
+    _set_auth(profile, email="owner@example.test", install="new-install", status="signed_out")
+    con=sqlite3.connect(profile)
+    con.execute("INSERT INTO settings(key,value) VALUES('commercial_profile_owner_v1',?)",(owner,))
+    con.commit()
+    con.close()
+    backup.request_restore(snap)
+    assert "восстановлена" in backup.apply_pending_restore()
+    settings,_=_auth(profile)
+    assert settings["commercial_profile_owner_v1"]==owner
+    assert settings["install_id"]=="new-install" and "account_session_token" not in settings

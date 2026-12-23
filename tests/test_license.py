@@ -269,6 +269,7 @@ def commercial(db, monkeypatch):
     def sign(payload):
         return json.dumps({"payload": payload, "sig": base64.b64encode(key.sign(LIC.canonical(payload))).decode("ascii")})
     db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "A" * 43)
+    db.set_setting(LIC.SETTING_ACCOUNT_EMAIL, "lawyer@example.invalid")
     return db, sign
 
 
@@ -449,3 +450,64 @@ def test_release_waits_for_registered_operation(commercial, monkeypatch):
     assert LIC.release_after_drain(db)
     assert calls == ["/api/account/desktop/release"]
     assert LIC.hard_locked(db)
+
+
+def test_profile_owner_blocks_different_login_and_keeps_same_account(commercial, monkeypatch):
+    db, sign = commercial
+    # An authenticated pre-upgrade email remains the owner even before a v1 marker.
+    db.set_setting("synthetic_local_case_reference", "private")
+    db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "")
+    calls = []
+
+    def api(database, endpoint, body, token=None):
+        calls.append(endpoint)
+        assert endpoint.endswith("/login")
+        assert body["email"] == "lawyer@example.invalid"
+        return 200, {"token": "B" * 43, "state": "waiting_for_previous"}
+
+    monkeypatch.setattr(LIC, "_account_post", api)
+    assert not LIC.desktop_login(db, "other@example.invalid", "synthetic password")[0]
+    assert not calls and LIC.hard_locked(db)
+    assert not LIC.desktop_login(db, "LAWYER@EXAMPLE.INVALID", "synthetic password")[0]
+    assert len(calls) == 1
+    assert LIC._profile_matches(db, "lawyer@example.invalid")
+    owner = db.get_setting(LIC.SETTING_PROFILE_OWNER, "")
+    assert owner == LIC._profile_owner("lawyer@example.invalid")
+    assert LIC.forget_desktop_session(db)
+    assert db.get_setting(LIC.SETTING_PROFILE_OWNER, "") == owner
+    assert db.get_setting("synthetic_local_case_reference", "") == "private"
+    assert not LIC.desktop_login(db, "other@example.invalid", "synthetic password")[0]
+    assert len(calls) == 1
+
+
+def test_forget_and_relogin_wait_for_active_operations(commercial, monkeypatch):
+    db, sign = commercial
+    assert LIC.apply_license(db, sign(_personal_payload(db)))[0]
+    calls = []
+    monkeypatch.setattr(LIC, "_account_post", lambda *a, **k: calls.append(a) or (403, {}))
+    old = LIC._secure_account_token(db)
+    with LIC.paid_operation(db):
+        LIC._clear_permit(db, "replaced")
+        assert not LIC.forget_desktop_session(db)
+        assert LIC._secure_account_token(db) == old
+        # Simulate another state transition that removed the token but did
+        # not prove the old operation had finished.
+        db.set_setting(LIC.SETTING_ACCOUNT_TOKEN, "")
+        assert not LIC.desktop_login(db, "lawyer@example.invalid", "synthetic password")[0]
+        assert not calls
+        assert LIC.hard_locked(db)
+    assert not LIC.desktop_login(db, "lawyer@example.invalid", "synthetic password")[0]
+    assert len(calls) == 1
+
+
+def test_marked_profile_rejects_mismatched_email_and_lease(commercial):
+    db, sign = commercial
+    db.set_setting(LIC.SETTING_PROFILE_OWNER, LIC._profile_owner("lawyer@example.invalid"))
+    payload = _personal_payload(db)
+    assert LIC.apply_license(db, sign(payload))[0]
+    assert not LIC.hard_locked(db)
+    db.set_setting(LIC.SETTING_ACCOUNT_EMAIL, "other@example.invalid")
+    assert LIC.hard_locked(db)
+    assert not LIC.background_allowed(db)
+    assert not LIC.ui_allowed(db)
+    assert not LIC.block_allowed(db, "civil")

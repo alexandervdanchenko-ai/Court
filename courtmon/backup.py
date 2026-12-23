@@ -205,7 +205,7 @@ _LEASE_COLUMNS = ("id", "install_id", "firm", "tariff", "paid_until", "status",
 
 def _local_security_key(key):
     from .secretstore import is_secret
-    return isinstance(key, str) and (key == "install_id" or is_secret(key)
+    return isinstance(key, str) and (key in ("install_id", "commercial_profile_owner_v1") or is_secret(key)
                                     or key.startswith(_SECURITY_PREFIXES))
 
 
@@ -226,12 +226,26 @@ def _preserve_current_security(staged, current):
     _security_trigger_guard(staged, current)
     old = dict(staged.execute("SELECT key,value FROM settings"))
     live = dict(current.execute("SELECT key,value FROM settings"))
-    previous_owner = old.get("account_email")
-    current_owner = live.get("account_email")
-    if (isinstance(previous_owner, str) and previous_owner.strip()
-            and isinstance(current_owner, str) and current_owner.strip()
-            and previous_owner.strip().casefold() != current_owner.strip().casefold()):
+    from hashlib import sha256
+    import re
+
+    def owner(settings):
+        marker = settings.get("commercial_profile_owner_v1")
+        email = settings.get("account_email")
+        derived = sha256(email.strip().casefold().encode("utf-8")).hexdigest() if isinstance(email,str) and email.strip() else ""
+        if marker not in (None, ""):
+            if not isinstance(marker,str) or not re.fullmatch(r"[a-f0-9]{64}", marker) or (derived and marker != derived):
+                raise ValueError("не удалось подтвердить владельца локального профиля")
+            return marker
+        return derived
+
+    previous_owner, current_owner = owner(old), owner(live)
+    if previous_owner and current_owner and previous_owner != current_owner:
         raise ValueError("копия принадлежит другому личному аккаунту")
+    if COMMERCIAL_BUILD and previous_owner and not current_owner:
+        raise ValueError("сначала подтвердите владельца текущего личного профиля")
+    if COMMERCIAL_BUILD and current_owner and not previous_owner:
+        raise ValueError("в копии невозможно подтвердить владельца личного профиля")
 
     staged_tables = {r[0] for r in staged.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     current_tables = {r[0] for r in current.execute("SELECT name FROM sqlite_master WHERE type='table'")}

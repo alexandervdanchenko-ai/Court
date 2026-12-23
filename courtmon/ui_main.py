@@ -2192,6 +2192,23 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(text, 20000)
         return True
 
+    def _hide_owned_license_windows(self):
+        """Hide this profile's secondary windows, never other applications.
+
+        A modal dialog alone does not conceal modeless windows on another
+        monitor. Do not delete any widget or terminate its running worker.
+        Hidden dialogs are deliberately not reopened after unlocking.
+        """
+        from PySide6.QtWidgets import QApplication
+        for window in QApplication.topLevelWidgets():
+            if window is self or not window.isVisible():
+                continue
+            parent = window.parent()
+            while parent is not None and parent is not self:
+                parent = parent.parent()
+            if parent is self:
+                window.hide()
+
     def enforce_license_lock(self):
         """Жёсткая блокировка (lock_mode=hard): вместо реестра - экран активации/оплаты.
 
@@ -2216,6 +2233,7 @@ class MainWindow(QMainWindow):
         self._lock_dlg_open = True
         self.hide()                          # реестр и карточки дел не видны за экраном блокировки
         if LIC.COMMERCIAL_BUILD:
+            self._hide_owned_license_windows()
             self.svc.begin_license_drain()
         try:
             dialog = LockDialog(self.db, self)
