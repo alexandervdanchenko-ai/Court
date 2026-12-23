@@ -325,6 +325,7 @@ def main():
             login_dialog = LockDialog(db)
             login_dialog.showFullScreen()
             if smoke:
+                actionlog.record("SMOKE LICENSE LOCK: full-screen account gate")
                 QTimer.singleShot(SMOKE_SECONDS * 1000, login_dialog.reject)
             login_dialog.exec()
             if LIC.hard_locked(db):

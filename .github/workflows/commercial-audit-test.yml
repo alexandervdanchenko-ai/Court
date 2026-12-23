@@ -1,0 +1,164 @@
+name: CourtMonitor – изолированная коммерческая Windows-проверка (без релиза)
+
+on:
+  push:
+    branches: ["test/audit-commercial-windows-v4"]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+
+concurrency:
+  group: audit-commercial-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/test/audit-commercial-windows-v4'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      # Сторонние действия закреплены по полному хешу коммита (тег можно переставить на другой код)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Установка зависимостей
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r server/requirements.txt pyinstaller==6.11.1 pytest==9.1.1 pytest-timeout==2.4.0
+          pip install pip-audit==2.10.1
+
+      - name: Проверка зависимостей на известные уязвимости — при находке выпуск не публикуется
+        shell: bash
+        run: |
+          set -o pipefail
+          pip-audit -r requirements.txt -r server/requirements.txt --progress-spinner off 2>&1 | tee audit.log
+
+      - name: Проверки (тесты) — при ошибке выпуск не публикуется
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python -c 'from PySide6.QtWidgets import QApplication; app=QApplication([]); import pytest; raise SystemExit(pytest.main(["-q","tests","server/tests","--timeout=300","--timeout-method=thread","-p","no:cacheprovider"]))' 2>&1 | tee pytest.log
+
+      - name: Номер сборки и идентификатор версии
+        id: ver
+        shell: bash
+        run: |
+          # Separate disposable keys. Never upload private material.
+          python -c "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from cryptography.hazmat.primitives import serialization as s; from pathlib import Path; import os; k=Ed25519PrivateKey.generate(); Path('synthetic-public.pem').write_bytes(Ed25519PrivateKey.generate().public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo)); Path('synthetic-update-public.pem').write_bytes(k.public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo)); (Path(os.environ['RUNNER_TEMP'])/'synthetic-update-private.pem').write_bytes(k.private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.NoEncryption()))"
+          python tools/packaging/generate_build_config.py --commercial --public-key synthetic-public.pem --server https://license.example.invalid --build ${{ github.run_number }} --update-public-key synthetic-update-public.pem --update-manifest https://updates.example.invalid/latest.json
+          python -c "from courtmon.build_config import COMMERCIAL_BUILD, DEFAULT_SERVER; assert COMMERCIAL_BUILD and DEFAULT_SERVER == 'https://license.example.invalid'"
+          python -m courtmon.author ${{ github.run_number }}
+          VER=$(python -c "import courtmon; print(courtmon.__version__)")
+          VID=$(python -c "from courtmon import layout; print(layout.vid_for('$VER', ${{ github.run_number }}))")
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "vid=$VID" >> "$GITHUB_OUTPUT"
+          echo "Версия $VER, папка версии $VID"
+
+      # Постоянный запускатель (launcher/launcher.c): C без CRT, MSVC, только KERNEL32.dll; probe.exe - тестовая
+      # программа для проверки запускателя (в выпуск не входит)
+      - name: Сборка запускателя (C, MSVC, без CRT)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          mkdir dist\launcher
+          cd launcher
+          rc /nologo /fo ..\dist\launcher\launcher.res launcher.rc || exit /b 1
+          cl /nologo /O1 /GS- /W4 /WX /DCM_COMMERCIAL /Fe:..\dist\launcher\CourtMonitor.exe /Fo:..\dist\launcher\ launcher.c ..\dist\launcher\launcher.res /link /SUBSYSTEM:WINDOWS /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
+          cl /nologo /O1 /GS- /Fe:..\dist\launcher\probe.exe /Fo:..\dist\launcher\ probe.c /link /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB kernel32.lib || exit /b 1
+          cd ..
+          dir dist\launcher
+          dumpbin /dependents dist\launcher\CourtMonitor.exe > dist\launcher\deps.txt
+          type dist\launcher\deps.txt
+          findstr /i /c:".dll" dist\launcher\deps.txt | findstr /v /i "kernel32.dll" && (echo запускатель зависит не только от KERNEL32.dll & exit /b 1)
+          exit /b 0
+
+      # Папка версии (новая раскладка, --onedir): те же данные и скрытые импорты; имя exe - CourtMonitor-<vid>.exe
+      - name: Сборка папки версии (--onedir) и пакета обновления
+        shell: bash
+        run: |
+          set -e
+          VID="${{ steps.ver.outputs.vid }}"
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/onedir --workpath build/onedir --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          python tools/packaging/make_package.py --onedir "dist/onedir/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --out dist/package
+
+      - name: Подпись тестового первого пакета (синтетический ключ)
+        shell: bash
+        run: |
+          set -e
+          python tools/packaging/sign_update_manifest.py --private-key "$RUNNER_TEMP/synthetic-update-private.pem" --license-public-key synthetic-public.pem --manifest-url https://updates.example.invalid/latest.json --exe "dist/onedir/CourtMonitor-${{ steps.ver.outputs.vid }}/CourtMonitor-${{ steps.ver.outputs.vid }}.exe" --exe-url https://updates.example.invalid/app.exe --package dist/package/CourtMonitor-win64.zip --package-url https://updates.example.invalid/app.zip --version "${{ steps.ver.outputs.ver }}" --build ${{ github.run_number }} --output dist/package/synthetic-manifest.json
+
+      - name: Сборка установщика (новая раскладка в %LOCALAPPDATA%\CourtMonitor)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $vid = "${{ steps.ver.outputs.vid }}"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DCommercialBuild=1 /DMyAppVersion=${{ steps.ver.outputs.ver }} /DMyAppVid=$vid "/DMyAppVersionDir=..\dist\package\$vid" "/DMyTrustedPackage=..\dist\package\CourtMonitor-win64.zip" "/DMyTrustedManifest=..\dist\package\synthetic-manifest.json" installer\CourtMonitor.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Сборка второго пакета для синтетического update и rollback
+        shell: bash
+        run: |
+          set -e
+          NEXT=$((${{ github.run_number }}+1))
+          python tools/packaging/generate_build_config.py --commercial --public-key synthetic-public.pem --server https://license.example.invalid --build "$NEXT" --update-public-key synthetic-update-public.pem --update-manifest https://updates.example.invalid/latest.json
+          python -m courtmon.author "$NEXT"
+          VID=$(python -c "from courtmon import layout; print(layout.vid_for('${{ steps.ver.outputs.ver }}', $NEXT))")
+          echo "NEXT_VID=$VID" >> "$GITHUB_ENV"
+          pyinstaller --noconfirm --onedir --windowed --distpath dist/next --workpath build/next --collect-data docx --collect-data grpc_tools --collect-binaries grpc_tools --hidden-import grpc_tools.protoc --icon assets/app.ico --version-file version_info.txt --add-data "assets/fonts;assets/fonts" --add-data "courtmon/inbox_rules.json;courtmon" --add-data "tools/iphone;tools/iphone" --hidden-import PySide6.QtSvg --name "CourtMonitor-$VID" main.py
+          python tools/packaging/make_package.py --onedir "dist/next/CourtMonitor-$VID" --launcher dist/launcher/CourtMonitor.exe --version "${{ steps.ver.outputs.ver }}" --build "$NEXT" --out dist/next-package
+          python tools/packaging/sign_update_manifest.py --private-key "$RUNNER_TEMP/synthetic-update-private.pem" --license-public-key synthetic-public.pem --manifest-url https://updates.example.invalid/latest.json --exe "dist/next/CourtMonitor-$VID/CourtMonitor-$VID.exe" --exe-url https://updates.example.invalid/app.exe --package dist/next-package/CourtMonitor-win64.zip --package-url https://updates.example.invalid/app.zip --version "${{ steps.ver.outputs.ver }}" --build "$NEXT" --output dist/next-package/synthetic-manifest.json
+          rm -f "$RUNNER_TEMP/synthetic-update-private.pem"
+
+      - name: Проверка коммерческой установки, изоляции и подписи архива
+        id: packaging
+        shell: bash
+        timeout-minutes: 45
+        env:
+          COURTMON_NONINTERACTIVE: "1"
+        run: |
+          set -eo pipefail
+          python tools/packaging/commercial_ci_check.py "${{ steps.ver.outputs.vid }}" 2>&1 | tee smoke.log
+
+      - name: Идентификатор тестовой сборки
+        if: always()
+        shell: bash
+        run: |
+          printf 'TEST ONLY - SYNTHETIC COMMERCIAL PUBLIC KEY\nSource: %s\nRun: %s\nCannot activate. No live server. No Release. Disposable Windows only.\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > TEST-BUILD.txt
+
+      - name: Журналы тестов и упаковки
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: courtmonitor-commercial-test-logs-${{ github.run_number }}
+          path: |
+            TEST-BUILD.txt
+            audit.log
+            pytest.log
+            smoke.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Тестовый EXE и установщик (только artifact)
+        if: success() && steps.packaging.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: CourtMonitor-COMMERCIAL-LOCK-TEST-ONLY-${{ github.run_number }}
+          path: |
+            TEST-BUILD.txt
+            installer_out/CourtMonitorCommercialSetup.exe
+            dist/package/synthetic-manifest.json
+          retention-days: 7
+          if-no-files-found: error
+
