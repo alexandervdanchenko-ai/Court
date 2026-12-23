@@ -20,6 +20,8 @@ data class LocalDocument(
 ) {
     override fun toString() = "LocalDocument(redacted)"
 }
+enum class DocumentDelete { REMOVED, REMOVED_PENDING_CLEANUP }
+
 data class DocumentImport(val document: LocalDocument, val duplicate: Boolean) {
     override fun toString() = "DocumentImport(duplicate=$duplicate)"
 }
@@ -194,6 +196,30 @@ class LocalDocumentVault(
             }
         }finally{content.fill(0)}
     }
+    /** Atomically remove from the visible list, then remove only exact encrypted files.
+     * A failed cleanup is reported explicitly; no claim of physical secure erase.
+     * No unrelated or hidden staging directories are inspected or removed.
+     */
+    @Synchronized fun deleteDocument(caseId:String,id:String,confirmed:Boolean):DocumentDelete {
+        require(confirmed && documentId.matches(id)) { "Deletion requires confirmation" }
+        val base=checkedCase(caseId);checkDir(base)
+        val dir=base.resolve(id)
+        metadata(dir,caseId,id)
+        val names=Files.newDirectoryStream(dir).use { entries->entries.map{it.fileName.toString()}.toSet() }
+        require(names==setOf("meta.bin","original.bin")) { "Unexpected vault entries" }
+        for(name in names)require(Files.isRegularFile(dir.resolve(name),NOFOLLOW_LINKS)&&!Files.isSymbolicLink(dir.resolve(name)))
+        val tomb=base.resolve(".deleted-"+id)
+        require(!Files.exists(tomb,NOFOLLOW_LINKS))
+        Files.move(dir,tomb,StandardCopyOption.ATOMIC_MOVE)
+        return try {
+            Files.delete(tomb.resolve("original.bin"))
+            Files.delete(tomb.resolve("meta.bin"))
+            Files.delete(tomb)
+            DocumentDelete.REMOVED
+        }catch(_:IOException){DocumentDelete.REMOVED_PENDING_CLEANUP}
+         catch(_:SecurityException){DocumentDelete.REMOVED_PENDING_CLEANUP}
+    }
+
     /** Caller explicitly requests one original; no implicit export/share or external viewer. */
     @Synchronized fun readOriginal(caseId:String,id:String):ByteArray {
         require(documentId.matches(id))
