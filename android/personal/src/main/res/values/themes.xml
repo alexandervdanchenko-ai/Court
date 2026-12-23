@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.CourtPersonal" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
+        <item name="android:fontFamily">sans-serif</item>
         <item name="android:colorAccent">#910029</item>
-        <item name="android:windowBackground">#39404B</item>
+        <item name="android:colorControlNormal">#5E6774</item>
+        <item name="android:colorControlActivated">#910029</item>
+        <item name="android:windowBackground">#ECF4F7</item>
+        <item name="android:colorBackground">#ECF4F7</item>
+        <item name="android:textColorPrimary">#2A3039</item>
+        <item name="android:textColorSecondary">#5E6774</item>
         <item name="android:statusBarColor">#39404B</item>
         <item name="android:navigationBarColor">#39404B</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>

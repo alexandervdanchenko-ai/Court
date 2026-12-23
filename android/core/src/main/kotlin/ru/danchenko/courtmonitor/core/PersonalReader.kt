@@ -11,6 +11,7 @@ import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -61,6 +62,14 @@ class PersonalReaderPair private constructor(
     internal val lanPin:String? = null,
 ) {
     val isLan:Boolean get()=lanPin!=null
+    /** Scoped local selection survives token rotation, not another PC pairing. */
+    fun monitorBinding():String? {
+        if(!isLan)return null
+        val digest=MessageDigest.getInstance("SHA-256")
+        digest.update(("courtmon-local-monitor/1|$origin|$node|$device|$lanPin|").toByteArray(Charsets.UTF_8))
+        digest.update(key)
+        return digest.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
+    }
     override fun toString() = "PersonalReaderPair(redacted)"
 
     // The ciphertext is bound to the origin/node/key, not to the spelling of
@@ -153,7 +162,9 @@ class PersonalReaderPair private constructor(
 }
 
 data class PersonalReaderAccess(val checkedAt:Long,val subscriptionUntil:Long,val accessUntil:Long)
-data class PersonalReaderCase(val number:String,val courtName:String,val instance:String,val nextHearing:String) {
+@Serializable
+data class PersonalReaderCase(val number:String,val courtName:String,val instance:String,val nextHearing:String,
+    val caseRef:String?=null,val publicUrl:String?=null,val uid:String?=null) {
     override fun toString() = "PersonalReaderCase(redacted)"
 }
 data class PersonalReaderSnapshot(val generated:Long,val cases:List<PersonalReaderCase>) {
@@ -197,8 +208,10 @@ object PersonalReaderProtocol {
         val path=if(pair.isLan)"/api/personal/snapshot" else "/api/sync/snapshot"
         val url=URI("https",null,pair.origin.host,pair.origin.port,path,
             "node_id=${pair.node}&after=0",null)
-        return HttpRequest(url,"GET",mapOf("Authorization" to "Bearer ${pair.token}",
-            "X-CourtMon-Install-Id" to pair.device,"Accept" to "application/json","Cache-Control" to "no-store"))
+        val headers=mutableMapOf("Authorization" to "Bearer ${pair.token}",
+            "X-CourtMon-Install-Id" to pair.device,"Accept" to "application/json","Cache-Control" to "no-store")
+        if(pair.isLan)headers["X-CourtMon-Snapshot-Schema"]="4"
+        return HttpRequest(url,"GET",headers)
     }
     fun fetch(pair:PersonalReaderPair,previous:PersonalReaderCursor?,
               transport:HttpTransport?=null,now:Long?=null,
@@ -271,15 +284,25 @@ object PersonalReaderProtocol {
             val obj=strictJson(plaintext)
             obj.exact("v","node","upload_id","generated","cases")
             val generated=obj.integer("generated")
-            if (obj.integer("v")!=3L || obj.string("node")!=node || obj.string("upload_id")!=uid ||
+            val version=obj.integer("v")
+            if ((version!=3L && !(pair.isLan && version==4L)) || obj.string("node")!=node || obj.string("upload_id")!=uid ||
                 generated<=0 || generated>checked+300) invalidResponse()
             if (previous!=null && generated<previous.generated) rollback()
+            val refs=mutableSetOf<String>()
             val cases=obj.array("cases").map { item ->
                 val c=item as? JsonObject ?: invalidResponse()
-                c.exact("number","court_name","instance","next_hearing")
+                val base=setOf("number","court_name","instance","next_hearing")
+                val monitor=c.keys!=base
+                if(monitor && (version!=4L || c.keys !in listOf(base+setOf("case_ref","public_url"),base+setOf("case_ref","public_url","uid"))))
+                    invalidResponse()
                 val fields=listOf(c.string("number"),c.string("court_name"),c.string("instance"),c.string("next_hearing"))
                 if (fields.any { Character.codePointCount(it,0,it.length)>512 }) invalidResponse()
-                PersonalReaderCase(fields[0],fields[1],fields[2],fields[3])
+                val ref=if(monitor)c.string("case_ref") else null
+                val url=if(monitor)c.string("public_url") else null
+                val judicialUid=if("uid" in c)c.string("uid") else null
+                if(monitor && (!PublicMonitorLink.validRef(ref) || PublicMonitorLink.safeUrl(url)==null ||
+                    !PublicMonitorLink.validUid(judicialUid) || !refs.add(ref!!))) invalidResponse()
+                PersonalReaderCase(fields[0],fields[1],fields[2],fields[3],ref,url,judicialUid)
             }
             return PersonalReaderResult(a,PersonalReaderCursor(seq,uid,hash,generated),PersonalReaderSnapshot(generated,cases))
         } catch (error:PersonalReadException) { throw error }

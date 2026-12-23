@@ -43,10 +43,10 @@ class PersonalLanTests(unittest.TestCase):
     def invite(self):
         return {k:v[0] for k,v in parse_qs(urlsplit(self.server.issue_qr().code).query).items()}
 
-    def call(self,method,path,device,token):
+    def call(self,method,path,device,token,schema=3):
         responses=[]
         self.server._dispatch(method,path,device,"Bearer "+token,
-                              lambda status,body:responses.append((status,json.loads(body))))
+                              lambda status,body:responses.append((status,json.loads(body))),schema=schema)
         self.assertEqual(len(responses),1)
         return responses[0]
 
@@ -55,8 +55,8 @@ class PersonalLanTests(unittest.TestCase):
         self.assertEqual(status,200)
         return body["token"]
 
-    def read(self,qr,token):
-        return self.call("GET","/api/personal/snapshot?node_id="+qr["n"]+"&after=0",qr["d"],token)
+    def read(self,qr,token,schema=3):
+        return self.call("GET","/api/personal/snapshot?node_id="+qr["n"]+"&after=0",qr["d"],token,schema)
 
     def test_one_use_invite_device_scope_encryption_and_revocation(self):
         a,b=self.invite(),self.invite()
@@ -110,3 +110,37 @@ class PersonalLanTests(unittest.TestCase):
             self.assertEqual(self.server._snapshot("node","upload"),{"cases":[
                 {"number":"A","court_name":"Test","instance":"First","next_hearing":"2027-01-15"}]})
             self.assertEqual(p.read_bytes(),before)
+
+
+    def test_schema4_negotiated_public_target_not_sent_to_old_client(self):
+        ref="a"*64;url="https://kad.arbitr.ru/Card/01234567-89ab-cdef-0123-456789abcdef"
+        original=self.server.snapshot_provider
+        def provider(node,upload):
+            snap=original(node,upload)
+            row=snap["cases"][0]
+            row.update(case_ref=ref,public_url=url,uid="77RS0001-01-2026-000001-01")
+            # Cross a clock second in the provider; valid generation time must survive.
+            self.now+=1;snap["generated"]=self.now
+            return snap
+        self.server.snapshot_provider=provider
+        qr=self.invite();token=self.claim(qr)
+        def decoded(schema):
+            status,env=self.read(qr,token,schema)
+            self.assertEqual(status,200)
+            row=env["items"][0]
+            key=base64.urlsafe_b64decode(qr["k"]+"=")
+            # v4 uses same authenticated envelope/AAD but an explicit schema number.
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            blob=base64.b64decode(row["blob_b64"])
+            snap=json.loads(AESGCM(key).decrypt(blob[:12],blob[12:],
+                f"courtmon-personal/3|{qr['n']}|{row['upload_id']}".encode("ascii")))
+            self.assertEqual(snap["v"],schema)
+            self.assertEqual(snap["generated"],self.now)
+            self.assertLessEqual(snap["generated"],env["access"]["checked_at"])
+            return snap["cases"][0]
+        self.assertNotIn("public_url",decoded(3))
+        # Validators in stable_lan_snapshot enforce source address and UID.
+        row=decoded(4)
+        self.assertEqual(row["case_ref"],ref);self.assertEqual(row["public_url"],url)
+        self.assertNotIn("client",row)
+        self.assertEqual(self.read(qr,token,5)[0],400)

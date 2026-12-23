@@ -205,4 +205,51 @@ class PersonalReaderTest {
             PersonalReaderProtocol.decode(raw(),reader,null,now)
         }
     }
+
+    @Test fun negotiatedLanSchema4IsStrictAndRelayRejectsIt() {
+        val lan=PersonalReaderPair.parse(lanCode(),"").claimed("pl1_"+"A".repeat(43))
+        assertEquals("4",PersonalReaderProtocol.request(lan).headers["X-CourtMon-Snapshot-Schema"])
+        assertNull(PersonalReaderProtocol.request(pair()).headers["X-CourtMon-Snapshot-Schema"])
+        val row=(envelope["items"] as JsonArray)[0] as JsonObject
+        val upload=str(row,"upload_id")
+        val blob=java.util.Base64.getDecoder().decode(str(row,"blob_b64"))
+        val source=Json.parseToJsonElement(String(lan.open(blob,upload),Charsets.UTF_8)) as JsonObject
+        val fields=(source["cases"] as JsonArray)[0] as JsonObject
+        val valid=JsonObject(fields.toMutableMap().apply{
+            put("case_ref",JsonPrimitive("a".repeat(64)))
+            put("public_url",JsonPrimitive("https://kad.arbitr.ru/Card/01234567-89ab-cdef-0123-456789abcdef"))
+        })
+        val keyRaw=java.net.URLDecoder.decode(code.substringAfter("k=").substringBefore('&'),"UTF-8")
+        val key=java.util.Base64.getUrlDecoder().decode(keyRaw)
+        fun make(rows:List<JsonObject>):ByteArray {
+            val obj=JsonObject(source.toMutableMap().apply{
+                put("v",JsonPrimitive(4)); put("cases",JsonArray(rows))
+            })
+            val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            val nonce=ByteArray(12){(it+33).toByte()}
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,nonce))
+            cipher.updateAAD("courtmon-personal/3|${lan.node}|$upload".toByteArray(Charsets.US_ASCII))
+            val sealed=nonce+cipher.doFinal(raw(obj))
+            val sha=java.security.MessageDigest.getInstance("SHA-256").digest(sealed)
+                .joinToString(""){ "%02x".format(it.toInt() and 255) }
+            val item=JsonObject(row.toMutableMap().apply{
+                put("blob_b64",JsonPrimitive(java.util.Base64.getEncoder().encodeToString(sealed)))
+                put("sha256",JsonPrimitive(sha))
+            })
+            val access=JsonObject((envelope["access"] as JsonObject).toMutableMap().apply{
+                put("access_until",JsonPrimitive(now+60))
+            })
+            return raw(JsonObject(envelope.toMutableMap().apply{
+                put("access",access);put("items",JsonArray(listOf(item)))
+            }))
+        }
+        val snap=PersonalReaderProtocol.decode(make(listOf(valid,fields)),lan,null,now).snapshot!!
+        assertEquals("a".repeat(64),snap.cases[0].caseRef)
+        assertTrue(PublicMonitorLink.eligible(snap.cases[0]))
+        assertFalse(PublicMonitorLink.eligible(snap.cases[1]))
+        denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(valid)),pair(),null,now)}
+        denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(valid,valid)),lan,null,now)}
+        val invalid=JsonObject(valid.toMutableMap().apply{put("public_url",JsonPrimitive("https://evil.invalid/Card/foo"))})
+        denied(PersonalReadKind.INVALID_RESPONSE){PersonalReaderProtocol.decode(make(listOf(invalid)),lan,null,now)}
+    }
 }

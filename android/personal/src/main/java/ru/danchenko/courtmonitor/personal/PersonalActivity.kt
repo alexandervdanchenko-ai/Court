@@ -3,7 +3,6 @@ package ru.danchenko.courtmonitor.personal
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -35,6 +34,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
 import ru.danchenko.courtmonitor.core.EncryptedPersonalReaderStore
+import ru.danchenko.courtmonitor.core.EncryptedLocalMonitorStore
+import ru.danchenko.courtmonitor.core.LocalMonitorState
+import ru.danchenko.courtmonitor.core.LocalMonitorEntry
+import ru.danchenko.courtmonitor.core.PublicCourtMonitor
+import ru.danchenko.courtmonitor.core.PublicCourtStatus
 import ru.danchenko.courtmonitor.core.PersonalReadException
 import ru.danchenko.courtmonitor.core.PersonalReadKind
 import ru.danchenko.courtmonitor.core.PersonalReaderAccess
@@ -70,19 +74,26 @@ class PersonalActivity:Activity() {
     private var scannerOpen=false
     private var pendingQr:String?=null
     private var pendingScanNotice:String?=null
-    private val refreshTimer=Runnable { if(isActive()) refresh() }
+    private var savedMonitor:EncryptedLocalMonitorStore?=null // same serial worker
+    private var monitorState:LocalMonitorState?=null
+    private var monitorBinding:String?=null // only current authenticated LAN snapshot
+    private var monitorMessage:String?=null
+    private var monitorRunning=false
+    private var monitorSaving=false
+    private var monitorGeneration=0L
+    private var monitorSelection:AlertDialog?=null
+    private val refreshTimer=Runnable { if(isActive() && tab!=3) refresh() }
     private val moscow=ZoneId.of("Europe/Moscow")
     private val instantFormat=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm",Locale("ru")).withZone(moscow)
-    private val graphite=Color.rgb(57,64,75)
-    private val brandLine=Color.rgb(145,0,41)
-    private val dark:Boolean get()=(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    private fun colour(light:Int,darkValue:Int)= (if(dark) darkValue else light) or 0xff000000.toInt()
-    private val burgundy:Int get()=colour(0x910029,0xF5A5B9)
-    private val canvas:Int get()=colour(0xECF4F7,0x181D24)
-    private val surface:Int get()=colour(0xFFFFFF,0x252B34)
-    private val ink:Int get()=colour(0x2A3039,0xF4F6F8)
-    private val muted:Int get()=colour(0x5E6774,0xC0C9D4)
-    private val line:Int get()=colour(0xCBD6DC,0x48515E)
+    private val ui by lazy { CourtUi(this) }
+    private val graphite:Int get()=ui.graphite
+    private val brandLine:Int get()=ui.brandLine
+    private val burgundy:Int get()=ui.accent
+    private val canvas:Int get()=ui.canvas
+    private val surface:Int get()=ui.surface
+    private val ink:Int get()=ui.ink
+    private val muted:Int get()=ui.muted
+    private val line:Int get()=ui.line
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,11 +104,14 @@ class PersonalActivity:Activity() {
     override fun onResume() {
         super.onResume()
         synchronized(gate){active=true}
+        loadLocalMonitor()
         if(pendingQr!=null || pendingScanNotice!=null) completeScanReturn()
-        else if(!scannerOpen) refresh()
+        else if(!scannerOpen && tab!=3) refresh()
     }
     override fun onPause() {
-        synchronized(gate){active=false;epoch++}
+        synchronized(gate){active=false;epoch++;monitorGeneration++}
+        monitorSelection?.dismiss();monitorSelection=null
+        monitorState=null;monitorRunning=false;monitorSaving=false;monitorMessage=null
         main.removeCallbacks(refreshTimer)
         codeInput?.text?.clear();query=""
         pairingDialog?.dismiss();pairingDialog=null
@@ -106,7 +120,8 @@ class PersonalActivity:Activity() {
         super.onPause()
     }
     override fun onDestroy() {
-        synchronized(gate){active=false;epoch++}
+        synchronized(gate){active=false;epoch++;monitorGeneration++}
+        monitorSelection?.dismiss();monitorSelection=null
         pairingDialog?.dismiss();pairingDialog=null
         pendingQr=null;pendingScanNotice=null
         main.removeCallbacksAndMessages(null)
@@ -121,7 +136,7 @@ class PersonalActivity:Activity() {
     private fun hideData() {
         main.removeCallbacks(refreshTimer)
         detail?.dismiss();detail=null
-        snapshot=null;access=null;localOnly=false
+        snapshot=null;access=null;localOnly=false;monitorBinding=null
     }
     private fun begin():Long? {
         val id=synchronized(gate){if(!active)null else ++epoch} ?: return null
@@ -205,7 +220,7 @@ class PersonalActivity:Activity() {
         tab=2;hideData();loading=false;message=null;render()
         val target=candidate.origin.host+
             if(candidate.origin.port>0) ":"+candidate.origin.port else ""
-        val source=if(candidate.isLan)"Сеть Wi-Fi — ваш ПК" else "Сервер личной синхронизации"
+        val source=if(candidate.isLan)"Сеть Wi-Fi - ваш ПК" else "Сервер личной синхронизации"
         pairingDialog?.dismiss()
         val dialog=AlertDialog.Builder(this).setTitle("Подключить телефон?")
             .setMessage("$source\nАдрес: $target\nПроверьте адрес на экране ПК. Разрешение только на чтение реестра и заседаний.")
@@ -230,15 +245,33 @@ class PersonalActivity:Activity() {
             val previous=if(replacement) PersonalReaderProtocol.replacementCursor(pair,store().load(),BuildConfig.PERSONAL_ORIGIN) else record.cursor
             if(!current(id))return
             val result=PersonalReaderProtocol.fetch(pair,previous)
+            val binding=pair.monitorBinding()
+            var local:LocalMonitorState?=null
             synchronized(gate) {
                 if(!active || epoch!=id)return
                 val now=System.currentTimeMillis()/1000
                 if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now))
                     throw PersonalReadException(if(result.access.accessUntil<=now) PersonalReadKind.ACCESS_DENIED else PersonalReadKind.INVALID_RESPONSE)
+                // A successfully authenticated replacement invalidates the old local selection.
+                // On an ordinary PC outage the independent local opt-in remains intact.
+                if(replacement) {
+                    local=monitorStore().loadCurrent()
+                    if(local!=null && local?.binding!=binding) {
+                        monitorStore().disconnect();local=null
+                    }
+                } else {
+                    try { local=monitorStore().loadCurrent() } catch(_:Exception) { }
+                }
+                if(binding!=null && local?.binding==binding && result.snapshot!=null) {
+                    try {
+                        local=local?.merge(result.snapshot!!)
+                        local?.let{monitorStore().save(it)}
+                    }catch(_:Exception){local=null}
+                }
                 // The authenticated cursor is committed before showing a snapshot.
                 store().save(PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor))
             }
-            main.post { if(current(id)) accept(result) }
+            main.post { if(current(id)) { if(replacement || local!=null) monitorState=local;accept(result,binding) } }
         } catch(error:Exception) {
             var removed=false
             if(!replacement && (error as? PersonalReadException)?.kind==PersonalReadKind.ACCESS_DENIED) {
@@ -258,20 +291,22 @@ class PersonalActivity:Activity() {
             } }
         }
     }
-    private fun accept(result:PersonalReaderResult) {
+    private fun accept(result:PersonalReaderResult,binding:String?) {
         val now=System.currentTimeMillis()/1000
         if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now)) {
             hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
         paired=true;loading=false;message=null
-        snapshot=result.snapshot;access=result.access;localOnly=result.localOnly;render()
+        snapshot=result.snapshot;access=result.access;localOnly=result.localOnly;monitorBinding=binding;render()
         val delay=(result.access.accessUntil-now).coerceIn(1,60)*1000
-        main.postDelayed(refreshTimer,delay)
+        if(tab!=3)main.postDelayed(refreshTimer,delay)
     }
     private fun disconnect() {
         val id=begin() ?: return
+        synchronized(gate){monitorGeneration++}
+        monitorRunning=false;monitorState=null
         worker.execute {
-            val ok=try { store().disconnect();true } catch(_:Exception) { false }
+            val ok=try { monitorStore().disconnect();store().disconnect();true } catch(_:Exception) { false }
             main.post { if(current(id)) {
                 paired=!ok;loading=false
                 message=if(ok) "Локальный код удалён. Для отзыва серверного доступа используйте ПК."
@@ -281,7 +316,7 @@ class PersonalActivity:Activity() {
         }
     }
 
-    private fun dp(value:Int)=(value*resources.displayMetrics.density+0.5f).toInt()
+    private fun dp(value:Int)=ui.dp(value)
     private fun vertical()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
     private fun horizontal()=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
     private fun text(value:String,size:Float=15f,color:Int=ink,bold:Boolean=false)=TextView(this).apply {
@@ -290,8 +325,11 @@ class PersonalActivity:Activity() {
     }
     private fun pad(view:View,h:Int=16,v:Int=12) { view.setPadding(dp(h),dp(v),dp(h),dp(v)) }
     private fun label(value:String):TextView=text(value,13f,muted).apply { pad(this) }
-    private fun button(value:String,action:()->Unit)=Button(this).apply {
-        text=value;isAllCaps=false;setTextColor(burgundy);minHeight=dp(48);setOnClickListener{action()}
+    private fun button(value:String,role:CourtUi.Action=CourtUi.Action.SECONDARY,action:()->Unit)=Button(this).apply {
+        text=value;ui.style(this,role);setOnClickListener{action()}
+        if(role!=CourtUi.Action.TAB)layoutParams=LinearLayout.LayoutParams(-1,-2).apply {
+            setMargins(dp(12),dp(4),dp(12),dp(4))
+        }
     }
     private fun epochText(value:Long)=instantFormat.format(Instant.ofEpochSecond(value))
     private fun hearing(raw:String):String? = CalendarAgenda.hearingLabel(raw)
@@ -337,21 +375,30 @@ class PersonalActivity:Activity() {
         val root=vertical().apply { setBackgroundColor(canvas) }
         val header=vertical().apply { setBackgroundColor(graphite);pad(this,16,14) }
         header.addView(text("CourtMonitor",13f,Color.WHITE,true))
-        val title=listOf("Реестр дел","Календарь заседаний","Личный аккаунт")[tab]
+        val title=listOf("Реестр дел","Календарь заседаний","Личный аккаунт","Мониторинг")[tab]
         header.addView(text(title,24f,Color.WHITE,true))
-        header.addView(text("Личный просмотр · данные с компьютера",13f,Color.rgb(236,244,247)))
+        header.addView(text(if(tab==3)"Личная проверка · открытые карточки судов" else "Личный просмотр · данные с компьютера",13f,Color.rgb(236,244,247)))
         root.addView(header)
         root.addView(View(this).apply{setBackgroundColor(brandLine)},LinearLayout.LayoutParams(-1,dp(3)))
-        val bar=text(status(),13f,muted).apply { pad(this);setBackgroundColor(surface) }
-        root.addView(bar)
-        val content=when(tab) { 2->account(draft);1->calendar();else->cases() }
+        val bar=ui.status(text(status(),13f,muted))
+        if(tab!=3)root.addView(bar)
+        val content=when(tab) { 3->monitors();2->account(draft);1->calendar();else->cases() }
         root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         val navigation=horizontal().apply { setBackgroundColor(surface) }
-        listOf("Дела","Календарь","Аккаунт").forEachIndexed { index,name ->
-            val b=button(name){ codeInput?.text?.clear();query="";tab=index;render() }
-            b.setTextColor(if(tab==index)burgundy else muted)
+        listOf("Дела","Календарь","Аккаунт","Проверка").forEachIndexed { index,name ->
+            val b=button(name,CourtUi.Action.TAB){
+                val leavingMonitor=tab==3 && index!=3
+                codeInput?.text?.clear();query="";tab=index
+                if(tab==3)main.removeCallbacks(refreshTimer)
+                if(leavingMonitor && monitorRunning) {
+                    synchronized(gate){monitorGeneration++}
+                    monitorRunning=false;loadLocalMonitor()
+                }
+                render()
+                if(leavingMonitor && !loading)refresh()
+            }.apply { minHeight=dp(56);minimumHeight=dp(56) }
             b.isSelected=tab==index
-            navigation.addView(b,LinearLayout.LayoutParams(0,dp(56),1f))
+            navigation.addView(b,LinearLayout.LayoutParams(0,-2,1f))
         }
         root.addView(navigation)
         ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
@@ -364,14 +411,285 @@ class PersonalActivity:Activity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    // The autonomous mode is intentionally separate from temporary PC leases.
+    // The first version runs only a user-initiated foreground session.
+    private fun monitorStore():EncryptedLocalMonitorStore =
+        savedMonitor ?: localMonitorStore(applicationContext).also{savedMonitor=it}
+
+    private fun localRunCurrent(id:Long)=synchronized(gate){active && monitorGeneration==id}
+    private fun loadLocalMonitor() {
+        val id=synchronized(gate){++monitorGeneration}
+        worker.execute {
+            try {
+                val state=monitorStore().loadCurrent()
+                main.post { if(localRunCurrent(id)){monitorState=state;if(tab==3)render()} }
+            }catch(_:Exception) {
+                main.post { if(localRunCurrent(id)){
+                    monitorState=null;monitorMessage="Не удалось прочитать защищённый список. Проверки не запущены."
+                    if(tab==3)render()
+                } }
+            }
+        }
+    }
+
+    private fun mutateMonitor(wipe:Boolean=false,change:(LocalMonitorState?)->LocalMonitorState?) {
+        if(!isActive() || monitorSaving)return
+        // Cancels the remainder of an active manual session immediately; an
+        // in-flight bounded HTTP operation may finish, but cannot commit.
+        val id=synchronized(gate){++monitorGeneration}
+        monitorRunning=false;monitorSaving=true;monitorMessage="Сохраняем настройки…";render()
+        worker.execute {
+            try {
+                val store=monitorStore()
+                val updated=if(wipe)null else change(store.loadCurrent())
+                if(updated==null)store.disconnect() else store.save(updated)
+                main.post { if(localRunCurrent(id)){
+                    monitorState=updated;monitorSaving=false;monitorMessage=null;render()
+                } }
+            }catch(_:Exception) {
+                main.post { if(localRunCurrent(id)){
+                    monitorSaving=false;monitorState=null
+                    monitorMessage="Сохранение не подтверждено. Проверки остановлены. Откройте раздел заново."
+                    render()
+                } }
+            }
+        }
+    }
+
+    private fun chooseMonitorCases() {
+        if(!isActive() || monitorRunning || monitorSaving || loading)return
+        val now=System.currentTimeMillis()/1000
+        val currentSnapshot=snapshot
+        val binding=monitorBinding
+        val prior=monitorState
+        if(currentSnapshot==null || binding==null || access?.let{PersonalReaderDisplayPolicy.accessCurrent(it,now)}!=true) {
+            monitorMessage="Получите подтверждённый список дел с ПК. Сохранённые дела можно проверять без ПК."
+            render();return
+        }
+        // Only explicit selection from authenticated LAN snapshots; unsupported
+        // court providers are not silently included in a successful run.
+        val fresh=currentSnapshot.cases.filter{PublicCourtMonitor.support(it) && it.caseRef!=null}
+        if(fresh.groupingBy{it.caseRef}.eachCount().any{it.value!=1}) {
+            monitorMessage="В списке ПК есть неоднозначные идентификаторы. Выбор остановлен."
+            render();return
+        }
+        val old=prior?.takeIf{it.binding==binding}?.entries.orEmpty()
+        val byRef=linkedMapOf<String,PersonalReaderCase>()
+        old.forEach { entry ->
+            val ref=entry.case.caseRef
+            if(ref!=null && !entry.identityConflict && PublicCourtMonitor.support(entry.case))byRef[ref]=entry.case
+        }
+        fresh.forEach{byRef[it.caseRef!!]=it}
+        val options=byRef.values.toList()
+        if(options.isEmpty()){
+            monitorMessage="Нет дел с проверяемыми открытыми карточками поддерживаемых судов."
+            render();return
+        }
+        val unsupported=currentSnapshot.cases.size-fresh.size
+        val oldByRef=old.associateBy{it.case.caseRef}
+        fun conflict(c:PersonalReaderCase):Boolean=oldByRef[c.caseRef]?.let{
+            it.identityConflict || it.case.publicUrl!=c.publicUrl || it.case.uid!=c.uid
+        } ?: false
+        val selected=BooleanArray(options.size){options[it].caseRef in oldByRef && !conflict(options[it])}
+        val names=options.map{"№ "+it.number+" · "+it.courtName+
+            if(conflict(it))" · изменились реквизиты, проверьте перед выбором" else ""}.toTypedArray()
+        val dialog=AlertDialog.Builder(this).setTitle("Выберите дела для проверки")
+            .setMultiChoiceItems(names,selected){_,index,checked->selected[index]=checked}
+            .setNeutralButton("Выбрать все",null)
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Сохранить"){_,_->
+                if(!isActive() || monitorBinding!=binding ||
+                    access?.let{PersonalReaderDisplayPolicy.accessCurrent(it,System.currentTimeMillis()/1000)}!=true) {
+                    monitorMessage="Доступ к списку ПК истёк. Получите его снова и повторите выбор.";render();return@setPositiveButton
+                }
+                val cases=options.filterIndexed{index,_->selected[index]}
+                mutateMonitor { saved ->
+                    val base=saved?.takeIf{it.binding==binding} ?: LocalMonitorState(binding)
+                    base.select(cases,currentSnapshot.generated,base.enabled && cases.isNotEmpty(),base.intervalMinutes)
+                }
+            }.create()
+        monitorSelection=dialog
+        dialog.setOnDismissListener{if(monitorSelection===dialog)monitorSelection=null}
+        dialog.show()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            // Bulk action never silently accepts a changed case identity.
+            for(index in selected.indices)if(!conflict(options[index])) {
+                selected[index]=true;dialog.listView.setItemChecked(index,true)
+            }
+        }
+        if(unsupported>0)monitorMessage="Недоступно для мобильной проверки: $unsupported (источник или идентификатор не поддерживается)."
+    }
+
+    private fun toggleMonitor(enable:Boolean) {
+        if(!enable){mutateMonitor{it?.copy(enabled=false)};return}
+        if(monitorState?.entries.isNullOrEmpty())return
+        AlertDialog.Builder(this).setTitle("Включить автономную проверку?")
+            .setMessage("Телефон сможет проверять выбранные открытые карточки напрямую у судов, даже без ПК. Программа не входит в личные кабинеты и не отправляет документы. Запуск проверки вручную; фоновое расписание пока не поддерживается.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Включить"){_,_->if(isActive())mutateMonitor{
+                if(it==null || it.entries.isEmpty())throw IllegalStateException()
+                it.copy(enabled=true)
+            }}.show()
+    }
+
+    private fun monitorError(status:PublicCourtStatus)=when(status) {
+        PublicCourtStatus.UNSUPPORTED -> "Источник не поддерживается"
+        PublicCourtStatus.MANUAL_REQUIRED -> "Нужна ручная проверка сайта суда"
+        PublicCourtStatus.UNAVAILABLE -> "Сайт недоступен"
+        PublicCourtStatus.IDENTITY_MISMATCH -> "Не совпали данные карточки дела"
+        PublicCourtStatus.PARTIAL -> "Неполные данные; сохранён последний достоверный результат"
+        else -> "Результат не подтверждён"
+    }
+
+    private fun runLocalMonitor() {
+        val state=monitorState ?: return
+        if(!isActive() || !state.enabled || monitorRunning || monitorSaving)return
+        val id=synchronized(gate){++monitorGeneration}
+        val total=state.entries.size
+        monitorRunning=true;monitorMessage="Начинаем проверку $total дел…";render()
+        worker.execute {
+            try {
+                val store=monitorStore()
+                var saved=store.loadCurrent() ?: throw IllegalStateException()
+                if(!saved.enabled || saved.binding!=state.binding)throw IllegalStateException()
+                var verified=0;var changes=0;var failed=0
+                val entries=saved.entries
+                for((index,entry) in entries.withIndex()) {
+                    if(!localRunCurrent(id))return@execute
+                    val ref=entry.case.caseRef ?: throw IllegalStateException()
+                    val time=System.currentTimeMillis()/1000
+                    // A changed identity needs explicit reselection; no request.
+                    var requestFailed=false
+                    val result=if(!entry.identityConflict && PublicCourtMonitor.support(entry.case))
+                        try { PublicCourtMonitor.check(entry.case,entry.observation) }
+                        catch(_:Exception){requestFailed=true;null} else null
+                    synchronized(gate) {
+                        if(!active || monitorGeneration!=id)return@execute
+                        val observation=result?.observation
+                        if(result!=null && observation!=null &&
+                            (result.status==PublicCourtStatus.VERIFIED || result.status==PublicCourtStatus.UNCHANGED)) {
+                            saved=saved.observed(observation,result.changed);verified++
+                            if(result.changed)changes++
+                        } else {
+                            val reason=if(entry.identityConflict)"Изменились реквизиты дела: выберите заново"
+                                else if(requestFailed)"Проверка сайта не завершена"
+                                else if(result==null)"Источник не поддерживается" else monitorError(result.status)
+                            saved=saved.failed(ref,reason,time);failed++
+                        }
+                        store.save(saved)
+                    }
+                    // Do not rebuild a large screen on every single response.
+                    if((index+1)%5==0 || index==entries.lastIndex) {
+                        val interim=saved
+                        val progress="Проверено "+(index+1)+"/"+entries.size+
+                            ": подтверждено $verified, изменений $changes, не подтверждено $failed."
+                        main.post { if(localRunCurrent(id)){
+                            monitorState=interim;monitorMessage=progress;if(tab==3)render()
+                        } }
+                    }
+                    // Sequential, polite public requests, no retry storm.
+                    if(index<entries.lastIndex && localRunCurrent(id))Thread.sleep(1000)
+                }
+                val finalState=saved
+                val summary="Завершено: подтверждено $verified, изменений $changes, не подтверждено $failed."
+                main.post { if(localRunCurrent(id)){
+                    monitorState=finalState;monitorRunning=false;monitorMessage=summary;render()
+                } }
+            }catch(_:Exception) {
+                main.post { if(localRunCurrent(id)){
+                    monitorRunning=false;monitorMessage="Проверка прервана. Сохранённые результаты не удалены.";render()
+                } }
+            }
+        }
+    }
+
+    private fun monitors():View {
+        val box=vertical()
+        val state=monitorState
+        val enabled=state?.enabled==true
+        val controls=vertical().apply{setBackgroundColor(surface);pad(this,12,8)}
+        controls.addView(text(if(enabled)"Включён · ручной запуск" else "Выключен",17f,ink,true))
+        controls.addView(label("Список сохраняется на телефоне. Сейчас доступна ручная проверка поддерживаемых открытых карточек; без входа в суд и без фонового расхода батареи."))
+        controls.addView(button(if(enabled)"Выключить мониторинг" else "Включить мониторинг"){
+            toggleMonitor(!enabled)
+        }.apply{isEnabled=!monitorSaving && !state?.entries.isNullOrEmpty()})
+        controls.addView(button("Получить список с ПК"){refresh()}
+            .apply{isEnabled=!loading&&!monitorRunning&&!monitorSaving})
+        controls.addView(button("Выбрать дела"){chooseMonitorCases()}
+            .apply{isEnabled=!loading&&!monitorRunning&&!monitorSaving&&monitorBinding!=null&&snapshot!=null})
+        snapshot?.let { current ->
+            val unsupported=current.cases.count{!PublicCourtMonitor.support(it) || it.caseRef==null}
+            if(unsupported>0)controls.addView(label("Недоступно для мобильной проверки: $unsupported из списка ПК. Неподдерживаемые источники не считаются проверенными."))
+        }
+        if(loading)controls.addView(label("Получаем список с ПК…"))
+        if(message!=null && !loading)controls.addView(label(message!!))
+        controls.addView(button("Проверить сейчас",CourtUi.Action.PRIMARY){runLocalMonitor()}
+            .apply{isEnabled=enabled&&!monitorSaving&&!monitorRunning&&!state?.entries.isNullOrEmpty()})
+        if(monitorRunning)controls.addView(button("Остановить текущую проверку",CourtUi.Action.DANGER){
+            synchronized(gate){monitorGeneration++}
+            monitorRunning=false;monitorMessage="Остановлено. Последние сохранённые результаты остаются.";loadLocalMonitor();render()
+        })
+        monitorMessage?.let{controls.addView(label(it))}
+        controls.addView(label("Выбрано дел: "+(state?.entries?.size ?: 0)+". Судебные события из последней успешной проверки не заменяются ошибками."))
+        if(state!=null || monitorMessage?.contains("защищённый список")==true)controls.addView(button("Удалить сохранённый список",CourtUi.Action.DANGER){
+            AlertDialog.Builder(this).setTitle("Удалить локальный список?")
+                .setMessage("Будут удалены выбранные дела и результаты автономной проверки на этом телефоне. Данные на ПК не изменятся.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Удалить"){_,_->if(isActive())mutateMonitor(wipe=true){null}}.show()
+        }.apply{isEnabled=!monitorSaving})
+        val list=ListView(this).apply {divider=ColorDrawable(line);dividerHeight=dp(1);setBackgroundColor(surface)}
+        // A single scrolling list keeps the controls reachable on small screens
+        // and recycles case rows even with hundreds of selected matters.
+        list.addHeaderView(controls,null,false)
+        list.adapter=MonitorAdapter(state?.entries.orEmpty())
+        box.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        return box
+    }
+
+    private inner class MonitorAdapter(private val items:List<LocalMonitorEntry>):BaseAdapter() {
+        override fun getCount()=items.size
+        override fun getItem(position:Int)=items[position]
+        override fun getItemId(position:Int)=position.toLong()
+        override fun areAllItemsEnabled()=false
+        override fun isEnabled(position:Int)=false
+        override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View {
+            val row=convertView as? LinearLayout ?: vertical().apply {
+                pad(this);setBackgroundColor(surface)
+                addView(text("",16f,ink,true)); addView(text("",14f,muted));addView(text("",13f,burgundy,true));addView(text("",13f,muted))
+            }
+            val item=getItem(position)
+            val observation=item.observation
+            (row.getChildAt(0) as TextView).text="№ "+item.case.number
+            (row.getChildAt(1) as TextView).text=item.case.courtName
+            val stateLabel=row.getChildAt(2) as TextView
+            stateLabel.setTextColor(if(item.identityConflict || item.lastError!=null || item.lastChanged)burgundy else if(observation!=null)ink else muted)
+            stateLabel.text=when {
+                item.identityConflict -> "Сопоставление требует проверки"
+                item.lastError!=null -> item.lastError
+                observation!=null -> (if(item.lastChanged)"Выявлены изменения: " else "Подтверждена проверка: ")+epochText(observation.checkedAt)
+                else -> "Ещё не проверено"
+            }
+            (row.getChildAt(3) as TextView).text=listOfNotNull(
+                if(item.lastAttempt>0)"Последняя попытка: "+epochText(item.lastAttempt) else null,
+                observation?.status?.takeIf{it.isNotBlank()},
+                observation?.result?.takeIf{it.isNotBlank()},
+                hearing(item.effectiveCase().nextHearing)?.let{
+                    (if(observation!=null)"Последние подтверждённые сведения: " else "Сведения с ПК: ")+it
+                }).joinToString("\n")
+            return row
+        }
+    }
+
     private fun cases():View {
         val box=vertical()
         val search=EditText(this).apply {
             hint="Номер дела или суд";setTextColor(ink);setHintTextColor(muted);setSingleLine(true)
             setText(query);isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
-            imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;pad(this)
+            imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;ui.field(this)
         }
-        box.addView(search)
+        box.addView(text("Поиск по номеру или суду",13f,muted,true).apply{pad(this,16,6)})
+        box.addView(search,LinearLayout.LayoutParams(-1,-2).apply{setMargins(dp(12),0,dp(12),dp(4))})
         box.addView(button("Обновить"){refresh()})
         val data=snapshot?.cases.orEmpty()
         if(access==null || snapshot==null) {
@@ -446,18 +764,18 @@ class PersonalActivity:Activity() {
         val search=EditText(this).apply {
             hint="Номер дела или суд";setTextColor(ink);setHintTextColor(muted);setSingleLine(true)
             setText(query);isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
-            imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;pad(this,12,6)
+            imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;ui.field(this)
         }
-        box.addView(search)
+        box.addView(text("Поиск заседания по номеру или суду",13f,muted,true).apply{pad(this,16,6)})
+        box.addView(search,LinearLayout.LayoutParams(-1,-2).apply{setMargins(dp(12),0,dp(12),dp(4))})
         val modes=horizontal().apply { setBackgroundColor(surface) }
         AgendaMode.values().forEach { mode ->
             val selected=calendarMode==mode
-            val b=button(mode.title){calendarMode=mode;calendarAnchor=anchor;render()}.apply {
-                textSize=13f;minimumWidth=0;minWidth=0;setPadding(dp(2),0,dp(2),0)
-                isSelected=selected;setTextColor(if(selected)burgundy else muted)
+            val b=button(mode.title,CourtUi.Action.TAB){calendarMode=mode;calendarAnchor=anchor;render()}.apply {
+                isSelected=selected
                 contentDescription=if(mode==AgendaMode.UPCOMING)"Все предстоящие заседания" else mode.title
             }
-            modes.addView(b,LinearLayout.LayoutParams(0,dp(48),1f))
+            modes.addView(b,LinearLayout.LayoutParams(0,-2,1f))
         }
         box.addView(modes)
         val period=horizontal().apply { gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(surface) }
@@ -465,7 +783,7 @@ class PersonalActivity:Activity() {
             period.addView(button("‹"){
                 calendarAnchor=CalendarAgenda.shift(calendarMode,anchor,-1);render()
             }.apply{contentDescription="Предыдущий период";minimumWidth=0;minWidth=0},
-                LinearLayout.LayoutParams(dp(42),dp(48)))
+                LinearLayout.LayoutParams(dp(48),-2))
         }
         val heading=text(CalendarAgenda.periodLabel(calendarMode,anchor,today),14f,ink,true)
             .apply{gravity=Gravity.CENTER;setPadding(dp(3),0,dp(3),0)}
@@ -474,12 +792,12 @@ class PersonalActivity:Activity() {
             period.addView(button("›"){
                 calendarAnchor=CalendarAgenda.shift(calendarMode,anchor,1);render()
             }.apply{contentDescription="Следующий период";minimumWidth=0;minWidth=0},
-                LinearLayout.LayoutParams(dp(42),dp(48)))
+                LinearLayout.LayoutParams(dp(48),-2))
         }
         period.addView(button("Сегодня"){
             calendarMode=AgendaMode.DAY;calendarAnchor=today;render()
         }.apply{textSize=12f;minimumWidth=0;minWidth=0;setPadding(dp(3),0,dp(3),0)},
-            LinearLayout.LayoutParams(dp(72),dp(48)))
+            LinearLayout.LayoutParams(dp(82),-2))
         box.addView(period)
         val list=ListView(this).apply {
             divider=ColorDrawable(line);dividerHeight=dp(1);setBackgroundColor(surface)
@@ -490,8 +808,11 @@ class PersonalActivity:Activity() {
         header.addView(label("В снимке только ближайшие заседания по делам. Полная история, личные задачи и сроки ещё не передаются."))
         header.addView(label(CalendarAgenda.BASIS_NOTICE))
         if(index.unrecognizedCount>0)header.addView(label("Во всём снимке не распознано дат заседаний: ${index.unrecognizedCount}. Проверьте записи в реестре дел или на ПК."))
-        val grid=vertical()
-        if(calendarMode==AgendaMode.WEEK || calendarMode==AgendaMode.MONTH)header.addView(grid)
+        val grid=vertical().apply { minimumWidth=dp(350) }
+        if(calendarMode==AgendaMode.WEEK || calendarMode==AgendaMode.MONTH)header.addView(android.widget.HorizontalScrollView(this).apply {
+            isFillViewport=true
+            addView(grid,android.widget.FrameLayout.LayoutParams(-2,-2))
+        })
         val caption=label("")
         header.addView(caption)
         header.addView(button("Обновить снимок"){refresh()}.apply{isEnabled=!loading})
@@ -528,17 +849,17 @@ class PersonalActivity:Activity() {
             grid.removeAllViews()
             val weekdays=horizontal()
             listOf("Пн","Вт","Ср","Чт","Пт","Сб","Вс").forEach { title ->
-                val label=text(title,12f,muted,true).apply{gravity=Gravity.CENTER}
-                weekdays.addView(label,LinearLayout.LayoutParams(0,dp(27),1f))
+                val label=text(title,12f,muted,true).apply{gravity=Gravity.CENTER;minimumHeight=dp(27)}
+                weekdays.addView(label,LinearLayout.LayoutParams(0,-2,1f))
             }
             grid.addView(weekdays)
             weeks.forEach { week ->
                 val row=horizontal()
                 week.forEach { _ ->
                     val day=text("",14f,ink).apply {
-                        gravity=Gravity.CENTER;isClickable=true;isFocusable=true
+                        gravity=Gravity.CENTER;isClickable=true;isFocusable=true;minimumHeight=dp(48)
                     }
-                    val params=LinearLayout.LayoutParams(0,dp(48),1f).apply {
+                    val params=LinearLayout.LayoutParams(0,-2,1f).apply {
                         setMargins(dp(1),dp(1),dp(1),dp(1))
                     }
                     row.addView(day,params)
@@ -638,7 +959,7 @@ class PersonalActivity:Activity() {
         if(BuildConfig.PERSONAL_ORIGIN.isEmpty()) {
             body.addView(label("Серверный способ не настроен; доступно личное подключение по QR в локальной сети."))
         }
-        body.addView(button("Сканировать QR-код с ПК"){startQrScanner()}.apply{isEnabled=!loading&&!scannerOpen})
+        body.addView(button("Сканировать QR-код с ПК",CourtUi.Action.PRIMARY){startQrScanner()}.apply{isEnabled=!loading&&!scannerOpen})
         run {
             body.addView(label("Можно также ввести код вручную. Код даёт разрешение только на просмотр; не пересылайте его."))
             val field=EditText(this).apply {
@@ -646,17 +967,18 @@ class PersonalActivity:Activity() {
                 setSingleLine(true);setText(draft);isSaveEnabled=false
                 imeOptions=imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-                setTextColor(ink);setHintTextColor(muted);pad(this)
+                ui.field(this)
             }
-            codeInput=field;body.addView(field)
+            body.addView(text("Код подключения",13f,muted,true).apply{pad(this,16,6)})
+            codeInput=field;body.addView(field,LinearLayout.LayoutParams(-1,-2).apply{setMargins(dp(12),0,dp(12),dp(4))})
             body.addView(button("Применить код"){
                 val entered=field.text.toString();field.text.clear()
                 if(entered.isNotEmpty()&&!loading)confirmPair(entered)
             }.apply{isEnabled=!loading})
             body.addView(button("Обновить статус"){refresh()}.apply{isEnabled=!loading})
-            if(paired)body.addView(button("Отключить телефон"){
+            if(paired)body.addView(button("Отключить телефон",CourtUi.Action.DANGER){
                 AlertDialog.Builder(this).setTitle("Отключить телефон?")
-                    .setMessage("Это удалит локальный ключ. Серверный доступ отзывается на ПК.")
+                    .setMessage("Это удалит локальный ключ и сохранённый список автономного мониторинга. Доступ отзывается на ПК.")
                     .setNegativeButton("Отмена",null).setPositiveButton("Отключить"){_,_->field.text.clear();disconnect()}.show()
             }.apply{isEnabled=!loading})
         }

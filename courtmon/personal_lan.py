@@ -202,7 +202,7 @@ class PersonalLanServer:
         finally:
             conn.close()
 
-    def _dispatch(self,method,path,device,authorization,send):
+    def _dispatch(self,method,path,device,authorization,send,schema=3):
         """Transport boundary. send(status,bytes) executes while guard is held."""
         # No private/account data is touched before a scoped token match.
         if (not DEVICE.fullmatch(device or "") or not isinstance(authorization,str)
@@ -215,6 +215,8 @@ class PersonalLanServer:
             item=self._devices.get(device)
             if self._stop.is_set() or item is None:
                 send(403,b'{}');return
+            if type(schema) is not int or schema not in (3,4):
+                send(400,b'{}');return
             pairing=method=="POST" and path=="/api/personal/pair"
             reading=method=="GET" and path==f"/api/personal/snapshot?node_id={self._node}&after=0"
             if not pairing and not reading:
@@ -237,13 +239,35 @@ class PersonalLanServer:
                         return
                     upload=str(uuid.uuid4())
                     raw=self.snapshot_provider(self._node,upload)
-                    # Explicit v3 whitelist. Never forward provider's extra keys.
+                    # Explicit negotiated LAN schema only. Old clients receive exactly v3.
                     fields=("number","court_name","instance","next_hearing")
-                    cases=[{f:str(row[f] or "")[:512] for f in fields} for row in raw["cases"]]
+                    cases=[];refs={}
+                    if schema==4:
+                        from .stable_lan_snapshot import validate_public_case_url,validate_public_uid
+                    for row in raw["cases"]:
+                        case={f:str(row[f] or "")[:512] for f in fields}
+                        if schema==4:
+                            ref=row.get("case_ref")
+                            url=validate_public_case_url(row.get("public_url"))
+                            uid=validate_public_uid(row.get("uid"))
+                            if isinstance(ref,str) and re.fullmatch(r"[a-f0-9]{64}",ref) and url:
+                                if ref in refs:
+                                    old=refs[ref]
+                                    if old is not None:
+                                        for k in ("case_ref","public_url","uid"):old.pop(k,None)
+                                    refs[ref]=None
+                                else:
+                                    refs[ref]=case
+                                    case.update(case_ref=ref,public_url=url)
+                                    if uid:case["uid"]=uid
+                        cases.append(case)
+                    # The provider may cross a wall-clock second while reading.
+                    # Never fabricate freshness, but validate against the current time.
+                    now=int(self.now())
                     generated=raw.get("generated",now)
                     if type(generated) is not int or not 0<generated<=now:
                         raise LanError("Некорректное время снимка.")
-                    obj={"v":3,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
+                    obj={"v":schema,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
                     blob=P._seal(item.key,self._node,upload,obj)
                     # The guard is held; recheck the local lease and stop signal before sending.
                     if self._stop.is_set() or int(self.now())>=until:raise LanError("Разрешение истекло.")
@@ -335,8 +359,11 @@ class _Handler(BaseHTTPRequestHandler):
             return values[0] if len(values)==1 else ""
         if self.headers.get("Transfer-Encoding") is not None or single("Content-Length") not in ("","0"):
             send(400,b'{}');return
+        schemas=self.headers.get_all("X-CourtMon-Snapshot-Schema",[])
+        if schemas not in ([],["3"],["4"]):
+            send(400,b'{}');return
         self.server.owner._dispatch(self.command,self.path,single("X-CourtMon-Install-Id"),
-                                    single("Authorization"),send)
+                                    single("Authorization"),send,schema=int(schemas[0]) if schemas else 3)
 
     do_GET=_route
     do_POST=_route

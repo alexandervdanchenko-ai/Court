@@ -43,26 +43,50 @@ class PersonalQrScanActivity : Activity() {
         if(!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
             finish();return
         }
+        val ui=CourtUi(this)
         val panel=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(57,64,75))
+            setBackgroundColor(ui.graphite)
         }
-        panel.addView(TextView(this).apply {
-            text="Наведите камеру на QR-код подключения CourtMonitor на ПК"
+        val header=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(ui.dp(16),ui.dp(14),ui.dp(16),ui.dp(14))
+        }
+        header.addView(TextView(this).apply {
+            text="CourtMonitor"
             setTextColor(Color.WHITE)
-            textSize=16f
-            setPadding(16,16,16,16)
+            textSize=13f
+            setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD)
         })
+        header.addView(TextView(this).apply {
+            text="Подключение телефона"
+            setTextColor(Color.WHITE)
+            textSize=22f
+            setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD)
+        })
+        header.addView(TextView(this).apply {
+            text="Наведите камеру на QR-код подключения на ПК."
+            setTextColor(Color.rgb(236,244,247))
+            textSize=14f
+        })
+        panel.addView(header)
+        panel.addView(android.view.View(this).apply { setBackgroundColor(ui.brandLine) },LinearLayout.LayoutParams(-1,ui.dp(3)))
         scanner=DecoratedBarcodeView(this).apply {
             barcodeView.decoderFactory=DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
             setStatusText("Только QR-код подключения")
         }
         panel.addView(scanner,LinearLayout.LayoutParams(-1,0,1f))
-        panel.addView(Button(this).apply {
-            text="Отмена — ввести код вручную"
-            isAllCaps=false
+        val actions=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setBackgroundColor(ui.canvas)
+            setPadding(ui.dp(16),ui.dp(10),ui.dp(16),ui.dp(10))
+        }
+        actions.addView(Button(this).apply {
+            text="Отмена - ввести код вручную"
+            ui.style(this,CourtUi.Action.SECONDARY)
             setOnClickListener{finish()}
-        })
+        },LinearLayout.LayoutParams(-1,-2))
+        panel.addView(actions)
         ViewCompat.setOnApplyWindowInsetsListener(panel){view,insets->
             val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left,bars.top,bars.right,bars.bottom)

@@ -13,13 +13,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import ru.danchenko.courtmonitor.core.EncryptedPersonalReaderStore
+import ru.danchenko.courtmonitor.core.EncryptedLocalMonitorStore
 import ru.danchenko.courtmonitor.core.PairingCipher
 import ru.danchenko.courtmonitor.core.PersonalReaderStorage
 
 /** Dedicated commercial app identity and key alias. No shared legacy files. */
-private class AndroidPersonalCipher : PairingCipher {
+private class AndroidPersonalCipher(private val alias:String="courtmonitor.personal.v3.reader",
+    private val maximum:Int=8192) : PairingCipher {
     private val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    private val alias="courtmonitor.personal.v3.reader"
 
     private fun existing():SecretKey=(store.getKey(alias,null) as? SecretKey)
         ?: throw IOException("personal key unavailable")
@@ -42,7 +43,7 @@ private class AndroidPersonalCipher : PairingCipher {
     }
 
     override fun open(blob:ByteArray):ByteArray {
-        if(blob.size !in 28..8192) throw IOException("invalid encrypted record")
+        if(blob.size !in 28..maximum) throw IOException("invalid encrypted record")
         val c=Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE,existing(),GCMParameterSpec(128,blob.copyOfRange(0,12)))
         return c.doFinal(blob,12,blob.size-12)
@@ -54,11 +55,12 @@ private class AndroidPersonalCipher : PairingCipher {
     }
 }
 
-private class AndroidPersonalStorage(context:Context,private val cipher:AndroidPersonalCipher):PersonalReaderStorage {
-    private val root=File(context.noBackupFilesDir,"personal-v3").apply {
+private class AndroidPersonalStorage(context:Context,private val cipher:AndroidPersonalCipher,
+    folder:String="personal-v3",filename:String="reader.bin",private val maximum:Int=8192):PersonalReaderStorage {
+    private val root=File(context.noBackupFilesDir,folder).apply {
         if(!isDirectory && !mkdirs()) throw IOException("private directory unavailable")
     }
-    private val file=AtomicFile(File(root,"reader.bin"))
+    private val file=AtomicFile(File(root,filename))
 
     override fun read():ByteArray? {
         val path=file.baseFile
@@ -69,7 +71,7 @@ private class AndroidPersonalStorage(context:Context,private val cipher:AndroidP
             while(true) {
                 val n=input.read(buffer)
                 if(n<0)break
-                if(output.size()+n>8192)throw IOException("record too large")
+                if(output.size()+n>maximum)throw IOException("record too large")
                 output.write(buffer,0,n)
             }
             return output.toByteArray()
@@ -77,7 +79,7 @@ private class AndroidPersonalStorage(context:Context,private val cipher:AndroidP
     }
 
     override fun write(blob:ByteArray) {
-        if(blob.size !in 28..8192)throw IOException("record too large")
+        if(blob.size !in 28..maximum)throw IOException("record too large")
         val stream=file.startWrite()
         try {
             stream.write(blob);stream.fd.sync()
@@ -102,4 +104,12 @@ private class AndroidPersonalStorage(context:Context,private val cipher:AndroidP
 internal fun personalStore(context:Context):EncryptedPersonalReaderStore {
     val cipher=AndroidPersonalCipher()
     return EncryptedPersonalReaderStore(AndroidPersonalStorage(context,cipher),cipher)
+}
+
+/** Distinct OS-protected key and file. Deleting a PC pairing alone does not erase
+ * explicitly selected autonomous public cases; explicit user removal does. */
+internal fun localMonitorStore(context:Context):EncryptedLocalMonitorStore {
+    val max=EncryptedLocalMonitorStore.MAX_ENCRYPTED_BYTES
+    val cipher=AndroidPersonalCipher("courtmonitor.local-monitor.v1",max)
+    return EncryptedLocalMonitorStore(AndroidPersonalStorage(context,cipher,"local-monitor-v1","monitor.bin",max),cipher)
 }
