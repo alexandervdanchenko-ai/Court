@@ -200,6 +200,13 @@ pairing запрещён. Outbox, pending overlay и progress/applied snapshot �
 APK успешны; полный Python/Flask-набор — **433 passed, 5 warnings**. UI-тесты покрывают ошибочный ввод и подтверждённый reset, но не
 успешный ответ реального relay. QR-сканер, реестр, рабочий sync-цикл, Telegram, background, физические устройства и signed release
 остаются обязательными; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+В Android добавлены `SyncRuntime` и ручная relay-синхронизация: app factory создаёт outbox/pending/progress в namespace текущего
+`nodeId`, а каждый view/sync заново проверяет encrypted pairing и signed access. Reset/re-pairing запрещает прежнему runtime сеть;
+refresh license/role при неизменном pairing разрешён. `MainActivity` выполняет настоящий `read → apply → send` по явной кнопке без
+fallback и показывает фактические applied/sent и число дел. В Ubuntu CI run 51216146466 прошли **80 JVM-тестов** и
+**15 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **434 passed, 5 warnings**. JVM-тесты
+используют fake transport; успешный реальный relay в UI, QR-сканер, реестр/правки, автоматический/background sync, Telegram,
+физические устройства/API 26–36 и signed release остаются обязательными; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
 Добавлен отдельный `courtmon.server_worker` для режима, когда администратор назначил телефон primary. Подписанная роль
 теперь может содержать `worker`; iOS heartbeat передаёт проверенные `install_id`, nonce и признак phone-primary.

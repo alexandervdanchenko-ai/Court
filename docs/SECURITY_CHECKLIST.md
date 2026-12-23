@@ -1,6 +1,6 @@
 # CourtMonitor. Чек-лист безопасности и надёжности
 
-**Версия 1.12 от 23.12.2026.** Утверждён разработчиком как часть плана коммерческой версии
+**Версия 1.13 от 23.12.2026.** Утверждён разработчиком как часть плана коммерческой версии
 (`docs/COMMERCIAL_VERSION_PLAN.md`).
 
 Проверка безопасности — это не только поиск уязвимостей. Нужно убедиться, что программа не раскрывает данные,
@@ -324,6 +324,16 @@ Python/Flask-набор — **432 passed, 5 warnings**. Это подтверж�
 **433 passed, 5 warnings**. Эмуляторные UI-сценарии проверяют неверный код и подтверждённый reset, но не успешную сетевую активацию.
 Это дополнительная проверка части пп. 90–91 и 94, не их закрытие: реальные relay/устройства/API 26–36, QR-сканер, реестр, background,
 визуальная приёмка и signed release остаются обязательными. Статус **BLOCKED / PENDING MANUAL** сохраняется.
+
+**Проверка Android manual sync runtime 23.12.2026, версия чек-листа 1.13:** `SyncRuntime` заново проверяет encrypted pairing и
+signed access перед каждым view/sync. Reset/re-pairing или замена ключей/endpoint запрещают старому runtime доступ до сети; refresh
+license/role при неизменном pairing разрешён. App factory заново создаёт outbox/pending/progress в `sync/<nodeId>/`, а экран запускает
+настоящий ручной relay `read → apply → send` без скрытого fallback. JVM-тесты подтверждают persistent recovery, byte-for-byte retry
+после failed ACK и сохранение пакета при смене pairing; instrumented-тест проверяет отсутствие relay-контрола для Wi-Fi-only pairing.
+В Ubuntu CI run 51216146466 прошли **80 JVM-тестов** и **15 instrumented-тестов** на API 35, lint/APK успешны; полный
+Python/Flask-набор — **434 passed, 5 warnings**. Это дополнительная автоматическая проверка части пп. 90–93, но не их закрытие:
+реальный relay в UI, реестр/правки, QR-сканер, Telegram, background, устройства/API 26–36, визуальная приёмка и signed release остаются
+обязательными. Пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
 ## Методические источники
 

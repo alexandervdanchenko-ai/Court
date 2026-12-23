@@ -1,6 +1,6 @@
 # CourtMonitor. План коммерческой версии
 
-**Версия 1.20 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
+**Версия 1.21 от 23.12.2026.** Утверждено разработчиком. Дополняет дорожную карту README (0.68.0–0.75.0) и
 `docs/FUNCTIONAL_IMPROVEMENTS_PLAN.md`: те планы о функциях мониторинга, этот — о продаже продукта.
 Изменение 1.1: добавлен обязательный чек-лист безопасности `docs/SECURITY_CHECKLIST.md` (раздел 9).
 Изменение 1.2: добавлен единый удобный контур работы с капчей и проверками браузера на всех сайтах (раздел 8,
@@ -75,6 +75,14 @@ reset выполняются последовательно вне UI-поток
 UI-тесты проверяют ошибочный ввод и reset, но не успешный ответ реального relay или визуальную приёмку. QR-сканер, реестр, рабочий
 sync-цикл, Telegram, background, физические устройства и signed release остаются обязательными; пп. 89–94 и статус
 **BLOCKED / PENDING MANUAL** сохраняются.
+Изменение 1.21: Android `SyncRuntime` соединяет persistent outbox/progress/pending, relay/Wi-Fi clients и обязательный
+`SignedAccessGate`. Перед каждым view/sync заново читается encrypted pairing и сверяется вся конфигурация, кроме обновляемых
+license/role; reset/re-pairing инвалидирует прежний runtime до сети. App factory создаёт stores в `sync/<nodeId>/`, а `MainActivity`
+получила настоящий ручной relay `read → apply → send` без скрытого fallback. В Ubuntu CI run 51216146466 прошли **80 JVM-тестов**
+и **15 instrumented-тестов** на API 35, lint/debug APK успешны; полный Python/Flask-набор — **434 passed, 5 warnings**. JVM-тесты
+используют fake transport; успешный ответ реального relay в UI, QR-сканер, реестр/правки, автоматический/background sync, Telegram,
+физические устройства/API 26–36 и signed release не проверены или не реализованы. Пп. 89–94 и статус **BLOCKED / PENDING MANUAL**
+сохраняются.
 
 ## 1. Цель
 

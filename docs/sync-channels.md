@@ -1,6 +1,6 @@
 # CourtMonitor. Каналы обновления данных телефона — проектное решение
 
-**Версия 1.17 от 23.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
+**Версия 1.18 от 23.12.2026. Статус: целевой проект этапов К3–К4; отдельные срезы уже реализованы.**
 Документ раскрывает раздел 3 `docs/COMMERCIAL_VERSION_PLAN.md`. Он описывает целевое устройство; фактическое
 состояние и ограничения текущей реализации перечислены в разделе 8. Существующие OneDrive и секретный gist
 сохраняются на время миграции.
@@ -498,3 +498,12 @@ sync API их не вызывает и не получает. Подписанн
     В Ubuntu CI прошли **76 JVM-тестов** и **14 instrumented-тестов** на API 35, lint/APK успешны; полный Python/Flask-набор —
     **433 passed, 5 warnings**. UI-тесты охватывают неверный ввод и reset, но не успешный реальный relay. QR-сканер, реестр/правки,
     прикладной sync-цикл, Telegram, background, устройства и release остаются обязательными; пп. 89–94 не закрыты.
+28. **Android manual sync runtime:** `SyncRuntime` составляет существующие coordinator/stores/clients и `SignedAccessGate`. Provider
+    перед каждым view/sync заново читает encrypted state и требует `samePairing`: license/role могут обновляться, но reset/re-pairing,
+    смена node, ключей или endpoint инвалидируют старый runtime до сетевого вызова. `AndroidSyncRuntimeFactory` заново создаёт outbox,
+    pending и progress в `sync/<nodeId>/`; отсутствующий канал отклоняется без fallback. `MainActivity` по явной кнопке выполняет
+    настоящий relay `read → apply → send` вне UI-потока и показывает фактические applied/sent и размер проверенного списка дел.
+    JVM-тесты с fake transport проверяют восстановление снимка/overlay/cursors, повтор прежнего packet после failed ACK и запрет старого
+    runtime после re-pairing. В Ubuntu CI run 51216146466 прошли **80 JVM-тестов** и **15 instrumented-тестов** на API 35, lint/APK
+    успешны; полный Python/Flask-набор — **434 passed, 5 warnings**. Успешный реальный relay в UI, QR-сканер, реестр/правки,
+    автоматический/background sync, Telegram, устройства/API 26–36 и signed release остаются обязательными; пп. 89–94 не закрыты.

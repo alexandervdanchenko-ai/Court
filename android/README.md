@@ -1,7 +1,7 @@
 # CourtMonitor для Android
 
-Первый нативный срез К4. `core` — чистый Kotlin/JVM-модуль, `app` — Android-экран реальной relay-активации с
-`applicationId=ru.danchenko.courtmonitor`. Это ещё не пользовательский релиз.
+Первый нативный срез К4. `core` — чистый Kotlin/JVM-модуль, `app` — Android-экран реальной relay-активации и ручной
+синхронизации с `applicationId=ru.danchenko.courtmonitor`. Это ещё не пользовательский релиз.
 
 ## Что реализовано
 
@@ -52,6 +52,9 @@
 - `MainActivity` вызывает реальные relay activate/refresh и подтверждённый reset через один фоновый worker. Совмещённый QR явно
   используется только для relay через `PairInfo.forRelayActivation()`; Wi-Fi code не сохраняется. Введённый секрет очищается, исключается
   из autofill и saved view state, а ошибки не показывают произвольный exception text. QR-сканер и реестр не имитируются.
+- `SyncRuntime` соединяет coordinator, per-node stores и каналы с `SignedAccessGate`, заново сверяя encrypted pairing перед каждым
+  view/sync. `AndroidSyncRuntimeFactory` создаёт stores в `sync/<nodeId>/`; ручная relay-кнопка выполняет настоящий `read → apply → send`
+  без скрытого fallback. Reset/re-pairing инвалидирует прежний runtime до сети, а failed ACK сохраняет packet для byte-for-byte retry.
 
 ## Инструменты
 
@@ -119,6 +122,14 @@ lint и debug APK завершились `BUILD SUCCESSFUL`; verifier подтв
 QR-сканер, реестр/правки, рабочий sync-цикл, Telegram, background, миграция raw progress и signed release остаются обязательными;
 пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
 
+**Проверка manual sync runtime 23.12.2026:** **80 JVM-тестов** и **15 instrumented-тестов** на эмуляторе API 35,
+lint и debug APK завершились `BUILD SUCCESSFUL` в CI run 51216146466; verifier подтвердил все пятнадцать тестов. Полный
+Python/Flask-набор — **434 passed, 5 warnings**. JVM-тесты с fake transport проверяют read/apply/send, persistent restore, прежний
+packet/Idempotency-Key после failed ACK, запрет старого runtime после reset/re-pairing и отсутствие fallback. Instrumented-тесты
+проверяют наличие relay-контрола и его отсутствие для Wi-Fi-only pairing, но не выполняют успешный sync с реальным relay. QR-сканер,
+реестр/правки, автоматический/background sync, Telegram, миграция raw progress, физические устройства/API 26–36, визуальная приёмка
+и signed release остаются обязательными; пп. 89–94 и статус **BLOCKED / PENDING MANUAL** сохраняются.
+
 ```bat
 cd android
 gradlew.bat --no-daemon :core:test :app:assembleDebug :app:lintDebug
@@ -131,14 +142,14 @@ JVM читает его через test system property, Android — из assets
 ## Границы текущего среза
 
 Telegram transport, сканер QR, экран реестра и фоновые задачи ещё не реализованы. Persistent pending overlay/staging
-уже хранится и применяется координатором, но ещё не подключён к пользовательским правкам. Сеть, outbox, persistent apply
-и access gate соединены координатором в core, но рабочий sync-цикл приложения ещё не запущен. `MainActivity` вызывает реальные
-relay activate/refresh и подтверждённый reset, однако QR вставляется текстом: сканер отсутствует. Повторное сопряжение меняет
-`nodeId`; outbox/pending/progress должны создаваться заново для нового узла. Старые файлы остаются изолированными, не удаляются
-и не мигрируют; это не secure wipe.
+уже хранится и применяется координатором, но ещё не подключён к пользовательским правкам. `SyncRuntime` соединяет сеть, outbox,
+persistent apply и access gate; `MainActivity` выполняет ручной relay `read → apply → send`, но автоматический/background sync не запущен.
+Экран также вызывает реальные relay activate/refresh и подтверждённый reset, однако QR вставляется текстом: сканер отсутствует.
+Повторное сопряжение меняет `nodeId`; outbox/pending/progress создаются заново для нового узла. Старые файлы остаются изолированными,
+не удаляются и не мигрируют; это не secure wipe.
 Миграция старого raw progress в encrypted state не реализована; этот срез ещё не был выпущен
-пользователям. Relay/Wi-Fi adapters и pinned HTTPS проверены отдельно и на loopback, но ещё не составляют работающий
-прикладной канал. Экран не содержит неработающих кнопок или имитации реестра.
+пользователям. Ручной relay подключён к приложению, но не проверен с реальным сервером через UI; Wi-Fi adapter и pinned HTTPS проверены
+отдельно и на loopback, но не подключены к прикладному экрану. Экран не содержит имитации реестра.
 Для реальных HTTPS-адаптеров запрашивается INTERNET; CAMERA пока не запрашивается. Наличие CI APK не означает подписанный release или готовность магазинов.
 Эмулятор API 35 проверен; физические устройства, остальные API 26–36, отзыв/смена ключа и ручная визуальная приёмка не проверены.
 
