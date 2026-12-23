@@ -6,6 +6,10 @@ or writes to case data. A backup must be explicitly identified as complete.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
+import re
+from urllib.parse import parse_qsl,urlsplit,urlunsplit
 import ipaddress
 import os
 from pathlib import Path
@@ -15,6 +19,73 @@ import time
 
 _FIELDS=("number","court_name","instance","next_hearing")
 _PRIVATE=tuple(map(ipaddress.ip_network,("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")))
+
+# Deliberately narrower than desktop routing: public card only, no login/search,
+# arbitrary paths, case documents, personal names, tokens, redirects or userinfo.
+_UID=re.compile(r"[0-9]{2}[A-Z]{2}[0-9]{4}-[0-9]{2}-[0-9]{4}-[0-9]{6}-[0-9]{2}\Z")
+_UUID=r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_DNS=r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_SUDRF_HOST=re.compile(r"(?:"+_DNS+r"\.)+sudrf\.ru\Z")
+_MOS_PATH=re.compile(r"/(?:mgs|(?:rs|ms)/[a-z0-9-]{1,64})/services/cases/[a-z0-9-]{1,64}/details/"+_UUID+r"\Z")
+_KAD_PATH=re.compile(r"/Card/"+_UUID+r"\Z")
+_VS_PATH=re.compile(r"/lk/practice/claims/(?:"+_UUID+r"|[0-9]{1,20}(?:-[0-9]{1,20}){0,3})\Z")
+def validate_public_uid(value):
+    """Only a canonical public judicial UID; never infer or disclose other IDs."""
+    return value if isinstance(value,str) and _UID.fullmatch(value) else None
+
+def validate_public_case_url(value):
+    """Pure syntactic allowlist based on stable 211 case-card parsers. No lookup.
+    Returns canonical HTTPS URL or None; unknown/public-looking links do not
+    qualify by host alone. The Android downloader must enforce same checks and
+    reject all redirects. KS lookup has applicant FIO, intentionally omitted.
+    """
+    if (not isinstance(value,str) or not 1<=len(value)<=512
+            or any(not 33<=ord(ch)<=126 for ch in value)
+            or any(ch in value for ch in ("\\","%","#","@"))):
+        return None
+    try:
+        p=urlsplit(value)
+        host=p.hostname
+        if p.scheme!="https" or not host or p.netloc.lower()!=host or p.username is not None or p.password is not None or p.port is not None:
+            return None
+    except (ValueError,TypeError):
+        return None
+    if host=="kad.arbitr.ru":
+        allowed=not p.query and bool(_KAD_PATH.fullmatch(p.path))
+    elif host in ("mos-gorsud.ru","www.mos-gorsud.ru"):
+        allowed=not p.query and bool(_MOS_PATH.fullmatch(p.path))
+    elif host in ("vsrf.ru","www.vsrf.ru"):
+        allowed=not p.query and bool(_VS_PATH.fullmatch(p.path))
+    elif _SUDRF_HOST.fullmatch(host) and p.path=="/modules.php":
+        try:
+            pairs=parse_qsl(p.query,keep_blank_values=True,strict_parsing=True,max_num_fields=12)
+        except ValueError:
+            return None
+        q=dict(pairs)
+        if len(q)!=len(pairs) or q.get("name")!="sud_delo" or q.get("name_op")!="case":
+            return None
+        refs=set(q)&{"case_id","case_uid","_uid"}
+        if len(refs)!=1 or ("delo_id" in q and "_deloId" in q) or ("new" in q and "_new" in q):
+            return None
+        for key,val in q.items():
+            if key in ("name","name_op"):
+                continue
+            if key=="case_id":
+                valid=bool(re.fullmatch(r"[0-9]{1,20}",val)) and int(val)>0
+            elif key in ("case_uid","_uid"):
+                valid=bool(re.fullmatch(_UUID,val) or validate_public_uid(val))
+            elif key in ("delo_id","_deloId","srv_num"):
+                valid=bool(re.fullmatch(r"[0-9]{1,10}",val)) and int(val)>0
+            elif key in ("new","_new","_hideJudge"):
+                valid=val in ("0","1")
+            else:
+                valid=False
+            if not valid:
+                return None
+        allowed=True
+    else:
+        allowed=False
+    return urlunsplit(("https",host,p.path,p.query,"")) if allowed else None
 
 class SnapshotError(RuntimeError):
     pass
@@ -58,6 +129,8 @@ class CaseChoice:
     court_name:str
     instance:str
     next_hearing:str
+    public_url:str|None=None
+    uid:str|None=None
 
 class StableSnapshotSource:
     def __init__(self,path,*,backup=False,now=time.time):
@@ -68,6 +141,7 @@ class StableSnapshotSource:
         st=self.path.stat()
         self.backup_stamp=(st.st_mtime_ns,st.st_size)
         self.all_cases=False
+        self.include_public=False
         self.selected=None
         self.reviewed={}
         self._preflight()
@@ -96,7 +170,7 @@ class StableSnapshotSource:
         elif sidecars[2].exists() or any(p.exists() for p in sidecars[:2]):
             raise SnapshotError("Журнал базы неоднозначен. Выберите завершённую резервную копию.")
 
-    def _rows(self,ids=None):
+    def _rows(self,ids=None,*,include_public=False):
         self._preflight()
         # Immutable only for an explicitly selected, unchanged completed backup,
         # never for a live WAL source.
@@ -114,6 +188,8 @@ class StableSnapshotSource:
                 if set(tables)!={("cases","table"),("courts","table")}:
                     raise SnapshotError("Не распознана схема реестра CourtMonitor 211.")
                 permitted={"cases":{"id","created_at","number","court_id","instance","next_hearing"},"courts":{"id","name"}}
+                if include_public:
+                    permitted["cases"].update(("url","uid"))
                 def auth(action,a,b,_db,_trigger):
                     if action==sqlite3.SQLITE_SELECT:
                         return sqlite3.SQLITE_OK
@@ -121,9 +197,10 @@ class StableSnapshotSource:
                         return sqlite3.SQLITE_OK
                     return sqlite3.SQLITE_DENY
                 conn.set_authorizer(auth)
-                base="""SELECT cases.id,cases.created_at,cases.number,courts.name,
-                      cases.instance,cases.next_hearing FROM cases
-                      LEFT JOIN courts ON courts.id=cases.court_id"""
+                base=("SELECT cases.id,cases.created_at,cases.number,courts.name,"
+                      "cases.instance,cases.next_hearing" +
+                      (",cases.url,cases.uid" if include_public else "") +
+                      " FROM cases LEFT JOIN courts ON courts.id=cases.court_id")
                 groups=(None,) if ids is None else tuple(tuple(ids[i:i+500]) for i in range(0,len(ids),500))
                 result=[]
                 for group in groups:
@@ -135,10 +212,12 @@ class StableSnapshotSource:
                         for row in batch:
                             if type(row[0]) is not int or row[0]<=0:
                                 raise SnapshotError("Некорректный идентификатор дела.")
-                            vals=[str(v or "") for v in row[1:]]
+                            vals=[str(v or "") for v in row[1:6]]
                             if any(len(v)>512 for v in vals):
                                 raise SnapshotError("Поле реестра больше поддерживаемого размера.")
-                            result.append(CaseChoice(row[0],*vals))
+                            link=validate_public_case_url(row[6]) if include_public else None
+                            uid=validate_public_uid(row[7]) if link else None
+                            result.append(CaseChoice(row[0],*vals,link,uid))
                 conn.set_authorizer(None)
                 conn.rollback()
             finally:
@@ -153,24 +232,26 @@ class StableSnapshotSource:
         self.reviewed={row.id:row.created_at for row in rows}
         return list(rows)
 
-    def authorize(self,*,all_cases=False,ids=()):
-        if type(all_cases) is not bool:
+    def authorize(self,*,all_cases=False,ids=(),include_public=False):
+        if type(all_cases) is not bool or type(include_public) is not bool:
             raise SnapshotError("Нужен явный выбор дел.")
         ids=tuple(ids)
         if all_cases:
             if ids: raise SnapshotError("Выберите все дела или отдельный список.")
             self.all_cases=True
             self.selected={}
+            self.include_public=include_public
             return
         if not ids or any(type(i) is not int or i not in self.reviewed or not self.reviewed[i] for i in ids):
             raise SnapshotError("Выберите проверенные дела с устойчивыми идентификаторами.")
         self.all_cases=False
         self.selected={i:self.reviewed[i] for i in ids}
+        self.include_public=include_public
 
     def snapshot(self,node,upload_id):
         if self.selected is None:
             raise SnapshotError("Пользователь не выбрал объём данных.")
-        rows=self._rows(None if self.all_cases else sorted(self.selected))
+        rows=self._rows(None if self.all_cases else sorted(self.selected),include_public=self.include_public)
         if not self.all_cases:
             by_id={row.id:row for row in rows}
             # Deleted or reused IDs cannot silently switch the selected case.
@@ -180,5 +261,16 @@ class StableSnapshotSource:
         generated=int(self.backup_stamp[0]/1_000_000_000 if self.backup else self.now())
         if generated<=0 or generated>int(self.now()):
             raise SnapshotError("Некорректное время источника.")
-        return {"v":3,"node":node,"upload_id":upload_id,"generated":generated,
-                "cases":[{f:getattr(row,f) for f in _FIELDS} for row in rows]}
+        cases=[]
+        for row in rows:
+            case={f:getattr(row,f) for f in _FIELDS}
+            if self.include_public and row.public_url and row.created_at:
+                # Local file identity + immutable row ID/created_at, no raw path
+                # or numeric row ID transmitted. Changed/replaced DB re-pairs.
+                ref=json.dumps(["stable211-v1",*self.identity,row.id,row.created_at],separators=(",",":")).encode()
+                case.update(case_ref=hashlib.sha256(ref).hexdigest(),public_url=row.public_url)
+                if row.uid:case["uid"]=row.uid
+            cases.append(case)
+        # LAN server negotiates v4 only with capable reader; legacy v3 drops extras.
+        return {"v":4 if self.include_public else 3,"node":node,"upload_id":upload_id,
+                "generated":generated,"cases":cases}

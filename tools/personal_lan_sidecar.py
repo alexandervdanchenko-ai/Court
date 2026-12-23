@@ -36,7 +36,7 @@ class Sidecar(QWidget):
         lay=QVBoxLayout(self)
         hint=QLabel("Отдельное окно. Рабочая программа и её настройки не меняются. "
                     "Только выбранный реестр и ближайшие заседания по домашней/офисной Wi-Fi сети, "
-                    "без облака, документов, участников и паролей. Закрытие окна прекращает доступ.")
+                    "без облака, документов, участников и паролей. Публичные ссылки для автономной проверки — только по отдельному выбору. Закрытие окна прекращает доступ.")
         hint.setWordWrap(True);lay.addWidget(hint)
         row=QHBoxLayout()
         self.backup=QCheckBox("Завершённая резервная копия (не живая база)")
@@ -49,6 +49,10 @@ class Sidecar(QWidget):
         self.all_cases=QCheckBox("Все дела, включая добавленные позже")
         self.all_cases.setChecked(False)
         lay.addWidget(self.all_cases)
+        self.public_links=QCheckBox("Передать публичные ссылки/УИД для автономной проверки на Android")
+        self.public_links.setChecked(False)
+        self.public_links.setToolTip("Выключено по умолчанию. Передаются только проверяемые адреса открытых карточек дел, без личных кабинетов и ФИО. На телефоне проверка включается отдельно вручную.")
+        lay.addWidget(self.public_links)
         self.table=QTableWidget(0,4)
         self.table.setHorizontalHeaderLabels(["Номер дела","Суд","Инстанция","Ближайшее заседание"])
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -85,7 +89,7 @@ class Sidecar(QWidget):
     def clear_source(self):
         if self.server is not None:return
         self.source=None;self.table.setRowCount(0);self.source_label.setText("Источник не выбран.")
-        self.all_cases.setChecked(False);self.update_status()
+        self.all_cases.setChecked(False);self.public_links.setChecked(False);self.update_status()
 
     def choose(self):
         if self.server is not None:return
@@ -125,6 +129,7 @@ class Sidecar(QWidget):
         if self.source is None:return
         if self.server is None:
             all_cases=self.all_cases.isChecked()
+            include_public=self.public_links.isChecked()
             selected=tuple(sorted({int(self.table.item(i.row(),0).data(Qt.UserRole))
                        for i in self.table.selectionModel().selectedRows()}))
             if not all_cases and not selected:
@@ -136,11 +141,12 @@ class Sidecar(QWidget):
                 return
             if QMessageBox.question(self,"Разрешить доступ своему телефону?",
                 ("Все дела, включая будущие." if all_cases else f"Выбрано дел: {len(selected)}.")+
-                " Передаются только четыре поля реестра. Доступ до двух часов, только через локальную сеть; "
+                (" Дополнительно передаются разрешённые публичные ссылки и УИД для автономного мониторинга; на телефоне он останется отключён, пока вы сами его не включите." if include_public else " Передаются только четыре поля реестра.")+
+                " Доступ до двух часов, только через локальную сеть; "
                 "QR покажите своему телефону. Сторонние устройства, Интернет и автоматическое продление не используются.")!=QMessageBox.Yes:
                 return
             try:
-                self.source.authorize(all_cases=all_cases,ids=() if all_cases else selected)
+                self.source.authorize(all_cases=all_cases,ids=() if all_cases else selected,include_public=include_public)
                 self.allowed=True
                 self.deadline=time.monotonic()+7200
                 self.expires=int(time.time())+7200
@@ -193,7 +199,7 @@ class Sidecar(QWidget):
 
     def update_status(self):
         active=self.server is not None
-        for widget in (self.backup,self.pick,self.all_cases,self.address,self.refresh_addr):
+        for widget in (self.backup,self.pick,self.all_cases,self.public_links,self.address,self.refresh_addr):
             widget.setEnabled(not active)
         self.table.setEnabled(not active and not self.all_cases.isChecked())
         self.pair.setEnabled(self.source is not None and (active or self.address.count()>0))
