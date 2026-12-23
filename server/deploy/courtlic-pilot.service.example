@@ -10,7 +10,9 @@ Group=courtlic
 WorkingDirectory=/opt/courtlic/server
 EnvironmentFile=/etc/courtlic/pilot.env
 UMask=0077
-ExecStartPre=/opt/courtlic/.venv/bin/python /opt/courtlic/server/deploy_preflight.py
+# Readiness performs the fixed-path preflight first, then checks DB/key/pin.
+# Only a ready Boolean is emitted; nonzero exit blocks Gunicorn startup.
+ExecStartPre=/opt/courtlic/.venv/bin/python /opt/courtlic/server/deploy_readiness.py
 ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
 Restart=on-failure
 NoNewPrivileges=true

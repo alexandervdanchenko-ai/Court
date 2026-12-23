@@ -153,7 +153,8 @@ class DeploymentChecks(unittest.TestCase):
         self.assertEqual(service["User"], "courtlic")
         self.assertEqual(service["Group"], "courtlic")
         self.assertEqual(service["UMask"], "0077")
-        self.assertTrue(service["ExecStartPre"].endswith("/deploy_preflight.py"))
+        self.assertEqual(service["ExecStartPre"], "/opt/courtlic/.venv/bin/python /opt/courtlic/server/deploy_readiness.py")
+        self.assertEqual(service["WorkingDirectory"], "/opt/courtlic/server")
         self.assertIn("--bind 127.0.0.1:8000 ", service["ExecStart"])
         self.assertEqual(service["EnvironmentFile"], "/etc/courtlic/pilot.env")
         self.assertEqual(service["ProtectSystem"], "strict")
@@ -161,6 +162,38 @@ class DeploymentChecks(unittest.TestCase):
         self.assertEqual(service["NoNewPrivileges"], "true")
         self.assertNotIn("Environment", service)
         self.assertNotIn("access-logfile", service["ExecStart"])
+
+    def test_service_readiness_calls_preflight_once_before_artifacts_and_emits_only_boolean(self):
+        # Pure Windows/Linux-compatible test of the actual readiness entrypoint.
+        # Only the OS identity and approved artifact result are injected; no VPS
+        # files, private key bytes or network/service calls are made.
+        from types import SimpleNamespace
+        import deploy_readiness as readiness
+        from deploy_preflight import Readiness
+        fake_pwd = SimpleNamespace(getpwuid=lambda uid: SimpleNamespace(pw_name="courtlic"))
+        pin = "f"*64
+        env = {**self.env, "COURTMON_LICENSE_PUBLIC_KEY_SHA256": pin}
+        with patch.dict(sys.modules, {"pwd": fake_pwd}), \
+                patch("deploy_readiness.sys.platform", "linux"), \
+                patch("deploy_readiness.os.geteuid", return_value=self.uid, create=True), \
+                patch.dict(os.environ, env, clear=True):
+            for assessed, artifacts_ok, code in (
+                (Readiness(("REJECTED",)), True, 2),
+                (Readiness(()), False, 2),
+                (Readiness(()), True, 0),
+            ):
+                with self.subTest(assessed=assessed.ready, artifacts_ok=artifacts_ok), \
+                        patch("deploy_readiness.assess", return_value=assessed) as preflight, \
+                        patch("deploy_readiness._check_artifacts", return_value=artifacts_ok) as check, \
+                        patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    self.assertEqual(readiness.main(), code)
+                    preflight.assert_called_once_with(os.environ, platform="linux", uid=self.uid,
+                                                     service_user="courtlic")
+                    if assessed.ready:
+                        check.assert_called_once_with(DB_PATH, KEY_PATH, pin)
+                    else:
+                        check.assert_not_called()
+                    self.assertEqual(stdout.getvalue(), '{"ready":true}\n' if code == 0 else '{"ready":false}\n')
 
     def test_cli_fails_closed_and_does_not_disclose_env(self):
         with patch("sys.platform", "win32"), patch.dict(os.environ, {"WEBHOOK_SECRET": "hidden-abcxxx"}), \
