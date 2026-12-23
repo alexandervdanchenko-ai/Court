@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import CourtCore
@@ -103,13 +104,78 @@ final class PersonalReaderTests: XCTestCase {
         XCTAssertEqual(today.withoutDate,2)
         XCTAssertEqual(today.pastDate,1)
         XCTAssertEqual(today.days.first?.cases.map { $0.number },["midnight","morning","date-only"])
-        XCTAssertEqual(today.days.first.map { DateParse.ru($0.day,time:false) },"23.12.2026")
+        XCTAssertEqual(today.days.first.map { PersonalAgenda.dateText($0.day) },"23.12.2026")
         let week=PersonalAgenda.build(cases:cases,period:.nextSevenDays,now:now)
-        XCTAssertEqual(week.days.map { DateParse.ru($0.day,time:false) },["23.12.2026","24.12.2026","29.12.2026"])
+        XCTAssertEqual(week.days.map { PersonalAgenda.dateText($0.day) },["23.12.2026","24.12.2026","29.12.2026"])
         XCTAssertEqual(week.count,5)
         let upcoming=PersonalAgenda.build(cases:cases,period:.upcoming,now:now)
         XCTAssertEqual(upcoming.count,6)
         XCTAssertEqual(upcoming.days.last?.cases.first?.number,"day-eight")
         XCTAssertTrue(PersonalAgenda.build(cases:[],period:.today,now:now).days.isEmpty)
+    }
+    func testPersonalHearingStrictCourtWallClockDates() throws {
+        let local=try XCTUnwrap(PersonalHearingDate.parse("2026-12-23 00:00"))
+        // This is the sortable representation only, not the actual court instant.
+        let instant=try XCTUnwrap(ISO8601DateFormatter().date(from:"2026-12-22T21:00:00Z"))
+        XCTAssertEqual(local.date,instant)
+        XCTAssertTrue(local.hasKnownTime)
+        let dateOnly=try XCTUnwrap(PersonalHearingDate.parse("23.12.2026"))
+        XCTAssertEqual(dateOnly.date,local.date)
+        XCTAssertFalse(dateOnly.hasKnownTime)
+        XCTAssertEqual(PersonalHearingDate.parse("2026-12-23T00:00:00")?.date,instant)
+        XCTAssertNotNil(PersonalHearingDate.parse("29.02.2028 09:30:59"))
+        XCTAssertNotNil(PersonalHearingDate.parse("1.2.2027 9:05"))
+        for raw in ["29.02.2027","31.02.2028","2026-12-23 24:00","2026-12-23 09:60",
+                    "2026-12-23 09:00:60","2026-12-23T00:00:00Z","2026-12-23 00:00+05:00",
+                    "2026/12/23","23.12.2026 10:00 выезд","0000-01-01",""] {
+            XCTAssertNil(PersonalHearingDate.parse(raw),raw)
+        }
+        // Court timezone is unknown. A historical Moscow DST gap must not
+        // reject or shift the same court-local wall-clock value.
+        let old=try XCTUnwrap(PersonalHearingDate.parse("2011-03-27 02:30"))
+        XCTAssertEqual(PersonalAgenda.dateText(old.date),"27.03.2011")
+        XCTAssertEqual(PersonalAgenda.timeText(old.date),"02:30")
+    }
+
+    func testAuthenticatedV3CannotCarryExtraOrInvalidFields() throws {
+        let (pair,original,now,code,_)=try values()
+        let fixtureData=try fixture()
+        let base=try XCTUnwrap(fixtureData["plaintext"] as? [String:Any])
+        let items=try XCTUnwrap(URLComponents(string:code)?.queryItems)
+        let encoded=try XCTUnwrap(items.first(where: { $0.name=="k" })?.value)
+        let keyData=try XCTUnwrap(Data(base64Encoded:encoded.replacingOccurrences(of:"-",with:"+")
+            .replacingOccurrences(of:"_",with:"/")+"="))
+        let key=SymmetricKey(data:keyData)
+        let uploadID=try XCTUnwrap(base["upload_id"] as? String)
+        let aad=Data(("courtmon-personal/3|"+pair.node+"|"+uploadID).utf8)
+        func sealed(_ payload:[String:Any]) throws -> Data {
+            var envelope=original
+            var rows=try XCTUnwrap(envelope["items"] as? [[String:Any]])
+            let box=try AES.GCM.seal(data(payload),using:key,authenticating:aad)
+            let blob=try XCTUnwrap(box.combined)
+            rows[0]["blob_b64"]=blob.base64EncodedString()
+            rows[0]["sha256"]=SHA256.hash(data:blob).map { String(format:"%02x",$0) }.joined()
+            envelope["items"]=rows
+            return try data(envelope)
+        }
+        var invalid=base
+        invalid["documents"]=["synthetic-forbidden"]
+        XCTAssertThrowsError(try PersonalReaderProtocol.decode(sealed(invalid),pair:pair,previous:nil,now:now))
+        let baseRows=try XCTUnwrap(base["cases"] as? [[String:Any]])
+        for (field,value) in [("local_path","synthetic-path" as Any),("client","synthetic-name" as Any),
+                              ("next_hearing",42 as Any),("court_name",String(repeating:"x",count:513) as Any)] {
+            var rows=baseRows
+            rows[0][field]=value
+            invalid=base; invalid["cases"]=rows
+            XCTAssertThrowsError(try PersonalReaderProtocol.decode(sealed(invalid),pair:pair,previous:nil,now:now),field)
+        }
+        // Invalid hearing format alone does not hide an otherwise valid case;
+        // the agenda marks it unrecognized and never invents a date.
+        var validRows=baseRows;validRows[0]["next_hearing"]="2026-02-31 00:00"
+        var valid=base;valid["cases"]=validRows
+        let result=try PersonalReaderProtocol.decode(sealed(valid),pair:pair,previous:nil,now:now)
+        let snapshot=try XCTUnwrap(result.snapshot)
+        XCTAssertEqual(snapshot.cases.count,1)
+        XCTAssertEqual(PersonalAgenda.build(cases:snapshot.cases,period:.upcoming,now:now).withoutDate,1)
     }
 }

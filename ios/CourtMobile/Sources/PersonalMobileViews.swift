@@ -56,17 +56,17 @@ struct PersonalCaseList: View {
 
     private func periodTitle(_ value:PersonalAgendaPeriod) -> String {
         switch value {
-        case .today: return "Сегодня"
-        case .nextSevenDays: return "7 дней"
+        case .today: return "Сегодня (МСК)"
+        case .nextSevenDays: return "7 дней (МСК)"
         case .upcoming: return "Все будущие"
         }
     }
 
     private func dayTitle(_ date:Date) -> String {
         let calendar=PersonalAgenda.calendar
-        if calendar.isDateInToday(date) { return "Сегодня · "+DateParse.ru(date,time:false) }
-        if calendar.isDateInTomorrow(date) { return "Завтра · "+DateParse.ru(date,time:false) }
-        return DateParse.ru(date,time:false)
+        if calendar.isDateInToday(date) { return "Сегодня (МСК) · "+PersonalAgenda.dateText(date) }
+        if calendar.isDateInTomorrow(date) { return "Завтра (МСК) · "+PersonalAgenda.dateText(date) }
+        return PersonalAgenda.dateText(date)
     }
 
     private func row(_ c:PersonalReaderCase,agenda:Bool) -> some View {
@@ -75,17 +75,19 @@ struct PersonalCaseList: View {
             Text(c.court_name.isEmpty ? "Суд не указан" : c.court_name)
                 .font(.subheadline).foregroundStyle(CourtDesign.muted)
             if !c.instance.isEmpty { Text(c.instance).font(.caption).foregroundStyle(CourtDesign.muted) }
-            if let d=DateParse.any(c.next_hearing) {
-                let known=DateParse.hasKnownTime(c.next_hearing)
+            if let hearing=PersonalHearingDate.parse(c.next_hearing) {
+                let d=hearing.date
+                let known=hearing.hasKnownTime
                 let past=PersonalAgenda.calendar.startOfDay(for:d)<PersonalAgenda.calendar.startOfDay(for:Date())
-                let label=DateParse.ru(d,time:known)+(known ? "" : " · время не указано")
+                let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · пояс не указан" : " · время не указано")
                 if agenda {
-                    CourtStatusLabel(icon:"clock",title:known ? String(DateParse.ru(d).suffix(5)) : "Время не указано",emphasis:known)
+                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · пояс не указан" : "Время не указано",emphasis:known)
                 } else {
                     CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
                 }
             } else {
-                CourtStatusLabel(icon:"calendar",title:"Дата следующего заседания в снимке не указана")
+                CourtStatusLabel(icon:"calendar",title:c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ?
+                    "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",emphasis:!c.next_hearing.isEmpty)
             }
         }.padding(.horizontal,16).padding(.vertical,12)
             .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
@@ -106,7 +108,7 @@ struct PersonalCaseList: View {
             .pickerStyle(.menu)
         }.padding(16).background(CourtDesign.surface)
         CourtSectionHeading(title:"Назначения в снимке",detail:String(result.count))
-        Text("Даты и время по Москве. Время без указания не считается полуночью.")
+        Text("Периоды считаются по дате Москвы. Время по данным суда; часовой пояс не указан.")
             .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)
         if result.days.isEmpty {
             CourtEmptyState(icon:"calendar",title:"Нет назначений в выбранном периоде",
@@ -122,7 +124,7 @@ struct PersonalCaseList: View {
         if result.withoutDate>0 || result.pastDate>0 {
             VStack(alignment:.leading,spacing:4) {
                 if result.withoutDate>0 {
-                    CourtStatusLabel(icon:"calendar.badge.questionmark",title:"Дел без даты следующего заседания: "+String(result.withoutDate))
+                    CourtStatusLabel(icon:"calendar.badge.questionmark",title:"Дел без указанной или распознанной даты: "+String(result.withoutDate))
                 }
                 if result.pastDate>0 {
                     CourtStatusLabel(icon:"clock.arrow.circlepath",title:"Дел с прошедшей датой в снимке: "+String(result.pastDate))
@@ -144,10 +146,11 @@ struct PersonalCaseList: View {
                         if hearingsOnly {
                             agenda(matching)
                         } else {
-                            let entries=matching.sorted { lhs,rhs in
-                                (DateParse.any(lhs.next_hearing) ?? .distantFuture,lhs.number) <
-                                    (DateParse.any(rhs.next_hearing) ?? .distantFuture,rhs.number)
-                            }
+                            let entries=matching.map { c in
+                                (record:c,date:PersonalHearingDate.parse(c.next_hearing)?.date ?? .distantFuture)
+                            }.sorted { lhs,rhs in
+                                (lhs.date,lhs.record.number)<(rhs.date,rhs.record.number)
+                            }.map { $0.record }
                             CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
                             if entries.isEmpty {
                                 CourtEmptyState(icon:"folder",title:"Нет записей в выборке",
