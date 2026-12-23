@@ -572,11 +572,32 @@ class SettingsTab(QWidget):
 
         # --- Claude Desktop ---
         g11 = QGroupBox("Claude Desktop (настольное приложение Claude)"); f11 = QFormLayout(g11)
-        f11.addRow("", QLabel("Программа подключается к Claude Desktop как набор инструментов (MCP): в чате Claude видит "
-                              "реестр дел, движение, сроки, судебные акты, обращения ГАС «Правосудие» и документы "
-                              "личного кабинета mos-gorsud.ru, сохраняет подготовленные документы в папку дела и заполняет "
-                              "формы обращений и подачи документов в окне браузера программы. Отправляете вы сами — "
-                              "программа кнопку «Отправить» не нажимает. Сведения о делах при этом передаются Claude."))
+        from .product_scope import commercial
+        if commercial():
+            from . import mcp_policy as MP
+            scope,consultant=MP.current(db)
+            info=QLabel("MCP передаёт выбранные сведения внешнему ИИ-клиенту. По умолчанию доступ выключен; "
+                        "изменение дел, заполнение форм, управление программой и произвольные вызовы API запрещены. "
+                        "Разрешение привязано к текущему входу в личный кабинет.")
+            info.setWordWrap(True);f11.addRow("",info)
+            self.mcp_scope=QComboBox()
+            for title,key in (("Запрещено","off"),("Реестр и сведения о делах","metadata"),
+                              ("Реестр и материалы документов","documents")):
+                self.mcp_scope.addItem(title,key)
+            self.mcp_scope.setCurrentIndex(self.mcp_scope.findData(scope))
+            self.mcp_consultant=QCheckBox("Разрешить поиск в КонсультантПлюс")
+            self.mcp_consultant.setChecked(consultant)
+            f11.addRow("Доступ к делам:",self.mcp_scope)
+            f11.addRow("",self.mcp_consultant)
+            mcp_save=QPushButton("Применить разрешения MCP")
+            mcp_save.clicked.connect(self._apply_mcp_policy)
+            f11.addRow("",mcp_save)
+        else:
+            f11.addRow("", QLabel("Программа подключается к Claude Desktop как набор инструментов (MCP): в чате Claude видит "
+                                  "реестр дел, движение, сроки, судебные акты, обращения ГАС «Правосудие» и документы "
+                                  "личного кабинета mos-gorsud.ru, сохраняет подготовленные документы в папку дела и заполняет "
+                                  "формы обращений и подачи документов в окне браузера программы. Отправляете вы сами — "
+                                  "программа кнопку «Отправить» не нажимает. Сведения о делах при этом передаются Claude."))
         self.cd_state = QLabel("")
         f11.addRow("Состояние:", self.cd_state)
         cb = QHBoxLayout()
@@ -1484,6 +1505,12 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "Claude Desktop", f"Не удалось записать настройки Claude Desktop: {ex}"); return
         self.db.set_setting("claude_desktop", "1")
         self._claude_state()
+        from .product_scope import commercial
+        if commercial():
+            QMessageBox.information(self,"Claude Desktop","Коммерческие коннекторы добавлены. "
+                "Перезапустите Claude Desktop. Выберите и примените разрешения чтения MCP в этой вкладке; "
+                "до этого доступ к делу запрещён.")
+            return
         QMessageBox.information(self, "Claude Desktop",
                                 "Программа добавлена в настройки Claude Desktop:\n" + "\n".join(str(p) for p in paths) +
                                 "\n\nПолностью закройте Claude Desktop (значок в трее → Выход) и запустите снова. В чате "
@@ -1494,7 +1521,39 @@ class SettingsTab(QWidget):
                                 "• «Подготовь ходатайство об ознакомлении по делу 2-7201/2026 и сохрани в папку дела»\n"
                                 "• «Составь обращение в Люберецкий суд о выдаче решения и заполни форму в ГАС «Правосудие»».")
 
+    def _apply_mcp_policy(self):
+        from . import mcp_policy as MP
+        scope=self.mcp_scope.currentData()
+        consultant=self.mcp_consultant.isChecked()
+        prior=MP.current(self.db)
+        level={"off":0,"metadata":1,"documents":2}
+        if level[scope]>level[prior[0]] or (consultant and not prior[1]):
+            if QMessageBox.question(self,"Разрешить внешний MCP?",
+                "Внешний ИИ-клиент сможет получить сведения дел и/или документы выбранного уровня, "
+                "включая персональные данные, и передать их своему провайдеру. Запросы к КонсультантПлюс "
+                "могут обращаться к внешней системе. Разрешение действует до его отзыва или нового входа. Продолжить?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                self.mcp_scope.setCurrentIndex(self.mcp_scope.findData(prior[0]))
+                self.mcp_consultant.setChecked(prior[1])
+                return
+        try:
+            MP.set_policy(self.db,scope,consultant)
+        except Exception:
+            QMessageBox.warning(self,"MCP","Не удалось сохранить разрешение. Проверьте вход в личный кабинет.")
+            return
+        QMessageBox.information(self,"MCP","Разрешение сохранено. Следующие вызовы будут проверяться по нему.")
+
     def claude_disconnect(self):
+        from .product_scope import commercial
+        if commercial():
+            from . import mcp_policy as MP
+            try:
+                MP.set_policy(self.db,"off",False)
+                self.mcp_scope.setCurrentIndex(self.mcp_scope.findData("off"))
+                self.mcp_consultant.setChecked(False)
+            except Exception:
+                QMessageBox.warning(self,"MCP","Не удалось отозвать разрешение в базе.")
+                return
         from . import claude_desktop as CD
         try:
             CD.uninstall()
