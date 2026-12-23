@@ -2,18 +2,22 @@
 
 Корень должен быть существующей приватной папкой, выбранной вызывающей
 стороной (не папкой программы и не общедоступной/облачной папкой).
-Файлы кэша содержат извлечённый текст и не зашифрованы. UI, синхронизация,
-разграничение ACL и политика хранения ещё не подключены.
+Файлы кэша содержат незашифрованный текст. Публичный API проверяет
+приватный Windows ACL и явное включение; UI и синхронизация не подключены.
 """
 import hashlib
 import json
 import os
 import stat
 import tempfile
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .casefiles import PdfPageText, PdfPageExtractionError, _extract_pdf_stream
+from .cmdi_storage_policy import (
+    accept_private_cache, StoragePolicyError, DEFAULT_MAX_AGE_DAYS,
+)
 
 
 EXTRACTOR_VERSION = "pdf-text-layer-v1"
@@ -169,42 +173,68 @@ def _decode(raw, source_sha, version):
         return None
 
 
-def _read_cache(target, root, identity, source_sha, version):
+def _read_cache(target, root, identity, source_sha, version, policy=None):
     _check_same_dir(root, identity)
+    if policy is not None:
+        policy.verify_root()
     try:
+        verified_identity = policy.verify_file(target) if policy is not None else None
         with _open_checked(target, one_link=True) as stream:
-            if os.fstat(stream.fileno()).st_size > MAX_CACHE_BYTES:
+            file_status = os.fstat(stream.fileno())
+            if policy is not None:
+                if _identity(file_status) != verified_identity:
+                    raise StoragePolicyError("Cache file identity changed")
+                age = time.time() - file_status.st_mtime
+                if age < 0 or age > policy.max_age_days * 86400:
+                    return None
+            if file_status.st_size > MAX_CACHE_BYTES:
                 return None
             raw = stream.read(MAX_CACHE_BYTES + 1)
             if len(raw) > MAX_CACHE_BYTES:
                 return None
         _check_same_dir(root, identity)
+        if policy is not None:
+            if policy.verify_file(target) != verified_identity:
+                raise StoragePolicyError("Cache file identity changed")
+            policy.verify_root()
     except FileNotFoundError:
         return None
     return _decode(raw, source_sha, version)
 
 
-def _write_cache(target, root, identity, raw):
+def _write_cache(target, root, identity, raw, policy=None):
     if len(raw) > MAX_CACHE_BYTES:
         return False
     _check_same_dir(root, identity)
+    if policy is not None:
+        policy.verify_root()
     fd, temp_name = tempfile.mkstemp(prefix=".pdfcache-", suffix=".tmp", dir=root)
     temp = Path(temp_name)
     # Own unique temp file only; never remove a file by wildcard.
     own_identity = _identity(os.fstat(fd))
     try:
         with os.fdopen(fd, "wb") as stream:
+            if policy is not None and policy.verify_file(temp) != own_identity:
+                raise StoragePolicyError("Cache temporary file identity changed")
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
         _check_same_dir(root, identity)
+        if policy is not None:
+            policy.verify_root()
+            policy.verify_file(temp)
         try:
             _checked_regular(target, one_link=True)
+            if policy is not None:
+                policy.verify_file(target)
         except FileNotFoundError:
             pass
         if _identity(_checked_regular(temp, one_link=True)) != own_identity:
             raise PdfCacheError("Временный файл кэша изменён")
         os.replace(temp, target)
+        if policy is not None:
+            policy.verify_file(target)
+            policy.verify_root()
         return True
     finally:
         try:
@@ -225,7 +255,7 @@ def _source_is_unchanged(path, stream, fingerprint):
         raise PdfCacheError("PDF изменился во время обработки; повторите позже")
 
 
-def extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, max_pages=2000):
+def _extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, max_pages=2000, policy=None):
     """Явное чтение с кэшем по SHA-256 исходника и версии извлечения.
 
     Сбой одной страницы не кэшируется, чтобы повторная попытка могла помочь.
@@ -249,7 +279,7 @@ def extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, ma
             _check_same_dir(source_parent, source_parent_identity)
             _source_is_unchanged(path, stream, initial)
             target = _cache_path(root, source_sha, version)
-            pages = _read_cache(target, root, identity, source_sha, version)
+            pages = _read_cache(target, root, identity, source_sha, version, policy)
             if pages is not None:
                 if _hash_stream(stream, max_bytes) != source_sha:
                     raise PdfCacheError("PDF изменился во время обработки; повторите позже")
@@ -266,9 +296,26 @@ def extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, ma
             written = False
             if (all(page.status != "extraction_error" for page in pages)
                     and sum(len(page.text) for page in pages) <= MAX_CACHE_BYTES):
-                written = _write_cache(target, root, identity, _encode(pages, source_sha, version))
+                written = _write_cache(target, root, identity, _encode(pages, source_sha, version), policy)
             return PdfPageCacheResult(pages, source_sha, version, False, written)
     except PdfPageExtractionError:
         raise
     except Exception:
         raise PdfCacheError("Не удалось безопасно прочитать PDF или записать кэш") from None
+
+
+def extract_pdf_pages_cached(path, cache_dir, *, profile_root=None, enabled=False,
+                             max_age_days=DEFAULT_MAX_AGE_DAYS,
+                             max_bytes=100 * 1024 * 1024, max_pages=2000):
+    """Public explicit entry: no plaintext cache without local Windows ACL acceptance.
+
+    The caller must pass its trusted application profile and the chosen cache
+    directory exactly inside that profile, and explicitly opt in.
+    """
+    try:
+        policy = accept_private_cache(profile_root, cache_dir, enabled=enabled,
+                                      max_age_days=max_age_days)
+        return _extract_pdf_pages_cached(path, cache_dir, max_bytes=max_bytes,
+                                         max_pages=max_pages, policy=policy)
+    except StoragePolicyError as exc:
+        raise PdfCacheError(str(exc)) from None

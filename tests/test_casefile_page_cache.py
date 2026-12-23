@@ -29,7 +29,7 @@ class PdfCacheTests(unittest.TestCase):
         writer.write(self.source)
 
     def call(self, **kw):
-        return cache.extract_pdf_pages_cached(self.source, self.cache_dir, **kw)
+        return cache._extract_pdf_pages_cached(self.source, self.cache_dir, **kw)
 
     def cache_files(self):
         return list(self.cache_dir.glob("*.json"))
@@ -176,7 +176,7 @@ class PdfCacheTests(unittest.TestCase):
         for root in (self.root / "missing", Path("cache"), self.cache_dir / ".." / "cache"):
             with self.subTest(root=root):
                 with self.assertRaises(cache.PdfCacheError):
-                    cache.extract_pdf_pages_cached(self.source, root)
+                    cache._extract_pdf_pages_cached(self.source, root)
         self.assertEqual(self.cache_files(), [])
 
     def test_symbolic_link_root_or_file_rejected_where_supported(self):
@@ -188,7 +188,7 @@ class PdfCacheTests(unittest.TestCase):
         except OSError:
             self.skipTest("directory symlink unavailable")
         with self.assertRaises(cache.PdfCacheError):
-            cache.extract_pdf_pages_cached(self.source, link)
+            cache._extract_pdf_pages_cached(self.source, link)
         self.assertEqual(list(outside.iterdir()), [])
 
 
