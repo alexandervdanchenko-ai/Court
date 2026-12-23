@@ -26,7 +26,9 @@ def _browser_port(db):
 def _ai_cfg(db):
     """Настройки ИИ для определения предмета/типа спора, если ИИ включён; иначе None (эвристика)."""
     try:
-        from . import ai
+        from . import ai, ai_policy
+        if ai_policy.commercial():
+            return None  # unattended cloud export is not a user-approved request
         cfg = ai.settings(db)
         return cfg if (cfg.get("key") or cfg.get("web")) else None
     except Exception:  # noqa

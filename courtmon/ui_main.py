@@ -1239,6 +1239,14 @@ class CasesTab(QWidget):
         cid = self.current_id()
         if cid is None:
             QMessageBox.information(self, "Анализ дела", "Выберите дело в списке."); return
+        from . import ai_policy
+        if ai_policy.commercial():
+            from .ui_ai import AIDialog
+            w = show_window(AIDialog(self.db, cid, self), key=("ai", cid))
+            w.task_text.setPlainText("Подготовь проект сводки по делу на основании выбранных материалов. "
+                                     "Выдели хронологию, позиции сторон, сроки и план к заседанию. "
+                                     "Не выдумывай отсутствующие сведения. Сохранение и изменения выполнит пользователь.")
+            return
         c = self.db.case(cid)
         from .ui_assistant import AssistantWindow
         w = show_window(AssistantWindow(self.db, self, self), key="assistant")
