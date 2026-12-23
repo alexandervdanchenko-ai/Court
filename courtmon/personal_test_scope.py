@@ -21,6 +21,8 @@ TEST_AUMID = "Danchenko.CourtMonitor.PersonalTest"
 TEST_LABEL = "CourtMonitor — персональная тестовая версия"
 TEST_NAMESPACE = "CourtMonitor-PersonalTest-v1"
 TEST_LAUNCHER = "CourtMonitorPersonalTest.exe"
+TEST_MANIFEST_PRODUCT = "CourtMonitorPersonalTest"
+TEST_MANIFEST_EDITION = "personal-test"
 TEST_DIRECTORY = "CourtMonitor-personal-test"
 _SID = re.compile(r"S-1-[0-9]+(?:-[0-9]+){1,14}", re.ASCII)
 

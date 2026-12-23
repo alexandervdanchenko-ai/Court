@@ -172,6 +172,13 @@ def parse_pointer(text):
 
 
 def read_pointer(root, name=POINTER):
+    if _test_scope.enabled():
+        if name not in (POINTER, PREVIOUS) or not _same(root, _test_scope.test_install_root()):
+            return None  # never inspect a stable installation pointer in TEST
+        try:
+            _test_scope._reject_reparse(Path(root) / name)
+        except _test_scope.PersonalTestScopeError:
+            return None
     try:
         raw = (Path(root) / name).read_bytes()[:4096]
         return parse_pointer(raw.decode("utf-8"))
@@ -191,6 +198,7 @@ def _retry(fn, attempts=6, pause=0.5):
 
 def write_pointer(root, vid, name=POINTER):
     """Атомарная запись указателя: временный файл (fsync) и os.replace (MoveFileEx с заменой)."""
+    _test_scope.deny_unverified_external_operation()
     if not valid_vid(vid):
         raise LayoutError(f"недопустимый идентификатор версии: {vid!r}")
     root = Path(root)
@@ -211,6 +219,7 @@ def write_pointer(root, vid, name=POINTER):
 def switch(root, vid):
     """Сделать версию активной: previous := current, current := vid. Возвращает прежний vid (или None).
     Проверка целостности - до вызова (install_package)."""
+    _test_scope.deny_unverified_external_operation()
     root = Path(root)
     vdir = root / VERSIONS / vid
     if not (vdir / exe_name(vid)).is_file():
@@ -244,14 +253,22 @@ def _files(vdir):
             yield rel, p
 
 
+def manifest_identity():
+    """Product marker for the package contract; TEST packaging remains blocked."""
+    if _test_scope.enabled():
+        return {"app": _test_scope.TEST_MANIFEST_PRODUCT, "edition": _test_scope.TEST_MANIFEST_EDITION}
+    return {"app": "CourtMonitor"}
+
+
 def make_manifest(vdir, version, build, exe, db_schema=None, db_min_reader=None) -> dict:
     """Манифест папки версии (пишется в manifest.json сборкой; см. tools/packaging/make_package.py)."""
+    _test_scope.deny_unverified_external_operation()
     vdir = Path(vdir)
     vid = vdir.name
     files = {rel: [p.stat().st_size, _sha256(p)] for rel, p in _files(vdir)}
     if exe not in files:
         raise LayoutError(f"в папке версии нет {exe}")
-    m = {"schema": 1, "app": "CourtMonitor", "version": version, "build": int(build), "vid": vid, "exe": exe,
+    m = {"schema": 1, **manifest_identity(), "version": version, "build": int(build), "vid": vid, "exe": exe,
          "launcher": LAUNCHER_IN_VERSION if LAUNCHER_IN_VERSION in files else None, "db_schema": db_schema,
          "files": files}
     if db_min_reader is not None:
@@ -262,11 +279,24 @@ def make_manifest(vdir, version, build, exe, db_schema=None, db_min_reader=None)
 
 def load_manifest(vdir):
     try:
-        m = json.loads((Path(vdir) / MANIFEST).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as ex:
+        manifest = Path(vdir) / MANIFEST
+        if _test_scope.enabled():
+            _test_scope._reject_reparse(manifest)
+        m = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, _test_scope.PersonalTestScopeError) as ex:
         raise LayoutError(f"манифест версии не читается: {ex}") from None
     if not isinstance(m, dict) or m.get("schema") != 1 or not isinstance(m.get("files"), dict):
         raise LayoutError("неизвестный формат манифеста версии")
+    if _test_scope.enabled():
+        identity = manifest_identity()
+        launcher = "launcher/" + _test_scope.TEST_LAUNCHER
+        if (m.get("app") != identity["app"] or m.get("edition") != identity["edition"]
+                or m.get("launcher") != launcher or launcher not in m["files"]):
+            raise LayoutError("манифест другой редакции или без тестового запускателя")
+    elif (m.get("app") == _test_scope.TEST_MANIFEST_PRODUCT
+          or m.get("edition") == _test_scope.TEST_MANIFEST_EDITION):
+        # Keep legacy stable manifests compatible, but never accept the explicit test product.
+        raise LayoutError("манифест персональной тестовой редакции не подходит рабочей версии")
     return m
 
 
@@ -291,10 +321,16 @@ def verify(vdir, hashes=True, vid=None):
     if m.get("exe") != exe_name(vid) or m.get("exe") not in m["files"]:
         bad.append(f"исполняемый файл версии не описан: {m.get('exe')!r}")
     for rel, meta in m["files"].items():
-        if not _safe_rel(rel):
+        if not _safe_rel(rel) or (_test_scope.enabled() and ":" in rel):
             bad.append(f"недопустимый путь в манифесте: {rel!r}")
             continue
         p = vdir / rel
+        if _test_scope.enabled():
+            try:
+                _test_scope._reject_reparse(p)
+            except _test_scope.PersonalTestScopeError:
+                bad.append("недопустимая ссылка в тестовом пакете")
+                continue
         try:
             size, digest = int(meta[0]), str(meta[1]).lower()
         except (TypeError, ValueError, IndexError):
@@ -317,6 +353,7 @@ def hold_version():
     """Замок использования: открыть versions\\<vid>\\.inuse на всё время работы процесса (требование 5).
     Вне новой раскладки ничего не делает. Ошибки не мешают запуску. Затем - сторож запуска (откат после
     повторяющихся сбоев при запуске, W3-A3; startup_guard)."""
+    _test_scope.deny_unverified_external_operation()
     if _held or not versioned():
         return None
     p = version_dir() / INUSE
@@ -376,6 +413,7 @@ def _discard(path) -> bool:
 def prune(root=None, keep=KEEP_VERSIONS, stale_after=3600):
     """Удалить лишние версии: остаются текущая, предыдущая и самые новые до keep; занятые не трогаются.
     Заодно - брошенные распаковки (.partial-*, старше stale_after с), .trash-* и прежние запускатели."""
+    _test_scope.deny_unverified_external_operation()
     root = Path(root) if root is not None else (version_root() if versioned() else None)
     if root is None or not (root / VERSIONS).is_dir():
         return []
@@ -416,6 +454,7 @@ def prune(root=None, keep=KEEP_VERSIONS, stale_after=3600):
 def update_launcher(root, vdir) -> bool:
     """Заменить корневой запускатель версией из пакета, если он отличается. Работающий exe в Windows нельзя
     перезаписать, но можно переименовать: новый файл рядом, прежний - в CourtMonitor.old-*.exe, новый на место."""
+    _test_scope.deny_unverified_external_operation()
     root, src = Path(root), Path(vdir) / LAUNCHER_IN_VERSION
     dst = root / LAUNCHER_NAME
     if not src.is_file():
@@ -446,6 +485,7 @@ def repair_launcher(root=None):
     """Самовосстановление: в корне нет CourtMonitor.exe (прерванная замена, антивирус) - восстановить из
     CourtMonitor.exe.new, прежнего CourtMonitor.old-*.exe или из папки текущей версии (launcher\\). Возвращает
     True, если восстановлен. Вызывается при каждом запуске процесса версии (startup_guard)."""
+    _test_scope.deny_unverified_external_operation()
     root = Path(root) if root is not None else (version_root() if versioned() else None)
     if root is None:
         return False
@@ -495,6 +535,7 @@ def install_package(zip_path, root=None, checks=()):
     распаковка в versions\\.partial-<vid>-<pid>, проверка манифеста (verify), проверки checks (W3-A3: схема базы
     и совместимость; функция (vdir, manifest) -> строка причины отказа или None), переименование в
     versions\\<vid>, обновление запускателя, переключение указателя. Возвращает vid."""
+    _test_scope.deny_unverified_external_operation()
     import zipfile
     root = Path(root) if root is not None else default_root()
     versions = root / VERSIONS
@@ -632,6 +673,7 @@ def rollback(root=None, checks=(), hashes=True, reason="вручную"):
     """Откат: current := previous (с проверкой манифеста предыдущей версии и checks), previous := прежний current;
     версия, с которой выполнен откат, записывается в rejected. Возвращает (с какой vid, на какую vid).
     checks - функции (папка версии, манифест) -> причина отказа или None (например, совместимость схемы базы)."""
+    _test_scope.deny_unverified_external_operation()
     root = Path(root) if root is not None else (version_root() if versioned() else default_root())
     cur, prev = read_pointer(root), read_pointer(root, PREVIOUS)
     if not prev or prev == cur:
@@ -676,6 +718,7 @@ def startup_guard():
     Каждый автоматический откат проходит auto_rollback_allowed (рецензия W3-A3, С1): совместимость схемы базы,
     rejected, без повторного автоматического отката, без отката проверенной версии; при сомнении - не откатывать,
     а сообщить (rollback.log и журнал действий окна)."""
+    _test_scope.deny_unverified_external_operation()
     if not versioned():
         return None
     root, vid = version_root(), version_dir().name

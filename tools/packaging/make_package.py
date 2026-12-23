@@ -17,10 +17,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from courtmon import layout  # noqa: E402
+from courtmon import layout, personal_test_scope  # noqa: E402
 
 
 def build(onedir, launcher, version, build_no, out):
+    if personal_test_scope.enabled():
+        raise SystemExit("Персональная тестовая сборка ещё не допущена; выпуск пакета запрещён.")
     vid = layout.vid_for(version, build_no)
     onedir, out = Path(onedir), Path(out)
     exe = layout.exe_name(vid)
