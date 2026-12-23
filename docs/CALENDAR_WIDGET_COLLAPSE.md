@@ -1,0 +1,7 @@
+# Compact independent desktop calendar
+
+The existing independent desktop widget remains available through the existing tray toggle, even while the main window is minimized or hidden. **Свернуть** switches to a short header with the date and **Развернуть**; the native close button still hides the widget, and the expanded view retains its **Скрыть** button. Pinning above other windows remains an explicit optional setting, off by default.
+
+Only the explicit collapse preference is saved; no widget auto-start is added. The expanded geometry is preserved when closing the collapsed widget. Hidden controls clear projected court and personal labels/IDs and tooltips, while the shared calendar controller keeps its normal ownership; no second monitor, poll timer, network call or database is created. Inactive compact/header-only mode requests no widget projection. Expanding triggers the existing shared controller once, and access invalidation still synchronously clears and hides the widget.
+
+Native Windows synthetic verification: 4 Qt tests at 100, 125, 150 and 200% (16 passes per edition), exact calendar controller integration with synthetic case and personal task (no real source), 8/8 personal gate and 11/11 commercial gate including old widget tests. Screenshots reviewed at all four scales using repository Inter rather than an offscreen missing-font fallback. No production application startup/installer; real monitor/tray interaction still requires final installer acceptance.
