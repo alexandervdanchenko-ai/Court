@@ -53,6 +53,10 @@ class Sidecar(QWidget):
         self.public_links.setChecked(False)
         self.public_links.setToolTip("Выключено по умолчанию. Передаются только проверяемые адреса открытых карточек дел, без личных кабинетов и ФИО. На телефоне проверка включается отдельно вручную.")
         lay.addWidget(self.public_links)
+        self.public_details=QCheckBox("Передать открытые сведения о заседаниях и сторонах на доверенный телефон")
+        self.public_details.setChecked(False)
+        self.public_details.setToolTip("Только подтверждённые сведения публичной карточки суда. Не передаются личные заметки, контакты, документы, учётные данные. Проверка телефоном включается отдельно.")
+        lay.addWidget(self.public_details)
         self.table=QTableWidget(0,4)
         self.table.setHorizontalHeaderLabels(["Номер дела","Суд","Инстанция","Ближайшее заседание"])
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -89,7 +93,7 @@ class Sidecar(QWidget):
     def clear_source(self):
         if self.server is not None:return
         self.source=None;self.table.setRowCount(0);self.source_label.setText("Источник не выбран.")
-        self.all_cases.setChecked(False);self.public_links.setChecked(False);self.update_status()
+        self.all_cases.setChecked(False);self.public_links.setChecked(False);self.public_details.setChecked(False);self.update_status()
 
     def choose(self):
         if self.server is not None:return
@@ -129,7 +133,8 @@ class Sidecar(QWidget):
         if self.source is None:return
         if self.server is None:
             all_cases=self.all_cases.isChecked()
-            include_public=self.public_links.isChecked()
+            include_details=self.public_details.isChecked()
+            include_public=self.public_links.isChecked() or include_details
             selected=tuple(sorted({int(self.table.item(i.row(),0).data(Qt.UserRole))
                        for i in self.table.selectionModel().selectedRows()}))
             if not all_cases and not selected:
@@ -142,17 +147,18 @@ class Sidecar(QWidget):
             if QMessageBox.question(self,"Разрешить доступ своему телефону?",
                 ("Все дела, включая будущие." if all_cases else f"Выбрано дел: {len(selected)}.")+
                 (" Дополнительно передаются разрешённые публичные ссылки и УИД для автономного мониторинга; на телефоне он останется отключён, пока вы сами его не включите." if include_public else " Передаются только четыре поля реестра.")+
+                (" Включены открытые сведения о типе, зале заседания и процессуальных сторонах; непроверенные поля не передаются." if include_details else "")+
                 " Доступ до двух часов, только через локальную сеть; "
                 "QR покажите своему телефону. Сторонние устройства, Интернет и автоматическое продление не используются.")!=QMessageBox.Yes:
                 return
             try:
-                self.source.authorize(all_cases=all_cases,ids=() if all_cases else selected,include_public=include_public)
+                self.source.authorize(all_cases=all_cases,ids=() if all_cases else selected,include_public=include_public,include_details=include_details)
                 self.allowed=True
                 self.deadline=time.monotonic()+7200
                 self.expires=int(time.time())+7200
                 self.binding=secrets.token_hex(16)
                 self.server=PersonalLanServer(self.source.path,self.guard,host=host,port=0,
-                                             snapshot_provider=self.source.snapshot)
+                                             snapshot_provider=self.source.snapshot,allow_public_details=include_details)
                 self.server.start()
                 self.timer.start(7200000)
             except Exception:
@@ -199,7 +205,7 @@ class Sidecar(QWidget):
 
     def update_status(self):
         active=self.server is not None
-        for widget in (self.backup,self.pick,self.all_cases,self.public_links,self.address,self.refresh_addr):
+        for widget in (self.backup,self.pick,self.all_cases,self.public_links,self.public_details,self.address,self.refresh_addr):
             widget.setEnabled(not active)
         self.table.setEnabled(not active and not self.all_cases.isChecked())
         self.pair.setEnabled(self.source is not None and (active or self.address.count()>0))

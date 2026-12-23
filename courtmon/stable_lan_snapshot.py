@@ -135,6 +135,7 @@ class CaseChoice:
     next_hearing:str
     public_url:str|None=None
     uid:str|None=None
+    details:dict|None=None
 
 class StableSnapshotSource:
     def __init__(self,path,*,backup=False,now=time.time):
@@ -146,6 +147,7 @@ class StableSnapshotSource:
         self.backup_stamp=(st.st_mtime_ns,st.st_size)
         self.all_cases=False
         self.include_public=False
+        self.include_details=False
         self.selected=None
         self.reviewed={}
         self._preflight()
@@ -174,7 +176,7 @@ class StableSnapshotSource:
         elif sidecars[2].exists() or any(p.exists() for p in sidecars[:2]):
             raise SnapshotError("Журнал базы неоднозначен. Выберите завершённую резервную копию.")
 
-    def _rows(self,ids=None,*,include_public=False):
+    def _rows(self,ids=None,*,include_public=False,include_details=False):
         self._preflight()
         # Immutable only for an explicitly selected, unchanged completed backup,
         # never for a live WAL source.
@@ -187,13 +189,25 @@ class StableSnapshotSource:
                 if conn.execute("PRAGMA query_only").fetchone()[0]!=1:
                     raise SnapshotError("SQLite не подтвердил режим только чтения.")
                 conn.execute("BEGIN")
-                # No settings, URLs, case parties, documents, notes or paths.
+                # Base grant excludes URLs/parties; explicit details grant adds only
+                # parser-written snapshot and exact public event fields.
                 tables=conn.execute("SELECT name,type FROM sqlite_master WHERE name IN ('cases','courts')").fetchall()
                 if set(tables)!={("cases","table"),("courts","table")}:
                     raise SnapshotError("Не распознана схема реестра CourtMonitor 211.")
                 permitted={"cases":{"id","created_at","number","court_id","instance","next_hearing"},"courts":{"id","name"}}
                 if include_public:
                     permitted["cases"].update(("url","uid"))
+                detail_columns=("site_snapshot","check_status","last_checked","last_ok")
+                event_columns=("name","event_date","event_time","place","removed","missing_since")
+                have_details=False
+                if include_details and include_public:
+                    case_cols={r[1] for r in conn.execute("PRAGMA table_info(cases)")}
+                    event_cols={r[1] for r in conn.execute("PRAGMA table_info(events)")}
+                    event_table=conn.execute("SELECT type FROM sqlite_master WHERE name='events'").fetchone()
+                    have_details=set(detail_columns)<=case_cols and set(event_columns+("case_id",))<=event_cols and event_table==("table",)
+                    if have_details:
+                        permitted["cases"].update(detail_columns)
+                        permitted["events"]=set(event_columns+("case_id",))
                 def auth(action,a,b,_db,_trigger):
                     if action==sqlite3.SQLITE_SELECT:
                         return sqlite3.SQLITE_OK
@@ -204,6 +218,7 @@ class StableSnapshotSource:
                 base=("SELECT cases.id,cases.created_at,cases.number,courts.name,"
                       "cases.instance,cases.next_hearing" +
                       (",cases.url,cases.uid" if include_public else "") +
+                      (","+",".join("cases."+c for c in detail_columns) if have_details else "") +
                       " FROM cases LEFT JOIN courts ON courts.id=cases.court_id")
                 groups=(None,) if ids is None else tuple(tuple(ids[i:i+500]) for i in range(0,len(ids),500))
                 result=[]
@@ -221,7 +236,16 @@ class StableSnapshotSource:
                                 raise SnapshotError("Поле реестра больше поддерживаемого размера.")
                             link=validate_public_case_url(row[6]) if include_public else None
                             uid=validate_public_uid(row[7]) if link else None
-                            result.append(CaseChoice(row[0],*vals,link,uid))
+                            details=None
+                            if have_details and link:
+                                from .public_case_details import project_details
+                                # Same read transaction, current case only, no result/private columns.
+                                events=(dict(zip(event_columns,r)) for r in conn.execute(
+                                    "SELECT "+",".join(event_columns)+" FROM events WHERE case_id=?", (row[0],)))
+                                details=project_details(source_url=link,case_number=vals[1],
+                                    next_hearing=vals[4],snapshot_raw=row[8],check_status=row[9],
+                                    last_checked=row[10],last_ok=row[11],events=events)
+                            result.append(CaseChoice(row[0],*vals,link,uid,details))
                 conn.set_authorizer(None)
                 conn.rollback()
             finally:
@@ -236,26 +260,29 @@ class StableSnapshotSource:
         self.reviewed={row.id:row.created_at for row in rows}
         return list(rows)
 
-    def authorize(self,*,all_cases=False,ids=(),include_public=False):
-        if type(all_cases) is not bool or type(include_public) is not bool:
+    def authorize(self,*,all_cases=False,ids=(),include_public=False,include_details=False):
+        if type(all_cases) is not bool or type(include_public) is not bool or type(include_details) is not bool:
             raise SnapshotError("Нужен явный выбор дел.")
+        include_public=include_public or include_details
         ids=tuple(ids)
         if all_cases:
             if ids: raise SnapshotError("Выберите все дела или отдельный список.")
             self.all_cases=True
             self.selected={}
             self.include_public=include_public
+            self.include_details=include_details
             return
         if not ids or any(type(i) is not int or i not in self.reviewed or not self.reviewed[i] for i in ids):
             raise SnapshotError("Выберите проверенные дела с устойчивыми идентификаторами.")
         self.all_cases=False
         self.selected={i:self.reviewed[i] for i in ids}
         self.include_public=include_public
+        self.include_details=include_details
 
     def snapshot(self,node,upload_id):
         if self.selected is None:
             raise SnapshotError("Пользователь не выбрал объём данных.")
-        rows=self._rows(None if self.all_cases else sorted(self.selected),include_public=self.include_public)
+        rows=self._rows(None if self.all_cases else sorted(self.selected),include_public=self.include_public,include_details=self.include_details)
         if not self.all_cases:
             by_id={row.id:row for row in rows}
             # Deleted or reused IDs cannot silently switch the selected case.
@@ -274,7 +301,9 @@ class StableSnapshotSource:
                 ref=json.dumps(["stable211-v1",*self.identity,row.id,row.created_at],separators=(",",":")).encode()
                 case.update(case_ref=hashlib.sha256(ref).hexdigest(),public_url=row.public_url)
                 if row.uid:case["uid"]=row.uid
+                if self.include_details and row.details is not None:case["details"]=row.details
             cases.append(case)
-        # LAN server negotiates v4 only with capable reader; legacy v3 drops extras.
-        return {"v":4 if self.include_public else 3,"node":node,"upload_id":upload_id,
+        # LAN server negotiates v5 only with explicit grant & capable reader;
+        # legacy v3/v4 drop extras.
+        return {"v":5 if self.include_details else 4 if self.include_public else 3,"node":node,"upload_id":upload_id,
                 "generated":generated,"cases":cases}
