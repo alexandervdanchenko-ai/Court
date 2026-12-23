@@ -50,10 +50,30 @@ def _db(tmp_path):
 
 def test_moslk_link_by_status_number(tmp_path):
     db, cid = _db(tmp_path)
+    db.update_case_fields(cid, client="Иванов Иван Иванович")
     it = {"id": "x1", "number": "23640/2025", "filed": "29.10.2025 00:11:14", "court": "Останкинский районный суд",
-          "party": "Данченко", "case_number": "02-4869/2025", "status": "Приобщён к судебному делу № 02-0104/2026 (29.10.2025)"}
+          "party": "Иванов Иван Иванович", "case_number": "02-4869/2025",
+          "status": "Приобщён к судебному делу № 02-0104/2026 (29.10.2025)"}
     moslk.sync(db, "doc", [it])
-    assert db.conn.execute("SELECT case_id FROM mos_lk").fetchone()[0] == cid
+    # Два разных номера в полях одной записи — недостаточно для автоматической
+    # привязки, даже если суд и полное ФИО совпадают.
+    row = db.conn.execute("SELECT id,case_id,case_manual FROM mos_lk WHERE ext_id='x1'").fetchone()
+    assert row["case_id"] is None and not row["case_manual"]
+    moslk.link_manual(db, row["id"], cid)
+    moslk.sync(db, "doc", [it])
+    manual = db.conn.execute("SELECT case_id,case_manual FROM mos_lk WHERE ext_id='x1'").fetchone()
+    assert tuple(manual) == (cid, 1)
+
+    # Однозначный официальный статус допустим, когда другого номера нет,
+    # а точные суд и полное имя совпадают. Одна фамилия не подтверждает лицо.
+    short = dict(it, id="x2", case_number="", party="Иванов")
+    exact = dict(it, id="x3", case_number="")
+    matching = dict(it, id="x4", case_number="02-0104/2026")
+    moslk.sync(db, "doc", [short, exact, matching])
+    got = {r["ext_id"]: (r["case_id"],r["case_manual"]) for r in db.conn.execute(
+        "SELECT ext_id,case_id,case_manual FROM mos_lk")}
+    assert got == {"x1": (cid, 1), "x2": (None, 0), "x3": (cid, 0), "x4": (cid, 0)}
+    db.conn.close()
 
 
 def test_stale_report(tmp_path):
