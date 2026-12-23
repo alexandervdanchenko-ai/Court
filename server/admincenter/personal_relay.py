@@ -48,12 +48,16 @@ class PersonalRelay:
     def db(self):
         return self.accounts.db
 
-    def _active(self, firm_id, now):
+    def _paid_until(self, firm_id):
         firm=self.accounts.st.firm(firm_id)
         paid=self.accounts.st._parse(firm["paid_until"]) if firm else None
-        return bool(firm and firm["status"]=="active" and paid
-                    and paid > datetime.fromtimestamp(now,timezone.utc).replace(tzinfo=None)
-                    and not self.accounts.st.payment_review_pending(firm_id))
+        if not (firm and firm["status"]=="active" and paid
+                and not self.accounts.st.payment_review_pending(firm_id)):
+            return 0
+        return int(paid.replace(tzinfo=timezone.utc).timestamp())
+
+    def _active(self, firm_id, now):
+        return self._paid_until(firm_id)>now
 
     def _owner(self, session, install, require_lease=True):
         row=self.accounts._desktop(session,install)
@@ -133,18 +137,26 @@ class PersonalRelay:
             "WHERE r.token_hash=? AND r.device_id=? AND s.kind='desktop'",
             (token_hash,device)).fetchone()
         now=self.accounts.now()
+        paid_until=self._paid_until(row["firm_id"]) if row else 0
         if (not row or row["expires_at"]<=now or row["session_expires"]<=now
                 or row["revoked_at"] is not None or row["released_at"] is not None
-                or not self._active(row["firm_id"],now)):
+                or paid_until<=now):
             raise PermissionError()
         scope=row["scope"]
         allowed=(("PUT","/api/sync/node"),("POST","/api/sync/snapshot")) if scope=="desktop_publish" else (
             ("GET","/api/sync/snapshot"),)
         if (method,path) not in allowed or (scope=="desktop_publish" and row["lease_until"]<=now):
             raise PermissionError()
-        return {"firm_id":row["firm_id"],"install_id":namespace(row["account_id"],device,scope),
+        ctx={"firm_id":row["firm_id"],"install_id":namespace(row["account_id"],device,scope),
                 "personal_scope":scope,"bound_node":row["node_id"],"device_id":device,
                 "token_hash":token_hash}
+        if scope=="mobile_read":
+            # Only the read-only mobile response needs authorization metadata;
+            # never expose desktop session credentials, account id or firm details.
+            ctx["access"]={"checked_at":now,"subscription_until":paid_until,
+                           "access_until":min(row["expires_at"],row["session_expires"],paid_until)}
+        return ctx
+
 
 
 def register_personal_relay(app,accounts):

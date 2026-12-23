@@ -2,7 +2,15 @@ import CourtCore
 import SwiftUI
 
 @main
+@MainActor
 struct CourtMobileApp: App {
+    #if COURTMON_PERSONAL_MOBILE
+    // Opt-in signed commercial target only. The existing personal target never
+    // initializes this receiver; the commercial target never starts legacy sync.
+    var body: some Scene {
+        WindowGroup { PersonalMobileRoot() }
+    }
+    #else
     @StateObject private var store = Store.shared
     @StateObject private var monitor = PhoneMonitor.shared
     @Environment(\.scenePhase) private var phase
@@ -24,8 +32,10 @@ struct CourtMobileApp: App {
                 }
         }
     }
+    #endif
 }
 
+#if !COURTMON_PERSONAL_MOBILE
 struct RootView: View {
     @EnvironmentObject var store: Store
 
@@ -84,3 +94,4 @@ struct StatusBanner: View {
         }
     }
 }
+#endif

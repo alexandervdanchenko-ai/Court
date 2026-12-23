@@ -78,8 +78,12 @@ def test_default_disabled_explicit_pairing_and_scope(env):
     res=read(c,mobile)
     assert res.status_code==200 and res.headers["Cache-Control"]=="no-store"
     assert res.json["items"][0]["sha256"]==hashlib.sha256(b"synthetic ciphertext").hexdigest()
+    access=res.json["access"]
+    assert set(access)=={"checked_at","subscription_until","access_until"}
+    assert access["checked_at"]==env[-1][0]<access["access_until"]<=access["subscription_until"]
+    assert read(c,mobile,query="?after=1").json["access"]==access
     assert read(c,mobile,query="?node_id=foreign-node").status_code==404
-    assert read(c,mobile,query="?after=1").json=={"items":[]}
+    assert read(c,mobile,query="?after=1").json["items"]==[]
     assert read(c,mobile,device=OTHER).status_code==403
     assert snapshot(c,mobile,device=PHONE).status_code==403
     assert publish(c,mobile,device=PHONE).status_code==403
@@ -119,7 +123,7 @@ def test_account_isolation_and_subscription_stop(env):
     otherpub=issue(c,other).json["token"]
     assert publish(c,otherpub).status_code==200
     otherphone=issue(c,other,"mobile_read",PHONE).json["token"]
-    assert read(c,otherphone).json=={"items":[]}
+    assert read(c,otherphone).json["items"]==[]
     assert read(c,mobile).json["items"]
     assert snapshot(c,otherpub).status_code==201
     assert read(c,otherphone).json["items"]
@@ -156,3 +160,20 @@ def test_password_reset_revokes_both_sync_credentials(env):
     assert c.post("/api/account/reset/complete",json={"token":sent[-1][2],"password":"new synthetic password"}).status_code==200
     assert read(c,mobile).status_code==403
     assert snapshot(c,publisher).status_code==403
+
+def test_personal_snapshot_limits_and_post_read_revoke(env,monkeypatch):
+    app,c,desktop,_,_=env
+    publisher,mobile=pair(env)
+    result=c.post("/api/sync/snapshot",headers=headers(publisher,PC_A),
+                  json=_snapshot_body(NODE,b"x"*(4*1024*1024+29)))
+    assert result.status_code==413
+    service=app.config["PERSONAL_RELAY"]
+    original=service.authorize
+    calls=[]
+    def changed(*args):
+        calls.append(True)
+        if len(calls)==2:
+            raise PermissionError()
+        return original(*args)
+    monkeypatch.setattr(service,"authorize",changed)
+    assert read(c,mobile).status_code==403

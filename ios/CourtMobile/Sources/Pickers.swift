@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+#if !COURTMON_PERSONAL_MOBILE
 /// Выбор папки в приложении «Файлы» (OneDrive подключается к «Файлам» после установки приложения OneDrive).
 struct FolderPicker: UIViewControllerRepresentable {
     var onPick: (URL) -> Void
@@ -26,6 +27,8 @@ struct FolderPicker: UIViewControllerRepresentable {
         }
     }
 }
+
+#endif
 
 /// Сканер QR-кода камерой.
 struct QRScannerView: UIViewControllerRepresentable {

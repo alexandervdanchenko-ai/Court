@@ -1,0 +1,208 @@
+import CryptoKit
+import Foundation
+
+/// Personal v3 is a separate read-only protocol. It has no firm activation,
+/// legacy sync key, journal, payment, remote command or arbitrary server path.
+public enum PersonalReadError: Error, LocalizedError, Equatable {
+    case invalidPair, invalidResponse, unavailable, accessDenied, rollback
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidPair: return "Код личного подключения не принят."
+        case .invalidResponse: return "Ответ личной синхронизации не прошёл проверку."
+        case .unavailable: return "Личная синхронизация недоступна. Повторите проверку позже."
+        case .accessDenied: return "Доступ истёк или отозван. Подключите телефон заново на ПК."
+        case .rollback: return "Получен устаревший снимок. Сведения не обновлены."
+        }
+    }
+}
+
+public struct PersonalReaderPair: CustomStringConvertible, CustomDebugStringConvertible {
+    public let origin: URL
+    public let node: String
+    public let device: String
+    fileprivate let token: String
+    fileprivate let key: SymmetricKey
+
+    public var description: String { "PersonalReaderPair(redacted)" }
+    public var debugDescription: String { description }
+
+    /// The caller supplies an origin fixed by the signed app configuration,
+    /// never read from the QR, preferences or an untrusted network response.
+    public init(code: String, trustedOrigin: String) throws {
+        guard code.utf8.count <= 2048,
+              let expected=Self.strictOrigin(trustedOrigin),
+              let c=URLComponents(string:code),
+              c.scheme=="courtmon", c.host=="pair-personal", c.port==nil,
+              c.user==nil, c.password==nil, c.fragment==nil, c.path.isEmpty,
+              let items=c.queryItems, items.count==6 else { throw PersonalReadError.invalidPair }
+        var values=[String:String]()
+        for item in items {
+            guard ["v","r","n","d","t","k"].contains(item.name),
+                  values[item.name]==nil, let v=item.value, !v.isEmpty else { throw PersonalReadError.invalidPair }
+            values[item.name]=v
+        }
+        guard values["v"]=="3", let url=values["r"], Self.strictOrigin(url)==expected,
+              let n=values["n"], Self.alphabet(n,length:3...40),
+              let d=values["d"], Self.alphabet(d,length:16...64),
+              let t=values["t"], t.hasPrefix("ps1_"),
+              Self.alphabet(String(t.dropFirst(4)),length:43...43),
+              let k=values["k"], Self.alphabet(k,length:43...43),
+              let bytes=Data(base64Encoded:k.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")+"="),
+              bytes.count==32, bytes.base64EncodedString().replacingOccurrences(of:"+",with:"-")
+                    .replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")==k
+        else { throw PersonalReadError.invalidPair }
+        origin=expected; node=n; device=d; token=t; key=SymmetricKey(data:bytes)
+    }
+
+    private static func alphabet(_ s:String,length:ClosedRange<Int>) -> Bool {
+        length.contains(s.utf8.count) && s.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0==45 || $0==95
+        }
+    }
+
+    private static func strictOrigin(_ s:String) -> URL? {
+        guard s.utf8.count<=256, s.range(of:#"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?$"#,options:.regularExpression) != nil,
+              let c=URLComponents(string:s), c.scheme=="https", let host=c.host, !host.isEmpty,
+              c.user==nil,c.password==nil,c.query==nil,c.fragment==nil,
+              c.path.isEmpty || c.path=="/",
+              c.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        var result=URLComponents()
+        result.scheme="https"; result.host=host.lowercased()
+        if c.port != 443 { result.port=c.port }
+        return result.url
+    }
+}
+
+public struct PersonalReaderAccess: Codable, Equatable {
+    public let checked_at: Int64
+    public let subscription_until: Int64
+    public let access_until: Int64
+}
+
+public struct PersonalReaderCase: Codable, Equatable {
+    public let number: String
+    public let court_name: String
+    public let instance: String
+    public let next_hearing: String
+}
+public struct PersonalReaderSnapshot: Codable, Equatable {
+    public let v: Int
+    public let node: String
+    public let upload_id: String
+    public let generated: Int64
+    public let cases: [PersonalReaderCase]
+}
+public struct PersonalReaderCursor: Codable, Equatable {
+    public let sequence: Int64
+    public let uploadID: String
+    public let sha256: String
+    public let generated: Int64
+
+    public init(sequence: Int64, uploadID: String, sha256: String, generated: Int64) {
+        self.sequence=sequence; self.uploadID=uploadID; self.sha256=sha256; self.generated=generated
+    }
+}
+public struct PersonalReaderResult {
+    public let access: PersonalReaderAccess
+    public let cursor: PersonalReaderCursor?
+    public let snapshot: PersonalReaderSnapshot?
+}
+
+private struct PersonalReaderItem: Decodable {
+    let node_id: String
+    let server_seq: Int64
+    let upload_id: String
+    let sha256: String
+    let received_at: String
+    let blob_b64: String
+}
+private struct PersonalReaderEnvelope: Decodable {
+    let access: PersonalReaderAccess
+    let items: [PersonalReaderItem]
+}
+
+public enum PersonalReaderProtocol {
+    public static let maxPlainBytes=4*1024*1024
+    public static let maxResponseBytes=6*1024*1024
+
+    /// A fixed, read-only endpoint. Always request the newest envelope; reopening
+    /// the app may re-read the same authenticated snapshot with the same cursor.
+    /// No credentials are passed in URL queries.
+    public static func request(for pair:PersonalReaderPair) throws -> URLRequest {
+        guard var url=URLComponents(url:pair.origin,resolvingAgainstBaseURL:false) else {
+            throw PersonalReadError.invalidPair
+        }
+        url.path="/api/sync/snapshot"
+        url.queryItems=[URLQueryItem(name:"node_id",value:pair.node),URLQueryItem(name:"after",value:"0")]
+        guard let endpoint=url.url else { throw PersonalReadError.invalidPair }
+        var r=URLRequest(url:endpoint,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        r.httpMethod="GET"
+        r.setValue("Bearer "+pair.token,forHTTPHeaderField:"Authorization")
+        r.setValue(pair.device,forHTTPHeaderField:"X-CourtMon-Install-Id")
+        r.setValue("application/json",forHTTPHeaderField:"Accept")
+        r.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        return r
+    }
+
+    public static func decode(_ data:Data,pair:PersonalReaderPair,previous:PersonalReaderCursor?,
+                              now:Date=Date()) throws -> PersonalReaderResult {
+        guard !data.isEmpty, data.count<=maxResponseBytes else { throw PersonalReadError.invalidResponse }
+        do {
+            // Validate field allowlists before decoding, rather than silently
+            // accepting legacy or unexpected fields from an encrypted payload.
+            let root=try JSONSerialization.jsonObject(with:data)
+            guard let obj=root as? [String:Any], Set(obj.keys)==Set(["access","items"]),
+                  let access=obj["access"] as? [String:Any],
+                  Set(access.keys)==Set(["checked_at","subscription_until","access_until"]),
+                  let rows=obj["items"] as? [[String:Any]], rows.count<=1,
+                  rows.allSatisfy({ Set($0.keys)==Set(["node_id","server_seq","upload_id","sha256","received_at","blob_b64"]) })
+            else { throw PersonalReadError.invalidResponse }
+            let envelope=try JSONDecoder().decode(PersonalReaderEnvelope.self,from:data)
+            let a=envelope.access
+            let local=Int64(now.timeIntervalSince1970)
+            guard a.checked_at>0,a.checked_at<=local+300,a.checked_at>=local-300,
+                  a.access_until>a.checked_at,a.access_until<=a.subscription_until,
+                  a.access_until-a.checked_at<=31*86400 else { throw PersonalReadError.invalidResponse }
+            guard a.access_until>local else { throw PersonalReadError.accessDenied }
+            guard let item=envelope.items.first else {
+                if previous != nil { throw PersonalReadError.rollback }
+                return PersonalReaderResult(access:a,cursor:nil,snapshot:nil)
+            }
+            guard item.node_id==pair.node,item.server_seq>0,
+                  let id=UUID(uuidString:item.upload_id),id.uuidString.lowercased()==item.upload_id,
+                  item.sha256.range(of:#"^[0-9a-f]{64}$"#,options:.regularExpression) != nil,
+                  item.received_at.utf8.count<=64 else { throw PersonalReadError.invalidResponse }
+            if let p=previous {
+                guard item.server_seq>=p.sequence else { throw PersonalReadError.rollback }
+                if item.server_seq==p.sequence {
+                    guard item.upload_id==p.uploadID,item.sha256==p.sha256 else { throw PersonalReadError.rollback }
+                } else if item.upload_id==p.uploadID { throw PersonalReadError.rollback }
+            }
+            let blob=try StrictBase64.decode(item.blob_b64,maxBytes:maxPlainBytes+28)
+            guard blob.count>=28 else { throw PersonalReadError.invalidResponse }
+            let hash=SHA256.hash(data:blob).map { String(format:"%02x",$0) }.joined()
+            guard hash==item.sha256 else { throw PersonalReadError.invalidResponse }
+            let aad=Data(("courtmon-personal/3|"+pair.node+"|"+item.upload_id).utf8)
+            let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:blob),using:pair.key,authenticating:aad)
+            guard plain.count<=maxPlainBytes,
+                  let payload=try JSONSerialization.jsonObject(with:plain) as? [String:Any],
+                  Set(payload.keys)==Set(["v","node","upload_id","generated","cases"]),
+                  let cases=payload["cases"] as? [[String:Any]],
+                  cases.allSatisfy({ row in Set(row.keys)==Set(["number","court_name","instance","next_hearing"]) &&
+                      row.values.allSatisfy { value in
+                          guard let text=value as? String else { return false }
+                          return text.unicodeScalars.count<=512
+                      }
+                  }) else { throw PersonalReadError.invalidResponse }
+            let snapshot=try JSONDecoder().decode(PersonalReaderSnapshot.self,from:plain)
+            guard snapshot.v==3,snapshot.node==pair.node,snapshot.upload_id==item.upload_id,
+                  snapshot.generated>0,snapshot.generated<=a.checked_at+300 else { throw PersonalReadError.invalidResponse }
+            if let p=previous, snapshot.generated<p.generated { throw PersonalReadError.rollback }
+            let cursor=PersonalReaderCursor(sequence:item.server_seq,uploadID:item.upload_id,
+                                           sha256:item.sha256,generated:snapshot.generated)
+            return PersonalReaderResult(access:a,cursor:cursor,snapshot:snapshot)
+        } catch let error as PersonalReadError { throw error }
+        catch { throw PersonalReadError.invalidResponse }
+    }
+}

@@ -325,10 +325,13 @@ def _query_int(name, default, maximum=None):
     return value
 
 
-def _json_body():
+def _json_body(personal=False):
     if not request.is_json:
         raise RelayApiError(415, "unsupported_media_type", "Ожидалось тело application/json.")
     limit = int(_config("SYNC_MAX_BODY_BYTES", MAX_BODY_BYTES))
+    if personal:
+        limit=min(limit,6*MIB)
+        request.max_content_length=limit
     if request.content_length is not None and request.content_length > limit:
         raise RelayApiError(413, "payload_too_large", "Превышен максимальный размер запроса.")
     raw = request.get_data(cache=True)
@@ -387,7 +390,7 @@ def _read_context():
 
 def _write_context():
     ctx = _authenticate()
-    body, size = _json_body()
+    body, size = _json_body(personal=bool(ctx.get("personal_scope")))
     _rate(ctx, size)
     return ctx, body
 
@@ -671,6 +674,8 @@ def post_snapshot():
     if not isinstance(encoded, str) or not encoded:
         _invalid("Поле blob_b64 должно содержать зашифрованный снимок в base64.")
     limit = int(_config("SYNC_MAX_SNAPSHOT_BYTES", MAX_SNAPSHOT_BYTES))
+    if ctx.get("personal_scope")=="desktop_publish":
+        limit=min(limit,4*MIB+28)
     if len(encoded) > 4 * ((limit + 2) // 3) + 4:
         raise RelayApiError(413, "payload_too_large", "Превышен максимальный размер снимка.")
     try:
@@ -730,7 +735,17 @@ def get_snapshot():
         rows=ctx["conn"].execute(
             "SELECT * FROM sync_snapshots WHERE firm_id=? AND node_id=? ORDER BY server_seq DESC LIMIT 1",
             (ctx["firm_id"],ctx["bound_node"])).fetchall()
-        return jsonify({"items":[_snapshot_item(row) for row in rows if row["server_seq"]>after]})
+        # Recheck after the read, before returning authorization status; a
+        # concurrent account revoke must not be reported as a successful refresh.
+        try:
+            current=current_app.config["PERSONAL_RELAY"].authorize(
+                ctx["token_hash"],ctx["device_id"],request.method,request.path)
+            if any(current[k]!=ctx[k] for k in ("firm_id","bound_node","personal_scope","token_hash")):
+                raise PermissionError()
+        except PermissionError:
+            raise RelayApiError(403,"access_denied","Синхронизация не авторизована.") from None
+        return jsonify({"items":[_snapshot_item(row) for row in rows if row["server_seq"]>after],
+                        "access":current["access"]})
     if node_id is None:
         if "after" in request.args:
             _invalid("Параметр after требует node_id.")
