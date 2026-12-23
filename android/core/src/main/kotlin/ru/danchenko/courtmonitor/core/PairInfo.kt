@@ -20,6 +20,12 @@ class PairInfo private constructor(
     val wifi: WifiPairing?,
     val telegramBotUserId: Long?,
 ) {
+    /** Явно выбирает только relay из совмещённого QR; Wi-Fi code и endpoint не переносятся в activation state. */
+    fun forRelayActivation(): PairInfo {
+        if (version != 2 || relay == null || activationKey == null) throw CoreException.badKey()
+        return PairInfo(key, gist, token, version, relay, activationKey, null, telegramBotUserId)
+    }
+
     companion object {
         fun parse(code: String): PairInfo {
             val text = code.trim()

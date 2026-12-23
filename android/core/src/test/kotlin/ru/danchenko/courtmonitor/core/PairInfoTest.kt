@@ -90,6 +90,34 @@ class PairInfoTest {
     }
 
     @Test
+    fun `relay activation explicitly drops wifi one time code and rejects non relay pairs`() {
+        val pin = "ab".repeat(32)
+        val oneTimeCode = "00112233445566778899aabbccddeeff"
+        val pair = PairInfo.parse(
+            "courtmon://pair?v=2&k=$encodedKey&r=https%3A%2F%2Frelay.example%3A8443%2Froot&a=relay-secret" +
+                "&h=https%3A%2F%2F192.168.1.20%3A47651&o=$oneTimeCode&fp=$pin&n=pc-node&tg=123456789",
+        )
+
+        val relay = pair.forRelayActivation()
+
+        assertArrayEquals(pair.key.raw, relay.key.raw)
+        assertEquals(pair.relay, relay.relay)
+        assertEquals("relay-secret", relay.activationKey)
+        assertEquals(123456789L, relay.telegramBotUserId)
+        assertNull(relay.wifi)
+        assertFalse(relay.toString().contains(oneTimeCode))
+        assertThrows(CoreException::class.java) {
+            PairInfo.parse("courtmon://pair?k=$encodedKey").forRelayActivation()
+        }
+        assertThrows(CoreException::class.java) {
+            PairInfo.parse(
+                "courtmon://pair?v=2&k=$encodedKey&h=https%3A%2F%2F192.168.1.20%3A47651" +
+                    "&o=$oneTimeCode&fp=$pin&n=pc-node",
+            ).forRelayActivation()
+        }
+    }
+
+    @Test
     fun `default diagnostic strings do not expose secret values`() {
         val pair = PairInfo.parse("courtmon://pair?k=$encodedKey&t=very-secret-token")
         assertFalse(pair.toString().contains("very-secret-token"))

@@ -18,6 +18,8 @@ REQUIRED = {
     "wrongSpkiPinIsRejectedByRealTlsHandshake",
     "redirectWithPairingCredentialsIsRejected",
     "androidEd25519VerifiesSharedLicenseAndRoleAndRejectsTampering",
+    "activationScreenRejectsInvalidCodeWithoutPersistingSecrets",
+    "pairedScreenResetRotatesNodeAfterExplicitConfirmation",
 }
 
 cases = []
