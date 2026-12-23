@@ -1305,6 +1305,18 @@ def handle(msg, db_factory=_db, srv=None):
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"неизвестный инструмент {name}"}}
             try:
                 db = db_factory()
+                # Общий вход для всех трёх MCP-коннекторов. Наличие процесса,
+                # ранее открытого окна или tools/list не даёт права вызвать инструмент.
+                from . import license as LIC
+                if LIC.COMMERCIAL_BUILD or hasattr(db, "get_setting"):
+                    try:
+                        allowed = LIC.background_allowed(db)
+                    except Exception:
+                        allowed = False
+                    if not allowed:
+                        return {"jsonrpc": "2.0", "id": mid, "result": {
+                            "content": [{"type": "text", "text": "Доступ заблокирован: проверьте лицензию CourtMonitor."}],
+                            "isError": True}}
                 result = fn(db, params.get("arguments") or {})
                 text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
