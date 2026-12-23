@@ -8,6 +8,7 @@
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import time
@@ -23,10 +24,15 @@ from .cmdi_storage_policy import (
 EXTRACTOR_VERSION = "pdf-text-layer-v1"
 SCHEMA_VERSION = 1
 MAX_CACHE_BYTES = 32 * 1024 * 1024
+_EXPECTED_SHA = re.compile(r"[0-9a-f]{64}")
 
 
 class PdfCacheError(PdfPageExtractionError):
     """Безопасный сбой кэша без локального пути и содержимого дела."""
+
+
+class PdfSourceMismatchError(PdfCacheError):
+    """Selected inventory hash does not match the actual PDF."""
 
 
 @dataclass(frozen=True)
@@ -255,7 +261,8 @@ def _source_is_unchanged(path, stream, fingerprint):
         raise PdfCacheError("PDF изменился во время обработки; повторите позже")
 
 
-def _extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, max_pages=2000, policy=None):
+def _extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, max_pages=2000,
+                              policy=None, expected_source_sha256=None):
     """Явное чтение с кэшем по SHA-256 исходника и версии извлечения.
 
     Сбой одной страницы не кэшируется, чтобы повторная попытка могла помочь.
@@ -264,6 +271,9 @@ def _extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, m
     """
     if type(max_bytes) is not int or max_bytes <= 0 or type(max_pages) is not int or max_pages <= 0:
         raise ValueError("Лимиты должны быть положительными целыми числами")
+    if (expected_source_sha256 is not None
+            and (type(expected_source_sha256) is not str or not _EXPECTED_SHA.fullmatch(expected_source_sha256))):
+        raise PdfCacheError("Invalid expected document hash")
     path = Path(path)
     if path.suffix.lower() != ".pdf":
         raise PdfCacheError("Ожидается PDF")
@@ -271,13 +281,17 @@ def _extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, m
         root, identity = _checked_dir(cache_dir)
         source_parent, source_parent_identity = _checked_dir(path.parent)
         version = _version()
-        with _open_checked(path) as stream:
+        with _open_checked(path, one_link=expected_source_sha256 is not None) as stream:
             initial = _fingerprint(os.fstat(stream.fileno()))
             if initial[1] > max_bytes:
                 raise PdfCacheError("Превышен лимит размера PDF")
             source_sha = _hash_stream(stream, max_bytes)
             _check_same_dir(source_parent, source_parent_identity)
             _source_is_unchanged(path, stream, initial)
+            if expected_source_sha256 is not None and source_sha != expected_source_sha256:
+                # The inventory may be stale. Do not read/write the cache or
+                # parse a changed document under the selected record.
+                raise PdfSourceMismatchError("Document content changed; refresh the inventory")
             target = _cache_path(root, source_sha, version)
             pages = _read_cache(target, root, identity, source_sha, version, policy)
             if pages is not None:
@@ -306,7 +320,8 @@ def _extract_pdf_pages_cached(path, cache_dir, *, max_bytes=100 * 1024 * 1024, m
 
 def extract_pdf_pages_cached(path, cache_dir, *, profile_root=None, enabled=False,
                              max_age_days=DEFAULT_MAX_AGE_DAYS,
-                             max_bytes=100 * 1024 * 1024, max_pages=2000):
+                             max_bytes=100 * 1024 * 1024, max_pages=2000,
+                             expected_source_sha256=None):
     """Public explicit entry: no plaintext cache without local Windows ACL acceptance.
 
     The caller must pass its trusted application profile and the chosen cache
@@ -316,6 +331,7 @@ def extract_pdf_pages_cached(path, cache_dir, *, profile_root=None, enabled=Fals
         policy = accept_private_cache(profile_root, cache_dir, enabled=enabled,
                                       max_age_days=max_age_days)
         return _extract_pdf_pages_cached(path, cache_dir, max_bytes=max_bytes,
-                                         max_pages=max_pages, policy=policy)
+                                         max_pages=max_pages, policy=policy,
+                                         expected_source_sha256=expected_source_sha256)
     except StoragePolicyError as exc:
         raise PdfCacheError(str(exc)) from None
