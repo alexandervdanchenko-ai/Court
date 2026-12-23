@@ -54,6 +54,29 @@ class PdfPageExtractionError(ValueError):
     """Безопасный общий сбой извлечения без пути и содержимого дела."""
 
 
+def _extract_pdf_stream(stream, max_pages):
+    """Внутреннее чтение уже открытого PDF; извлечение кэша использует тот же поток."""
+    from pypdf import PdfReader
+
+    stream.seek(0)
+    reader = PdfReader(stream)
+    if reader.is_encrypted:
+        raise PdfPageExtractionError("PDF защищён паролем")
+    count = len(reader.pages)
+    if count > max_pages:
+        raise PdfPageExtractionError("Превышен лимит количества страниц PDF")
+    pages = []
+    for index in range(count):
+        try:
+            value = reader.pages[index].extract_text() or ""
+            status = "text_layer" if value.strip() else "needs_ocr"
+            pages.append(PdfPageText(index + 1, status, value))
+        except Exception:
+            # Не записываем исключение (имя файла, текст и реквизиты дела).
+            pages.append(PdfPageText(index + 1, "extraction_error"))
+    return tuple(pages)
+
+
 def extract_pdf_pages(path, *, max_bytes=100 * 1024 * 1024, max_pages=2000):
     """Явное постраничное чтение только текстового слоя PDF.
 
@@ -63,8 +86,6 @@ def extract_pdf_pages(path, *, max_bytes=100 * 1024 * 1024, max_pages=2000):
     """
     if type(max_bytes) is not int or max_bytes <= 0 or type(max_pages) is not int or max_pages <= 0:
         raise ValueError("Лимиты должны быть положительными целыми числами")
-    from pypdf import PdfReader
-
     path = Path(path)
     if path.suffix.lower() != ".pdf":
         raise PdfPageExtractionError("Ожидается PDF")
@@ -73,22 +94,7 @@ def extract_pdf_pages(path, *, max_bytes=100 * 1024 * 1024, max_pages=2000):
         with path.open("rb") as stream:
             if os.fstat(stream.fileno()).st_size > max_bytes:
                 raise PdfPageExtractionError("Превышен лимит размера PDF")
-            reader = PdfReader(stream)
-            if reader.is_encrypted:
-                raise PdfPageExtractionError("PDF защищён паролем")
-            count = len(reader.pages)
-            if count > max_pages:
-                raise PdfPageExtractionError("Превышен лимит количества страниц PDF")
-            pages = []
-            for index in range(count):
-                try:
-                    value = reader.pages[index].extract_text() or ""
-                    status = "text_layer" if value.strip() else "needs_ocr"
-                    pages.append(PdfPageText(index + 1, status, value))
-                except Exception:
-                    # Не записываем исключение (имя файла, текст и реквизиты дела).
-                    pages.append(PdfPageText(index + 1, "extraction_error"))
-            return tuple(pages)
+            return _extract_pdf_stream(stream, max_pages)
     except PdfPageExtractionError:
         raise
     except Exception:
