@@ -260,14 +260,23 @@ class CasesTab(QWidget):
                                 "сворачивает и разворачивает её.")
         self.group_f.setCurrentIndex(max(0, self.group_f.findData(self.db.get_setting("cases_group_mode") or "none")))
         self.group_f.currentIndexChanged.connect(self._group_mode_changed)
-        self.filter.setMinimumWidth(220)
+        compact_filters = theme.current() == "fluent_light"
+        self.filter.setMinimumWidth(120 if compact_filters else 220)
         for cb in (self.cat, self.state_f, self.sort_f, self.group_f):
-            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); cb.setMinimumContentsLength(16)
-        fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.is_branded() else (4, 2, 4, 2)))
-        fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
-        fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
-        fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
-        fl.addWidget(QLabel("Группировать:")); fl.addWidget(self.group_f, 1)
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(9 if compact_filters else 16)
+        if compact_filters:
+            from .ui_responsive_filters import ResponsiveFilterBar
+            fl = ResponsiveFilterBar((("Найти:", self.filter), ("Категория:", self.cat),
+                                      ("Показать:", self.state_f), ("Порядок:", self.sort_f),
+                                      ("Группировать:", self.group_f)))
+            self.responsive_filters = fl
+        else:
+            fl = QHBoxLayout(); fl.setContentsMargins(*((8, 6, 8, 6) if theme.is_branded() else (4, 2, 4, 2)))
+            fl.addWidget(QLabel("Найти:")); fl.addWidget(self.filter, 3); fl.addWidget(self.cat, 1)
+            fl.addWidget(QLabel("Показать:")); fl.addWidget(self.state_f, 1)
+            fl.addWidget(QLabel("Порядок:")); fl.addWidget(self.sort_f, 1)
+            fl.addWidget(QLabel("Группировать:")); fl.addWidget(self.group_f, 1)
 
         self.table = QTableWidget(0, len(CASE_COLUMNS))
         self.table.setHorizontalHeaderLabels(CASE_COLUMNS)
@@ -322,11 +331,17 @@ class CasesTab(QWidget):
         from .ui_common import TaskPane
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(0)
         self.money_bar = QLabel(""); self.money_bar.setWordWrap(True)
+        # Rich HTML contains an encoded icon, not a long information document.
+        # Keep the existing wrapping label instead of forcing a tall scroll box.
+        if compact_filters:self.money_bar.setProperty("_courtInfoBounded",True)
         self.money_bar.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
         self.money_bar.linkActivated.connect(lambda l: self.calculators())
         self.svc.greeting_status.connect(lambda m: self._status(m, 15000))
         self.money_bar.setContentsMargins(8, 2, 8, 4)
-        rl.addWidget(tb); rl.addWidget(tb2); rl.addLayout(fl); rl.addWidget(self.money_bar); rl.addWidget(self.table)
+        rl.addWidget(tb); rl.addWidget(tb2)
+        if compact_filters:rl.addWidget(fl)
+        else:rl.addLayout(fl)
+        rl.addWidget(self.money_bar); rl.addWidget(self.table, 1 if compact_filters else 0)
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
         if theme.has_taskpane(setting(db, "theme")):
@@ -376,9 +391,16 @@ class CasesTab(QWidget):
                     more.setPopupMode(QToolButton.InstantPopup)
                     more.setFocusPolicy(Qt.StrongFocus)
                     actions = QMenu(more)
-                    for existing in tb2.actions():
-                        if existing.isVisible():
-                            actions.addAction(existing)
+                    # A narrow toolbar may overflow; every original visible
+                    # action remains available here, with the same QAction.
+                    seen_actions = set()
+                    for toolbar in (tb, tb2):
+                        if toolbar is tb2:
+                            actions.addSeparator()
+                        for existing in toolbar.actions():
+                            if existing.isVisible() and not existing.isSeparator() and existing.text() not in seen_actions:
+                                actions.addAction(existing)
+                                seen_actions.add(existing.text())
                     if blocks.block_enabled(db, "ai"):
                         actions.addAction(icons.icon("ai"), "Документ по делу (ИИ)", self.ai_document)
                     more.setMenu(actions)
@@ -2310,7 +2332,10 @@ class MainWindow(QMainWindow):
         """Полоса с эмблемой, названием и сводкой по делам (щелчок по сводке отбирает дела в реестре)."""
         from PySide6.QtWidgets import QFrame
         from . import icons
-        bar = QFrame(); bar.setObjectName("brandbar"); bar.setFixedHeight(50)
+        bar = QFrame(); bar.setObjectName("brandbar")
+        from . import theme
+        if theme.current() == "fluent_light":bar.setMinimumHeight(50)
+        else:bar.setFixedHeight(50)
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
