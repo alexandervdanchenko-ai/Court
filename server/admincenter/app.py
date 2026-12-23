@@ -273,7 +273,7 @@ def _sanitize(text, limit):
 
 
 def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=None,
-               yookassa_create=None, public_base_url=None):
+               yookassa_create=None, public_base_url=None, account_mailer=None, account_clock=None):
     KEYS.validate_startup()
     app = Flask(__name__)
     app.config["STORE"] = Storage(db_path)
@@ -529,6 +529,9 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
                                       fields["kind"], fields["message"]):
             return jsonify({"error": "Отчёт не авторизован."}), 403
         return jsonify({"ok": True})
+
+    from .accounts import register_accounts
+    register_accounts(app, app.config["STORE"], account_mailer, account_clock)
 
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
     from .relay import register_relay
