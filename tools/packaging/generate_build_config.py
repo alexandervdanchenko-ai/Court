@@ -66,7 +66,7 @@ def validate_server(server, commercial=False):
     return server.rstrip("/")
 
 
-def render(public_key_pem, server, build=None):
+def render(public_key_pem, server, build=None, commercial=False):
     """Сформировать Python-модуль с параметрами клиента и необязательным номером сборки."""
     if build is not None and build < 0:
         raise ValueError("номер сборки не может быть отрицательным")
@@ -74,6 +74,7 @@ def render(public_key_pem, server, build=None):
         '"""Сгенерировано tools/packaging/generate_build_config.py; не включать в git."""',
         f"SERVER_PUBLIC_KEY_PEM = {public_key_pem!r}",
         f"DEFAULT_SERVER = {server!r}",
+        f"COMMERCIAL_BUILD = {bool(commercial)!r}",
     ]
     if build is not None:
         lines.append(f"BUILD = {build}")
@@ -95,7 +96,7 @@ def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_
         pem = DEV_SERVER_PUBLIC_KEY_PEM
     pem = validate_public_key(pem, commercial=commercial)
     server = validate_server(DEV_DEFAULT_SERVER if server is None else server, commercial=commercial)
-    text = render(pem, server, build=build)
+    text = render(pem, server, build=build, commercial=commercial)
     output = Path(output)
     tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")
     try:
