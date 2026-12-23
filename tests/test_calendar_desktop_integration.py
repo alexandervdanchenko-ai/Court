@@ -1,4 +1,5 @@
 """Synthetic-only tests for lazy private calendar profile, recovery and case routing."""
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 import shutil
@@ -47,7 +48,7 @@ class LocalCalendarIntegration(unittest.TestCase):
         self.data=self.root/"OneDrive"/"profile"
         self.data.mkdir(parents=True)
         self.db=DummyDB(self.data/"court_monitor.db")
-        with sqlite3.connect(self.db.path) as con:
+        with closing(sqlite3.connect(self.db.path)) as con, con:
             con.execute("CREATE TABLE primary_data(value TEXT)")
             con.execute("INSERT INTO primary_data VALUES ('source')")
         self.private=self.root/"OS-local"
@@ -82,7 +83,7 @@ class LocalCalendarIntegration(unittest.TestCase):
         self.assertEqual(reopened.path,p)
         self.assertEqual(reopened.get(rec.id),rec)
         reopened.close()
-        with sqlite3.connect(self.db.path) as con:
+        with closing(sqlite3.connect(self.db.path)) as con, con:
             self.assertEqual(con.execute("SELECT value FROM primary_data").fetchone(),("source",))
             self.assertEqual(con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
                              [("primary_data",)])
@@ -99,7 +100,7 @@ class LocalCalendarIntegration(unittest.TestCase):
         rescue=store.restore(backup)
         self.assertEqual(store.get(rec.id),rec)
         self.assertTrue(rescue.exists())
-        with sqlite3.connect(rescue) as con:
+        with closing(sqlite3.connect(rescue)) as con, con:
             self.assertIn("Changed",con.execute("SELECT body FROM personal_calendar_v1").fetchone()[0])
         with self.assertRaises(ValueError):store.restore(store.path)
         self.allowed=False
@@ -129,7 +130,7 @@ class LocalCalendarIntegration(unittest.TestCase):
         store=ProfileCalendar.open(self.db,local_root=self.private)
         rec=store.create(PersonalDraft("task","Keep"))
         backup=self.root/"bad.db";store.backup(backup)
-        with sqlite3.connect(backup) as con:
+        with closing(sqlite3.connect(backup)) as con, con:
             con.execute("UPDATE personal_calendar_v1 SET body='not JSON'")
         with self.assertRaises(ValueError):store.restore(backup)
         self.assertEqual(store.get(rec.id),rec)
