@@ -532,6 +532,8 @@ def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=Non
 
     from .accounts import register_accounts
     register_accounts(app, app.config["STORE"], account_mailer, account_clock)
+    from .personal_checkout import register_personal_checkout
+    register_personal_checkout(app, app.config["ACCOUNTS"], _payment_details)
 
     # интернет-ретранслятор зашифрованных снимков/журналов узлов (К3, docs/sync-channels.md)
     from .relay import register_relay
