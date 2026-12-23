@@ -13,6 +13,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import personal_test_scope as _test_scope
+
 KEY = "court-monitor"
 CONSULTANT_KEY = "consultant"
 FLASH_KEY = "consultant-flash"
@@ -21,6 +23,7 @@ KEYS = (KEY, CONSULTANT_KEY, FLASH_KEY)
 
 def config_paths():
     """Файлы настроек Claude Desktop на этом компьютере (существующие папки; если нет ни одной — обычная)."""
+    _test_scope.deny_unverified_external_operation()
     out = []
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
@@ -43,6 +46,7 @@ def config_paths():
 def server_entry():
     """Команда запуска сервера: собранная программа — CourtMonitor.exe --mcp (в новой раскладке - постоянный
     запускатель, не exe версии: запись не должна меняться при обновлении); из исходников — python main.py --mcp."""
+    _test_scope.deny_unverified_external_operation()
     if getattr(sys, "frozen", False):
         from .paths import external_path
         return {"command": str(external_path()), "args": ["--mcp"]}
@@ -53,6 +57,7 @@ def server_entry():
 def entries(entry=None):
     """Записи коннекторов: court-monitor (entry), consultant и consultant-flash (та же команда с ключами
     --mcp-consultant и --mcp-flash)."""
+    _test_scope.deny_unverified_external_operation()
     entry = entry or server_entry()
 
     def with_flag(flag):
@@ -61,6 +66,7 @@ def entries(entry=None):
 
 
 def _load(path: Path):
+    _test_scope.deny_unverified_external_operation()
     if not path.exists():
         return {}
     text = path.read_text(encoding="utf-8-sig").strip()
@@ -74,6 +80,7 @@ def _load(path: Path):
 
 def install(paths=None, entry=None):
     """Добавить (обновить) запись о программе. Возвращает список изменённых файлов."""
+    _test_scope.deny_unverified_external_operation()
     want = entries(entry)
     done = []
     for path in paths or config_paths():
@@ -93,6 +100,7 @@ def install(paths=None, entry=None):
 def retarget(paths=None):
     """После установки новой раскладки: записи программы, которые уже есть (на прежний exe), переводятся на
     запускатель. Если записей нет (коннекторы не подключались), ничего не добавляется. Возвращает изменённые файлы."""
+    _test_scope.deny_unverified_external_operation()
     out = []
     for path in paths or config_paths():
         try:
@@ -107,6 +115,7 @@ def retarget(paths=None):
 def remove_pointing_to(command, paths=None):
     """При удалении программы: снять только свои записи, команда которых - этот файл (другие установки и чужие
     коннекторы не трогаются). Возвращает изменённые файлы."""
+    _test_scope.deny_unverified_external_operation()
     done = []
     target = os.path.normcase(os.path.abspath(str(command)))
     for path in paths or config_paths():
@@ -126,6 +135,7 @@ def remove_pointing_to(command, paths=None):
 
 
 def uninstall(paths=None):
+    _test_scope.deny_unverified_external_operation()
     done = []
     for path in paths or config_paths():
         data = _load(path)
@@ -139,6 +149,7 @@ def uninstall(paths=None):
 
 def status(paths=None):
     """'ok' — подключено к этой программе; 'other' — запись указывает на другой файл программы; 'none' — нет записи."""
+    _test_scope.deny_unverified_external_operation()
     want = entries()
     best = "none"
     for path in paths or config_paths():
@@ -156,6 +167,7 @@ def status(paths=None):
 def check(repair=False):
     """Где лежат файлы настроек Claude Desktop и какие коннекторы программы в них записаны (без переменных
     окружения и других секретов). repair=True - дописать недостающие записи (нужен перезапуск Claude Desktop)."""
+    _test_scope.deny_unverified_external_operation()
     want = entries()
     files = []
     for path in config_paths():
