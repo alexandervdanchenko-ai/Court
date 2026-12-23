@@ -1,5 +1,6 @@
 """Synthetic provider contract tests: offline only; never contact Robokassa."""
 import hashlib
+from contextlib import closing
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -171,9 +172,9 @@ class RobokassaSyntheticTests(unittest.TestCase):
         with self.assertRaises(RobokassaContractError):SyntheticRobokassaLedger()
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"synthetic-robokassa-other.sqlite"
-            with sqlite3.connect(p) as conn:conn.execute("CREATE TABLE real_orders(id INTEGER)")
+            with closing(sqlite3.connect(p)) as conn, conn:conn.execute("CREATE TABLE real_orders(id INTEGER)")
             with self.assertRaises(RobokassaContractError):SyntheticRobokassaLedger(p,synthetic_storage=True)
-            with sqlite3.connect(p) as conn:
+            with closing(sqlite3.connect(p)) as conn, conn:
                 self.assertEqual(conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
                                  [("real_orders",)])
 
