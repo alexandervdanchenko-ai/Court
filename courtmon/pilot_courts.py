@@ -187,13 +187,20 @@ def public_url(value):
                 raise ValueError()
             if any(seg in decoded.split("/") for seg in ("lk","auth","login","cabinet","esia","appeals","petition")):
                 raise ValueError()
+            from urllib.parse import parse_qs
+            modules=parse_qs(p.query,keep_blank_values=True).get("name",[])
+            if any(mod.lower() in ("appeals","appeal","petition","feedback","auth","user","lk","login","cabinet") for mod in modules):
+                raise ValueError()
         elif host in ("vsrf.ru","www.vsrf.ru"):
-            if not (decoded in ("","/") or decoded.startswith("/lk/practice/claims")):
+            if not (decoded in ("","/") or decoded=="/lk/practice/claims" or decoded.startswith("/lk/practice/claims/")):
                 raise ValueError()
         elif host in ("ksrf.ru","www.ksrf.ru"):
             if not (decoded in ("","/") or decoded=="/petition/currentstatus.php"):
                 raise ValueError()
-        elif host not in ("kad.arbitr.ru","ras.arbitr.ru"):
+        elif host in ("kad.arbitr.ru","ras.arbitr.ru"):
+            if any(seg in decoded.split("/") for seg in ("lk","auth","login","cabinet","esia","account","profile","submit")):
+                raise ValueError()
+        else:
             raise ValueError()
         return value
     except (ValueError,TypeError):

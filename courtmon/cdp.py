@@ -23,6 +23,133 @@ from urllib.parse import quote, urlparse
 from .lazynet import requests   # requests - при первом сетевом обращении (W6-A, backlog №8)
 
 DEFAULT_PORT = 9223
+PILOT_PORT = 19444
+# In-memory ownership only: never attach to a previous process or another app.
+_pilot_process = None
+_pilot_exit_registered = False
+
+
+def _pilot():
+    from . import pilot_courts as PC
+    return PC.enabled()
+
+
+def _pilot_dir(name, *, create=False):
+    import stat
+    from .paths import app_dir
+    base = app_dir()
+    p = base / name
+    if p.resolve() != p.absolute():
+        raise CdpError("Local pilot browser path alias refused.")
+    for q in (p, *p.parents):
+        try:
+            st = q.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            raise CdpError("Local pilot browser path alias refused.")
+    if create:
+        p.mkdir(exist_ok=True)
+    return p
+
+
+def _pilot_url(url):
+    """The public court adapter owns the allowed route list, not CDP callers."""
+    if url == "about:blank":
+        return url
+    if not isinstance(url, str) or any(ord(ch) < 33 for ch in url) or "\\" in url:
+        raise CdpError("Invalid local pilot browser URL.")
+    from . import pilot_courts as PC
+    from .build_config import DEFAULT_SERVER
+    try:
+        p = urlparse(url)
+    except ValueError as ex:
+        raise CdpError("Invalid local pilot browser URL.") from ex
+    if (p.scheme, p.netloc) == ("https", "127.0.0.1:18443") and DEFAULT_SERVER == "https://127.0.0.1:18443":
+        # Synthetic local issuer only; no ordinary browser or certificate override.
+        if p.username is None and p.password is None and not p.fragment:
+            return url
+    try:
+        return PC.public_url(url)
+    except (AttributeError, ValueError, PC.PilotError) as ex:
+        raise CdpError("Local pilot browser permits only public court routes.") from ex
+
+
+def _pilot_ws(url):
+    p = urlparse(url)
+    if (p.scheme != "ws" or p.netloc != f"127.0.0.1:{PILOT_PORT}" or p.query or p.fragment
+            or not re.fullmatch(r"/devtools/(?:browser|page)/[A-Za-z0-9-]+", p.path)):
+        raise CdpError("Local pilot refused foreign DevTools endpoint.")
+    return url
+
+
+def _pilot_owner(*, listener=True):
+    """Verify the actual child and its listener; no process enumeration or attaching."""
+    if _pilot_process is None:
+        return False
+    proc, started, exe, profile = _pilot_process
+    try:
+        import psutil
+        if proc.poll() is not None:
+            return False
+        p = psutil.Process(proc.pid)
+        if p.create_time() != started or os.path.normcase(p.exe()) != os.path.normcase(exe):
+            return False
+        cmd = p.cmdline()
+        if f"--remote-debugging-port={PILOT_PORT}" not in cmd:
+            return False
+        profiles = [a.split("=", 1)[1] for a in cmd if a.startswith("--user-data-dir=")]
+        if len(profiles) != 1 or os.path.normcase(os.path.abspath(profiles[0].strip('"'))) != os.path.normcase(str(profile)):
+            return False
+        if profile != _pilot_dir("PublicCourtBrowser"):
+            return False
+        if not listener:
+            return True
+        addr = [(c.laddr.ip, c.laddr.port) for c in p.net_connections(kind="tcp")
+                if c.status == psutil.CONN_LISTEN and c.laddr.port == PILOT_PORT]
+        return ("127.0.0.1", PILOT_PORT) in addr and all(ip in ("127.0.0.1", "::1") for ip, _ in addr)
+    except Exception:
+        return False
+
+
+def _pilot_require_owner():
+    if not _pilot_owner():
+        raise CdpError("Local pilot cannot prove ownership of its dedicated browser.")
+
+
+def _pilot_exit_cleanup():
+    # Normal application shutdown; active handoffs/foreign tabs still win.
+    try:
+        close_idle(idle_s=0)
+    except Exception:
+        pass
+
+
+def _pilot_port_free():
+    import socket
+    with socket.socket() as test:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            test.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            test.bind(("127.0.0.1", PILOT_PORT))
+        except OSError as ex:
+            raise CdpError("Local pilot browser port already in use; no attachment attempted.") from ex
+
+
+def _http(win, verb, path, timeout):
+    if not _pilot():
+        return getattr(requests, verb)(win.base + path, timeout=timeout)
+    if win.port != PILOT_PORT or win.profile != _pilot_dir("PublicCourtBrowser"):
+        raise CdpError("Local pilot refused foreign browser.")
+    _pilot_require_owner()
+    import requests as direct_requests
+    with direct_requests.Session() as session:
+        session.trust_env = False
+        response = getattr(session, verb)(win.base + path, timeout=timeout, allow_redirects=False)
+        if 300 <= response.status_code < 400:
+            raise CdpError("Local pilot refused redirected DevTools request.")
+        return response
+
 
 
 class CdpError(Exception):
@@ -71,6 +198,8 @@ def configured_engine():
 
 def engine():
     """Фактический исполнитель: ego, если выбран и установлен; иначе окно Chrome."""
+    if _pilot():
+        return "chrome"
     if configured_engine() == "ego":
         from . import ego
         if ego.available():
@@ -80,10 +209,8 @@ def engine():
 
 def Chrome(profile: Path = None, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
     """Браузер программы. Явно указанный exe или ключи запуска (проверки) - всегда окно Chrome."""
-    from . import pilot_courts as PC
-    if PC.enabled():
-        from .gas import profile_dir
-        return ChromeWindow(profile_dir(), port)
+    if _pilot():
+        return ChromeWindow(_pilot_dir("PublicCourtBrowser"), PILOT_PORT)
     if exe is None and not extra_args and engine() == "ego":
         from .ego import Ego
         return Ego()
@@ -105,6 +232,8 @@ class ChromeWindow:
     kind = "chrome"
 
     def __init__(self, profile: Path, port: int = DEFAULT_PORT, exe: str = None, extra_args=()):
+        if _pilot():
+            profile, port, exe, extra_args = _pilot_dir("PublicCourtBrowser"), PILOT_PORT, None, ()
         self.profile = Path(profile)
         self.port = port
         self.exe = exe
@@ -119,21 +248,19 @@ class ChromeWindow:
         return chrome_key(self.port)
 
     def running(self) -> bool:
-        from . import pilot_courts as PC
-        if PC.enabled():
+        if _pilot() and not _pilot_owner():
             return False
         try:
-            return requests.get(self.base + "/json/version", timeout=2).ok
-        except requests.RequestException:
+            return _http(self, "get", "/json/version", 2).ok
+        except (requests.RequestException, CdpError):
             return False
 
     def launch(self, url="about:blank", wait=15, minimized=False):
         """Запуск окна. Одновременные вызовы в одном процессе (проверка КАД и mos-gorsud.ru в разных потоках) не
         запускают второе окно с тем же профилем. minimized - окно открывается свёрнутым (фоновая проверка: окно
         не появляется поверх работы пользователя и не забирает фокус)."""
-        from . import pilot_courts as PC
-        if PC.enabled():
-            raise CdpError(PC.NOTICE)
+        if _pilot():
+            url = _pilot_url(url)
         with _launch_lock(self.port):
             if self.running():
                 return True
@@ -148,7 +275,7 @@ class ChromeWindow:
             pages = self.pages()
             if not pages:
                 return False
-            ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+            ws = _http(self, "get", "/json/version", 5).json()["webSocketDebuggerUrl"]
             with Tab(ws, timeout=10, activity=False) as b:
                 wid = b.call("Browser.getWindowForTarget", targetId=pages[0]["id"], timeout=10)["windowId"]
                 b.call("Browser.setWindowBounds", windowId=wid, bounds={"windowState": "minimized"}, timeout=10)
@@ -157,6 +284,9 @@ class ChromeWindow:
             return False
 
     def _launch(self, url, wait):
+        global _pilot_process
+        if _pilot():
+            return self._launch_pilot(url, wait)
         exe = self.exe
         if not exe:
             from .browser import find
@@ -182,12 +312,66 @@ class ChromeWindow:
             time.sleep(0.5)
         raise CdpError("Chrome запущен, но не отвечает на порту управления. Закройте окно ГАС «Правосудие» и повторите.")
 
+    def _launch_pilot(self, url, wait):
+        global _pilot_process, _pilot_exit_registered
+        import psutil
+        from .browser import _candidates
+        url = _pilot_url(url)
+        if _pilot_process is not None and _pilot_process[0].poll() is None:
+            raise CdpError("Local pilot already owns a browser which is not responding.")
+        _pilot_port_free()
+        profile = _pilot_dir("PublicCourtBrowser", create=True)
+        _pilot_dir("PublicCourtBrowserState", create=True)
+        candidates = [p for kind in ("chrome", "edge") for p in _candidates(kind) if p.is_file()]
+        if not candidates:
+            raise CdpError("Local pilot could not find installed Chrome or Edge in standard installation directories.")
+        exe = str(candidates[0].resolve(strict=True))
+        if Path(exe).name.lower() not in ("chrome.exe", "msedge.exe", "chrome", "chromium", "google-chrome"):
+            raise CdpError("Local pilot refused unknown browser executable.")
+        args = [exe, f"--remote-debugging-port={PILOT_PORT}", "--remote-debugging-address=127.0.0.1",
+                f"--remote-allow-origins=http://127.0.0.1:{PILOT_PORT}", f"--user-data-dir={profile}",
+                "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
+                "--disable-background-networking", "--disable-default-apps", "--disable-background-mode", url]
+        flags = 0x00000008 if os.name == "nt" else 0
+        proc = subprocess.Popen(args, close_fds=True, creationflags=flags, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            _pilot_process = (proc, psutil.Process(proc.pid).create_time(), exe, profile)
+            end = time.monotonic() + min(30, max(1, wait))
+            while time.monotonic() < end and proc.poll() is None:
+                if self.running():
+                    touch(self.key)
+                    for p in self.pages():
+                        own_add(self.key, p.get("id"))
+                    if not _pilot_exit_registered:
+                        import atexit
+                        atexit.register(_pilot_exit_cleanup)
+                        _pilot_exit_registered = True
+                    return True
+                time.sleep(0.5)
+            raise CdpError("Local pilot browser launch timed out; no external browser attached.")
+        except BaseException:
+            # This exact Popen handle is ours; never find or terminate processes by name.
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if proc.poll() is not None:
+                _pilot_process = None
+            raise
+
     def shutdown(self):
         """Закрыть окно браузера (все вкладки) через порт управления."""
         if not self.running():
             return False
+        if _pilot():
+            pages = self.pages()
+            if holds(self.key) or handoffs(self.key, pages) or any(p.get("id") not in own_ids(self.key) for p in pages):
+                return False
         try:
-            ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+            ws = _http(self, "get", "/json/version", 5).json()["webSocketDebuggerUrl"]
         except (requests.RequestException, ValueError, KeyError) as ex:
             raise CdpError(f"Нет связи с окном браузера: {ex}")
         t = Tab(ws, timeout=10)
@@ -211,7 +395,7 @@ class ChromeWindow:
             # Browser-level websocket may be broken, but the HTTP endpoint can still respond.
             # Do not remove the ownership marker unless the target is actually gone.
             if tid in {p.get("id") for p in self.pages()}:
-                requests.get(f"{self.base}/json/close/{quote(tid, safe='')}", timeout=5)
+                _http(self, "get", f"/json/close/{quote(tid, safe='')}", 5)
             if tid not in {p.get("id") for p in self.pages()}:
                 own_remove(self.key, tid)
                 return True
@@ -221,15 +405,14 @@ class ChromeWindow:
 
     def background_tab(self, url="about:blank"):
         """Вкладка в фоне; отдельная вкладка закрывается даже при сбое проверки."""
-        from . import pilot_courts as PC
-        if PC.enabled():
-            raise CdpError(PC.NOTICE)
+        if _pilot():
+            url = _pilot_url(url)
         @contextlib.contextmanager
         def ctx():
             # Cross-process protection while a monitoring tab is in use.
             with hold(self.key, "фоновая вкладка проверки"):
                 try:
-                    ws = requests.get(self.base + "/json/version", timeout=5).json()["webSocketDebuggerUrl"]
+                    ws = _http(self, "get", "/json/version", 5).json()["webSocketDebuggerUrl"]
                 except (requests.RequestException, ValueError, KeyError) as ex:
                     raise CdpError(f"Нет связи с окном браузера: {ex}")
                 browser = Tab(ws)
@@ -246,27 +429,27 @@ class ChromeWindow:
         return ctx()
 
     def pages(self):
-        from . import pilot_courts as PC
-        if PC.enabled():
+        if _pilot() and not _pilot_owner():
             return []
         try:
-            return [t for t in requests.get(self.base + "/json/list", timeout=5).json() if t.get("type") == "page"]
+            return [t for t in _http(self, "get", "/json/list", 5).json() if t.get("type") == "page"]
         except (requests.RequestException, ValueError) as ex:
             raise CdpError(f"Нет связи с окном браузера ГАС «Правосудие»: {ex}")
 
     def tab(self, host_prefix, url=None):
         """Вкладка, адрес которой начинается с host_prefix; если такой нет — открывается новая (url)."""
-        from . import pilot_courts as PC
-        if PC.enabled():
-            raise CdpError(PC.NOTICE)
+        if _pilot():
+            target = _pilot_url(url or host_prefix)
+            # Public adapters use exact URLs; no cabinet-prefix reuse.
+            host_prefix = target
         for t in self.pages():
-            if t.get("url", "").startswith(host_prefix):
+            if (t.get("url", "") == host_prefix if _pilot() else t.get("url", "").startswith(host_prefix)):
                 return Tab(t["webSocketDebuggerUrl"])
-        target = url or host_prefix
+        target = _pilot_url(url or host_prefix) if _pilot() else url or host_prefix
         try:
-            r = requests.put(self.base + "/json/new?" + quote(target, safe=":/?&=%"), timeout=5)
+            r = _http(self, "put", "/json/new?" + quote(target, safe=":/?&=%"), 5)
             if r.status_code == 405:        # старые версии Chrome принимают только GET
-                r = requests.get(self.base + "/json/new?" + quote(target, safe=":/?&=%"), timeout=5)
+                r = _http(self, "get", "/json/new?" + quote(target, safe=":/?&=%"), 5)
             info = r.json()
             own_add(self.key, info.get("id"))
             return Tab(info["webSocketDebuggerUrl"])
@@ -276,13 +459,14 @@ class ChromeWindow:
 
 class Tab:
     def __init__(self, ws_url, timeout=60, activity=True):
-        from . import pilot_courts as PC
-        if PC.enabled():
-            raise CdpError(PC.NOTICE)
+        if _pilot():
+            _pilot_ws(ws_url)
+            _pilot_require_owner()
         """activity=False - обращения не считаются работой программы (осмотр вкладок в close_idle)."""
         import websocket
         try:
-            self.ws = websocket.create_connection(ws_url, timeout=timeout, suppress_origin=True)
+            kw = {"http_no_proxy": ["127.0.0.1"]} if _pilot() else {}
+            self.ws = websocket.create_connection(ws_url, timeout=timeout, suppress_origin=True, **kw)
         except Exception as ex:  # noqa
             raise CdpError(f"Нет связи с вкладкой браузера: {ex}")
         self._id = 0
@@ -308,6 +492,25 @@ class Tab:
         self.close()
 
     def call(self, method, timeout=60, **params):
+        if _pilot():
+            _pilot_require_owner()
+            if method not in {"Page.enable", "Page.navigate", "Page.bringToFront", "Runtime.evaluate",
+                              "Target.createTarget", "Target.closeTarget", "Browser.getWindowForTarget",
+                              "Browser.setWindowBounds", "Browser.close"}:
+                raise CdpError("Local pilot refused non-public CDP command.")
+            if method in {"Page.navigate", "Target.createTarget"}:
+                params["url"] = _pilot_url(params.get("url"))
+            if method == "Target.closeTarget" and params.get("targetId") not in own_ids(self.key):
+                raise CdpError("Local pilot refused closing an unowned browser tab.")
+            if method == "Runtime.evaluate":
+                if not self.target_id:
+                    raise CdpError("Local pilot refused browser-level script.")
+                loc = self._call_raw("Runtime.evaluate", timeout=min(timeout, 10), expression="location.href",
+                                     returnByValue=True).get("result", {}).get("value")
+                _pilot_url(loc)
+        return self._call_raw(method, timeout=timeout, **params)
+
+    def _call_raw(self, method, timeout=60, **params):
         if self._key:
             touch(self._key)              # работа программы во вкладке - не простой (close_idle)
         self._id += 1
@@ -407,6 +610,8 @@ def state_dir() -> Path:
     """Общая для процессов программы на этом компьютере папка состояния браузера: отметки активности, вкладки
     программы, признаки «вход / капча / подача». Не в рабочей папке: она может синхронизироваться OneDrive, а эти
     сведения относятся только к браузеру этого компьютера."""
+    if _pilot():
+        return _pilot_dir("PublicCourtBrowserState", create=True)
     d = Path(os.environ.get("COURTMON_BROWSER_STATE") or (Path(tempfile.gettempdir()) / "CourtMonitor-browser"))
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -711,9 +916,6 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
 
     Ограничение: «пользователь работает» определяется по фокусу (document.hasFocus: окно браузера - активное окно
     Windows и вкладка выбрана). Если пользователь ушёл, оставив окно браузера активным, оно не закрывается."""
-    from . import pilot_courts as PC
-    if PC.enabled():
-        return False
     say = log or (lambda _m: None)
     keep = ""
     if db is not None:
@@ -726,7 +928,7 @@ def close_idle(db=None, *, busy=False, next_job_in=None, idle_s=IDLE_CLOSE_S, lo
     done = False
     try:
         from . import ego
-        if ego.available():
+        if not _pilot() and ego.available():
             done = ego._close_idle(idle_s=idle_s, busy=reason, next_work_s=next_job_in, log=log) or done
     except Exception as ex:  # noqa - ошибка ego не мешает окну Chrome
         say(f"ego: {ex}")
@@ -775,7 +977,7 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
     if why:
         say(f"Окно браузера программы не закрыто: {why}")
         return False
-    whole = not foreign and _verify_profile(win.port, win.profile) is True
+    whole = not foreign and (_pilot_owner() if _pilot() else _verify_profile(win.port, win.profile) is True)
     mine = [p for p in pages if p.get("id") in own]
     if not whole:
         # окно не только программы (или владельца не проверить): закрываются только её вкладки, окно остаётся
@@ -783,7 +985,7 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
         closed = 0
         for p in mine[:-1] if keep_one else mine:
             try:
-                requests.get(f"{win.base}/json/close/{p['id']}", timeout=5)
+                _http(win, "get", f"/json/close/{quote(p['id'], safe='')}", 5)
                 own_remove(key, p["id"])
                 closed += 1
             except requests.RequestException:
@@ -793,7 +995,7 @@ def _close_window_idle(win, *, idle_s, busy, next_work_s, say):
         return closed > 0
     for p in mine:
         try:
-            requests.get(f"{win.base}/json/close/{p['id']}", timeout=5)
+            _http(win, "get", f"/json/close/{quote(p['id'], safe='')}", 5)
         except requests.RequestException:
             pass
         own_remove(key, p["id"])

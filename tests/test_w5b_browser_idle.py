@@ -213,6 +213,11 @@ def test_contract_signature_and_interval_mode(state, tmp_path, monkeypatch, brow
 def test_close_idle_never_kills_processes_by_name():
     import inspect
     src = inspect.getsource(cdp) + inspect.getsource(ego)
+    # One local-pilot-only exception is the exact fresh Popen handle if startup fails.
+    # No idle cleanup or name-based process terminator may kill a browser.
+    startup = inspect.getsource(cdp.ChromeWindow._launch_pilot)
+    assert startup.count("proc.terminate()") == 1 and "proc = subprocess.Popen(" in startup
+    src = src.replace(startup, startup.replace("proc.terminate()", ""), 1)
     for bad in ("taskkill", "killall", "pkill", ".kill(", ".terminate("):
         assert bad not in src
 

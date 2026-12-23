@@ -102,22 +102,17 @@ def open_url(url, db=None):
         return False
     from . import pilot_courts as PC
     if PC.enabled():
-        from .build_config import DEFAULT_SERVER
-        from urllib.parse import urlsplit
+        from .cdp import Chrome, _pilot_url, handoff, CdpError
         try:
-            u,local=urlsplit(url),urlsplit(DEFAULT_SERVER)
-            allowed=(u.scheme,u.netloc)==(local.scheme,local.netloc) and local.hostname=="127.0.0.1"
-        except ValueError:
-            allowed=False
-        if not allowed:
-            try:
-                from PySide6.QtCore import QThread
-                from PySide6.QtWidgets import QApplication,QMessageBox
-                app=QApplication.instance()
-                if app is not None and QThread.currentThread()==app.thread():
-                    QMessageBox.information(None,"ПИЛОТ","Внешний браузер отключён в локальном пилоте.")
-            except Exception:
-                pass
+            url = _pilot_url(url)
+            ch = Chrome()
+            if not ch.running():
+                ch.launch("about:blank")
+            with ch.tab(url, url) as t:
+                handoff(t, "public link opened by user", url)
+                t.call("Page.bringToFront")
+            return True
+        except (CdpError, PC.PilotError, OSError, ValueError):
             return False
     path, _ = resolve(db)
     if path:

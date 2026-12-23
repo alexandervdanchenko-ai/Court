@@ -107,6 +107,7 @@ class Session:
                     return super().send(request, **kwargs)
             self.s=PublicSession()
             self.s.trust_env=False
+            self.s.max_redirects=2
         else:
             self.s = requests.Session()
         self.s.headers.update({"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"})
