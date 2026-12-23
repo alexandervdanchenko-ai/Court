@@ -40,6 +40,7 @@ def env(tmp_path,monkeypatch):
     login=_login(c,PC_A)
     db=DB(login["token"])
     monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    monkeypatch.setattr(P,"experiment_enabled",lambda:True)
     monkeypatch.setattr(LIC,"_secure_account_token",lambda d:d.token)
     monkeypatch.setattr(LIC,"install_id",lambda d:PC_A)
     monkeypatch.setattr(LIC,"server_url",lambda d:"https://license.example.invalid")
@@ -123,6 +124,9 @@ def test_opt_in_and_encrypted_snapshot(env,monkeypatch):
     assert obj["cases"]==[{"number":"SYN_CASE","court_name":"SYN_COURT","instance":"SYN_INSTANCE","next_hearing":"2026-12-30 10:00"}]
     with pytest.raises(P.MobileError):
         P.decrypt_snapshot(key,q["n"],item["upload_id"],blob[:-1]+bytes([blob[-1]^1]))
+    count=len(calls)
+    assert P.publish(db,force=False)==item["server_seq"]
+    assert len(calls)==count
     assert P.publish(db)>item["server_seq"]
     q2,key2=unpack_pair(P.pair(db,consent=True))
     assert key2!=key and q2["t"]!=q["t"] and read(c,q).status_code==403
@@ -168,4 +172,13 @@ def test_legacy_channels_off_regardless_of_settings(env):
     for callback in (lambda: mobile.pair_code(db),lambda:mobile.publish(db),lambda:sync.key_of(db),
                      lambda:sync.enable_local(db,"synthetic password"),lambda:telegram_channel.ready(db)):
         with pytest.raises(Exception): callback()
+    assert not calls
+
+def test_build_flag_default_off(env,monkeypatch):
+    app,c,db,calls=env
+    monkeypatch.setattr(P,"experiment_enabled",lambda:False)
+    app.config["PERSONAL_RELAY_ENABLED"]=True
+    assert not P.enabled(db)
+    with pytest.raises(P.MobileError):
+        P.pair(db,consent=True)
     assert not calls

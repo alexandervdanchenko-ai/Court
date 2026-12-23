@@ -34,6 +34,10 @@ SERVER_PUBLIC_KEY_PEM = _generated_or("SERVER_PUBLIC_KEY_PEM", DEV_SERVER_PUBLIC
 DEFAULT_SERVER = _generated_or("DEFAULT_SERVER", DEV_DEFAULT_SERVER)
 UPDATE_PUBLIC_KEY_PEM = _generated_or("UPDATE_PUBLIC_KEY_PEM", b"")
 UPDATE_MANIFEST_URL = _generated_or("UPDATE_MANIFEST_URL", "")
+PERSONAL_MOBILE_EXPERIMENT = _generated_or("PERSONAL_MOBILE_EXPERIMENT", False)
+if type(PERSONAL_MOBILE_EXPERIMENT) is not bool or (PERSONAL_MOBILE_EXPERIMENT and not COMMERCIAL_BUILD):
+    raise RuntimeError("Некорректный признак тестового личного мобильного клиента.")
+
 
 if COMMERCIAL_BUILD:
     from urllib.parse import urlsplit

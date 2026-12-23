@@ -80,6 +80,10 @@ TASK_LIMITS = {
     "license": ("long", 3600, 600, True),
     "load_log": ("long", 3600, 600, True),
     "feed": ("long", 600, 900, True),
+    "personal_mobile_pair": ("long", 30, 240, False),
+    "personal_mobile_publish": ("long", 60, 120, False),
+    "personal_mobile_revoke": ("long", 30, 90, False),
+
     "gas": ("long", 900, 2 * 3600, False),
     "mos": ("long", 900, 2 * 3600, False),
     "phonebook": ("long", 1800, 4 * 3600, False),
@@ -350,6 +354,7 @@ class Service(QObject):
     captcha_status = Signal(str)     # проверка источника отложена до прохождения браузерной проверки
     deadlines_done = Signal()     # сроки пересчитаны
     synced = Signal(dict)         # совместная работа: применены изменения с других компьютеров
+    personal_mobile_result = Signal(str, object, str)  # local request id, optional redacted Pairing, generic error
     _sync_result = Signal(dict)   # внутреннее: результат цикла синхронизации (из фонового потока)
     web_check = Signal(list, str)  # веб-версия: запустить проверку дел (из потока веб-сервера)
 
@@ -621,7 +626,7 @@ class Service(QObject):
         if lic.COMMERCIAL_BUILD and (kind or key) == "license":
             pool, delay, limit, restart = "license", 30, 30, False
         timeout = timeout or limit
-        if lic.COMMERCIAL_BUILD and (kind or key) not in ("license", "backup", "update_check", "load_log"):
+        if lic.COMMERCIAL_BUILD and (kind or key) not in ("license", "backup", "update_check", "load_log", "personal_mobile_pair", "personal_mobile_publish", "personal_mobile_revoke"):
             original_fn = fn
             path = self.db.path
 
@@ -1172,6 +1177,50 @@ class Service(QObject):
                 botmod.log(f"Резервная копия: {ex}")
                 self.status.emit(f"Не удалось сохранить резервную копию базы: {ex}")
         self._submit("backup", work, "Резервная копия базы")
+
+    def personal_mobile_action(self, action, request_id="", consent=False):
+        """One serialized local-phone action. Pair/publish enforce paid_operation
+        internally; revoke intentionally allows an expired paid period, but
+        requires the matching account session. No secret is logged or copied."""
+        from . import personal_mobile as P
+        if not P.experiment_enabled() or action not in ("pair","publish","revoke"):
+            return False
+        if action=="pair" and (consent is not True or not request_id):
+            return False
+        if action=="publish" and getattr(self,"_personal_mobile_suppressed",False):
+            return False
+        kind="personal_mobile_"+action
+
+        def work():
+            db=None
+            result=None
+            error=""
+            try:
+                db=Database(self.db.path)
+                if task_cancelled():
+                    raise P.MobileError("Операция отменена.")
+                if action=="pair":
+                    result=P.pair(db,consent=True)
+                    self._personal_mobile_suppressed=False
+                elif action=="revoke":
+                    self._personal_mobile_suppressed=True
+                    P.disconnect(db)
+                else:
+                    P.publish(db,force=bool(request_id))
+            except Exception:
+                # Exceptions and network response bodies may include sensitive
+                # details; never relay them to logs, notifications or Qt.
+                error=("Не удалось подтвердить отзыв. Проверьте состояние подключения и повторите отзыв."
+                       if action=="revoke" else "Личная синхронизация не подтверждена.")
+                if not request_id:
+                    self.status.emit(error)
+            finally:
+                if db is not None:
+                    db.conn.close()
+            if request_id:
+                self.personal_mobile_result.emit(request_id,result,error)
+
+        return self._submit("personal_mobile",work,"Личный телефон",kind=kind)
 
     def _publish_feed(self, db, raise_errors=False):
         """Календарь по ссылке (gist): файл выкладывается, только если его содержимое изменилось."""
@@ -1894,6 +1943,11 @@ class Service(QObject):
                 self.backup_now()
             return
         self._license_draining = False
+        if lic.COMMERCIAL_BUILD:
+            from . import personal_mobile as P
+            if not getattr(self,"_personal_mobile_suppressed",False) and P.enabled(self.db) and mono>=getattr(self,"_next_personal_mobile_mono",0.0):
+                self._next_personal_mobile_mono=mono+300.0
+                self.personal_mobile_action("publish")
         portals_on = blocks.block_enabled(self.db, "portals")
         daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
         if daily and portals_on:

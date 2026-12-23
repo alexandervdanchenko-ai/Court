@@ -23,12 +23,36 @@ TOKEN = re.compile(r"ps1_[A-Za-z0-9_-]{43}")
 DEVICE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 NODE = re.compile(r"[A-Za-z0-9_-]{3,40}")
 MAX_BYTES = 4 * 1024 * 1024
+REFRESH_SECONDS = 1800
 _lock = threading.Lock()
 
 
 class MobileError(RuntimeError):
     pass
 
+
+def experiment_enabled():
+    from . import build_config
+    return bool(LIC.COMMERCIAL_BUILD and build_config.PERSONAL_MOBILE_EXPERIMENT)
+
+
+def enabled(db):
+    if not experiment_enabled():
+        return False
+    row=db.conn.execute("SELECT value FROM settings WHERE key=?",(SETTING,)).fetchone()
+    return bool(row and isinstance(row[0],str) and row[0].startswith(secretstore.PREFIX))
+
+
+def status(db):
+    """Only nonsecret local status. No assertion of current server permission."""
+    if not enabled(db):
+        return {"configured":False}
+    try:
+        session,install=_session(db)
+        state=_load(db,session,install)
+        return {"configured":True,"expires_at":state["expires"],"last_push":state.get("last_push",0)}
+    except MobileError:
+        return {"configured":True,"needs_repair":True}
 
 def _server(db):
     value = LIC.server_url(db)
@@ -44,7 +68,7 @@ def _server(db):
 
 
 def _session(db, require_paid=True):
-    if not LIC.COMMERCIAL_BUILD or not secretstore.available():
+    if not experiment_enabled() or not secretstore.available():
         raise MobileError("Требуется защищённый коммерческий клиент Windows.")
     token = LIC._secure_account_token(db)
     install = LIC.install_id(db)
@@ -148,9 +172,11 @@ def _snapshot(db,node,upload_id):
             "cases":[{f:str(row[f] or "")[:512] for f in fields} for row in db.cases()]}
 
 
-def _push(db,session,install,publisher,node,key):
+def _push(db,session,install,publisher,node,key,obj=None):
     upload_id=str(uuid.uuid4())
-    blob=_seal(key,node,upload_id,_snapshot(db,node,upload_id))
+    obj=dict(obj) if obj is not None else _snapshot(db,node,upload_id)
+    obj["upload_id"]=upload_id
+    blob=_seal(key,node,upload_id,obj)
     result=_relay(db,session,install,publisher,"POST","/api/sync/snapshot",
                   {"node_id":node,"blob_b64":base64.b64encode(blob).decode(),
                    "sha256":hashlib.sha256(blob).hexdigest()},upload_id)
@@ -224,13 +250,15 @@ def pair(db, *, consent=False):
                           {"node_id":node,"heartbeat":heartbeat},str(uuid.uuid4()))
             if result.get("node_id")!=node:
                 raise MobileError("Сервер не подтвердил узел.")
-            _push(db,session,install,publisher,node,key)
+            initial=_snapshot(db,node,"")
+            seq=_push(db,session,install,publisher,node,key,initial)
             phone=uuid.uuid4().hex
             reader,reader_expiry=_issue(db,session,install,node,phone,"mobile_read")
             try:
                 _save(db,session,install,{"session":_tag(session),"install":install,"server":_server(db),
                        "node":node,"publisher":publisher,"expires":min(expires,reader_expiry),
-                       "key":base64.b64encode(key).decode()})
+                       "key":base64.b64encode(key).decode(),"last_push":initial["generated"],
+                       "last_seq":seq,"last_fingerprint":_fingerprint(initial)})
             except Exception:
                 try:
                     _revoke(db,session,install,"mobile_read")
@@ -241,12 +269,31 @@ def pair(db, *, consent=False):
                            "t":reader,"k":base64.urlsafe_b64encode(key).decode().rstrip("=")}),reader_expiry)
 
 
-def publish(db):
+def _fingerprint(snapshot):
+    # Exclude changing upload id/time. No case content or plaintext hash is stored
+    # outside the user-specific encrypted bundle.
+    raw=json.dumps(snapshot["cases"],ensure_ascii=False,separators=(",",":"),sort_keys=True).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def publish(db, *, force=True):
     with _lock:
         session,install=_session(db)
         with LIC.paid_operation(db):
             b=_load(db,session,install)
-            return _push(db,session,install,b["publisher"],b["node"],base64.b64decode(b["key"],validate=True))
+            obj=_snapshot(db,b["node"],"")
+            fingerprint=_fingerprint(obj)
+            last=b.get("last_push",0)
+            seq=b.get("last_seq",0)
+            if type(last) is int and last>obj["generated"]:
+                raise MobileError("Время компьютера изменилось; снимок не отправлен.")
+            if (not force and type(last) is int and last>0 and 0<=obj["generated"]-last<REFRESH_SECONDS
+                    and type(seq) is int and seq>0 and b.get("last_fingerprint")==fingerprint):
+                return seq
+            seq=_push(db,session,install,b["publisher"],b["node"],base64.b64decode(b["key"],validate=True),obj)
+            b.update(last_push=obj["generated"],last_seq=seq,last_fingerprint=fingerprint)
+            _save(db,session,install,b)
+            return seq
 
 
 def disconnect(db):

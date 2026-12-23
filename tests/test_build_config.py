@@ -186,3 +186,19 @@ def test_generator_console_cp1252_does_not_break_build(tmp_path):
                             capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr.decode("latin1")
     assert (tmp_path / "_build.py").is_file()
+
+
+def test_personal_mobile_experiment_is_explicit_build_flag_only(tmp_path,monkeypatch):
+    monkeypatch.setenv("PERSONAL_MOBILE_EXPERIMENT","1")
+    assert CONFIG.PERSONAL_MOBILE_EXPERIMENT is False
+    public=tmp_path/"pub-mobile.pem"
+    public.write_bytes(_ed25519_public_pem())
+    output=tmp_path/"build.py"
+    GEN.write_config(str(public),"https://license.example.invalid",True,output)
+    data={};exec(output.read_text(),data)
+    assert data["PERSONAL_MOBILE_EXPERIMENT"] is False
+    with pytest.raises(ValueError,match="тест личной мобильной"):
+        GEN.write_config(output=output,personal_mobile_experiment=True)
+    GEN.write_config(str(public),"https://license.example.invalid",True,output,personal_mobile_experiment=True)
+    data={};exec(output.read_text(),data)
+    assert data["PERSONAL_MOBILE_EXPERIMENT"] is True

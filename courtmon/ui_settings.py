@@ -342,6 +342,9 @@ class SettingsTab(QWidget):
         if LIC.COMMERCIAL_BUILD:
             g11.hide()
             self._pages["sync"].addWidget(QLabel("Совместная работа нескольких ПК отключена. Личный календарь на телефоне настраивается отдельно."))
+            from .ui_personal_phone import PersonalPhonePanel
+            self._pages["sync"].addWidget(PersonalPhonePanel(db,self.svc,self))
+
             self.tg_sync_on.setChecked(False)
             self.wifi_on.setChecked(False)
         self.svc.synced.connect(lambda _r: self._sync_state())
