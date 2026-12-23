@@ -99,6 +99,17 @@ class PersonalCalendarNativeTests(unittest.TestCase):
         self.assertTrue(self.widget.isVisible())
         self.assertIs(self.widget.controller,self.tab)
 
+    def test_actual_controller_collapse(self):
+        self.open_widget()
+        before=self.collect.call_count
+        self.widget.set_collapsed(True);self.pump()
+        self.tab.mark_dirty();self.pump()
+        self.assertEqual(self.collect.call_count,before)
+        self.assertFalse(self.tab._widget_active)
+        self.widget.set_collapsed(False);self.pump()
+        self.assertEqual(self.collect.call_count,before+1)
+        self.assertIn("court:hearing-synthetic",self.widget._items)
+
     def test_lazy_shared_widget_no_hidden_poll_and_separate_storage(self):
         self.assertIsNone(self.tab.store)
         self.assertFalse((self.path.parent/MARKER).exists())
