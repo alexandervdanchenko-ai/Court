@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "CourtMonitor"
 include(":core")
 include(":app")
+include(":personal")
