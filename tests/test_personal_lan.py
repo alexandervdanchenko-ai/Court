@@ -1,0 +1,112 @@
+"""Synthetic no-socket personal LAN protocol tests."""
+import base64
+import hashlib
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import contextmanager, closing
+from pathlib import Path
+from urllib.parse import parse_qs,urlsplit
+from courtmon import personal_lan as L
+from courtmon.personal_mobile import decrypt_snapshot
+
+NOW=1_800_000_000
+
+
+class PersonalLanTests(unittest.TestCase):
+    def setUp(self):
+        self.now=NOW
+        self.binding="fixture-account"
+        self.reads=0
+        self.entered=0
+        @contextmanager
+        def guard():
+            self.entered+=1
+            try:yield (self.binding,self.now+3600,self.now+3600)
+            finally:self.entered-=1
+        def provider(node,upload):
+            self.reads+=1
+            self.assertEqual(self.entered,1)
+            return {"generated":NOW-3601,"cases":[{"number":"A-1","court_name":"Test","instance":"First",
+                              "next_hearing":"2027-01-15","client":"PRIVATE_MARK",
+                              "path":"PRIVATE_PATH"}],"extra":"PRIVATE_EXTRA"}
+        self.server=L.PersonalLanServer(None,guard,host="192.168.10.2",now=lambda:self.now,
+                                       snapshot_provider=provider)
+        # No socket/server listener; exercise same boundary as the TLS handler.
+        self.server._http=object()
+        self.server._binding=self.binding
+        self.server._origin="https://192.168.10.2:8799"
+        self.server._pin="a"*64
+        self.server._node="p-fixture"
+
+    def invite(self):
+        return {k:v[0] for k,v in parse_qs(urlsplit(self.server.issue_qr().code).query).items()}
+
+    def call(self,method,path,device,token):
+        responses=[]
+        self.server._dispatch(method,path,device,"Bearer "+token,
+                              lambda status,body:responses.append((status,json.loads(body))))
+        self.assertEqual(len(responses),1)
+        return responses[0]
+
+    def claim(self,qr):
+        status,body=self.call("POST","/api/personal/pair",qr["d"],qr["t"])
+        self.assertEqual(status,200)
+        return body["token"]
+
+    def read(self,qr,token):
+        return self.call("GET","/api/personal/snapshot?node_id="+qr["n"]+"&after=0",qr["d"],token)
+
+    def test_one_use_invite_device_scope_encryption_and_revocation(self):
+        a,b=self.invite(),self.invite()
+        self.assertNotEqual(a["d"],b["d"]);self.assertNotEqual(a["k"],b["k"])
+        self.assertEqual(self.read(a,a["t"])[0],403)
+        token=self.claim(a)
+        self.assertEqual(self.call("POST","/api/personal/pair",a["d"],a["t"])[0],403)
+        self.assertEqual(self.read(b,token)[0],403)
+        self.assertEqual(self.call("POST","/commands",a["d"],token)[0],404)
+        self.assertEqual(self.reads,0)
+        status,env=self.read(a,token)
+        self.assertEqual(status,200)
+        row=env["items"][0]
+        self.assertEqual(row["server_seq"],1)
+        blob=base64.b64decode(row["blob_b64"])
+        self.assertEqual(row["sha256"],hashlib.sha256(blob).hexdigest())
+        key=base64.urlsafe_b64decode(a["k"]+"=")
+        snap=decrypt_snapshot(key,a["n"],row["upload_id"],blob)
+        self.assertEqual(snap["generated"],NOW-3601)
+        self.assertEqual(set(snap["cases"][0]),{"number","court_name","instance","next_hearing"})
+        self.assertNotIn("PRIVATE",json.dumps(snap))
+        self.assertEqual(self.read(a,token)[1]["items"][0]["server_seq"],2)
+        self.server.revoke(a["d"])
+        self.assertEqual(self.read(a,token)[0],403)
+
+    def test_expired_invite_and_account_switch(self):
+        a=self.invite()
+        self.now+=L.INVITE_SECONDS
+        self.assertEqual(self.call("POST","/api/personal/pair",a["d"],a["t"])[0],403)
+        b=self.invite();token=self.claim(b)
+        self.binding="other-account"
+        self.assertEqual(self.read(b,token)[0],403)
+        self.assertEqual(self.reads,0)
+
+    def test_private_ip_admission(self):
+        for bad in ("127.0.0.1","0.0.0.0","8.8.8.8","172.32.0.1","192.168.00.1","::1","router.local"):
+            with self.subTest(bad=bad),self.assertRaises(L.LanError):
+                L.PersonalLanServer(None,None,host=bad)
+        for good in ("10.0.0.1","172.31.0.1","192.168.1.1"):
+            self.assertTrue(L.private_ipv4(good))
+
+    def test_default_provider_selects_only_four_fields_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"synthetic.db"
+            with closing(sqlite3.connect(p)) as c,c:
+                c.executescript("CREATE TABLE courts(id INTEGER,name TEXT); INSERT INTO courts VALUES(1,'Test');"
+                    "CREATE TABLE cases(id INTEGER,number TEXT,court_id INTEGER,instance TEXT,next_hearing TEXT,secret TEXT);"
+                    "INSERT INTO cases VALUES(1,'A',1,'First','2027-01-15','SECRET');")
+            before=p.read_bytes()
+            self.server.db_path=p
+            self.assertEqual(self.server._snapshot("node","upload"),{"cases":[
+                {"number":"A","court_name":"Test","instance":"First","next_hearing":"2027-01-15"}]})
+            self.assertEqual(p.read_bytes(),before)

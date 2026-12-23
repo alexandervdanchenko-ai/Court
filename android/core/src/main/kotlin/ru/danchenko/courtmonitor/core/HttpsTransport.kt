@@ -3,17 +3,18 @@ package ru.danchenko.courtmonitor.core
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Proxy
 import javax.net.ssl.HttpsURLConnection
 
 /** HTTPS без внешних HTTP-зависимостей. Redirect, cache, implicit gzip и неограниченное чтение запрещены. */
-class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?) : HttpTransport {
+class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?, private val direct:Boolean=false) : HttpTransport {
     override fun execute(request: HttpRequest, maxResponseBytes: Int): HttpResponse {
         if (maxResponseBytes < 0 || request.url.scheme != "https" || request.url.host.isNullOrEmpty() ||
             request.url.userInfo != null || request.url.fragment != null || request.method !in setOf("GET", "POST")
         ) throw ChannelException(ChannelErrorKind.NETWORK)
 
         val connection = try {
-            request.url.toURL().openConnection() as? HttpsURLConnection
+            (if(direct)request.url.toURL().openConnection(Proxy.NO_PROXY) else request.url.toURL().openConnection()) as? HttpsURLConnection
                 ?: throw ChannelException(ChannelErrorKind.NETWORK)
         } catch (error: ChannelException) {
             throw error
@@ -114,5 +115,7 @@ class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?
         fun relay(): HttpsTransport = HttpsTransport(null)
 
         fun wifi(pinnedSpki: String): HttpsTransport = HttpsTransport(PinnedWifiTls.config(pinnedSpki))
+
+        fun personalLan(pinnedSpki: String): HttpsTransport = HttpsTransport(PinnedWifiTls.config(pinnedSpki),direct=true)
     }
 }

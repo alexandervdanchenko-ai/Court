@@ -149,4 +149,60 @@ class PersonalReaderTest {
         assertEquals(code,s.load()!!.code)
         s.disconnect();assertNull(s.load())
     }
+
+    private fun lanCode(host:String="192.168.10.2",port:Int=8799):String =
+        code.replace("v=3","v=4").replace(Regex("r=[^&]+"),
+            "r="+java.net.URLEncoder.encode("https://$host:$port","UTF-8"))
+            .replace("ps1_","pq1_")+"&fp="+"a".repeat(64)
+
+    @Test fun personalLanRequiresPrivateNumericOriginAndPin() {
+        val p=PersonalReaderPair.parse(lanCode(),"")
+        assertTrue(p.isLan)
+        assertEquals("192.168.10.2",p.origin.host)
+        assertEquals(8799,p.origin.port)
+        for(host in listOf("127.0.0.1","8.8.8.8","172.32.0.1","router.local","192.168.01.1"))
+            denied(PersonalReadKind.INVALID_PAIR){PersonalReaderPair.parse(lanCode(host),"")}
+        denied(PersonalReadKind.INVALID_PAIR){PersonalReaderPair.parse(lanCode().substringBefore("&fp="),"")}
+        denied(PersonalReadKind.INVALID_PAIR){PersonalReaderPair.parse(lanCode()+"&fp="+"b".repeat(64),"")}
+    }
+
+    @Test fun oneTimeLanClaimThenReadAndStoreRotatedToken() {
+        val p=PersonalReaderPair.parse(lanCode(),"")
+        val claim="pl1_"+"A".repeat(43)
+        val shortAccess=JsonObject((envelope["access"] as JsonObject).toMutableMap().apply {
+            put("access_until",JsonPrimitive(now+60))
+        })
+        val shortEnvelope=JsonObject(envelope.toMutableMap().apply{put("access",shortAccess)})
+        var calls=0
+        val transport=object:HttpTransport {
+            override fun execute(r:HttpRequest,maxResponseBytes:Int):HttpResponse {
+                calls++
+                assertEquals("192.168.10.2",r.url.host)
+                val response=if(calls==1){
+                    assertEquals("POST",r.method);assertEquals("/api/personal/pair",r.url.path)
+                    assertTrue(r.headers["Authorization"]!!.startsWith("Bearer pq1_"))
+                    assertEquals(1024,maxResponseBytes)
+                    ("{\"token\":\"$claim\"}").toByteArray()
+                }else{
+                    assertEquals("GET",r.method);assertEquals("/api/personal/snapshot",r.url.path)
+                    assertEquals("Bearer $claim",r.headers["Authorization"])
+                    raw(shortEnvelope)
+                }
+                return HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),response)
+            }
+        }
+        val result=PersonalReaderProtocol.fetch(p,null,transport,now)
+        assertTrue(result.localOnly)
+        assertEquals("SYN_CASE",result.snapshot!!.cases[0].number)
+        val persisted=result.pairingCode!!
+        assertFalse(persisted.contains("pq1_"))
+        assertFalse(result.toString().contains(claim))
+        val reader=PersonalReaderPair.parse(persisted,"")
+        val refreshed=PersonalReaderProtocol.fetch(reader,result.cursor,transport,now)
+        assertNull(refreshed.pairingCode)
+        assertEquals(3,calls)
+        denied(PersonalReadKind.INVALID_RESPONSE){
+            PersonalReaderProtocol.decode(raw(),reader,null,now)
+        }
+    }
 }
