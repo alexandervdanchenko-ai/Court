@@ -1370,7 +1370,6 @@ class CasesTab(QWidget):
             QMessageBox.warning(self, "Поиск по документам", str(ex))
 
     def _install_docsearch(self):
-        import threading
         from PySide6.QtCore import QEventLoop, QTimer
         from PySide6.QtWidgets import QProgressDialog
         from . import docsearch
@@ -2486,7 +2485,8 @@ class MainWindow(QMainWindow):
                 self._remote_sig.done.emit(updater.latest(token), "")
             except Exception as ex:  # noqa
                 self._remote_sig.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Проверка обновлений")
 
     # ---------- автоматическое обновление ----------
     def _auto_update(self, info):
@@ -2510,7 +2510,8 @@ class MainWindow(QMainWindow):
                 self._upd_sig.done.emit(updater.download(info, token), "")
             except Exception as ex:  # noqa
                 self._upd_sig.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        from . import ui_jobs
+        ui_jobs.start(work, name="Загрузка обновления")
 
     def _auto_downloaded(self, info, path, err):
         from . import updater
@@ -2676,30 +2677,123 @@ class MainWindow(QMainWindow):
             self._hard_exit = True
             self.quit_app()
 
-    def quit_app(self):
-        if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
-            return
+    def _quit_ready(self):
+        try:
+            if not self.svc.quit_preflight_drained():
+                return False
+            # Some modal workers (for example technical support) use QThread
+            # rather than ui_jobs. Never quit during their active operation.
+            from PySide6.QtCore import QThread
+            from PySide6.QtWidgets import QApplication
+            return not any(thread.isRunning() for window in QApplication.topLevelWidgets()
+                           for thread in window.findChildren(QThread))
+        except Exception:
+            return False
+
+    def _finish_quit(self):
         self._quit = True
-        # при передаче работы новой копии (обновление, перезапуск) туннель веб-версии не закрывается — адрес сохраняется
+        # The legacy handover keeps its existing Cloudflare address.
         self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
         self.svc.stop_bot()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
+
+    def _poll_quit_preflight(self):
+        dlg = getattr(self, "_quit_wait_dialog", None)
+        if dlg is None or not self._quit_ready():
+            return
+        self._quit_wait_timer.stop()
+        self._quit_wait_timer = None
+        self._quit_wait_dialog = None
+        dlg.accept()
+        dlg.deleteLater()
+        self._finish_quit()
+
+    def _cancel_quit_preflight(self):
+        dlg = getattr(self, "_quit_wait_dialog", None)
+        if dlg is None or self._quit:
+            return
+        self._quit_wait_timer.stop()
+        self._quit_wait_timer = None
+        self._quit_wait_dialog = None
+        self.svc.cancel_quit_preflight()
+        dlg.deleteLater()
+        self.statusBar().showMessage("Выход отменён. Мониторинг продолжает работу.")
+
+    def quit_app(self):
+        if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
+            return
+        if self._quit:
+            return
+        # Commercial maintenance has already verified the full drain;
+        # the legacy successor handshake retains its original exit semantics.
+        if getattr(self, "_commercial_switch_exiting", False) or getattr(self, "_hard_exit", False):
+            self._finish_quit()
+            return
+        dlg = getattr(self, "_quit_wait_dialog", None)
+        if dlg is not None:
+            dlg.raise_(); dlg.activateWindow()
+            return
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QDialogButtonBox, QMessageBox
+        try:
+            if not self.svc.begin_quit_preflight(keep_tunnel=False):
+                self.statusBar().showMessage("Завершите обслуживание программы и повторите выход.")
+                return
+            if self._quit_ready():
+                self._finish_quit()
+                return
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Подготовка к выходу")
+            dlg.setModal(True)
+            layout = QVBoxLayout(dlg)
+            notice = QLabel("Завершаются уже начатые операции. Новые задачи не запускаются. "
+                            "Чтобы не прерывать запись или отправку документов, программа выйдет, "
+                            "когда операции завершатся. Можно отменить выход и продолжить работу.")
+            notice.setWordWrap(True)
+            layout.addWidget(notice)
+            buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+            cancel = buttons.button(QDialogButtonBox.Cancel); cancel.setText("Отменить выход")
+            retry = buttons.addButton("Проверить снова", QDialogButtonBox.ActionRole)
+            layout.addWidget(buttons)
+            self._quit_wait_dialog = dlg
+            timer = self._quit_wait_timer = QTimer(dlg)
+            timer.setInterval(250)
+            timer.timeout.connect(self._poll_quit_preflight)
+            retry.clicked.connect(self._poll_quit_preflight)
+            buttons.rejected.connect(dlg.reject)
+            dlg.rejected.connect(self._cancel_quit_preflight)
+            from .ui_common import fit_to_screen
+            fit_to_screen(dlg, 520, 200)
+            dlg.show(); dlg.raise_(); dlg.activateWindow()
+            timer.start()
+        except Exception:
+            timer = getattr(self, "_quit_wait_timer", None)
+            if timer is not None:
+                timer.stop()
+            self._quit_wait_timer = None
+            self._quit_wait_dialog = None
+            if dlg is not None:
+                dlg.deleteLater()
+            self.svc.cancel_quit_preflight()
+            QMessageBox.information(self, "Выход", "Не удалось безопасно проверить завершение операций. Повторите позже.")
 
     def closeEvent(self, ev):
         if getattr(self, "_commercial_switch", None) is not None and not getattr(self, "_commercial_switch_exiting", False):
             ev.ignore()
             return
         self._save_window()
-        if not self._quit and setting(self.db, "close_to_tray") == "1":
+        if self._quit:
+            ev.accept()
+            return
+        if setting(self.db, "close_to_tray") == "1":
             ev.ignore(); self.hide()
             self._toast("Программа продолжает работать",
                         "Мониторинг и Telegram-бот работают в фоне. Выход — через значок в трее.")
             return
-        self.svc.stop_bot()
-        ev.accept()
-        from PySide6.QtWidgets import QApplication
-        QApplication.quit()
+        # The actual close is accepted only after the voluntary quit preflight.
+        ev.ignore()
+        self.quit_app()
 
     def open_case_from_journal(self, cid, what="card"):
         """Переход из журнала изменений к делу: карточка, строка реестра, движение, цепочка, сайт, папка."""

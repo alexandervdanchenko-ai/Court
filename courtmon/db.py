@@ -289,6 +289,7 @@ CREATE TABLE IF NOT EXISTS mos_lk (
     url TEXT,
     history TEXT,
     case_id INTEGER REFERENCES cases(id) ON DELETE SET NULL,
+    case_manual INTEGER NOT NULL DEFAULT 0,  -- явно подтверждённая пользователем связь
     first_seen TEXT,
     updated_at TEXT,
     UNIQUE(kind, ext_id)
@@ -706,6 +707,8 @@ class Database:
         if "case_manual" not in {r[1] for r in self.conn.execute("PRAGMA table_info(gas_appeals)")}:
             # обращение связано с делом пользователем вручную — автоматическая привязка его не меняет
             self.conn.execute("ALTER TABLE gas_appeals ADD COLUMN case_manual INTEGER NOT NULL DEFAULT 0")
+        if "case_manual" not in {r[1] for r in self.conn.execute("PRAGMA table_info(mos_lk)")}:
+            self.conn.execute("ALTER TABLE mos_lk ADD COLUMN case_manual INTEGER NOT NULL DEFAULT 0")
         for table in ("tg_users", "tg_invites"):     # доступ доверителей к боту: к каким делам (доверитель)
             if "client" not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN client TEXT")

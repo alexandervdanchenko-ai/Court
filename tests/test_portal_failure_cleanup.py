@@ -120,7 +120,7 @@ def test_gas_download_does_not_fetch_from_wrong_origin():
     tab, closed = _background(ch)
     tab.wait.return_value = False
     with patch.object(gas, "chrome", return_value=ch):
-        assert gas.download(None, "https://example.invalid", Path("unused.pdf")) is None
+        assert gas.download(None, "https://ej.sudrf.ru/api/appealsHistory/getFile?fileId=2", Path("unused.pdf")) is None
     tab.eval.assert_not_called()
     assert closed == [True]
     ch.tab.assert_not_called()

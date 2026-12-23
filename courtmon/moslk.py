@@ -17,45 +17,49 @@ KINDS = {"doc": ("Мои документы", MG.LK_DOCS), "access": ("Мои х
 
 
 def _link_case(db, it):
-    """Дело реестра, к которому относится запись: по ссылке на карточку, по номеру дела (с учётом записи «02-4100/2026»
-    и «2-4100/2026»), по номеру из статуса («Приобщён к судебному делу № …», «Заведён первичный документ № М-…»)."""
-    from .chains import court_stem, numbers
-    url = (it.get("status_url") or "").split("?")[0]
-    if url:
-        r = db.conn.execute("SELECT id FROM cases WHERE url LIKE ?", (url + "%",)).fetchone()
-        if r:
-            return r["id"]
-    raw = " ".join(x or "" for x in (it.get("status_case"), it.get("case_number"), it.get("status")))
-    want = set()
-    for part in re.split(r"[∼~,;]| и ", raw):
-        want |= numbers(part)
-    want |= {re.sub(r"(?<!\d)0+(?=\d)", "", m.lower()) for m in re.findall(r"\b[МмMm][а-яa-z]?-\d+/\d{4}", raw)}
-    if not want:
-        return None
-    court = court_stem(it.get("court") or "")
-    hits = []
-    for c in db.cases():
-        cn = numbers(c["number"] or "") | numbers(c["fi_number"] or "")
-        mat = {re.sub(r"(?<!\d)0+(?=\d)", "", m.lower()) for m in re.findall(r"\b[МмMm][а-яa-z]?-\d+/\d{4}", c["number"] or "")}
-        if (cn | mat) & want:
-            hits.append(c)
-    same = [c for c in hits if not court or court_stem(c["court_name"] or "") == court]
-    hits = same or hits
-    return hits[0]["id"] if len(hits) == 1 or (hits and len({x["id"] for x in same}) == 1) else None
+    """Точное и однозначное совпадение официальной карточки либо суда, номера и лица."""
+    from .cabinet_links import mos_candidate
+    c = mos_candidate(db, it)
+    return c["id"] if c is not None else None
 
 
-def relink(db):
-    """Записи личного кабинета без дела — повторная привязка (например, после добавления дела в реестр)."""
+def _for_existing(db, row, proposed):
+    if row is not None and row["case_manual"]:
+        return row["case_id"] if row["case_id"] and db.case(row["case_id"]) is not None else None
+    if row is not None and row["case_id"] and proposed and proposed != row["case_id"]:
+        return None   # не переносим документы в другое дело при конфликте реквизитов
+    return proposed
+
+
+def relink(db, full=False, skip_ids=()):
+    """Записи без дела — повторная привязка. full проверяет также старые автоматические связи."""
     n = 0
-    for r in db.conn.execute("SELECT * FROM mos_lk WHERE case_id IS NULL").fetchall():
-        it = dict(r)
-        it["status_case"] = ""
-        cid = _link_case(db, it)
-        if cid:
+    q = "SELECT * FROM mos_lk WHERE COALESCE(case_manual, 0) = 0" + ("" if full else " AND case_id IS NULL")
+    skip = set(skip_ids)
+    for r in db.conn.execute(q).fetchall():
+        if r["id"] in skip:
+            continue
+        cid = _for_existing(db, r, _link_case(db, dict(r)))
+        if cid != r["case_id"]:
             db.conn.execute("UPDATE mos_lk SET case_id = ? WHERE id = ?", (cid, r["id"]))
             n += 1
     db.conn.commit()
     return n
+
+
+def link_manual(db, item_id, case_id):
+    """Подтверждённая пользователем связь с реестром не меняется очередным чтением кабинета."""
+    row = db.conn.execute("SELECT * FROM mos_lk WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        raise ValueError("Запись личного кабинета не найдена.")
+    if case_id is not None and db.case(case_id) is None:
+        raise ValueError("Выбранное дело не найдено.")
+    if case_id is None:
+        auto = _link_case(db, dict(row))
+        db.conn.execute("UPDATE mos_lk SET case_id = ?, case_manual = 0 WHERE id = ?", (auto, item_id))
+    else:
+        db.conn.execute("UPDATE mos_lk SET case_id = ?, case_manual = 1 WHERE id = ?", (case_id, item_id))
+    db.conn.commit()
 
 
 def _recent(filed, days=7):
@@ -69,12 +73,24 @@ def _recent(filed, days=7):
 def sync(db, kind, items):
     """Сохранение записей; возвращает изменения [(номер, case_id, текст)]. Первая загрузка — без уведомлений."""
     first = db.conn.execute("SELECT COUNT(*) FROM mos_lk WHERE kind = ?", (kind,)).fetchone()[0] == 0
+    if db.get_setting("mos_link_rules_v2_checked", "0") != "1":
+        relink(db, full=True)
+        db.set_setting("mos_link_rules_v2_checked", "1")
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     title = "Документ" if kind == "doc" else "Ходатайство об ознакомлении"
     changes = []
+    conflicts = set()
     for it in items:
         row = db.conn.execute("SELECT * FROM mos_lk WHERE kind = ? AND ext_id = ?", (kind, it["id"])).fetchone()
-        cid = _link_case(db, it) or (row["case_id"] if row else None)
+        evidence = dict(it)
+        if row is not None:
+            for k in ("court", "party", "case_number", "status_url"):
+                if not evidence.get(k):
+                    evidence[k] = row[k] or ""
+        proposed = None if row is not None and row["case_manual"] else _link_case(db, evidence)
+        cid = _for_existing(db, row, proposed)
+        if row is not None and row["case_id"] and cid is None:
+            conflicts.add(row["id"])
         label = f"{title} № {it['number']} ({it.get('court') or ''}{', дело № ' + (it.get('status_case') or it.get('case_number')) if (it.get('status_case') or it.get('case_number')) else ''})".replace("(, ", "(").replace(" ()", "")
         if row is None:
             hist = [[now, it["status"]]]
@@ -89,8 +105,8 @@ def sync(db, kind, items):
                 changes.append((it["number"], cid, f"{KIND}: новая запись — {label}: {it['status']}"))
         else:
             hist = json.loads(row["history"] or "[]")
-            fields = {"case_id": cid, "comment": it.get("comment", ""), "status_url": it.get("status_url", "") or row["status_url"],
-                      "case_number": it.get("case_number", "") or row["case_number"]}
+            fields = {"case_id": cid, "comment": it.get("comment", ""), "status_url": evidence.get("status_url", ""),
+                      "case_number": evidence.get("case_number", ""), "court": evidence.get("court", ""), "party": evidence.get("party", "")}
             if row["status"] != it["status"]:
                 hist.append([now, it["status"]])
                 fields.update(status=it["status"], history=json.dumps(hist, ensure_ascii=False), updated_at=now)
@@ -98,7 +114,7 @@ def sync(db, kind, items):
             db.conn.execute(f"UPDATE mos_lk SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?",
                             (*fields.values(), row["id"]))
     db.conn.commit()
-    relink(db)
+    relink(db, skip_ids=conflicts)
     for number, cid, text in changes:
         r = db.conn.execute("SELECT id FROM mos_lk WHERE kind = ? AND number = ?", (kind, number)).fetchone()
         db.conn.execute("INSERT INTO mos_lk_log(item_id, detected_at, text) VALUES (?,?,?)", (r["id"] if r else None, now, text))
@@ -263,13 +279,14 @@ def missing_cases(db):
     """Дела, к которым приобщены поданные документы (ссылки на карточки из «Мои документы»), которых нет в реестре:
     [{url, client, number, court}] — без повторов."""
     from .batch import case_key
+    from .cabinet_links import mos_card_key
     known = {case_key(c["url"]) for c in db.cases() if c["url"]}
     out, seen = [], set()
     for r in db.conn.execute("SELECT * FROM mos_lk WHERE kind = 'doc' AND COALESCE(status_url, '') != '' "
                              "ORDER BY filed DESC").fetchall():
         url = r["status_url"].split("?")[0]
         key = case_key(url)
-        if r["case_id"] or key in known or key in seen or not MG.is_card_url(url) or db.is_deleted(url):
+        if r["case_id"] or key in known or key in seen or not mos_card_key(url) or db.is_deleted(url):
             continue
         seen.add(key)
         import re
@@ -292,6 +309,7 @@ def primary_to_add(db):
     пользователем из реестра (на любом компьютере — список удалённых синхронизируется), и давние записи, дочитанные
     с дальних страниц списка: материал ставится в мониторинг, только если документ подан не ранее PRIMARY_DAYS дней назад."""
     from .batch import case_key
+    from .cabinet_links import mos_card_key
     known = {case_key(c["url"]) for c in db.cases() if c["url"]}
     try:
         done = set(json.loads(db.get_setting("mos_lk_autoadded", "[]") or "[]"))
@@ -300,11 +318,11 @@ def primary_to_add(db):
     out, seen = [], set()
     for r in db.conn.execute("SELECT * FROM mos_lk WHERE kind = 'doc' AND COALESCE(status_url, '') != '' "
                              "ORDER BY filed DESC").fetchall():
-        if not PRIMARY_RE.search(r["status"] or ""):
+        if r["case_manual"] or not PRIMARY_RE.search(r["status"] or ""):
             continue
         url = r["status_url"].split("?")[0]
         key = case_key(url)
-        if key in known or key in seen or key in done or not MG.is_card_url(url):
+        if key in known or key in seen or key in done or not mos_card_key(url):
             continue
         if db.is_deleted(url) or not _recent(r["filed"], PRIMARY_DAYS):
             continue
@@ -322,6 +340,7 @@ def auto_add_primary(db, add=None):
     if not items:
         return []
     from .batch import add_many, case_key
+    from .cabinet_links import mos_card_key, case_numbers
     add = add or add_many
     res = add(db, [{"url": x["url"], "client": x["client"], "status": ""} for x in items],
               {"status": "", "client": "", "monitored": True})
@@ -332,8 +351,16 @@ def auto_add_primary(db, add=None):
     changes = []
     for x, r in zip(items, res):
         cid = r[4] if r else None
-        if not cid:
-            continue                                    # не удалось добавить (сайт недоступен) — повтор при следующем чтении
+        card = db.case(cid) if cid else None
+        if card is None or mos_card_key(card["url"]) != mos_card_key(x["url"]):
+            continue  # не удалось подтвердить именно ссылку из кабинета
+        wanted = case_numbers(x["number"])
+        if wanted and not wanted <= case_numbers(card["number"]):
+            continue
+        # Пока шло добавление дела, пользователь мог подтвердить связь с иной записью.
+        existing = db.conn.execute("SELECT case_manual FROM mos_lk WHERE id = ?", (x["lk_id"],)).fetchone()
+        if existing is None or existing["case_manual"]:
+            continue
         done.add(case_key(x["url"]))
         db.conn.execute("UPDATE mos_lk SET case_id = ? WHERE id = ?", (cid, x["lk_id"]))
         text = (f"{KIND}: по поданному документу № {x['doc']} заведён первичный документ № {x['number']} "

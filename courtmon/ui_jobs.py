@@ -1,7 +1,7 @@
 """Track detached UI workers until their queued GUI callbacks are delivered."""
 import threading
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
 
 from . import license as LIC
 
@@ -28,8 +28,10 @@ def busy():
 
 
 def start(target, *, paid=False, denied=None, name=None):
-    """Call from GUI thread. Personal edition retains existing behavior."""
-    if not LIC.COMMERCIAL_BUILD:
+    """Call from GUI thread. Both editions track active local UI work for safe exit."""
+    commercial = LIC.COMMERCIAL_BUILD
+    if not commercial and QCoreApplication.instance() is None:
+        # Keep the original non-GUI fallback (no queued Qt dispatcher exists).
         t = threading.Thread(target=target, daemon=True, name=name)
         t.start()
         return t
@@ -39,7 +41,7 @@ def start(target, *, paid=False, denied=None, name=None):
     def work():
         db = None
         try:
-            if paid:
+            if paid and commercial:
                 from .db import Database
                 from .paths import db_path
                 try:

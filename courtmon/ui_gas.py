@@ -237,7 +237,15 @@ class GasTab(QWidget):
         from .ui_pick import pick_case
 
         def picked(cid):
-            gas.link_manual(self.db, a["id"], cid)
+            fresh = self.db.conn.execute("SELECT * FROM gas_appeals WHERE id = ?", (a["id"],)).fetchone()
+            if fresh is None or any(fresh[k] != a[k] for k in ("court", "region", "case_number", "process_id")):
+                QMessageBox.warning(self, "Обращение изменилось", "Обновите список и подтвердите связь заново.")
+                return
+            try:
+                gas.link_manual(self.db, a["id"], cid)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Не удалось связать", str(exc))
+                return
             try:
                 self._after_link()
             except RuntimeError:
@@ -245,7 +253,7 @@ class GasTab(QWidget):
         pick_case(self.db, self, "Связать обращение с делом",
                   f"Обращение № {a['number']} от {a['reg_date']} ({a['court']}); номер дела в обращении: "
                   f"{a['case_number'] or 'не указан'}. Выберите дело реестра:",
-                  (a["case_number"] or "").split("~")[0].strip(), on_pick=picked)
+                  (a["case_number"] or "").split("~")[0].strip(), on_pick=picked, require_explicit=True)
 
     def _unlink(self, appeal_id):
         gas.link_manual(self.db, appeal_id, None)

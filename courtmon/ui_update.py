@@ -1,11 +1,9 @@
 """Окно обновления программы."""
-import threading
-
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton,
                                QTextEdit, QVBoxLayout)
 
-from . import __version__, updater
+from . import __version__, updater, ui_jobs
 
 
 class _Loader(QObject):
@@ -19,7 +17,7 @@ class _Loader(QObject):
                 self.done.emit(path, "")
             except Exception as ex:  # noqa
                 self.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+        ui_jobs.start(work, name="Загрузка обновления")
 
 
 class _Installer(QObject):
@@ -49,7 +47,7 @@ def install_async(path, on_done, launch=False):
             inst.done.emit(str(ex) or "ошибка установки")
         except Exception as ex:  # noqa - любая иная ошибка: установка цела, окно сообщает и продолжает работу
             inst.done.emit(f"{type(ex).__name__}: {ex}")
-    threading.Thread(target=work, daemon=True, name="Установка обновления").start()
+    ui_jobs.start(work, name="Установка обновления")
     return inst
 
 

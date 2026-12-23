@@ -772,10 +772,38 @@ def fetch_appeals(db=None, pages=10, period_list=None, cfg=None, status=None):
     return out, ("; ".join(problems) or None)
 
 
+def receipt_url(url):
+    """Только подтверждённый разметкой истории ГАС endpoint получения приложенного файла.
+    Не открываем произвольные адреса в авторизованной вкладке и не следуем перенаправлениям.
+    """
+    from urllib.parse import parse_qs, urljoin, urlsplit
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        # Не допускаем браузерной неоднозначности с обратной косой чертой и управляющими символами.
+        if "\\" in url or any(ord(c) < 32 or ord(c) == 127 for c in url):
+            return None
+        full = urljoin(EJ + "/", url)
+        p = urlsplit(full)
+        values = parse_qs(p.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return None
+    if (p.scheme != "https" or p.netloc.lower() != "ej.sudrf.ru" or p.fragment
+            or p.path != "/api/appealsHistory/getFile" or set(values) != {"fileId"}
+            or len(values["fileId"]) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", values["fileId"][0])):
+        return None
+    return full
+
+
 def download(db, url, target: Path):
-    """Скачивание файла из истории обращения в открытом сеансе (через браузер)."""
+    """Файл истории из того же официального origin; неизвестный формат ссылки — только ручное открытие."""
+    url = receipt_url(url)
+    if url is None:
+        return None
     ch = chrome(db)
-    js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
+    js = ("(async () => { const u = new URL(%s); if (u.origin !== location.origin) return {error:'origin'};"
+          " let r; try { r = await fetch(u.href, {credentials: 'same-origin', mode: 'same-origin', redirect: 'error'}); } catch (e) { return {error:'fetch'}; }"
+          " if (!r.ok || r.redirected || new URL(r.url).origin !== location.origin) return {error: r.status};"
           " const cd = r.headers.get('content-disposition') || ''; const b = new Uint8Array(await r.arrayBuffer());"
           " let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
           " return {data: btoa(s), cd: cd, type: r.headers.get('content-type') || ''}; })()") % json.dumps(url)
@@ -804,53 +832,19 @@ def download(db, url, target: Path):
 
 
 # ---------- сохранение и изменения ----------
-NUM_RE = re.compile(r"\b\d{1,2}[а-яa-z]{0,3}-\d{1,6}/\d{4}\b|\b[мm]-\d{1,6}/\d{4}\b", re.I)
-UID_RE = re.compile(r"\b\d{2}[A-ZА-Я]{2}\d{4}-\d{2}-\d{4}-\d{6}-\d{2}\b", re.I)
-
-
-def _texts(a):
-    """Номер дела из обращения и номера / УИД из истории рассмотрения (суд часто указывает присвоенный номер)."""
-    out = [a.get("case_number") or ""]
-    hist = a.get("history") or []
-    if isinstance(hist, str):
-        try:
-            hist = json.loads(hist)
-        except ValueError:
-            hist = []
-    for h in hist if isinstance(hist, list) else []:
-        if isinstance(h, dict):
-            out.append(h.get("comment") or "")
-            out += [f.get("name") or "" for f in h.get("files", []) if isinstance(f, dict)]
-    return out
-
-
 def _link_case(db, a):
-    """Дело реестра, к которому относится обращение: по номеру дела (в том числе номеру материала «М-…» и номеру
-    дела первой инстанции), по номерам и УИД из истории рассмотрения; при нескольких совпадениях — дело того же суда."""
-    from .chains import court_stem, numbers
-    a = dict(a)
-    texts = _texts(a)
-    nums = set()
-    for t in texts:
-        nums |= numbers(t) if t else set()
-        nums |= {x.lower() for x in NUM_RE.findall(t or "")}
-    uids = {u.upper() for t in texts for u in UID_RE.findall(t or "")}
-    raw = (a.get("case_number") or "").strip().lower()
-    if not nums and not raw and not uids:
+    """Только однозначная связь по официальным реквизитам, никогда первый совпавший номер."""
+    from .cabinet_links import gas_candidate
+    return gas_candidate(db, a)
+
+
+def _for_existing(db, row, proposed):
+    """Новая неоднозначность/противоречие не переводит старую запись в другое дело молча."""
+    if row is not None and row["case_manual"]:
+        return db.case(row["case_id"]) if row["case_id"] else None
+    if row is not None and row["case_id"] and proposed is not None and proposed["id"] != row["case_id"]:
         return None
-    best = None
-    for c in db.cases():
-        cn = numbers(c["number"] or "") | {x.lower() for x in NUM_RE.findall(c["number"] or "")}
-        hit = (nums and (cn & nums or numbers(c["fi_number"] or "") & nums)) or \
-              (raw and raw == (c["number"] or "").split("~")[0].strip().lower()) or \
-              (uids and (c["uid"] or "").upper() in uids)
-        if not hit:
-            continue
-        same_court = court_stem(c["court_name"] or "") == court_stem(a.get("court") or "")
-        if same_court:
-            return c
-        best = best or c
-    return best
+    return proposed
 
 
 def relink(db, full=False):
@@ -859,9 +853,10 @@ def relink(db, full=False):
     n = 0
     q = "SELECT * FROM gas_appeals WHERE COALESCE(case_manual, 0) = 0" + ("" if full else " AND case_id IS NULL")
     for r in db.conn.execute(q).fetchall():
-        c = _link_case(db, r)
-        if c and c["id"] != r["case_id"]:
-            db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (c["id"], r["id"]))
+        c = _for_existing(db, r, _link_case(db, r))
+        cid = c["id"] if c is not None else None
+        if cid != r["case_id"]:
+            db.conn.execute("UPDATE gas_appeals SET case_id = ? WHERE id = ?", (cid, r["id"]))
             n += 1
     db.conn.commit()
     return n
@@ -869,6 +864,10 @@ def relink(db, full=False):
 
 def link_manual(db, appeal_id, case_id):
     """Связать обращение с делом вручную (case_id=None — отвязать и вернуть автоматическую привязку)."""
+    if db.conn.execute("SELECT id FROM gas_appeals WHERE id = ?", (appeal_id,)).fetchone() is None:
+        raise ValueError("Обращение не найдено.")
+    if case_id is not None and db.case(case_id) is None:
+        raise ValueError("Выбранное дело не найдено.")
     if case_id is None:
         db.conn.execute("UPDATE gas_appeals SET case_id = NULL, case_manual = 0 WHERE id = ?", (appeal_id,))
         db.conn.commit()
@@ -890,7 +889,14 @@ def _mark_deadlines(db, c, a, log):
         return
     filed = DL.parse_date(a["date"])
     ms, _ = CH.members(db, c["id"])
+    from .cabinet_links import uid
+    own_uid = uid(c["uid"] or "")
+    own_link = c["chain_override"] or ""
     for m in ms:
+        # Не закрываем сроки предположительной цепочки по сходству фамилий/номеров.
+        if m["id"] != c["id"] and not ((own_uid and own_uid == uid(m["uid"] or ""))
+                or (own_link.startswith("LINK:") and own_link == m["chain_override"])):
+            continue
         for d in db.conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind = ? AND done = 0", (m["id"], kind)):
             base = DL.parse_date(d["base_date"])
             if filed and base and filed >= base:
@@ -904,15 +910,26 @@ def sync(db, appeals, download_files=True, quiet=False):
     """Сохраняет обращения; возвращает изменения [(номер обращения, case_id или None, текст)].
     quiet — загрузка архива: о ранее поданных обращениях не сообщается как о новых."""
     first = quiet or db.conn.execute("SELECT COUNT(*) FROM gas_appeals").fetchone()[0] == 0
+    # Единожды проверяем старые автоматические связи по строгим правилам, без скачивания файлов/сроков.
+    if db.get_setting("gas_link_rules_v2_checked", "0") != "1":
+        relink(db, full=True)
+        db.set_setting("gas_link_rules_v2_checked", "1")
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     changes = []
     for a in appeals:
         row = db.conn.execute("SELECT * FROM gas_appeals WHERE number = ?", (a["number"],)).fetchone()
-        if row is not None and row["case_manual"]:
-            cid = row["case_id"]                     # связано вручную
-        else:
-            c = _link_case(db, dict(a, history=a["history"] if a["history"] is not None else (row["history"] if row else None)))
-            cid = c["id"] if c else (row["case_id"] if row else None)
+        # Каждый цикл использует только текущее обращение. Вручную связанная строка
+        # раньше оставляла c от предыдущего обращения — риск записи квитанции в чужую папку.
+        evidence = dict(a)
+        if row is not None:
+            for field in ("court", "region", "case_number"):
+                if not evidence.get(field):
+                    evidence[field] = row[field] or ""
+            if evidence.get("history") is None:
+                evidence["history"] = row["history"]
+        proposed = None if row is not None and row["case_manual"] else _link_case(db, evidence)
+        c = _for_existing(db, row, proposed)
+        cid = c["id"] if c is not None else None
         hist = a["history"]
         if hist is None and row is not None:
             hist = json.loads(row["history"] or "[]")
@@ -936,10 +953,10 @@ def sync(db, appeals, download_files=True, quiet=False):
                                 + (f". {comment}" if comment else "")))
             elif new_items and old_hist:
                 changes.append((a["number"], cid, f"{label}: " + "; ".join(h["status"] for h in new_items)))
-            db.conn.execute("UPDATE gas_appeals SET status = ?, history = ?, case_id = COALESCE(?, case_id), court = ?, "
+            db.conn.execute("UPDATE gas_appeals SET status = ?, history = ?, case_id = ?, court = ?, "
                             "region = ?, case_number = ?, kind = ?, updated_at = ? WHERE id = ?",
-                            (a["status"], json.dumps(hist, ensure_ascii=False), cid, a["court"], a["region"],
-                             a["case_number"], a["kind"], now if (row["status"] != a["status"] or new_items) else row["updated_at"],
+                            (a["status"], json.dumps(hist, ensure_ascii=False), cid, evidence["court"], evidence["region"],
+                             evidence["case_number"], a["kind"], now if (row["status"] != a["status"] or new_items) else row["updated_at"],
                              row["id"]))
         db.conn.commit()
         if c is not None:
@@ -974,9 +991,11 @@ def _save_files(db, a, c, items):
         folder = files_dir() / safe_name(a["number"])
     for h in items:
         for f in h.get("files", []):
-            if not re.match(r"Квитанция|Протокол проверки", f["name"]):
+            if not isinstance(f, dict) or not isinstance(f.get("name"), str) or not re.match(r"Квитанция|Протокол проверки", f["name"]):
                 continue
-            url = f["url"] if f["url"].startswith("http") else EJ + f["url"]
+            url = receipt_url(f.get("url"))
+            if not url:
+                continue  # неподтверждённая ссылка остаётся доступной пользователю в истории
             name = safe_name(f"{a['date'][:10]} {a['number']} {f['name']}")[:150]
             try:
                 download(db, url, folder / name)

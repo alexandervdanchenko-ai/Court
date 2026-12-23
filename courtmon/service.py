@@ -131,6 +131,8 @@ class TaskPool:
         self.report = report or (lambda text, kind="": None)
         self._cv = threading.Condition()
         self._queue = collections.deque()
+        self._parked = collections.deque()  # queued work held during reversible quit preflight
+        self._parked_at = None
         self._keys = {}          # ключ -> задача (в очереди или выполняется; зависшая с restart - уже не здесь)
         self._running = []       # выполняющиеся задачи, включая зависшие
         self._threads = 0        # живые потоки исполнителя
@@ -138,6 +140,7 @@ class TaskPool:
         self._stuck = 0          # из них заняты зависшими задачами
         self._last_watch = None
         self._closing = False
+        self._suspended = False  # maintenance drains admitted work, then retires workers
 
     # --- постановка ---
     def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None):  # noqa: C901
@@ -145,7 +148,7 @@ class TaskPool:
         self.watchdog()
         name = name or key
         with self._cv:
-            if self._closing or key in self._keys:
+            if self._closing or self._suspended or key in self._keys:
                 return False
             full = len(self._queue) >= self.queue_max
             if not full:
@@ -174,7 +177,7 @@ class TaskPool:
         while True:
             with self._cv:
                 while not self._queue:
-                    if self._closing:
+                    if self._closing or self._suspended:
                         self._threads -= 1
                         self._cv.notify_all()
                         return
@@ -183,6 +186,7 @@ class TaskPool:
                     self._idle -= 1
                     if not self._queue and not woke:
                         self._threads -= 1
+                        self._cv.notify_all()
                         return
                 t = self._queue.popleft()
                 now = self.clock()
@@ -222,7 +226,8 @@ class TaskPool:
                     if self._keys.get(t.key) is t:
                         del self._keys[t.key]
                     hung, spent = t.hung, self.clock() - t.started
-                    leave = self._threads - self._stuck > self.workers or self._closing   # был заменён / закрытие
+                    leave = (self._threads - self._stuck > self.workers or self._closing
+                             or (self._suspended and not self._queue))  # замена / закрытие / обслуживание
                     if leave:
                         self._threads -= 1
                         self._cv.notify_all()
@@ -259,26 +264,80 @@ class TaskPool:
             self.report(f"Фоновые задачи ({self.name}): после задачи «{t.name}» осталось подключений к базе с "
                         f"незавершённой транзакцией: {left}", "error")
 
-    def shutdown(self, timeout=5.0):
-        """Остановка исполнителя: очередь сбрасывается, новые задачи не принимаются, ожидание завершения потоков
-        (выполняющиеся задачи не прерываются). True - все потоки завершились. Для тестов и выхода из программы."""
+    def suspend(self, park_queued=False):
+        """Reject new work and retire idle workers.
+
+        Maintenance drains admitted work. Voluntary quit preflight parks
+        never-started tasks so cancellation of exit can restore them intact.
+        """
+        with self._cv:
+            if not self._closing:
+                self._suspended = True
+                if park_queued and self._queue:
+                    self._parked.extend(self._queue)
+                    self._queue.clear()
+                    if self._parked_at is None:
+                        self._parked_at = self.clock()
+                self._cv.notify_all()
+
+    def resume(self):
+        """Reuse the same executor; workers are created on demand again."""
+        with self._cv:
+            if self._closing:
+                return False
+            self._suspended = False
+            now = self.clock()
+            if self._parked:
+                paused = max(0.0, now - self._parked_at)
+                for t in self._parked:
+                    t.submitted += paused
+                self._queue.extend(self._parked)
+                self._parked.clear()
+                self._parked_at = None
+            self._last_watch = now  # this was an intentional pause, not computer sleep
+            self._spawn_locked()
+            self._cv.notify_all()
+            return True
+
+    def request_shutdown(self, cancel_running=False):
+        """Close admission and wake all workers before waiting on any pool."""
         with self._cv:
             self._closing = True
-            for t in self._queue:
+            for t in list(self._queue) + list(self._parked):
+                t.cancel.set()
                 if self._keys.get(t.key) is t:
                     del self._keys[t.key]
             self._queue.clear()
+            self._parked.clear()
+            self._parked_at = None
+            if cancel_running:
+                for t in self._running:
+                    t.cancel.set()  # cooperative only, never interrupt a Python thread
             self._cv.notify_all()
-            end = time.monotonic() + timeout
-            while self._threads and time.monotonic() < end:
-                self._cv.wait(0.05)
+
+    def wait_closed(self, timeout=5.0):
+        with self._cv:
+            end = time.monotonic() + max(0.0, timeout)
+            while self._threads:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cv.wait(min(remaining, 0.05))
             return self._threads == 0
+
+    def shutdown(self, timeout=5.0):
+        """Остановка исполнителя: очередь сбрасывается, выполняющиеся задачи не прерываются.
+        True - все потоки завершились. Для тестов и выхода из программы."""
+        self.request_shutdown()
+        return self.wait_closed(timeout)
 
     # --- сторож ---
     def watchdog(self):
         now = self.clock()
         hung, late = [], []
         with self._cv:
+            if self._closing:
+                return
             last, self._last_watch = self._last_watch, now
             if last is not None and now - last > SLEEP_GAP:      # сон компьютера: время сна не считается работой
                 shift = now - last - TICK_SECONDS
@@ -324,6 +383,7 @@ class TaskPool:
         with self._cv:
             return {"name": self.name, "threads": self._threads, "idle": self._idle, "stuck": self._stuck,
                     "queued": [t.name for t in self._queue],
+                    "parked": [t.name for t in self._parked],
                     "running": [t.name + (" (зависла)" if t.hung else "") for t in self._running]}
 
     def active(self, key):
@@ -380,6 +440,11 @@ class Service(QObject):
         self.bot = None
         self._license_draining = False
         self._maintenance_paused = False
+        self._shutdown_started = False
+        self._quit_cleanup_done = False
+        self._quit_preflight = False
+        self._quit_bot_threads = []
+        self._quit_bot_start_key = None
         self._retired_bot_threads = []
         self._flags = {}
         self._flags_lock = threading.Lock()
@@ -435,9 +500,7 @@ class Service(QObject):
             from PySide6.QtCore import QCoreApplication
             app = QCoreApplication.instance()
             if app is not None:
-                app.aboutToQuit.connect(self._sync_leave)
-                app.aboutToQuit.connect(self.wifi_stop)
-                app.aboutToQuit.connect(self.web_stop)
+                app.aboutToQuit.connect(self._on_application_quit)
         except Exception:  # noqa
             pass
         # веб-версия (телефон): запуск по настройкам через несколько секунд после старта программы
@@ -491,6 +554,8 @@ class Service(QObject):
 
     def wifi_apply(self, *, host=None, port=None, data_dir=None, advertiser_factory=None):
         """Применить явную настройку; ошибка не открывает другой канал и не меняет firewall."""
+        if self._shutdown_started or self._quit_preflight or self._maintenance_paused:
+            return self.wifi_status()
         from . import sync, wifi, wifi_snapshot
         if lic.is_blocked(self.db) or not wifi_snapshot.enabled(self.db) or not sync.enabled(self.db):
             self.wifi_stop()
@@ -586,6 +651,8 @@ class Service(QObject):
         return count
 
     def web_apply(self):
+        if self._shutdown_started or self._quit_preflight or self._maintenance_paused:
+            return self.web.status()
         if lic.COMMERCIAL_BUILD:
             self.web.stop(keep_tunnel=False)
             return self.web.status()
@@ -620,7 +687,7 @@ class Service(QObject):
 
     def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
-        if lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False):
+        if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
             return False
         pool, delay, limit, restart = TASK_LIMITS[kind or key]
         if lic.COMMERCIAL_BUILD and (kind or key) == "license":
@@ -664,11 +731,147 @@ class Service(QObject):
         for pool in self._pools.values():
             pool.watchdog()
 
-    def shutdown_tasks(self, timeout=5.0):
-        """Остановить исполнители и дождаться их потоков (тесты; выход из программы - потоки фоновые, не ждём)."""
+    def begin_quit_preflight(self, keep_tunnel=False):
+        """Reversible voluntary exit: park queued work; let active writes finish.
+
+        Call on the GUI thread before QApplication.quit(). A pending exit can
+        be canceled without losing queued tasks or creating a second scheduler.
+        """
+        if self._shutdown_started or self._maintenance_paused:
+            return False
+        if self._quit_preflight:
+            return True
+        self._quit_preflight = True
+        self._quit_resume_bot = self._bot_wanted or self.bot is not None
+        startup_pending = datetime.now() - self._started_at < timedelta(seconds=4)
+        self._quit_resume_wifi = bool(self._wifi and self._wifi.running) or (
+            startup_pending and self.db.get_setting("wifi_enabled", "0") == "1")
+        self._quit_resume_web = not lic.COMMERCIAL_BUILD and (
+            self.web.httpd is not None or (startup_pending and self.db.get_setting("web_enabled", "0") == "1"))
+        self._quit_previous_tunnel = getattr(self, "web_keep_tunnel", False)
+        self.web_keep_tunnel = bool(keep_tunnel)
+        bot_thread = getattr(self.bot, "thread", None)
+        if bot_thread is not None:
+            self._quit_bot_threads.append(bot_thread)
+        self._quit_preflight_gen = self._bot_gen
+        self._quit_bot_start_key = f"bot_start_{self._bot_gen}" if self._connecting else None
         self.timer.stop()
+        for pool in self._pools.values():
+            pool.suspend(park_queued=True)
+        for stop in (self.stop_bot, self.wifi_stop, self.web_stop):
+            try:
+                stop()
+            except Exception:
+                # The drain check below remains conservative; do not claim
+                # that a service stopped if stopping it failed.
+                pass
+        return True
+
+    def quit_preflight_drained(self):
+        if not self._quit_preflight:
+            return False
+        for pool in self._pools.values():
+            state = pool.stats()
+            if state["threads"] or state["running"] or state["queued"]:
+                return False
+        # Parked jobs are not running and can be discarded only when exit is
+        # confirmed. Live bot/request/UI workers still prevent voluntary exit.
+        if self.bot is not None or self._connecting or self._bot_wanted:
+            return False
+        self._quit_bot_threads = [t for t in self._quit_bot_threads if t.is_alive()]
+        self._retired_bot_threads = [t for t in self._retired_bot_threads if t.is_alive()]
+        if self._quit_bot_threads or self._retired_bot_threads or self.wifi_status()["running"]:
+            return False
+        if self.web.httpd is not None or any(t and t.is_alive() for t in
+                (self.web.tunnel._thread, self.web.tunnel._watch)):
+            return False
+        if any(t.name.startswith(("CourtMonitor-Wifi-Request", "Веб-версия"))
+               or t.name.endswith("(process_request_thread)")
+               for t in threading.enumerate()):
+            return False
+        from . import ui_jobs
+        return not ui_jobs.busy()
+
+    def cancel_quit_preflight(self):
+        """User chose to keep working; restore parked work and the same timer."""
+        if not self._quit_preflight or self._shutdown_started:
+            return
+        self._quit_preflight = False
+        for pool in self._pools.values():
+            pool.resume()
+        self.web_keep_tunnel = self._quit_previous_tunnel
+        self.timer.start(30_000)
+        if self._quit_resume_bot and not lic.is_blocked(self.db):
+            # Do not start a second Telegram poller before the previous
+            # stopping one exits. The existing 30s scheduler retries.
+            self._bot_wanted = True
+            self._last_attempt = datetime.now() - timedelta(minutes=5, seconds=1)
+        if self._quit_resume_wifi and not lic.is_blocked(self.db):
+            QTimer.singleShot(0, self.wifi_apply)
+        if self._quit_resume_web and not lic.is_blocked(self.db):
+            QTimer.singleShot(0, self.web_apply)
+
+    def _begin_task_shutdown(self, cancel_running=False):
+        self._shutdown_started = True
+        self.timer.stop()
+        for pool in self._pools.values():
+            pool.request_shutdown(cancel_running=cancel_running)
+
+    def _wait_task_shutdown(self, timeout):
+        # One total budget, not timeout × number of executors.
+        end = time.monotonic() + max(0.0, timeout)
+        stopped = True
+        for pool in self._pools.values():
+            if not pool.wait_closed(max(0.0, end - time.monotonic())):
+                stopped = False
+        return stopped
+
+    def shutdown_tasks(self, timeout=5.0):
+        """Explicit test/cleanup shutdown; permanently closes the executors."""
+        self._begin_task_shutdown()
         self.wifi_stop()
-        return all([pool.shutdown(timeout) for pool in self._pools.values()])
+        return self._wait_task_shutdown(timeout)
+
+    def _on_application_quit(self):
+        """Actual QApplication exit only — never the normal close-to-tray path."""
+        if self._quit_cleanup_done:
+            return
+        self._quit_cleanup_done = True
+        bot_thread = getattr(self.bot, "thread", None)
+        self._begin_task_shutdown(cancel_running=True)
+        for stop in (self.stop_bot, self.wifi_stop, self.web_stop):
+            try:
+                stop()
+            except Exception:
+                pass  # the remaining resources must still be released
+        # The GUI handover must not wait for a long/hung browser/network task.
+        # Idle workers are already awakened; give cooperative cancellation a
+        # single short budget. Daemon workers never get forcefully interrupted.
+        drained = self._wait_task_shutdown(0.5)
+        try:
+            from . import ui_jobs
+            drained = (drained and not ui_jobs.busy()
+                       and not (bot_thread and bot_thread.is_alive())
+                       and not any(t.is_alive() for t in self._quit_bot_threads + self._retired_bot_threads)
+                       and not any(t.name.startswith(("CourtMonitor-Wifi-Request", "Веб-версия"))
+                                   or t.name.endswith("(process_request_thread)")
+                                   for t in threading.enumerate()))
+        except Exception:
+            drained = False
+        if drained:
+            try:
+                self._sync_leave()
+            except Exception:
+                pass
+        else:
+            # System shutdown or a forced OS exit may bypass the voluntary
+            # preflight. Do not start a competing final sync or imply pending
+            # writes/submissions were completed. No worker is force-killed here.
+            try:
+                botmod.log("Выход: фоновые/UI-операции не завершены; результат записи или отправки не подтверждён. "
+                           "Последняя синхронизация не запускается. Проверьте незавершённые операции при следующем запуске.")
+            except Exception:
+                pass
 
     def task_status(self):
         """Состояние исполнителей (для диагностики): потоки, очередь, выполняющиеся и зависшие задачи."""
@@ -706,8 +909,14 @@ class Service(QObject):
         При отсутствии связи программа сама повторяет попытку каждые 5 минут.
         Каждый запуск получает номер «поколения»: если во время подключения бот остановили или запустили заново,
         устаревшее подключение само завершается — двух ботов одновременно быть не может."""
-        if lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False):
+        if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
             return False
+        self._quit_bot_threads = [t for t in self._quit_bot_threads if t.is_alive()]
+        previous = self._quit_bot_start_key
+        if self._quit_bot_threads or (previous and (self.urgent.active(previous) or self.urgent.is_hung(previous))):
+            self._bot_wanted = True   # let the existing scheduler retry after the previous bot exits
+            return False
+        self._quit_bot_start_key = None
         self.stop_bot()
         if lic.is_blocked(self.db):   # нет действующей подписки: бот не запускается
             self.status.emit("Бот остановлен: нет действующей подписки")
@@ -732,6 +941,11 @@ class Service(QObject):
         def work():
             bot = None
             try:
+                # A bot start parked before voluntary exit may have become
+                # stale while the user was waiting. Never reconnect that generation.
+                with self._bot_lock:
+                    if gen != self._bot_gen or not self._bot_wanted:
+                        return
                 bot = botmod.Bot(token, on_status=self.status.emit, proxy=proxy, api_base=base)
                 bot.start()
                 with self._bot_lock:
@@ -749,8 +963,12 @@ class Service(QObject):
                     if gen == self._bot_gen:
                         self._connecting = False
                 if bot is not None:      # подключение устарело (бот остановлен или перезапущен) — завершаем его
-                    if lic.COMMERCIAL_BUILD and bot.thread is not None:
-                        self._retired_bot_threads.append(bot.thread)
+                    if bot.thread is not None:
+                        if (self._quit_preflight or self._shutdown_started
+                                or gen <= getattr(self, "_quit_preflight_gen", -1)):
+                            self._quit_bot_threads.append(bot.thread)
+                        if lic.COMMERCIAL_BUILD:
+                            self._retired_bot_threads.append(bot.thread)
                     bot.stop()
 
         def hung():                      # подключение зависло: tick повторит запуск через 5 минут
@@ -1826,9 +2044,11 @@ class Service(QObject):
 
     def pause_for_maintenance(self):
         """Stop admitting new tasks; allow already executing operations to finish."""
-        if not lic.COMMERCIAL_BUILD or self._maintenance_paused:
+        if not lic.COMMERCIAL_BUILD or self._maintenance_paused or self._shutdown_started or self._quit_preflight:
             return False
         self._maintenance_paused = True
+        for pool in self._pools.values():
+            pool.suspend()
         self._maintenance_bot_wanted = self._bot_wanted or self.bot is not None
         self.timer.stop()
         self.stop_bot()
@@ -1840,8 +2060,10 @@ class Service(QObject):
     def maintenance_drained(self):
         if not self._maintenance_paused:
             return False
-        if any(p.stats()["running"] or p.stats()["queued"] for p in self._pools.values()):
-            return False
+        for pool in self._pools.values():
+            status = pool.stats()
+            if status["running"] or status["queued"] or status["parked"] or status["threads"]:
+                return False
         self._retired_bot_threads = [t for t in self._retired_bot_threads if t.is_alive()]
         if self._retired_bot_threads or self.bot is not None or self._connecting or self._bot_wanted:
             return False
@@ -1858,9 +2080,11 @@ class Service(QObject):
         return True
 
     def resume_after_maintenance(self):
-        if not self._maintenance_paused:
+        if not self._maintenance_paused or self._shutdown_started:
             return
         self._maintenance_paused = False
+        for pool in self._pools.values():
+            pool.resume()
         self.timer.start(30_000)
         if self._maintenance_bot_wanted and not lic.is_blocked(self.db):
             self.start_bot()
@@ -1910,7 +2134,7 @@ class Service(QObject):
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""
-        if lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False):
+        if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
             return
         mono = time.monotonic()
         if mono >= self._next_captcha_tick and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(self.db)):
