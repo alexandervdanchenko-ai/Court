@@ -340,14 +340,15 @@ def main():
             return 2
     elif not smoke:
         restored = backup.apply_pending_restore()  # legacy: до открытия базы
-    db = Database(db_path())
+    selected_db_path = db_path()
+    new_profile = not selected_db_path.exists()
+    db = Database(selected_db_path)
     from courtmon import theme
     from courtmon.service import setting
     # 0.65.0: основное оформление — «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,
     # «синий с золотом» до 0.65.0) один раз заменяются на новое (вернуть прежнее можно в меню «Оформление»)
-    if not db.get_setting("theme_burgundy_switched", "") and db.get_setting("theme", "") in ("", "brand", "navy"):
-        db.set_setting("theme", "burgundy")
-    db.set_setting("theme_burgundy_switched", "1")
+    from courtmon.ui_theme_startup import initialize_startup_theme
+    initialize_startup_theme(db, commercial_profile=commercial(), new_profile=new_profile)
     # 0.67.2: основной браузер - ego lite (решение от 05.11.2026): один раз переключаются и работа с сайтами,
     # и открытие ссылок; вернуть окно Chrome можно в настройках («Работа с сайтами»)
     if not db.get_setting("ego_switched", ""):
