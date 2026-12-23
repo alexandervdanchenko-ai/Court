@@ -387,3 +387,23 @@ def test_restore_bound_profile_cannot_replace_owner_or_open_unbound(profile, tmp
     settings,_=_auth(profile)
     assert settings["commercial_profile_owner_v1"]==owner
     assert settings["install_id"]=="new-install" and "account_session_token" not in settings
+
+
+def test_restore_profile_owner_accepts_same_canonical_idna_email(profile,tmp_path,monkeypatch):
+    from courtmon import build_config
+    from courtmon.license import _profile_owner
+    monkeypatch.setattr(build_config,"COMMERCIAL_BUILD",True)
+    old_email="Owner@пример.рф"
+    canonical="owner@"+"пример.рф".encode("idna").decode("ascii")
+    owner=_profile_owner(canonical)
+    assert owner and owner==_profile_owner(old_email)
+    _set_auth(profile,email=old_email,install="old")
+    snap=backup.make_backup(tmp_path/"snapshots",profile)
+    _set_auth(profile,email=canonical,install="new",status="signed_out")
+    con=sqlite3.connect(profile)
+    con.execute("INSERT INTO settings(key,value) VALUES('commercial_profile_owner_v1',?)",(owner,))
+    con.commit()
+    con.close()
+    backup.request_restore(snap)
+    assert "восстановлена" in backup.apply_pending_restore()
+    assert _auth(profile)[0]["commercial_profile_owner_v1"]==owner

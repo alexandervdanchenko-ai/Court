@@ -226,13 +226,15 @@ def _preserve_current_security(staged, current):
     _security_trigger_guard(staged, current)
     old = dict(staged.execute("SELECT key,value FROM settings"))
     live = dict(current.execute("SELECT key,value FROM settings"))
-    from hashlib import sha256
+    from .license import _profile_owner
     import re
 
     def owner(settings):
         marker = settings.get("commercial_profile_owner_v1")
         email = settings.get("account_email")
-        derived = sha256(email.strip().casefold().encode("utf-8")).hexdigest() if isinstance(email,str) and email.strip() else ""
+        derived = _profile_owner(email)
+        if email not in (None, "") and not derived:
+            raise ValueError("не удалось подтвердить адрес владельца локального профиля")
         if marker not in (None, ""):
             if not isinstance(marker,str) or not re.fullmatch(r"[a-f0-9]{64}", marker) or (derived and marker != derived):
                 raise ValueError("не удалось подтвердить владельца локального профиля")
