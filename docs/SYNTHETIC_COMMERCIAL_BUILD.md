@@ -40,10 +40,10 @@ Use an exact committed native Windows Git checkout of the chosen integrated
 candidate, not the user's installed pilot, and a new simple ASCII build root
 outside that checkout. No network, Git fetch, package installation, real user
 profile, production key, service or installer execution is part of this helper.
-A source-only export without Git metadata cannot independently establish its
-commit and is **not silently accepted**. Materialize a verified Git checkout
-first, or perform a separately documented exact-blob audit as in the
-reference build.
+A source-only export is accepted only with an external exact inventory and
+an independently trusted GitHub **commit/tree association** (below). A plain
+manifest or local folder without the root-tree proof is not accepted. The
+ordinary Git checkout mode remains available.
 
 Read-only preflight (no output tree):
 
@@ -58,6 +58,45 @@ Run under the existing pinned Python 3.12 x64 environment. This checks exact
 HEAD, clean tracked status, ordinary Git blobs, Windows path/reparse constraints,
 CRLF-normalized hashes, requirements, pip check, PyInstaller and vendor DLLs,
 and secret scan. Review failure rather than forcing it.
+
+### Verified source-export mode
+
+When GitHub gives us an exact commit and its actual root tree ID, an offline
+export can be checked without a local Git clone or credential manager. Obtain
+**both values independently of the inventory** from the trusted GitHub
+commit/create-tree result. The inventory JSON must be outside source/build
+directories and contain exactly:
+
+    {
+      "commit": "<40-hex commit from GitHub>",
+      "tree": "<40-hex root tree from GitHub>",
+      "files": [
+        {"path": "courtmon/__init__.py", "mode": "100644",
+         "sha": "<exact Git blob SHA-1>", "size": 73}
+      ]
+    }
+
+Use the same command with the export as --source-root plus
+--inventory <absolute external inventory.json>
+--expected-tree <independently verified root tree SHA>.
+
+The verifier reconstructs each Git directory tree object recursively (Git
+byte-order sorting, exact name/mode/blob hash) and compares the root SHA with
+that separately supplied trusted ID. It refuses duplicate JSON fields, unknown
+records, invalid Windows names, case-fold directory aliases, file/directory
+conflicts, unsupported modes, missing/extra files OR directories, reparse
+points, incorrect size and blob bytes. Windows filesystem execute bits are
+not Git modes; the allowed 100644/100755 modes are committed via the root-tree
+hash. Raw source mode/content provenance is not inferred from timestamps.
+CRLF is normalized only when the exact expected blob SHA and byte size match.
+
+The tree proof is cryptographic content/mode provenance, **not verification
+of a commit signature or of a claimed commit-to-tree mapping by itself**.
+The independently verified GitHub association supplies that mapping. A
+mismatch in export mode is an error, never a fallback to Git or an incomplete
+copy. Preflight still makes no output folder. Compile rechecks the entire
+export and copies only verified blobs into a fresh snapshot; it never
+executes Git/network operations in export mode.
 
 Only when preflight passes, coordinates with other local builds, and a package
 is explicitly requested, repeat with:

@@ -1,5 +1,7 @@
 """Lightweight synthetic build-automation tests. No compiler, installer or network."""
 import pathlib
+import json
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -112,6 +114,96 @@ class SyntheticCommercialBuildTests(unittest.TestCase):
             self.assertEqual(0, b.main(argv))
             gate.assert_called_once()
             build.assert_not_called()
+
+
+    def test_inventory_git_tree_matches_actual_git_mode_and_sort(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            fixtures = {"a.c": b"A", "a/z.bin": b"Z", "b.txt": b"B", "a0": b"Q"}
+            for name, data in fixtures.items():
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            git = ["git", "-C", str(root)]
+            subprocess.run(git + ["add", "."], check=True)
+            subprocess.run(git + ["update-index", "--chmod=+x", "a/z.bin"], check=True)
+            expected = subprocess.check_output(git + ["write-tree"]).decode().strip()
+            entries = [(p, "100755" if p == "a/z.bin" else "100644", b.git_blob(v), len(v))
+                       for p, v in fixtures.items()]
+            self.assertEqual(expected, b.git_tree_sha(entries))
+            self.assertNotEqual(expected, b.git_tree_sha([(p,"100644",sha,n) for p,mode,sha,n in entries]))
+
+    def test_inventory_rejects_directory_alias_and_file_directory_conflict(self):
+        sha = b.git_blob(b"x")
+        for paths in (["A/x","a/y"],["a","a/x"],["a/x","a"],["a","A"],["a","a"],["x?"]):
+            with self.subTest(paths=paths), self.assertRaises(ValueError):
+                b.git_tree_sha([(p,"100644",sha,1) for p in paths])
+
+    def test_inventory_requires_external_trusted_tree_and_exact_schema(self):
+        sha = b.git_blob(b"x")
+        tree = b.git_tree_sha([("a","100644",sha,1)])
+        commit = "a"*40
+        value = {"commit":commit,"tree":tree,"files":[{"path":"a","mode":"100644","sha":sha,"size":1}]}
+        with tempfile.TemporaryDirectory() as temp:
+            p = pathlib.Path(temp)/"inventory.json"
+            p.write_text(json.dumps(value))
+            self.assertEqual({"a":(sha,1)}, b.read_inventory(p,commit,tree))
+            for _, trusted in (("bad","b"*40),):
+                with self.assertRaises(ValueError):
+                    b.read_inventory(p,commit,trusted)
+            for change in ({"mode":"100755"},{"mode":"120000"},{"sha":"b"*40},{"extra":1}):
+                bad = {**value,"files":[{**value["files"][0],**change}]}
+                p.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    b.read_inventory(p,commit,tree)
+            p.write_text('{"commit":"'+commit+'","commit":"'+commit+'","tree":"'+tree+'","files":[]}')
+            with self.assertRaises(ValueError):
+                b.read_inventory(p,commit,tree)
+
+    def test_strict_export_inventory_extra_missing_size_and_exact_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            source = root/"export";source.mkdir()
+            (source/"a").write_bytes(b"ok\r\n")
+            tree = {"a":(b.git_blob(b"ok\n"),3)}
+            b.strict_source_inventory(source,tree)
+            dest=root/"snapshot"
+            self.assertEqual(1,b.copy_verified_export(source,dest,tree))
+            self.assertEqual(b"ok\n",(dest/"a").read_bytes())
+            with self.assertRaises(ValueError):
+                b.strict_source_inventory(source,{"a":(b.git_blob(b"ok\n"),4)})
+            with self.assertRaises(ValueError):
+                b.strict_source_inventory(source,{"a":(b.git_blob(b"bad"),3)})
+            (source/"extra").mkdir()
+            with self.assertRaises(ValueError):
+                b.strict_source_inventory(source,tree)
+            (source/"extra").rmdir()
+            (source/"unexpected").write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                b.strict_source_inventory(source,tree)
+            (source/"unexpected").unlink()
+            (source/"a").unlink()
+            with self.assertRaises(ValueError):
+                b.strict_source_inventory(source,tree)
+
+    def test_inventory_reparse_simulation_refuses_before_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=pathlib.Path(temp);source=root/"export";source.mkdir()
+            p=source/"a";p.write_bytes(b"ok")
+            tree={"a":(b.git_blob(b"ok"),2)}
+            original=b._reparse
+            with patch.object(b,"_reparse",side_effect=lambda path: path==p or original(path)):
+                with self.assertRaises(ValueError):
+                    b.copy_verified_export(source,root/"out",tree)
+            self.assertFalse((root/"out").exists())
+
+    def test_inventory_and_expected_tree_are_required_as_pair(self):
+        with patch.object(b,"check_paths"):
+            with self.assertRaises(ValueError):
+                b.preflight(None,None,"a"*40,None,None,pathlib.Path("inventory.json"),None)
+            with self.assertRaises(ValueError):
+                b.preflight(None,None,"a"*40,None,None,None,"b"*40)
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ def git_blob(data):
 
 def safe_name(name):
     if (not isinstance(name, str) or not name or "\\" in name or ":" in name or
-            name.startswith("/") or "\0" in name or len(name) > 1024):
+            name.startswith("/") or "\0" in name or any(c in name for c in '*?"<>|') or len(name) > 1024):
         raise ValueError("Invalid archive path")
     parts = name.split("/")
     if any(not p or p in (".", "..") or p.endswith((" ", ".")) or
@@ -56,7 +56,7 @@ def normalized_blob(data, expected):
 
 def parse_tree(raw):
     """Parse only ordinary tracked Git blobs, rejecting ambiguous Windows names."""
-    result, seen = {}, set()
+    result, seen, inventory_entries = {}, set(), []
     for entry in raw.split(b"\0"):
         if not entry:
             continue
@@ -68,9 +68,137 @@ def parse_tree(raw):
             raise ValueError("Non-ordinary or ambiguous source blob")
         seen.add(path.casefold())
         result[path] = (sha, int(size))
+        inventory_entries.append((path, mode, sha, int(size)))
     if not result:
         raise ValueError("Empty tracked source tree")
+    git_tree_sha(inventory_entries)
     return result
+
+MAX_INVENTORY_BYTES = 16 * 1024 * 1024
+
+
+def git_tree_sha(entries):
+    """Reconstruct exact Git root tree object, including modes and byte sort."""
+    trie = {}
+    seen = set()
+    for path, mode, sha, size in entries:
+        name = safe_name(path).as_posix()
+        if (not isinstance(mode, str) or mode not in {"100644", "100755"} or
+                not isinstance(sha, str) or not COMMIT.fullmatch(sha) or type(size) is not int or size < 0 or name in seen):
+            raise ValueError("Invalid/duplicate inventory entry")
+        seen.add(name)
+        node = trie
+        parts = name.split("/")
+        for pos, part in enumerate(parts):
+            folded = part.casefold()
+            last = pos == len(parts) - 1
+            if folded in node:
+                old_name, value = node[folded]
+                if old_name != part or last or not isinstance(value, dict):
+                    raise ValueError("Windows path collision or file/directory conflict")
+                node = value
+            elif last:
+                node[folded] = (part, (mode, sha))
+            else:
+                child = {}
+                node[folded] = (part, child)
+                node = child
+    if not trie:
+        raise ValueError("Empty inventory")
+    def digest(node):
+        encoded = []
+        for name, value in node.values():
+            directory = isinstance(value, dict)
+            mode, sha = ("40000", digest(value)) if directory else value
+            n = name.encode("utf-8", "strict")
+            encoded.append((n + (b"/" if directory else b""),
+                            mode.encode("ascii") + b" " + n + b"\0" + bytes.fromhex(sha)))
+        body = b"".join(v for _, v in sorted(encoded, key=lambda a: a[0]))
+        return hashlib.sha1(("tree " + str(len(body)) + "\0").encode() + body).hexdigest()
+    return digest(trie)
+
+
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate inventory JSON field")
+        result[key] = value
+    return result
+
+
+def read_inventory(path, expected_commit, expected_tree):
+    """Trust commit/tree association only from independently verified GitHub metadata."""
+    path = Path(path)
+    if not (COMMIT.fullmatch(expected_commit) and COMMIT.fullmatch(expected_tree)):
+        raise ValueError("Exact trusted commit and root tree IDs required")
+    assert_no_reparse(path)
+    if not path.is_file() or path.stat().st_size > MAX_INVENTORY_BYTES:
+        raise ValueError("Invalid inventory file")
+    obj = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+    if (not isinstance(obj, dict) or set(obj) != {"commit", "tree", "files"} or
+            obj["commit"] != expected_commit or obj["tree"] != expected_tree or
+            not isinstance(obj["files"], list)):
+        raise ValueError("Inventory association mismatch")
+    entries = []
+    for row in obj["files"]:
+        if not isinstance(row, dict) or set(row) != {"path", "mode", "sha", "size"}:
+            raise ValueError("Invalid inventory record")
+        entries.append((row["path"], row["mode"], row["sha"], row["size"]))
+    if git_tree_sha(entries) != expected_tree:
+        raise ValueError("Inventory does not reconstruct trusted Git root tree")
+    return {path: (sha, size) for path, _, sha, size in entries}
+
+
+def strict_source_inventory(root, tree):
+    """No extra files OR directories, reparse points, or missing blobs in export."""
+    expected_dirs = {str(parent) for name in tree
+                     for parent in PurePosixPath(name).parents if str(parent) != "."}
+    observed = set()
+    assert_no_reparse(root)
+    def walk_error(ex):
+        raise ex
+    for folder, dirs, files in os.walk(root, topdown=True, followlinks=False, onerror=walk_error):
+        for d in dirs:
+            p = Path(folder) / d
+            assert_no_reparse(p)
+            rel = p.relative_to(root).as_posix()
+            if rel not in expected_dirs or not p.is_dir():
+                raise ValueError("Unexpected export directory")
+        for f in files:
+            p = Path(folder) / f
+            assert_no_reparse(p)
+            rel = p.relative_to(root).as_posix()
+            if rel not in tree or rel in observed or not p.is_file():
+                raise ValueError("Unexpected export file")
+            observed.add(rel)
+    if observed != set(tree):
+        raise ValueError("Incomplete export inventory")
+    checked_source(root, tree)
+
+
+def copy_verified_export(root, destination, tree):
+    """Recheck entire source before copying; normalize only exact Git blob bytes."""
+    strict_source_inventory(root, tree)
+    if destination.exists():
+        raise ValueError("Snapshot destination exists")
+    assert_no_reparse(destination.parent)
+    destination.mkdir()
+    for name, (sha, size) in tree.items():
+        p = root.joinpath(*safe_name(name).parts)
+        assert_no_reparse(p)
+        if not p.is_file():
+            raise ValueError("Missing export blob")
+        data = normalized_blob(p.read_bytes(), sha)
+        if len(data) != size:
+            raise ValueError("Export blob size mismatch")
+        q = destination.joinpath(*safe_name(name).parts)
+        q.parent.mkdir(parents=True, exist_ok=True)
+        with q.open("xb") as f:
+            f.write(data)
+    # Detect a newly inserted/removed/mutated source path during copy.
+    strict_source_inventory(root, tree)
+    return len(tree)
 
 
 def _reparse(path):
@@ -110,13 +238,15 @@ def tracked_tree(root, expected_commit):
 
 
 def checked_source(root, tree):
-    for name, (sha, _) in tree.items():
+    for name, (sha, size) in tree.items():
         p = root.joinpath(*safe_name(name).parts)
         assert_no_reparse(p)
         if not p.is_file():
             raise ValueError("Missing source blob: " + name)
         try:
-            normalized_blob(p.read_bytes(), sha)
+            data = normalized_blob(p.read_bytes(), sha)
+            if len(data) != size:
+                raise ValueError("Source blob size mismatch")
         except ValueError as ex:
             raise ValueError("Source SHA mismatch: " + name) from ex
 
@@ -328,10 +458,19 @@ def check_paths(root, destination, vcvars, iscc):
         raise ValueError("Inno ISCC.exe required")
 
 
-def preflight(root, destination, expected_commit, vcvars, iscc):
+def preflight(root, destination, expected_commit, vcvars, iscc, inventory=None, expected_tree=None):
     check_paths(root, destination, vcvars, iscc)
-    tree = tracked_tree(root, expected_commit)
-    checked_source(root, tree)
+    if bool(inventory) != bool(expected_tree):
+        raise ValueError("Export needs both --inventory and trusted --expected-tree")
+    if inventory:
+        if (not inventory.is_absolute() or inventory.resolve().is_relative_to(root.resolve()) or
+                inventory.resolve().is_relative_to(destination.resolve())):
+            raise ValueError("Inventory must be outside source/build root")
+        tree = read_inventory(inventory, expected_commit, expected_tree)
+        strict_source_inventory(root, tree)
+    else:
+        tree = tracked_tree(root, expected_commit)
+        checked_source(root, tree)
     dependencies = check_dependencies(root)
     from tools.packaging.check_secrets import check
     if check(root, [root.joinpath(*safe_name(n).parts) for n in tree], True):
@@ -340,7 +479,8 @@ def preflight(root, destination, expected_commit, vcvars, iscc):
     return tree, dependencies
 
 
-def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, build_number):
+def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, build_number,
+                 expected_tree=None):
     from cryptography.hazmat.primitives import serialization as ser
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     if not 1 <= build_number <= 65535:
@@ -350,10 +490,13 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
     runtime.mkdir()
     source = destination / "source"
     env = isolated_env(runtime)
-    archive_path = runtime / "source.zip"
-    subprocess.run(git_command(root, "archive", "--format=zip", "--output=" + str(archive_path), commit),
-                   env=env, check=True, timeout=180)
-    count = export_snapshot(archive_path, source, tree)
+    if expected_tree:
+        count = copy_verified_export(root, source, tree)
+    else:
+        archive_path = runtime / "source.zip"
+        subprocess.run(git_command(root, "archive", "--format=zip", "--output=" + str(archive_path), commit),
+                       env=env, check=True, timeout=180)
+        count = export_snapshot(archive_path, source, tree)
     argv_py = [sys.executable, "-B"]
     def run(args, cwd=source, timeout=900, log=None):
         if log is None:
@@ -453,7 +596,9 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
     import pefile
     pe = pefile.PE(str(setup), fast_load=True)
     security = pe.OPTIONAL_HEADER.DATA_DIRECTORY[4]
-    report = {"source": commit, "version": version, "build": build_number,
+    report = {"source": commit, "source_tree": expected_tree,
+              "source_provenance": "verified exported Git tree" if expected_tree else "Git archive",
+              "version": version, "build": build_number,
               "source_blobs": count, "setup_sha256": sha_file(setup), "setup_bytes": setup.stat().st_size,
               "package_sha256": sha_file(package), "manifest_sha256": sha_file(envelope),
               "dependency_versions": dependencies, "authenticode_directory_present": bool(security.Size),
@@ -470,16 +615,19 @@ def main(argv=None):
     for name in ("source-root", "build-root", "vcvars64", "iscc"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--expected-commit", required=True)
+    p.add_argument("--inventory", type=Path, help="External exact export inventory JSON")
+    p.add_argument("--expected-tree", help="Independently verified GitHub root tree SHA")
     p.add_argument("--build-number", type=int)
     p.add_argument("--compile", action="store_true", help="Compile only; never install/launch")
     a = p.parse_args(argv)
     try:
-        tree, dependencies = preflight(a.source_root, a.build_root, a.expected_commit, a.vcvars64, a.iscc)
+        tree, dependencies = preflight(a.source_root, a.build_root, a.expected_commit, a.vcvars64, a.iscc,
+                                       a.inventory, a.expected_tree)
         if a.compile:
             if a.build_number is None:
                 raise ValueError("Explicit synthetic build number required")
             compile_only(a.source_root, a.build_root, a.expected_commit, tree, dependencies,
-                         a.vcvars64, a.iscc, a.build_number)
+                         a.vcvars64, a.iscc, a.build_number, a.expected_tree)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as ex:
         # Fixed source/tool errors only; never dump raw secret matches or keys.
         print("BLOCK:", str(ex), file=sys.stderr)
