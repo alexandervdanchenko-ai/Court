@@ -40,6 +40,14 @@ data class PublicCourtObservation(
 data class PublicCourtResult(
     val status:PublicCourtStatus,val observation:PublicCourtObservation?,val changed:Boolean=false
 )
+/** Confirmable public identity only. Not a complete case or hearing observation. */
+class PublicCaseIdentity internal constructor(
+    val canonicalUrl:String,val number:String,val court:String,val instance:String,val uid:String?,val checkedAt:Long
+) { override fun toString()="PublicCaseIdentity(redacted)" }
+sealed interface PublicCaseIdentityDiscovery {
+    data class Candidate(val identity:PublicCaseIdentity):PublicCaseIdentityDiscovery
+    data class Failed(val reason:PublicCourtStatus):PublicCaseIdentityDiscovery
+}
 data class PublicCourtResponse(val status:Int,val finalUrl:URI,val contentType:String?,val body:ByteArray,
                                val location:String?=null)
 fun interface PublicCourtTransport { fun get(url:URI):PublicCourtResponse }
@@ -206,23 +214,7 @@ object PublicCourtMonitor {
         if(!support(case) || url==null)return PublicCourtResult(PublicCourtStatus.UNSUPPORTED,old)
         try {
             if(now !in 1..4_102_444_800L || (old!=null && now<old.checkedAt))fail(PublicCourtStatus.PARTIAL)
-            var r=transport.get(url)
-            if(r.finalUrl!=url)fail(PublicCourtStatus.IDENTITY_MISMATCH)
-            if(r.status in listOf(301,302,307,308)) {
-                // A sole www/no-www alias of the identical path is allowed, but
-                // redirect handling stays explicit and bounded.
-                val to=try{url.resolve(r.location.orEmpty())}catch(_:Exception){null}
-                if(to==null || to==url || canonicalUrl(to.toString())!=url)
-                    fail(PublicCourtStatus.IDENTITY_MISMATCH)
-                r=transport.get(to)
-                if(r.finalUrl!=to || r.status in 300..399)fail(PublicCourtStatus.IDENTITY_MISMATCH)
-            }
-            if(r.status in setOf(401,403,429))fail(PublicCourtStatus.MANUAL_REQUIRED)
-            if(r.status!=200)fail(PublicCourtStatus.UNAVAILABLE)
-            if(r.contentType?.substringBefore(';')?.trim()?.lowercase() !in setOf("text/html","application/xhtml+xml") ||
-                r.body.isEmpty() || r.body.size>MAX_HTML)fail(PublicCourtStatus.PARTIAL)
-            val html=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(r.body)).toString()
+            val html=readMgs(url,transport)
             val fresh=parse(case,url,html,now)
             if(old!=null) {
                 // A partial response cannot erase known fields or a still
@@ -249,6 +241,57 @@ object PublicCourtMonitor {
         }catch(e:PublicFailure){return PublicCourtResult(e.status,old)}
         catch(_:Exception){return PublicCourtResult(PublicCourtStatus.UNAVAILABLE,old)}
     }
+    /** Separate opt-in identity preview. It does not update a registry or return a
+     * verified monitoring observation. Transport is explicit; nothing calls this
+     * automatically. Ordinary selected-case verification remains strict. */
+    fun discoverIdentity(rawUrl:String,transport:PublicCourtTransport,now:Long):PublicCaseIdentityDiscovery {
+        val url=canonicalUrl(rawUrl) ?: return PublicCaseIdentityDiscovery.Failed(PublicCourtStatus.UNSUPPORTED)
+        try {
+            if(now !in 1..4_102_444_800L)fail(PublicCourtStatus.PARTIAL)
+            val card=readMgsCard(url,readMgs(url,transport))
+            val courts=card.courts.map(::norm).distinct()
+            if(courts.size!=1)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            val court=norm(courts.single())
+            if(!identityText(court,256))fail(PublicCourtStatus.PARTIAL)
+            val numbers=card.info.filterKeys(::numberLabel).values.map(::norm).distinct()
+            if(numbers.size!=1 || !identityText(numbers.single(),128) || normNumber(numbers.single())==null)
+                fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            val uid=card.info["Уникальный идентификатор дела"]?.takeIf{it.isNotBlank()}?.let{
+                normUid(it) ?: fail(PublicCourtStatus.PARTIAL)
+            }
+            return PublicCaseIdentityDiscovery.Candidate(PublicCaseIdentity(url.toString(),numbers.single(),court,instance(url),uid,now))
+        }catch(e:PublicFailure){return PublicCaseIdentityDiscovery.Failed(e.status)}
+        catch(_:Exception){return PublicCaseIdentityDiscovery.Failed(PublicCourtStatus.UNAVAILABLE)}
+    }
+
+    private fun identityText(value:String,max:Int)=value.isNotBlank() &&
+        Character.codePointCount(value,0,value.length)<=max &&
+        value.none{it.code<32 || it.code==127 || it.code in 0x202a..0x202e || it.code in 0x2066..0x2069}
+
+    private fun numberLabel(label:String)=(label.startsWith("Номер дела")||label.startsWith("Номер жалобы"))&&
+        !label.contains("связанного")&&!label.contains("инстанции")
+
+    /** Shared response boundary for the existing verified monitor and identity preview. */
+    private fun readMgs(url:URI,transport:PublicCourtTransport):String {
+        var r=transport.get(url)
+        if(r.finalUrl!=url)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        if(r.status in listOf(301,302,307,308)) {
+            // A sole www/no-www alias of the identical path is allowed, but
+            // redirect handling stays explicit and bounded.
+            val to=try{url.resolve(r.location.orEmpty())}catch(_:Exception){null}
+            if(to==null || to==url || canonicalUrl(to.toString())!=url)
+                fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            r=transport.get(to)
+            if(r.finalUrl!=to || r.status in 300..399)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        }
+        if(r.status in setOf(401,403,429))fail(PublicCourtStatus.MANUAL_REQUIRED)
+        if(r.status!=200)fail(PublicCourtStatus.UNAVAILABLE)
+        if(r.contentType?.substringBefore(';')?.trim()?.lowercase() !in setOf("text/html","application/xhtml+xml") ||
+            r.body.isEmpty() || r.body.size>MAX_HTML)fail(PublicCourtStatus.PARTIAL)
+        return Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(r.body)).toString()
+    }
+
     private fun parseDateTime(raw:String):Pair<LocalDate,LocalTime?>? {
         val m=Regex("^([0-9]{2}\\.[0-9]{2}\\.[0-9]{4}|[0-9]{4}-[0-9]{2}-[0-9]{2})(?:[ T](.*))?$")
             .matchEntire(norm(raw)) ?: return null
@@ -264,7 +307,8 @@ object PublicCourtMonitor {
             day to time
         }catch(_:Exception){null}
     }
-    private fun parse(case:PersonalReaderCase,url:URI,html:String,now:Long):PublicCourtObservation {
+    private data class MgsCard(val doc:org.jsoup.nodes.Document,val courts:List<String>,val info:Map<String,String>)
+    private fun readMgsCard(url:URI,html:String):MgsCard {
         val doc=Jsoup.parse(html,url.toString(),Parser.htmlParser().setMaxDepth(128))
         // Visible challenge overrides a stale card underneath it.
         if(doc.selectFirst("iframe[title*=SmartCaptcha], iframe[src*=smartcaptcha], .smart-captcha")!=null ||
@@ -273,9 +317,7 @@ object PublicCourtMonitor {
         val boxes=doc.select(".card-sud")
         if(boxes.size!=1)fail(PublicCourtStatus.PARTIAL)
         doc.select("script,style,svg,noscript,.copy__copy,.copy__copied,.hint").remove()
-        val actualCourt=doc.select("ul.breadcrumb li").map{it.text()}.firstOrNull{Regex("(?<![\\p{L}\\p{N}_])суд(?![\\p{L}\\p{N}_])",RegexOption.IGNORE_CASE).containsMatchIn(it)}
-            ?: fail(PublicCourtStatus.PARTIAL)
-        if(normCourt(actualCourt)!=normCourt(case.courtName))fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        val courts=doc.select("ul.breadcrumb li").map{it.text()}.filter{Regex("(?<![\\p{L}\\p{N}_])суд(?![\\p{L}\\p{N}_])",RegexOption.IGNORE_CASE).containsMatchIn(it)}
         val info=mutableMapOf<String,String>()
         for(row in boxes[0].select(".row")) {
             val k=text(row.selectFirst(".left"));val v=text(row.selectFirst(".right"))
@@ -283,8 +325,16 @@ object PublicCourtMonitor {
             if(k in info && info[k]!=v)fail(PublicCourtStatus.PARTIAL)
             info[k]=v
         }
-        val nums=info.filterKeys{(it.startsWith("Номер дела")||it.startsWith("Номер жалобы"))&&
-            !it.contains("связанного")&&!it.contains("инстанции")}.values.mapNotNull(::normNumber).distinct()
+        return MgsCard(doc,courts,info)
+    }
+
+    private fun parse(case:PersonalReaderCase,url:URI,html:String,now:Long):PublicCourtObservation {
+        val card=readMgsCard(url,html)
+        val doc=card.doc
+        val actualCourt=card.courts.firstOrNull() ?: fail(PublicCourtStatus.PARTIAL)
+        if(normCourt(actualCourt)!=normCourt(case.courtName))fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        val info=card.info
+        val nums=info.filterKeys(::numberLabel).values.mapNotNull(::normNumber).distinct()
         if(nums.size!=1 || nums.single()!=normNumber(case.number))fail(PublicCourtStatus.IDENTITY_MISMATCH)
         val seenUid=info["Уникальный идентификатор дела"]?.takeIf{it.isNotBlank()}?.let{normUid(it)
             ?:fail(PublicCourtStatus.PARTIAL)}
