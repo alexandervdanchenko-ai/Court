@@ -30,7 +30,7 @@ def env(tmp_path, monkeypatch):
     order = svc.st.create_payment_order(oid,firm,"shop","999.00",30)
     pid = "payment-" + oid
     payments[pid] = {"id":pid,"recipient":{"account_id":"shop"},"amount":{"value":"999.00","currency":"RUB"},
-                     "metadata":{"firm_id":str(firm),"order_id":oid},"status":"pending","paid":False}
+                     "metadata":{"firm_id":str(firm),"order_id":oid},"status":"pending","paid":False,"payment_method":{"type":"sbp"}}
     svc.st.apply_order_payment(oid,"shop",payments[pid])
     return c,svc,owner,other,firm,oid,pid,payments,fetches
 

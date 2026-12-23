@@ -54,7 +54,7 @@ def test_browser_order_history_and_hosted_checkout(tmp_path, monkeypatch):
     sent = []
     def create(data, shop, secret, key):
         return {"id":"p-"+key, "recipient":{"account_id":shop}, "metadata":data["metadata"],
-                "amount":data["amount"],"status":"pending","paid":False,
+                "amount":data["amount"],"status":"pending","paid":False,"payment_method":{"type":"sbp"},
                 "confirmation":{"confirmation_url":"https://yookassa.ru/checkout/test"}}
     app = create_app(tmp_path / "test.db", public_base_url=BASE, account_mailer=lambda *a:sent.append(a),
                      yookassa_create=create)

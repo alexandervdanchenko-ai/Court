@@ -92,6 +92,7 @@ def register_personal_checkout(app, service, payment_details):
             payload = {
                 "amount": {"value": order["amount"], "currency": order["currency"]},
                 "confirmation": {"type": "redirect", "return_url": base + "/account/payment-return"},
+                "payment_method_data": {"type": "sbp"},
                 "capture": True,
                 "description": "CourtMonitor: личная подписка",
                 "metadata": {"firm_id": str(order["firm_id"]), "order_id": order_id},

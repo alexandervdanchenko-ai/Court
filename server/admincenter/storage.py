@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS firms (
     pay_token  TEXT,                          -- случайный токен публичной ссылки оплаты
     auto_renew INTEGER NOT NULL DEFAULT 0,    -- автопродление только по явному согласию
     saved_payment_method_id TEXT,             -- payment_method.id, сохранённый ЮKassa
+    saved_payment_method_type TEXT,           -- подтверждённый тип метода, NULL для прежних привязок
     renew_fail_count INTEGER NOT NULL DEFAULT 0,
     last_renew_error TEXT,
     last_renew_attempt TEXT,
@@ -173,6 +174,7 @@ def connect(path):
     for name, definition in (
             ("auto_renew", "INTEGER NOT NULL DEFAULT 0"),
             ("saved_payment_method_id", "TEXT"),
+            ("saved_payment_method_type", "TEXT"),
             ("renew_fail_count", "INTEGER NOT NULL DEFAULT 0"),
             ("last_renew_error", "TEXT"),
             ("last_renew_attempt", "TEXT"),
@@ -319,6 +321,10 @@ class Storage:
                           (_iso(now), firm_id))
 
     @staticmethod
+    def valid_payment_method_id(value):
+        return isinstance(value, str) and 0 < len(value) <= 256 and bool(value.strip())
+
+    @staticmethod
     def _renew_terms(firm):
         tariff = json.loads(firm["tariff"])
         amount = Decimal(str(tariff.get("price")))
@@ -326,12 +332,13 @@ class Storage:
         if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")) or period <= 0:
             raise ValueError("Некорректный тариф.")
         method = firm.get("saved_payment_method_id")
-        fingerprint = hashlib.sha256(method.encode("utf-8")).hexdigest() if method else ""
+        fingerprint = hashlib.sha256(method.encode("utf-8")).hexdigest() if Storage.valid_payment_method_id(method) else ""
         return f"{amount:.2f}", period, fingerprint
 
     def personal_renew_authorized(self, firm, amount, period, fingerprint):
         """Read against current method, price and explicit personal consent."""
-        if not firm or not firm["auto_renew"] or firm["status"] != "active" or self.payment_review_pending(firm["id"]):
+        if (not firm or not firm["auto_renew"] or firm["status"] != "active"
+                or firm.get("saved_payment_method_type")!="sbp" or self.payment_review_pending(firm["id"])):
             return False
         try:
             if self._renew_terms(firm) != (amount, period, fingerprint) or not fingerprint:
@@ -358,7 +365,7 @@ class Storage:
                 terms = self._renew_terms(firm)
                 paid = self._parse(firm["paid_until"])
                 if (firm["status"] != "active" or self.payment_review_pending(firm_id)
-                        or not paid or paid <= moment or not terms[2]):
+                        or not paid or paid <= moment or not terms[2] or firm.get("saved_payment_method_type")!="sbp"):
                     raise ValueError("Сначала оплатите активную подписку и сохраните способ оплаты.")
                 if (amount, period) != terms[:2] or paid_until != paid.replace(tzinfo=timezone.utc).isoformat():
                     raise ValueError("Условия подписки изменились. Обновите личный кабинет.")
@@ -397,6 +404,8 @@ class Storage:
 
     def payment_succeeded(self, firm_id, payment_method_id=None):
         """Зафиксировать успешную оплату и, если ЮKassa её вернула, сохранённую привязку способа."""
+        if self.is_personal_firm(firm_id) and payment_method_id:
+            raise ValueError("Личной подписке нужен подтверждённый СБП-метод.")
         self.conn.execute(
             "UPDATE firms SET saved_payment_method_id = COALESCE(?, saved_payment_method_id), "
             "renew_fail_count = 0, last_renew_error = NULL WHERE id = ?",
@@ -817,6 +826,22 @@ class Storage:
                     raise ValueError("Сумма платежа не соответствует заказу.")
             except (InvalidOperation, TypeError):
                 raise ValueError("Некорректная сумма платежа.") from None
+            personal=self.is_personal_firm(order["firm_id"])
+            method=payment.get("payment_method")
+            if personal:
+                # Historical credited orders from before the SBP-only policy may
+                # still need refund reconciliation. This exception can only
+                # record a refund/hold, never grant time or save a payment method.
+                historical_refund=(bool(order["credited_until"]) and observe and not credit
+                                   and self.verified_refund_amount(payment,order)>0)
+                if not historical_refund:
+                    if not isinstance(method,dict) or method.get("type")!="sbp":
+                        raise ValueError("Личная подписка оплачивается только подтверждённым платежом СБП.")
+                    if order["mode"]=="renew":
+                        method_id=method.get("id")
+                        if (not self.valid_payment_method_id(method_id) or
+                                hashlib.sha256(method_id.encode("utf-8")).hexdigest()!=order["method_fingerprint"]):
+                            raise ValueError("Способ автоплатежа не соответствует подтверждённой привязке.")
             if order["provider_payment_id"] not in (None, pid):
                 raise ValueError("Заказ уже связан с другим платежом.")
             other = self.conn.execute("SELECT order_id FROM payment_orders WHERE provider=? AND provider_payment_id=?",
@@ -859,18 +884,23 @@ class Storage:
                     new_until = self._record_payment_locked(order["firm_id"], "yookassa", pid,
                                                             order["amount"], order["period_days"])
                     self.conn.execute("UPDATE payment_orders SET credited_until=? WHERE order_id=?", (new_until, order_id))
-                    method = payment.get("payment_method")
-                    method_id = (str(method["id"]) if order["save_method"] and isinstance(method, dict)
-                                 and method.get("saved") is True and method.get("id") else None)
-                    if method_id and self.is_personal_firm(order["firm_id"]):
-                        old_method = self.firm(order["firm_id"])["saved_payment_method_id"]
-                        if old_method != method_id:
+                    method_id = (method["id"] if order["save_method"] and isinstance(method, dict)
+                                 and method.get("saved") is True and self.valid_payment_method_id(method.get("id")) else None)
+                    method_type = method.get("type") if method_id else None
+                    if not isinstance(method_type, str) or not 0 < len(method_type) <= 64:
+                        method_type = None
+                    if personal and method_type != "sbp":
+                        method_id = None
+                    if method_id and personal:
+                        original=self.firm(order["firm_id"])
+                        if original["saved_payment_method_id"]!=method_id or original.get("saved_payment_method_type")!="sbp":
                             self._revoke_personal_consent_locked(order["firm_id"], _utcnow())
                             self.conn.execute("UPDATE firms SET auto_renew=0 WHERE id=?", (order["firm_id"],))
                     self.conn.execute(
-                        "UPDATE firms SET saved_payment_method_id=COALESCE(?,saved_payment_method_id), "
+                        "UPDATE firms SET saved_payment_method_type=CASE WHEN ? IS NOT NULL THEN ? ELSE saved_payment_method_type END, "
+                        "saved_payment_method_id=COALESCE(?,saved_payment_method_id), "
                         "renew_fail_count=0,last_renew_error=NULL WHERE id=?",
-                        (method_id, order["firm_id"]))
+                        (method_id,method_type,method_id,order["firm_id"]))
                     if order["mode"] == "renew":
                         self.conn.execute(
                             "UPDATE renew_payments SET status='succeeded',payment_id=?,updated_at=? "

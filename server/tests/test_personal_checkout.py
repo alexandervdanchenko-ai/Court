@@ -15,7 +15,7 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
         calls.append((copy.deepcopy(data), key))
         assert shop == "synthetic-shop" and secret == "synthetic-secret"
         return provider.setdefault(key, {"id": "p-" + key, "recipient": {"account_id": shop},
-            "metadata": data["metadata"], "amount": data["amount"], "status": "pending", "paid": False,
+            "metadata": data["metadata"], "amount": data["amount"], "status": "pending", "paid": False, "payment_method": {"type":"sbp"},
             "confirmation": {"confirmation_url": "https://yookassa.ru/checkout/test"}})
     def fetch(pid, shop, secret):
         return next(v for v in provider.values() if v["id"] == pid)
@@ -41,6 +41,7 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
     assert r.get_json()["confirmation_url"].startswith("https://yookassa.ru/")
     assert calls[0][0]["amount"] == {"value": "999.00", "currency": "RUB"}
     assert calls[0][0]["confirmation"]["return_url"] == "https://license.example.invalid/account/payment-return"
+    assert calls[0][0]["payment_method_data"]=={"type":"sbp"}
     assert "save_payment_method" not in calls[0][0]
     assert c.post(path, json=body, headers=_auth(token)).status_code == 200
     assert calls[0] == calls[1]
@@ -56,6 +57,10 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
     payment.update(status="succeeded", paid=True, amount={"value":"1.00","currency":"RUB"})
     assert c.post("/api/webhook/yookassa", json=note).status_code == 400
     payment["amount"]["value"] = "999.00"
+    payment["payment_method"]={"type":"bank_card","id":"synthetic-card","saved":True}
+    assert c.post("/api/webhook/yookassa",json=note).status_code==400
+    assert c.get("/api/account/me",headers=_auth(token)).get_json()==profile_before
+    payment["payment_method"]={"type":"sbp"}
     assert c.post("/api/webhook/yookassa", json=note).status_code == 200
     assert c.post("/api/webhook/yookassa", json=note).status_code == 200
     paid = c.get("/api/account/me", headers=_auth(token)).get_json()["paid_until"]
@@ -72,7 +77,7 @@ def test_checkout_requires_configured_https_and_rejects_foreign_redirect(tmp_pat
     def create(data, shop, secret, key):
         calls.append(data)
         return {"id": "p-" + key, "recipient": {"account_id": shop}, "metadata": data["metadata"],
-                "amount": data["amount"], "status": "pending", "paid": False,
+                "amount": data["amount"], "status": "pending", "paid": False, "payment_method": {"type":"sbp"},
                 "confirmation": {"confirmation_url": "https://yookassa.ru.evil.invalid/"}}
     app = create_app(tmp_path / "test.db", account_mailer=lambda *args: sent.append(args),
                      yookassa_create=create)
@@ -95,7 +100,7 @@ def test_checkout_caps_new_orders_and_provider_replay(tmp_path, monkeypatch):
     def create(data, shop, secret, key):
         calls.append(key)
         return {"id":"p-"+key, "recipient":{"account_id":shop}, "metadata":data["metadata"],
-                "amount":data["amount"], "status":"pending", "paid":False,
+                "amount":data["amount"], "status":"pending", "paid":False,"payment_method":{"type":"sbp"},
                 "confirmation":{"confirmation_url":"https://yookassa.ru/checkout/test"}}
     app = create_app(tmp_path/"test.db", account_mailer=lambda *args: sent.append(args),
                      yookassa_create=create, public_base_url="https://license.example.invalid")

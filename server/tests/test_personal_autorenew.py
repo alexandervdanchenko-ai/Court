@@ -32,7 +32,7 @@ def saved_payment(svc,firm,method="synthetic-pm"):
     return svc.st.apply_order_payment(oid,"shop",{"id":"pay-"+oid,
         "recipient":{"account_id":"shop"},"amount":{"value":"999.00","currency":"RUB"},
         "metadata":{"firm_id":str(firm),"order_id":oid},"status":"succeeded","paid":True,
-        "payment_method":{"id":method,"saved":True}},credit=True)
+        "payment_method":{"type":"sbp","id":method,"saved":True}},credit=True)
 
 
 def quote(c,owner):
@@ -48,7 +48,7 @@ def enable(c,svc,owner,firm):
 
 def response(data,shop,key):
     return {"id":"renew-"+key,"recipient":{"account_id":shop},"amount":data["amount"],
-            "metadata":data["metadata"],"status":"succeeded","paid":True}
+            "metadata":data["metadata"],"status":"succeeded","paid":True,"payment_method":{"type":"sbp","id":data["payment_method_id"]}}
 
 
 def test_explicit_consent_quote_and_due(env):
@@ -144,3 +144,37 @@ def test_uncertain_manual_order_prevents_competing_autocharge(env):
     svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","999.00",30,now=paid-timedelta(minutes=1))
     result = run_auto_renew(svc.st,lambda *a:pytest.fail("uncertain manual order"),now=paid)
     assert result[0]["skipped"]
+
+def test_unknown_saved_method_cannot_autorenew(env):
+    c,svc,owner,other,firm=env
+    paid=enable(c,svc,owner,firm)
+    svc.db.execute("UPDATE firms SET saved_payment_method_type=NULL WHERE id=?",(firm,))
+    svc.db.commit()
+    assert c.get("/api/account/me",headers=owner).get_json()["saved_payment_method"] is False
+    assert c.get("/api/account/me",headers=owner).get_json()["auto_renew"] is False
+    assert c.post("/api/account/autorenew",headers=owner,json=quote(c,owner)).status_code==409
+    calls=[]
+    result=run_auto_renew(svc.st,lambda *a:calls.append(a),now=paid)
+    assert result[0]["status"]=="consent_required" and not calls
+
+
+def test_wrong_sbp_saved_method_cannot_credit_renewal(env):
+    c,svc,owner,other,firm=env
+    paid=enable(c,svc,owner,firm)
+    before=svc.st.firm(firm)["paid_until"]
+    def create(data,shop,secret,key):
+        wrong=response(data,shop,key)
+        wrong["payment_method"]={"type":"sbp","id":"other-synthetic-binding"}
+        return wrong
+    result=run_auto_renew(svc.st,create,now=paid)
+    assert result[0]["status"]=="failed"
+    assert svc.st.firm(firm)["paid_until"]==before
+
+
+@pytest.mark.parametrize("method", [123, {"unexpected": "object"}, " " , "x"*257])
+def test_invalid_saved_method_cannot_be_authorized(env, method):
+    c,svc,owner,other,firm=env
+    saved_payment(svc,firm,method)
+    assert svc.st.firm(firm)["saved_payment_method_id"] is None
+    assert c.get("/api/account/me",headers=owner).get_json()["saved_payment_method"] is False
+    assert c.post("/api/account/autorenew",headers=owner,json=quote(c,owner)).status_code==409

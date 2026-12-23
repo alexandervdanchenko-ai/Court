@@ -60,9 +60,9 @@ _CABINET = """<!doctype html>
 <dt>Пробный период до</dt><dd id="trial"></dd>
 <dt>Стоимость продления</dt><dd id="price"></dd>
 <dt>Количество дел</dt><dd>Без ограничений</dd></dl>
-<label class="check"><input id="save-method" type="checkbox"> Разрешить провайдеру сохранить способ оплаты для будущего автопродления</label>
+<label class="check"><input id="save-method" type="checkbox"> Разрешить провайдеру сохранить счёт СБП для будущего автопродления (доступно в поддерживающих банках)</label>
 <p id="payment-note"></p>
-<button type="button" id="pay" disabled>Перейти к оплате</button>
+<button type="button" id="pay" disabled>Оплатить по СБП</button>
 <button type="button" id="reconcile" disabled>Проверить оплату</button></div>
 <div class="card"><h2>Автопродление</h2><p id="renew-status"></p>
 <button type="button" id="renew" disabled>Изменить автопродление</button></div>

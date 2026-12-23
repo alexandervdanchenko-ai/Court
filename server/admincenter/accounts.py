@@ -436,7 +436,7 @@ class Accounts:
                 "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
                 "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
                 "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True,
-                "auto_renew": auto, "saved_payment_method": bool(firm["saved_payment_method_id"]),
+                "auto_renew": auto, "saved_payment_method": bool(self.st.valid_payment_method_id(firm["saved_payment_method_id"]) and firm.get("saved_payment_method_type")=="sbp"),
                 "next_charge_at": paid.replace(tzinfo=timezone.utc).isoformat() if paid and auto else None}
 
 
