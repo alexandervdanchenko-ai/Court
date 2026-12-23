@@ -46,6 +46,7 @@ struct PersonalCaseList: View {
     let hearingsOnly:Bool
     @State private var query=""
     @State private var period:PersonalAgendaPeriod = .upcoming
+    @State private var registryFilter:PersonalRegistryFilter = .all
     @Environment(\.scenePhase) private var phase
 
     private var matching:[PersonalReaderCase] {
@@ -53,6 +54,20 @@ struct PersonalCaseList: View {
         return (reader.snapshot?.cases ?? []).filter { c in
             needle.isEmpty || [c.number,c.court_name,c.instance].contains { $0.lowercased().contains(needle) }
         }
+    }
+
+    private func registryTitle(_ value:PersonalRegistryFilter) -> String {
+        switch value {
+        case .all: return "Все дела"
+        case .upcoming: return "Сегодня и позже"
+        case .withoutDate: return "Без даты"
+        case .pastDate: return "Прошедшая дата"
+        }
+    }
+
+    private func registryMatches(_ cases:[PersonalReaderCase]) -> [PersonalReaderCase] {
+        let today=PersonalAgenda.calendar.startOfDay(for:Date())
+        return cases.filter { registryFilter.includes($0,today:today) }
     }
 
     private func periodTitle(_ value:PersonalAgendaPeriod) -> String {
@@ -136,6 +151,47 @@ struct PersonalCaseList: View {
         }
     }
 
+    @ViewBuilder
+    private func registry(_ cases:[PersonalReaderCase]) -> some View {
+        let filtered=registryMatches(cases)
+        VStack(alignment:.leading,spacing:2) {
+            Text("Дата заседания").font(.caption).foregroundStyle(CourtDesign.muted)
+            Picker("Фильтр по дате заседания",selection:$registryFilter) {
+                ForEach(PersonalRegistryFilter.allCases,id:\.self) { value in
+                    Text(registryTitle(value)).tag(value)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight:44)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .padding(.horizontal,16).padding(.vertical,4).background(CourtDesign.surface)
+        if registryFilter == .withoutDate || registryFilter == .pastDate {
+            Text(registryFilter == .withoutDate ?
+                 "Дата отсутствует или не распознана в снимке." :
+                 "Прошедшая дата в снимке не подтверждает, что заседание состоялось.")
+                .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.vertical,8)
+        }
+        if filtered.isEmpty {
+            CourtEmptyState(icon:"line.3.horizontal.decrease.circle",title:"Нет дел по этому фильтру",
+                            message:"Выберите другой фильтр даты. Реестр не меняется.")
+            Button { registryFilter = .all } label: {
+                Label("Показать все даты",systemImage:"line.3.horizontal.decrease.circle")
+                    .frame(minHeight:44)
+            }.buttonStyle(.bordered).padding(.horizontal,16)
+        } else {
+            let entries=filtered.map { c in
+                (record:c,date:PersonalHearingDate.parse(c.next_hearing)?.date ?? .distantFuture)
+            }.sorted { lhs,rhs in
+                (lhs.date,lhs.record.number)<(rhs.date,rhs.record.number)
+            }.map { $0.record }
+            CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
+            ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
+                row(c,agenda:false)
+                Divider().overlay(CourtDesign.line).padding(.leading,16)
+            }
+        }
+    }
+
     var body:some View {
         NavigationStack {
             ScrollView {
@@ -159,16 +215,7 @@ struct PersonalCaseList: View {
                         } else if hearingsOnly {
                             agenda(matching)
                         } else {
-                            let entries=matching.map { c in
-                                (record:c,date:PersonalHearingDate.parse(c.next_hearing)?.date ?? .distantFuture)
-                            }.sorted { lhs,rhs in
-                                (lhs.date,lhs.record.number)<(rhs.date,rhs.record.number)
-                            }.map { $0.record }
-                            CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
-                            ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
-                                row(c,agenda:false)
-                                Divider().overlay(CourtDesign.line).padding(.leading,16)
-                            }
+                            registry(matching)
                         }
                         Text("Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(snapshot.generated))))
                             .font(.caption).foregroundStyle(CourtDesign.muted).padding(12)

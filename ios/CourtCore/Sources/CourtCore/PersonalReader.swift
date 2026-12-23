@@ -137,6 +137,28 @@ public struct PersonalHearingDate {
     }
 }
 
+/// Classify the existing snapshot date only. No date can mean invalid or
+/// missing source data; a past date never means the hearing was completed.
+public enum PersonalRegistryFilter: String, CaseIterable, Hashable {
+    case all, upcoming, withoutDate, pastDate
+
+    public func includes(_ record:PersonalReaderCase,today:Date) -> Bool {
+        guard self != .all else { return true }
+        guard let hearing=PersonalHearingDate.parse(record.next_hearing) else {
+            return self == .withoutDate
+        }
+        let calendar=PersonalAgenda.calendar
+        let day=calendar.startOfDay(for:hearing.date)
+        let boundary=calendar.startOfDay(for:today)
+        switch self {
+        case .all: return true
+        case .upcoming: return day >= boundary
+        case .withoutDate: return false
+        case .pastDate: return day < boundary
+        }
+    }
+}
+
 /// A read-only local agenda over the four-field snapshot. No court calls,
 /// stored tasks or additional refresh schedules are introduced here.
 public enum PersonalAgendaPeriod: String, CaseIterable, Hashable {
