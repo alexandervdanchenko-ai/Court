@@ -27,7 +27,23 @@ enum class PersonalReadKind(val message: String) {
     ACCESS_DENIED("Доступ истёк или отозван. Подключите телефон заново на ПК."),
     ROLLBACK("Получен устаревший снимок. Сведения не обновлены."),
 }
-class PersonalReadException(val kind: PersonalReadKind) : Exception(kind.message)
+enum class PersonalReadDiagnostic(val message:String) {
+    LAN_PAIR_TIMEOUT("ПК не ответил вовремя на запрос подключения. Проверьте Wi-Fi и откройте новый QR на ПК."),
+    LAN_PAIR_NETWORK("Не удалось соединиться с ПК для подключения. Проверьте общую локальную сеть и адрес ПК, затем откройте новый QR."),
+    LAN_PAIR_TLS("Защищённое соединение с ПК не подтверждено. Проверьте дату и время на обоих устройствах, затем откройте новый QR."),
+    LAN_PAIR_REJECTED("ПК отклонил код подключения. Код мог истечь или уже быть использован. Создайте новый QR на ПК."),
+    LAN_PAIR_RESPONSE("ПК вернул ошибку или неподтверждённый ответ на подключение. Проверьте компонент подключения и создайте новый QR."),
+    LAN_SNAPSHOT_TIMEOUT("ПК не завершил передачу реестра вовремя. Проверьте компонент подключения и повторите."),
+    LAN_SNAPSHOT_NETWORK("Не удалось получить реестр с ПК. Проверьте локальную сеть и доступность компонента подключения."),
+    LAN_SNAPSHOT_TLS("Защищённое соединение при получении реестра не подтверждено. Проверьте дату и время и повторите подключение."),
+    LAN_SNAPSHOT_REJECTED("ПК отказал в получении реестра. Доступ или состояние источника данных не подтверждены. Проверьте компонент подключения на ПК."),
+    LAN_SNAPSHOT_RESPONSE("ПК ответил, но не предоставил реестр в ожидаемом формате. Проверьте источник данных и компонент подключения."),
+    LAN_SNAPSHOT_INVALID("Полученный реестр не прошёл проверку формата, подлинности или времени. Данные не показаны."),
+    LOCAL_READ("Не удалось прочитать сохранённое защищённое подключение на телефоне. Данные не показаны."),
+    LOCAL_SAVE("Не удалось подготовить или сохранить защищённое подключение на телефоне. Новые данные не показаны."),
+}
+class PersonalReadException(val kind: PersonalReadKind,val diagnostic:PersonalReadDiagnostic?=null) :
+    Exception(diagnostic?.message ?: kind.message)
 
 private fun invalidPair(): Nothing = throw PersonalReadException(PersonalReadKind.INVALID_PAIR)
 private fun invalidResponse(): Nothing = throw PersonalReadException(PersonalReadKind.INVALID_RESPONSE)
@@ -213,34 +229,60 @@ object PersonalReaderProtocol {
         if(pair.isLan)headers["X-CourtMon-Snapshot-Schema"]="4"
         return HttpRequest(url,"GET",headers)
     }
+    private fun lanTransportDiagnostic(error:Exception,pairing:Boolean):PersonalReadDiagnostic {
+        val channel=error as? ChannelException
+        return when(channel?.personalLanFailure) {
+            PersonalLanTransportFailure.TIMEOUT -> if(pairing)PersonalReadDiagnostic.LAN_PAIR_TIMEOUT else PersonalReadDiagnostic.LAN_SNAPSHOT_TIMEOUT
+            PersonalLanTransportFailure.TLS -> if(pairing)PersonalReadDiagnostic.LAN_PAIR_TLS else PersonalReadDiagnostic.LAN_SNAPSHOT_TLS
+            else -> {
+                if(channel!=null && channel.kind!=ChannelErrorKind.NETWORK)
+                    if(pairing)PersonalReadDiagnostic.LAN_PAIR_RESPONSE else PersonalReadDiagnostic.LAN_SNAPSHOT_RESPONSE
+                else if(pairing)PersonalReadDiagnostic.LAN_PAIR_NETWORK else PersonalReadDiagnostic.LAN_SNAPSHOT_NETWORK
+            }
+        }
+    }
+
     fun fetch(pair:PersonalReaderPair,previous:PersonalReaderCursor?,
               transport:HttpTransport?=null,now:Long?=null,
               completionClock:()->Long={System.currentTimeMillis()/1000}):PersonalReaderResult {
-        val channel=transport ?: if(pair.isLan)HttpsTransport.personalLan(pair.lanPin!!) else HttpsTransport.relay()
+        val claiming=pair.isLan && pair.token.startsWith("pq1_")
+        val channel=transport ?: if(pair.isLan) {
+            try{HttpsTransport.personalLan(pair.lanPin!!)}
+            catch(_:Exception){throw PersonalReadException(PersonalReadKind.UNAVAILABLE,
+                if(claiming)PersonalReadDiagnostic.LAN_PAIR_TLS else PersonalReadDiagnostic.LAN_SNAPSHOT_TLS)}
+        } else HttpsTransport.relay()
         var reader=pair
         var pairedCode:String?=null
-        if(pair.isLan && pair.token.startsWith("pq1_")) {
+        if(claiming) {
             val url=URI("https",null,pair.origin.host,pair.origin.port,"/api/personal/pair",null,null)
             val claim=HttpRequest(url,"POST",mapOf("Authorization" to "Bearer ${pair.token}",
                 "X-CourtMon-Install-Id" to pair.device,"Accept" to "application/json","Content-Length" to "0"))
             val result=try{NetworkHttp.perform(channel,claim,1024)}
-                catch(_:Exception){throw PersonalReadException(PersonalReadKind.UNAVAILABLE)}
-            if(result.status in setOf(401,403))throw PersonalReadException(PersonalReadKind.ACCESS_DENIED)
+                catch(error:Exception){throw PersonalReadException(PersonalReadKind.UNAVAILABLE,lanTransportDiagnostic(error,true))}
+            if(result.status in setOf(401,403))throw PersonalReadException(PersonalReadKind.ACCESS_DENIED,PersonalReadDiagnostic.LAN_PAIR_REJECTED)
             if(result.status!=200 || result.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()!="application/json")
-                invalidResponse()
-            val token=try{
-                val body=strictJson(result.body);body.exact("token");body.string("token")
-            }catch(_:Exception){invalidResponse()}
-            reader=pair.claimed(token)
-            pairedCode=reader.storedLanCode()
+                throw PersonalReadException(PersonalReadKind.INVALID_RESPONSE,PersonalReadDiagnostic.LAN_PAIR_RESPONSE)
+            try {
+                val body=strictJson(result.body);body.exact("token")
+                reader=pair.claimed(body.string("token"))
+                pairedCode=reader.storedLanCode()
+            }catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_RESPONSE,PersonalReadDiagnostic.LAN_PAIR_RESPONSE)}
         }
         val response=try { NetworkHttp.perform(channel,request(reader),MAX_RESPONSE_BYTES) }
-        catch (_:Exception) { throw PersonalReadException(PersonalReadKind.UNAVAILABLE) }
-        if (response.status in setOf(401,403)) throw PersonalReadException(PersonalReadKind.ACCESS_DENIED)
-        if (response.status!=200) throw PersonalReadException(PersonalReadKind.UNAVAILABLE)
-        if (response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()!="application/json") invalidResponse()
+        catch (error:Exception) { throw PersonalReadException(PersonalReadKind.UNAVAILABLE,
+            if(reader.isLan)lanTransportDiagnostic(error,false) else null) }
+        if (response.status in setOf(401,403)) throw PersonalReadException(PersonalReadKind.ACCESS_DENIED,
+            if(reader.isLan)PersonalReadDiagnostic.LAN_SNAPSHOT_REJECTED else null)
+        if (response.status!=200) throw PersonalReadException(PersonalReadKind.UNAVAILABLE,
+            if(reader.isLan)PersonalReadDiagnostic.LAN_SNAPSHOT_RESPONSE else null)
+        if (response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()!="application/json")
+            throw PersonalReadException(PersonalReadKind.INVALID_RESPONSE,if(reader.isLan)PersonalReadDiagnostic.LAN_SNAPSHOT_RESPONSE else null)
         // Evaluate freshness when the response arrives, not before network I/O.
-        return decode(response.body,reader,previous,now ?: completionClock()).copy(pairingCode=pairedCode,localOnly=reader.isLan)
+        return try { decode(response.body,reader,previous,now ?: completionClock()).copy(pairingCode=pairedCode,localOnly=reader.isLan) }
+            catch(error:PersonalReadException) {
+                if(!reader.isLan || error.kind!=PersonalReadKind.INVALID_RESPONSE)throw error
+                throw PersonalReadException(error.kind,PersonalReadDiagnostic.LAN_SNAPSHOT_INVALID)
+            }
     }
     fun decode(data:ByteArray,pair:PersonalReaderPair,previous:PersonalReaderCursor?,now:Long):PersonalReaderResult {
         try {

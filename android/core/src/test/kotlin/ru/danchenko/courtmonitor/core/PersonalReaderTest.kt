@@ -206,6 +206,77 @@ class PersonalReaderTest {
         }
     }
 
+    @Test fun personalLanTransportDiagnosticsClassifyTypesWithoutExceptionText() {
+        val secret="SYNTHETIC_SECRET_DO_NOT_DISPLAY"
+        assertEquals(PersonalLanTransportFailure.TIMEOUT,
+            classifyPersonalLanFailure(java.net.SocketTimeoutException(secret)))
+        assertEquals(PersonalLanTransportFailure.TLS,
+            classifyPersonalLanFailure(javax.net.ssl.SSLHandshakeException(secret)))
+        assertEquals(PersonalLanTransportFailure.CONNECTIVITY,
+            classifyPersonalLanFailure(java.net.ConnectException(secret)))
+        for((failure,diagnostic) in listOf(
+            PersonalLanTransportFailure.TIMEOUT to PersonalReadDiagnostic.LAN_PAIR_TIMEOUT,
+            PersonalLanTransportFailure.TLS to PersonalReadDiagnostic.LAN_PAIR_TLS,
+            PersonalLanTransportFailure.CONNECTIVITY to PersonalReadDiagnostic.LAN_PAIR_NETWORK
+        )){
+            val transport=object:HttpTransport {
+                override fun execute(r:HttpRequest,maxResponseBytes:Int):HttpResponse {
+                    assertEquals("POST",r.method)
+                    throw ChannelException(ChannelErrorKind.NETWORK,personalLanFailure=failure)
+                }
+            }
+            try {
+                PersonalReaderProtocol.fetch(PersonalReaderPair.parse(lanCode(),""),null,transport,now)
+                fail("expected rejection")
+            }catch(e:PersonalReadException) {
+                assertEquals(PersonalReadKind.UNAVAILABLE,e.kind)
+                assertEquals(diagnostic,e.diagnostic)
+                assertFalse(e.message.orEmpty().contains(secret))
+                assertFalse(e.message.orEmpty().contains("192.168.10.2"))
+                assertFalse(e.message.orEmpty().contains("pq1_"))
+                assertNull(e.cause)
+            }
+        }
+    }
+
+    @Test fun personalLanPairAndSnapshotFailuresAreDistinct() {
+        val p=PersonalReaderPair.parse(lanCode(),"")
+        val claim="pl1_"+"A".repeat(43)
+        fun check(kind:PersonalReadKind,diagnostic:PersonalReadDiagnostic,first:HttpResponse,
+                  second:HttpResponse?=null,secondFailure:PersonalLanTransportFailure?=null) {
+            var calls=0
+            val transport=object:HttpTransport{
+                override fun execute(r:HttpRequest,maxResponseBytes:Int):HttpResponse {
+                    calls++
+                    if(calls==1){
+                        assertEquals("POST",r.method);return first
+                    }
+                    assertEquals("GET",r.method)
+                    if(secondFailure!=null)throw ChannelException(ChannelErrorKind.NETWORK,personalLanFailure=secondFailure)
+                    return second ?: error("unexpected GET")
+                }
+            }
+            try {
+                PersonalReaderProtocol.fetch(p,null,transport,now);fail("expected rejection")
+            }catch(e:PersonalReadException) {
+                assertEquals(kind,e.kind);assertEquals(diagnostic,e.diagnostic)
+                assertFalse(e.message.orEmpty().contains(claim))
+            }
+            assertEquals(if(second!=null || secondFailure!=null)2 else 1,calls)
+        }
+        check(PersonalReadKind.ACCESS_DENIED,PersonalReadDiagnostic.LAN_PAIR_REJECTED,HttpResponse(403))
+        check(PersonalReadKind.INVALID_RESPONSE,PersonalReadDiagnostic.LAN_PAIR_RESPONSE,
+            HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),"{}".toByteArray()))
+        val accepted=HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),
+            JsonObject(mapOf("token" to JsonPrimitive(claim))).toString().toByteArray())
+        check(PersonalReadKind.ACCESS_DENIED,PersonalReadDiagnostic.LAN_SNAPSHOT_REJECTED,accepted,HttpResponse(403))
+        check(PersonalReadKind.UNAVAILABLE,PersonalReadDiagnostic.LAN_SNAPSHOT_RESPONSE,accepted,HttpResponse(503))
+        check(PersonalReadKind.UNAVAILABLE,PersonalReadDiagnostic.LAN_SNAPSHOT_TIMEOUT,accepted,
+            secondFailure=PersonalLanTransportFailure.TIMEOUT)
+        check(PersonalReadKind.INVALID_RESPONSE,PersonalReadDiagnostic.LAN_SNAPSHOT_INVALID,accepted,
+            HttpResponse(200,mapOf("Content-Type" to listOf("application/json")),"{}".toByteArray()))
+    }
+
     @Test fun negotiatedLanSchema4IsStrictAndRelayRejectsIt() {
         val lan=PersonalReaderPair.parse(lanCode(),"").claimed("pl1_"+"A".repeat(43))
         assertEquals("4",PersonalReaderProtocol.request(lan).headers["X-CourtMon-Snapshot-Schema"])

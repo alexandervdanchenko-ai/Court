@@ -21,9 +21,14 @@ enum class ChannelErrorKind(internal val publicMessage: String) {
     HTTP_STATUS("Сервер вернул ошибку HTTP. Локальные данные и очередь сохранены."),
 }
 
+/** Optional safe classification for the dedicated direct personal-LAN transport.
+ * Legacy relay/Wi-Fi callers retain the same kind and public message. */
+enum class PersonalLanTransportFailure { TIMEOUT, TLS, CONNECTIVITY }
+
 class ChannelException(
     val kind: ChannelErrorKind,
     val httpStatus: Int? = null,
+    val personalLanFailure: PersonalLanTransportFailure? = null,
 ) : Exception(kind.publicMessage + (httpStatus?.let { " HTTP $it" } ?: ""))
 
 class HttpRequest(

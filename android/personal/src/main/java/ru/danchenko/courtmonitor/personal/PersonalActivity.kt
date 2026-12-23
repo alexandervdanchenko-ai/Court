@@ -40,6 +40,7 @@ import ru.danchenko.courtmonitor.core.LocalMonitorEntry
 import ru.danchenko.courtmonitor.core.PublicCourtMonitor
 import ru.danchenko.courtmonitor.core.PublicCourtStatus
 import ru.danchenko.courtmonitor.core.PersonalReadException
+import ru.danchenko.courtmonitor.core.PersonalReadDiagnostic
 import ru.danchenko.courtmonitor.core.PersonalReadKind
 import ru.danchenko.courtmonitor.core.PersonalReaderAccess
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
@@ -242,7 +243,9 @@ class PersonalActivity:Activity() {
         if(!current(id))return
         try {
             val pair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
-            val previous=if(replacement) PersonalReaderProtocol.replacementCursor(pair,store().load(),BuildConfig.PERSONAL_ORIGIN) else record.cursor
+            val previous=if(replacement)try {
+                PersonalReaderProtocol.replacementCursor(pair,store().load(),BuildConfig.PERSONAL_ORIGIN)
+            } catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_READ)} else record.cursor
             if(!current(id))return
             val result=PersonalReaderProtocol.fetch(pair,previous)
             val binding=pair.monitorBinding()
@@ -255,10 +258,12 @@ class PersonalActivity:Activity() {
                 // A successfully authenticated replacement invalidates the old local selection.
                 // On an ordinary PC outage the independent local opt-in remains intact.
                 if(replacement) {
-                    local=monitorStore().loadCurrent()
-                    if(local!=null && local?.binding!=binding) {
-                        monitorStore().disconnect();local=null
-                    }
+                    try {
+                        local=monitorStore().loadCurrent()
+                        if(local!=null && local?.binding!=binding) {
+                            monitorStore().disconnect();local=null
+                        }
+                    }catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_SAVE)}
                 } else {
                     try { local=monitorStore().loadCurrent() } catch(_:Exception) { }
                 }
@@ -269,7 +274,8 @@ class PersonalActivity:Activity() {
                     }catch(_:Exception){local=null}
                 }
                 // The authenticated cursor is committed before showing a snapshot.
-                store().save(PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor))
+                try {store().save(PersonalReaderRecord(result.pairingCode ?: record.code,result.cursor))}
+                catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_SAVE)}
             }
             main.post { if(current(id)) { if(replacement || local!=null) monitorState=local;accept(result,binding) } }
         } catch(error:Exception) {
@@ -284,8 +290,8 @@ class PersonalActivity:Activity() {
             main.post { if(current(id)) {
                 if(!replacement)paired=!removed
                 hideData(); loading=false
-                val reason=(error as? PersonalReadException)?.kind?.message ?: PersonalReadKind.UNAVAILABLE.message
-                message=if(replacement) reason+" Новое подключение не сохранено. Если было прежнее, оно не удалено; данные скрыты."
+                val reason=(error as? PersonalReadException)?.message ?: PersonalReadKind.UNAVAILABLE.message
+                message=if(replacement) reason+" Новое подключение не сохранено. Если повторяете подключение по Wi-Fi, получите новый QR. Данные скрыты."
                     else reason
                 render()
             } }
