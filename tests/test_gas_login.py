@@ -77,7 +77,7 @@ def _chrome_exe():
 
 
 @pytest.fixture()
-def site(tmp_path):
+def site(tmp_path, monkeypatch):
     pages = {"/login.html": EJ_LOGIN, "/esia.html": ESIA, "/otp.html": OTP, "/done.html": DONE}
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -93,7 +93,10 @@ def site(tmp_path):
             pass
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    monkeypatch.setattr(gas, "ESIA", base)
+    monkeypatch.setattr(gas, "EJ", base)
+    yield base
     srv.shutdown()
 
 
@@ -335,6 +338,7 @@ def test_mos_lk_login_through_gosuslugi_and_role(browser, monkeypatch):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     monkeypatch.setattr(moslk, "_MOS_ORIGINS", frozenset({base}))
+    monkeypatch.setattr(gas, "ESIA", base)
     cfg = {"method": "password", "login": "user@example.ru", "password": "secret pass",
            "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "auto": True, "mos_role": "Юридическое лицо"}
     try:
