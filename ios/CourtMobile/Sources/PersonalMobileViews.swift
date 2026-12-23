@@ -44,17 +44,92 @@ struct PersonalCaseList: View {
     @ObservedObject var reader:PersonalMobileReader
     let hearingsOnly:Bool
     @State private var query=""
+    @State private var period:PersonalAgendaPeriod = .upcoming
     @Environment(\.scenePhase) private var phase
 
-    private var entries:[PersonalReaderCase] {
-        let start=CourtDesign.moscowCalendar.startOfDay(for:Date())
+    private var matching:[PersonalReaderCase] {
         let needle=query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         return (reader.snapshot?.cases ?? []).filter { c in
-            (!hearingsOnly || (DateParse.any(c.next_hearing) ?? .distantPast)>=start) &&
-            (needle.isEmpty || [c.number,c.court_name,c.instance].contains { $0.lowercased().contains(needle) })
-        }.sorted { lhs,rhs in
-            (DateParse.any(lhs.next_hearing) ?? .distantFuture,lhs.number) <
-                (DateParse.any(rhs.next_hearing) ?? .distantFuture,rhs.number)
+            needle.isEmpty || [c.number,c.court_name,c.instance].contains { $0.lowercased().contains(needle) }
+        }
+    }
+
+    private func periodTitle(_ value:PersonalAgendaPeriod) -> String {
+        switch value {
+        case .today: return "Сегодня"
+        case .nextSevenDays: return "7 дней"
+        case .upcoming: return "Все будущие"
+        }
+    }
+
+    private func dayTitle(_ date:Date) -> String {
+        let calendar=PersonalAgenda.calendar
+        if calendar.isDateInToday(date) { return "Сегодня · "+DateParse.ru(date,time:false) }
+        if calendar.isDateInTomorrow(date) { return "Завтра · "+DateParse.ru(date,time:false) }
+        return DateParse.ru(date,time:false)
+    }
+
+    private func row(_ c:PersonalReaderCase,agenda:Bool) -> some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text("№ "+(c.number.isEmpty ? "не указан" : c.number)).font(.headline).foregroundStyle(CourtDesign.text)
+            Text(c.court_name.isEmpty ? "Суд не указан" : c.court_name)
+                .font(.subheadline).foregroundStyle(CourtDesign.muted)
+            if !c.instance.isEmpty { Text(c.instance).font(.caption).foregroundStyle(CourtDesign.muted) }
+            if let d=DateParse.any(c.next_hearing) {
+                let known=DateParse.hasKnownTime(c.next_hearing)
+                let past=PersonalAgenda.calendar.startOfDay(for:d)<PersonalAgenda.calendar.startOfDay(for:Date())
+                let label=DateParse.ru(d,time:known)+(known ? "" : " · время не указано")
+                if agenda {
+                    CourtStatusLabel(icon:"clock",title:known ? String(DateParse.ru(d).suffix(5)) : "Время не указано",emphasis:known)
+                } else {
+                    CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
+                }
+            } else {
+                CourtStatusLabel(icon:"calendar",title:"Дата следующего заседания в снимке не указана")
+            }
+        }.padding(.horizontal,16).padding(.vertical,12)
+            .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
+            .accessibilityElement(children:.combine)
+    }
+
+    @ViewBuilder
+    private func agenda(_ cases:[PersonalReaderCase]) -> some View {
+        let result=PersonalAgenda.build(cases:cases,period:period)
+        HStack {
+            Text("Период").foregroundStyle(CourtDesign.text)
+            Spacer()
+            Picker("Период заседаний",selection:$period) {
+                ForEach(PersonalAgendaPeriod.allCases,id:\.self) { value in
+                    Text(periodTitle(value)).tag(value)
+                }
+            }
+            .pickerStyle(.menu)
+        }.padding(16).background(CourtDesign.surface)
+        CourtSectionHeading(title:"Назначения в снимке",detail:String(result.count))
+        Text("Даты и время по Москве. Время без указания не считается полуночью.")
+            .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)
+        if result.days.isEmpty {
+            CourtEmptyState(icon:"calendar",title:"Нет назначений в выбранном периоде",
+                            message:"Это только сведения из снимка. Проверьте другой период или данные суда.")
+        }
+        ForEach(result.days,id:\.day) { day in
+            CourtSectionHeading(title:dayTitle(day.day),detail:String(day.cases.count))
+            ForEach(Array(day.cases.enumerated()),id:\.offset) { _,c in
+                row(c,agenda:true)
+                Divider().overlay(CourtDesign.line).padding(.leading,16)
+            }
+        }
+        if result.withoutDate>0 || result.pastDate>0 {
+            VStack(alignment:.leading,spacing:4) {
+                if result.withoutDate>0 {
+                    CourtStatusLabel(icon:"calendar.badge.questionmark",title:"Дел без даты следующего заседания: "+String(result.withoutDate))
+                }
+                if result.pastDate>0 {
+                    CourtStatusLabel(icon:"clock.arrow.circlepath",title:"Дел с прошедшей датой в снимке: "+String(result.pastDate))
+                }
+                Text("Эти дела можно найти в реестре. Отсутствие новой даты не подтверждает отсутствие заседаний.")
+                    .font(.caption).foregroundStyle(CourtDesign.muted)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(CourtDesign.raised)
         }
     }
 
@@ -66,25 +141,22 @@ struct PersonalCaseList: View {
                                      subtitle:"Личный просмотр · данные с компьютера")
                     PersonalReaderStatus(reader:reader).padding(12)
                     if reader.checked,let snapshot=reader.snapshot {
-                        CourtSectionHeading(title:hearingsOnly ? "Назначения в снимке" : "Дела в снимке",detail:String(entries.count))
-                        if entries.isEmpty {
-                            CourtEmptyState(icon:"folder",title:"Нет записей в выборке",
-                                            message:"Отсутствие записи в снимке не подтверждает отсутствие событий на сайте суда.")
-                        }
-                        ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
-                            VStack(alignment:.leading,spacing:5) {
-                                Text("№ "+(c.number.isEmpty ? "не указан" : c.number)).font(.headline).foregroundStyle(CourtDesign.text)
-                                Text(c.court_name.isEmpty ? "Суд не указан" : c.court_name)
-                                    .font(.subheadline).foregroundStyle(CourtDesign.muted)
-                                if !c.instance.isEmpty { Text(c.instance).font(.caption).foregroundStyle(CourtDesign.muted) }
-                                if let d=DateParse.any(c.next_hearing) {
-                                    let known=DateParse.hasKnownTime(c.next_hearing)
-                                    CourtStatusLabel(icon:"calendar",title:DateParse.ru(d,time:known)+(known ? "" : " · время не указано"),emphasis:true)
-                                }
-                            }.padding(.horizontal,16).padding(.vertical,12)
-                                .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
-                                .accessibilityElement(children:.combine)
-                            Divider().overlay(CourtDesign.line).padding(.leading,16)
+                        if hearingsOnly {
+                            agenda(matching)
+                        } else {
+                            let entries=matching.sorted { lhs,rhs in
+                                (DateParse.any(lhs.next_hearing) ?? .distantFuture,lhs.number) <
+                                    (DateParse.any(rhs.next_hearing) ?? .distantFuture,rhs.number)
+                            }
+                            CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
+                            if entries.isEmpty {
+                                CourtEmptyState(icon:"folder",title:"Нет записей в выборке",
+                                                message:"Отсутствие записи в снимке не подтверждает отсутствие событий на сайте суда.")
+                            }
+                            ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
+                                row(c,agenda:false)
+                                Divider().overlay(CourtDesign.line).padding(.leading,16)
+                            }
                         }
                         Text("Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(snapshot.generated))))
                             .font(.caption).foregroundStyle(CourtDesign.muted).padding(12)

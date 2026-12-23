@@ -94,6 +94,70 @@ public struct PersonalReaderCase: Codable, Equatable {
     public let instance: String
     public let next_hearing: String
 }
+/// A read-only local agenda over the four-field snapshot. No court calls,
+/// stored tasks or additional refresh schedules are introduced here.
+public enum PersonalAgendaPeriod: String, CaseIterable, Hashable {
+    case today, nextSevenDays, upcoming
+}
+public struct PersonalAgendaDay {
+    public let day:Date
+    public let cases:[PersonalReaderCase]
+}
+public struct PersonalAgenda {
+    public let days:[PersonalAgendaDay]
+    public let count:Int
+    public let withoutDate:Int
+    public let pastDate:Int
+
+    public static var calendar:Calendar {
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(identifier:"Europe/Moscow") ?? .current
+        calendar.locale=Locale(identifier:"ru_RU")
+        return calendar
+    }
+
+    private struct Entry {
+        let index:Int
+        let record:PersonalReaderCase
+        let date:Date
+        let knownTime:Bool
+    }
+
+    public static func build(cases:[PersonalReaderCase],period:PersonalAgendaPeriod,
+                             now:Date=Date()) -> PersonalAgenda {
+        let calendar=Self.calendar
+        let today=calendar.startOfDay(for:now)
+        let end:Date?
+        switch period {
+        case .today: end=calendar.date(byAdding:.day,value:1,to:today)
+        case .nextSevenDays: end=calendar.date(byAdding:.day,value:7,to:today)
+        case .upcoming: end=nil
+        }
+        var entries=[Entry]()
+        var withoutDate=0, pastDate=0
+        for (index,record) in cases.enumerated() {
+            guard let date=DateParse.any(record.next_hearing) else { withoutDate+=1; continue }
+            let day=calendar.startOfDay(for:date)
+            guard day>=today else { pastDate+=1; continue }
+            guard end.map({day<$0}) ?? true else { continue }
+            entries.append(Entry(index:index,record:record,date:date,
+                                 knownTime:DateParse.hasKnownTime(record.next_hearing)))
+        }
+        let grouped=Dictionary(grouping:entries) { calendar.startOfDay(for:$0.date) }
+        let days=grouped.keys.sorted().map { day -> PersonalAgendaDay in
+            let rows=(grouped[day] ?? []).sorted { lhs,rhs in
+                // Unknown times follow scheduled time slots, not midnight.
+                if lhs.knownTime != rhs.knownTime { return lhs.knownTime }
+                if lhs.knownTime && lhs.date != rhs.date { return lhs.date<rhs.date }
+                if lhs.record.number != rhs.record.number { return lhs.record.number<rhs.record.number }
+                return lhs.index<rhs.index
+            }
+            return PersonalAgendaDay(day:day,cases:rows.map { $0.record })
+        }
+        return PersonalAgenda(days:days,count:entries.count,withoutDate:withoutDate,pastDate:pastDate)
+    }
+}
+
 public struct PersonalReaderSnapshot: Codable, Equatable {
     public let v: Int
     public let node: String

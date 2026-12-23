@@ -87,4 +87,29 @@ final class PersonalReaderTests: XCTestCase {
         XCTAssertFalse(snapshot.isStale(checkedAt:snapshot.generated+45*60))
         XCTAssertTrue(snapshot.isStale(checkedAt:snapshot.generated+45*60+1))
     }
+    func testPersonalAgendaMoscowDayAndUnknownTimes() throws {
+        // 22 Dec 22:30 UTC is already 23 Dec in Moscow.
+        let now=try XCTUnwrap(ISO8601DateFormatter().date(from:"2026-12-22T22:30:00Z"))
+        func row(_ number:String,_ hearing:String) -> PersonalReaderCase {
+            PersonalReaderCase(number:number,court_name:"Synthetic court",instance:"test",next_hearing:hearing)
+        }
+        let cases=[row("date-only","2026-12-23"),row("morning","23.12.2026 09:00"),
+                   row("midnight","2026-12-23 00:00"),row("past","2026-12-22 23:59"),
+                   row("tomorrow","24.12.2026"),row("day-seven","2026-12-29 10:00"),
+                   row("day-eight","2026-12-30 10:00"),row("unknown",""),
+                   row("malformed","неизвестно")]
+        let today=PersonalAgenda.build(cases:cases,period:.today,now:now)
+        XCTAssertEqual(today.count,3)
+        XCTAssertEqual(today.withoutDate,2)
+        XCTAssertEqual(today.pastDate,1)
+        XCTAssertEqual(today.days.first?.cases.map { $0.number },["midnight","morning","date-only"])
+        XCTAssertEqual(today.days.first.map { DateParse.ru($0.day,time:false) },"23.12.2026")
+        let week=PersonalAgenda.build(cases:cases,period:.nextSevenDays,now:now)
+        XCTAssertEqual(week.days.map { DateParse.ru($0.day,time:false) },["23.12.2026","24.12.2026","29.12.2026"])
+        XCTAssertEqual(week.count,5)
+        let upcoming=PersonalAgenda.build(cases:cases,period:.upcoming,now:now)
+        XCTAssertEqual(upcoming.count,6)
+        XCTAssertEqual(upcoming.days.last?.cases.first?.number,"day-eight")
+        XCTAssertTrue(PersonalAgenda.build(cases:[],period:.today,now:now).days.isEmpty)
+    }
 }
