@@ -1,0 +1,14 @@
+# Admin source fixture gate (not an installer)
+
+The customer installer and packer cannot be reused: they include a customer database schema, updater, launcher and related product rights. Admin is a separate per-user product. This fixture reserves a different installer AppId, AppUserModelID `Danchenko.CourtMonitor.Admin`, installation root `%LOCALAPPDATA%\\CourtMonitor-admin`, executable `CourtMonitorAdmin.exe`, future Start-menu shortcut `CourtMonitor Admin`, and module `admin_client.operator`. The Inno example is **unconditionally blocked** by its first preprocessor directive. It has no Files, Run, Registry, UninstallRun or UninstallDelete sections.
+
+`admin_source_preflight.py` is read-only. Stage only the exact seven reviewed source assets from 9b11fa1 into a fresh isolated fixture directory (the unit test stages them under a temporary directory). No preview app, fixture/demo records, subscriber program, court database, server or MCP, provider credentials, signing keys, arbitrary network endpoints or updater are allowed in the stage. SHA-256 pins all seven approved files, so even an allowed filename cannot be replaced with demo content or an enabled production configuration. The check rejects unexpected entries without reading their content, missing files, nonregular files, links/reparse points, hardlinks, and changed lengths/digests. It is an input inventory check, not a guarantee against malicious concurrent filesystem changes, a comprehensive secret scanner, or evidence that arbitrary future frozen binaries are safe.
+
+```
+python -m unittest discover -s admin_client/tests -p test_admin_source_preflight.py
+python -m admin_client.packaging.admin_source_preflight --stage /path/to/isolated/source-fixture
+```
+
+A successful source check still prints RELEASE BLOCKED. The stage must not be delivered as a portable product. Before a separate signed Admin installer: review and pin the approved deployed HTTPS origin, verify TLS and staff MFA/role/session/logout/CSRF audit without case or document access, build from the narrow source stage using a separately pinned runtime/toolchain, verify actual binary/module and artifact inventory, sign payload and installer, and test launch/install/update/rollback/uninstall in an isolated Windows profile with no customer DB/shortcuts/registry/MCP effects. Do not remove the fixture block to release. Create a separately reviewed actual installer only after acceptance.
+
+Verification scope: cloud Python logic suite ran 5/5 with exact text source/requirements/OFL and three deliberately simulated font contents+hashes; all three real font files had already been independently SHA-256/Git-blob matched against 9b11fa1 on the Windows laptop. Native exact-source fixture, frozen artifact, actual installer and server acceptance are still pending. No installer compiled or installed.
