@@ -369,8 +369,14 @@ def test_summary_sends_notes_and_clears(svc, monkeypatch):
     svc.db.set_setting("tg_token", "1:x")
     monkeypatch.setattr(sync, "enabled", lambda db: True)
     monkeypatch.setattr(sync, "pending_notice", lambda conn: "Синхронизация: 2 записей ожидают")
+    monkeypatch.setattr(svc, "sync_enabled", lambda: False)  # isolate summary from sync I/O
+    # The summary test exercises the real tick/urgent worker, not unrelated
+    # long-lived network, browser or resource jobs that can race teardown.
+    for attr in ("_next_load_log", "_next_feed", "_next_pb", "_next_sync",
+                 "_next_idle_close", "_next_gas", "_next_mos"):
+        monkeypatch.setattr(svc, attr, datetime.max, raising=False)
     sent, summaries = [], []
-    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db: summaries.append(1))
+    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db, sent=None: summaries.append(1) or True)
     monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: sent.append(list(notes)) or True)
     monkeypatch.setattr(svc, "_claim", lambda slot: "won")
     svc._task_report("задержка", "late")
@@ -386,7 +392,7 @@ def test_summary_notes_kept_if_not_delivered(svc, monkeypatch):
     monkeypatch.setattr(S, "msk_now", lambda: datetime(2026, 12, 7, 8, 5))
     svc.db.set_setting("check_times", "")
     svc.db.set_setting("tg_token", "1:x")
-    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db: None)
+    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db, sent=None: True)
     monkeypatch.setattr(svc, "_claim", lambda slot: "won")
     tried = []
     monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: tried.append(1) and False)
@@ -396,6 +402,7 @@ def test_summary_notes_kept_if_not_delivered(svc, monkeypatch):
     assert any("задержка" in x for x in svc._incidents_snapshot())
     assert svc.db.get_setting("done_summary") == "2026-12-07"
     svc.db.set_setting("done_summary", "")
+    svc._summary_retry_mono = 0.0
     monkeypatch.setattr(svc, "_submit", lambda *a, **k: False)    # очередь заполнена
     svc.tick()
     assert svc.db.get_setting("done_summary") != "2026-12-07"     # повтор на следующем шаге
@@ -537,7 +544,7 @@ def test_summary_sent_while_check_hung(svc, monkeypatch):
     svc.db.set_setting("check_times", "")
     svc.db.set_setting("tg_token", "1:x")
     summaries, sent = [], []
-    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db: summaries.append(1))
+    monkeypatch.setattr(botmod, "broadcast_summary", lambda api, db, sent=None: summaries.append(1) or True)
     monkeypatch.setattr(svc, "_send_notes", lambda api, db, notes: sent.append(list(notes)) or True)
     monkeypatch.setattr(svc, "_claim", lambda slot: "won")
     svc.tick()

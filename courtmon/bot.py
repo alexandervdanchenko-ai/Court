@@ -1376,19 +1376,23 @@ def broadcast_changes(api, db, res):
         log(f"Уведомления доверителям: {ex}")
 
 
-def broadcast_summary(api, db):
+def broadcast_summary(api, db, sent=None):
+    """Report actual delivery; skip recipients already sent in this daily retry."""
+    sent = sent if sent is not None else set()
     try:                                 # сообщение с суммами — перед сводкой
         from . import bot_greeting
         bot_greeting.broadcast(api, db, log)
     except Exception as ex:  # noqa
         log(f"Суммы: {ex}")
     text, group_text = summary_text(db), summary_text(db, with_plan=False)   # план к заседаниям — только в личные чаты
-    for chat_id in db.tg_recipients():
+    recipients = set(db.tg_recipients())
+    for chat_id in recipients - sent:
         try:
             api.send(chat_id, text if int(chat_id) > 0 else group_text)
+            sent.add(chat_id)
         except TgError as ex:
             log(f"Не удалось отправить сводку в {chat_id}: {ex}")
-
+    return bool(recipients) and recipients.issubset(sent)
 
 def docs_text(db, query, limit=10):
     """Результаты поиска по документам дел для Telegram (HTML): имя файла, папка дела, фрагмент."""
