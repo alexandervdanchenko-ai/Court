@@ -129,7 +129,7 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
 
         def failed(message):
             completed = store.payment_order(key)
-            if completed and completed["credited_until"]:
+            if completed and completed["provider"] == "yookassa" and completed["credited_until"]:
                 return {"firm_id": firm["id"], "status": "succeeded", "paid_until": completed["credited_until"]}
             store.finish_renew_payment(firm["id"], period_end, "failed", payment_id, moment)
             count = store.record_renew_failure(firm["id"], message, moment)
@@ -138,7 +138,8 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
         try:
             order = store.payment_order(key)
             if order:
-                if order["firm_id"] != firm["id"] or order["shop_id"] != shop_id or order["mode"] != "renew":
+                if (order["provider"] != "yookassa" or order["firm_id"] != firm["id"]
+                        or order["shop_id"] != shop_id or order["mode"] != "renew"):
                     raise ValueError("Заказ автоплатежа не соответствует подписке.")
                 # ЮKassa дедуплицирует POST только 24 часа. После 23h не
                 # повторять неопределённое списание: нужна сверка оператором.

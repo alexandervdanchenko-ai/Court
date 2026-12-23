@@ -1,6 +1,7 @@
 """Separate staff authentication, least-privilege dashboard and audited owner actions."""
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -30,6 +31,15 @@ CREATE TABLE IF NOT EXISTS staff_audit (
     action TEXT NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL,
     before_value TEXT, after_value TEXT, created_at INTEGER NOT NULL
 );
+-- One successful owner license mutation per explicitly supplied operation identifier.
+-- No raw session token, credential, payment, or case data is stored in this ledger.
+CREATE TABLE IF NOT EXISTS staff_license_operations (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    staff_id INTEGER NOT NULL REFERENCES staff_users(id),
+    account_id INTEGER NOT NULL,
+    request_hash TEXT NOT NULL CHECK(length(request_hash)=64),
+    audit_id INTEGER NOT NULL UNIQUE REFERENCES staff_audit(id)
+);
 -- Read-mostly owner payment dashboard. No new payment records or side effects.
 CREATE INDEX IF NOT EXISTS idx_staff_payments_created
     ON payment_orders(created_at DESC) WHERE provider='yookassa';
@@ -47,6 +57,7 @@ REASONS = frozenset(("courtesy_extension","manual_payment_verified","pilot_exten
                      "security_review","nonpayment","owner_decision"))
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
+OPERATION_ID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
 
 
 def digest(value):
@@ -215,8 +226,9 @@ class Staff:
             self.db.commit()
 
     def audit(self,staff_id,action,target,reason,before,after):
-        self.db.execute("INSERT INTO staff_audit(staff_id,action,target,reason,before_value,after_value,created_at) "
-                        "VALUES(?,?,?,?,?,?,?)",(staff_id,action,str(target),reason,before,after,self.now()))
+        cur=self.db.execute("INSERT INTO staff_audit(staff_id,action,target,reason,before_value,after_value,created_at) "
+                            "VALUES(?,?,?,?,?,?,?)",(staff_id,action,str(target),reason,before,after,self.now()))
+        return cur.lastrowid
 
     def accounts_page(self, after, email=None):
         # Only allowlisted fields: no password hashes, pay tokens, activation keys,
@@ -391,25 +403,68 @@ class Staff:
             self.db.rollback()
             raise
 
-    def owner_action(self,staff,account_id,data):
+    def owner_action(self,staff,account_id,data,*,raw):
+        """Existing owner mutation with optional durable replay identity.
+
+        A request with operation_id returns its original audited outcome; legacy
+        callers retain their old payload and {"ok": true} response. Never replay
+        before the authenticated session is rechecked under the write lock.
+        """
         if staff["role"]!="owner":
             raise PermissionError()
+        if type(account_id) is not int or not 1<=account_id<=2**63-1:
+            raise ValueError("Аккаунт не найден.")
         if not isinstance(data,dict) or not isinstance(data.get("reason"),str) or data["reason"] not in REASONS:
             raise ValueError("Укажите основание.")
-        action=data.get("action")
+        payload=dict(data)
+        operation_id=payload.pop("operation_id",None)
+        if "operation_id" in data and (not isinstance(operation_id,str) or not OPERATION_ID.fullmatch(operation_id)):
+            raise ValueError("Некорректный идентификатор операции.")
+        action=payload.get("action")
         if action=="extend":
-            if set(data)!={"action","reason","days","expected_paid_until"} or type(data["days"]) is not int or not 1<=data["days"]<=365:
+            if set(payload)!={"action","reason","days","expected_paid_until"} or type(payload["days"]) is not int or not 1<=payload["days"]<=365:
+                raise ValueError("Некорректный срок.")
+            expected=payload["expected_paid_until"]
+            if expected is not None and (not isinstance(expected,str) or len(expected)>64):
                 raise ValueError("Некорректный срок.")
         elif action in ("block","unblock"):
-            if set(data)!={"action","reason","expected_status"}:
+            if set(payload)!={"action","reason","expected_status"} or payload["expected_status"] not in ("active","blocked"):
                 raise ValueError("Некорректный запрос.")
         else:
             raise ValueError("Неизвестное действие.")
+        request_hash=None
+        if operation_id is not None:
+            canonical=json.dumps({"v":1,"staff_id":staff["id"],"account_id":account_id,"payload":payload},
+                                 sort_keys=True,separators=(",",":"),ensure_ascii=True)
+            request_hash=hashlib.sha256(canonical.encode("ascii")).hexdigest()
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            current=self.db.execute("SELECT enabled,role FROM staff_users WHERE id=?",(staff["id"],)).fetchone()
-            if not current or not current["enabled"] or current["role"]!="owner":
+            # Recheck the actual authenticated session, not only the cached
+            # account role. Concurrent revocation is serialized by SQLite.
+            current=self.session(raw)
+            if not current or current["id"]!=staff["id"] or current["role"]!="owner":
                 raise PermissionError()
+            if operation_id is not None:
+                saved=self.db.execute(
+                    "SELECT o.staff_id,o.account_id,o.request_hash,o.audit_id,"
+                    "a.staff_id AS audit_staff,a.action,a.target,a.reason,a.before_value,a.after_value "
+                    "FROM staff_license_operations o LEFT JOIN staff_audit a ON a.id=o.audit_id "
+                    "WHERE o.operation_id=?",(operation_id,)).fetchone()
+                if saved is not None:
+                    if (saved["staff_id"]!=staff["id"] or saved["account_id"]!=account_id
+                            or not isinstance(saved["request_hash"],str) or not DIGEST.fullmatch(saved["request_hash"])
+                            or not hmac.compare_digest(saved["request_hash"],request_hash)
+                            or saved["audit_staff"]!=staff["id"] or saved["action"]!=action
+                            or saved["target"]!=str(account_id) or saved["reason"]!=payload["reason"]
+                            or saved["before_value"]!=payload.get("expected_paid_until" if action=="extend" else "expected_status")
+                            or (action=="extend" and not self.accounts.st._parse(saved["after_value"]))
+                            or (action!="extend" and saved["after_value"]!=("blocked" if action=="block" else "active"))):
+                        raise ValueError("Идентификатор операции уже занят.")
+                    # Historic outcome, not a claim about the current entitlement.
+                    result={"ok":True,"operation_id":operation_id,"audit_id":saved["audit_id"],
+                            "before_value":saved["before_value"],"after_value":saved["after_value"]}
+                    self.db.commit()
+                    return result
             row=self.db.execute("SELECT f.id,f.status,f.paid_until FROM personal_accounts a JOIN firms f ON f.id=a.firm_id WHERE a.id=?",
                                 (account_id,)).fetchone()
             if not row:
@@ -419,24 +474,30 @@ class Staff:
                 raise ValueError("Сначала завершите отдельную сверку возврата.")
             if action=="extend":
                 before=row["paid_until"]
-                if before!=data["expected_paid_until"]:
+                if before!=payload["expected_paid_until"]:
                     raise ValueError("Срок изменился. Обновите кабинет.")
                 now=datetime.fromtimestamp(self.now(),timezone.utc).replace(tzinfo=None)
-                current=self.accounts.st._parse(before)
-                after=_iso(max(current or now,now)+timedelta(days=data["days"]))
+                old_paid_until=self.accounts.st._parse(before)
+                after=_iso(max(old_paid_until or now,now)+timedelta(days=payload["days"]))
                 # Extending never unblocks a security hold or writes a fictitious payment.
                 self.db.execute("UPDATE firms SET paid_until=? WHERE id=?",(after,row["id"]))
             else:
                 before=row["status"]
-                if before!=data["expected_status"]:
+                if before!=payload["expected_status"]:
                     raise ValueError("Статус изменился. Обновите кабинет.")
                 after="blocked" if action=="block" else "active"
                 self.db.execute("UPDATE firms SET status=? WHERE id=?",(after,row["id"]))
                 if action=="block":
                     self.accounts.st._revoke_personal_consent_locked(row["id"],datetime.fromtimestamp(self.now(),timezone.utc).replace(tzinfo=None))
                     self.db.execute("UPDATE firms SET auto_renew=0 WHERE id=?",(row["id"],))
-            self.audit(staff["id"],action,account_id,data["reason"],before,after)
+            audit_id=self.audit(staff["id"],action,account_id,payload["reason"],before,after)
+            result={"ok":True}
+            if operation_id is not None:
+                self.db.execute("INSERT INTO staff_license_operations(operation_id,staff_id,account_id,request_hash,audit_id) "
+                                "VALUES(?,?,?,?,?)",(operation_id,staff["id"],account_id,request_hash,audit_id))
+                result.update(operation_id=operation_id,audit_id=audit_id,before_value=before,after_value=after)
             self.db.commit()
+            return result
         except BaseException:
             self.db.rollback()
             raise
@@ -591,18 +652,19 @@ def register_staff(app,accounts,reports):
 
     @app.post("/api/staff/accounts/<int:account_id>/license")
     def staff_license(account_id):
-        user=auth()
+        raw=authenticated()
+        user=staff.session(raw)
         if not user:
             return fail("Требуется вход.",401)
         if user["role"]!="owner":
             return fail("Недостаточно прав.",403)
         try:
-            staff.owner_action(user,account_id,body())
+            result=staff.owner_action(user,account_id,body(),raw=raw)
         except PermissionError:
             return fail("Недостаточно прав.",403)
         except ValueError as ex:
             return fail(str(ex),409)
-        return jsonify({"ok":True})
+        return jsonify(result)
 
     @app.get("/api/staff/audit")
     def staff_audit():
