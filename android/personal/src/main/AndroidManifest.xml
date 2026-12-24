@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- Normal permission required only for an explicitly enabled persisted JobScheduler task after reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
     <application android:allowBackup="false" android:label="CourtMonitor" android:icon="@mipmap/court_icon" android:roundIcon="@mipmap/court_icon"
@@ -13,6 +15,8 @@
             android:hardwareAccelerated="true"/>
         <service android:name=".IsolatedDocumentRenderer" android:exported="false"
             android:isolatedProcess="true" android:process=":document_preview" android:stopWithTask="true"/>
+        <service android:name=".IndependentMonitorJobService" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name=".PersonalActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

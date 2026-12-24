@@ -172,3 +172,11 @@ internal fun localDocumentVault(context:Context,registry:ru.danchenko.courtmonit
             caseExists={registry.load()?.find(it)!=null},now={System.currentTimeMillis()/1000})
             .also{documentVault=it}
     }
+
+/** Separate independent background scope and public findings, no pairing key. */
+internal fun independentMonitorStore(context:Context):ru.danchenko.courtmonitor.core.EncryptedIndependentMonitorStore {
+    val max=ru.danchenko.courtmonitor.core.EncryptedIndependentMonitorStore.MAX_ENCRYPTED_BYTES
+    val cipher=AndroidPersonalCipher("courtmonitor.independent-monitor.v1",max)
+    return ru.danchenko.courtmonitor.core.EncryptedIndependentMonitorStore(
+        AndroidPersonalStorage(context,cipher,"independent-monitor-v1","monitor.bin",max),cipher)
+}

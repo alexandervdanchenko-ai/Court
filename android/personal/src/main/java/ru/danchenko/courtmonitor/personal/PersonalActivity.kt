@@ -585,7 +585,7 @@ class PersonalActivity:Activity() {
                         val flow=LocalDocumentFlow(this,docs,worker,{active->main.post{active()}},{desiredLocalScreen()==0})
                         documentFlow=flow
                         registryPanel=LocalRegistryPanel(this,controller,::registryPc,flow::open,
-                            {caseId->require(!vault().hasStoredEntries(caseId)){"Local documents block case deletion"}})
+                            {caseId->require(!vault().hasStoredEntries(caseId)){"Local documents block case deletion"}},registryDocumentWorker)
                     }
                     val target=registryHolder
                     if(desiredLocalScreen()==0 && target!=null){

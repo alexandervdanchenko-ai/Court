@@ -45,10 +45,12 @@ internal class LocalRegistryPanel(
     private val pcView:()->RegistryPcView?={null},
     private val openDocuments:((String)->Unit)?=null,
     private val requireNoDocuments:(String)->Unit={throw IllegalStateException("Document guard unavailable")},
+    private val backgroundWorker:java.util.concurrent.Executor?=null,
 ):LinearLayout(context) {
     private val ui=CourtUi(context)
     private var state:LocalCaseRegistry?=null
     private var visibleScreen=false
+    private var backgroundEpoch=0L
     private var busy=false
     private var archivedOnly=false
     private var currentDialog:AlertDialog?=null
@@ -116,7 +118,7 @@ internal class LocalRegistryPanel(
 
     /** Called on privacy lock, tab change, background or detach. */
     fun hidePanel() {
-        visibleScreen=false
+        visibleScreen=false; backgroundEpoch++
         authorizedPc=null;dialogPc=null
         controller.hide()
         currentDialog?.dismiss();currentDialog=null
@@ -189,10 +191,119 @@ internal class LocalRegistryPanel(
         if(!visibleScreen||busy)return
         refreshAuthorization()
         ui.menu(actions,listOf(CourtUi.MenuOption(1,"Обновить реестр"),
-            CourtUi.MenuOption(2,"Сверить импорт с ПК",importButton.isEnabled))){id->
-            if(visibleScreen&&!busy)when(id){1->load(state==null);2->reconcileImported()}
+            CourtUi.MenuOption(2,"Сверить импорт с ПК",importButton.isEnabled),
+            CourtUi.MenuOption(3,"Фоновый мониторинг",backgroundWorker!=null))){id->
+            if(visibleScreen&&!busy)when(id){1->load(state==null);2->reconcileImported();3->showBackgroundSettings()}
         }
     }
+    /** One local worker, epoch-guarded UI completion; never show a detached result. */
+    private fun <T> backgroundTask(action:()->T,done:(Result<T>)->Unit) {
+        val executor=backgroundWorker ?:return
+        if(!visibleScreen||busy)return
+        val epoch=backgroundEpoch
+        busy=true;status.text="Читаем локальный фоновый мониторинг…";render()
+        try{
+            executor.execute{
+                val result=runCatching(action)
+                android.os.Handler(context.mainLooper).post{
+                    if(visibleScreen&&backgroundEpoch==epoch){busy=false;render();done(result)}
+                }
+            }
+        }catch(_:Exception){busy=false;status.text="Фоновый мониторинг недоступен.";render()}
+    }
+    private fun showBackgroundSettings(){
+        backgroundTask({IndependentMonitorRuntime.settings(context.applicationContext)}){result->
+            val options=result.getOrElse{
+                showDialog(AlertDialog.Builder(context).setTitle("Фоновый мониторинг недоступен")
+                    .setMessage("Не удалось прочитать локальный реестр или настройки. Проверка не начнётся без подтверждённых данных. Задачу Android можно выключить независимо от реестра.")
+                    .setNegativeButton("Закрыть",null).setPositiveButton("Выключить"){_,_->
+                        backgroundTask({IndependentMonitorRuntime.disable(context.applicationContext)}){r->
+                            status.text=if(r.isSuccess)"Фоновый мониторинг выключен." else "Задача остановлена, сохранение отключения не подтверждено."
+                        }
+                    }.create());return@backgroundTask
+            }
+            val layout=LinearLayout(context).apply{orientation=VERTICAL;setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8))}
+            val note=if(options.enabled&&options.scheduled)"Фоновая проверка включена."
+                else if(options.enabled)"Настройки сохранены, но задача Android отсутствует. Включите повторно."
+                else "Фоновая проверка выключена."
+            layout.addView(text(note+"\nТолько выбранные открытые карточки, даже без ПК. Интервал задаёт частоту запуска; большой список проверяется партиями, без лимита дел. Android сам определяет фактическое время; при капче проверка приостанавливается. После перезагрузки возобновляется после разблокировки. Неподдерживаемые: "+options.manualOnly,14f,ui.muted))
+            val intervals=(listOf(15,30,60,120,360,720,1440)+options.interval).distinct().sorted()
+            val spinner=android.widget.Spinner(context).apply{
+                adapter=android.widget.ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,intervals.map{"Интервал: $it мин."})
+                setSelection(intervals.indexOf(options.interval));minimumHeight=ui.dp(48)
+            }
+            layout.addView(spinner)
+            val choices=ListView(context).apply{
+                choiceMode=ListView.CHOICE_MODE_MULTIPLE
+                adapter=android.widget.ArrayAdapter(context,android.R.layout.simple_list_item_multiple_choice,
+                    options.choices.map{it.case.number+" · "+it.case.courtName})
+                options.choices.forEachIndexed{i,o->setItemChecked(i,o.selected)}
+                setBackgroundColor(ui.surface)
+            }
+            layout.addView(LinearLayout(context).apply{orientation=HORIZONTAL
+                addView(button("Выбрать все"){options.choices.indices.forEach{choices.setItemChecked(it,true)}},LinearLayout.LayoutParams(0,-2,1f))
+                addView(button("Снять все"){choices.clearChoices();choices.requestLayout()},LinearLayout.LayoutParams(0,-2,1f))
+            })
+            if(options.choices.isEmpty())layout.addView(text("Нет поддерживаемых дел. Заполните номер, суд, инстанцию и официальную ссылку либо импортируйте дело.",14f,ui.muted))
+            layout.addView(choices,LinearLayout.LayoutParams(-1,minOf(ui.dp(300),(resources.displayMetrics.heightPixels*.34).toInt())))
+            val dialog=AlertDialog.Builder(context).setTitle("Фоновый мониторинг телефона").setView(layout)
+                .setNeutralButton("Закрыть",null)
+                .setNegativeButton("Выключить"){_,_->
+                    backgroundTask({IndependentMonitorRuntime.disable(context.applicationContext)}){r->
+                        status.text=if(r.isSuccess)"Фоновый мониторинг выключен; прежние результаты сохранены."
+                            else "Задача остановлена, сохранение отключения не подтверждено."
+                    }
+                }
+                .setPositiveButton("Включить / сохранить"){_,_->
+                    val selected=options.choices.filterIndexed{i,_->choices.isItemChecked(i)}.map{it.id}.toSet()
+                    if(selected.isEmpty()){status.text="Выберите хотя бы одно поддерживаемое дело.";return@setPositiveButton}
+                    val interval=intervals[spinner.selectedItemPosition]
+                    backgroundTask({IndependentMonitorRuntime.configure(context.applicationContext,options.registryId,options.generation,selected,interval)}){r->
+                        status.text=if(r.isSuccess)"Фоновый мониторинг включён. Android запустит проверку по своему расписанию."
+                            else "Не удалось включить фоновый мониторинг. Проверьте актуальность реестра и повторите."
+                    }
+                }.create()
+            showDialog(dialog);dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled=options.choices.isNotEmpty()
+        }
+    }
+    private fun showBackgroundResult(record:LocalCaseRecord){
+        backgroundTask({IndependentMonitorRuntime.finding(context.applicationContext,record.id)}){result->
+            val entry=result.getOrElse{status.text="Не удалось прочитать результат проверки.";return@backgroundTask}
+            if(entry==null){showDialog(AlertDialog.Builder(context).setTitle("Автономная проверка")
+                .setMessage("Это дело пока не выбрано для фоновой проверки или его реквизиты изменились.")
+                .setPositiveButton("Закрыть",null).create());return@backgroundTask}
+            val observation=entry.observation
+            val rows=mutableListOf<String>()
+            fun stamp(epoch:Long)=java.time.Instant.ofEpochSecond(epoch).atZone(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+            if(entry.lastAttempt>0)rows.add("Последняя попытка: "+stamp(entry.lastAttempt)) else rows.add("Ожидает первой проверки Android.")
+            if(entry.lastError!=null)rows.add("Последняя попытка не подтвердила новые сведения: "+when(entry.lastError){
+                "MANUAL_REQUIRED"->"требуется ручная проверка сайта"
+                "IDENTITY_MISMATCH"->"реквизиты не совпадают"
+                "PARTIAL"->"неполная карточка"
+                "UNAVAILABLE"->"сайт недоступен"
+                else->"источник не поддерживается"
+            })
+            observation?.let{o->
+                rows.add("Последние подтверждённые сведения: "+stamp(o.checkedAt))
+                if(o.status.isNotBlank())rows.add("Состояние: "+o.status)
+                if(o.result.isNotBlank())rows.add("Результат: "+o.result)
+                rows.add("Ближайшее заседание: "+(o.nextHearing ?: "не указано"))
+                o.events.forEach{e->rows.add(listOf(e.date,e.time.orEmpty(),e.name,e.place,e.result).filter{it.isNotBlank()}.joinToString(" · "))}
+            }
+            val builder=AlertDialog.Builder(context).setTitle("Автономная проверка").setItems(rows.toTypedArray(),null)
+                .setNegativeButton("Закрыть",null)
+            if(entry.lastError in listOf("MANUAL_REQUIRED","IDENTITY_MISMATCH","UNSUPPORTED"))builder.setPositiveButton("После ручной проверки"){_,_->
+                confirm("Разрешить повторную проверку?","Продолжайте только если самостоятельно проверили сайт и реквизиты. Программа не обходит капчу."){
+                    backgroundTask({IndependentMonitorRuntime.resume(context.applicationContext,record.id)}){r->
+                        status.text=if(r.isSuccess)"Повторная проверка разрешена." else "Не удалось возобновить проверку."
+                    }
+                }
+            }
+            showDialog(builder.create())
+        }
+    }
+
     private fun load(create:Boolean) {
         if(!visibleScreen||busy)return
         busy=true;status.text="Читаем защищённый локальный реестр";render()
@@ -330,6 +441,7 @@ internal class LocalRegistryPanel(
             }
         }
         openDocuments?.let{open->action("Документы (локально)"){open(record.id)}}
+        if(backgroundWorker!=null&&record.stage==LocalCaseStage.ACTIVE)action("Автономная проверка: результат"){showBackgroundResult(record)}
         if(record.pc==null) {
             action("Уточнить реквизиты"){
                 form("Реквизиты локального дела",identityInput(fields)){v,done->

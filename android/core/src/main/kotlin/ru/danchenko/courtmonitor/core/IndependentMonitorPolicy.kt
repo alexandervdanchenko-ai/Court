@@ -78,6 +78,12 @@ object IndependentMonitorPolicy {
         return e.identity==a.identity && e.host==a.host && a.serial==state.serial &&
             validTime(a.startedAt) && a.expiresAt==a.startedAt+LEASE_SECONDS
     }
+    internal fun validated(state:IndependentMonitorSchedule):IndependentMonitorSchedule {require(valid(state));return state}
+    fun selected(state:IndependentMonitorSchedule,case:PersonalReaderCase):Boolean {
+        val fresh=candidate(case,1) ?:return false
+        val existing=state.entries[fresh.ref] ?:return false
+        return existing.identity==fresh.identity && existing.host==fresh.host
+    }
     /** Explicit selection only. Unsupported entries must be shown as manual-only
      * by future UI; never quietly enable a new case or expand altered identity.
      * The user's existing 15..1440-minute interval is preserved. */
