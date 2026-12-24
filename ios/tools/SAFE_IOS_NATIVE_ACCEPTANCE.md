@@ -1,6 +1,6 @@
-# Safe iOS native acceptance, exact 8f91eb6 source
+# Safe iOS native acceptance, exact 1f03a2f source
 
-This consolidates the separate LAN-validation and note-editor README gates without changing their source or the legacy project. The existing `validate_commercial_candidate.sh` builds an older, different device target; do not use it as a substitute. `safe_ios_draft_manifest.json` pins the 23 raw files in the five reviewed package/validation directories at commit `8f91eb695e8b89a004756f1831ac68d579ebec03` (tree `3094f32ecaac4a68bc88e2b53ddb3ececb976611`); the documentation/runner commit is a child, but compiled inputs are identical. The helper verifies their Git blob hashes and stages only those files. The public core includes the additive revision-bound local manual-import preview. No whole working profile, documents, real case data or credentials are needed.
+This consolidates the separate LAN-validation and note-editor README gates without changing their source or the legacy project. The existing `validate_commercial_candidate.sh` builds an older, different device target; do not use it as a substitute. `safe_ios_draft_manifest.json` pins the 23 raw files in the five reviewed package/validation directories at commit `1f03a2fb4b75833a7b534d3592fd778289014aff` (tree `c868964ebcb074e780b21f5f3eff00115877e185`); the documentation/runner commit is a child, but compiled inputs are identical. The helper verifies their Git blob hashes and stages only those files. The public core includes the revision-bound local manual-import preview and strict local in-memory link snapshot codec. No whole working profile, documents, real case data or credentials are needed.
 
 ## Manual run on an isolated Mac (not performed)
 
