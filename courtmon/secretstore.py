@@ -110,8 +110,15 @@ def protect(value):
 def unprotect(value):
     """Расшифровать значение из базы. Если расшифровать нельзя (копия базы с другого компьютера или другой
     учётной записи Windows) — пустая строка: пароль или токен нужно ввести заново."""
-    if not isinstance(value, str) or not value.startswith(PREFIX):
+    if value in (None, ""):
         return value
+    if not isinstance(value, str) or not value.startswith(PREFIX):
+        # On Windows a raw legacy row is not a usable credential. Startup
+        # migration may encrypt it; failure preserves the row but readers
+        # report unavailable instead of using plaintext. Non-Windows source
+        # tests retain their existing behavior; native secure storage is a
+        # release prerequisite for other OSes.
+        return "" if available() else value
     if not available():
         return ""
     try:

@@ -417,7 +417,7 @@ def _entry(conn, t, r, cols, ts, node, initial=False):
             # (он сам зашифрован общим ключом) передаётся исходное значение. Если расшифровать нельзя (база с
             # другого компьютера) — значение не передаётся, чтобы не стереть его у остальных.
             plain = SS.unprotect(r["value"])
-            if plain == "" and str(r["value"] or "").startswith(SS.PREFIX):
+            if plain == "" and r["value"] not in (None, ""):  # unavailable, not an intentional clear
                 vals.pop("value")
             else:
                 vals["value"] = plain
