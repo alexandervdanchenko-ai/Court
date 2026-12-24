@@ -115,12 +115,14 @@ class Reports:
                         "VALUES(?,?,?,?,?,?)",(report_id,owner,data["client_report_id"],payload,channel,self.service.now()))
         return self.view(self.db.execute("SELECT * FROM support_reports WHERE id=?",(report_id,)).fetchone())
 
-    def submit(self, owner, data):
+    def submit(self, owner, data, *, authorize=None):
         payload = validate_report(data)
         if not self.service._reserve("support:report:" + str(owner), 10):
             raise RuntimeError("Слишком много отчётов. Повторите позже.")
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            if authorize is not None and not authorize():
+                raise PermissionError("Support session no longer authorized.")
             result = self._store_locked(owner,payload,"server")
             self.db.commit()
             return result
@@ -128,16 +130,23 @@ class Reports:
             self.db.rollback()
             raise
 
-    def issue_ticket(self, owner, data):
+    def issue_ticket(self, owner, data, *, authorize=None):
         payload = validate_report(data)
         if not self.service._reserve("support:mail:" + str(owner), 5):
             raise RuntimeError("Слишком много запросов. Повторите позже.")
-        ticket = secrets.token_urlsafe(32)
-        expires = self.service.now() + TICKET_TTL
-        self.db.execute("INSERT INTO support_mail_tickets(ticket_hash,account_id,payload_hash,expires_at) "
-                        "VALUES(?,?,?,?)",(_digest(ticket),owner,_digest(payload),expires))
-        self.db.commit()
-        return {"ticket":ticket,"expires_at":expires,"report":json.loads(payload)}
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if authorize is not None and not authorize():
+                raise PermissionError("Support session no longer authorized.")
+            ticket = secrets.token_urlsafe(32)
+            expires = self.service.now() + TICKET_TTL
+            self.db.execute("INSERT INTO support_mail_tickets(ticket_hash,account_id,payload_hash,expires_at) "
+                            "VALUES(?,?,?,?)",(_digest(ticket),owner,_digest(payload),expires))
+            self.db.commit()
+            return {"ticket":ticket,"expires_at":expires,"report":json.loads(payload)}
+        except BaseException:
+            self.db.rollback()
+            raise
 
     def import_mail(self, ticket, data, *, authorize=None, on_import=None):
         payload = validate_report(data)
@@ -188,24 +197,29 @@ def register_support_reports(app, service):
         request.max_content_length = MAX_BODY
         return request.get_json(silent=True)
 
-    def web_owner():
-        account = service.session(authenticated_token())
+    def web_owner(raw):
+        account = service.session(raw)
         return account["id"] if account else None
 
-    def desktop_owner(install_id):
+    def desktop_owner(raw, install_id):
         try:
-            row = service._desktop(_token(bearer_token()),service.validate_install_id(install_id))
+            row = service._desktop(_token(raw),service.validate_install_id(install_id))
         except AuthError:
             return None
         if not row or row["revoked_at"] is not None or row["expires_at"] <= service.now() or row["released_at"] is not None:
             return None
         return row["account_id"]
 
-    def reply(owner, operation, data):
+    def reply(owner_lookup, operation, data):
+        owner = owner_lookup()
         if owner is None:
             return jsonify({"error":"Требуется вход."}),401
+        # The same token/device must still belong to this owner under the
+        # database write lock, not merely when the HTTP request was admitted.
         try:
-            return jsonify(operation(owner,data)),200
+            return jsonify(operation(owner,data,authorize=lambda:owner_lookup()==owner)),200
+        except PermissionError:
+            return jsonify({"error":"Требуется вход."}),401
         except ValueError as ex:
             return jsonify({"error":str(ex)}),400
         except RuntimeError as ex:
@@ -213,29 +227,33 @@ def register_support_reports(app, service):
 
     @app.get("/api/account/support/reports")
     def list_reports():
-        owner = web_owner()
+        owner = web_owner(authenticated_token())
         if owner is None:
             return jsonify({"error":"Требуется вход."}),401
         return jsonify({"reports":reports.list_for(owner)})
 
     @app.post("/api/account/support/reports")
     def submit_report():
-        return reply(web_owner(),reports.submit,body())
+        raw = authenticated_token()
+        return reply(lambda:web_owner(raw),reports.submit,body())
 
     @app.post("/api/account/support/mail-ticket")
     def issue_mail_ticket():
-        return reply(web_owner(),reports.issue_ticket,body())
+        raw = authenticated_token()
+        return reply(lambda:web_owner(raw),reports.issue_ticket,body())
 
     @app.post("/api/account/desktop/support/reports")
     def desktop_report():
         data = body()
         if not isinstance(data,dict) or set(data) != {"install_id","report"}:
             return jsonify({"error":"Некорректный запрос."}),400
-        return reply(desktop_owner(data["install_id"]),reports.submit,data["report"])
+        raw = bearer_token()
+        return reply(lambda:desktop_owner(raw,data["install_id"]),reports.submit,data["report"])
 
     @app.post("/api/account/desktop/support/mail-ticket")
     def desktop_mail_ticket():
         data = body()
         if not isinstance(data,dict) or set(data) != {"install_id","report"}:
             return jsonify({"error":"Некорректный запрос."}),400
-        return reply(desktop_owner(data["install_id"]),reports.issue_ticket,data["report"])
+        raw = bearer_token()
+        return reply(lambda:desktop_owner(raw,data["install_id"]),reports.issue_ticket,data["report"])

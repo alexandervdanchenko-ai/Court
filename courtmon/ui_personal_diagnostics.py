@@ -86,10 +86,16 @@ class SupportReportDialog(QDialog):
         form.addRow("Количество повторов:", self.count)
         layout.addLayout(form)
         self.prepare_button = QPushButton("Сформировать отчёт")
-        layout.addWidget(self.prepare_button)
-        label = QLabel("Точное содержание: consent=true будет передано только после вашей отметки.")
-        label.setWordWrap(True)
-        layout.addWidget(label)
+        self.local_prepare_button = QPushButton("Подготовить локальный отчёт без входа")
+        from .ui_common import FlowLayout
+        prepare_actions = FlowLayout()
+        prepare_actions.addWidget(self.prepare_button)
+        prepare_actions.addWidget(self.local_prepare_button)
+        prepare_widget = QWidget(); prepare_widget.setLayout(prepare_actions)
+        layout.addWidget(prepare_widget)
+        self.payload_label = QLabel("Точное содержание: consent=true будет передано только после вашей отметки.")
+        self.payload_label.setWordWrap(True)
+        layout.addWidget(self.payload_label)
         self.payload = QPlainTextEdit()
         self.payload.setReadOnly(True)
         self.payload.setMinimumHeight(100)
@@ -101,9 +107,11 @@ class SupportReportDialog(QDialog):
         actions = FlowLayout()
         self.send_button = QPushButton("Отправить на сервер")
         self.mail_button = QPushButton("Подготовить файл для почты")
+        self.save_local_button = QPushButton("Сохранить локальный отчёт")
         self.close_button = QPushButton("Закрыть")
         actions.addWidget(self.send_button)
         actions.addWidget(self.mail_button)
+        actions.addWidget(self.save_local_button)
         actions.addWidget(self.close_button)
         actions_widget = QWidget(); actions_widget.setLayout(actions)
         outer.addWidget(actions_widget)
@@ -116,6 +124,8 @@ class SupportReportDialog(QDialog):
         self.code.currentIndexChanged.connect(self.invalidate)
         self.count.valueChanged.connect(self.invalidate)
         self.prepare_button.clicked.connect(self.prepare_report)
+        self.local_prepare_button.clicked.connect(self.prepare_local_report)
+        self.save_local_button.clicked.connect(self.save_local_report)
         self.consent.toggled.connect(self._buttons)
         self.send_button.clicked.connect(lambda: self._start(False))
         self.mail_button.clicked.connect(lambda: self._start(True))
@@ -127,10 +137,20 @@ class SupportReportDialog(QDialog):
     def _buttons(self):
         idle = self.worker is None
         prepared = self.preview is not None
+        account = isinstance(self.preview, diag.Preview)
+        local = isinstance(self.preview, diag.LocalPreview)
         self.prepare_button.setEnabled(idle and not prepared)
-        self.consent.setEnabled(idle and prepared)
-        self.send_button.setEnabled(idle and prepared and self.consent.isChecked())
-        self.mail_button.setEnabled(idle and prepared and self.consent.isChecked())
+        self.local_prepare_button.setEnabled(idle and not local)
+        self.consent.setEnabled(idle and account)
+        self.send_button.setEnabled(idle and account and self.consent.isChecked())
+        self.mail_button.setEnabled(idle and account and self.consent.isChecked())
+        self.save_local_button.setEnabled(idle and local)
+        self.prepare_button.setVisible(not local)
+        self.local_prepare_button.setVisible(not local)
+        self.consent.setVisible(not local)
+        self.send_button.setVisible(not local)
+        self.mail_button.setVisible(not local)
+        self.save_local_button.setVisible(local)
         for widget in (self.component, self.code, self.count, self.close_button):
             widget.setEnabled(idle)
 
@@ -138,6 +158,7 @@ class SupportReportDialog(QDialog):
         self.preview = None
         self.consent.setChecked(False)
         self.payload.clear()
+        self.payload_label.setText("Точное содержание: consent=true будет передано только после вашей отметки.")
         self.status.clear()
         self._buttons()
 
@@ -148,15 +169,54 @@ class SupportReportDialog(QDialog):
             self.preview = diag.prepare(self.db, [{"component": self.component.currentData(),
                 "code": self.code.currentData(), "count": self.count.value()}])
         except Exception:
-            self.status.setText("Не удалось подготовить отчёт. Войдите в личный аккаунт "
-                                "и проверьте состояние программы.")
+            # The account/server path must remain protected. The user can still
+            # prepare a separate, explicitly unsubmitted local file.
+            self.prepare_local_report()
             return
         self.payload.setPlainText(self.preview.text)
         self.status.setText("Проверьте содержание. Пока ничего не отправлено.")
         self._buttons()
 
+    def prepare_local_report(self):
+        if self.worker is not None:
+            return
+        self.preview = None
+        self.consent.setChecked(False)
+        try:
+            self.preview = diag.prepare_local([{"component": self.component.currentData(),
+                "code": self.code.currentData(), "count": self.count.value()}])
+        except Exception:
+            self.payload.clear()
+            self.status.setText("Не удалось подготовить локальный отчёт.")
+            self._buttons()
+            return
+        self.payload_label.setText("Точное содержимое локального файла. Ничего не отправляется.")
+        self.payload.setPlainText(self.preview.text)
+        self.status.setText("Локальный отчёт готов к сохранению. Вход и связь с сервером не нужны.")
+        self._buttons()
+
+    def save_local_report(self):
+        if self.worker is not None or not isinstance(self.preview, diag.LocalPreview):
+            return
+        try:
+            encoded = diag.local_bytes(self.preview)
+        except ValueError:
+            self.status.setText("Некорректный локальный отчёт. Подготовьте его заново.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить локальный отчёт",
+                                              "courtmonitor-support-local.json", "JSON (*.json)")
+        if not path:
+            self.status.setText("Локальный файл не сохранён. Ничего не отправлено.")
+            return
+        f = QSaveFile(path)
+        if f.open(QIODevice.WriteOnly) and f.write(encoded) == len(encoded) and f.commit():
+            self.status.setText("Файл сохранён локально. Отчёт не отправлялся; номер обращения не сформирован.")
+        else:
+            f.cancelWriting()
+            self.status.setText("Не удалось сохранить локальный файл. Ничего не отправлено.")
+
     def _start(self, by_mail):
-        if self.worker is not None or self.preview is None or not self.consent.isChecked():
+        if self.worker is not None or not isinstance(self.preview, diag.Preview) or not self.consent.isChecked():
             return
         self.worker = _ReportWorker(self.db.path, self.preview, by_mail, self)
         self.worker.finished.connect(self._finished)

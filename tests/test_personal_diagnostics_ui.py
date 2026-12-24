@@ -99,7 +99,8 @@ def test_unauthenticated_preview_and_commercial_entry_points(env,monkeypatch):
     monkeypatch.setattr(lic,"_secure_account_token",lambda _: "")
     dlg=SupportReportDialog(db)
     dlg.prepare_report()
-    assert dlg.preview is None and not calls and not dlg.send_button.isEnabled()
+    assert isinstance(dlg.preview, diag.LocalPreview) and not calls and not dlg.send_button.isEnabled()
+    assert dlg.save_local_button.isEnabled() and not dlg.mail_button.isEnabled()
     dlg.close()
     # Both active settings and lock must expose the support entry point and cabinet.
     policy=LicensePanel(db)

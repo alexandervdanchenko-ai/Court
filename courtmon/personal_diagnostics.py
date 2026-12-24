@@ -26,6 +26,15 @@ class Preview:
     install_id: str
 
 
+@dataclass(frozen=True)
+class LocalPreview:
+    """An explicitly unsubmitted file, never an authenticated report/ticket."""
+    text: str
+
+
+LOCAL_FORMAT = "courtmon-support-local/1"
+
+
 def _digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
@@ -51,28 +60,64 @@ def _body(events, version, build, os_family, os_build):
             "os":os_family,"os_build":os_build,"events":clean,"consent":True}
 
 
-def prepare(db,events,*,version=None,build=None,os_family=None,os_build=None):
-    """Creates a report preview only; no network access occurs."""
-    from . import license as lic
+def _report_body(events, *, version=None, build=None, os_family=None, os_build=None):
     import platform
     from . import __version__
-    if not lic.COMMERCIAL_BUILD:
-        raise ValueError("Личная диагностика доступна в коммерческой версии.")
-    token=lic._secure_account_token(db)
-    if not token:
-        raise ValueError("Войдите в личный аккаунт перед отправкой отчёта.")
     if build is None:
         from .updater import current_build
         build=current_build()
     if os_family is None:
         os_family="windows" if platform.system()=="Windows" else "other"
     if os_build is None:
-        # Windows platform.version() is a numeric version. Never include machine name.
         candidate=platform.version()
         os_build=candidate if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}",candidate) else "0"
-    body=_body(events,version if version is not None else __version__,build,os_family,os_build)
+    return _body(events,version if version is not None else __version__,build,os_family,os_build)
+
+
+def prepare(db,events,*,version=None,build=None,os_family=None,os_build=None):
+    """Creates an account-bound report preview only; no network access occurs."""
+    from . import license as lic
+    if not lic.COMMERCIAL_BUILD:
+        raise ValueError("Личная диагностика доступна в коммерческой версии.")
+    token=lic._secure_account_token(db)
+    if not token:
+        raise ValueError("Войдите в личный аккаунт перед отправкой отчёта.")
+    body=_report_body(events,version=version,build=build,os_family=os_family,os_build=os_build)
     return Preview(json.dumps(body,ensure_ascii=True,sort_keys=True,indent=2),_digest(token),lic.install_id(db))
 
+
+def prepare_local(events, *, version=None, build=None, os_family=None, os_build=None):
+    """No login, DB, token, install ID or network. Local file only."""
+    from . import license as lic
+    if not lic.COMMERCIAL_BUILD:
+        raise ValueError("Личная диагностика доступна в коммерческой версии.")
+    body = _report_body(events, version=version, build=build, os_family=os_family, os_build=os_build)
+    body.pop("client_report_id")
+    body.pop("consent")
+    body.update(format=LOCAL_FORMAT, submitted=False)
+    return LocalPreview(json.dumps(body, ensure_ascii=True, sort_keys=True, indent=2))
+
+
+def local_bytes(preview):
+    """Validate without auth; return exact viewed text for explicitly chosen file."""
+    if not isinstance(preview, LocalPreview) or not isinstance(preview.text, str) or len(preview.text) > 16384:
+        raise ValueError("Локальный отчёт недоступен.")
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError()
+            result[key] = value
+        return result
+    try:
+        body = json.loads(preview.text, object_pairs_hook=pairs)
+        if (set(body) != {"format", "submitted", "app_version", "build", "os", "os_build", "events"}
+                or body["format"] != LOCAL_FORMAT or body["submitted"] is not False):
+            raise ValueError()
+        _body(body["events"], body["app_version"], body["build"], body["os"], body["os_build"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise ValueError("Некорректное содержание локального отчёта.") from None
+    return preview.text.encode("utf-8")
 
 def _send(db,preview,consent,mail=False):
     from . import license as lic
