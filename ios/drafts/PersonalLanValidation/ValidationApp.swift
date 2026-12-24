@@ -5,7 +5,7 @@ import PersonalLanWireDraft
 @main
 struct CourtMobileWireValidationApp: App {
     // Refer to the reviewed public API so the independent target must resolve
-    // the real dependency. No invitations, keys, records or links are loaded.
+    // the real dependency. No invitations, keys or real records are loaded.
     private let reviewedAPI: [Any.Type] = [
         EphemeralLanInvite.self,
         EphemeralLanSession.self,
@@ -14,14 +14,16 @@ struct CourtMobileWireValidationApp: App {
 
     var body: some Scene {
         WindowGroup {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("CourtMonitor").font(.largeTitle.bold())
                 Text("Offline validation target").font(.headline)
                 Text("Reviewed API types: \(reviewedAPI.count)")
-                Text("No connection, account, case data or payment.")
+                Text("No connection, account, real case data or payment.")
                     .foregroundStyle(.secondary)
+                SyntheticPublicCardPreview()
             }
-            .padding(24)
+            .padding(.horizontal,16)
+            .preferredColorScheme(.light)
         }
     }
 }

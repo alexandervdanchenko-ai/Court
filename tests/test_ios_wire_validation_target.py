@@ -16,9 +16,9 @@ def test_isolated_target_exact_source_and_package_graph():
     target=spec["targets"][NAME]
     assert set(target)=={"type","platform","sources","dependencies","settings"}
     assert target["type"]=="application" and target["platform"]=="iOS"
-    assert target["sources"]==[{"path":"ValidationApp.swift"}]
+    assert target["sources"]==[{"path":"ValidationApp.swift"},{"path":"PublicCaseDetailView.swift"}]
     assert target["dependencies"]==[{"package":"PersonalLanWireDraft","product":"PersonalLanWireDraft"}]
-    assert {p.name for p in TARGET.glob("*.swift")}=={"ValidationApp.swift"}
+    assert {p.name for p in TARGET.glob("*.swift")}=={"ValidationApp.swift","PublicCaseDetailView.swift"}
     draft=(TARGET/"../PersonalLanWire/Package.swift").read_text()
     shared=(IOS/"CourtPublicCore/Package.swift").read_text()
     assert '.package(path: "../../CourtPublicCore")' in draft
@@ -51,8 +51,30 @@ def test_unsigned_simulator_only_identity_and_strict_plist():
 def test_harness_has_no_runtime_integration_or_real_records():
     source=(TARGET/"ValidationApp.swift").read_text()
     assert {line for line in source.splitlines() if line.startswith("import ")}=={"import SwiftUI","import PersonalLanWireDraft"}
-    for marker in ("EphemeralLanInvite.self","EphemeralLanSession.self","EphemeralLanPublicCardPresentation.self","No connection, account, case data or payment."):
+    for marker in ("EphemeralLanInvite.self","EphemeralLanSession.self","EphemeralLanPublicCardPresentation.self","No connection, account, real case data or payment."):
         assert marker in source
     for forbidden in ("URLSession","URLRequest","SecTrust","NWConnection","Store.shared","PhoneMonitor","UserDefaults","FileManager","Keychain","StoreKit","openURL(",".task","onAppear","EphemeralLanInvite(","http://","https://"):
         assert forbidden not in source
     assert {p.relative_to(TARGET).as_posix() for p in TARGET.rglob("*.json")}=={"project.json"}
+
+
+def test_case_detail_only_sanitized_typed_card_and_passive_presentation():
+    source=(TARGET/"PublicCaseDetailView.swift").read_text(encoding="utf-8")
+    assert {line for line in source.splitlines() if line.startswith("import ")}=={"import SwiftUI","import PersonalLanWireDraft"}
+    renderer=source.split("struct PublicCaseDetailView: View",1)[1].split("struct SyntheticPublicCardPreview:",1)[0]
+    assert "private let presentation:EphemeralLanPublicCardPresentation?" in renderer
+    assert "if phase == .active,let card=presentation" in renderer
+    assert "PublicCardContent(fields:PublicCardFields(card))" in renderer
+    assert ".privacySensitive()" in renderer
+    for marker in ("card.number","card.court","card.instance","card.eventType","card.hearingDate","card.hearingTime","card.room","card.plaintiffs","card.defendants","card.plaintiffsPlaceholder","card.defendantsPlaceholder","card.participantsNote","card.scheduleNote","card.officialURL?.absoluteString"):
+        assert marker in source
+    assert "ForEach(names.indices" in source and "Text(verbatim:names[index])" in source
+    assert 'fields.officialURL ?? "Ссылка не передана"' in source
+    assert "Text(verbatim:value)" in source
+    for forbidden in ("@State","@StateObject","@ObservedObject","URLSession","URLRequest","openURL(","Link(destination:","Button(","NavigationLink","Store.shared","PhoneMonitor","UserDefaults","FileManager","Keychain","StoreKit","EphemeralLanInvite(",".task","onAppear","Date()"):
+        assert forbidden not in source
+    assert "Учебный пример · не реальные судебные сведения" in source
+    assert "PublicCardContent(fields:.synthetic)" in source
+    app=(TARGET/"ValidationApp.swift").read_text(encoding="utf-8")
+    assert "SyntheticPublicCardPreview()" in app
+    assert "PublicCaseDetailView(" not in app
