@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 from datetime import datetime
 
 WAIT_DAYS = 10
@@ -91,9 +92,15 @@ def site_writs(c):
 
 def writ_events(db, case_id):
     """События движения дела об исполнительных листах (sudrf: «Выдан исполнительный лист» и т. п.)."""
-    return [dict(e) for e in db.conn.execute(
-        "SELECT event_date, name, result FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0", (case_id,))
-        if WRIT_EVENT_RE.search(f"{e['name']} {e['result'] or ''}")]
+    return _writ_events_from_rows(db.conn.execute(
+        "SELECT event_date, name, result FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0 "
+        "ORDER BY fingerprint, id", (case_id,)))
+
+
+def _writ_events_from_rows(rows):
+    # Keep the existing event payload shape even when the query includes case_id.
+    return [{k: e[k] for k in ("event_date", "name", "result")} for e in rows
+            if WRIT_EVENT_RE.search(f"{e['name']} {e['result'] or ''}")]
 
 
 def force_date(db, c, now=None):
@@ -101,7 +108,10 @@ def force_date(db, c, now=None):
 
     Прогноз сайта («Вступит в силу 24.11.2026») и любая дата позже сегодняшней фактом вступления в силу не считаются:
     до этой даты акт может быть обжалован, и исполнительный лист не выдаётся (ч. 1 ст. 428 ГПК РФ)."""
-    now = now or datetime.now()
+    return _force_date(db, c, now or datetime.now(), None)
+
+
+def _force_date(db, c, now, events):
     info = _snap(c).get("info", {})
     for k, v in info.items():
         if FORCE_RE.search(k) or re.search(r"вступлени", k, re.I):
@@ -111,8 +121,10 @@ def force_date(db, c, now=None):
             if d and d <= now:
                 return d
     best = None
-    for e in db.conn.execute("SELECT event_date, name, result FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0",
-                             (c["id"],)):
+    if events is None:
+        events = db.conn.execute("SELECT event_date, name, result FROM events WHERE case_id = ? "
+                                 "AND COALESCE(removed, 0) = 0", (c["id"],))
+    for e in events:
         if FORCE_RE.search(f"{e['name']} {e['result'] or ''}"):
             d = _date(e["event_date"])
             if d and d <= now and (best is None or d > best):
@@ -221,11 +233,15 @@ def state(db, c, now=None):
     'days', 'immediate', 'template'}."""
     now = now or datetime.now()
     rows = [dict(r) for r in requests(db, c["id"])]
+    evs = writ_events(db, c["id"])
+    force = force_date(db, c, now)
+    return _state_from_rows(c, now, rows, evs, force)
+
+
+def _state_from_rows(c, now, rows, evs, force):
     main = [r for r in rows if r["kind"] == "main" and (r["issued"] or r["sent"] or r["received"])]
     duty = [r for r in rows if r["kind"] == "duty"]
     reqs = [r for r in rows if r["kind"] == "main" and r["requested"] and not (r["issued"] or r["sent"] or r["received"])]
-    evs = writ_events(db, c["id"])
-    force = force_date(db, c, now)
     closed = [r for r in rows if r["kind"] == "closed"]
     res = (c["result"] if "result" in c.keys() else "") or ""
     immediate = bool(IMMEDIATE_RE.search(res))
@@ -263,6 +279,55 @@ def state(db, c, now=None):
         out["detail"] = (out["detail"] + "; " if out["detail"] else "") + f"ИЛ на госпошлину: {len(duty)}"
     out["title"] = STATE_TITLES[out["state"]]
     return out
+
+
+# This is a query parameter chunk, not a limit on the number of cases.
+_STATE_CHUNK = 400
+
+
+def state_many(db, cases, now=None):
+    """Status for a filtered registry snapshot; at most two SELECTs per chunk.
+
+    No persistent cache. Failed individual cases stay absent, just as in the
+    registry's previous per-case loop. A failed batch uses the same legacy
+    per-case path, rather than representing unavailable data as empty.
+    """
+    now = now or datetime.now()
+    unique = {}
+    for c in cases:
+        unique.setdefault(c["id"], c)
+    ids = list(unique)
+    out = {}
+    for start in range(0, len(ids), _STATE_CHUNK):
+        chunk = ids[start:start + _STATE_CHUNK]
+        marks = ",".join("?" for _ in chunk)
+        writ_rows = {i: [] for i in chunk}
+        event_rows = {i: [] for i in chunk}
+        try:
+            for r in db.conn.execute(
+                    "SELECT * FROM writs WHERE case_id IN (" + marks + ") "
+                    "ORDER BY case_id, COALESCE(requested, issued, ''), id", chunk):
+                writ_rows[r["case_id"]].append(dict(r))
+            for e in db.conn.execute(
+                    "SELECT case_id, event_date, name, result FROM events WHERE case_id IN (" + marks + ") "
+                    "AND COALESCE(removed, 0) = 0 ORDER BY case_id, fingerprint, id", chunk):
+                event_rows[e["case_id"]].append(e)
+        except sqlite3.Error:
+            for cid in chunk:
+                try:
+                    out[cid] = state(db, unique[cid], now)
+                except Exception:  # noqa: existing registry behaviour
+                    pass
+            continue
+        for cid in chunk:
+            c, events = unique[cid], event_rows[cid]
+            try:
+                out[cid] = _state_from_rows(c, now, writ_rows[cid], _writ_events_from_rows(events),
+                                            _force_date(db, c, now, events))
+            except Exception:  # noqa: malformed one case must not hide the rest
+                pass
+    return out
+
 
 
 def short(st):

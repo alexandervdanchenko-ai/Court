@@ -470,12 +470,6 @@ class CasesTab(QWidget):
         from . import plan as PL
         plan_open = PL.open_counts(self.db)
         from . import writs as WR
-        writ_of = {}
-        for c in allc:
-            try:
-                writ_of[c["id"]] = WR.state(self.db, c)
-            except Exception:  # noqa
-                pass
         for c in allc:
             if cat and c["category"] != cat:
                 continue
@@ -493,6 +487,7 @@ class CasesTab(QWidget):
             if text and text not in hay:
                 continue
             rows.append(c)
+        writ_of = WR.state_many(self.db, rows)
         # дела одной цепочки — подряд, по инстанциям; цепочки — по ближайшему заседанию
         first = {}
         for c in rows:
