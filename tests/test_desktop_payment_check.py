@@ -32,9 +32,9 @@ def _web_login(client, email=EMAIL):
     return client.post("/api/account/login", json={"email": email, "password": PASSWORD}).get_json()["token"]
 
 
-def _desktop_login(client, pc, email=EMAIL):
+def _desktop_login(client, pc, email=EMAIL, *, transfer=False):
     response = client.post("/api/account/desktop/login",
-                           json={"email": email, "password": PASSWORD, "install_id": pc})
+                           json={"email": email, "password": PASSWORD, "install_id": pc, "transfer": transfer})
     assert response.status_code == 200
     return response.get_json()["token"]
 
@@ -176,7 +176,7 @@ def test_payment_check_scope_revocation_and_provider_limit(env):
     assert expired.status_code == 403 and expired.get_json()["state"] == "replaced"
     assert "license" not in expired.get_json() and len(fetched) == 6
     # New desktop revokes the old one before any provider I/O.
-    _desktop_login(c, "c" * 32)
+    _desktop_login(c, "c" * 32, transfer=True)
     result = c.post(ENDPOINT, json={"install_id": pc}, headers=_auth(token))
     assert result.status_code == 403 and result.get_json()["state"] == "replaced"
     assert "license" not in result.get_json() and len(fetched) == 6

@@ -143,7 +143,7 @@ def test_revoked_session_and_plaintext_bundle_fail_closed(env,monkeypatch):
     app,c,db,calls=env
     app.config["PERSONAL_RELAY_ENABLED"]=True
     q,key=unpack_pair(P.pair(db,consent=True))
-    new=_login(c,PC_B)
+    new=_login(c,PC_B,transfer=True)
     assert new["state"]=="waiting_for_previous"
     assert read(c,q).status_code==403
     with pytest.raises(P.MobileError):

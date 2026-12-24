@@ -96,7 +96,7 @@ def test_desktop_report_install_binding_revocation_and_expiry(tmp_path):
     assert c.post(endpoint,json={**data,"install_id":second_id},headers=_auth(first)).status_code == 401
     assert c.post(endpoint,json=data,headers=_auth(first)).status_code == 200
     assert c.get("/api/account/support/reports",headers=_auth(a)).json["reports"][0]["report"] == data["report"]
-    second = c.post(login_path,json={"email":EMAIL,"password":PASSWORD,"install_id":second_id}).json["token"]
+    second = c.post(login_path,json={"email":EMAIL,"password":PASSWORD,"install_id":second_id,"transfer":True}).json["token"]
     assert c.post(endpoint,json=data,headers=_auth(first)).status_code == 401
     assert c.post(endpoint,json={"install_id":second_id,"report":report()},headers=_auth(second)).status_code == 200
     assert c.post("/api/account/desktop/support/mail-ticket",json={"install_id":second_id,"report":report()},

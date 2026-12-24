@@ -54,7 +54,7 @@ def test_staff_device_cards_distinguish_actual_lease_from_login_and_mobile(tmp_p
     assert d["device_access"]["desktop"]["state"]=="issued"
     assert d["device_access"]["mobile"]=={"visibility":"local_only","remote_revoke":False}
 
-    b=_login(c,PC_B)
+    b=_login(c,PC_B,transfer=True)
     assert b["state"]=="waiting_for_previous"
     assert device_state(c,aid)=={"state":"previous_session","lease_until":staff.now()+72*3600}
     # No new staff per-device remote action. A staff cookie is not a desktop bearer.

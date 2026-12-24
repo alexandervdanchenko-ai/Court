@@ -84,7 +84,7 @@ def test_restored_credit_replays_once_and_previous_desktop_still_owns_seat(recov
         assert restored.firm(firm)["paid_until"] == paid
         assert restored.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 1
         assert _lease(c, desktop, PC_A).json["state"] == "active"
-        new = _login(c, PC_B)
+        new = _login(c, PC_B, transfer=True)
         assert new["state"] == "waiting_for_previous" and "license" not in new
         assert _release(c, desktop, PC_A).status_code == 200
         assert _lease(c, new["token"], PC_B).json["state"] == "active"

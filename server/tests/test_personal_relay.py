@@ -2,7 +2,7 @@
 import hashlib
 import uuid
 import pytest
-from test_desktop_sessions import _register,_login,_auth,_lease,_release,EMAIL,PC_A,PC_B
+from test_desktop_sessions import _register,_login,_auth,_lease,_release,EMAIL,PASSWORD,PC_A,PC_B
 from admincenter import create_app
 from test_relay import _line,_snapshot_body
 
@@ -105,7 +105,12 @@ def test_repair_revoke_and_second_pc_invalidates_tokens(env):
     assert c.post(ISSUE+"/revoke",headers=_auth(desktop),json={"install_id":PC_A,"scope":"mobile_read"}).status_code==200
     assert read(c,replacement).status_code==403
     mobile=issue(c,desktop,"mobile_read",PHONE).json["token"]
-    new=_login(c,PC_B)
+    refused=c.post("/api/account/desktop/login",json={"email":EMAIL,"password":PASSWORD,"install_id":PC_B})
+    assert refused.status_code==409 and "token" not in refused.json
+    assert read(c,mobile).status_code==200
+    assert _lease(c,desktop,PC_A).json["state"]=="active"
+    new=_login(c,PC_B,transfer=True)
+    # Dormant phone relay remains parent-bound; explicit transfer still requires re-pair.
     assert new["state"]=="waiting_for_previous"
     assert read(c,mobile).status_code==403
     assert snapshot(c,publisher).status_code==403

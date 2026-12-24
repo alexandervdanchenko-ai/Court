@@ -346,7 +346,7 @@ def test_owner_payment_view_distinguishes_credit_from_desktop_lease(tmp_path):
     item=read()
     assert item["lease_state"]=="issued" and item["lease_until"]>app.config["TEST_STAFF_TIME"][0]
     assert desktop["token"] not in str(item) and desktop["license"] not in str(item) and "a"*32 not in str(item)
-    second=c.post("/api/account/desktop/login",json={"email":EMAIL,"password":PASSWORD,"install_id":"b"*32}).json
+    second=c.post("/api/account/desktop/login",json={"email":EMAIL,"password":PASSWORD,"install_id":"b"*32,"transfer":True}).json
     assert second["state"]=="waiting_for_previous"
     assert read()["lease_state"]=="previous_session"
     db=store.conn

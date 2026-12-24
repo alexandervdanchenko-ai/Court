@@ -42,7 +42,11 @@ def test_personal_desktop_two_clients_with_real_server_protocol(tmp_path, monkey
     assert LIC.install_id(a) != LIC.install_id(b)
     assert LIC.desktop_login(a, email, password)[0] and not LIC.hard_locked(a)
     old_token = LIC._secure_account_token(a)
-    assert not LIC.desktop_login(b, email, password)[0] and LIC.hard_locked(b)
+    ok, detail = LIC.desktop_login(b, email, password)
+    assert not ok and isinstance(detail, LIC.DesktopTransferRequiredMessage) and LIC.hard_locked(b)
+    assert not LIC._secure_account_token(b)
+    assert LIC.refresh(a)[0] and not LIC.hard_locked(a)
+    assert not LIC.desktop_login(b, email, password, transfer=True)[0] and LIC.hard_locked(b)
     assert LIC.block_details(b)["reason"] == "waiting_for_previous"
     with LIC.paid_operation(a):
         assert not LIC.refresh(a)[0] and LIC.hard_locked(a)

@@ -552,7 +552,11 @@ def _apply_desktop_state(db, response, expected_token):
     return False, block_details(db)["reason_text"] or "Сервер не подтвердил разрешение."
 
 
-def desktop_login(db, email, password):
+class DesktopTransferRequiredMessage(str):
+    """Typed local status for an authenticated 409; no raw server message."""
+
+
+def desktop_login(db, email, password, *, transfer=False):
     if not COMMERCIAL_BUILD:
         return False, "Личный аккаунт доступен в коммерческой версии."
     from . import secretstore
@@ -583,10 +587,14 @@ def desktop_login(db, email, password):
         db.conn.rollback()
         raise
     try:
-        status, response = _account_post(db, "/api/account/desktop/login",
-                                         {"email": email.strip(), "password": password, "install_id": install_id(db)})
+        body = {"email": email.strip(), "password": password, "install_id": install_id(db)}
+        if transfer is True:
+            body["transfer"] = True
+        status, response = _account_post(db, "/api/account/desktop/login", body)
     except Exception:
         return False, "Не удалось связаться с сервером лицензий."
+    if status == 409 and response.get("state") == "transfer_required":
+        return False, DesktopTransferRequiredMessage("На другом компьютере есть действующий сеанс. Перенос не выполнен.")
     if status != 200:
         return False, "Слишком много попыток. Восстановите пароль или повторите позже." if status == 429 else "Не удалось войти. Проверьте почту и пароль."
     token = response.get("token")

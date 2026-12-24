@@ -72,6 +72,11 @@ class AuthError(ValueError):
     pass
 
 
+class DesktopTransferRequired(AuthError):
+    """Authenticated PC conflict; no session has been revoked or issued."""
+    pass
+
+
 def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -243,9 +248,11 @@ class Accounts:
             self.db.rollback()
             raise
 
-    def login(self, email, password, ip, kind="web", install_id=None):
+    def login(self, email, password, ip, kind="web", install_id=None, *, transfer=False):
         if kind == "desktop":
             self.validate_install_id(install_id)
+            if type(transfer) is not bool:
+                raise AuthError("Некорректное подтверждение переноса лицензии.")
         elif kind != "web":
             raise AuthError("Некорректный тип сессии.")
         now = self.now()
@@ -277,6 +284,16 @@ class Accounts:
                 self._bump("login:email:" + email, LOGIN_FAILURES, now)
                 self.db.commit()
                 return None, False
+            # Check under the same BEGIN IMMEDIATE that creates/revokes sessions.
+            # A normal sign-in on another PC may not surprise the current owner.
+            if kind == "desktop" and not transfer:
+                other = self.db.execute(
+                    "SELECT 1 FROM account_sessions s JOIN desktop_permits p ON p.token_hash=s.token_hash "
+                    "WHERE s.account_id=? AND s.kind='desktop' AND s.revoked_at IS NULL "
+                    "AND s.expires_at>? AND p.released_at IS NULL AND p.install_id<>? LIMIT 1",
+                    (fresh["id"], now, install_id)).fetchone()
+                if other:
+                    raise DesktopTransferRequired("На другом компьютере есть действующий сеанс.")
             self.db.execute("DELETE FROM account_throttle WHERE subject=?", (_digest("login:email:" + email),))
             self.db.execute("DELETE FROM account_sessions WHERE expires_at <= ?", (now,))
             token = secrets.token_urlsafe(32)
@@ -552,7 +569,10 @@ def register_accounts(app, storage, mailer=None, clock=None):
         install_id = data.get("install_id")
         try:
             token, throttled = service.login(data.get("email"), data.get("password"), ip(),
-                                             kind="desktop", install_id=install_id)
+                                             kind="desktop", install_id=install_id,
+                                             transfer=data.get("transfer", False))
+        except DesktopTransferRequired:
+            return jsonify({"state": "transfer_required", "error": "Подтвердите перенос лицензии на этот компьютер."}), 409
         except AuthError as ex:
             return jsonify({"error": str(ex)}), 400
         if throttled:

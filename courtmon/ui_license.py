@@ -263,6 +263,14 @@ class ActivationForm(QWidget):
                 self.result.setText("Введите электронную почту и пароль.")
                 return
             ok, msg = _wait_cursor(lambda: LIC.desktop_login(self.db, email, password))
+            if isinstance(msg, LIC.DesktopTransferRequiredMessage):
+                if QMessageBox.question(self, "Перенос лицензии",
+                        "На другом компьютере есть действующий сеанс. Перенести лицензию на этот компьютер? "
+                        "Предыдущий сеанс будет завершён; новая лицензия активируется после подтверждения выхода "
+                        "или окончания прежнего разрешения (до 72 часов). Дела и документы не удаляются. "
+                        "Если использовалась экспериментальная синхронизация телефона, потребуется повторное сопряжение.",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                    ok, msg = _wait_cursor(lambda: LIC.desktop_login(self.db, email, password, transfer=True))
             self._done(ok, msg)
             return
         self._save_server()
