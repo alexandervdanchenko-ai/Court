@@ -88,6 +88,55 @@ public struct PersonalReaderAccess: Codable, Equatable {
     }
 }
 
+
+/** Bounded, memory-only retry permission for the already authenticated v3
+ * reader. This does not authorize presentation or create a durable grant. */
+public struct PersonalReaderForegroundRetry {
+    private var verifiedAt:TimeInterval=0
+    private var wallDeadline:TimeInterval=0
+    private var uptimeDeadline:TimeInterval=0
+    private var failures=0
+
+    public init() {}
+
+    public mutating func clear() {
+        verifiedAt=0; wallDeadline=0; uptimeDeadline=0; failures=0
+    }
+
+    public mutating func authenticated(access:PersonalReaderAccess,now:Date,uptime:TimeInterval,
+                                       requestElapsed:TimeInterval) {
+        clear()
+        let wall=now.timeIntervalSince1970
+        guard wall.isFinite,wall>0,uptime.isFinite,uptime>=0,
+              access.presentationSeconds(now:now,requestElapsed:requestElapsed)>0 else { return }
+        // Never retry past the actual server access or a five-minute local
+        // recovery window, whichever is shorter; display remains capped at 60s.
+        let seconds=min(300,min(Double(access.access_until)-wall,
+                               Double(access.access_until)-Double(access.checked_at)-requestElapsed))
+        guard seconds.isFinite,seconds>0 else { return }
+        verifiedAt=wall; wallDeadline=wall+seconds; uptimeDeadline=uptime+seconds
+    }
+
+    public func isCurrent(now:Date,uptime:TimeInterval) -> Bool {
+        let wall=now.timeIntervalSince1970
+        return verifiedAt>0 && wall>=verifiedAt && wall<wallDeadline &&
+               uptime.isFinite && uptime>=0 && uptime<uptimeDeadline
+    }
+
+    public mutating func nextDelay(after failure:PersonalReadError,now:Date,uptime:TimeInterval) -> TimeInterval? {
+        guard failure == .unavailable,isCurrent(now:now,uptime:uptime) else {
+            clear(); return nil
+        }
+        let delay:[TimeInterval]=[5,10,20,45]
+        let seconds=delay[min(failures,3)]
+        failures=min(failures+1,3)
+        guard seconds<wallDeadline-now.timeIntervalSince1970,seconds<uptimeDeadline-uptime else {
+            clear(); return nil
+        }
+        return seconds
+    }
+}
+
 public struct PersonalReaderCase: Codable, Equatable {
     public let number: String
     public let court_name: String

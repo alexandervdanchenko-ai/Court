@@ -178,4 +178,40 @@ final class PersonalReaderTests: XCTestCase {
         XCTAssertEqual(snapshot.cases.count,1)
         XCTAssertEqual(PersonalAgenda.build(cases:snapshot.cases,period:.upcoming,now:now).withoutDate,1)
     }
+    func testForegroundRecoveryBoundedRetryAndNoPresentationExtension() {
+        let now=Date(timeIntervalSince1970:1_800_000_000)
+        let at=Int64(now.timeIntervalSince1970)
+        let access=PersonalReaderAccess(checked_at:at,subscription_until:at+7200,access_until:at+600)
+        var retry=PersonalReaderForegroundRetry()
+        XCTAssertNil(retry.nextDelay(after:.unavailable,now:now,uptime:10))
+        retry.authenticated(access:access,now:now,uptime:10,requestElapsed:0)
+        XCTAssertEqual(access.presentationSeconds(now:now),60)
+        XCTAssertEqual(retry.nextDelay(after:.unavailable,now:now,uptime:10),5)
+        XCTAssertEqual(retry.nextDelay(after:.unavailable,now:now,uptime:10),10)
+        XCTAssertEqual(retry.nextDelay(after:.unavailable,now:now,uptime:10),20)
+        XCTAssertEqual(retry.nextDelay(after:.unavailable,now:now,uptime:10),45)
+        XCTAssertEqual(retry.nextDelay(after:.unavailable,now:now,uptime:10),45)
+        XCTAssertFalse(retry.isCurrent(now:now.addingTimeInterval(300),uptime:310))
+        XCTAssertNil(retry.nextDelay(after:.unavailable,now:now,uptime:310))
+    }
+
+    func testForegroundRecoveryStopsOnDenialInvalidRollbackAndClockOrAccessExpiry() {
+        let now=Date(timeIntervalSince1970:1_800_000_000)
+        let at=Int64(now.timeIntervalSince1970)
+        let access=PersonalReaderAccess(checked_at:at,subscription_until:at+7200,access_until:at+30)
+        var retry=PersonalReaderForegroundRetry()
+        for error in [PersonalReadError.accessDenied,.invalidResponse,.invalidPair,.rollback] {
+            retry.authenticated(access:access,now:now,uptime:10,requestElapsed:0)
+            XCTAssertNil(retry.nextDelay(after:error,now:now,uptime:10))
+            XCTAssertFalse(retry.isCurrent(now:now,uptime:10))
+        }
+        retry.authenticated(access:access,now:now,uptime:10,requestElapsed:0)
+        XCTAssertNil(retry.nextDelay(after:.unavailable,now:now.addingTimeInterval(-1),uptime:11))
+        retry.authenticated(access:access,now:now,uptime:10,requestElapsed:0)
+        XCTAssertNil(retry.nextDelay(after:.unavailable,now:now.addingTimeInterval(26),uptime:36))
+        retry.authenticated(access:access,now:now,uptime:10,requestElapsed:0)
+        retry.clear()
+        XCTAssertFalse(retry.isCurrent(now:now,uptime:10))
+    }
+
 }

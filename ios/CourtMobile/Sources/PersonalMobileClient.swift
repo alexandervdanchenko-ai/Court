@@ -39,7 +39,9 @@ enum PersonalMobileTransport {
                 throw PersonalReadError.invalidResponse
             }
             if [401,403].contains(http.statusCode) { throw PersonalReadError.accessDenied }
-            guard http.statusCode==200 else { throw PersonalReadError.unavailable }
+            if [408,500,502,503,504].contains(http.statusCode),
+               http.value(forHTTPHeaderField:"Retry-After")==nil { throw PersonalReadError.unavailable }
+            guard http.statusCode==200 else { throw PersonalReadError.invalidResponse }
             guard http.mimeType=="application/json",
                   http.expectedContentLength<=Int64(PersonalReaderProtocol.maxResponseBytes) else {
                 throw PersonalReadError.invalidResponse
@@ -52,7 +54,17 @@ enum PersonalMobileTransport {
             return try PersonalReaderProtocol.decode(body,pair:pair,previous:previous)
         } catch let failure as PersonalReadError { throw failure }
         catch is CancellationError { throw CancellationError() }
-        catch { throw PersonalReadError.unavailable }
+        catch let failure as URLError {
+            if failure.code == .cancelled { throw CancellationError() }
+            // TLS/certificate, redirects and malformed protocol failures are
+            // never automatic-retry candidates.
+            if [.timedOut,.networkConnectionLost,.notConnectedToInternet,
+                .cannotFindHost,.cannotConnectToHost,.dnsLookupFailed].contains(failure.code) {
+                throw PersonalReadError.unavailable
+            }
+            throw PersonalReadError.invalidResponse
+        }
+        catch { throw PersonalReadError.invalidResponse }
     }
 }
 
@@ -120,6 +132,8 @@ final class PersonalMobileReader: ObservableObject {
     private var generation=UUID()
     private var activeTask:Task<Void,Never>?
     private var expiryTask:Task<Void,Never>?
+    private var retryTask:Task<Void,Never>?
+    private var recovery=PersonalReaderForegroundRetry()
 
     var configured:Bool { PersonalMobileConfig.origin != nil }
 
@@ -132,6 +146,7 @@ final class PersonalMobileReader: ObservableObject {
 
     func deactivate() {
         foreground=false
+        recovery.clear()
         suspend()
     }
 
@@ -142,11 +157,13 @@ final class PersonalMobileReader: ObservableObject {
 
     private func suspend() {
         generation=UUID(); activeTask?.cancel(); activeTask=nil
+        retryTask?.cancel(); retryTask=nil
         loading=false
         conceal()
     }
 
     func disconnect() {
+        recovery.clear()
         suspend()
         do {
             try PersonalMobileKeychain.delete()
@@ -164,6 +181,7 @@ final class PersonalMobileReader: ObservableObject {
 
     func pair(_ text:String) {
         guard foreground,!disconnectPending else { return }
+        recovery.clear()
         suspend()
         guard let origin=PersonalMobileConfig.origin else {
             message="Сервер личной синхронизации не настроен для этой сборки."
@@ -185,7 +203,7 @@ final class PersonalMobileReader: ObservableObject {
                 cursor=record.cursor
             }
             // Persist only after the server and authenticated snapshot agree.
-            start(candidate:PersonalSavedPair(code:text,cursor:cursor))
+            start(candidate:PersonalSavedPair(code:text,cursor:cursor),allowRecovery:false)
         } catch { message=PersonalReadError.invalidPair.localizedDescription }
     }
 
@@ -193,16 +211,18 @@ final class PersonalMobileReader: ObservableObject {
         guard foreground,!disconnectPending,!loading else { return }
         suspend()
         guard configured else {
+            recovery.clear()
             message="Сервер личной синхронизации не настроен для этой сборки."
             return
         }
         do {
             guard let record=try PersonalMobileKeychain.load() else {
-                paired=false; message=nil; return
+                recovery.clear(); paired=false; message=nil; return
             }
             paired=true
-            start(candidate:record)
+            start(candidate:record,allowRecovery:true)
         } catch {
+            recovery.clear()
             paired=true
             message="Не удалось прочитать защищённое подключение. Данные не показаны."
         }
@@ -214,7 +234,7 @@ final class PersonalMobileReader: ObservableObject {
         await task?.value
     }
 
-    private func start(candidate:PersonalSavedPair) {
+    private func start(candidate:PersonalSavedPair,allowRecovery:Bool) {
         guard let origin=PersonalMobileConfig.origin else { return }
         let epoch=generation
         loading=true; message=nil
@@ -234,15 +254,37 @@ final class PersonalMobileReader: ObservableObject {
                 self.snapshot=result.snapshot
                 self.access=result.access
                 self.checked=true
+                self.recovery.authenticated(access:result.access,
+                    now:Date(),uptime:ProcessInfo.processInfo.systemUptime,
+                    requestElapsed:ProcessInfo.processInfo.systemUptime-began)
                 self.scheduleExpiry(epoch:epoch,seconds:remaining)
             } catch {
-                guard !Task.isCancelled,self.generation==epoch else { return }
+                guard !Task.isCancelled,self.foreground,self.generation==epoch else { return }
                 self.conceal()
                 // Retain the protected cursor even on denied access, so
                 // renewing the same node cannot bypass rollback detection.
                 // No snapshot is retained; the user may explicitly disconnect.
-                self.message=(error as? PersonalReadError ?? .unavailable).localizedDescription
+                let failure=error as? PersonalReadError ?? .invalidResponse
+                self.message=failure.localizedDescription
+                if allowRecovery,let delay=self.recovery.nextDelay(after:failure,
+                    now:Date(),uptime:ProcessInfo.processInfo.systemUptime) {
+                    self.scheduleRetry(epoch:epoch,seconds:delay)
+                } else { self.recovery.clear() }
             }
+        }
+    }
+
+    // Retry only the existing protected v3 record; no snapshot is displayed,
+    // no QR claim or network origin changes, and no work continues in background.
+    private func scheduleRetry(epoch:UUID,seconds:TimeInterval) {
+        retryTask?.cancel()
+        retryTask=Task { [weak self] in
+            do { try await Task.sleep(nanoseconds:UInt64(seconds*1_000_000_000)) }
+            catch { return }
+            guard let self=self,self.foreground,self.generation==epoch,!Task.isCancelled,
+                  !self.disconnectPending,!self.loading,
+                  self.recovery.isCurrent(now:Date(),uptime:ProcessInfo.processInfo.systemUptime) else { return }
+            self.refresh()
         }
     }
 
