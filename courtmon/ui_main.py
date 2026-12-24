@@ -111,6 +111,15 @@ def _registry_case_identity(case):
         return None
     return [case[k] if k in keys else None for k in ("id", "created_at", "number", "uid", "url")]
 
+
+def _registry_matches_text(case, groups_of, text):
+    """Match the normalized filter; avoid materializing fields for a blank filter."""
+    if not text:
+        return True
+    hay = " ".join([str(case[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
+                                                  "result", "opponent")] + [g for _i, g in groups_of.get(case["id"], [])]).lower()
+    return text in hay
+
 STATE_FILTERS = [
     ("active", "Все, кроме архива"),
     ("control", "Требуют контроля (без рассмотренных, завершённых, архива)"),
@@ -503,9 +512,7 @@ class CasesTab(QWidget):
                 continue
             if sf not in ("active", "control", "failed", "all") and st != sf:
                 continue
-            hay = " ".join([str(c[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
-                                                       "result", "opponent")] + [g for _i, g in groups_of.get(c["id"], [])]).lower()
-            if text and text not in hay:
+            if not _registry_matches_text(c, groups_of, text):
                 continue
             rows.append(c)
         writ_of = WR.state_many(self.db, rows)
