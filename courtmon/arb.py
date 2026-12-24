@@ -25,16 +25,6 @@ def _browser_port(db):
     return M._browser_port(db)
 
 
-def _ai_cfg(db):
-    """Настройки ИИ для определения предмета/типа спора, если ИИ включён; иначе None (эвристика)."""
-    try:
-        from . import ai
-        cfg = ai.settings(db)
-        return cfg if (cfg.get("key") or cfg.get("web")) else None
-    except Exception:  # noqa
-        return None
-
-
 def _act_text(db, c, act: kad.ArbAct, session, port):
     """Текст акта для разбора: скачанный PDF распознаётся/извлекается; если текст уже в карточке - он.
 
@@ -54,14 +44,15 @@ def _analyze_acts(db, c, card, session, port):
     чтобы связать акт с обособленным спором)."""
     from . import inbox as IB
     cid = c["id"]
-    cfg = _ai_cfg(db)
     current = db.case(cid)
     folder = None
     roots = None
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
     for act in card.acts:
         text = _act_text(db, c, act, session, port)
-        analysis = AX.analyze_act(text, cfg=cfg) if text else AX.ActAnalysis()
+        # Background monitoring is local only. Do not read AI credentials
+        # or send court act text to an external model without separate consent.
+        analysis = AX.analyze_act(text) if text else AX.ActAnalysis()
         acts_with_analysis.append((act, analysis))
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
