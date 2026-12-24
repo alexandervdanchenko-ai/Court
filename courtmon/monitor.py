@@ -1478,6 +1478,8 @@ def check_case(session, db, c):
         session.browser_port = _browser_port(db)
         return arb.check_arb_case(session, db, c)
     if platform == "mos-gorsud":
+        if c["url"] and not MG.is_mos(c["url"]):
+            raise sudrf.SudrfError("Недопустимая ссылка на Мосгорсуд; проверьте её вручную.")
         session.browser_port = _browser_port(db)
         existing = MG.is_card_url(c["url"] or "")
         url = c["url"] if existing else find_mos_card(session, db, c)
@@ -1536,7 +1538,7 @@ def _mos_official_court_path(url):
     try:
         p = urlparse(url or "")
         if (p.scheme not in ("http", "https") or
-                p.hostname not in ("mos-gorsud.ru", "www.mos-gorsud.ru") or
+                p.hostname not in ("mos-gorsud.ru", "www.mos-gorsud.ru", "m.mos-gorsud.ru") or
                 p.username is not None or p.password is not None or p.port is not None):
             return ""
         return MG.court_path(url)
@@ -1605,20 +1607,8 @@ def find_mos_card(session, db, c):
 
 def _mos_link_key(url):
     """Только публичные карточки Мосгорсуда; одинаковый ключ для вариантов адреса."""
-    from .batch import case_key
-    try:
-        p = urlparse(url or "")
-        if (p.scheme not in ("http", "https") or
-                p.hostname not in ("mos-gorsud.ru", "www.mos-gorsud.ru") or
-                p.username is not None or p.password is not None or
-                p.port is not None or p.params or not re.fullmatch(
-                    r"/(?:mgs|(?:rs|ms)/[\w-]+)/services/cases/[\w-]+/details/[\w-]+/?",
-                    p.path)):
-            return None
-        return case_key(url)
-    except ValueError:
-        return None
-
+    canonical = MG.canonical_card_url(url)
+    return f"mos-gorsud.ru|{urlparse(canonical).path}" if canonical else None
 
 def mos_linked(session, db, c, known, notes=None, deadline=None):
     """Обход ссылок обеих инстанций: каждый адрес один раз, ошибка одной карточки не отменяет остальные."""

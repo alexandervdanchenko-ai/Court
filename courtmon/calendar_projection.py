@@ -114,6 +114,12 @@ def collect_internal(db, today=None, *, past_days=PAST_COURT_DAYS):
         num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
         who = html.unescape(re.sub(r"<[^>]+>", "", defn(c)))
         cands = []
+        if _arbitration(c):
+            from . import kad_calendar
+            kad_rows = kad_calendar.rows_for_case(c)
+            if kad_rows is not None:
+                out.extend(kad_calendar.project(c,kad_rows,ref,who,cutoff))
+                continue
         rows = () if _arbitration(c) else db.events(c["id"])
         for index, ev in enumerate(rows):
             name = ev["name"] or ""

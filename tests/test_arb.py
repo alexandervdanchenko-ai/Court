@@ -134,15 +134,21 @@ def test_apply_arb_card_registers_acts_and_dedup(db):
 # ---------- сторож по ответчикам ----------
 def test_respondent_watch_collects_inn_and_reports(db):
     c = _case(db)
-    card = kad.ArbCard(url=c["url"], number="А40-1/2025",
-                       parties=[("Истец", "ООО Ромашка", "7700000001"),
-                                ("Ответчик", "ООО Должник", "7700000002")])
+    card = kad.ArbCard(url=c["url"], card_id=kad.card_id_from_url(c["url"]),
+                       number=c["number"], partial=False,
+                       parties=[("Истец", "ООО Ромашка", "7700000009"),
+                                ("Ответчик", "ООО Должник", "7700000016")])
     arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=[], appt_list=[])
+    # Parsing alone must not opt in to an additional external watch.
+    assert arb.respondent_inns(db) == {}
+    # Exercise the existing explicitly selected collector on a complete,
+    # checksum-valid synthetic card, without enabling it in production.
+    arb._collect_respondent_inns(db, card)
     inns = arb.respondent_inns(db)
-    assert inns == {"7700000002": "ООО Должник"}  # ИНН собран только по ответчику
+    assert inns == {"7700000016": "ООО Должник"}  # ИНН собран только по ответчику
 
     def fake_search(inn, session, port):
-        if inn == "7700000002":
+        if inn == "7700000016":
             return [{"number": "А40-999/2026", "url": "https://kad.arbitr.ru/Card/zzz",
                      "published": "10.10.2026", "is_bankruptcy": True, "name": "ООО Должник"}]
         return []
@@ -199,7 +205,6 @@ def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
         path = kad.act_destination(folder, act)
         path.write_bytes(b"%PDF-1.4\n%%EOF\n")
         return path
-    monkeypatch.setattr(arb, "_ai_cfg", lambda _db: None)
     monkeypatch.setattr(kad, "download_act", download)
     first = arb.apply_arb_card(db, c, card, session=None)
     second = arb.apply_arb_card(db, c, card, session=None)
@@ -208,3 +213,44 @@ def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
     assert len(rows) == 1 and Path(rows[0]["saved_path"]).is_file() and rows[0]["saved_path"] != str(old)
     assert any("восстановлен в папке дела" in x for x in first)
     assert not any("восстановлен" in x for x in second)
+
+
+@pytest.mark.parametrize("text", [
+    "Рассмотреть вопрос по существу.",
+    "Назначить судебное заседание на 21.01.2099 в 10:30. Стороны не установлены.",
+])
+def test_background_act_analysis_is_local_even_if_ai_configured(db, monkeypatch, text):
+    from dataclasses import asdict
+    from courtmon import ai
+    c = _case(db)
+    expected = AX.analyze_act(text)
+    assert not expected.subtype or not (expected.applicant or expected.respondent)
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="private-fixture", text=text)])
+    monkeypatch.setattr(ai, "settings", lambda _db: {"key": "synthetic-only-key", "web": True})
+
+    def no_cloud(*args, **kwargs):
+        pytest.fail("Background act analysis must not call external AI")
+
+    monkeypatch.setattr(ai, "chat", no_cloud)
+    monkeypatch.setattr(kad, "download_act", no_cloud)
+    result, appointments, saved, changes = arb._analyze_acts(db, c, card, session=None, port=None)
+    assert len(result) == 1
+    assert asdict(result[0][1]) == asdict(expected)
+    assert result[0][1].source == "эвристика"
+    assert not saved and not changes
+
+
+def test_background_act_analysis_does_not_read_ai_credentials(db, monkeypatch):
+    from courtmon import ai
+    c = _case(db)
+    card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id="no-text")])
+
+    def no_ai(*args, **kwargs):
+        pytest.fail("Background analysis must not read configured AI settings or call AI")
+
+    monkeypatch.setattr(ai, "settings", no_ai)
+    monkeypatch.setattr(ai, "chat", no_ai)
+    result, appointments, saved, changes = arb._analyze_acts(db, c, card, session=None, port=None)
+    assert len(result) == 1
+    assert result[0][1] == AX.ActAnalysis()
+    assert not saved and not changes

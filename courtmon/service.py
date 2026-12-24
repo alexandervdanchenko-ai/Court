@@ -825,11 +825,26 @@ class Service(QObject):
     def _alert_owner(self, text):
         """Срочное служебное сообщение: журнал, сводка и сразу в личные чаты Telegram."""
         self._task_report(text, "alert")
-        if not self.token():
+        if not (self.token() or "").strip():
             return
-        api = self.tg_api()
-        self._submit(f"alert_{time.time()}", lambda: self._send_notes(api, Database(db_path()), [text]),
-                     "Срочное сообщение", kind="alert")
+        path = self.db.path
+
+        def work():
+            worker_db = None
+            try:
+                worker_db = Database(path)
+                if not (worker_db.get_setting("tg_token", "") or "").strip():
+                    return
+                # TgApi validates the token and URL in its constructor. Keep
+                # that exception (and network delivery) off the GUI timer.
+                api = self.tg_api(worker_db)
+                self._send_notes(api, worker_db, [text])
+            except Exception:  # noqa
+                botmod.log("Срочное сообщение Telegram не отправлено; предупреждение сохранено в журнале.")
+            finally:
+                if worker_db is not None:
+                    worker_db.conn.close()
+        self._submit(f"alert_{time.time()}", work, "Срочное сообщение", kind="alert")
 
     def _after_check_long(self):
         """Длительная часть обработки после проверки дел (длительный исполнитель)."""
@@ -903,6 +918,37 @@ class Service(QObject):
             except Exception as ex:  # noqa
                 botmod.log(f"Расчёт сроков: {ex}")
         self._submit("deadlines", work, "Расчёт сроков")
+
+    def _schedule_daily_backup(self, day, mono=None):
+        """Schedule one verified daily copy; failed or refused attempts retry with backoff.
+
+        The shared backup task key prevents a manual and scheduled copy from
+        running concurrently. Only backup.daily() commits the success marker.
+        """
+        mono = time.monotonic() if mono is None else mono
+        if self.db.get_setting("last_backup_day") == day or mono < getattr(self, "_next_daily_backup_mono", 0.0):
+            return False
+        # Queue rejection, disk errors, or a temporarily busy worker must not
+        # flood the 30-second service tick, nor mark today's copy as complete.
+        self._next_daily_backup_mono = mono + 300.0
+        path = self.db.path
+
+        def work():
+            worker_db = None
+            try:
+                from . import backup
+                worker_db = Database(path)
+                p = backup.daily(worker_db)
+                if p is not None:
+                    self.status.emit(f"Резервная копия базы сохранена: {p.name}")
+            except Exception as ex:  # noqa
+                botmod.log(f"Резервная копия: {ex}")
+                self.status.emit("Не удалось сохранить ежедневную резервную копию. Повторим позже.")
+            finally:
+                if worker_db is not None:
+                    worker_db.conn.close()
+        return self._submit("backup", work, "Ежедневная резервная копия")
+    
 
     def backup_now(self, note=""):
         """Резервная копия базы в фоне; результат — в строке состояния."""
@@ -1407,9 +1453,7 @@ class Service(QObject):
             if self.bot is not None or self._bot_wanted:
                 self.stop_bot()
             day0 = datetime.now().strftime("%Y-%m-%d")
-            if self.db.get_setting("last_backup_day") != day0:
-                self.db.set_setting("last_backup_day", day0)
-                self.backup_now()
+            self._schedule_daily_backup(day0)
             return
         portals_on = blocks.block_enabled(self.db, "portals")
         daily = (self.db.get_setting("portals_mode", "daily") or "daily") == "daily"
@@ -1477,9 +1521,7 @@ class Service(QObject):
         if self.db.get_setting("rates_day") != day:
             self.db.set_setting("rates_day", day)
             self._submit("rates", self._update_rates, "Ставки и календарь")
-        if self.db.get_setting("last_backup_day") != day:
-            self.db.set_setting("last_backup_day", day)
-            self.backup_now()
+        self._schedule_daily_backup(day)
         if self._deadlines_day != day and not self._running_check:
             self._deadlines_day = day
             self.refresh_deadlines()

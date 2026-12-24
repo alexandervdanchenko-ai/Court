@@ -39,17 +39,45 @@ SECTION_KIND = [("criminal-materials", "Материалы по уголовны
                 ("civil", "Гражданские дела")]
 
 
+_MOS_HOSTS = frozenset(("mos-gorsud.ru", "www.mos-gorsud.ru", "m.mos-gorsud.ru"))
+_CARD_PATH = re.compile(r"/(?:mgs|(?:rs|ms)/[\w-]+)/services/cases/[\w-]+/details/[\w-]+/?\Z")
+_DOC_PATH = re.compile(r"/(?:mgs|(?:rs|ms)/[\w-]+)/cases/docs/content/[\w-]+/?\Z")
+
+
 def is_mos(url):
-    return HOST in (urlparse(url or "").netloc or "").lower()
+    if not isinstance(url, str) or any(ch.isspace() or ch == "\\" or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return False
+    try:
+        p = urlparse(url or "")
+        return (p.scheme in ("http", "https") and p.hostname in _MOS_HOSTS
+                and p.username is None and p.password is None and p.port is None
+                and not p.params and not p.fragment)
+    except ValueError:
+        return False
+
+
+def canonical_card_url(url):
+    """Official desktop route for card links from mobile/legacy/search pages."""
+    if not is_mos(url):
+        return None
+    p = urlparse(url)
+    return BASE + p.path.rstrip("/") if _CARD_PATH.fullmatch(p.path) else None
+
+
+def canonical_doc_url(url):
+    """Only public MGS court-card document routes, no query/token/userinfo."""
+    if not is_mos(url):
+        return None
+    p = urlparse(url)
+    return BASE + p.path.rstrip("/") if not p.query and _DOC_PATH.fullmatch(p.path) else None
 
 
 def is_card_url(url):
-    return is_mos(url) and "/services/cases/" in (url or "") and "/details/" in (url or "")
+    return canonical_card_url(url) is not None
 
 
 def is_doc_url(url):
-    return is_mos(url) and "/docs/content/" in (url or "")
-
+    return canonical_doc_url(url) is not None
 
 def court_path(url):
     """«/rs/butyrskij» или «/mgs» — раздел суда на портале."""
@@ -176,7 +204,7 @@ def parse_card(html, url):
         value = _t(right)
         card.info[label] = value
         if a is not None and is_card_url(urljoin(url, a["href"])):
-            links.append((label, urljoin(url, a["href"]).split("?")[0]))
+            links.append((label, canonical_card_url(urljoin(url, a["href"]))))
         if label.startswith("Номер дела") or label.startswith("Номер жалобы"):
             if "связанного" in label or "инстанции" in label:
                 continue
@@ -248,6 +276,9 @@ def parse_card(html, url):
                     if not when:
                         continue
                     d, _s, tm = when.partition(" ")
+                    # Some public layouts use separate date and time columns.
+                    if not tm.strip():
+                        tm = c[heads.index("время")] if "время" in heads and heads.index("время") < len(c) else ""
                     hall = _col(heads, c, "зал")
                     card.events.append(Event(_col(heads, c, "стадия") or "Судебное заседание", d, tm.strip(),
                                              f"зал {hall}" if hall else "", _col(heads, c, "результат"),
@@ -261,8 +292,8 @@ def parse_card(html, url):
                     a = next((x for x in tr.find_all("a", href=True) if is_doc_url(urljoin(url, x["href"]))), None)
                     prohibited = tr.find("a", class_="jsProhibitedAct") is not None
                     card.events.append(Event("Документ: " + kind_, when, note="публикация запрещена" if prohibited else ""))
-                    if a is not None:
-                        href = urljoin(url, a["href"])
+                    if a is not None and not prohibited:
+                        href = canonical_doc_url(urljoin(url, a["href"]))
                         name = f"{kind_} от {when}" if when else kind_
                         if href not in [x[1] for x in card.acts]:
                             card.acts.append((name, href))
@@ -321,6 +352,8 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     with ch.background_tab() as tab:
         tab.navigate(url, timeout=timeout)
         ok = tab.wait(ready, 25)
+        if tab.eval("location.href", timeout=10) != url:
+            raise SudrfError("Адрес ответа Мосгорсуда отличается от запрошенного.")
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
         captcha = bool(tab.eval(CAPTCHA_JS))  # видимая проверка важнее старых данных под ней
         if ok and _good(html, kind) and not captcha:
@@ -331,6 +364,8 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     with hold(ch.key, "ручная проверка браузера Мосгорсуда"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
         ok = t.wait(f"({ready}) && !({CAPTCHA_JS})", visible_wait)
+        if t.eval("location.href", timeout=10) != url:
+            raise SudrfError("Адрес ответа Мосгорсуда отличается от запрошенного.")
         html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
         captcha = bool(t.eval(CAPTCHA_JS))
         if ok and _good(html, kind) and not captcha:
@@ -358,6 +393,10 @@ def _snapshot_html(html, url, what):
 def fetch(session, url, port=None):
     """HTML страницы. Если окно браузера программы открыто, страница читается через него (портал формирует часть
     страниц в браузере и может запросить проверку «Я не робот»); иначе — обычным запросом."""
+    if not is_mos(url):
+        raise SudrfError("Недопустимый адрес Мосгорсуда.")
+    p = urlparse(url)
+    url = BASE + p.path + ("?" + p.query if p.query else "")
     kind = _kind(url)
     errors = []
     browser = False
@@ -379,7 +418,7 @@ def fetch(session, url, port=None):
         except Exception as ex:  # noqa
             errors.append(f"окно браузера: {ex}")
     try:
-        html = session.get(url, encoding="utf-8")
+        html = session.get_exact(url, encoding="utf-8")
         if _good(html, kind):
             return html
         errors.append("портал вернул страницу без сведений (вероятно, проверку «Я не робот»)")
@@ -404,8 +443,10 @@ def fetch(session, url, port=None):
 
 
 def fetch_card(session, url, port=None):
-    url = url.replace("://mos-gorsud.ru", "://www.mos-gorsud.ru")
-    return parse_card(fetch(session, url, port), url.split("?")[0] if "participant=" in url else url)
+    url = canonical_card_url(url)
+    if url is None:
+        raise SudrfError("Недопустимый адрес карточки Мосгорсуда.")
+    return parse_card(fetch(session, url, port), url)
 
 
 CHUNK = 64 * 1024          # порция потокового скачивания документа
@@ -619,11 +660,16 @@ def download_doc(session, url, folder: Path, name, port=None):
     """Документ по ссылке «Скачать файл»: сохраняется в папку дела. Возвращает путь к файлу.
     Ответ сайта пишется на диск потоком (без копии всего файла в памяти) во временный файл рядом с целевым;
     целевой файл появляется только после полного успешного скачивания (os.replace)."""
+    url = canonical_doc_url(url)
+    if url is None:
+        raise SudrfError("Недопустимый адрес документа Мосгорсуда.")
     from .monitor import safe_name
     stamp = f"{datetime.now():%Y-%m-%d} {name}"
     path, ext, why = None, "", ""
     try:
-        with session.s.get(url, timeout=60, stream=True) as r:
+        with session.s.get(url, timeout=60, stream=True, allow_redirects=False) as r:
+            if getattr(r, "history", ()) or r.url != url or 300 <= r.status_code < 400:
+                raise SudrfError("Перенаправление документа Мосгорсуда запрещено.")
             ctype = r.headers.get("Content-Type", "")
             if r.status_code != 200:
                 why = f"сайт суда ответил ошибкой {r.status_code}"
@@ -637,6 +683,8 @@ def download_doc(session, url, folder: Path, name, port=None):
                 except OSError as e:
                     raise _LocalWrite(e)
                 _size, path = _save_stream(r, dest)
+    except SudrfError:
+        raise
     except _LocalWrite as e:
         raise e.err                     # диск: как прежде, OSError вызывающему коду
     except _Incomplete as e:
@@ -653,18 +701,18 @@ def download_doc(session, url, folder: Path, name, port=None):
         from .gas import profile_dir
         ch = Chrome(profile_dir(), port)
         if ch.running():
-            js = ("(async () => { const r = await fetch(%s, {credentials: 'include'}); if (!r.ok) return {error: r.status};"
+            js = ("(async () => { const r = await fetch(%s, {credentials: 'same-origin', redirect: 'error'}); if (!r.ok || r.redirected || r.url !== %s) return {error: r.status};"
                   " const b = new Uint8Array(await r.arrayBuffer()); let s = '';"
                   " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
-                  " return {data: btoa(s), cd: r.headers.get('content-disposition') || '', type: r.headers.get('content-type') || ''}; })()"
-                  ) % json.dumps(url)
+                  " return {data: btoa(s), cd: r.headers.get('content-disposition') || '', type: r.headers.get('content-type') || '', url: r.url, redirected: r.redirected}; })()"
+                  ) % (json.dumps(url), json.dumps(url))
             with ch.background_tab(BASE + "/") as tab:
                 if not tab.wait("document.readyState === 'complete' && location.origin === " + json.dumps(BASE), 20):
                     raise SudrfError("Не открылась страница Мосгорсуда для скачивания документа.")
                 res = tab.eval(js, timeout=120) or {}
             if res.get("error"):
                 why = f"сайт суда ответил ошибкой {res['error']}"
-            if res.get("data") and "text/html" not in res.get("type", ""):
+            if res.get("data") and res.get("url") == url and res.get("redirected") is False and "text/html" not in res.get("type", ""):
                 data = base64.b64decode(res["data"])
                 ext = _ext(res.get("cd", ""), res.get("type", ""))
     if not data:
@@ -715,7 +763,7 @@ def parse_search(html, url=BASE):
             a = tds[0].find("a", href=True) if tds else None
             if a is None:
                 continue
-            href = urljoin(url, a["href"]).split("?")[0]
+            href = canonical_card_url(urljoin(url, a["href"]))
             if href in seen or not is_card_url(href):
                 continue
             seen.add(href)
@@ -749,7 +797,7 @@ def parse_search(html, url=BASE):
             out.append(row)
         return out
     for a in soup.find_all("a", href=True):
-        href = urljoin(url, a["href"]).split("?")[0]
+        href = canonical_card_url(urljoin(url, a["href"]))
         if not is_card_url(href) or href in seen:
             continue
         seen.add(href)

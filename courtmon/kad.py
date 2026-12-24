@@ -173,6 +173,7 @@ class ArbHearing:
     subject: str = ""     # предмет - заполняется после сопоставления с определением
     subtype: str = ""
     act_ext_id: str = ""  # определение, которым заседание назначено (если найдено)
+    questions: list = field(default_factory=list)
 
 
 @dataclass
@@ -205,6 +206,11 @@ class ArbCard:
     events: list = field(default_factory=list)     # [ArbEvent] - полная хронология (все страницы)
     judge: str = ""                                # судья основного производства (суд по номеру дела)
     partial: bool = True                           # no complete marker, no full verification
+    numbers: list = field(default_factory=list)
+    category: str = ""
+    stage: str = ""
+    entry_date: str = ""
+    age: str = ""
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -424,19 +430,15 @@ def parse_card(html: str, url: str) -> ArbCard:
         card.partial = True
     card.court = court_name(card.number)
     card.is_bankruptcy = looks_bankruptcy(card.number, htext)
+    from . import kad_metadata
+    kad_metadata.parse_header(card, header)
 
     # стороны (роль, наименование, ИНН); имя берём из ссылки участника, адрес/«Данные скрыты» отбрасываем
     roles = dict(_PARTY_ROLES)
     if card.is_bankruptcy:
         roles.update({"plaintiffs": "Кредитор (заявитель)", "defendants": "Должник"})
-    seen = set()
-    for role_cls, label in roles.items():
-        for td in soup.select(f"tbody td.{role_cls}, tr td.{role_cls}"):
-            for a in td.select("li a"):
-                name = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    card.parties.append((label, name, ""))
+    from . import arb_participants
+    card.parties = arb_participants.parse(soup, roles)
 
     # производства (заголовки хронологии); заголовок вкладки «Онлайн-заседания» (--vks) - не производство
     inst_by_id = {}
@@ -509,7 +511,7 @@ def parse_card(html: str, url: str) -> ArbCard:
         if href.startswith("/"):
             href = BASE + href
         doc = it.get("data-id") or _doc_id(href)
-        key = (iid, date, kind, text, who, hd, ht)
+        key = (iid, date, kind, text, who, hd, ht, hp, doc, href)
         if key in seen_ev or not (date or text):
             continue
         seen_ev.add(key)
@@ -565,6 +567,7 @@ def parse_card(html: str, url: str) -> ArbCard:
             have.add((ev.hearing_date, ev.hearing_time, ev.instance))
             card.calendar.append(ArbHearing(date=ev.hearing_date, time=ev.hearing_time, place=ev.hearing_place,
                                             instance=ev.instance))
+    kad_metadata.attach_hearing_questions(card, hearing_time)
     return card
 
 
@@ -838,7 +841,13 @@ def match_calendar_to_acts(calendar, act_appointments):
     for h in calendar:
         best = None
         best_score = -1
+        known_questions = getattr(h, "questions", [])
+        known_act_ids = {q["ext_id"] for q in known_questions if q["has_pdf"] and q["ext_id"]}
         for ext_id, appt, analysis in act_appointments:
+            # When the official chronology identifies appointment documents,
+            # do not substitute another same-day act from a different instance.
+            if known_questions and ext_id not in known_act_ids:
+                continue
             if appt.date != h.date:
                 continue
             score = 1
@@ -857,9 +866,9 @@ def match_calendar_to_acts(calendar, act_appointments):
         if best is not None:
             ext_id, appt, analysis = best
             h.act_ext_id = ext_id
-            h.subject = analysis.subject or "предмет не установлен"
+            h.subject = analysis.subject or h.subject or "предмет не установлен"
             h.subtype = analysis.subtype
-        else:
+        elif not h.subject:
             h.subject = "предмет не установлен"
     return calendar
 

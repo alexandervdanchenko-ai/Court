@@ -25,17 +25,6 @@ def _browser_port(db):
     return M._browser_port(db)
 
 
-def _ai_cfg(db):
-    """Настройки ИИ для определения предмета/типа спора, если ИИ включён; иначе None (эвристика)."""
-    try:
-        from . import ai
-        cfg = ai.settings(db)
-        from . import ai_policy as P
-        return cfg if P.destination(cfg)[1] else None
-    except Exception:  # noqa
-        return None
-
-
 def _act_text(db, c, act: kad.ArbAct, session, port):
     """Текст акта для разбора: скачанный PDF распознаётся/извлекается; если текст уже в карточке - он.
 
@@ -55,14 +44,15 @@ def _analyze_acts(db, c, card, session, port):
     чтобы связать акт с обособленным спором)."""
     from . import inbox as IB
     cid = c["id"]
-    cfg = _ai_cfg(db)
     current = db.case(cid)
     folder = None
     roots = None
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
     for act in card.acts:
         text = _act_text(db, c, act, session, port)
-        analysis = AX.analyze_act(text, cfg=cfg) if text else AX.ActAnalysis()
+        # Background monitoring is local only. Do not read AI credentials
+        # or send court act text to an external model without separate consent.
+        analysis = AX.analyze_act(text) if text else AX.ActAnalysis()
         acts_with_analysis.append((act, analysis))
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
@@ -190,11 +180,22 @@ def _apply_events(db, c, card, first_load):
         db.update_case_fields(cid, judge=card.judge)
         if not first_load and "judge" in keys and c["judge"]:
             out.append((M.KIND_JUDGE, f"Судья: {c['judge']} -> {card.judge}"))
-    pt = _parties_text(card)
-    if pt and pt != (c["parties"] or ""):
-        db.update_case_fields(cid, parties=pt)
-        if not first_load and c["parties"]:
-            out.append((M.KIND_PARTIES, f"Участники дела изменились: {pt}"))
+    from . import arb_participants
+    fresh = db.case(cid)
+    if fresh is not None and fresh["parties"] == c["parties"] and fresh["site_snapshot"] == c["site_snapshot"]:
+        fields = arb_participants.proposed_fields(card, fresh)
+        from . import kad_metadata
+        header = kad_metadata.header_snapshot(card, fresh, fields)
+        if header is not None:
+            fields["site_snapshot"] = header
+        from . import kad_calendar
+        hearings = kad_calendar.snapshot(card, fresh, fields)
+        if hearings is not None:
+            fields["site_snapshot"] = hearings
+        if fields:
+            db.update_case_fields(cid, **fields)
+            if "parties" in fields and not first_load and fresh["parties"]:
+                out.append((M.KIND_PARTIES, "\u0421\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043e\u0431 \u0443\u0447\u0430\u0441\u0442\u043d\u0438\u043a\u0430\u0445 \u0434\u0435\u043b\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u044b"))
     return out
 
 
@@ -309,7 +310,7 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
     # обновляем список ИНН для «сторожа по ответчикам»
-    _collect_respondent_inns(db, card)
+    # Published INNs are local card data, not authorization for new searches.
     return [f"{k}: {t}" for k, t in changes]
 
 

@@ -108,6 +108,13 @@ class Session:
         return None
 
     def get(self, url, encoding="cp1251") -> str:
+        return self._get(url, encoding)
+
+    def get_exact(self, url, encoding="utf-8") -> str:
+        """Pinned high-court URL: no redirect to another origin or opaque case ID."""
+        return self._get(url, encoding, exact=True)
+
+    def _get(self, url, encoding, exact=False) -> str:
         import requests
         host = urlparse(url).netloc
         wait = PAUSE - (time.time() - self._last.get(host, 0))
@@ -115,7 +122,7 @@ class Session:
             time.sleep(wait)
         for attempt in range(3):
             try:
-                r = self.s.get(url, timeout=TIMEOUT)
+                r = self.s.get(url, timeout=TIMEOUT, allow_redirects=False) if exact else self.s.get(url, timeout=TIMEOUT)
             except requests.RequestException as e:
                 raise SudrfError(f"Сайт {host} не отвечает: {e}")
             finally:
@@ -132,6 +139,15 @@ class Session:
             raise SudrfError(f"Сайт {host} временно ограничил число обращений (код 429); проверка будет повторена позже")
         if r.status_code != 200:
             raise SudrfError(f"Сайт {host} вернул код {r.status_code}")
+        if exact:
+            from urllib.parse import parse_qsl
+            opened, response = urlparse(url), urlparse(r.url)
+            if (opened.scheme != "https" or response.scheme != "https"
+                    or opened.netloc.lower() != response.netloc.lower()
+                    or opened.path != response.path or response.fragment
+                    or sorted(parse_qsl(opened.query, keep_blank_values=True)) !=
+                       sorted(parse_qsl(response.query, keep_blank_values=True))):
+                raise SudrfError("Адрес ответа высшего суда отличается от запрошенного.")
         text = r.content.decode(encoding, errors="replace")
         if UNAVAILABLE_RE.search(text) and "casenumber" not in text and 'id="tablcont"' not in text:
             raise SudrfError(f"Сайт {host}: раздел «Судебное делопроизводство» временно недоступен (сообщение сайта).")
