@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QTextBrowser, QVBoxLayout,
 )
 
-from . import ai, assistant as A
+from . import ai, assistant as A, ai_policy as P
 
 TOOL_TITLES = {
     "list_cases": "смотрю реестр дел", "get_case": "открываю карточку дела", "upcoming": "смотрю заседания и сроки",
@@ -108,6 +108,17 @@ class AssistantWindow(QDialog):
         if cfg["provider"] == "anthropic" and not cfg["key"]:
             QMessageBox.information(self, "ИИ-помощник", "Укажите ключ Claude API: Настройки → «ИИ-помощник» → сервис "
                                     "«Claude (Anthropic)», ключ доступа (console.anthropic.com → API Keys)."); return
+        try:
+            notice = P.consent_text(cfg, "Запрос, история диалога, сведения о выбранном деле и результаты инструментов могут быть переданы модели.")
+            grant = P.approve(self.db, cfg, "text")
+        except P.Denied as ex:
+            QMessageBox.warning(self, "ИИ", str(ex)); return
+        if not P.destination(cfg)[1] and QMessageBox.question(self, "Передача данных", notice,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if getattr(self, "_provider_grant", None) != grant:
+            self.conv = None
+        self._provider_grant = grant
         self.input.clear()
         self._append(f"**Вы:** {text}")
         self.busy = True; self.send.setEnabled(False); self.state.setText("Помощник работает…")
@@ -124,9 +135,13 @@ class AssistantWindow(QDialog):
             from .paths import db_path
             try:
                 tdb = Database(db_path())
-                ans = A.run_turn(conv, tools, tdb, text,
-                                 lambda kind, data: self.worker.event.emit(
-                                     f"_→ {TOOL_TITLES.get(data[0], data[0])}_" if kind == "tool" else data))
+                try:
+                    with P.operation(tdb, cfg, grant):
+                        ans = A.run_turn(conv, tools, tdb, text,
+                                         lambda kind, data: self.worker.event.emit(
+                                             f"_→ {TOOL_TITLES.get(data[0], data[0])}_" if kind == "tool" else data))
+                finally:
+                    tdb.conn.close()
                 self.worker.done.emit(ans, "")
             except Exception as ex:  # noqa
                 self.worker.done.emit("", str(ex))

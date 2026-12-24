@@ -1,5 +1,5 @@
 """DeepSeek через браузер: разбор вызовов инструментов и разговор с помощником (окно браузера подменено)."""
-from courtmon import ai
+from courtmon import ai, ai_policy as P
 from courtmon import assistant as A
 from courtmon import webchat as W
 from courtmon.db import Database
@@ -30,13 +30,15 @@ def test_web_conversation(tmp_path, monkeypatch):
     session = A.Session()
     tools = A.tools(session)
     conv = ai.Conversation(cfg, A.system_prompt(db), tools)
-    out = A.run_turn(conv, tools, db, "Что у меня в реестре?")
+    with P.operation(db, cfg, P.approve(db, cfg, "text")):
+        out = A.run_turn(conv, tools, db, "Что у меня в реестре?")
     assert out == "В реестре дел нет. Добавьте первое дело."
     assert "ИНСТРУМЕНТЫ ПРОГРАММЫ" in sent[0][0] and "Что у меня в реестре?" in sent[0][0] and sent[0][1] is None
     assert sent[1][1] == "https://chat.deepseek.com/a/chat/s/abc" and "[program_overview]" in sent[1][0]
     # простой запрос (документ по делу)
     monkeypatch.setattr(W, "ask", lambda *a, **k: ("Текст документа", "u"))
-    assert ai.chat(cfg, [{"role": "system", "content": "Правила"}, {"role": "user", "content": "Составь"}])[0] == "Текст документа"
+    with P.operation(db, cfg, P.approve(db, cfg, "text")):
+        assert ai.chat(cfg, [{"role": "system", "content": "Правила"}, {"role": "user", "content": "Составь"}])[0] == "Текст документа"
 
 
 def test_prompt_limit():

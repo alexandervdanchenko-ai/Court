@@ -2,7 +2,7 @@
 import json
 import os
 
-from courtmon import ai, assistant as A
+from courtmon import ai, assistant as A, ai_policy as P
 from courtmon.db import Database
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -95,7 +95,8 @@ def test_anthropic_requests(monkeypatch):
     class S:
         proxies = {}
 
-        def post(self, url, headers=None, json=None, timeout=None):
+        def post(self, url, headers=None, json=None, timeout=None, allow_redirects=True):
+            assert allow_redirects is False
             sent.append((url, headers, json))
             if len(sent) == 1:
                 return _Resp(200, {"content": [{"type": "text", "text": "Смотрю."},
@@ -109,7 +110,8 @@ def test_anthropic_requests(monkeypatch):
     tools = [{"name": "upcoming", "description": "заседания", "schema": {"type": "object", "properties": {}},
               "fn": lambda db, a: {"hearings": []}}]
     conv = ai.Conversation(cfg, "системная инструкция", tools)
-    ans = A.run_turn(conv, tools, None, "что на неделе?")
+    with P.operation(None, cfg, P.approve(None, cfg, "text")):
+        ans = A.run_turn(conv, tools, None, "что на неделе?")
     assert ans == "Заседаний нет."
     url, headers, body = sent[0]
     assert url == "https://api.anthropic.com/v1/messages"
@@ -120,22 +122,25 @@ def test_anthropic_requests(monkeypatch):
     assert json.loads(second[-1]["content"][0]["content"]) == {"hearings": []}
     assert conv.usage == {"in": 250, "out": 25}
     # разовый запрос (окно «Документ по делу») и ошибка ключа
-    text, usage = ai.chat(cfg, [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}])
+    with P.operation(None, cfg, P.approve(None, cfg, "text")):
+        text, usage = ai.chat(cfg, [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}])
     assert text == "Заседаний нет." and usage["prompt_tokens"] == 150
     monkeypatch.setattr(ai, "_session", lambda cfg: type("E", (), {"post": lambda *a, **k: _Resp(
         401, {"error": {"type": "authentication_error", "message": "invalid x-api-key"}})})())
     try:
-        ai.chat(cfg, [{"role": "user", "content": "u"}])
+        with P.operation(None, cfg, P.approve(None, cfg, "text")):
+            ai.chat(cfg, [{"role": "user", "content": "u"}])
         raise AssertionError("ожидалась ошибка")
     except ai.AIError as ex:
-        assert "401" in str(ex) and "Ключ не принят" in str(ex)
+        assert "401" in str(ex)
 
 
 def test_openai_tool_calls(monkeypatch):
     calls = []
 
     class S:
-        def post(self, url, headers=None, json=None, timeout=None):
+        def post(self, url, headers=None, json=None, timeout=None, allow_redirects=True):
+            assert allow_redirects is False
             calls.append(json)
             if len(calls) == 1:
                 return _Resp(200, {"choices": [{"message": {"content": "", "tool_calls": [
@@ -147,7 +152,8 @@ def test_openai_tool_calls(monkeypatch):
     tools = [{"name": "upcoming", "description": "d", "schema": {"type": "object", "properties": {}},
               "fn": lambda db, a: got.append(a) or {"ok": 1}}]
     conv = ai.Conversation(cfg, "sys", tools)
-    assert A.run_turn(conv, tools, None, "?") == "Ничего."
+    with P.operation(None, cfg, P.approve(None, cfg, "text")):
+        assert A.run_turn(conv, tools, None, "?") == "Ничего."
     assert got == [{"days": 3}] and calls[1]["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": "{\"ok\": 1}"}
 
 
@@ -157,6 +163,7 @@ def test_assistant_window_smoke(tmp_path, monkeypatch):
     db, a, b = _db(tmp_path, monkeypatch)
     db.set_setting("ai_provider", "anthropic"); db.set_setting("ai_key_anthropic", "k")
     from courtmon import ui_assistant as UA
+    monkeypatch.setattr(UA.QMessageBox, "question", lambda *a, **k: UA.QMessageBox.Yes)
     w = UA.AssistantWindow(db)
     script = [("", [("t1", "update_case", {"case_id": a, "fields": {"client": "Иванов"}})]), ("Доверитель указан.", [])]
     monkeypatch.setattr(ai, "Conversation", lambda cfg, system, tools: FakeConv(script))

@@ -1300,15 +1300,23 @@ class SettingsTab(QWidget):
 
     def ai_test(self):
         from PySide6.QtWidgets import QApplication
-        from . import ai
-        self._ai_save()
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        from . import ai, ai_policy as P
         try:
-            ans = ai.test(ai.settings(self.db))
-            QApplication.restoreOverrideCursor()
-            QMessageBox.information(self, "ИИ-помощник", f"Модель ответила: «{ans}». Подключение работает.")
-        except ai.AIError as ex:
-            QApplication.restoreOverrideCursor()
+            self._ai_save()
+            cfg = ai.settings(self.db)
+            grant = P.approve(self.db, cfg, "test")
+            notice = P.consent_text(cfg, "Проверка отправит только тестовую фразу, без материалов дела.")
+            if not P.destination(cfg)[1] and QMessageBox.question(self, "Проверка подключения", notice,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                with P.operation(self.db, cfg, grant):
+                    ai.test(cfg)
+            finally:
+                QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "ИИ-помощник", "Подключение работает.")
+        except (ai.AIError, P.Denied) as ex:
             QMessageBox.warning(self, "ИИ-помощник", str(ex))
 
     def check_updates(self):

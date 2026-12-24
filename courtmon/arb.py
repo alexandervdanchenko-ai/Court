@@ -30,7 +30,8 @@ def _ai_cfg(db):
     try:
         from . import ai
         cfg = ai.settings(db)
-        return cfg if (cfg.get("key") or cfg.get("web")) else None
+        from . import ai_policy as P
+        return cfg if P.destination(cfg)[1] else None
     except Exception:  # noqa
         return None
 

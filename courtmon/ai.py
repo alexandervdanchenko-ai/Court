@@ -5,6 +5,7 @@ DeepSeek, OpenRouter (в том числе модели Hermes), локальн�
 Кроме разового запроса (chat) поддерживается работа с инструментами (agent_step): модель сама запрашивает
 сведения программы и вносит изменения через инструменты помощника (см. assistant.py)."""
 import requests
+from . import ai_policy as P
 
 PROVIDERS = {
     "deepseek_web": {"title": "DeepSeek — через браузер (chat.deepseek.com, без ключа API)", "base": "", "model": "веб-чат",
@@ -50,12 +51,13 @@ def _port(db):
 
 def _web(cfg, prompt, chat_url=None, timeout=900, status=None):
     from . import webchat
+    P.require(cfg)
     try:
         return webchat.ask(cfg["port"], prompt, chat_url=chat_url, timeout=timeout, status=status)
     except webchat.WebChatError as ex:
         raise AIError(str(ex))
     except Exception as ex:  # noqa — браузер закрыт, вкладка потеряна и т. п.
-        raise AIError(f"Не удалось обратиться к DeepSeek в окне браузера: {ex}")
+        raise AIError("Ошибка ответа ИИ-сервиса.") from None
 
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -63,9 +65,23 @@ ANTHROPIC_VERSION = "2023-06-01"
 
 def _session(cfg):
     s = requests.Session()
+    s.trust_env = False
     if cfg.get("proxy"):
         s.proxies = {"http": cfg["proxy"], "https": cfg["proxy"]}
     return s
+
+
+def _post(cfg, suffix, **kwargs):
+    P.require(cfg)
+    base, _ = P.destination(cfg)
+    try:
+        r = _session(cfg).post(base + suffix, allow_redirects=False, **kwargs)
+    except requests.exceptions.RequestException:
+        raise AIError("Не удалось безопасно связаться с моделью.") from None
+    if not 200 <= r.status_code < 300:
+        raise AIError(f"Сервис отклонил запрос (HTTP {r.status_code}).")
+    P.require(cfg)
+    return r
 
 
 def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, max_tokens=16000):
@@ -79,7 +95,7 @@ def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, 
         body["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools]
     headers = {"x-api-key": cfg["key"].strip(), "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
     try:
-        r = _session(cfg).post(f"{cfg['base'] or 'https://api.anthropic.com'}/v1/messages", headers=headers,
+        r = _post(cfg, "/v1/messages", headers=headers,
                                json=body, timeout=(15, timeout))
     except requests.exceptions.ConnectionError:
         raise AIError("Нет связи с Claude API; проверьте интернет или укажите прокси в настройках.")
@@ -97,7 +113,7 @@ def _anthropic(cfg, system, messages, tools=None, temperature=0.2, timeout=300, 
                 }.get(r.status_code, "")
         if "credit" in (msg or "").lower():
             hint = " На счёте API недостаточно средств (console.anthropic.com → Billing)."
-        raise AIError(f"Ошибка Claude API ({r.status_code}): {msg}.{hint}")
+        raise AIError("Ошибка ответа ИИ-сервиса.") from None
     return d
 
 
@@ -120,9 +136,8 @@ def chat(cfg, messages, temperature=0.2, timeout=300):
         headers["Authorization"] = f"Bearer {cfg['key'].strip()}"
     if cfg["provider"] == "openrouter":
         headers["X-Title"] = "CourtMonitor"
-    s = _session(cfg)
     try:
-        r = s.post(f"{cfg['base']}/chat/completions", headers=headers, timeout=(15, timeout),
+        r = _post(cfg, "/chat/completions", headers=headers, timeout=(15, timeout),
                    json={"model": cfg["model"], "messages": messages, "temperature": temperature})
     except requests.exceptions.ConnectionError:
         local = "localhost" in cfg["base"] or "127.0.0.1" in cfg["base"]
@@ -140,7 +155,7 @@ def chat(cfg, messages, temperature=0.2, timeout=300):
         raise AIError("На счёте сервиса недостаточно средств (402).")
     if r.status_code >= 400 or "choices" not in d:
         msg = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error")
-        raise AIError(f"Ошибка сервиса ({r.status_code}): {msg or d}")
+        raise AIError("Ошибка ответа ИИ-сервиса.") from None
     return d["choices"][0]["message"]["content"], d.get("usage", {})
 
 
@@ -217,15 +232,15 @@ class Conversation:
                 "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                             "parameters": t["schema"]}} for t in self.tools]}
         try:
-            r = _session(cfg).post(f"{cfg['base']}/chat/completions", headers=headers, json=body, timeout=(15, timeout))
+            r = _post(cfg, "/chat/completions", headers=headers, json=body, timeout=(15, timeout))
             d = r.json()
         except requests.exceptions.RequestException as ex:
-            raise AIError(f"Нет связи с сервисом модели: {ex}")
+            raise AIError("Ошибка ответа ИИ-сервиса.") from None
         except ValueError:
             raise AIError(f"Сервис ответил кодом {r.status_code} не в ожидаемом формате.")
         if r.status_code >= 400 or "choices" not in d:
             msg = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error")
-            raise AIError(f"Ошибка сервиса ({r.status_code}): {msg or d}. Возможно, модель не поддерживает инструменты.")
+            raise AIError("Ошибка ответа ИИ-сервиса.") from None
         m = d["choices"][0]["message"]
         u = d.get("usage") or {}
         self.usage["in"] += u.get("prompt_tokens") or 0; self.usage["out"] += u.get("completion_tokens") or 0

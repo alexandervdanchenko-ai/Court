@@ -13,6 +13,7 @@ import json
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 BASE = "https://chat.deepseek.com"
 URL = BASE + "/"
@@ -65,6 +66,22 @@ def open_window(port):
         t.call("Page.bringToFront")
 
 
+def _trusted_chat_url(url):
+    try:
+        p = urlsplit(url)
+        return p.scheme == "https" and p.netloc == "chat.deepseek.com" and not p.fragment
+    except (ValueError, TypeError):
+        return False
+
+
+def _guarded_eval(t, expr, **kwargs):
+    result = t.eval('(() => { if (location.origin !== "https://chat.deepseek.com") return {denied:true}; '
+                    + "return {value: (" + expr + ")}; })()", **kwargs)
+    if not isinstance(result, dict) or result.get("denied") or "value" not in result:
+        raise WebChatError("Адрес страницы DeepSeek изменился. Отправка остановлена.")
+    return result["value"]
+
+
 def ask(port, prompt, chat_url=None, timeout=900, status=None, settle=6):
     """Отправить сообщение и дождаться ответа. chat_url — продолжить этот чат (иначе новый).
     Возвращает (текст ответа, адрес чата)."""
@@ -72,6 +89,8 @@ def ask(port, prompt, chat_url=None, timeout=900, status=None, settle=6):
     if len(prompt) > MAX_PROMPT:
         raise WebChatError(f"Сообщение слишком длинное для веб-чата ({len(prompt)} символов, допустимо до {MAX_PROMPT}). "
                            "Уменьшите объём материалов или подключите API.")
+    if chat_url is not None and not _trusted_chat_url(chat_url):
+        raise WebChatError("Недопустимый адрес чата DeepSeek.")
     with _lock:
         ch = _chrome(port)
         if not ch.running():
@@ -94,21 +113,12 @@ def ask(port, prompt, chat_url=None, timeout=900, status=None, settle=6):
                 raise WebChatError("Страница DeepSeek не загрузилась (поле ввода не найдено).")
             before = t.eval(ANSWERS_JS) or {"n": 0}
             say("Отправляю запрос в DeepSeek…")
-            t.eval(f"{INPUT}.focus()")
-            try:
-                t.call("Input.insertText", text=prompt, timeout=120)
-            except Exception:  # noqa
-                pass
-            if (t.eval(f"({INPUT} || {{value: ''}}).value.length") or 0) < min(len(prompt), 10):
-                t.eval(f"({SET_VALUE_JS})({json.dumps(prompt)})", timeout=120)
+            inserted = _guarded_eval(t, f"({SET_VALUE_JS})({json.dumps(prompt)})", timeout=120)
+            if inserted != len(prompt):
+                raise WebChatError("Не удалось безопасно заполнить поле DeepSeek.")
             time.sleep(0.7)
-            t.call("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13,
-                   nativeVirtualKeyCode=13, text="\r")
-            t.call("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13,
-                   nativeVirtualKeyCode=13)
-            time.sleep(1.5)
-            if (t.eval(f"({INPUT} || {{value: ''}}).value.length") or 0) > 0:
-                t.eval(CLICK_SEND_JS)          # Enter не сработал — кнопка отправки
+            if not _guarded_eval(t, CLICK_SEND_JS):
+                raise WebChatError("Кнопка отправки DeepSeek не найдена.")
             t0, last, stable_since = time.time(), None, None
             say("DeepSeek отвечает…")
             while time.time() - t0 < timeout:
@@ -130,7 +140,10 @@ def ask(port, prompt, chat_url=None, timeout=900, status=None, settle=6):
                 raise WebChatError("DeepSeek не закончил ответ за отведённое время.")
             if BUSY_TEXT.search(last or "") and len(last) < 200:
                 raise WebChatError("DeepSeek сообщил, что сервер занят. Повторите запрос позже.")
-            return last.strip(), t.eval("location.href") or chat_url
+            current = t.eval("location.href")
+            if not _trusted_chat_url(current):
+                raise WebChatError("Адрес страницы DeepSeek изменился.")
+            return last.strip(), current
 
 
 # ---------------------------------------------------------------- инструменты программы в веб-чате

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
-from . import ai, ai_tasks, casefiles
+from . import ai, ai_tasks, casefiles, ai_policy as P
 from .db import Database
 from .monitor import case_folder, safe_name
 from .paths import db_path
@@ -19,10 +19,15 @@ from .paths import db_path
 class _Runner(QObject):
     done = Signal(str, str, str)   # текст, ошибка, сведения о расходе
 
-    def run(self, cfg, messages):
+    def run(self, cfg, messages, grant):
         def work():
             try:
-                text, usage = ai.chat(cfg, messages)
+                tdb = Database(db_path())
+                try:
+                    with P.operation(tdb, cfg, grant):
+                        text, usage = ai.chat(cfg, messages)
+                finally:
+                    tdb.conn.close()
                 u = f"модель {cfg['model']}; токенов: запрос {usage.get('prompt_tokens', '?')}, ответ {usage.get('completion_tokens', '?')}" if usage else ""
                 self.done.emit(text, "", u)
             except Exception as ex:  # noqa
@@ -157,15 +162,27 @@ class AIDialog(QDialog):
             QMessageBox.information(self, "Задача", "Опишите задачу."); return
         files = [self.files.item(i).data(Qt.UserRole) for i in range(self.files.count())
                  if self.files.item(i).checkState() == Qt.Checked]
+        cfg = ai.settings(self.db)
+        try:
+            notice = P.consent_text(cfg, "Будут отправлены задание, сведения о представителе и выбранные материалы дела.")
+            grant = P.approve(self.db, cfg, "case")
+        except P.Denied as ex:
+            QMessageBox.warning(self, "ИИ", str(ex)); return
+        if not P.destination(cfg)[1] and QMessageBox.question(self, "Передача данных", notice,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         db = Database(db_path())
-        context, used, cut = casefiles.build_context(db, self.c, files, self.cfg["context"])
+        try:
+            context, used, cut = casefiles.build_context(db, self.c, files, cfg["context"])
+        finally:
+            db.conn.close()
         user = (f"ЗАДАЧА:\n{task}\n\nДОПОЛНИТЕЛЬНЫЕ СВЕДЕНИЯ ОТ ПРЕДСТАВИТЕЛЯ:\n{self.extra.toPlainText().strip() or 'нет'}\n\n"
                 f"СВЕДЕНИЯ О ПРЕДСТАВИТЕЛЕ (для реквизитов документа):\n{self._rep()}\n\n"
                 f"СЕГОДНЯШНЯЯ ДАТА: {datetime.now():%d.%m.%Y}\n\nМАТЕРИАЛЫ ДЕЛА:\n{context}")
         self.go.setEnabled(False)
         self.info.setText(f"Отправлено материалов: {len(used)} (≈{len(context) // 1000} тыс. знаков)"
                           + (f"; не вошли из-за ограничения объёма: {len(cut)}" if cut else "") + ". Ожидание ответа…")
-        self.runner.run(self.cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}])
+        self.runner.run(cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}], grant)
 
     def _done(self, text, err, usage):
         self.go.setEnabled(True)
