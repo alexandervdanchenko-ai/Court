@@ -214,25 +214,38 @@ def vsrf_search_url(number="", fio=""):
 
 
 def parse_vsrf_search(html, url):
-    """Результаты поиска: [(ссылка на карточку, номер, сведения производства)]."""
+    """Search rows: correlate card links by their explicit case number."""
     soup, lines = _lines(html)
-    links = []
+    links = {}
     for a in soup.find_all("a", href=True):
-        m = re.search(r"/lk/practice/claims/([\w-]+)", a["href"])
-        if m and a.get_text(strip=True) and VS_NUMBER_RE.match(a.get_text(strip=True)):
-            links.append(urljoin(url, a["href"]))
+        label = a.get_text(" ", strip=True).rstrip(". ")
+        target = urljoin(url, a["href"])
+        key = _vs_card_key(target)
+        if key and VS_NUMBER_RE.fullmatch(label):
+            links.setdefault(number_key(label), {})[key] = target
     start = next((i for i, x in enumerate(lines) if x.startswith("Найдено")), 0)
     blocks = _vs_blocks(lines[start:])
-    return [(links[i] if i < len(links) else "", b["number"], b) for i, b in enumerate(blocks)]
+    out = []
+    for b in blocks:
+        matches = links.get(number_key(b["number"]), {})
+        # Never zip independent DOM links/text blocks by their position.
+        # Distinct links with the same production number require manual review.
+        link = next(iter(matches.values())) if len(matches) == 1 else ""
+        out.append((link, b["number"], b))
+    return out
 
 
-def vsrf_find(session, number="", fio="", fi_number=""):
-    """Поиск в «Электронной справочной» ВС РФ по номеру производства или по ФИО (с отбором по номеру дела 1-й инстанции)."""
+def vsrf_find(session, number="", fio="", fi_number="", *, notes=None):
+    """Search VS; a missing or ambiguous link is not an automatic candidate."""
     from .chains import numbers
     rows = parse_vsrf_search(session.get(vsrf_search_url(number, fio), encoding="utf-8"), VSRF)
     if fi_number:
         rows = [r for r in rows if numbers(r[2]["info"].get("Номер дела 1-й инстанции", "")) & numbers(fi_number)]
-    return [r for r in rows if _vs_card_key(r[0]) and (not number or number_key(r[1]) == number_key(number))]
+    if number:
+        rows = [r for r in rows if number_key(r[1]) == number_key(number)]
+    if notes is not None and any(not _vs_card_key(r[0]) for r in rows):
+        notes.append("ВС РФ: не подтверждена однозначная ссылка на производство; нужна ручная проверка.")
+    return [r for r in rows if _vs_card_key(r[0])]
 
 
 # ---------- Конституционный Суд ----------
