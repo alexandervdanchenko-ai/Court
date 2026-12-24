@@ -1306,11 +1306,26 @@ class Service(QObject):
     def _alert_owner(self, text):
         """Срочное служебное сообщение: журнал, сводка и сразу в личные чаты Telegram."""
         self._task_report(text, "alert")
-        if not self.token():
+        if not (self.token() or "").strip():
             return
-        api = self.tg_api()
-        self._submit(f"alert_{time.time()}", lambda: self._send_notes(api, Database(db_path()), [text]),
-                     "Срочное сообщение", kind="alert")
+        path = self.db.path
+
+        def work():
+            worker_db = None
+            try:
+                worker_db = Database(path)
+                if not (worker_db.get_setting("tg_token", "") or "").strip():
+                    return
+                # TgApi validates the token and URL in its constructor. Keep
+                # that exception (and network delivery) off the GUI timer.
+                api = self.tg_api(worker_db)
+                self._send_notes(api, worker_db, [text])
+            except Exception:  # noqa
+                botmod.log("Срочное сообщение Telegram не отправлено; предупреждение сохранено в журнале.")
+            finally:
+                if worker_db is not None:
+                    worker_db.conn.close()
+        self._submit(f"alert_{time.time()}", work, "Срочное сообщение", kind="alert")
 
     def _after_check_long(self):
         """Длительная часть обработки после проверки дел (длительный исполнитель)."""
