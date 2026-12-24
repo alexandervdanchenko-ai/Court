@@ -111,6 +111,7 @@ public struct EphemeralLanSnapshot: CustomStringConvertible, CustomDebugStringCo
     public let ownerUntil:Int64
     public let accessUntil:Int64
     public let cases:[EphemeralLanCase]
+    fileprivate let presentationLease:UUID
     public var description:String { "EphemeralLanSnapshot(redacted)" }
     public var debugDescription:String { description }
 }
@@ -128,6 +129,10 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
     private var generated:Int64=0
     private var ownerUntil:Int64?=nil
     private var revoked=false
+    private var presentationLease:UUID?=nil
+    private var presentationIssuedAt:Int64=0
+    private var presentationUptime:TimeInterval=0
+    private var presentationDeadline:TimeInterval=0
     public var description:String { "EphemeralLanSession(redacted)" }
     public var debugDescription:String { description }
 
@@ -137,14 +142,17 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
 
     public mutating func revoke() {
         revoked=true
+        presentationLease=nil
     }
 
     /// Feed only the exact body of a PIN-authenticated successful GET
     /// /api/personal/snapshot. HTTP status handling belongs to the future
     /// transport: 401/403 revoke; 422/503 are unavailable, not authorization.
-    public mutating func decode(_ data:Data,now:Int64) throws -> EphemeralLanSnapshot {
+    public mutating func decode(_ data:Data,now:Int64,uptime:TimeInterval=ProcessInfo.processInfo.systemUptime) throws -> EphemeralLanSnapshot {
+        // A failed refresh never leaves an older view lease valid.
+        presentationLease=nil
         guard !revoked else { throw EphemeralLanWireError.accessDenied }
-        guard !data.isEmpty,data.count<=6*1024*1024,now>=1,now<=4_102_444_800 else {
+        guard !data.isEmpty,data.count<=6*1024*1024,now>=1,now<=4_102_444_800,uptime.isFinite,uptime>=0 else {
             throw EphemeralLanWireError.invalidResponse
         }
         do {
@@ -195,9 +203,36 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
             let decoded=try cases.map { try decodeCase($0,version:version,refs:&refs) }
             // Commit cursor only after every authenticated row validates.
             sequence=seq;uploadID=id;hash=digest;generated=stamp;ownerUntil=paid
-            return EphemeralLanSnapshot(version:Int(version),generated:stamp,checkedAt:checked,ownerUntil:paid,accessUntil:until,cases:decoded)
+            let lease=UUID()
+            presentationLease=lease
+            presentationIssuedAt=now
+            presentationUptime=uptime
+            presentationDeadline=uptime+min(60,min(Double(until-now),Double(paid-now)))
+            return EphemeralLanSnapshot(version:Int(version),generated:stamp,checkedAt:checked,ownerUntil:paid,accessUntil:until,cases:decoded,presentationLease:lease)
         } catch let error as EphemeralLanWireError { throw error }
         catch { throw EphemeralLanWireError.invalidResponse }
+    }
+
+    /// Draft-only pure projection. Do not retain the result beyond this view
+    /// lease. A future foreground UI must re-resolve on every display/action,
+    /// clear on lock/background/failure/denial and own a single session.
+    public mutating func presentation(at index:Int,in snapshot:EphemeralLanSnapshot,now:Int64,
+                                      uptime:TimeInterval=ProcessInfo.processInfo.systemUptime,
+                                      foreground:Bool) throws -> EphemeralLanPublicCardPresentation {
+        guard foreground,!revoked else {
+            presentationLease=nil
+            throw EphemeralLanWireError.accessDenied
+        }
+        guard let lease=presentationLease,lease==snapshot.presentationLease,
+              snapshot.version==4 || (snapshot.version==5 && publicDetails),
+              snapshot.cases.indices.contains(index) else { throw EphemeralLanWireError.accessDenied }
+        guard now>=presentationIssuedAt,now<snapshot.accessUntil,now<snapshot.ownerUntil,
+              uptime.isFinite,uptime>=presentationUptime,uptime<presentationDeadline else {
+            presentationLease=nil
+            throw EphemeralLanWireError.accessDenied
+        }
+        return EphemeralLanPublicCardPresentation(record:snapshot.cases[index],
+                                                  detailsAllowed:snapshot.version==5 && publicDetails)
     }
 }
 
