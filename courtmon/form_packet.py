@@ -79,15 +79,29 @@ def _digest(path, remaining):
     return digest.hexdigest(), before
 
 
+def _control_snapshot(path, limit):
+    """Compare both contents and identity for the small inventory and proof."""
+    try:
+        before = _stamp(path.lstat())
+        text = _read_bounded(path, limit)
+        if _stamp(path.lstat()) != before:
+            raise CliError("Служебный файл изменился при чтении.")
+    except OSError:
+        raise CliError("Опись или контрольный файл недоступен.") from None
+    return text, before
+
+
 def _scan(plan, record, *, draft=None):
     """Raise CliError on any discrepancy. Store only hashes, never document names."""
     _local_name(plan)
     if plan.suffix.lower() != ".json":
         raise CliError("Укажите опись в формате JSON.")
     proof = plan.with_suffix(".sha256")
-    raw = _read_bounded(plan, 128000) if draft is None else draft
+    inventory = _control_snapshot(plan, 128000) if draft is None else None
+    raw = inventory[0] if inventory is not None else draft
     entries = _plan(raw)
-    expected = [] if record else _read_bounded(proof, 16000).splitlines()
+    reference = None if record else _control_snapshot(proof, 16000)
+    expected = reference[0].splitlines() if reference is not None else []
     hashes = [hashlib.sha256(raw.encode("utf-8")).hexdigest()]
     if not record and (len(expected) != len(entries) + 1 or expected[0] != hashes[0]):
         raise CliError("Изменилась опись или повреждён контрольный файл.")
@@ -119,8 +133,10 @@ def _scan(plan, record, *, draft=None):
             errors.append(f"{label} — файл стал недоступен.")
     if errors:
         raise CliError("\n".join(errors))
-    if draft is None and raw != _read_bounded(plan, 128000):
+    if inventory is not None and inventory != _control_snapshot(plan, 128000):
         raise CliError("Опись изменилась во время проверки.")
+    if reference is not None and reference != _control_snapshot(proof, 16000):
+        raise CliError("Контрольный файл изменился во время проверки.")
     return raw, tuple(hashes)
 
 
