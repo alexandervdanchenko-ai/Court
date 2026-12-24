@@ -40,3 +40,24 @@ def test_pc_fixture_route_inputs_and_written_native_xctests():
     s=(DRAFT/"Tests/PersonalLanWireTests/PersonalLanWireTests.swift").read_text(encoding="utf-8")
     for test in ("testRequestPlansExactPCContractAndScope","testResponseOriginPinRedirectStatusAndPairNotRetried","testStaleGenerationAndElapsedLease"):
         assert test in s
+
+
+def test_no_http_failure_callback_is_terminal_scoped_and_explicit():
+    flow=(BASE/"EphemeralLanRequestFlow.swift").read_text(encoding="utf-8")
+    failure=flow.split("mutating func fail(requestID:",1)[1].split("mutating func accept(",1)[0]
+    assert "failureGeneration==generation,requestID==active.plan.id" in failure
+    assert "active.plan.generation==generation" in failure
+    assert "guard observe(uptime),uptime>=active.started" in failure
+    assert "reason == .peerAuthenticationFailed" in failure
+    assert "disconnect()" in failure
+    assert "reason == .deadline,uptime-active.started<Self.requestTimeout" in failure
+    assert "throw EphemeralLanFlowError.deadlineNotReached" in failure
+    assert "suspend()" in failure and "reason == .cancelled ? .cancelled : .unavailable" in failure
+    for forbidden in ("beginPair(", "beginSnapshot(", "snapshotPlan(", "pairingPlan(", "headersForPinnedAdapter(", "URLSession", "URLRequest", "http://", "https://"):
+        assert forbidden not in failure
+    suspend=flow.split("mutating func suspend()",1)[1].split("mutating func disconnect()",1)[0]
+    assert "generation=UUID()" in suspend and "pending=nil" in suspend and "session?.invalidatePresentation()" in suspend
+    assert "usedInvites" not in suspend and "lastSnapshot" not in suspend
+    suite=(DRAFT/"Tests/PersonalLanWireTests/PersonalLanWireTests.swift").read_text(encoding="utf-8")
+    assert "testTransportDeadlineReleasesPendingButNotOlderPresentation" in suite
+    assert "testTransportFailuresDoNotReuseQROrBypassRateOrTrust" in suite

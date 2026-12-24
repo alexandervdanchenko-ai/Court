@@ -285,4 +285,70 @@ final class PersonalLanWireTests:XCTestCase {
 
     }
 
+
+    func testTransportDeadlineReleasesPendingButNotOlderPresentation() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        var flow=try pairedFlow(f)
+        let first=try flow.beginSnapshot(uptime:102,foreground:true)
+        let result=try flow.accept(evidence(first,body:body(f,"envelope5")),now:now,uptime:103,foreground:true)
+        guard case .snapshot(let snapshot)=result else { return XCTFail("Expected initial snapshot") }
+        _=try flow.presentation(at:0,in:snapshot,now:now,uptime:104,foreground:true)
+        let lost=try flow.beginSnapshot(uptime:107,foreground:true)
+        XCTAssertThrowsError(try flow.fail(requestID:lost.id,generation:lost.generation,reason:.deadline,uptime:121,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.deadlineNotReached)
+        }
+        XCTAssertThrowsError(try flow.beginSnapshot(uptime:121,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.busy)
+        }
+        XCTAssertEqual(try flow.fail(requestID:lost.id,generation:lost.generation,reason:.deadline,uptime:122,foreground:true),.unavailable)
+        XCTAssertThrowsError(try flow.presentation(at:0,in:snapshot,now:now,uptime:122,foreground:true))
+        let retry=try flow.beginSnapshot(uptime:122,foreground:true)
+        XCTAssertNotEqual(retry.generation,lost.generation)
+        XCTAssertEqual(retry.url,lost.url)
+        XCTAssertEqual(retry.pin,lost.pin)
+        XCTAssertThrowsError(try flow.fail(requestID:lost.id,generation:lost.generation,reason:.peerAuthenticationFailed,uptime:123,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.staleResponse)
+        }
+        XCTAssertThrowsError(try flow.accept(evidence(lost,body:body(f,"envelope5")),now:now,uptime:123,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.staleResponse)
+        }
+        let fresh=try flow.accept(evidence(retry,body:body(f,"envelope5")),now:now,uptime:123,foreground:true)
+        guard case .snapshot(let updated)=fresh else { return XCTFail("Expected retry snapshot") }
+        _=try flow.presentation(at:0,in:updated,now:now,uptime:124,foreground:true)
+    }
+
+    func testTransportFailuresDoNotReuseQROrBypassRateOrTrust() throws {
+        let f=try fixture(),qr=try invite(f)
+        var pairing=EphemeralLanRequestFlow()
+        let claim=try pairing.beginPair(qr,consented:true,publicDetails:true,uptime:100,foreground:true)
+        XCTAssertEqual(try pairing.fail(requestID:claim.id,generation:claim.generation,reason:.unavailable,uptime:101,foreground:true),.unavailable)
+        XCTAssertThrowsError(try pairing.beginPair(qr,consented:true,publicDetails:true,uptime:106,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.reusedInvite)
+        }
+
+        for reason in [EphemeralLanTransportFailure.unavailable,.cancelled] {
+            var flow=try pairedFlow(f)
+            let read=try flow.beginSnapshot(uptime:102,foreground:true)
+            XCTAssertEqual(try flow.fail(requestID:read.id,generation:read.generation,reason:reason,uptime:103,foreground:true),
+                           reason == .cancelled ? .cancelled : .unavailable)
+            XCTAssertThrowsError(try flow.beginSnapshot(uptime:104,foreground:true)) {
+                XCTAssertEqual($0 as? EphemeralLanFlowError,.rateLimited)
+            }
+            let retry=try flow.beginSnapshot(uptime:107,foreground:true)
+            XCTAssertEqual(retry.url,read.url)
+            XCTAssertEqual(retry.pin,read.pin)
+        }
+        for foreground in [true,false] {
+            var flow=try pairedFlow(f)
+            let read=try flow.beginSnapshot(uptime:102,foreground:true)
+            XCTAssertEqual(try flow.fail(requestID:read.id,generation:read.generation,reason:.peerAuthenticationFailed,uptime:103,foreground:foreground),.invalidResponse)
+            XCTAssertThrowsError(try flow.beginSnapshot(uptime:110,foreground:true)) {
+                XCTAssertEqual($0 as? EphemeralLanFlowError,.inactive)
+            }
+        }
+        var backwards=try pairedFlow(f)
+        let read=try backwards.beginSnapshot(uptime:102,foreground:true)
+        XCTAssertEqual(try backwards.fail(requestID:read.id,generation:read.generation,reason:.unavailable,uptime:101,foreground:true),.unavailable)
+        XCTAssertThrowsError(try backwards.beginSnapshot(uptime:110,foreground:true))
+    }
 }

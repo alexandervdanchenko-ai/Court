@@ -53,6 +53,12 @@ struct EphemeralLanResponseEvidence: CustomStringConvertible, CustomDebugStringC
 
 enum EphemeralLanFlowError: Error, Equatable {
     case inactive, busy, rateLimited, reusedInvite, staleResponse, accessDenied, unavailable, invalidResponse
+    case cancelled, deadlineNotReached
+}
+
+/// Closed failure categories; no raw transport errors, host or retry URL.
+enum EphemeralLanTransportFailure: Equatable {
+    case unavailable, deadline, cancelled, peerAuthenticationFailed
 }
 
 enum EphemeralLanFlowResult: CustomStringConvertible, CustomDebugStringConvertible {
@@ -144,6 +150,39 @@ struct EphemeralLanRequestFlow: CustomStringConvertible, CustomDebugStringConver
         session?.revoke()
         session=nil
         // Keep used invitation IDs and rate limits until this flow is discarded.
+    }
+
+    /// One terminal callback when no HTTP response can be supplied. The
+    /// adapter owns the timer/task cancellation. This produces no retry plan:
+    /// ordinary failures require explicit foreground action; TLS failures
+    /// require a fresh invitation. A premature timer cannot consume a task.
+    mutating func fail(requestID:UUID,generation failureGeneration:UUID,
+                       reason:EphemeralLanTransportFailure,uptime:TimeInterval,
+                       foreground:Bool) throws -> EphemeralLanFlowError {
+        guard let active=pending,failureGeneration==generation,requestID==active.plan.id,
+              active.plan.generation==generation else { throw EphemeralLanFlowError.staleResponse }
+        guard observe(uptime),uptime>=active.started else {
+            disconnect()
+            return .unavailable
+        }
+        // Terminal authentication failures revoke even if the current
+        // foreground changed. Stale callbacks above cannot revoke new work.
+        if reason == .peerAuthenticationFailed {
+            disconnect()
+            return .invalidResponse
+        }
+        guard foreground else {
+            suspend()
+            return .inactive
+        }
+        if reason == .deadline,uptime-active.started<Self.requestTimeout {
+            throw EphemeralLanFlowError.deadlineNotReached
+        }
+        // Retain a paired session only for explicit same-peer retry. Rotate
+        // generation, clear pending + presentation; invitation/rate history
+        // survives. No stored case data or fallback route is exposed.
+        suspend()
+        return reason == .cancelled ? .cancelled : .unavailable
     }
 
     mutating func accept(_ evidence:EphemeralLanResponseEvidence,now:Int64,
