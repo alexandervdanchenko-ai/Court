@@ -59,11 +59,18 @@ def collect(card):
         label=instances.get(iid,"")
         if not label or label!=_text(e.instance):
             iid="";label=_text(e.instance)
-        q={"kind":_text(e.kind),"text":_text(e.text),"source_event_id":_text(e.ext_id),
-           "document_id":_doc_id(e.url,card.card_id.lower())}
-        # Even two unnamed rows in unknown time remain uncertain; this key
-        # derives from published facts, not an invented official dispute ID.
-        source=q["source_event_id"] or q["document_id"] or sha256(json.dumps(q,ensure_ascii=False).encode()).hexdigest()[:24]
+        document_id = kad.source_document_id(e.url, card.card_id.lower())
+        q={"kind":_text(e.kind),"text":_text(e.text),
+           "source_event_id":kad._source_id(e.source_event_id),
+           "source_row_data_id":kad._source_id(e.source_row_data_id),
+           "legacy_row_key":_text(e.ext_id),
+           "document_id":document_id}
+        # Preserve the old LOCAL slot anchor and its fallback hash so this
+        # source-evidence correction does not change existing calendar UIDs.
+        # ext_id is a document/row key, not an official event/dispute ID.
+        legacy={"kind":q["kind"],"text":q["text"],"source_event_id":_text(e.ext_id),
+                "document_id":_doc_id(e.url,card.card_id.lower())}
+        source=legacy["source_event_id"] or legacy["document_id"] or sha256(json.dumps(legacy,ensure_ascii=False).encode()).hexdigest()[:24]
         add(e.hearing_date,e.hearing_time,e.hearing_place,iid,label,q,source)
     # Missing room can corroborate an otherwise exact known slot only
     # when there is one candidate room. Contradictory rooms remain visible
