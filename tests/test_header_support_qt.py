@@ -47,16 +47,40 @@ class HeaderSupportTests(unittest.TestCase):
         theme.apply(cls.app, "fluent_light")
 
     def test_clean_title_retains_synthetic_warning(self):
-        with patch.object(build_config, "DEFAULT_SERVER", "https://example.test"), patch.object(build_config, "LOCAL_PILOT_BUILD", False, create=True):
+        with patch.object(build_config, "COMMERCIAL_BUILD", False), patch.object(build_config, "DEFAULT_SERVER", "https://example.test"), patch.object(build_config, "LOCAL_PILOT_BUILD", False, create=True):
             self.assertEqual(ui_main.MainWindow._workspace_title(), "CourtMonitor")
         with patch.object(build_config, "DEFAULT_SERVER", "https://license.example.invalid"):
             self.assertIn("локальный тест", ui_main.MainWindow._workspace_title())
         with patch.object(build_config, "LOCAL_PILOT_BUILD", True, create=True):
             self.assertIn("локальный тест", ui_main.MainWindow._workspace_title())
 
+    def test_commercial_brand_full_compact_and_warning(self):
+        full = "Судебный мониторинг — календарь юриста"
+        compact = "Календарь юриста"
+        with patch.object(build_config, "COMMERCIAL_BUILD", True), patch.object(build_config, "DEFAULT_SERVER", "https://example.test"), patch.object(build_config, "LOCAL_PILOT_BUILD", False, create=True):
+            self.assertEqual(ui_main.MainWindow._workspace_title(), full)
+            self.assertEqual(ui_main.MainWindow._workspace_title(compact=True), compact)
+        with patch.object(build_config, "COMMERCIAL_BUILD", True), patch.object(build_config, "DEFAULT_SERVER", "https://license.example.invalid"):
+            for narrow in (False, True):
+                self.assertIn("локальный тест", ui_main.MainWindow._workspace_title(compact=narrow))
+        label = ui_main._WorkspaceBrandLabel(full, compact)
+        label.resize(label.sizeHint().width() + 20, 50)
+        label.show(); self.app.processEvents()
+        self.assertEqual(label.text(), full)
+        label.resize(label.minimumSizeHint().width() + 2, 50)
+        self.app.processEvents()
+        self.assertEqual(label.text(), compact)
+        self.assertEqual(label.accessibleName(), full)
+        self.assertEqual(label.toolTip(), full)
+        label.resize(label.sizeHint().width() + 20, 50)
+        self.app.processEvents()
+        self.assertEqual(label.text(), full)
+        label.close()
+
     def test_header_and_status_no_credit(self):
         w = BrandHost()
-        bar = ui_main.MainWindow._brand_bar(w)
+        with patch.object(build_config, "COMMERCIAL_BUILD", False), patch.object(build_config, "DEFAULT_SERVER", ""), patch.object(build_config, "LOCAL_PILOT_BUILD", False, create=True):
+            bar = ui_main.MainWindow._brand_bar(w)
         w.setCentralWidget(bar)
         ui_main.MainWindow._theme_button(w)
         w.show()
