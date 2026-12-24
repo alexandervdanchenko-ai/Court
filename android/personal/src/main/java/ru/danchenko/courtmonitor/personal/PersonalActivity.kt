@@ -9,6 +9,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -45,6 +46,7 @@ import ru.danchenko.courtmonitor.core.PublicCourtStatus
 import ru.danchenko.courtmonitor.core.PersonalReadException
 import ru.danchenko.courtmonitor.core.PersonalReadDiagnostic
 import ru.danchenko.courtmonitor.core.PersonalReadKind
+import ru.danchenko.courtmonitor.core.PersonalLanRecovery
 import ru.danchenko.courtmonitor.core.PersonalReaderAccess
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
 import ru.danchenko.courtmonitor.core.PersonalReaderDisplayPolicy
@@ -110,7 +112,13 @@ class PersonalActivity:Activity() {
     private var monitorSaving=false
     private var monitorGeneration=0L
     private var monitorSelection:AlertDialog?=null
-    private val refreshTimer=Runnable { if(isActive() && tab!=3) refresh() }
+    private val refreshTimer=Runnable { if(isActive() && tab!=3 && !loading) refresh() }
+    private val lanRecovery=PersonalLanRecovery()
+    private val lanRetryTimer=Runnable {
+        if(isActive() && tab!=3 && !loading && !scannerOpen && pairingDialog==null) {
+            lanRecovery.currentBinding(System.currentTimeMillis()/1000,SystemClock.elapsedRealtime())?.let{refresh(it)}
+        }
+    }
     private val moscow=ZoneId.of("Europe/Moscow")
     private val instantFormat=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm",Locale("ru")).withZone(moscow)
     private val ui by lazy { CourtUi(this) }
@@ -160,6 +168,7 @@ class PersonalActivity:Activity() {
         monitorSelection?.dismiss();monitorSelection=null
         monitorState=null;monitorRunning=false;monitorSaving=false;monitorMessage=null
         main.removeCallbacks(refreshTimer)
+        main.removeCallbacks(lanRetryTimer)
         codeInput?.text?.clear();query=""
         pairingDialog?.dismiss();pairingDialog=null
         hideData();offlineCopy=null;loading=false;message=null
@@ -175,6 +184,7 @@ class PersonalActivity:Activity() {
         pairingDialog?.dismiss();pairingDialog=null
         pendingQr=null;pendingScanNotice=null
         main.removeCallbacksAndMessages(null)
+        lanRecovery.clear()
         // Confirmed local writes finish atomically; cancelled network work is bounded.
         worker.shutdown()
         super.onDestroy()
@@ -193,6 +203,7 @@ class PersonalActivity:Activity() {
     private fun current(id:Long)=synchronized(gate){active && epoch==id}
     private fun hideData() {
         main.removeCallbacks(refreshTimer)
+        main.removeCallbacks(lanRetryTimer)
         detail?.dismiss();detail=null
         snapshot=null;access=null;localOnly=false;monitorBinding=null
     }
@@ -221,23 +232,29 @@ class PersonalActivity:Activity() {
     private fun begin(preservePersonal:Boolean=false):Long? {
         val id=synchronized(gate){if(!active)null else ++epoch} ?: return null
         main.removeCallbacks(refreshTimer)
+        main.removeCallbacks(lanRetryTimer)
         if(!preservePersonal || (!localOnly && !copyCurrent()))hideData()
         loading=true;message=null
         render();return id
     }
 
-    private fun refresh() {
+    private fun refresh(retryBinding:String?=null) {
         val id=begin(preservePersonal=true) ?: return
         worker.execute {
             try {
                 val record=store().load()
                 if(record==null) {
                     try{copyStore().disconnect()}catch(_:Exception){}
-                    main.post{if(current(id)){paired=false;offlineCopy=null;hideData();loading=false;render()}}
+                    main.post{if(current(id)){lanRecovery.clear();paired=false;offlineCopy=null;hideData();loading=false;render()}}
                     return@execute
                 }
                 val localPair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
                 val binding=localPair.monitorBinding()
+                if(retryBinding!=null && (binding!=retryBinding ||
+                        lanRecovery.currentBinding(System.currentTimeMillis()/1000,SystemClock.elapsedRealtime())!=retryBinding)) {
+                    main.post{if(current(id)){lanRecovery.clear();hideData();loading=false;render()}}
+                    return@execute
+                }
                 val saved=if(offlineBlocked || !copyGranted(binding))null else binding?.let{
                     try{
                         val cached=copyStore().load(it,System.currentTimeMillis()/1000)
@@ -259,7 +276,7 @@ class PersonalActivity:Activity() {
                 loadRecord(id,record,false)
             } catch (_:Exception) {
                 main.post { if(current(id)) {
-                    paired=true;offlineCopy=null;hideData();loading=false;message="Не удалось прочитать защищённое подключение. Данные не показаны."
+                    lanRecovery.clear();paired=true;offlineCopy=null;hideData();loading=false;message="Не удалось прочитать защищённое подключение. Данные не показаны."
                     render()
                 } }
             }
@@ -351,6 +368,7 @@ class PersonalActivity:Activity() {
     private fun loadRecord(id:Long,record:PersonalReaderRecord,replacement:Boolean,requestedDetails:Boolean=false) {
         if(!current(id))return
         var localRequest=false
+        var attemptedBinding:String?=null
         try {
             val pair=PersonalReaderPair.parse(record.code,BuildConfig.PERSONAL_ORIGIN)
             localRequest=pair.isLan
@@ -359,6 +377,7 @@ class PersonalActivity:Activity() {
             } catch(_:Exception){throw PersonalReadException(PersonalReadKind.INVALID_PAIR,PersonalReadDiagnostic.LOCAL_READ)} else record.cursor
             if(!current(id))return
             val binding=pair.monitorBinding()
+            attemptedBinding=binding
             val allowedDetails=pair.isLan && (if(replacement)requestedDetails else detailGranted(binding))
             val result=PersonalReaderProtocol.fetch(pair,previous,publicDetails=allowedDetails)
             var acceptedResult=result
@@ -446,21 +465,32 @@ class PersonalActivity:Activity() {
                 message=if(replacement) reason+" Новое подключение не сохранено. Если повторяете подключение по Wi-Fi, получите новый QR. Данные скрыты."
                     else reason
                 render()
+                if(!replacement && localRequest && !denied && tab!=3 && !scannerOpen && pairingDialog==null) {
+                    lanRecovery.nextDelay(attemptedBinding,typed?.kind,typed?.diagnostic,
+                        System.currentTimeMillis()/1000,SystemClock.elapsedRealtime())?.let{main.postDelayed(lanRetryTimer,it)}
+                } else lanRecovery.clear()
             } }
         }
     }
     private fun accept(result:PersonalReaderResult,binding:String?,copySaveFailed:Boolean=false) {
         val now=System.currentTimeMillis()/1000
         if(!PersonalReaderDisplayPolicy.accessCurrent(result.access,now)) {
-            hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
+            lanRecovery.clear();hideData();loading=false;message="Не удалось подтвердить актуальный доступ. Обновите статус.";render();return
         }
         highestCopyClock=now
+        lanRecovery.authenticated(if(result.localOnly)binding else null,result.access,now,SystemClock.elapsedRealtime())
         paired=true;loading=false;message=if(copySaveFailed)"Локальная копия не сохранена. Доступны текущие сведения." else null
         snapshot=result.snapshot;access=result.access;localOnly=result.localOnly;monitorBinding=binding;render()
         val delay=(result.access.accessUntil-now-15).coerceIn(1,45)*1000
-        if(tab!=3)main.postDelayed(refreshTimer,delay)
+        if(tab!=3) {
+            if(result.localOnly) {
+                if(binding!=null && lanRecovery.currentBinding(now,SystemClock.elapsedRealtime())==binding)
+                    main.postDelayed(lanRetryTimer,delay)
+            } else main.postDelayed(refreshTimer,delay)
+        }
     }
     private fun disconnect() {
+        lanRecovery.clear()
         offlineBlocked=true;offlineCopy=null
         copyPreferences.edit().remove("binding").commit()
         detailPreferences.edit().remove("binding").commit()
@@ -680,7 +710,7 @@ class PersonalActivity:Activity() {
             val b=button(name,CourtUi.Action.TAB){
                 val leavingMonitor=tab==3 && index!=3
                 codeInput?.text?.clear();query="";tab=index
-                if(tab==3)main.removeCallbacks(refreshTimer)
+                if(tab==3){main.removeCallbacks(refreshTimer);main.removeCallbacks(lanRetryTimer)}
                 if(leavingMonitor && monitorRunning) {
                     synchronized(gate){monitorGeneration++}
                     monitorRunning=false;loadLocalMonitor()
