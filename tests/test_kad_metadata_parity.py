@@ -18,7 +18,8 @@ def test_saved_public_header_fixtures():
     assert appeal.entry_date=='01 \u0430\u043f\u0440\u0435\u043b\u044f 2025' and appeal.category and appeal.age
 
 def test_saved_public_agenda_and_no_pdf_subject_preservation():
-    c=kad.parse_card((DATA/'card_a40_366112_2025_expanded.html').read_text(encoding='utf-8'),URL)
+    c=kad.parse_card((DATA/'card_a40_366112_2025_expanded.html').read_text(encoding='utf-8'),
+                     'https://kad.arbitr.ru/Card/7c689983-b9ae-45ef-9692-553d13396cc4')
     h=next(h for h in c.calendar if h.date=='17.11.2026')
     assert len(h.questions)==2 and any(q['has_pdf'] for q in h.questions)
     assert '\u041e \u043f\u0440\u0438\u043d\u044f\u0442\u0438\u0438 \u0437\u0430\u044f\u0432\u043b\u0435\u043d\u0438\u044f' in h.subject
@@ -60,13 +61,15 @@ def test_chain_four_instances_and_separate_identical_titled_documents():
     stages=["\u041f\u0435\u0440\u0432\u0430\u044f \u0438\u043d\u0441\u0442\u0430\u043d\u0446\u0438\u044f","\u0410\u043f\u0435\u043b\u043b\u044f\u0446\u0438\u044f","\u041a\u0430\u0441\u0441\u0430\u0446\u0438\u044f","\u0412\u0435\u0440\u0445\u043e\u0432\u043d\u044b\u0439 \u0421\u0443\u0434"]
     headers=''.join(f'<div class="b-chrono-item-header" data-id="i{i}"><div class="b-case-instance"><div class="l-col"><strong>{stages[i-1]}</strong></div><div class="instantion-name">Court{i}</div></div></div>' for i in range(1,5))
     def row(i,doc):
-        return f'<div class="b-chrono-item" data-instance_id="i{i}" data-date="10.10.2026" data-id="{doc}"><div class="case-type">Order</div><div class="b-case-result-text">Identical title</div><a class="js-case-result-text--doc_link" href="https://kad.arbitr.ru/Document/Pdf/{doc}">PDF</a></div>'
+        canonical=f"aaaaaaaa-aaaa-aaaa-aaaa-{int(doc[3:]):012d}"
+        return f'<div class="b-chrono-item" data-instance_id="i{i}" data-date="10.10.2026" data-id="{doc}"><div class="case-type">Order</div><div class="b-case-result-text">Identical title</div><a class="js-case-result-text--doc_link" href="https://kad.arbitr.ru/Document/Pdf/{kad.card_id_from_url(URL)}/{canonical}/act.pdf">PDF</a></div>'
     rows=''.join(row(i,f'doc{i}') for i in range(1,5))+row(4,'doc5')+row(4,'doc5')
     html='<div class="b-case-header"><span class="js-case-header-case_num">\u041040-123/2026</span></div>'+headers+'<!-- cm-kad-chrono-complete --><div id="cm-chrono-all">'+rows+'</div>'
     c=kad.parse_card(html,URL)
     assert not c.partial
     assert {r['id'] for r in c.instances}=={'i1','i2','i3','i4'}
     assert len(c.events)==5 and len(c.acts)==5
+    assert {a.ext_id for a in c.acts} == {f'aaaaaaaa-aaaa-aaaa-aaaa-{i:012d}' for i in range(1,6)}
     assert {e.ext_id for e in c.events if e.instance_id=='i4'}=={'doc4','doc5'}
 
 def test_unknown_clock_or_conflicting_production_not_attributed():

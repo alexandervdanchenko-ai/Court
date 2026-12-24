@@ -442,6 +442,8 @@ def parse_card(html: str, url: str) -> ArbCard:
 
     # производства (заголовки хронологии); заголовок вкладки «Онлайн-заседания» (--vks) - не производство
     inst_by_id = {}
+    source_card_id = _verified_card_id(url)
+    known_acts = set()
     for item in soup.select(".b-chrono-item-header"):
         if "b-chrono-item-header--vks" in (item.get("class") or []) or not item.select_one(".b-case-instance"):
             continue
@@ -456,6 +458,9 @@ def parse_card(html: str, url: str) -> ArbCard:
         if href.startswith("/"):
             href = BASE + href
         result = _txt(link)
+        canonical = _card_doc_id(href, source_card_id)
+        if href and not canonical:
+            href = ""  # foreign/invalid PDF is not linked to this card
         iid = item.get("data-id") or f"i{len(inst_by_id)}"
         rec = {"id": iid, "instance": instance, "court": court_, "date": date, "result": result, "url": href,
                "next": ""}
@@ -464,12 +469,12 @@ def parse_card(html: str, url: str) -> ArbCard:
             rec["next"] = re.sub(r"^\s*Следующее заседание:\s*", "", _txt(nxt))
         inst_by_id[iid] = rec
         card.instances.append(rec)
-        if href or result:
+        if canonical and canonical not in known_acts:
             kind = _act_type_from_url(href)
             name = f"{kind}: {result}" if (result and kind != "Судебный акт") else (result or kind)
-            ext = _doc_id(href) or (date + "|" + result)[:60]
-            rec["act"] = ArbAct(ext_id=ext, name=name, date=date, url=href, instance=instance)
+            rec["act"] = ArbAct(ext_id=canonical, name=name, date=date, url=href, instance=instance)
             card.acts.append(rec["act"])
+            known_acts.add(canonical)
     # подписи производств: суд + инстанция; одинаковые (два производства в АС округа) различаются датой итога
     labels = {}
     for rec in card.instances:
@@ -510,7 +515,10 @@ def parse_card(html: str, url: str) -> ArbCard:
         href = link["href"] if link is not None and link.has_attr("href") else ""
         if href.startswith("/"):
             href = BASE + href
-        doc = it.get("data-id") or _doc_id(href)
+        doc = it.get("data-id") or _doc_id(href)  # legacy chronology key remains local
+        canonical = _card_doc_id(href, source_card_id)
+        if href and not canonical:
+            href = ""
         key = (iid, date, kind, text, who, hd, ht, hp, doc, href)
         if key in seen_ev or not (date or text):
             continue
@@ -519,11 +527,10 @@ def parse_card(html: str, url: str) -> ArbCard:
         ev = ArbEvent(date=date, kind=kind, text=text, who=who, instance=(rec or {}).get("label", ""),
                       instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "")
         card.events.append(ev)
-        if href and (doc or _doc_id(href)) and (doc or _doc_id(href)) not in known_acts:
-            ext = doc or _doc_id(href)
-            known_acts.add(ext)
+        if canonical and canonical not in known_acts:
+            known_acts.add(canonical)
             kind_ = kind or _act_type_from_url(href)
-            card.acts.append(ArbAct(ext_id=ext, name=f"{kind_}: {text}" if text else kind_, date=date, url=href,
+            card.acts.append(ArbAct(ext_id=canonical, name=f"{kind_}: {text}" if text else kind_, date=date, url=href,
                                     instance=ev.instance))
 
     # «Электронное дело»: все опубликованные акты со ссылками на PDF
@@ -534,7 +541,7 @@ def parse_card(html: str, url: str) -> ArbCard:
         href = a["href"]
         if href.startswith("/"):
             href = BASE + href
-        ext = _doc_id(href)
+        ext = _card_doc_id(href, source_card_id)
         if not ext or ext in known_acts:
             continue
         known_acts.add(ext)
@@ -606,14 +613,32 @@ ACT_MAX = 512 * 1024 * 1024        # больше - не акт; защита о
 
 FETCH_KEEP_JS = r"""(async (u, k) => {
   try {
-    const r = await fetch(u, {credentials: 'include'});
+    const expected = new URL(u);
+    if (location.origin !== expected.origin) return {error:'origin'};
+    const r = await fetch(u, {credentials: 'same-origin', redirect: 'error'});
+    if (r.redirected || !r.url || new URL(r.url).origin !== expected.origin ||
+        new URL(r.url).pathname !== expected.pathname) return {error:'identity'};
     if (!r.ok) return {error: r.status};
-    const b = new Uint8Array(await r.arrayBuffer());
+    const limit=512*1024*1024;
+    const length=r.headers.get('content-length');
+    const declared=length===null ? null : Number(length);
+    if (declared!==null && (!Number.isSafeInteger(declared) || declared<0 || declared>limit)) return {error:'size'};
+    const rd=r.body.getReader(); const chunks=[]; let total=0;
+    while(true){const x=await rd.read();if(x.done)break; total+=x.value.length;
+      if(total>limit){await rd.cancel();return {error:'size'};}chunks.push(x.value);}
+    const encoding=r.headers.get('content-encoding');
+    if(declared!==null && (!encoding || encoding==='identity') && total!==declared) return {error:'incomplete'};
+    const b=new Uint8Array(total);let offset=0;
+    for(const c of chunks){b.set(c,offset);offset+=c.length;}
+    chunks.length=0;
     (window.__cmActs = window.__cmActs || {})[k] = b;
     const h = b.subarray(0, 256); let s = '';
     for (let i = 0; i < h.length; i++) s += String.fromCharCode(h[i]);
-    return {size: b.length, type: r.headers.get('content-type') || '', head: btoa(s)};
-  } catch (e) { return {error: String(e)}; }
+    const ct=r.headers.get('content-type')||'';
+    const html = b.length<=2000000 && (ct.includes('html') || s.trimStart().toLowerCase().startsWith('<!doctype') || s.trimStart().toLowerCase().startsWith('<html'))
+                 ? new TextDecoder().decode(b) : '';
+    return {size: b.length, type: ct, head: btoa(s), viewer: html, url: r.url, redirected: r.redirected};
+  } catch (e) { return {error:'fetch'}; }
 })"""
 CHUNK_JS = r"""((k, o, n) => {
   const b = (window.__cmActs || {})[k]; if (!b) return null;
@@ -624,35 +649,53 @@ CHUNK_JS = r"""((k, o, n) => {
 DROP_JS = "((k) => { if (window.__cmActs) delete window.__cmActs[k]; return true; })"
 
 
-def act_destination(folder, act):
-    """Имя акта по публичному идентификатору дела/документа КАД, а не дате скачивания.
+def _id_key(value):
+    return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F-]+", value) else value
 
-    Ссылка просмотра и та же ссылка прямого PDF дают одну идентичность.
-    Query (включая штамп) и fragment не входят в имя; URL не становится путём файла.
+
+def _act_identity(url):
+    """Fixed KAD origin and separate same-document path identifiers.
+
+    BASE is a module constant in production; existing local browser fixtures
+    may replace it with their isolated loopback origin. No runtime override.
+    Query/fragment do not change document identity and are never file paths.
     """
-    import hashlib
-    from pathlib import Path
     from urllib.parse import unquote, urlsplit
-    from .monitor import safe_name
+    if not isinstance(url, str) or not url or "\\" in url or any(
+            ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return None
     try:
-        p = urlsplit(act.url or "")
-        if (p.scheme != "https" or p.hostname != "kad.arbitr.ru" or
-                p.username is not None or p.password is not None or p.port is not None):
-            raise ValueError()
-        # Идентификаторы - отдельные безопасные сегменты публичной ссылки.
-        # Не принимаем неизвестный адрес за документ КАД и не включаем query в хеш.
+        p, base = urlsplit(url), urlsplit(BASE)
+        if ((p.scheme, p.hostname, p.port) != (base.scheme, base.hostname, base.port)
+                or p.username is not None or p.password is not None):
+            return None
         m = re.fullmatch(r"/(?:Kad/PdfDocument|Document/Pdf)/([A-Za-z0-9_-]{1,128})/"
                          r"([A-Za-z0-9_-]{1,128})/([^/\\]+)", p.path, re.I)
-        if not m or any(ord(ch) < 32 for ch in p.path):
-            raise ValueError()
+        if not m:
+            return None
         filename = unquote(m.group(3), errors="strict")
         if (not filename.lower().endswith(".pdf") or "/" in filename or "\\" in filename or
-                any(ord(ch) < 32 for ch in filename)):
-            raise ValueError()
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in filename)):
+            return None
+        return tuple(_id_key(value) for value in m.groups()[:2])
     except (ValueError, TypeError):
-        raise KadError("не распознан публичный адрес судебного акта КАД") from None
-    ids = tuple(value.lower() if re.fullmatch(r"[0-9a-fA-F-]+", value) else value
-                for value in m.groups()[:2])
+        return None
+
+
+def _card_doc_id(href, card_id):
+    """Only a public document belonging to the expected verified card."""
+    identity = _act_identity(href)
+    return identity[1] if identity and card_id and identity[0] == _id_key(card_id) else ""
+
+
+def act_destination(folder, act):
+    """Stable previous personal filename: same KAD case/document, any safe official PDF route."""
+    import hashlib
+    from pathlib import Path
+    from .monitor import safe_name
+    ids = _act_identity(act.url)
+    if not ids:
+        raise KadError("не распознан публичный адрес судебного акта КАД")
     identity = f"kad-doc-v1|{ids[0]}|{ids[1]}"
     suffix = hashlib.sha256(identity.encode("ascii")).hexdigest()[:24]
     stem = safe_name(f"{act.date or 'КАД'} {act.name or 'Судебный акт'}")
@@ -692,16 +735,39 @@ def _cached_act_or_free(dest):
     raise OSError("Не найдено свободное имя судебного акта")
 
 
-def download_act(session, act: "ArbAct", folder, port=None):
-    """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ») через окно браузера программы (fetch с credentials внутри
-    вкладки КАД). Файл передаётся из вкладки порциями во временный файл и появляется под своим именем только
-    целиком (см. выше). Ошибка записи на диск - OSError, как прежде. Возвращает путь сохранённого файла (если
-    целевой файл занят другой программой - «<имя> (2)», см. mosgorsud._replace).
+def _publish_new_pdf(tmp, dest):
+    """Publish a verified transfer without overwriting an existing file."""
+    import os
+    from . import mosgorsud as MG
+    MG._set_attrs(tmp, MG._FILE_ATTRIBUTE_NORMAL)
+    for i in range(1, 100):
+        target = dest if i == 1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+        if target.exists() or target.is_symlink():
+            continue
+        try:
+            if os.name == "nt":
+                # Windows rename refuses an already existing target.
+                os.rename(tmp, target)
+            else:
+                os.link(tmp, target)
+                tmp.unlink()
+            return target
+        except (FileExistsError, PermissionError):
+            continue
+    raise OSError("Не найдено свободное имя судебного акта")
 
-    TODO(сверка на живом сайте): ссылки на PDF в КАД отдаются только с валидной сессией браузера -
-    проверить, что загрузка через окно браузера работает на живых документах."""
+
+def download_act(session, act: "ArbAct", folder, port=None):
+    """Same-origin, same-document PDF transfer through the program browser.
+
+    The caller must additionally bind the link to the monitored case. Never
+    infer a direct URL after access denial; only use a verified viewer link.
+    """
     from pathlib import Path
     from .monitor import mark_downloaded
+    identity = _act_identity(act.url)
+    if not identity or identity[1] != _id_key(act.ext_id):
+        raise KadError("Ссылка не соответствует судебному акту КАД.")
     folder = Path(folder)
     dest = act_destination(folder, act)
     folder.mkdir(parents=True, exist_ok=True)
@@ -713,52 +779,55 @@ def download_act(session, act: "ArbAct", folder, port=None):
     if port:
         from .cdp import Chrome
         from .gas import profile_dir
-        ch = Chrome(profile_dir(), port)
-        if ch.running():
-            with ch.background_tab(BASE + "/") as tab:
-                # fetch с куки КАД - только со страницы КАД (не с about:blank новой вкладки, пока адрес не открылся)
-                tab.wait(_ready_on(BASE), 20)
-                for u in pdf_candidates(act.url):
-                    path, why2 = _fetch_pdf_to(tab, u, dest)
-                    if path:
-                        break
-                    why = why2 or why
-                    if why2 == "html" and u == act.url:      # страница-просмотрщик: ссылка на сам PDF в ней
-                        page = _fetch_text(tab, u)
-                        for inner in _pdf_links_in_html(page):
-                            path, why2 = _fetch_pdf_to(tab, inner, dest)
-                            if path:
+        try:
+            ch = Chrome(profile_dir(), port)
+            if ch.running():
+                with ch.background_tab(BASE + "/") as tab:
+                    if not tab.wait(_ready_on(BASE), 20):
+                        raise KadError("Не открылась страница КАД.")
+                    viewer = {}
+                    path, why = _fetch_pdf_to(tab, act.url, dest, viewer)
+                    if path is None and why == "html":
+                        for inner in _pdf_links_in_html(viewer.get("html"), act.url):
+                            path, why = _fetch_pdf_to(tab, inner, dest)
+                            if path or why != "не PDF":
                                 break
-                        if path:
-                            break
+        except (OSError, KadError):
+            raise
+        except Exception:
+            raise KadError("Не удалось прочитать ответ окна браузера КАД.") from None
     if path is None:
         if why == "html":
-            why = "КАД вернул страницу вместо PDF - возможно, нужна проверка браузера в окне программы"
+            why = "КАД вернул страницу вместо PDF; пройдите проверку браузера самостоятельно."
         raise KadError(f"не удалось скачать акт «{act.name}» ({why})")
     mark_downloaded(path, act.url)
     return path
 
 
 def pdf_candidates(url):
-    """Адреса PDF акта. Ссылка карточки /Kad/PdfDocument/<дело>/<документ>/<файл>.pdf открывает в браузере
-    страницу просмотра; сам файл отдаётся по /Document/Pdf/<дело>/<документ>/<файл>.pdf?isAddStamp=True."""
-    out = [url]
-    m = re.search(r"/Kad/PdfDocument/([0-9a-f-]+)/([0-9a-f-]+)/([^?#]+)", url or "", re.I)
-    if m:
-        out.append(f"{BASE}/Document/Pdf/{m.group(1)}/{m.group(2)}/{m.group(3)}?isAddStamp=True")
+    """Only the supplied, verified official URL; no inferred access route."""
+    return [url] if _act_identity(url) else []
+
+
+def _pdf_links_in_html(html, original=None):
+    """At most two observed same-case/same-document viewer links."""
+    if not isinstance(html, str) or not html or len(html) > 2_000_000:
+        return []
+    if re.search(r"pravocaptcha|captcha|проверка браузера|введите символы", html, re.I):
+        return []
+    identity = _act_identity(original)
+    if not identity:
+        return []
+    links = re.findall(r"""(?:src|href|data)=["']([^"']*(?:/Document/Pdf/|\.pdf)[^"']*)["']""", html, re.I)
+    out = []
+    for h in links:
+        h = h.replace("&amp;", "&")
+        url = BASE + h if h.startswith("/") and not h.startswith("//") else h
+        if _act_identity(url) == identity and url != original and url not in out:
+            out.append(url)
+            if len(out) >= 2:
+                break
     return out
-
-
-def _pdf_links_in_html(html):
-    links = re.findall(r"""(?:src|href|data)=["']([^"']*(?:/Document/Pdf/|\.pdf)[^"']*)""", html or "", re.I)
-    return [BASE + h if h.startswith("/") else h for h in links]
-
-
-def _fetch_text(tab, url):
-    import json
-    js = ("(async () => { try { const r = await fetch(%s, {credentials: 'include'}); return await r.text(); }"
-          " catch (e) { return ''; } })()") % json.dumps(url)
-    return tab.eval(js, timeout=60) or ""
 
 
 def _ready_on(base):
@@ -771,25 +840,44 @@ def _not_pdf(head, ctype):
         else "не PDF"
 
 
-def _fetch_pdf_to(tab, url, dest):
-    """(путь, причина неудачи): файл через окно браузера (сессия и куки КАД) порциями во временный файл рядом с
-    dest и os.replace. Принимается только PDF полной заявленной длины. Ошибки диска - OSError."""
+def _fetch_pdf_to(tab, url, dest, viewer=None):
+    """Bounded same-document transfer; never write bytes before origin proof."""
     import base64
+    import binascii
     import json
     import secrets
     from . import mosgorsud as MG
+    identity = _act_identity(url)
+    if not identity:
+        return None, "недопустимый адрес акта КАД"
     k = secrets.token_hex(8)
     res = tab.eval(f"{FETCH_KEEP_JS}({json.dumps(url)}, {json.dumps(k)})", timeout=120) or {}
+    if not isinstance(res, dict):
+        return None, "не удалось получить ответ сайта"
     try:
         if res.get("error"):
-            return None, f"ответ сайта: {res['error']}"
-        head = base64.b64decode(res.get("head") or "")
+            error = res["error"]
+            if type(error) is int:
+                return None, f"ответ сайта: {error}"
+            if error == "incomplete":
+                return None, "файл получен из окна браузера не полностью"
+            return None, "не удалось получить безопасный ответ сайта"
+        if res.get("redirected") is not False or _act_identity(res.get("url")) != identity:
+            return None, "ответ сайта не соответствует судебному акту"
+        try:
+            head = base64.b64decode(res.get("head") or "", validate=True)
+        except (ValueError, TypeError, binascii.Error):
+            return None, "неверный ответ сайта"
         if head[:5] != b"%PDF-":
-            return None, _not_pdf(head, res.get("type", ""))
-        size = int(res.get("size") or 0)
-        if size <= 0 or size > ACT_MAX:
-            return None, f"неверный размер файла: {size}"
-        f, tmp = MG.tmp_beside(dest)            # OSError (диск) - вызывающему коду, как прежде
+            ctype = res.get("type") if isinstance(res.get("type"), str) else ""
+            why = _not_pdf(head, ctype)
+            if viewer is not None and why == "html" and isinstance(res.get("viewer"), str):
+                viewer["html"] = res["viewer"][:2_000_000]
+            return None, why
+        size = res.get("size")
+        if type(size) is not int or size <= 0 or size > ACT_MAX:
+            return None, "неверный размер файла"
+        f, tmp = MG.tmp_beside(dest)
         done = 0
         try:
             with f:
@@ -797,20 +885,21 @@ def _fetch_pdf_to(tab, url, dest):
                     b64 = tab.eval(f"{CHUNK_JS}({json.dumps(k)}, {done}, {ACT_CHUNK})", timeout=60)
                     if not b64:
                         break
-                    chunk = base64.b64decode(b64)
-                    del b64
-                    if not chunk:
+                    try:
+                        chunk = base64.b64decode(b64, validate=True)
+                    except (ValueError, TypeError, binascii.Error):
+                        break
+                    if len(chunk) != min(ACT_CHUNK, size-done):
                         break
                     f.write(chunk)
                     done += len(chunk)
-                    del chunk
             if done != size:
                 MG._unlink(tmp)
                 return None, f"файл получен из окна браузера не полностью: {done} из {size} байт"
             if not _complete_act_pdf(tmp):
                 MG._unlink(tmp)
                 return None, "PDF не завершён или имеет неверную рамку"
-            return MG.replace_file(tmp, dest), ""
+            return _publish_new_pdf(tmp, dest), ""
         except BaseException:
             MG._unlink(tmp)
             raise
@@ -818,7 +907,7 @@ def _fetch_pdf_to(tab, url, dest):
         if res.get("size") is not None:
             try:
                 tab.eval(f"{DROP_JS}({json.dumps(k)})", timeout=20)
-            except Exception:  # noqa - вкладка закрывается после скачивания, память вкладки освободится
+            except Exception:
                 pass
 
 

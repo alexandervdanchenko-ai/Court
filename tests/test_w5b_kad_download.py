@@ -15,6 +15,7 @@ from courtmon import cdp, kad
 from courtmon import mosgorsud as MG
 
 PDF = b"%PDF-1.4\n" + os.urandom(3 * kad.ACT_CHUNK + 12345) + b"\n%%EOF\n"
+FIXTURE_URL = "https://kad.arbitr.ru/Document/Pdf/12345678-1234-1234-1234-123456789abc/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/a.pdf"
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +30,10 @@ def site():
             pass
 
         def do_GET(self):
+            if self.path.endswith("/denied.pdf"):
+                self.send_response(403)
+                self.end_headers()
+                return
             if self.path.startswith("/Document/Pdf/"):
                 body, ctype = PDF, "application/pdf"
             elif self.path.startswith("/Kad/PdfDocument/"):
@@ -53,7 +58,7 @@ def site():
 
 
 def _act(url):
-    return kad.ArbAct(ext_id="1", name="Определение", date="01.12.2026", url=url)
+    return kad.ArbAct(ext_id="y", name="Определение", date="01.12.2026", url=url)
 
 
 def test_download_act_streams_and_replaces(browser, site, tmp_path, monkeypatch):
@@ -78,13 +83,14 @@ def test_download_act_streams_and_replaces(browser, site, tmp_path, monkeypatch)
     assert any(c.startswith("((k) => { if (window.__cmActs) delete") for c in calls)   # буфер вкладки освобождён
 
 
-def test_fetch_pdf_to_rejects_html_and_errors(browser, site, tmp_path):
+def test_fetch_pdf_to_rejects_html_and_errors(browser, site, tmp_path, monkeypatch):
+    monkeypatch.setattr(kad, "BASE", site)
     out = tmp_path / "out"
     out.mkdir()
     with browser.background_tab(site + "/") as t:
         assert t.wait(kad._ready_on(site), 10)
         assert kad._fetch_pdf_to(t, site + "/Kad/PdfDocument/x/y/a.pdf", out / "a.pdf") == (None, "html")
-        path, why = kad._fetch_pdf_to(t, site + "/denied", out / "a.pdf")
+        path, why = kad._fetch_pdf_to(t, site + "/Document/Pdf/x/y/denied.pdf", out / "a.pdf")
         assert path is None and "403" in why
         assert t.eval("Object.keys(window.__cmActs || {}).length") == 0
     assert list(out.iterdir()) == []
@@ -103,7 +109,8 @@ class FakeTab:
         if js.startswith(kad.FETCH_KEEP_JS[:20]):
             self.kept[args[1]] = self.data
             return {"size": len(self.data), "type": "application/pdf",
-                    "head": base64.b64encode(self.data[:256]).decode()}
+                    "head": base64.b64encode(self.data[:256]).decode(),
+                    "url": args[0], "redirected": False}
         if js.startswith(kad.CHUNK_JS[:20]):
             k, o, n = args
             if self.fail_at is not None and o >= self.fail_at:
@@ -122,13 +129,13 @@ def test_interrupted_transfer_leaves_no_file(tmp_path):
     dest = tmp_path / "a.pdf"
     dest.write_bytes(b"old")                      # прежний файл с тем же именем не портится
     t = FakeTab(PDF, cut_at=2 * kad.ACT_CHUNK)
-    path, why = kad._fetch_pdf_to(t, "u", dest)
+    path, why = kad._fetch_pdf_to(t, FIXTURE_URL, dest)
     assert path is None and "не полностью" in why
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pdf"] and dest.read_bytes() == b"old"
     assert t.kept == {}                           # буфер во вкладке освобождён
     t = FakeTab(PDF, fail_at=kad.ACT_CHUNK)
     with pytest.raises(cdp.CdpError):
-        kad._fetch_pdf_to(t, "u", dest)
+        kad._fetch_pdf_to(t, FIXTURE_URL, dest)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pdf"] and t.kept == {}
 
 
@@ -152,7 +159,7 @@ def test_disk_error_is_oserror_and_part_removed(tmp_path, monkeypatch):
         return Bad(), tmp
     monkeypatch.setattr(MG, "_tmp_beside", tmp_beside)
     with pytest.raises(OSError):
-        kad._fetch_pdf_to(FakeTab(PDF), "u", tmp_path / "a.pdf")
+        kad._fetch_pdf_to(FakeTab(PDF), FIXTURE_URL, tmp_path / "a.pdf")
     assert made and not made[0].exists() and list(tmp_path.iterdir()) == []
 
 
@@ -167,7 +174,7 @@ def test_busy_target_saved_beside(tmp_path, monkeypatch):
         return real(a, b)
     monkeypatch.setattr(os, "replace", replace)
     monkeypatch.setattr(MG, "REPLACE_PAUSE", 0)
-    path, why = kad._fetch_pdf_to(FakeTab(PDF), "u", dest)
+    path, why = kad._fetch_pdf_to(FakeTab(PDF), FIXTURE_URL, dest)
     assert path.name == "a (2).pdf" and path.read_bytes() == PDF and dest.read_bytes() == b"old"
 
 
@@ -178,7 +185,7 @@ def test_own_stale_part_cleaned(tmp_path):
     foreign = tmp_path / "чужой.part"
     foreign.write_bytes(b"y")
     os.utime(foreign, (1, 1))
-    path, _ = kad._fetch_pdf_to(FakeTab(PDF), "u", tmp_path / "a.pdf")
+    path, _ = kad._fetch_pdf_to(FakeTab(PDF), FIXTURE_URL, tmp_path / "a.pdf")
     assert not old.exists() and foreign.exists() and path.read_bytes() == PDF
 
 

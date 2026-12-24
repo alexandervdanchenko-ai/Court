@@ -127,6 +127,7 @@ def test_apply_arb_card_registers_acts_and_dedup(db):
     assert db.arb_act_known(c["id"], "doc1")
     assert len(db.arb_acts(c["id"])) == 1
     # повторное применение не задваивает акт
+    c = db.case(c["id"])  # new check takes a fresh local case snapshot
     arb.apply_arb_card(db, c, card, session=None, acts_with_analysis=acts, appt_list=[])
     assert len(db.arb_acts(c["id"])) == 1
 
@@ -196,7 +197,7 @@ def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
     c = _case(db)
     old = tmp_path / "old.pdf"
     doc = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    url = f"https://kad.arbitr.ru/Document/Pdf/12345678-1234-1234-1234-123456789abc/{doc}/act.pdf"
+    url = f"https://kad.arbitr.ru/Document/Pdf/{kad.card_id_from_url(c['url'])}/{doc}/act.pdf"
     db.add_arb_act(c["id"], doc, name="Определение", saved_path=str(old))
     card = kad.ArbCard(url=c["url"], acts=[kad.ArbAct(ext_id=doc, name="Определение", date="23.12.2026", url=url)])
     calls = []

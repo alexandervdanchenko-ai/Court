@@ -45,6 +45,8 @@ def parse_header(card,header):
         card.age=age
 
 def attach_hearing_questions(card,hearing_time):
+    from . import kad
+    source_card = kad._verified_card_id(card.url)
     for h in card.calendar:
         clock=hearing_time(h.time)
         if not clock or not h.instance:
@@ -71,8 +73,9 @@ def attach_hearing_questions(card,hearing_time):
             if key in seen:
                 continue
             seen.add(key)
-            h.questions.append({"date":e.date,"kind":e.kind,"text":e.text,"ext_id":e.ext_id,
-                                "has_pdf":bool(e.url)})
+            document_id = kad._card_doc_id(e.url, source_card)
+            h.questions.append({"date":e.date,"kind":e.kind,"text":e.text,"ext_id":document_id or e.ext_id,
+                                "has_pdf":bool(document_id)})
             if e.kind in ("\u0418\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u044f \u043e \u043f\u0440\u0438\u043d\u044f\u0442\u043e\u043c \u0441\u0443\u0434\u0435\u0431\u043d\u043e\u043c \u0430\u043a\u0442\u0435","\u0421\u043e\u0431\u044b\u0442\u0438\u0435"):
                 continue
             if e.text and e.text not in subjects:

@@ -36,6 +36,22 @@ def _act_text(db, c, act: kad.ArbAct, session, port):
     return ""
 
 
+class _KadCaseChanged(kad.KadError):
+    """The local case identity changed while its public card was being checked."""
+
+
+def _recheck_kad_case(db, c):
+    expected = kad._verified_card_id(c["url"])
+    if not expected:
+        # Legacy fixture/import callers without a resolved card retain their
+        # existing behavior; URL-bearing acts still require strict identity.
+        return
+    fresh = db.case(c["id"])
+    if (fresh is None or kad._verified_card_id(fresh["url"]) != expected
+            or kad.normalize_number(fresh["number"] or "") != kad.normalize_number(c["number"] or "")):
+        raise _KadCaseChanged("Дело изменилось во время проверки КАД; повторите проверку.")
+
+
 def _analyze_acts(db, c, card, session, port):
     """Скачивает новые акты (во «_ВХОДЯЩИЕ») и разбирает их тексты. Возвращает:
     (acts_with_analysis, appt_list, saved, changes), где acts_with_analysis - [(ArbAct, ActAnalysis)],
@@ -48,7 +64,20 @@ def _analyze_acts(db, c, card, session, port):
     folder = None
     roots = None
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
+    expected_case = kad._verified_card_id(c["url"])
+    actual_case = kad._verified_card_id(card.url)
+    current_case = kad._verified_card_id(current["url"]) if current is not None else ""
     for act in card.acts:
+        if act.url:
+            identity = kad._act_identity(act.url)
+            if (not expected_case or actual_case != expected_case or current_case != expected_case
+                    or (card.card_id and card.card_id.lower() != expected_case)
+                    or not identity or identity != (expected_case, kad._id_key(act.ext_id))):
+                note = M._act_save_note(db, cid, "Судебный акт КАД",
+                    kad.KadError("Ссылка не соответствует проверяемому делу или судебному акту."))
+                if note:
+                    changes.append((M.KIND_ERROR, note))
+                continue
         text = _act_text(db, c, act, session, port)
         # Background monitoring is local only. Do not read AI credentials
         # or send court act text to an external model without separate consent.
@@ -60,6 +89,7 @@ def _analyze_acts(db, c, card, session, port):
         if not act.url:
             continue
         try:
+            _recheck_kad_case(db, c)
             if roots is None:
                 roots = _act_case_roots(db, current, IB)
             if known and _arb_saved(db, cid, act.ext_id, roots):
@@ -70,6 +100,7 @@ def _analyze_acts(db, c, card, session, port):
                     raise OSError("папка актов находится вне разрешённых папок дела")
                 folder = approved
             result = kad.download_act(session, act, folder, port)
+            _recheck_kad_case(db, c)
             # Do not publish a path string before the actual complete PDF and
             # its approved location are verified.
             path = _case_path(result, roots)
@@ -88,6 +119,8 @@ def _analyze_acts(db, c, card, session, port):
                     raise
                 changes.append((M.KIND_ARB_ACT, f"Судебный акт «{act.name}» восстановлен в папке дела"))
             saved[act.ext_id] = spath
+        except _KadCaseChanged:
+            raise
         except (kad.KadError, OSError, sqlite3.Error) as ex:
             # Keep previous DB path and files on failure. Limit repeated errors
             # for the same document without hiding the first failed restore.
@@ -223,7 +256,7 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     changes = []
     first_events = not db.events(cid)
     first_load = not db.arb_subcases(cid) and not db.arb_acts(cid) and first_events
-    changes += _apply_events(db, c, card, first_load or first_events)
+    _recheck_kad_case(db, c)
 
     saved = {}
     if acts_with_analysis is None:
@@ -231,6 +264,8 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         changes += ch
     acts_with_analysis = acts_with_analysis or []
     appt_list = appt_list or []
+    _recheck_kad_case(db, c)
+    changes += _apply_events(db, c, card, first_load or first_events)
 
     # сопоставление всех заседаний календаря с определениями
     kad.match_calendar_to_acts(card.calendar, appt_list)

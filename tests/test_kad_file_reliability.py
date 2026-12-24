@@ -84,7 +84,8 @@ class _SyntheticTab:
 
     def eval(self, script, timeout=None):
         if script.startswith(kad.FETCH_KEEP_JS):
-            return {"head": base64.b64encode(self.data[:200]).decode(), "size": self.advertised, "type": "application/pdf"}
+            return {"head": base64.b64encode(self.data[:200]).decode(), "size": self.advertised,
+                    "type": "application/pdf", "url": _act().url, "redirected": False}
         if script.startswith(kad.CHUNK_JS):
             if self.sent:
                 return ""
