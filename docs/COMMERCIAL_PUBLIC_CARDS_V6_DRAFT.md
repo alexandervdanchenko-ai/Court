@@ -1,0 +1,12 @@
+# Draft commercial read-only public court cards (schema 6)
+
+**Disabled reference contract only.** Base commercial `a3498211709986d604fab5e7dfd65ecf51853f0d`; personal public-card projection source `9121bf708ab7a0814eed8e51a8cd5509e81a2db7`, exact `public_case_details.py` blob `e5f409a513df27149ddece3acecd920d13d37bd4`. Public URL validator copied from exact personal `stable_lan_snapshot.py` blob `6dc2ea49dc3bcadb0013cccbb70679483875c4af`. No v3 files changed.
+
+Current commercial server issues only existing v3 desktop_publish and mobile_read permits; current QR, AES-GCM AAD, snapshot and receiver are v3 only. It is unsafe to silently add fields or accept v3 grants for schema 6. This draft's separate proposed scope `mobile_public_cards_read`, schema 6 and AAD namespace `courtmon-commercial-public/6` are **not implemented in the relay or clients**. A Python Review value is not proof of authorization.
+
+Future acceptance requirements:
+- Fresh explicit user consent listing selected case records and public details. New device-specific server grant, account/session/active paid desktop checks, reader revocation, schema negotiation and QR namespace; separate encrypted channel with fresh key. V3 pairing remains unchanged. Never silently widen a previously issued reader/publisher scope.
+- Build a new verified adapter from actual parser success in the same case-identity transaction, binding canonical public URL, confirmed case number, source snapshot and event rows. Legacy site_snapshot alone lacks a cryptographic or immutable source URL binding. Do not copy manually editable participants, notes, files, local paths, login data, credentials, or case IDs. No public page requests or filing in this draft.
+- Use only an authenticated approved reader with tested AEAD/rollback/expiration and server-side version scope enforcement; new mobile strict parser to match. Independently validate mobile case identity and redirect handling before autonomous monitoring.
+- Exact public facts only (MGS/SUDRF detailed provenance in existing personal module); unknown or unsupported details omitted. Separate grant-local case reference, no exposed numeric ID or raw creation stamp. Date-only remains date-only; midnight only if actual corroborating event confirms. Redacted/contact data excluded, competing event details unknown.
+- Server/Android/iOS/Desktop integration and explicit end-to-end synthetic acceptance remain blocked until new protocol is implemented and tested. No commercial feature flags changed, no build, no external data, no production deployment.
