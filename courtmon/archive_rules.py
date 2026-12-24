@@ -10,10 +10,11 @@
 это снижает нагрузку на сайты судов и число сбоев. Если по делу назначено заседание или есть открытый срок, оно
 проверяется как обычно.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 ARCHIVE_AFTER_DAYS = 30
 LIGHT_AFTER_DAYS = 30
+MSK = timezone(timedelta(hours=3))
 DONE_STATES = ("Рассмотрено", "Завершено")
 WRIT_OPEN = ("need_request", "requested", "delayed")
 
@@ -86,10 +87,34 @@ def light(db, c, today=None, open_dl=None):
     return age is not None and age >= LIGHT_AFTER_DAYS
 
 
+def _confirmed_today(c, day, *, now=None):
+    """Only throttle a completed, same-Moscow-day check.
+
+    Legacy record_check stores a naive timestamp in the PC's local time.
+    Convert it to Moscow time; do not treat absent or malformed data as
+    success. Unknown historical timezone changes require another check.
+    """
+    stamp = c["last_ok"]
+    if c["check_status"] != "ok" or not stamp or c["last_checked"] != stamp:
+        return False
+    try:
+        checked = datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+        if now is not None and checked > now:
+            return False
+        return checked.astimezone(MSK).date() == day
+    except (ValueError, TypeError, OverflowError, OSError):
+        return False
+
+
 def scheduled_ids(db, first_of_day, today=None):
     """Дела для плановой проверки: при первой проверке дня — все на мониторинге, при остальных — без облегчённых."""
     ids = [c for c in db.cases() if c["monitored"]]
     if first_of_day or (db.get_setting("light_checks", "1") or "1") != "1":
         return [c["id"] for c in ids]
     open_dl = _open_deadline_cases(db)
-    return [c["id"] for c in ids if not light(db, c, today, open_dl)]
+    # A scheduled attempt is not evidence that every case completed. An
+    # interrupted/partial first run must never suppress later daily checks.
+    now = datetime.now() if today is None else None
+    day = today if today is not None else datetime.now(MSK).date()
+    return [c["id"] for c in ids
+            if not _confirmed_today(c, day, now=now) or not light(db, c, today, open_dl)]
