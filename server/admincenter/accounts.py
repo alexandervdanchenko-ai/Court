@@ -595,7 +595,8 @@ def register_accounts(app, storage, mailer=None, clock=None):
 
     @app.post("/api/account/autorenew")
     def account_autorenew():
-        owner = service.session(authenticated_token())
+        raw = authenticated_token()
+        owner = service.session(raw)
         if not owner:
             return jsonify({"error": "Требуется вход."}), 401
         data = body()
@@ -609,10 +610,19 @@ def register_accounts(app, storage, mailer=None, clock=None):
                 return jsonify({"error": "Требуется подтверждение суммы, периода и даты списания."}), 400
         elif set(data) != {"enabled"}:
             return jsonify({"error": "Некорректный запрос отказа."}), 400
+        def still_authorized():
+            # Recheck the same web session under the storage write lock.
+            # Logout/password reset from another worker must serialize with consent.
+            fresh = service.session(raw)
+            return bool(fresh and fresh["id"] == owner["id"] and
+                        fresh["firm_id"] == owner["firm_id"])
         try:
             service.st.set_personal_auto_renew(owner["firm_id"], enabled,
                 data.get("amount"), data.get("period_days"), data.get("paid_until"),
-                now=datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None))
+                now=datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None),
+                authorize=still_authorized)
+        except PermissionError:
+            return jsonify({"error": "Требуется вход."}), 401
         except (ValueError, TypeError, ArithmeticError):
             return jsonify({"error": "Условия изменились или способ оплаты не сохранён. Обновите кабинет."}), 409
         return jsonify(service.profile(owner))

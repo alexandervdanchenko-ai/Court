@@ -351,13 +351,18 @@ class Storage:
             (firm["id"], amount, period, fingerprint)).fetchone()
         return row is not None
 
-    def set_personal_auto_renew(self, firm_id, enabled, amount=None, period=None, paid_until=None, now=None):
+    def set_personal_auto_renew(self, firm_id, enabled, amount=None, period=None, paid_until=None, now=None,
+                                *, authorize=None):
         """Only authenticated personal-account route can grant consent.
         Quote and saved method are bound atomically to the consent record.
+        HTTP owner reauthorization, when provided, runs on this connection
+        under the same write lock before reading or mutating consent.
         """
         moment = now or _utcnow()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if authorize is not None and not authorize():
+                raise PermissionError("Personal account session no longer authorized.")
             firm = self.firm(firm_id)
             if not firm or not self.is_personal_firm(firm_id):
                 raise ValueError("Личный аккаунт не найден.")
