@@ -351,4 +351,56 @@ final class PersonalLanWireTests:XCTestCase {
         XCTAssertEqual(try backwards.fail(requestID:read.id,generation:read.generation,reason:.unavailable,uptime:101,foreground:true),.unavailable)
         XCTAssertThrowsError(try backwards.beginSnapshot(uptime:110,foreground:true))
     }
+
+    func testOfficialCardActionRequiresExplicitTapAndCurrentLease() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        var flow=try pairedFlow(f)
+        let read=try flow.beginSnapshot(uptime:102,foreground:true)
+        let result=try flow.accept(evidence(read,body:body(f,"envelope5")),now:now,uptime:103,foreground:true)
+        guard case .snapshot(let current)=result else { return XCTFail("Expected snapshot") }
+
+        XCTAssertThrowsError(try flow.officialCardAction(at:0,in:current,now:now,uptime:104,foreground:true,explicitUserTap:false)) {
+            XCTAssertEqual($0 as? EphemeralLanOfficialCardActionError,.userTapRequired)
+        }
+        let decision=try flow.officialCardAction(at:0,in:current,now:now,uptime:104,foreground:true,explicitUserTap:true)
+        XCTAssertEqual(decision.destination.absoluteString,"https://kad.arbitr.ru/Card/01234567-89ab-cdef-0123-456789abcdef")
+        XCTAssertFalse(String(reflecting:decision).contains("kad.arbitr.ru"))
+        XCTAssertThrowsError(try flow.officialCardAction(at:1,in:current,now:now,uptime:104,foreground:true,explicitUserTap:true)) {
+            XCTAssertEqual($0 as? EphemeralLanOfficialCardActionError,.linkUnavailable)
+        }
+
+        let fresh=try flow.beginSnapshot(uptime:107,foreground:true)
+        XCTAssertThrowsError(try flow.officialCardAction(at:0,in:current,now:now,uptime:107,foreground:true,explicitUserTap:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.busy)
+        }
+        let refresh=try flow.accept(evidence(fresh,body:body(f,"envelope5")),now:now,uptime:108,foreground:true)
+        guard case .snapshot(let latest)=refresh else { return XCTFail("Expected refreshed snapshot") }
+        XCTAssertThrowsError(try flow.officialCardAction(at:0,in:current,now:now,uptime:109,foreground:true,explicitUserTap:true))
+        _=try flow.officialCardAction(at:0,in:latest,now:now,uptime:109,foreground:true,explicitUserTap:true)
+        XCTAssertThrowsError(try flow.officialCardAction(at:0,in:latest,now:now,uptime:109,foreground:false,explicitUserTap:true))
+        XCTAssertThrowsError(try flow.officialCardAction(at:0,in:latest,now:now,uptime:110,foreground:true,explicitUserTap:true))
+    }
+
+    func testOfficialCardActionFailsAfterExpiryFailureOrRevocation() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        for mode in ["expiry","failure","denial","disconnect"] {
+            var flow=try pairedFlow(f)
+            let read=try flow.beginSnapshot(uptime:102,foreground:true)
+            let result=try flow.accept(evidence(read,body:body(f,"envelope5")),now:now,uptime:103,foreground:true)
+            guard case .snapshot(let current)=result else { return XCTFail("Expected snapshot") }
+            if mode=="failure" || mode=="denial" {
+                let next=try flow.beginSnapshot(uptime:107,foreground:true)
+                if mode=="failure" {
+                    _=try flow.fail(requestID:next.id,generation:next.generation,reason:.unavailable,uptime:108,foreground:true)
+                } else {
+                    XCTAssertThrowsError(try flow.accept(evidence(next,status:403,body:Data("{}".utf8)),now:now,uptime:108,foreground:true))
+                }
+            } else if mode=="disconnect" {
+                flow.disconnect()
+            }
+            XCTAssertThrowsError(try flow.officialCardAction(at:0,in:current,now:now,
+                                                              uptime:mode=="expiry" ? 163:109,
+                                                              foreground:true,explicitUserTap:true),mode)
+        }
+    }
 }

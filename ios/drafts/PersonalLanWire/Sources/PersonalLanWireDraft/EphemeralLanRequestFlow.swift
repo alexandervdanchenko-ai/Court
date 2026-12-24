@@ -1,4 +1,5 @@
 import Foundation
+import CourtPublicCore
 
 /// Internal, pure request contract. Not a network client. Only the future
 /// package-owned adapter may materialize headers after setting up strict,
@@ -59,6 +60,19 @@ enum EphemeralLanFlowError: Error, Equatable {
 /// Closed failure categories; no raw transport errors, host or retry URL.
 enum EphemeralLanTransportFailure: Equatable {
     case unavailable, deadline, cancelled, peerAuthenticationFailed
+}
+
+/// A transient decision only, not a command, transport or durable grant.
+/// The future single foreground owner may consume it synchronously at the
+/// actual tap. Never retain, serialize or log the destination.
+struct EphemeralLanOfficialCardAction: CustomStringConvertible, CustomDebugStringConvertible {
+    let destination:URL
+    var description:String { "EphemeralLanOfficialCardAction(redacted)" }
+    var debugDescription:String { description }
+}
+
+enum EphemeralLanOfficialCardActionError: Error, Equatable {
+    case userTapRequired, linkUnavailable
 }
 
 enum EphemeralLanFlowResult: CustomStringConvertible, CustomDebugStringConvertible {
@@ -252,5 +266,24 @@ struct EphemeralLanRequestFlow: CustomStringConvertible, CustomDebugStringConver
         guard observe(uptime) else { disconnect(); throw EphemeralLanFlowError.unavailable }
         defer { session=current }
         return try current.presentation(at:index,in:snapshot,now:now,uptime:uptime,foreground:foreground)
+    }
+
+    /// Resolve again at the actual explicit tap through the live lease.
+    /// No arbitrary destination, cached view, raw case URL or preview input.
+    /// No system/browser action is performed by this pure contract.
+    mutating func officialCardAction(at index:Int,in snapshot:EphemeralLanSnapshot,
+                                     now:Int64,uptime:TimeInterval,foreground:Bool,
+                                     explicitUserTap:Bool) throws -> EphemeralLanOfficialCardAction {
+        guard foreground else {
+            suspend()
+            throw EphemeralLanFlowError.inactive
+        }
+        guard explicitUserTap else { throw EphemeralLanOfficialCardActionError.userTapRequired }
+        guard pending==nil else { throw EphemeralLanFlowError.busy }
+        let card=try presentation(at:index,in:snapshot,now:now,uptime:uptime,foreground:foreground)
+        guard let destination=card.officialURL,
+              PublicCaseLink.canonical(destination.absoluteString)==destination.absoluteString
+        else { throw EphemeralLanOfficialCardActionError.linkUnavailable }
+        return EphemeralLanOfficialCardAction(destination:destination)
     }
 }

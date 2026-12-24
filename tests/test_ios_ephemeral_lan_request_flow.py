@@ -61,3 +61,24 @@ def test_no_http_failure_callback_is_terminal_scoped_and_explicit():
     suite=(DRAFT/"Tests/PersonalLanWireTests/PersonalLanWireTests.swift").read_text(encoding="utf-8")
     assert "testTransportDeadlineReleasesPendingButNotOlderPresentation" in suite
     assert "testTransportFailuresDoNotReuseQROrBypassRateOrTrust" in suite
+
+
+def test_official_link_action_only_at_current_explicit_tap():
+    flow=(BASE/"EphemeralLanRequestFlow.swift").read_text(encoding="utf-8")
+    action=flow.split("mutating func officialCardAction(",1)[1]
+    assert "explicitUserTap:Bool" in action
+    assert "guard foreground else" in action and "suspend()" in action
+    assert "guard explicitUserTap else" in action
+    assert "guard pending==nil" in action
+    assert "try presentation(at:index,in:snapshot,now:now,uptime:uptime,foreground:foreground)" in action
+    assert "let destination=card.officialURL" in action
+    assert "PublicCaseLink.canonical(destination.absoluteString)==destination.absoluteString" in action
+    assert "EphemeralLanOfficialCardAction(destination:destination)" in action
+    for forbidden in ("openURL", "UIApplication", "URLSession", "URLRequest", "Link(destination:", "snapshot.cases", "publicURL", "beginSnapshot(", "beginPair("):
+        assert forbidden not in action
+    assert "EphemeralLanOfficialCardAction(redacted)" in flow
+    view=(ROOT/"ios/drafts/PersonalLanValidation/PublicCaseDetailView.swift").read_text(encoding="utf-8")
+    assert "officialCardAction(" not in view and "Button(" not in view and "openURL(" not in view
+    suite=(DRAFT/"Tests/PersonalLanWireTests/PersonalLanWireTests.swift").read_text(encoding="utf-8")
+    assert "testOfficialCardActionRequiresExplicitTapAndCurrentLease" in suite
+    assert "testOfficialCardActionFailsAfterExpiryFailureOrRevocation" in suite
