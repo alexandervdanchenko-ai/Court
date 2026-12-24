@@ -548,10 +548,10 @@ def _empty():
     return {k: 0.0 for k in SUMMARY_KINDS}
 
 
-def case_totals(db, case_id, today=None):
-    """{'awarded': {вид: сумма}, 'planned': {...}} — проценты по ст. 236 входят в «comp236» той же группы."""
+def _case_totals_rows(db, rows, today=None):
+    """Same legal calculation and row order for single or streamed case."""
     out = {"awarded": _empty(), "planned": _empty()}
-    for it in items(db, case_id):
+    for it in rows:
         if "included" in it.keys() and not it["included"]:
             continue
         r = compute(it, today, db)
@@ -561,16 +561,45 @@ def case_totals(db, case_id, today=None):
     return out
 
 
+def case_totals(db, case_id, today=None):
+    """{'awarded': {вид: сумма}, 'planned': {...}} — проценты по ст. 236 входят в «comp236» той же группы."""
+    return _case_totals_rows(db, items(db, case_id), today)
+
+
+def _all_case_totals(db, ids, today=None):
+    """Stream money rows once, preserving each case's status/id ordering.
+
+    Only calculated per-case totals are retained, not source rows or notes.
+    Caller folds results in the original DISTINCT id order to preserve exact
+    aggregation/rounding behavior. No persistent cache or case limit.
+    """
+    if not ids:
+        return {}
+    from itertools import groupby
+    wanted = set(ids)
+    out = {}
+    rows = db.conn.execute("SELECT * FROM case_money ORDER BY case_id, status DESC, id")
+    for cid, group in groupby(rows, key=lambda row: row["case_id"]):
+        if cid in wanted:
+            out[cid] = _case_totals_rows(db, group, today)
+    return out
+
+
 def totals(db, today=None, active_only=False):
     """Итоги по всем делам: {'awarded': {...}, 'planned': {...}, 'cases': {case_id: {'awarded': x, 'planned': y}}}."""
     out = {"awarded": _empty(), "planned": _empty(), "cases": {}}
     ids = [r[0] for r in db.conn.execute("SELECT DISTINCT case_id FROM case_money")]
+    # Registry default path used to issue one item SELECT per money case.
+    # Keep active_only's separate legacy DB.case admission semantics intact.
+    batch = None if active_only else _all_case_totals(db, ids, today)
     for cid in ids:
         if active_only:
             c = db.case(cid)
             if c is None or (c["state"] or "") == "Архив":
                 continue
-        t = case_totals(db, cid, today)
+        t = case_totals(db, cid, today) if batch is None else batch.get(cid)
+        if t is None:
+            t = {"awarded": _empty(), "planned": _empty()}
         for g in ("awarded", "planned"):
             for k, v in t[g].items():
                 out[g][k] += v
