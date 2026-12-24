@@ -12,6 +12,7 @@ import requests
 from courtmon import mosgorsud as MG
 from courtmon.sudrf import SudrfError
 
+DOC_URL = "https://www.mos-gorsud.ru/mgs/cases/docs/content/fixture-doc"
 BIG = 50 * 1024 * 1024
 BODY = b"%PDF-1.4\n" + bytes(range(256)) * 400
 
@@ -67,6 +68,16 @@ def server():
     t.start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_loopback_boundary(request, monkeypatch):
+    # The streaming tests use their own HTTP fixture; production never accepts loopback.
+    if "server" not in request.fixturenames:
+        return
+    base = request.getfixturevalue("server")
+    real = MG.canonical_doc_url
+    monkeypatch.setattr(MG, "canonical_doc_url", lambda url: url if url.startswith(base + "/") else real(url))
 
 
 class Sess:
@@ -138,7 +149,9 @@ class FakeSess:
         self.s = self
 
     def get(self, url, **kw):
-        assert kw.get("stream") is True
+        assert kw.get("stream") is True and kw.get("allow_redirects") is False
+        self.resp.url = url
+        self.resp.history = []
         return self.resp
 
 
@@ -146,7 +159,7 @@ def test_wrong_length_short_and_long(tmp_path):
     for got in ([b"a" * 50], [b"a" * 100, b"b" * 50]):
         r = FakeResp(got, {"Content-Type": "application/pdf", "Content-Length": "100"})
         with pytest.raises(SudrfError, match="не полностью"):
-            MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+            MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert everything(tmp_path) == []
 
 
@@ -154,7 +167,7 @@ def test_network_error_mid_stream_no_partial(tmp_path):
     r = FakeResp([b"a" * 70000], {"Content-Type": "application/pdf"},
                  boom=requests.exceptions.ChunkedEncodingError("обрыв"))
     with pytest.raises(SudrfError):
-        MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+        MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert everything(tmp_path) == []
 
 
@@ -165,17 +178,17 @@ def test_existing_file_untouched_on_failure(tmp_path, monkeypatch):
     old.write_bytes(b"old")
     r = FakeResp([b"new"], {"Content-Type": "application/pdf", "Content-Length": "10"})
     with pytest.raises(SudrfError):
-        MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+        MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert old.read_bytes() == b"old" and everything(tmp_path) == [old.name]
     r = FakeResp([b"new"], {"Content-Type": "application/pdf", "Content-Length": "3"})
-    assert MG.download_doc(FakeSess(r), "u", tmp_path, "Акт").read_bytes() == b"new"   # как прежде: замена
+    assert MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт").read_bytes() == b"new"   # как прежде: замена
 
 
 def test_compressed_length_not_checked(tmp_path):
     raw = b"%PDF" + b"z" * 5000
     r = FakeResp([raw], {"Content-Type": "application/pdf", "Content-Encoding": "gzip",
                          "Content-Length": str(len(gzip.compress(raw)))})
-    assert MG.download_doc(FakeSess(r), "u", tmp_path, "Акт").read_bytes() == raw
+    assert MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт").read_bytes() == raw
 
 
 def test_disk_error_propagates_as_oserror(tmp_path, monkeypatch):
@@ -198,7 +211,7 @@ def test_disk_error_propagates_as_oserror(tmp_path, monkeypatch):
     monkeypatch.setattr(MG, "_tmp_beside", tmp_beside)
     r = FakeResp([b"abc"], {"Content-Type": "application/pdf"})
     with pytest.raises(OSError) as ei:
-        MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+        MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert not isinstance(ei.value, requests.RequestException)
     assert made and everything(tmp_path) == []
 
@@ -269,7 +282,7 @@ def test_download_removes_stale_parts(tmp_path):
     t = time.time() - 7200
     os.utime(stale, (t, t))
     r = FakeResp([b"%PDF"], {"Content-Type": "application/pdf"})
-    path = MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    path = MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert everything(tmp_path) == [path.name]
 
 
@@ -293,7 +306,7 @@ def _flaky_replace(monkeypatch, fails, target_busy=None):
 def test_replace_retries_on_permission_error(tmp_path, monkeypatch):
     st = _flaky_replace(monkeypatch, fails=3)
     r = FakeResp([b"%PDF-1"], {"Content-Type": "application/pdf"})
-    path = MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    path = MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert st["n"] == 3 and path.read_bytes() == b"%PDF-1" and everything(tmp_path) == [path.name]
 
 
@@ -304,7 +317,7 @@ def test_busy_target_saved_under_free_name(tmp_path, monkeypatch):
     target.write_bytes(b"old")
     _flaky_replace(monkeypatch, fails=0, target_busy=target)
     r = FakeResp([b"%PDF-new"], {"Content-Type": "application/pdf"})
-    path = MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+    path = MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert path.name == target.stem + " (2).pdf" and path.read_bytes() == b"%PDF-new"
     assert target.read_bytes() == b"old" and sorted(everything(tmp_path)) == sorted([target.name, path.name])
 
@@ -313,5 +326,5 @@ def test_replace_gives_up_as_oserror_without_leftovers(tmp_path, monkeypatch):
     _flaky_replace(monkeypatch, fails=10 ** 6)
     r = FakeResp([b"%PDF"], {"Content-Type": "application/pdf"})
     with pytest.raises(PermissionError):
-        MG.download_doc(FakeSess(r), "u", tmp_path, "Акт")
+        MG.download_doc(FakeSess(r), DOC_URL, tmp_path, "Акт")
     assert everything(tmp_path) == []

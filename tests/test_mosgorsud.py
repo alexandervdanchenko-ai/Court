@@ -38,6 +38,9 @@ class FakeSession:
         self.asked.append(url)
         return page(url)
 
+    def get_exact(self, url, encoding="utf-8"):
+        return self.get(url, encoding)
+
 
 def test_civil_first_instance_card():
     c = MG.parse_card(page(CIVIL), CIVIL)

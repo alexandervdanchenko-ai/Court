@@ -18,10 +18,10 @@ def case_key(url):
     p = urlparse(url)
     q = parse_qs(p.query)
     host = p.netloc.lower().replace("--", ".").removeprefix("www.")
-    if host == "mos-gorsud.ru":
+    if host in ("mos-gorsud.ru", "m.mos-gorsud.ru"):
         from . import mosgorsud as MG
         if MG.is_card_url(url):
-            return f"{host}|{p.path.rstrip('/')}"
+            return f"mos-gorsud.ru|{p.path.rstrip('/')}"
         return f"{host}|{p.path.rstrip('/')}?{p.query}"          # ссылки на поиск различаются запросом
     ident = (q.get("case_id") or q.get("case_uid") or q.get("_uid") or [p.path + p.query])[0]
     return f"{host}|{ident}"
