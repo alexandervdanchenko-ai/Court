@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from . import blocks
+from . import hearing_slots as HS
 from .constants import CATEGORIES, PLATFORMS
 from .paths import app_dir
 from .product_scope import display_name
@@ -535,7 +536,7 @@ class CasesTab(QWidget):
                 hidden_rows.add(r)
             k = chain_of[c["id"]]
             dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
-            hearing = dt.toString("dd.MM.yyyy HH:mm") if dt is not None and dt.isValid() else (c["next_hearing"] or "")
+            hearing = HS.display(c["next_hearing"])
             # предстоящих заседаний нет — показывается последнее прошедшее (серым, с пометкой)
             last = past.get(c["id"]) if not c["next_hearing"] else None
             if last is not None:
@@ -661,8 +662,7 @@ class CasesTab(QWidget):
             live = [c for c in allc if (c["state"] or "") != "Архив"]
             week = 0
             for c in live:
-                d = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
-                if d is not None and d.isValid() and d >= now and now.daysTo(d) <= 7:
+                if HS.within_days(c["next_hearing"], now.toPython(), 7):
                     week += 1
             self.on_stats(len(live), week, failed)
 
@@ -713,12 +713,11 @@ class CasesTab(QWidget):
         _h, key, title, items = entry
         n = len(items)
         word = "дело" if n % 10 == 1 and n % 100 != 11 else "дела" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "дел"
-        near = sorted(c["next_hearing"] for c in items if c["next_hearing"]
-                      and c["next_hearing"] >= QDateTime.currentDateTime().toString(DT_FMT))
+        now = QDateTime.currentDateTime().toPython()
+        near = sorted((c["next_hearing"] for c in items if HS.pending(c["next_hearing"], now)), key=HS.order)
         extra = ""
         if near:
-            dt = QDateTime.fromString(near[0], DT_FMT)
-            extra = f" · ближайшее заседание {dt.toString('dd.MM.yyyy HH:mm') if dt.isValid() else near[0]}"
+            extra = f" · ближайшее заседание {HS.display(near[0])}"
         text = f"{'▸' if collapsed else '▾'}  {title} — {n} {word}{extra}"
         bg = QColor(theme.token("group_bg") or theme.tint("#E3E9F2"))
         for col in range(self.table.columnCount()):

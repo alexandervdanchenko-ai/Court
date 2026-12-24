@@ -103,6 +103,20 @@ class ResponsiveRegistryTests(unittest.TestCase):
         self.assertGreater(len({g.y() for g in self.bar.groups}),1)
         if os.environ.get("COURTMON_FILTER_VISUAL"):
             self.assertTrue(self.win.grab().save(str(Path(os.environ["COURTMON_FILTER_VISUAL"])/("commercial-filters-"+os.environ.get("QT_SCALE_FACTOR","1")+".png"))))
+    def test_date_only_today_visible_in_registry_and_week_stats(self):
+        from datetime import date
+        today = date.today()
+        cid = self.db.cases()[0]["id"]
+        self.db.update_case_fields(cid, next_hearing=today.isoformat())
+        self.reg.refresh(); self.pump()
+        cell = self.reg.table.item(0, 0)
+        self.assertIn(today.strftime("%d.%m.%Y"), cell.text())
+        self.assertTrue(cell.text().endswith(" (время не указано)"))
+        self.assertTrue(self.win._chips["week"].isVisible())
+        self.assertTrue(self.win._chips["week"].text().startswith("1 "))
+        self.win.resize(680, 720); self.pump()
+        self.assert_visible_nonoverlapping()
+
     def test_filters_remain_same_objects_and_search_works_after_reflow(self):
         controls=(self.reg.filter,self.reg.cat,self.reg.state_f,self.reg.sort_f,self.reg.group_f)
         self.reg.filter.setText("2-999");self.pump();self.assertEqual(self.reg.table.rowCount(),1)

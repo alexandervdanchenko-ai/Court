@@ -7,6 +7,7 @@ import threading
 from datetime import datetime
 from urllib.parse import urlparse
 
+from . import hearing_slots as HS
 from PySide6.QtCore import QDateTime, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
@@ -130,9 +131,16 @@ class CaseDialog(QDialog):
         self.hearing.setDisplayFormat("dd.MM.yyyy HH:mm")
         self.hearing.setCalendarPopup(True)
         self.hearing.setEnabled(False)
+        self.unknown_hearing_time = QCheckBox("Без времени")
+        self.unknown_hearing_time.setToolTip("Суд не указал время; сохраняется только дата.")
+        self.unknown_hearing_time.setEnabled(False)
         self.has_hearing.toggled.connect(self.hearing.setEnabled)
+        self.has_hearing.toggled.connect(self.unknown_hearing_time.setEnabled)
+        self.unknown_hearing_time.toggled.connect(lambda checked: self.hearing.setDisplayFormat(
+            "dd.MM.yyyy" if checked else "dd.MM.yyyy HH:mm"))
         hbox = QHBoxLayout(); hbox.setContentsMargins(0, 0, 0, 0)
-        hbox.addWidget(self.has_hearing); hbox.addWidget(self.hearing); hbox.addStretch()
+        hbox.addWidget(self.has_hearing); hbox.addWidget(self.hearing)
+        hbox.addWidget(self.unknown_hearing_time); hbox.addStretch()
         hw = QWidget(); hw.setLayout(hbox)
 
         self.notes = QPlainTextEdit(); self.notes.setFixedHeight(80)
@@ -391,18 +399,10 @@ class CaseDialog(QDialog):
         if card.parties:
             self.parties.setPlainText("; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties))
         now = datetime.now()
-        fut = []
-        for e in card.events:
-            if HEARING_RE.search(e.name):
-                try:
-                    dt = datetime.strptime(f"{e.date} {e.time or '00:00'}", "%d.%m.%Y %H:%M")
-                except ValueError:
-                    continue
-                if dt >= now:
-                    fut.append(dt)
+        fut = [HS.event_slot(e.date, e.time) for e in card.events if HEARING_RE.search(e.name)]
+        fut = [slot for slot in fut if HS.pending(slot, now)]
         if fut:
-            self.has_hearing.setChecked(True)
-            self.hearing.setDateTime(QDateTime.fromString(min(fut).strftime("%Y-%m-%d %H:%M"), DT_FMT))
+            self._set_hearing_slot(min(fut, key=HS.order))
         from .monitor import case_result
         res, res_date = case_result(card)
         if res or card.info.get("Дата рассмотрения"):
@@ -569,14 +569,20 @@ class CaseDialog(QDialog):
             self.opponent.setPlaceholderText(f"по сторонам: {auto} (оставьте пустым, чтобы использовать это)")
         self._show_site_info(c)
         if c["next_hearing"]:
-            dt = QDateTime.fromString(c["next_hearing"], DT_FMT)
-            if dt.isValid():
-                self.has_hearing.setChecked(True)
-                self.hearing.setDateTime(dt)
+            self._set_hearing_slot(c["next_hearing"])
         self.notes.setPlainText(c["notes"] or "")
         self.folder.setText((c["folder"] if "folder" in c.keys() else "") or "")
         self._reload_folders()
         self.monitored.setChecked(bool(c["monitored"]))
+
+    def _set_hearing_slot(self, value):
+        parsed = HS.parse_slot(value)
+        if parsed:
+            dt, unknown = parsed
+            self.has_hearing.setChecked(True)
+            self.unknown_hearing_time.setChecked(unknown)
+            self.hearing.setDateTime(QDateTime.fromString(
+                dt.strftime("%Y-%m-%d %H:%M"), DT_FMT))
 
     def _show_site_info(self, c):
         from html import escape as h
@@ -645,7 +651,7 @@ class CaseDialog(QDialog):
             "instance": self.instance.currentText(),
             "state": self.state.currentText(),
             "parties": self.parties.toPlainText().strip(),
-            "next_hearing": self.hearing.dateTime().toString(DT_FMT) if self.has_hearing.isChecked() else None,
+            "next_hearing": self.hearing.dateTime().toString("yyyy-MM-dd" if self.unknown_hearing_time.isChecked() else DT_FMT) if self.has_hearing.isChecked() else None,
             "notes": self.notes.toPlainText().strip(),
             "monitored": 1 if self.monitored.isChecked() else 0,
             "folder": self.folder.text().strip() or None,
