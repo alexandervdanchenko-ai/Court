@@ -124,4 +124,77 @@ class SudrfPublicAdapterTest {
         assertEquals(url,PublicMonitorLink.safeUrl(upper))
         assertEquals(url,SudrfPublicAdapter.canonicalUrl(upper).toString())
     }
+    @Test fun urlOnlyIdentityFromClassicAndModernFixturesWithExplicitConfirmation(){
+        fun identity(result:PublicCaseIdentityDiscovery)=(result as PublicCaseIdentityDiscovery.Candidate).identity
+        val found=identity(PublicCourtMonitor.discoverIdentity(url,transport(classic(body="")),now))
+        assertEquals(url,found.canonicalUrl);assertEquals("2-17/2026",found.number)
+        assertEquals("Условный городской суд",found.court);assertEquals("Первая инстанция",found.instance)
+        assertEquals(uid,found.uid);assertEquals(now,found.checkedAt)
+        val modern=identity(PublicCourtMonitor.discoverIdentity(url,transport(modern(body=""),encoding="UTF-8"),now))
+        assertEquals(found.number,modern.number);assertEquals(found.court,modern.court);assertEquals(found.uid,modern.uid)
+        val blank=LocalCaseRegistry.create().addManual(LocalCaseFields(publicUrl=url),now=now)
+        val row=blank.active().single();assertNull(blank.monitorCandidate(row.id))
+        assertThrows(IllegalArgumentException::class.java){blank.confirmDiscoveredIdentity(row.id,row.revision,found,false,now)}
+        val filled=blank.confirmDiscoveredIdentity(row.id,row.revision,found,true,now+1)
+        assertEquals(row.id,filled.active().single().id);assertEquals(now,filled.active().single().publicIdentityCheckedAt)
+        assertTrue(PublicCourtMonitor.support(filled.monitorCandidate(row.id)!!))
+        // Identity-only preview is not a verified hearing when movement is missing.
+        assertEquals(PublicCourtStatus.PARTIAL,PublicCourtMonitor.check(filled.monitorCandidate(row.id)!!,transport=transport(classic(body="")),now=now).status)
+    }
+    @Test fun identityPreviewNeverGuessesCourtNumberInstanceOrUid(){
+        val header="<div class=\"heading_title\">Условный городской суд</div>"
+        val cardNum="<div class=\"casenumber\">ДЕЛО № 2-17/2026</div>"
+        val cases=listOf(
+            classic().replace(header,""), // generic title alone isn't source court proof
+            classic().replace(header,header+"<div class='heading_title'>Иной районный суд</div>"),
+            classic().replace(cardNum,cardNum+"<div class='casenumber'>ДЕЛО № 2-18/2026</div>"),
+            classic().replace("Гражданские дела — первая инстанция","Материал"),
+            classic().replace("Гражданские дела — первая инстанция","Апелляция и кассация"),
+            classic(number="не номер"),classic(u="не УИД"),
+            classic(extra="<input name='captcha'>")
+        )
+        for(html in cases)assertTrue(PublicCourtMonitor.discoverIdentity(url,transport(html),now) is PublicCaseIdentityDiscovery.Failed)
+        val captcha=PublicCourtMonitor.discoverIdentity(url,transport(classic(extra="<input name='captcha'>")),now)
+        assertEquals(PublicCourtStatus.MANUAL_REQUIRED,(captcha as PublicCaseIdentityDiscovery.Failed).reason)
+    }
+    @Test fun judicialUidMustMatchExactLocatorAndUuidIsNotInventedUid(){
+        val locator=url.replace("case_id=17","case_uid=$uid")
+        val canon=PublicCourtMonitor.discoverIdentity(locator,transport(classic(u=uid.replace("RS","РС")),final=URI(locator)),now)
+        assertEquals(uid,(canon as PublicCaseIdentityDiscovery.Candidate).identity.uid)
+        val bad=PublicCourtMonitor.discoverIdentity(locator,transport(classic(u="50RS0022-01-2026-000001-01"),final=URI(locator)),now)
+        assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,(bad as PublicCaseIdentityDiscovery.Failed).reason)
+        val absent=PublicCourtMonitor.discoverIdentity(locator,transport(classic(u=""),final=URI(locator)),now)
+        assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,(absent as PublicCaseIdentityDiscovery.Failed).reason)
+        val uuidLocator=url.replace("case_id=17","case_uid=10000000-0000-4000-8000-000000000001")
+        val uuid=PublicCourtMonitor.discoverIdentity(uuidLocator,transport(classic(u=""),final=URI(uuidLocator)),now)
+        assertNull((uuid as PublicCaseIdentityDiscovery.Candidate).identity.uid)
+    }
+    @Test fun identityPreviewDoesNotExpandUnsafeLocatorOrUnknownZoneMonitoring(){
+        var calls=0
+        val never=PublicCourtTransport{calls++;throw AssertionError("Unexpected network")}
+        for(bad in listOf(url.replace("synthetic.mo.sudrf.ru","ej.sudrf.ru"),url+"&token=PRIVATE",url+"&case_id=18",url+"#x"))
+            assertTrue(PublicCourtMonitor.discoverIdentity(bad,never,now) is PublicCaseIdentityDiscovery.Failed)
+        assertEquals(0,calls)
+        val redirect=PublicCourtMonitor.discoverIdentity(url,transport("",302),now)
+        assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,(redirect as PublicCaseIdentityDiscovery.Failed).reason)
+        val wrong=PublicCourtMonitor.discoverIdentity(url,transport(classic(),final=URI(url.replace("case_id=17","case_id=18"))),now)
+        assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,(wrong as PublicCaseIdentityDiscovery.Failed).reason)
+        val unknown=url.replace("synthetic.mo.sudrf.ru","synthetic.unknown.sudrf.ru")
+        val preview=PublicCourtMonitor.discoverIdentity(unknown,transport(classic(),final=URI(unknown)),now)
+        val found=(preview as PublicCaseIdentityDiscovery.Candidate).identity
+        val blank=LocalCaseRegistry.create().addManual(LocalCaseFields(publicUrl=unknown),now=now)
+        val row=blank.active().single()
+        val filled=blank.confirmDiscoveredIdentity(row.id,row.revision,found,true,now+1)
+        assertFalse(PublicCourtMonitor.support(filled.monitorCandidate(row.id)!!))
+        assertEquals(PublicCourtStatus.UNSUPPORTED,PublicCourtMonitor.check(filled.monitorCandidate(row.id)!!,transport=never,now=now).status)
+        assertEquals(0,calls)
+    }
+    @Test fun identityPreviewRejectsConflictingEncodingAndBlockedResponse(){
+        val mismatch=PublicCourtMonitor.discoverIdentity(url,transport(classic(),encoding="UTF-8"),now)
+        assertEquals(PublicCourtStatus.PARTIAL,(mismatch as PublicCaseIdentityDiscovery.Failed).reason)
+        for(code in listOf(401,403,429)){
+            val blocked=PublicCourtMonitor.discoverIdentity(url,transport("",status=code),now)
+            assertEquals(PublicCourtStatus.MANUAL_REQUIRED,(blocked as PublicCaseIdentityDiscovery.Failed).reason)
+        }
+    }
 }

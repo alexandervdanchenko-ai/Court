@@ -124,13 +124,7 @@ object SudrfPublicAdapter {
         if(!support(case,courtZone)||url==null||courtZone==null)return PublicCourtResult(PublicCourtStatus.UNSUPPORTED,old)
         try {
             if(now !in 1..4_102_444_800L || (old!=null&&now<old.checkedAt))partial()
-            val r=transport.get(url)
-            if(r.finalUrl!=url||r.status in 300..399)fail(PublicCourtStatus.IDENTITY_MISMATCH)
-            if(r.status in setOf(401,403,429))fail(PublicCourtStatus.MANUAL_REQUIRED)
-            if(r.status!=200)fail(PublicCourtStatus.UNAVAILABLE)
-            if(r.body.isEmpty()||r.body.size>PublicCourtMonitor.MAX_HTML||
-                r.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) !in setOf("text/html","application/xhtml+xml"))partial()
-            val fresh=parse(case,url,decode(r),courtZone,now)
+            val fresh=parse(case,url,readExact(url,transport),courtZone,now)
             val today=Instant.ofEpochSecond(now).atZone(courtZone).toLocalDate();val floor=today.minusDays(30)
             if(old!=null) {
                 if(old.uid!=null&&fresh.uid!=old.uid)fail(PublicCourtStatus.IDENTITY_MISMATCH)
@@ -152,6 +146,50 @@ object SudrfPublicAdapter {
             return PublicCourtResult(if(old==null||changed)PublicCourtStatus.VERIFIED else PublicCourtStatus.UNCHANGED,fresh,changed)
         }catch(e:Failed){return PublicCourtResult(e.status,old)}
         catch(_:Exception){return PublicCourtResult(PublicCourtStatus.UNAVAILABLE,old)}
+    }
+    /** Strict identity preview, distinct from a fully verified hearing. No
+     * timezone is needed for number/court/instance; unknown zones still cannot
+     * be autonomously monitored by the existing dispatcher. */
+    fun discoverIdentity(rawUrl:String,transport:PublicCourtTransport,now:Long):PublicCaseIdentityDiscovery {
+        val url=canonicalUrl(rawUrl) ?:return PublicCaseIdentityDiscovery.Failed(PublicCourtStatus.UNSUPPORTED)
+        try{
+            if(now !in 1..4_102_444_800L)partial()
+            val (doc,card,v4)=readHeader(url,readExact(url,transport))
+            val nums=card.select(if(v4)".case-num" else ".casenumber").map(::text).distinct()
+            if(nums.size!=1)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            val display=norm(nums.single()).replace(Regex("^(ДЕЛО|МАТЕРИАЛ|ЖАЛОБА|ПРОИЗВОДСТВО)\\s*№\\s*",RegexOption.IGNORE_CASE),"")
+                .replace(" ","")
+            if(number(display)==null || !identityText(display,128))fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            // A generic page-title fallback is fine for matching an already
+            // selected case, but never sufficient to establish a new court.
+            val courts=doc.select(".heading_title").map(::text).distinct()
+            if(courts.size!=1 || !identityText(courts.single(),256) ||
+                !Regex("(?<![\\p{L}\\p{N}_])суд(?![\\p{L}\\p{N}_])|судебный участок|мировой судья",RegexOption.IGNORE_CASE).containsMatchIn(courts.single()))
+                fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            val titles=(if(v4)doc else card).select(if(v4)".name-instanse" else ".title").map(::text).distinct()
+            if(titles.size!=1)partial()
+            val title=lower(titles.single())
+            val kinds=listOfNotNull("Кассация".takeIf{"кассац" in title},"Апелляция".takeIf{"апелляц" in title},
+                "Первая инстанция".takeIf{"первая инстанция" in title || "первой инстанции" in title})
+            if(kinds.size!=1)partial() // do not infer an instance from "материал" alone
+            val parsed=readPanels(card,v4,url)
+            if(parsed.urlUid!=null && parsed.seenUid!=parsed.urlUid)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+            return PublicCaseIdentityDiscovery.Candidate(PublicCaseIdentity(url.toString(),display,courts.single(),kinds.single(),parsed.seenUid,now))
+        }catch(e:Failed){return PublicCaseIdentityDiscovery.Failed(e.status)}
+        catch(_:Exception){return PublicCaseIdentityDiscovery.Failed(PublicCourtStatus.UNAVAILABLE)}
+    }
+    private fun identityText(value:String,max:Int)=value.isNotBlank() &&
+        Character.codePointCount(value,0,value.length)<=max &&
+        value.none{it.code<32 || it.code==127 || it.code in 0x202a..0x202e || it.code in 0x2066..0x2069}
+
+    private fun readExact(url:URI,transport:PublicCourtTransport):String {
+        val r=transport.get(url)
+        if(r.finalUrl!=url||r.status in 300..399)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        if(r.status in setOf(401,403,429))fail(PublicCourtStatus.MANUAL_REQUIRED)
+        if(r.status!=200)fail(PublicCourtStatus.UNAVAILABLE)
+        if(r.body.isEmpty()||r.body.size>PublicCourtMonitor.MAX_HTML||
+            r.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) !in setOf("text/html","application/xhtml+xml"))partial()
+        return decode(r)
     }
     private fun decode(r:PublicCourtResponse):String {
         val explicit=Regex("charset\\s*=\\s*[\"']?([a-z0-9_-]+)",RegexOption.IGNORE_CASE)
@@ -190,7 +228,8 @@ object SudrfPublicAdapter {
         row.parents().firstOrNull{it.tagName()=="table"}===table && row.children().any{it.tagName() in setOf("td","th")}
     }
     private fun cells(row:Element)=row.children().filter{it.tagName() in setOf("td","th")}.map(::text)
-    private fun parse(case:PersonalReaderCase,url:URI,raw:String,zone:ZoneId,now:Long):PublicCourtObservation {
+    private data class CardHeader(val doc:org.jsoup.nodes.Document,val card:Element,val v4:Boolean)
+    private fun readHeader(url:URI,raw:String):CardHeader {
         val doc=Jsoup.parse(raw,url.toString(),Parser.htmlParser().setMaxDepth(128))
         if(doc.selectFirst("input[name=captcha], iframe[title*=SmartCaptcha], iframe[src*=smartcaptcha], .smart-captcha")!=null||
             challenge.containsMatchIn(doc.text()))fail(PublicCourtStatus.MANUAL_REQUIRED)
@@ -200,11 +239,10 @@ object SudrfPublicAdapter {
         val classic=doc.select("#content").filter{it.selectFirst(".casenumber")!=null}
         if(modern.size+classic.size!=1)partial()
         val v4=modern.isNotEmpty();val card=if(v4)modern.single() else classic.single()
-        val num=text(card.selectFirst(if(v4)".case-num" else ".casenumber"))
-        if(number(num)==null||number(num)!=number(case.number))fail(PublicCourtStatus.IDENTITY_MISMATCH)
-        val court=text(doc.selectFirst(".heading_title")?:doc.selectFirst("title"))
-        val actualInstance=instance(text((if(v4)doc else card).selectFirst(if(v4)".name-instanse" else ".title")))?:partial()
-        if(court.isBlank()||lower(court)!=lower(case.courtName)||actualInstance!=case.instance)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        return CardHeader(doc,card,v4)
+    }
+    private data class ParsedPanels(val panels:List<Pair<String,Element>>,val info:Map<String,String>,val seenUid:String?,val urlUid:String?)
+    private fun readPanels(card:Element,v4:Boolean,url:URI):ParsedPanels {
         val tabs=linkedMapOf<String,String>()
         for(t in card.select(if(v4)"li[id^=tab_id_]" else "li[id^=tab]")) {
             val id=t.id()
@@ -233,6 +271,16 @@ object SudrfPublicAdapter {
         }
         val seen=info["уникальный идентификатор дела"]?.takeIf{it.isNotBlank()}?.let{uid(it)?:partial()}
         val urlUid=parseQuery(url)?.entries?.firstOrNull{it.key in setOf("case_uid","_uid")&&uidPattern.matches(it.value)}?.value
+        return ParsedPanels(panels,info,seen,urlUid)
+    }
+    private fun parse(case:PersonalReaderCase,url:URI,raw:String,zone:ZoneId,now:Long):PublicCourtObservation {
+        val (doc,card,v4)=readHeader(url,raw)
+        val num=text(card.selectFirst(if(v4)".case-num" else ".casenumber"))
+        if(number(num)==null||number(num)!=number(case.number))fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        val court=text(doc.selectFirst(".heading_title")?:doc.selectFirst("title"))
+        val actualInstance=instance(text((if(v4)doc else card).selectFirst(if(v4)".name-instanse" else ".title")))?:partial()
+        if(court.isBlank()||lower(court)!=lower(case.courtName)||actualInstance!=case.instance)fail(PublicCourtStatus.IDENTITY_MISMATCH)
+        val (panels,info,seen,urlUid)=readPanels(card,v4,url)
         if(!case.uid.isNullOrBlank()&&seen!=uid(case.uid)||urlUid!=null&&seen!=urlUid)fail(PublicCourtStatus.IDENTITY_MISMATCH)
         val nowLocal=Instant.ofEpochSecond(now).atZone(zone).toLocalDateTime()
         val floor=nowLocal.toLocalDate().minusDays(30)

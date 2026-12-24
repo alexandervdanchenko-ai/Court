@@ -437,7 +437,9 @@ internal class LocalRegistryPanel(
                                     listOf("№ "+found.number,found.court,found.instance,"УИД: "+(found.uid ?: "не указан"),found.canonicalUrl,
                                         "Будут заполнены только согласующиеся реквизиты. Ссылка, заметки и документы сохраняются.").joinToString("\n")){
                                     change({it.confirmDiscoveredIdentity(record.id,record.revision,found,true,now())}){ok->
-                                        status.text=if(ok)"Реквизиты подтверждены. Дело можно выбрать для автономного мониторинга."
+                                        val eligible=state?.monitorCandidate(record.id)?.let(ru.danchenko.courtmonitor.core.PublicCourtMonitor::support)==true
+                                        status.text=if(ok&&eligible)"Реквизиты подтверждены. Дело можно выбрать для автономного мониторинга."
+                                            else if(ok)"Реквизиты подтверждены. Для этого суда пока нужна ручная проверка: часовой пояс или автоматический источник не подтверждён."
                                             else "Реквизиты не сохранены: конфликт или дело изменилось. Проверьте карточку вручную."
                                     }
                                 }
