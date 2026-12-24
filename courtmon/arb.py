@@ -193,9 +193,13 @@ def _apply_events(db, c, card, first_load):
     fresh = db.case(cid)
     if fresh is not None and fresh["parties"] == c["parties"] and fresh["site_snapshot"] == c["site_snapshot"]:
         fields = arb_participants.proposed_fields(card, fresh)
+        from . import kad_metadata
+        header = kad_metadata.header_snapshot(card, fresh, fields)
+        if header is not None:
+            fields["site_snapshot"] = header
         if fields:
             db.update_case_fields(cid, **fields)
-            if not first_load and fresh["parties"]:
+            if "parties" in fields and not first_load and fresh["parties"]:
                 out.append((M.KIND_PARTIES, "\u0421\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043e\u0431 \u0443\u0447\u0430\u0441\u0442\u043d\u0438\u043a\u0430\u0445 \u0434\u0435\u043b\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u044b"))
     return out
 
