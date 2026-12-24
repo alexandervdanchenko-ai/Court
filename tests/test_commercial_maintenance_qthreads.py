@@ -3,7 +3,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QThread, QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMainWindow, QDialog
 from courtmon import ui_jobs, ui_maintenance as U
@@ -35,10 +35,27 @@ def env(monkeypatch):
     monkeypatch.setattr(U.maintenance,"release",Mock())
     monkeypatch.setattr(U,"_open_editor",lambda *a:False)
     monkeypatch.setattr(ui_jobs,"busy",lambda:False)
+    workers = []
+    real_thread = U.threading.Thread
+    def tracked_thread(*args, **kwargs):
+        worker = real_thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
+    monkeypatch.setattr(U, "threading", SimpleNamespace(Thread=tracked_thread))
     yield SimpleNamespace(w=w, action=action, callback=callback, launch=launch)
     if w._commercial_switch is not None:
         w._commercial_switch.timer.stop()
+    for worker in workers:
+        worker.join(2)
+        assert not worker.is_alive(), "synthetic maintenance worker did not drain"
+    # The tests still use actual QThread and queued Signal delivery. If a
+    # QThread survives its test, fail loudly rather than destroy or terminate it.
+    assert not any(t.isRunning() for t in w.findChildren(QThread))
+    APP.processEvents()
     w.close()
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    APP.processEvents()
 
 
 def start_thread(parent):

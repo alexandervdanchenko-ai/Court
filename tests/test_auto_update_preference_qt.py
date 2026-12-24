@@ -6,10 +6,12 @@ The actual current UI methods are invoked on minimal fake windows.
 import os
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QWidget
 
 from courtmon import build_config, ui_jobs, ui_maintenance as U, ui_main, ui_windows
@@ -53,7 +55,6 @@ class FixtureWindow(QMainWindow):
 class AutoUpdatePreferenceTests(unittest.TestCase):
     def setUp(self):
         self.w=FixtureWindow()
-        self.addCleanup(self.w.close)
         patch.object(build_config,"COMMERCIAL_BUILD",True).start()
         patch.object(ui_windows,"open_windows",return_value=[]).start()
         patch.object(ui_jobs,"busy",return_value=False).start()
@@ -65,6 +66,30 @@ class AutoUpdatePreferenceTests(unittest.TestCase):
         self.callback=Mock()
         self.launch=Mock()
         self.addCleanup(patch.stopall)
+        # Preserve the real Python worker, but keep test ownership until it has
+        # returned from the queued Qt emit. Never replace work with a sync mock.
+        self.workers = []
+        real_thread = U.threading.Thread
+        def tracked_thread(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            self.workers.append(worker)
+            return worker
+        patch.object(U, "threading", SimpleNamespace(Thread=tracked_thread)).start()
+        self.addCleanup(self._drain_fixture)
+
+    def _drain_fixture(self):
+        switch = self.w._commercial_switch
+        if switch is not None:
+            switch.timer.stop()
+        for worker in self.workers:
+            worker.join(2)
+            self.assertFalse(worker.is_alive(), "synthetic maintenance worker did not drain")
+        # Deliver already-queued completion while owner and mocks still exist.
+        APP.processEvents()
+        self.w.close()
+        self.w.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        APP.processEvents()
 
     def test_background_result_ignored_after_check_was_disabled(self):
         self.w.db.settings["auto_update"]="0"
