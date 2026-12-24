@@ -126,6 +126,7 @@ object VsrfPublicAdapter {
         val kind=head.firstOrNull{it.startsWith("Жалоба")||it.startsWith("Дело")||it.startsWith("Материал")}?.substringBefore(' ')?:partial()
         val events=(listOf(received to "Поступление: $kind")+rows).filter{it.first>=floor}
             .map{PublicCourtEvent(it.first.toString(),null,it.second,"","")}.distinct().sortedWith(compareBy({it.date},{it.name}))
+        if(events.size>128)partial() // shared observation envelope; never silently truncate
         return PublicCourtObservation(c.caseRef!!,c.publicUrl!!,c.uid,latest,
             latest.takeIf{finalResult.containsMatchIn(it)}.orEmpty(),null,now,events)
     }

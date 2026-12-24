@@ -77,4 +77,34 @@ class VsrfPublicAdapterTest {
         }
         assertEquals(PublicCourtStatus.PARTIAL,PublicCourtMonitor.check(c.copy(nextHearing="2026-12-25 12:00"),transport=transport(),now=now).status)
     }
+    private fun manyMovements(count:Int):String {
+        val row=(1 until count).joinToString(""){i->"<span>$i</span><span>18.12.2026</span><span>SYN_MOVEMENT_$i</span>"}+
+            "<span>$count</span><span>19.12.2026</span><span>Отказано в передаче жалобы</span>"
+        return html(block().replace("<span>1</span><span>19.12.2026</span><span>Отказано в передаче жалобы</span>",row))
+    }
+    @Test fun oversizedRecentChronologyRemainsPartialAndDoesNotAbortNextCase(){
+        val old=PublicCourtMonitor.check(c,transport=transport(),now=now).observation!!
+        val fit=PublicCourtMonitor.check(c,transport=transport(manyMovements(127)),now=now)
+        assertEquals(PublicCourtStatus.VERIFIED,fit.status)
+        assertEquals(128,fit.observation!!.events.size)
+        val overflow=PublicCourtMonitor.check(c,old,transport(manyMovements(129)),now+910)
+        assertEquals(PublicCourtStatus.PARTIAL,overflow.status);assertEquals(old,overflow.observation)
+        assertFalse(overflow.changed)
+        val initial=IndependentMonitorRecord.create("00000000-0000-4000-8000-000000000001").configure(listOf(c),true,true,15,now)
+        val (claimed,step)=initial.claim(listOf(c),IndependentMonitorBudget(now),now)
+        val good=claimed.complete((step.decision as IndependentMonitorDecision.Check).claim,c,
+            PublicCourtResult(PublicCourtStatus.VERIFIED,old),now+1)
+        // VSRF partial response retains source backoff; another source remains eligible.
+        val nextCase=PersonalReaderCase("33-111/2027","Московский городской суд","Апелляция","",
+            "e".repeat(64),"https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/00000000-0000-4000-8000-000000000001")
+        val t=now+910;val cases=listOf(c,nextCase)
+        val selected=good.configure(cases,true,true,15,t)
+        val (retry,retryStep)=selected.claim(cases,IndependentMonitorBudget(t),t)
+        val claim=(retryStep.decision as IndependentMonitorDecision.Check).claim
+        assertEquals(c.caseRef,claim.ref)
+        val failed=retry.complete(claim,c,overflow,t+1)
+        assertNull(failed.schedule.active);assertEquals(old,failed.previous(c));assertEquals("PARTIAL",failed.finding(c)!!.lastError)
+        val (_,following)=failed.claim(cases,retryStep.budget,t+5)
+        assertEquals(nextCase.caseRef,(following.decision as IndependentMonitorDecision.Check).claim.ref)
+    }
 }
