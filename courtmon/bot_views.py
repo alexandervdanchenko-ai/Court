@@ -2,10 +2,11 @@
 import html
 import io
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date
 
 
 from .monitor import HEARING_RE
+from .hearing_slots import event_slot, parse_slot, display as display_slot
 from . import chains as CH
 
 MSK = timezone(timedelta(hours=3))  # в Москве перехода на летнее время нет
@@ -97,35 +98,62 @@ def parse_period(arg: str):
         return None
 
 
+def _hearing_value(raw):
+    parsed = parse_slot(raw)
+    if not parsed:
+        return None
+    dt, unknown = parsed
+    return dt.date() if unknown else dt
+
+
+def _hearing_key(value):
+    # Sort known times before unknown times on the same calendar date.
+    if isinstance(value, datetime):
+        return value.date(), False, value.time()
+    return value, True, None
+
+
+def _hearing_in_period(value, start, end):
+    if isinstance(value, datetime):
+        return start <= value < end
+    # A date-only event can occur anywhere in that calendar day.
+    return value >= start.date() and (value < end.date() or
+        value == end.date() and end.time() != datetime.min.time())
+
+
+def hearing_time_label(value, full=False):
+    if isinstance(value, datetime):
+        return value.strftime("%d.%m.%Y %H:%M" if full else "%d.%m %H:%M")
+    return value.strftime("%d.%m.%Y" if full else "%d.%m") + " (время не указано)"
+
+
 def hearings(db, start, end):
-    """Заседания из движения дел (сайт) и из вручную указанных дат; без повторов."""
+    """Court rows and saved next hearings, preserving actual clock precision."""
     out = {}
     for c in db.cases():
+        timed_rows = set()
         for ev in db.events(c["id"]):
             if not HEARING_RE.search(ev["name"] or ""):
                 continue
-            try:
-                dt = datetime.strptime(f"{ev['event_date']} {ev['event_time'] or '00:00'}", "%d.%m.%Y %H:%M")
-            except ValueError:
+            value = _hearing_value(event_slot(ev["event_date"], ev["event_time"]))
+            if value is None:
                 continue
-            if start <= dt < end:
-                out[(c["id"], dt)] = (dt, c, ev["name"], ev["result"])
-        if c["next_hearing"]:
-            try:
-                dt = datetime.strptime(c["next_hearing"], "%Y-%m-%d %H:%M")
-            except ValueError:
-                continue
-            if start <= dt < end and (c["id"], dt) not in out:
-                out[(c["id"], dt)] = (dt, c, "Судебное заседание", "")
-    return sorted(out.values(), key=lambda x: x[0])
+            if isinstance(value, datetime):
+                timed_rows.add(value)
+            if _hearing_in_period(value, start, end):
+                out[(c["id"], value)] = (value, c, ev["name"], ev["result"])
+        value = _hearing_value(c["next_hearing"])
+        # Legacy scalar midnight may mean no clock: require exact timed court row.
+        if isinstance(value, datetime) and value.time() == datetime.min.time() and value not in timed_rows:
+            value = value.date()
+        if value is not None and _hearing_in_period(value, start, end) and (c["id"], value) not in out:
+            out[(c["id"], value)] = (value, c, "Судебное заседание", "")
+    return sorted(out.values(), key=lambda x: _hearing_key(x[0]))
 
 
 # ---------- оформление (сжато: ДЕЛО-ссылка, ответчик, суть) ----------
 def fmt_dt(s):
-    try:
-        return datetime.strptime(s, "%Y-%m-%d %H:%M").strftime("%d.%m.%Y %H:%M")
-    except (TypeError, ValueError):
-        return s or ""
+    return display_slot(s)
 
 
 def head(c):
@@ -177,8 +205,15 @@ HALL_RE = re.compile(r"зал|каб|^[A-Za-zА-Яа-я]?\s?-?\d{1,4}\b|^№", r
 
 def hall(db, c, dt=None):
     """Зал судебного заседания: для указанного (или ближайшего) заседания, иначе — последнего."""
+    if isinstance(dt, date) and not isinstance(dt, datetime):
+        target_slot = dt.strftime("%Y-%m-%d")
+    elif isinstance(dt, datetime):
+        target_slot = dt.strftime("%Y-%m-%d %H:%M")
+    else:
+        target_slot = c["next_hearing"]
     target = dt.strftime("%d.%m.%Y %H:%M") if dt else (fmt_dt(c["next_hearing"]) if c["next_hearing"] else "")
     best = None
+    matches = set()
     for ev in db.events(c["id"]):
         if not HEARING_RE.search(ev["name"] or ""):
             continue
@@ -188,9 +223,13 @@ def hall(db, c, dt=None):
             place = first if HALL_RE.search(first) else ""
         if not place:
             continue
-        if f"{ev['event_date']} {ev['event_time'] or ''}".strip() == target:
-            return place
+        if target_slot and event_slot(ev["event_date"], ev["event_time"]) == target_slot:
+            matches.add(place)
+        elif not target_slot and f"{ev['event_date']} {ev['event_time'] or ''}".strip() == target:
+            matches.add(place)
         best = place
+    if target_slot:
+        return next(iter(matches)) if len(matches) == 1 else ""
     return best or ""
 
 
@@ -346,7 +385,7 @@ def hearing_lines(db, hs):
     """Заседания: время, ДЕЛО, ответчик; суд, зал, судья."""
     out = []
     for dt, c, name, _res in hs:
-        out.append(f"<b>{dt:%d.%m %H:%M}</b> {head(c)} · {defn(c)}"
+        out.append(f"<b>{hearing_time_label(dt)}</b> {head(c)} · {defn(c)}"
                    + ("" if re.match(r"^Судебное заседание$", name or "") else f" · {e(name)}"))
         out.append(f"    {venue(db, c, dt)}")
     return out
