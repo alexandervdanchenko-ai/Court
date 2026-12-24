@@ -2502,7 +2502,7 @@ class MainWindow(QMainWindow):
             elif not updater.is_frozen():
                 self._upd("Запуск из исходного кода — обновление не устанавливается.")
             else:
-                self._auto_update(info)
+                self._auto_update(info, automatic=False)
         self._remote_sig.done.connect(found)
         token = self.db.get_setting("gh_token", "")
         self._upd("Проверка обновлений…")
@@ -2515,70 +2515,171 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     # ---------- автоматическое обновление ----------
-    def _auto_update(self, info):
-        """Тихая загрузка новой версии; установка и перезапуск — как только программа не занята."""
+    def _auto_update(self, info, *, automatic=True):
+        """Тихая загрузка; установка и перезапуск только при подтверждённом простое."""
+        if (getattr(self, "_quit", False) or getattr(self, "_handover", False)
+                or getattr(self, "_auto_updating", False)):
+            return
         import threading
         from PySide6.QtCore import QObject, Signal
         from . import updater
+        ticket = object()
+        self._update_ticket = ticket
+        self._update_automatic = automatic
         self._auto_updating = True
+        self._download_pending = ticket
+        self._ready_update = self._installed_update = self._installing_update = None
+        self._install_retry_pending = None
         self._upd(f"Загружается обновление до версии {info['version']}…")
 
         class _Sig(QObject):
             done = Signal(object, str)
-        self._upd_sig = _Sig()
-        self._upd_sig.done.connect(lambda path, err: self._auto_downloaded(info, path, err))
+        signal = self._upd_sig = _Sig()
+        signal.done.connect(lambda path, err: self._auto_downloaded(info, path, err, ticket))
         token = self.db.get_setting("gh_token", "")
 
         def work():
             try:
-                self._upd_sig.done.emit(updater.download(info, token), "")
+                signal.done.emit(updater.download(info, token), "")
             except Exception as ex:  # noqa
-                self._upd_sig.done.emit(None, str(ex))
+                signal.done.emit(None, str(ex))
         threading.Thread(target=work, daemon=True).start()
 
-    def _auto_downloaded(self, info, path, err):
+    def _cancel_auto_update(self, ticket=None):
+        """Invalidate only this attempt; never interrupt an installer already running."""
+        current = getattr(self, "_update_ticket", None)
+        if current is None or (ticket is not None and current is not ticket):
+            return
+        self._update_ticket = None
+        self._download_pending = None
+        self._ready_update = self._installed_update = self._installing_update = None
+        self._install_retry_pending = None
+        self._auto_updating = False
+
+    def _auto_downloaded(self, info, path, err, ticket):
         from . import updater
+        if (getattr(self, "_update_ticket", None) is not ticket or
+                getattr(self, "_download_pending", None) is not ticket):
+            return
+        self._download_pending = None
+        if getattr(self, "_quit", False):
+            self._cancel_auto_update(ticket)
+            return
         if path is None or not updater.is_frozen():
-            self._auto_updating = False
+            self._cancel_auto_update(ticket)
             if err:
                 self._upd(f"Обновление не загружено: {err}")
             self._notify_update(info)
             return
         self._ready_update = (info, path)
-        self._try_install()
+        self._try_install(ticket)
 
-    def _try_install(self):
-        """Установка, когда нет открытых окон ввода (карточка дела, поиск, помощник) и не идёт проверка дел;
-        иначе повтор через минуту — несохранённый ввод не теряется."""
-        from PySide6.QtCore import QTimer
+    def _auto_update_idle(self):
+        """Only an affirmative idle result is safe; any unknown state defers."""
         from PySide6.QtWidgets import QApplication
-        info, path = self._ready_update
         from .ui_windows import open_windows
-        editing = [w for w in open_windows() if type(w).__name__ in ("CaseDialog", "MoneyItemDialog", "ReceiptDialog",
-                                                                     "WritDialog", "DeadlineDialog", "LetterDialog",
-                                                                     "PartiesWindow", "AIDialog", "AssistantWindow")]
-        waited = getattr(self, "_install_waits", 0)
-        if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and waited < 30:
-            self._install_waits = waited + 1
-            self._upd(f"Обновление {info['version']} загружено и будет установлено, "
-                      "как только закроются окна редактирования и завершится проверка дел "
-                      "(не позднее чем через полчаса).")
-            QTimer.singleShot(60_000, self._try_install)
+        try:
+            if QApplication.instance() is None or QApplication.activeModalWidget() is not None:
+                return False
+            if self.svc.busy() is not False:
+                return False
+            windows = open_windows()
+            # A visible nonmodal auxiliary window may contain unsaved input.
+            # Do not infer safety from a class-name allowlist.
+            return isinstance(windows, list) and not windows
+        except Exception:
+            return False
+
+    def _defer_auto_install(self, ticket, text):
+        from PySide6.QtCore import QTimer
+        if getattr(self, "_install_retry_pending", None) is ticket:
             return
-        # установка - в фоновом потоке (распаковка и проверка пакета новой схемы), окно продолжает работать
+        self._install_retry_pending = ticket
+        self._upd(text)
+
+        def retry():
+            if getattr(self, "_install_retry_pending", None) is not ticket:
+                return
+            self._install_retry_pending = None
+            self._try_install(ticket)
+        QTimer.singleShot(60_000, retry)
+
+    def _try_install(self, ticket=None):
+        """Never force installation or restart due to waiting time."""
+        current = getattr(self, "_update_ticket", None)
+        if current is None or (ticket is not None and current is not ticket):
+            return
+        ticket = current
+        if getattr(self, "_quit", False) or getattr(self, "_handover", False):
+            self._cancel_auto_update(ticket)
+            return
+        ready = getattr(self, "_ready_update", None)
+        installed = getattr(self, "_installed_update", None)
+        if ready is None and installed is None:
+            return  # already installing, or callback has been consumed
+        info = installed if installed is not None else ready[0]
+        if getattr(self, "_update_automatic", True):
+            from .service import setting
+            try:
+                mode = setting(self.db, "auto_install")
+            except Exception:
+                mode = None
+            if mode not in ("0", "1"):
+                self._defer_auto_install(ticket, "Состояние настроек обновления неизвестно; ожидание.")
+                return
+            if mode == "0":
+                self._cancel_auto_update(ticket)
+                if installed is not None:
+                    self._upd("Обновление установлено; автоматический перезапуск отключён. "
+                              "Оно будет доступно при следующем запуске.")
+                else:
+                    self._pending_update = info
+                    self._upd("Автоматическая установка отключена. Обновление доступно вручную.")
+                return
+        if not self._auto_update_idle():
+            action = "перезапуск" if installed is not None else "установка"
+            self._defer_auto_install(ticket, f"Обновление {info['version']} готово; {action} "
+                                     "только после закрытия вспомогательных окон и завершения работы. "
+                                     "Принудительного запуска по таймеру не будет.")
+            return
+
+        # Invalidate an already queued retry and consume this phase exactly once.
+        self._install_retry_pending = None
+        if installed is not None:
+            self._installed_update = None
+            self._update_ticket = None
+            from . import updater
+            text = f"Обновление {info['version']} установлено — программа перезапускается…"
+            self._upd(text, show=False)
+            self.handover(updater.launch_new, text)
+            return
+
+        self._ready_update = None
+        self._installing_update = ticket
         self._upd(f"Устанавливается обновление {info['version']}…", show=False)
         from .ui_update import install_async
-        install_async(path, lambda err: self._auto_installed(info, err), launch=False)
+        try:
+            install_async(ready[1], lambda err: self._auto_installed(info, err, ticket), launch=False)
+        except Exception as ex:
+            self._auto_installed(info, str(ex) or "ошибка установки", ticket)
 
-    def _auto_installed(self, info, err):
-        from . import updater
+    def _auto_installed(self, info, err, ticket):
+        if (getattr(self, "_update_ticket", None) is not ticket or
+                getattr(self, "_installing_update", None) is not ticket):
+            return
+        self._installing_update = None
+        if getattr(self, "_quit", False):
+            self._cancel_auto_update(ticket)
+            return
         if err:
-            self._auto_updating = False
+            self._cancel_auto_update(ticket)
             self._upd(f"Обновление не установлено: {err}")
             self._notify_update(info)
             return
-        self._upd(f"Обновление {info['version']} установлено — программа перезапускается…", show=False)
-        self.handover(updater.launch_new, f"Обновление {info['version']} установлено — программа перезапускается…")
+        # The background installer may finish after the user began editing again.
+        # Wait for affirmative idle before handover, without a second installation.
+        self._installed_update = info
+        self._try_install(ticket)
 
     def _notify_update(self, info):
         from PySide6.QtWidgets import QSystemTrayIcon
@@ -2678,6 +2779,7 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self._quit = True
+        self._cancel_auto_update()
         self._close_calendar_surfaces()
         # при передаче работы новой копии (обновление, перезапуск) туннель веб-версии не закрывается — адрес сохраняется
         self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
@@ -2692,6 +2794,8 @@ class MainWindow(QMainWindow):
             self._toast("Программа продолжает работать",
                         "Мониторинг и Telegram-бот работают в фоне. Выход — через значок в трее.")
             return
+        self._quit = True
+        self._cancel_auto_update()
         self._close_calendar_surfaces()
         self.svc.stop_bot()
         ev.accept()
