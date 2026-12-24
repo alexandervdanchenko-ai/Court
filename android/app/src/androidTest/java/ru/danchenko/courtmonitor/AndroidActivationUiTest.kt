@@ -71,9 +71,11 @@ class AndroidActivationUiTest {
                 assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.paired_group).visibility)
                 assertEquals(
                     context.getString(R.string.paired_access_refresh),
-                    activity.findViewById<TextView>(R.id.operation_status).text.toString(),
+                    activity.findViewById<TextView>(R.id.access_summary).text.toString(),
                 )
 
+                assertEquals(View.GONE, activity.findViewById<View>(R.id.access_paid_until).visibility)
+                assertEquals("", activity.findViewById<TextView>(R.id.operation_status).text.toString())
                 activity.findViewById<Button>(R.id.reset_button).performClick()
 
                 val dialog = activity.resetDialog

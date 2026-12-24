@@ -11,6 +11,8 @@
     <string name="paired_access_refresh">Подключение сохранено. Обновите подписанные лицензию и роль перед началом работы.</string>
     <string name="paired_license_soft">Подписка заблокирована. Синхронизация запрещена; смена канала не обходит блокировку.</string>
     <string name="paired_license_hard">Лицензия заблокирована. Просмотр и синхронизация запрещены.</string>
+    <string name="paired_access_grace">Срок подписки закончился. По последней проверенной лицензии пока действует льготный период.</string>
+    <string name="paired_access_until">Срок подписки по подписанной лицензии: %1$s</string>
     <string name="registry_not_connected">Реестр дел и QR-сканер будут подключены следующими этапами. Этот экран не имитирует их работу.</string>
     <string name="refresh_access">Обновить лицензию и роль</string>
     <string name="new_pairing">Новое подключение</string>

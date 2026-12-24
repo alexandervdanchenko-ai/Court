@@ -20,11 +20,15 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import ru.danchenko.courtmonitor.core.ChannelException
 import ru.danchenko.courtmonitor.core.CoreException
-import ru.danchenko.courtmonitor.core.LicenseLockMode
+import ru.danchenko.courtmonitor.core.CommercialEntitlementStatus
+import ru.danchenko.courtmonitor.core.CommercialEntitlementSummary
 import ru.danchenko.courtmonitor.core.PairInfo
 import ru.danchenko.courtmonitor.core.PairingState
 import ru.danchenko.courtmonitor.core.RelayActivationFlow
@@ -44,6 +48,18 @@ class MainActivity : Activity() {
     private lateinit var resetButton: Button
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
+    private lateinit var accessSummary: TextView
+    private lateinit var paidUntil: TextView
+    private var renderedPairing: PairingState? = null
+    private val paidDate = DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm:ss 'UTC'", Locale.ROOT)
+        .withZone(ZoneOffset.UTC)
+    private val entitlementTick = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            updateEntitlement()
+            mainHandler.postDelayed(this, 30_000L)
+        }
+    }
     private var busy = false
     private var destroyed = false
 
@@ -106,6 +122,16 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         pairedGroup.addView(text(R.string.paired_title, 22f, R.color.ink))
+        accessSummary = text(null, 16f, R.color.ink).apply {
+            id = R.id.access_summary
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        pairedGroup.addView(accessSummary, matchWrap(top = 12))
+        paidUntil = text(null, 15f, R.color.ink_secondary).apply {
+            id = R.id.access_paid_until
+            visibility = View.GONE
+        }
+        pairedGroup.addView(paidUntil, matchWrap(top = 4))
         pairedGroup.addView(text(R.string.registry_not_connected, 15f, R.color.ink_secondary).apply {
             setPadding(0, dp(12), 0, dp(12))
         })
@@ -202,6 +228,7 @@ class MainActivity : Activity() {
                     mainHandler.post {
                         if (destroyed) return@post
                         setBusy(false)
+                        updateEntitlement()
                         showError(error)
                     }
                 }
@@ -215,22 +242,40 @@ class MainActivity : Activity() {
     }
 
     private fun renderState(state: PairingState) {
+        renderedPairing = state
         activationGroup.visibility = if (state.isPaired) View.GONE else View.VISIBLE
         pairedGroup.visibility = if (state.isPaired) View.VISIBLE else View.GONE
-        if (!state.isPaired) return
+        status.text = ""
+        updateEntitlement()
+    }
 
-        val now = Instant.now()
-        val access = try {
-            state.access(now)
-        } catch (_: ChannelException) {
-            showStatus(R.string.paired_access_refresh, true)
-            return
+    /** Local reevaluation cannot refresh, grant or persist access. Network failure stays in the operation banner. */
+    private fun updateEntitlement() {
+        val summary = CommercialEntitlementSummary.from(renderedPairing, Instant.now())
+        val (message, isError) = when (summary.status) {
+            CommercialEntitlementStatus.UNPAIRED -> R.string.paired_access_refresh to true
+            CommercialEntitlementStatus.REFRESH_REQUIRED -> R.string.paired_access_refresh to true
+            CommercialEntitlementStatus.ACTIVE -> R.string.paired_access_active to false
+            CommercialEntitlementStatus.GRACE -> R.string.paired_access_grace to true
+            CommercialEntitlementStatus.VIEW_ONLY -> R.string.paired_license_soft to true
+            CommercialEntitlementStatus.LOCKED -> R.string.paired_license_hard to true
         }
-        when {
-            !access.license.isLocked(now) -> showStatus(R.string.paired_access_active, false)
-            access.license.lockMode == LicenseLockMode.HARD -> showStatus(R.string.paired_license_hard, true)
-            else -> showStatus(R.string.paired_license_soft, true)
-        }
+        val text = getString(message)
+        if (accessSummary.text.toString() != text) accessSummary.text = text
+        accessSummary.setTextColor(getColor(if (isError) R.color.error else R.color.ink_secondary))
+        paidUntil.text = summary.paidUntil?.let { getString(R.string.paired_access_until, paidDate.format(it)) }.orEmpty()
+        paidUntil.visibility = if (summary.paidUntil == null) View.GONE else View.VISIBLE
+    }
+
+    override fun onResume() {
+        super.onResume()
+        mainHandler.removeCallbacks(entitlementTick)
+        entitlementTick.run()
+    }
+
+    override fun onPause() {
+        mainHandler.removeCallbacks(entitlementTick)
+        super.onPause()
     }
 
     private fun setBusy(value: Boolean) {
@@ -279,6 +324,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
+        renderedPairing = null
         resetDialog?.dismiss()
         mainHandler.removeCallbacksAndMessages(null)
         worker.shutdownNow()
