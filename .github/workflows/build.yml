@@ -41,6 +41,9 @@ jobs:
           set -o pipefail
           pip-audit -r requirements.txt --progress-spinner off 2>&1 | tee audit.log
 
+      - name: Проверки контракта публикации Windows
+        run: python -m unittest discover -s .github/scripts -p "test_windows_release_guard.py"
+
       - name: Проверки (тесты) — при ошибке выпуск не публикуется
         shell: bash
         env:
@@ -221,14 +224,66 @@ jobs:
           gh issue create --title "Сбой Packaging: сборка ${{ github.run_number }}" --body-file report.txt || true
 
       - name: Публикация выпуска
-        # только после успешной проверки Packaging (явно, а не только порядком шагов) и только с main
+        # only from the exact tested main commit, never overwrite a release or tag
         if: success() && steps.packaging.outcome == 'success' && steps.update.outcome == 'success' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           VER=$(python -c "import courtmon; print(courtmon.__version__)")
           TAG="v${VER}-build${{ github.run_number }}"
+          GUARD=.github/scripts/windows_release_guard.py
+          PROOF=dist/release-proof
+          mkdir -p "$PROOF"
+
+          assert_main() {
+            local actual
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [ "$actual" != "$GITHUB_SHA" ]; then
+              echo "Main changed after this build; no release publication."
+              exit 1
+            fi
+          }
+          read_tag() {
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > "$PROOF/tag.json"
+            python "$GUARD" ref "$PROOF/tag.json" "$TAG" --sha "$GITHUB_SHA"
+          }
+          list_releases() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$PROOF/releases.json"
+          }
+          if [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "Checked-out commit is not the tested main commit."
+            exit 1
+          fi
+          assert_main
+          list_releases
+          python "$GUARD" absent "$PROOF/releases.json" "$TAG"
+
+          # POST creates a new lightweight ref only; an existing ref is an error.
+          # The CLI target is explicit too, but the verified tag is authoritative.
+          assert_main
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > "$PROOF/tag-created.json"
+          python "$GUARD" ref "$PROOF/tag-created.json" "$TAG" --sha "$GITHUB_SHA"
+          read_tag
+          assert_main
+          cat docs/RELEASE_NOTES_PERSONAL_0693_NEXT.md > "$PROOF/notes.md"
+          printf '\nПроверенная сборка %s; исходный коммит %s.\n' "${{ github.run_number }}" "$GITHUB_SHA" >> "$PROOF/notes.md"
+
           gh release create "$TAG" dist/CourtMonitor.exe installer_out/CourtMonitorSetup.exe dist/package/CourtMonitor-win64.zip \
+            --target "$GITHUB_SHA" --verify-tag --draft \
             --title "CourtMonitor ${VER} (сборка ${{ github.run_number }})" \
-            --notes "$(git log -1 --format=%s). Сборка из коммита ${GITHUB_SHA::7}. Установщик CourtMonitorSetup.exe ставит программу в %LOCALAPPDATA%\CourtMonitor (папка на версию, постоянный запускатель); CourtMonitor-win64.zip - пакет обновления этой установки; CourtMonitor.exe - одиночный файл для обновления установок прежних версий и переносимого запуска."
+            --notes-file "$PROOF/notes.md"
+
+          # GitHub must report the exact uploaded assets, bot uploader and matching
+          # SHA256/size before the draft can be made latest.
+          list_releases
+          RELEASE_ID=$(python "$GUARD" draft "$PROOF/releases.json" "$TAG")
+          read_tag
+          assert_main
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true > "$PROOF/published.json"
+          python "$GUARD" published "$PROOF/published.json" "$TAG" --release-id "$RELEASE_ID"
+          read_tag
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$PROOF/latest.json"
+          python "$GUARD" published "$PROOF/latest.json" "$TAG" --release-id "$RELEASE_ID"
+          # On failure, leave any tag/draft for manual inspection. Never overwrite/delete.
