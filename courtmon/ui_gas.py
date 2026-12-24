@@ -68,6 +68,11 @@ class GasTab(QWidget):
             self.status_f.addItem(s, s)
         self.status_f.currentIndexChanged.connect(self.refresh)
         fl = QHBoxLayout(); fl.addWidget(QLabel("Найти:")); fl.addWidget(self.find, 3); fl.addWidget(self.status_f, 1)
+        packet = QPushButton("Сверить пакет…")
+        packet.setObjectName("gasPacketCheck")
+        packet.setToolTip("Локальная сверка документов по описи JSON без отправки")
+        packet.clicked.connect(self.open_packet)
+        fl.addWidget(packet)
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
         self.table.verticalHeader().setVisible(False)
@@ -167,6 +172,10 @@ class GasTab(QWidget):
             "сами.\n\nСвязь с делами: программа ищет дело по номеру из обращения, номеру материала (М-…), УИД и по "
             "номеру, который суд указал в истории рассмотрения; столбец «Дело в реестре» показывает актуальный номер. "
             "Неопознанные обращения свяжите вручную: правой кнопкой → «Связать с делом…»."))
+
+    def open_packet(self):
+        from .ui_form_packet import PacketDialog
+        show_window(PacketDialog(self), key="gas-local-packet")
 
     def new_letter(self):
         show_window(LetterDialog(self.db, self))
