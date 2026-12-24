@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 
 from .monitor import HEARING_RE
+from .hearing_slots import event_slot, parse_slot
 from . import chains as CH
 
 MSK = timezone(timedelta(hours=3))  # в Москве перехода на летнее время нет
@@ -97,6 +98,22 @@ def parse_period(arg: str):
         return None
 
 
+def _hearing_value(raw):
+    parsed = parse_slot(raw)
+    if not parsed:
+        return None
+    dt, unknown = parsed
+    return dt.date() if unknown else dt
+
+
+def _scalar_hearing(raw, values):
+    when = _hearing_value(raw)
+    if (isinstance(when, datetime) and when.time() == datetime.min.time()
+            and when not in values and when.date() in values):
+        return when.date()
+    return when
+
+
 def hearings(db, start, end):
     """Заседания из движения дел и ближайшей даты. Без времени — date (не полночь)."""
     out = {}
@@ -110,28 +127,20 @@ def hearings(db, start, end):
     for c in db.cases():
         # KAD chronology dates are dates of publication/acts, not scheduled hearings.
         is_kad=kad.is_card_url(c["url"] or "") if "url" in c.keys() else False
+        values = set()
         for ev in (() if is_kad else db.events(c["id"])):
             if not HEARING_RE.search(ev["name"] or ""):
                 continue
-            try:
-                day=datetime.strptime(ev["event_date"],"%d.%m.%Y")
-            except (TypeError,ValueError):
+            when = _hearing_value(event_slot(ev["event_date"], ev["event_time"]))
+            if when is None:
                 continue
-            try:
-                when=datetime.strptime(f"{ev['event_date']} {ev['event_time']}","%d.%m.%Y %H:%M")
-            except (TypeError,ValueError):
-                when=day.date()
+            values.add(when)
             if in_range(when):
                 out[(c["id"],when)]=(when,c,ev["name"],ev["result"])
         if c["next_hearing"]:
-            raw=c["next_hearing"].strip()
-            try:
-                when=datetime.strptime(raw,"%Y-%m-%d %H:%M")
-            except ValueError:
-                try:
-                    when=datetime.strptime(raw,"%Y-%m-%d").date()
-                except ValueError:
-                    continue
+            when = _scalar_hearing(c["next_hearing"], values)
+            if when is None:
+                continue
             if in_range(when) and (c["id"],when) not in out:
                 out[(c["id"],when)]=(when,c,"Судебное заседание","")
     return sorted(out.values(),key=lambda x: (
@@ -207,25 +216,26 @@ HALL_RE = re.compile(r"зал|каб|^[A-Za-zА-Яа-я]?\s?-?\d{1,4}\b|^№", r
 
 def hall(db, c, dt=None):
     """Зал судебного заседания: для указанного (или ближайшего) заседания, иначе — последнего."""
-    if isinstance(dt,datetime):
-        target=dt.strftime("%d.%m.%Y %H:%M")
-    elif dt:
-        target=dt.strftime("%d.%m.%Y")
-    else:
-        target=fmt_dt(c["next_hearing"]).replace(" (время не указано)","") if c["next_hearing"] else ""
+    from . import kad
+    if "url" in c.keys() and kad.is_card_url(c["url"] or ""):
+        return ""
+    rows = [ev for ev in db.events(c["id"]) if HEARING_RE.search(ev["name"] or "")]
+    values = {_hearing_value(event_slot(ev["event_date"], ev["event_time"])) for ev in rows}
+    target = dt if dt is not None else _scalar_hearing(c["next_hearing"], values)
+    matches = set()
     best = None
-    for ev in db.events(c["id"]):
-        if not HEARING_RE.search(ev["name"] or ""):
-            continue
+    for ev in rows:
         place = (ev["place"] if "place" in ev.keys() else None) or ""
         if not place:
             first = (ev["result"] or "").split(";")[0].strip()
             place = first if HALL_RE.search(first) else ""
         if not place:
             continue
-        if f"{ev['event_date']} {ev['event_time'] or ''}".strip() == target:
-            return place
+        if target is not None and _hearing_value(event_slot(ev["event_date"], ev["event_time"])) == target:
+            matches.add(place)
         best = place
+    if target is not None or c["next_hearing"]:
+        return next(iter(matches)) if len(matches) == 1 else ""
     return best or ""
 
 
