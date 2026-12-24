@@ -17,8 +17,14 @@ android {
         versionCode = 1
         versionName = "0.1.0-core"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Deliberately disabled and empty, including debug. A reviewed signed
+        // build must explicitly define the commercial HTTPS origin and enable
+        // the experiment; no runtime, QR, preferences or Gradle property override.
+        buildConfigField("boolean", "COMMERCIAL_READER_EXPERIMENTAL", "false")
+        buildConfigField("String", "COMMERCIAL_READER_ORIGIN", "\"\"")
     }
 
+    buildFeatures { buildConfig = true }
     sourceSets {
         getByName("androidTest").assets.srcDir(rootDir.parentFile.resolve("tests/fixtures/signed_access"))
     }

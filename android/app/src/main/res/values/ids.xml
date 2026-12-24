@@ -10,4 +10,5 @@
     <item name="operation_status" type="id" />
     <item name="access_summary" type="id" />
     <item name="access_paid_until" type="id" />
+    <item name="commercial_reader_button" type="id" />
 </resources>

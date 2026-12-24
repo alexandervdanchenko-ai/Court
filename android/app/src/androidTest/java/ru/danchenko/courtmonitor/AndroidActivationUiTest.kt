@@ -1,6 +1,7 @@
 package ru.danchenko.courtmonitor
 
 import android.content.Context
+import android.content.ComponentName
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.view.View
@@ -38,6 +39,17 @@ class AndroidActivationUiTest {
 
     @After
     fun tearDown() = clearPairing()
+
+    @Test
+    fun experimentalReaderIsNotExportedAndDefaultBuildCannotEnter() {
+        assertFalse(BuildConfig.COMMERCIAL_READER_EXPERIMENTAL)
+        assertEquals("", BuildConfig.COMMERCIAL_READER_ORIGIN)
+        val registered = context.packageManager.getActivityInfo(ComponentName(context, CommercialReaderActivity::class.java), 0)
+        assertFalse(registered.exported)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { assertEquals(null, it.findViewById<View>(R.id.commercial_reader_button)) }
+        }
+    }
 
     @Test
     fun activationScreenRejectsInvalidCodeWithoutPersistingSecrets() {
