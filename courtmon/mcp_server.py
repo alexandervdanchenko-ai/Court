@@ -362,10 +362,8 @@ def t_search_files(db, a):
 def t_read_document(db, a):
     """Полный текст документа из папок дел постранично: из индекса «Поиск по документам» (сканы уже распознаны),
     а если документа там ещё нет - извлечением из файла."""
+    p = _require_personal_document(db, a)
     from . import docsearch
-    p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
-        raise ValueError("читать можно только файлы документов из папок дел")
     offset = max(0, int(a.get("offset") or 0))
     limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
     if docsearch.setting_on(db) and docsearch.available():
@@ -421,20 +419,20 @@ def _inside_case_folders(db, path: Path):
     return any(_within(rp, _norm(r)) for r in roots if str(r).strip())
 
 
+def _require_personal_document(db, a):
+    from . import personal_mcp_documents as policy
+    cid = _find_case(db, a)["id"] if a.get("case_id") not in (None, "") or a.get("number") else None
+    return policy.require(db, a["path"], cid)
+
+
 def t_read_file(db, a):
-    p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # сначала граница, затем существование: не раскрывать чужие пути
-        raise ValueError("читать можно только файлы документов из папок дел")
-    if not p.exists() or not p.is_file():
-        raise ValueError("файл не найден")
+    p = _require_personal_document(db, a)
     return {"file": str(p), "text": _cut(_text_or_index(db, p))}
 
 
 def _indexed_doc(db, a):
+    p = _require_personal_document(db, a)
     from . import docsearch
-    p = Path(a["path"])
-    if not _inside_case_folders(db, p):          # граница программы - до обращения к индексу
-        raise ValueError("читать можно только файлы документов из папок дел")
     if not (docsearch.setting_on(db) and docsearch.available()):
         raise ValueError("оглавление строится компонентом «Поиск по документам», он не установлен - "
                          "используйте read_document")
@@ -943,6 +941,9 @@ def _session():
 
 
 def t_update_case(db, a):
+    # Linking a new folder would itself expand document access. MCP cannot grant it.
+    if "folder" in (a.get("fields") or {}):
+        raise ValueError('Привязывайте папки дел вручную в CourtMonitor; MCP не может выдавать себе доступ.')
     return _session().update_case(db, a)
 
 
@@ -1059,10 +1060,10 @@ TOOLS = [
      _s({"days": I, "case_id": I, "limit": I, "technical": {"type": "boolean"}}), t_list_changes, True),
     ("read_act", "Текст сохранённого судебного акта (act_id — из get_case).", _s({"act_id": I}, ["act_id"]), t_read_act, True),
     ("case_files", "Файлы в папке дела.", _s(CASE), t_case_files, True),
-    ("read_file", "Текст файла из папки дела (docx, pdf, txt, html, rtf).", _s({"path": S}, ["path"]), t_read_file, True),
+    ("read_file", "Текст файла из папки дела (docx, pdf, txt, html, rtf).", _s(dict(CASE, path=S), ["path"]), t_read_file, True),
     ("check_folders", "Проверка привязки папок дел (действующие дела; all=true — все): status missing — папки нет, "
                       "service — привязана лишь служебная папка программы, а материалы лежат в «Корнях папок дел» "
-                      "(OneDrive); suggest — предлагаемая папка с основанием. Привязать — update_case (fields.folder) "
+                      "(OneDrive); suggest — предлагаемая папка с основанием. Привязать — в интерфейсе CourtMonitor "
                       "после согласия пользователя.", _s({"all": {"type": "boolean"}}), t_check_folders, True),
     ("sort_inbox", "Разобрать «_ВХОДЯЩИЕ» привязанной папки дела по разделам (00 Документы доверителя … 10 Расходы) "
                    "по правилам программы: переносит уверенно распознанные файлы, дубликаты — в «_Дубликаты (можно "
@@ -1083,14 +1084,14 @@ TOOLS = [
     ("read_document", "Полный текст документа из папки дела постранично (offset, max_chars до 100000): для сканов - "
                       "уже распознанный текст из индекса «Поиск по документам», без повторного распознавания. Для "
                       "анализа дела найдите документы (search_files) и читайте их целиком; цитаты из сканов сверяйте "
-                      "с оригиналом.", _s({"path": S, "offset": I, "max_chars": I}, ["path"]), t_read_document, True),
+                      "с оригиналом.", _s(dict(CASE, path=S, offset=I, max_chars=I), ["path"]), t_read_document, True),
     ("document_outline", "Оглавление документа из папки дела: части судебного акта (РЕШЕНИЕ, УСТАНОВИЛ, РЕШИЛ), главы "
                          "и статьи, пункты договора, заголовки, страницы - с id, страницами, размером и началом текста "
                          "раздела. Для длинных документов (тома дела, заключения, кодексы): сначала оглавление, затем "
                          "read_section нужных разделов. max_level 1-3.",
-     _s({"path": S, "max_level": I}, ["path"]), t_document_outline, True),
+     _s(dict(CASE, path=S, max_level=I), ["path"]), t_document_outline, True),
     ("read_section", "Текст раздела документа по id из document_outline (вместе с подразделами), постранично "
-                     "(offset, max_chars).", _s({"path": S, "section": S, "offset": I, "max_chars": I},
+                     "(offset, max_chars).", _s(dict(CASE, path=S, section=S, offset=I, max_chars=I),
                                                 ["path", "section"]), t_read_section, True),
     ("list_gas_appeals", "Обращения, поданные через ГАС «Правосудие» (номер, суд, дело, вид, статус).",
      _s({"query": S, "status": S, "limit": I}), t_list_gas_appeals, True),
@@ -1201,7 +1202,7 @@ TOOLS = [
      _s({"url": S, "client": S, "status": S}, ["url"]), t_add_case, False),
     ("update_case", "Изменить поля карточки дела: fields — объект {поле: значение}; поля: client (доверитель), opponent "
                     "(ответчик), status, state (В производстве, Приостановлено, Рассмотрено, Обжалуется, Завершено, Архив), "
-                    "instance, category, parties, notes, folder, next_hearing (ДД.ММ.ГГГГ ЧЧ:ММ), url, uid, number, judge, "
+                    "instance, category, parties, notes, next_hearing (ДД.ММ.ГГГГ ЧЧ:ММ), url, uid, number, judge, "
                     "monitored. Изменение записывается в журнал дела; отмена — undo_changes.",
      {"type": "object", "properties": dict(CASE, fields={"type": "object"}), "required": ["fields"]}, t_update_case, False),
     ("set_case_groups", "Добавить дело в группы дел или убрать из групп (группа создаётся при необходимости); "
