@@ -322,6 +322,20 @@ class SettingsTab(QWidget):
         hint.setWordWrap(True)
         f11.addRow("", hint)
         self._pages["sync"].addWidget(g11)
+
+        # Personal LAN is an independent, manually opened read-only connector.
+        # It never inherits legacy iPhone/OneDrive/web credentials.
+        lan_group = QGroupBox("Локальное подключение телефона (только чтение)")
+        lan_layout = QVBoxLayout(lan_group)
+        self.b_personal_lan = QPushButton("Открыть локальное подключение телефона…")
+        self.b_personal_lan.clicked.connect(self.open_personal_lan)
+        lan_layout.addWidget(self.b_personal_lan)
+        lan_hint = QLabel("Отдельное окно: выберите локальный реестр и разрешите доступ своему телефону. "
+                          "До двух часов, только частная сеть, без автоматического запуска. "
+                          "Это не старый QR для OneDrive/iPhone.")
+        lan_hint.setWordWrap(True)
+        lan_layout.addWidget(lan_hint)
+        self._pages["sync"].addWidget(lan_group)
         self.svc.synced.connect(lambda _r: self._sync_state())
         self._sync_state()
 
@@ -801,6 +815,14 @@ class SettingsTab(QWidget):
                                 f"получено с других компьютеров: {r['applied']}.")
         self._sync_state()
         self.svc.sync_now()
+
+    def open_personal_lan(self):
+        try:
+            from .ui_personal_lan import open_window
+            open_window()
+        except Exception:
+            QMessageBox.warning(self, "Локальное подключение телефона",
+                                "Не удалось открыть отдельное окно локального подключения.")
 
     def sync_phone(self):
         """Код подключения приложения для iPhone (QR-код и текст)."""
