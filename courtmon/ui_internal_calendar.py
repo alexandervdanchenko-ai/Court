@@ -766,10 +766,11 @@ class InternalCalendarView(QWidget):
         info.setPlainText("\n".join(x for x in (_label(item),item.location,item.notes) if x))
         layout.addWidget(info)
         if self._board_directory:
-            from .commercial_board_directory_ui import board_directory_candidate, MSK
-            if board_directory_candidate(item,datetime.now(MSK)):
-                board=QPushButton("Открыть список табло суда")
-                board.setToolTip("Официальный список залов; выберите свой зал. Очередь не рассчитывается.")
+            from .commercial_board_directory_ui import board_directory_action, MSK
+            action=board_directory_action(item,datetime.now(MSK))
+            if action is not None:
+                board=QPushButton(action[0])
+                board.setToolTip(action[1])
                 board.clicked.connect(lambda:self.boardDirectoryRequested.emit(item))
                 layout.addWidget(board)
         close=QPushButton("Закрыть");close.clicked.connect(d.accept);layout.addWidget(close)

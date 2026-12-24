@@ -52,6 +52,15 @@ def board_directory_candidate(item,now):
     """Preliminary visibility only. Actual click always revalidates current source."""
     return _item_key(item,now) is not None
 
+def board_directory_action(item,now):
+    """Label only; actual paid click revalidates the current source again."""
+    if not board_directory_candidate(item,now):return None
+    from .commercial_board_pinned_directory import pinned_hall_url
+    if pinned_hall_url(item.source_room,now,expected_rooms=ROOMS):
+        return ("Открыть табло зала", "Официальное табло выбранного зала; при недоступности ссылки откроется список залов. Очередь не рассчитывается.")
+    return ("Открыть список табло суда", "Официальный список залов; выберите свой зал. Очередь не рассчитывается.")
+
+
 def _card_valid(url):
     if not isinstance(url,str) or not url.isascii() or any(ord(c)<=32 or ord(c)==127 for c in url):
         return False
@@ -83,6 +92,7 @@ def confirmed_board_directory_link(item,case,now):
             "open",local.date().isoformat(),local.strftime("%H:%M"),
             item.source_proceeding_id,item.source_court,item.source_room):
             return None
-        return INDEX_URL
+        from .commercial_board_pinned_directory import pinned_hall_url
+        return pinned_hall_url(item.source_room,now,expected_rooms=ROOMS) or INDEX_URL
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError):
         return None

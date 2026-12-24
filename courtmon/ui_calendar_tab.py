@@ -34,10 +34,14 @@ def exact_case_id(db,ref,identity):
 
 def _open_official_board_directory(url):
     from .live_board_directory import INDEX_URL
-    if url!=INDEX_URL:return False
+    if url!=INDEX_URL:
+        from .commercial_board_directory_ui import ROOMS, MSK
+        from .commercial_board_pinned_directory import validated_pinned_directory
+        if url not in validated_pinned_directory(datetime.now(MSK),expected_rooms=ROOMS).values():
+            return False
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
-    return QDesktopServices.openUrl(QUrl(INDEX_URL))
+    return QDesktopServices.openUrl(QUrl.fromEncoded(url.encode("ascii"),QUrl.ParsingMode.StrictMode))
 
 
 class CalendarTab(QWidget):
