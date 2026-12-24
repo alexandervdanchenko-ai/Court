@@ -105,6 +105,44 @@ class SyntheticCommercialBuildTests(unittest.TestCase):
         self.assertTrue(any("MyTrustedManifest" in a for a in inn))
         self.assertEqual("installer\\CourtMonitor.iss", inn[-1])
 
+    def test_package_only_signer_command_omits_raw_exe(self):
+        args = ("fixture-private.tmp","fixture-license-public.pem","internal.exe",
+                "package.zip","0.69.3",65185,"manifest.json")
+        legacy = b.sign_manifest_args(*args)
+        self.assertIn("--exe",legacy)
+        self.assertIn("--exe-url",legacy)
+        self.assertNotIn("--package-only",legacy)
+        package_only = b.sign_manifest_args(*args,package_only=True)
+        self.assertIn("--package-only",package_only)
+        self.assertNotIn("--exe",package_only)
+        self.assertNotIn("--exe-url",package_only)
+        self.assertNotIn("internal.exe",package_only)
+        self.assertEqual(package_only[package_only.index("--package")+1],"package.zip")
+        self.assertEqual(package_only[package_only.index("--manifest-url")+1],b.MANIFEST_URL)
+        with self.assertRaises(ValueError):
+            b.sign_manifest_args(*args,package_only=1)
+
+    def test_compiled_exe_matches_signed_inner_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp)/"internal.exe"
+            path.write_bytes(b"MZfixture")
+            manifest = {"exe":path.name,"files":{path.name:[path.stat().st_size,b.sha_file(path)]}}
+            b.verify_built_exe(path,manifest)
+            with self.assertRaises(ValueError):
+                b.verify_built_exe(path,{**manifest,"exe":"other.exe"})
+            path.write_bytes(b"MZchanged")
+            with self.assertRaises(ValueError):
+                b.verify_built_exe(path,manifest)
+
+    def test_explicit_compiler_package_only_flag_forwarded(self):
+        argv = ["--source-root","source","--build-root","build",
+                "--vcvars64","vcvars64.bat","--iscc","ISCC.exe",
+                "--expected-commit","a"*40,"--compile","--build-number","65185"]
+        for flag,expected in (([],False),(["--package-only"],True)):
+            with patch.object(b,"preflight",return_value=({},{})), patch.object(b,"compile_only") as build:
+                self.assertEqual(0,b.main(argv+flag))
+                self.assertIs(build.call_args.kwargs["package_only"],expected)
+
     def test_read_only_default_does_not_compile(self):
         argv = ["--source-root", "source", "--build-root", "build",
                 "--vcvars64", "vcvars64.bat", "--iscc", "ISCC.exe",

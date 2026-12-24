@@ -39,12 +39,18 @@ package retains the existing product identity.
    manifests with the same ephemeral update key. Use fresh verifier processes
    against each build's exact frozen public config. Remove ephemeral private key
    after both signatures; on failure remove it and restart a fresh pair.
-3. Run the new read-only pair validator with actual manifest and archive/EXE files
-   and canonical public keys. It rejects changed key, wrong test origin, reversed
-   builds, stale or invalid signature, altered bytes, wrong size/hash, reused
-   EXE/archive. Test fixture bytes are deliberately not compiled EXEs. The pair
-   contract neither replaces existing per-artifact frozen verification nor
-   proves installation health. Do not claim a native pair until both real builds.
+3. Run the read-only pair validator with actual manifests, archives and
+   canonical public keys. Legacy v1 additionally needs its separately checked
+   EXE evidence; v2 needs no loose EXE and rejects it as separate evidence.
+   For v2, the individual build verifier matches the inspected compiled EXE
+   locally to the authenticated ZIP's inner file manifest before Inno Setup.
+   Both pairs reject changed keys, wrong test origin, reversed builds, stale or
+   invalid signatures, changed bytes, wrong size/hash and reused archives.
+   v1 also rejects reused EXE evidence. Mixed v1/v2 pairs are deliberately
+   rejected until the base client's v2 parser capability is independently proven.
+   Test fixture bytes are deliberately not compiled EXEs. The pair contract
+   neither replaces individual frozen verification nor proves installation
+   health. Do not claim a native pair until both real builds.
 4. Only in a proven disposable Windows guest, use the existing
    commercial_ci_check.py workflow with the expected two VIDs and exact VM marker,
    offline test-only public config. Verify clean install, one Start-menu link,
@@ -59,3 +65,12 @@ package retains the existing product identity.
 
 Existing native acceptance harness contract tests passed 28/28 against the
 reviewed source without executing the real installer or using a VM marker.
+
+
+For an individual synthetic compiler-only run, the optional
+`synthetic_commercial_build.py --compile --package-only` selects signed v2 and
+records the verified format in its build report (all ordinary preflight
+arguments and build-number requirements still apply). The default remains v1.
+This one-build helper discards its fresh test update key after signing; running
+it twice does **not** create a matching-key pair. No production URL, key, ZIP or
+loose EXE is published by either mode.

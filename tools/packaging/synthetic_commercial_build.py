@@ -384,7 +384,7 @@ def verify_client_pyz(archive):
     return pyz
 
 
-def verify_compiled_archive(exe, package, envelope, license_public, update_public, build_number):
+def verify_compiled_archive(exe, package, envelope, license_public, update_public, build_number, *, package_only=False):
     """Run in FRESH Python after generated config exists. Never execute EXE."""
     from PyInstaller.archive.readers import CArchiveReader
     from cryptography.hazmat.primitives import serialization
@@ -400,7 +400,12 @@ def verify_compiled_archive(exe, package, envelope, license_public, update_publi
     co = verify_client_pyz(archive).extract("courtmon._build")
     verify_constants(co, lp, up, build_number)
     raw = Path(envelope).read_bytes()
-    signed.verify_manifest(raw, up, MANIFEST_URL, 0)
+    payload = signed.verify_manifest(raw, up, MANIFEST_URL, 0)
+    if type(package_only) is not bool:
+        raise ValueError("Invalid expected synthetic manifest mode")
+    expected = signed.PACKAGE_ONLY_FORMAT if package_only else signed.FORMAT
+    if payload["format"] != expected or payload["build"] != build_number:
+        raise ValueError("Wrong synthetic signed manifest format/build")
     independent = Ed25519PrivateKey.generate().public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     for key, url in ((independent, MANIFEST_URL), (up, "https://other.invalid/latest.json")):
@@ -409,7 +414,9 @@ def verify_compiled_archive(exe, package, envelope, license_public, update_publi
         except signed.SignedUpdateError:
             continue
         raise ValueError("Synthetic package crossed trust boundary")
-    verify_archive(package, raw, 0)
+    verified = verify_archive(package, raw, 0)
+    if package_only:
+        verify_built_exe(exe, verified.manifest)
     with zipfile.ZipFile(package) as z:
         verify_client_artifact_names(z.namelist())
     print("Frozen public config, synthetic signature and archive verified")
@@ -449,6 +456,34 @@ def sha_file(path):
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def verify_built_exe(exe, manifest):
+    """Match the locally inspected EXE to its signed ZIP member, not a loose asset."""
+    path = Path(exe)
+    assert_no_reparse(path)
+    name = manifest["exe"]
+    if path.name != name or not path.is_file() or path.is_symlink():
+        raise ValueError("Compiled EXE does not match signed package member")
+    size, digest = manifest["files"][name]
+    if path.stat().st_size != size or sha_file(path) != digest:
+        raise ValueError("Compiled EXE bytes differ from signed package member")
+
+
+def sign_manifest_args(key, license_public, exe, package, version, build, envelope, *, package_only=False):
+    """Build only the offline signer command; never publish an EXE or ZIP."""
+    if type(package_only) is not bool:
+        raise ValueError("Invalid synthetic manifest mode")
+    args = ["tools/packaging/sign_update_manifest.py", "--private-key", str(key),
+            "--license-public-key", str(license_public), "--manifest-url", MANIFEST_URL,
+            "--package", str(package), "--package-url", "https://updates.example.invalid/app.zip",
+            "--version", version, "--build", str(build), "--output", str(envelope),
+            "--notes", "Synthetic offline build; not production"]
+    if package_only:
+        args.append("--package-only")
+    else:
+        args.extend(["--exe", str(exe), "--exe-url", "https://updates.example.invalid/app.exe"])
+    return args
 
 
 def pyinstaller_args(vid):
@@ -514,9 +549,11 @@ def preflight(root, destination, expected_commit, vcvars, iscc, inventory=None, 
 
 
 def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, build_number,
-                 expected_tree=None):
+                 expected_tree=None, *, package_only=False):
     from cryptography.hazmat.primitives import serialization as ser
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    if type(package_only) is not bool:
+        raise ValueError("Invalid synthetic manifest mode")
     if not 1 <= build_number <= 65535:
         raise ValueError("Windows synthetic build number must be 1..65535")
     destination.mkdir()
@@ -607,19 +644,16 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
         with key_path.open("xb") as f:
             created_key = True
             f.write(update_key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
-        run(argv_py + ["tools/packaging/sign_update_manifest.py", "--private-key", str(key_path),
-                       "--license-public-key", str(lp), "--manifest-url", MANIFEST_URL,
-                       "--exe", str(exe), "--exe-url", "https://updates.example.invalid/app.exe",
-                       "--package", str(package), "--package-url", "https://updates.example.invalid/app.zip",
-                       "--version", version, "--build", str(build_number), "--output", str(envelope),
-                       "--notes", "Synthetic offline build; not production"])
+        run(argv_py + sign_manifest_args(key_path, lp, exe, package, version, build_number,
+                                         envelope, package_only=package_only))
     finally:
         if created_key:
             key_path.unlink(missing_ok=True)
     # Fresh-process call fixes generated-module cache hazard without bypassing any signature check.
     verify = ("import sys; from tools.packaging.synthetic_commercial_build import verify_compiled_archive;"
-              "verify_compiled_archive(*sys.argv[1:6],int(sys.argv[6]))")
-    run(argv_py + ["-c", verify, str(exe), str(package), str(envelope), str(lp), str(up), str(build_number)])
+              "verify_compiled_archive(*sys.argv[1:6],int(sys.argv[6]),package_only=(sys.argv[7]=='1'))")
+    run(argv_py + ["-c", verify, str(exe), str(package), str(envelope), str(lp), str(up),
+                   str(build_number), "1" if package_only else "0"])
     run(inno_args(iscc, version, vid, commit), timeout=1800, log="inno.log")
     setup = source / "installer_out" / ("CourtMonitorCommercialSetup-synthetic-" + commit[:8] + ".exe")
     if not setup.is_file():
@@ -635,6 +669,7 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
               "version": version, "build": build_number,
               "source_blobs": count, "setup_sha256": sha_file(setup), "setup_bytes": setup.stat().st_size,
               "package_sha256": sha_file(package), "manifest_sha256": sha_file(envelope),
+              "manifest_format": "courtmon-update/2" if package_only else "courtmon-update/1",
               "dependency_versions": dependencies, "authenticode_directory_present": bool(security.Size),
               "synthetic_only": True, "installed_or_launched": False,
               "native_install_acceptance": False}
@@ -653,6 +688,7 @@ def main(argv=None):
     p.add_argument("--expected-tree", help="Independently verified GitHub root tree SHA")
     p.add_argument("--build-number", type=int)
     p.add_argument("--compile", action="store_true", help="Compile only; never install/launch")
+    p.add_argument("--package-only", action="store_true", help="Use ZIP-only signed manifest v2")
     a = p.parse_args(argv)
     try:
         tree, dependencies = preflight(a.source_root, a.build_root, a.expected_commit, a.vcvars64, a.iscc,
@@ -661,7 +697,7 @@ def main(argv=None):
             if a.build_number is None:
                 raise ValueError("Explicit synthetic build number required")
             compile_only(a.source_root, a.build_root, a.expected_commit, tree, dependencies,
-                         a.vcvars64, a.iscc, a.build_number, a.expected_tree)
+                         a.vcvars64, a.iscc, a.build_number, a.expected_tree, package_only=a.package_only)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as ex:
         # Fixed source/tool errors only; never dump raw secret matches or keys.
         print("BLOCK:", str(ex), file=sys.stderr)
