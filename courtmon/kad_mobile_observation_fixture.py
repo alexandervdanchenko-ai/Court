@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 from . import kad_mobile_public_details as D
+from . import kad
 
 
 class ObservationError(RuntimeError):
@@ -52,6 +53,54 @@ def capture_before(conn, case_id):
         raise ObservationError("Invalid fixture case.")
     row = conn.execute(_SELECT, (case_id,)).fetchone()
     return CaseBefore(*row) if row is not None else None
+
+
+def _ordinary_source_evidence(raw_rows, projected_rows, card_id):
+    """Optional local-only ordinary-card evidence, not a coverage proof.
+
+    Slot binding uses the projected row, not a document/row marker as an
+    official event identity. Shared markers may occur in multiple slots.
+    The input URL validates document identity but is not retained here.
+    """
+    if not any("ordinary_source_rows" in row for row in raw_rows if isinstance(row, dict)):
+        return []
+    evidence = [[] for _ in projected_rows]
+    total = 0
+    for raw in raw_rows:
+        row = D._hearing(raw)
+        if (row is None or not row["proceeding_id"] or not row["court"]
+                or row["incoming_id"] or row["source_event_ids"]):
+            return None
+        try:
+            slot = projected_rows.index(row)
+        except ValueError:
+            return None
+        rows = raw.get("ordinary_source_rows")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 1000:
+            return None
+        total += len(rows)
+        if total > 10000:
+            return None
+        for item in rows:
+            if not isinstance(item, dict):
+                return None
+            iid = item.get("source_instance_id")
+            court = item.get("source_court")
+            marker = item.get("source_row_data_id")
+            doc = item.get("source_document_id")
+            href = item.get("source_document_url")
+            if (not isinstance(iid, str) or iid != row["proceeding_id"]
+                    or not isinstance(court, str) or D._label(court) != row["court"]
+                    or not isinstance(marker, str) or (marker and not D._safe_id(marker))
+                    or not isinstance(doc, str) or not isinstance(href, str)
+                    or item.get("source_event_id", "") != "" or item.get("incoming_id", "") != ""):
+                return None
+            if (doc or href) and (not doc or not href or kad.source_document_id(href, card_id) != doc):
+                return None
+            evidence[slot].append({"source_instance_id": iid, "source_court": row["court"],
+                                   "source_row_data_id": marker, "source_document_id": doc,
+                                   "source_event_id": ""})
+    return [{"hearing_index": i, "rows": rows} for i, rows in enumerate(evidence)]
 
 
 def _new_envelope(before, observation):
@@ -106,12 +155,20 @@ def _new_envelope(before, observation):
     if projected is None or not projected["participants_complete"] or not projected["hearings_complete"]:
         return None
 
+    evidence = _ordinary_source_evidence(candidate["hearings"], projected["hearings"], identity[0])
+    if evidence is None:
+        return None
+
     # Store only fields admitted by the pure draft. No raw HTML, INNs, notes,
     # client flags, paths, credentials, or arbitrary unknown input keys.
     roles = {value: key for key, value in D._ROLES.items()}
     candidate["participants"] = [{"role": roles[p["role"]], "name": p["name"]}
                                   for p in projected["participants"]]
     candidate["hearings"] = [{**h, "observed": True} for h in projected["hearings"]]
+    if evidence:
+        # This optional source evidence is stored atomically with the same
+        # check generation. The mobile projection does not expose it.
+        candidate["ordinary_source_evidence"] = evidence
     data["kad_mobile_public"] = candidate
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")), stamp
 

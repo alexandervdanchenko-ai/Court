@@ -180,3 +180,114 @@ def test_reject_on_disk_and_caller_owned_transaction(db,tmp_path):
         W.commit_verified_fixture(db,before,source())
     assert db.in_transaction
     db.rollback()
+
+
+DOC = "bbbb1111-2222-3333-4444-555566667777"
+DOC_URL = f"https://kad.arbitr.ru/Kad/PdfDocument/{CID}/{DOC}/act.pdf"
+
+
+def ordinary_slot(**kw):
+    base = source()["hearings"][0].copy()
+    base["source_event_ids"] = []
+    base["ordinary_source_rows"] = [{"source_instance_id": "inst-a",
+        "source_court": "Арбитражный суд", "source_row_data_id": "raw-document-marker",
+        "source_document_id": DOC, "source_document_url": DOC_URL + "?example=PRIVATE_QUERY",
+        "source_event_id": "", "private": "PRIVATE_NOTE"}]
+    base.update(kw)
+    return base
+
+
+def test_ordinary_row_document_evidence_atomic_and_not_public_event(db):
+    first = ordinary_slot()
+    second = ordinary_slot(hearing_date="2026-12-26", hearing_time="12:30")
+    before = W.capture_before(db,1)
+    assert W.commit_verified_fixture(db,before,source(hearings=[first,second])) == "committed"
+    after = W.capture_before(db,1)
+    obj = json.loads(after.site_snapshot)["kad_mobile_public"]
+    assert obj["observation_id"] == "check-run-1"
+    assert after.last_ok == STAMP
+    evidence = obj["ordinary_source_evidence"]
+    assert [s["hearing_index"] for s in evidence] == [0,1]
+    expected = {"source_instance_id":"inst-a","source_court":"Арбитражный суд",
+                "source_row_data_id":"raw-document-marker","source_document_id":DOC,
+                "source_event_id":""}
+    assert [s["rows"] for s in evidence] == [[expected],[expected]]
+    assert "PRIVATE" not in str(obj)
+    result = projection(db)
+    assert len(result["hearings"]) == 2 and result["hearings_complete"]
+    assert all(not h["source_event_ids"] for h in result["hearings"])
+    assert "ordinary_source_evidence" not in str(result) and DOC not in str(result)
+
+
+def test_same_slot_evidence_retains_distinct_source_rows(db):
+    first = ordinary_slot()
+    second = ordinary_slot()
+    second["ordinary_source_rows"][0]["source_row_data_id"] = "another-marker"
+    before = W.capture_before(db,1)
+    assert W.commit_verified_fixture(db,before,source(hearings=[first,second])) == "committed"
+    obj = json.loads(W.capture_before(db,1).site_snapshot)["kad_mobile_public"]
+    assert len(obj["hearings"]) == 1
+    assert [r["source_row_data_id"] for r in obj["ordinary_source_evidence"][0]["rows"]] == [
+        "raw-document-marker","another-marker"]
+
+
+@pytest.mark.parametrize(("key","value"), [
+    ("source_instance_id","wrong-instance"), ("source_court","Wrong court"),
+    ("source_document_id","cccc1111-2222-3333-4444-555566667777"),
+    ("source_document_url",DOC_URL.replace(CID,DOC)),
+    ("source_document_url",DOC_URL.replace("kad.arbitr.ru","foreign.invalid")),
+    ("source_document_url",""), ("source_row_data_id","bad row"),
+    ("source_event_id","raw-document-marker"), ("incoming_id","invented"),
+])
+def test_bad_ordinary_provenance_rejected_without_new_stamp(db,key,value):
+    before = W.capture_before(db,1)
+    h = ordinary_slot()
+    h["ordinary_source_rows"][0][key] = value
+    assert W.commit_verified_fixture(db,before,source(hearings=[h])) == "rejected"
+    assert W.capture_before(db,1) == before
+
+
+def test_ordinary_evidence_never_substitutes_for_coverage_or_real_event(db):
+    before = W.capture_before(db,1)
+    h = ordinary_slot()
+    assert W.commit_verified_fixture(db,before,source(hearings=[h],party_coverage_verified=False)) == "rejected"
+    assert W.commit_verified_fixture(db,before,source(hearings=[h],scope_coverage_verified=False)) == "rejected"
+    h["source_event_ids"] = ["raw-document-marker"]
+    assert W.commit_verified_fixture(db,before,source(hearings=[h])) == "rejected"
+    h["source_event_ids"]=[]
+    h["incoming_id"]="unproven"
+    assert W.commit_verified_fixture(db,before,source(hearings=[h])) == "rejected"
+    assert W.capture_before(db,1) == before
+
+
+def test_missing_document_and_row_marker_stay_explicitly_unknown(db):
+    before = W.capture_before(db,1)
+    h = ordinary_slot()
+    evidence = h["ordinary_source_rows"][0]
+    evidence.update(source_row_data_id="", source_document_id="", source_document_url="")
+    assert W.commit_verified_fixture(db,before,source(hearings=[h])) == "committed"
+    stored = json.loads(W.capture_before(db,1).site_snapshot)["kad_mobile_public"]
+    row = stored["ordinary_source_evidence"][0]["rows"][0]
+    assert not row["source_row_data_id"] and not row["source_document_id"] and not row["source_event_id"]
+
+
+def test_ordinary_evidence_previous_generation_retained_on_same_minute_failure(db):
+    before = W.capture_before(db,1)
+    assert W.commit_verified_fixture(db,before,source(hearings=[ordinary_slot()])) == "committed"
+    current = W.capture_before(db,1)
+    assert W.commit_failure_fixture(db,current,checked_at=STAMP,status="partial") == "committed"
+    assert W.capture_before(db,1).site_snapshot == current.site_snapshot
+    assert projection(db) is None
+
+
+def test_mixed_missing_evidence_and_transaction_failure_preserve_previous(db):
+    before = W.capture_before(db,1)
+    h = ordinary_slot()
+    missing = ordinary_slot(hearing_date="2026-12-26")
+    del missing["ordinary_source_rows"]
+    assert W.commit_verified_fixture(db,before,source(hearings=[h,missing])) == "rejected"
+    assert W.capture_before(db,1) == before
+    db.execute("CREATE TRIGGER reject_source BEFORE UPDATE ON cases BEGIN SELECT RAISE(ABORT,'test'); END")
+    with pytest.raises(W.ObservationError):
+        W.commit_verified_fixture(db,before,source(hearings=[h]))
+    assert W.capture_before(db,1) == before and not db.in_transaction
