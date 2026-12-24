@@ -1108,22 +1108,31 @@ def letter_docx(text, path):
 
 SEND_JS = r"""(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const btn = Array.from(document.querySelectorAll('button')).find(b => !b.closest('.modal') && /^\s*Отправить\s*$/.test(b.textContent));
-  if (!btn) return {ok: false, error: 'на странице нет кнопки «Отправить»'};
+  const form = () => location.origin === 'https://ej.sudrf.ru' && location.pathname === '/letters/' &&
+    !!document.getElementById('subject') && !!(document.getElementById('text') || {}).value;
+  const uncertain = () => ({ok:false, uncertain:true,
+    error:'\u041e\u0442\u043f\u0440\u0430\u0432\u043a\u0430 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u044e \u043e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u0439; \u043d\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0439\u0442\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u0443 \u0434\u043e \u0441\u0432\u0435\u0440\u043a\u0438.'});
+  if (!form()) return {ok:false, uncertain:false, error:'\u041e\u0444\u0438\u0446\u0438\u0430\u043b\u044c\u043d\u0430\u044f \u0437\u0430\u043f\u043e\u043b\u043d\u0435\u043d\u043d\u0430\u044f \u0444\u043e\u0440\u043c\u0430 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0430.'};
+  const buttons = Array.from(document.querySelectorAll('button')).filter(b =>
+    !b.closest('.modal') && /^\s*\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c\s*$/.test(b.textContent) &&
+    !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getClientRects().length);
+  if (buttons.length !== 1 || !form())
+    return {ok:false, uncertain:false, error:'\u041a\u043d\u043e\u043f\u043a\u0430 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u0438 \u043d\u0435 \u043e\u0434\u043d\u043e\u0437\u043d\u0430\u0447\u043d\u0430; \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u043e.'};
   const before = location.href;
-  btn.click();
-  for (let i = 0; i < 120; i++) {
+  buttons[0].click();
+  for (let i=0; i<120; i++) {
     await sleep(500);
+    // A redirect, missing form, error, or generic notification is not a
+    // receipt bound to this submission. No new submit is attempted.
+    if (location.href !== before || !form()) return uncertain();
     const errs = Array.from(document.querySelectorAll('.has-error .help-block, .alert-danger, .text-danger'))
       .map(e => e.innerText.trim()).filter(Boolean);
-    if (errs.length) return {ok: false, error: errs.join('; ').slice(0, 400)};
-    const note = (document.getElementById('notification-container') || {}).innerText || '';
-    const ok = Array.from(document.querySelectorAll('.alert-success, .modal-body')).map(e => e.innerText.trim()).join(' ');
-    if (location.href !== before || /успешно|отправлено|зарегистрирован|принято/i.test(note + ' ' + ok))
-      return {ok: true, message: (note || ok).trim().slice(0, 400), url: location.href};
-    if (!document.getElementById('subject')) return {ok: true, message: '', url: location.href};
+    if (errs.length) return uncertain();
+    const note=(document.getElementById('notification-container') || {}).innerText || '';
+    const msg=Array.from(document.querySelectorAll('.alert-success, .modal-body')).map(e=>e.innerText.trim()).join(' ');
+    if ((note+' '+msg).trim()) return uncertain();
   }
-  return {ok: false, error: 'сайт не подтвердил отправку за минуту — проверьте раздел «Обращения»'};
+  return uncertain();
 })()"""
 
 
@@ -1134,13 +1143,18 @@ def send_letter(db):
     if not ch.running():
         raise RuntimeError("Окно ГАС «Правосудие» закрыто — заполните форму заново.")
     with _hold(ch, "подача обращения в ГАС «Правосудие»"), ch.tab(LETTERS_URL) as t:
-        if not t.eval("!!document.getElementById('subject') && !!document.getElementById('text').value"):
+        if not t.eval("location.origin === 'https://ej.sudrf.ru' && location.pathname === '/letters/' && "
+                      "!!document.getElementById('subject') && !!(document.getElementById('text') || {}).value"):
             raise RuntimeError("Заполненная форма обращения не найдена — заполните её заново.")
-        res = t.eval(SEND_JS, timeout=90) or {}
-        if not res.get("ok"):
-            snapshot(t, "обращение 59-ФЗ — отправка не подтверждена")
-            raise RuntimeError(res.get("error") or "отправка не подтверждена сайтом")
-        return res
+        try:
+            res = t.eval(SEND_JS, timeout=90)
+        except Exception as ex:
+            raise RuntimeError("\u041e\u0442\u043f\u0440\u0430\u0432\u043a\u0430 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u044e \u043e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u0439; \u043d\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0439\u0442\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u0443 \u0434\u043e \u0441\u0432\u0435\u0440\u043a\u0438.") from ex
+        if isinstance(res, dict) and res.get("ok") is False and res.get("uncertain") is False:
+            raise RuntimeError(res.get("error") or "\u0424\u043e\u0440\u043c\u0430 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u0438 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0430.")
+        # No verified operation-bound receipt fixture currently exists.
+        # Even a driver-provided generic ok=True cannot confirm registration.
+        raise RuntimeError("\u041e\u0442\u043f\u0440\u0430\u0432\u043a\u0430 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u044e \u043e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u0439; \u043d\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0439\u0442\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u0443 \u0434\u043e \u0441\u0432\u0435\u0440\u043a\u0438.")
 
 
 LETTER_EXT = {".pdf", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".odt", ".jpg", ".jpeg", ".png"}
