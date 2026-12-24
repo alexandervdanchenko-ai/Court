@@ -189,11 +189,14 @@ def _apply_events(db, c, card, first_load):
         db.update_case_fields(cid, judge=card.judge)
         if not first_load and "judge" in keys and c["judge"]:
             out.append((M.KIND_JUDGE, f"Судья: {c['judge']} -> {card.judge}"))
-    pt = _parties_text(card)
-    if pt and pt != (c["parties"] or ""):
-        db.update_case_fields(cid, parties=pt)
-        if not first_load and c["parties"]:
-            out.append((M.KIND_PARTIES, f"Участники дела изменились: {pt}"))
+    from . import arb_participants
+    fresh = db.case(cid)
+    if fresh is not None and fresh["parties"] == c["parties"] and fresh["site_snapshot"] == c["site_snapshot"]:
+        fields = arb_participants.proposed_fields(card, fresh)
+        if fields:
+            db.update_case_fields(cid, **fields)
+            if not first_load and fresh["parties"]:
+                out.append((M.KIND_PARTIES, "\u0421\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043e\u0431 \u0443\u0447\u0430\u0441\u0442\u043d\u0438\u043a\u0430\u0445 \u0434\u0435\u043b\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u044b"))
     return out
 
 
@@ -308,7 +311,7 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
     # обновляем список ИНН для «сторожа по ответчикам»
-    _collect_respondent_inns(db, card)
+    # Published INNs are local card data, not authorization for new searches.
     return [f"{k}: {t}" for k, t in changes]
 
 
