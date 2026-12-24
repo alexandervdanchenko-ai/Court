@@ -1,32 +1,28 @@
-"""Правообладатель и разработчик программы: единый источник для окна «О программе», фирменной полосы,
-свойств файла CourtMonitor.exe, установщика, Telegram-бота, веб-версии и выгрузок в Excel.
+"""Legal attribution for settings and distributable product copyright metadata.
 
-Программа распространяется под именем разработчика: где бы ни оказалась копия, по ней видно, чья это разработка
-и как связаться для приобретения или поддержки."""
+Official support and cooperation contacts are intentionally not invented or embedded.
+"""
 
 AUTHOR = "Александр Васильевич Данченко"
 AUTHOR_SHORT = "А.В. Данченко"
 COMPANY = "Агентство «Данченко и Партнеры»"
-PHONE = "+7 930 088-69-11"
-EMAIL = "adanchenko.lawyer@gmail.com"
 YEAR = "2026"
-PRODUCT = "CourtMonitor - Мониторинг судебных дел"
+BRAND_TITLE = "Судебный мониторинг – календарь юриста"
+PRODUCT = f"CourtMonitor - {BRAND_TITLE}"
 
 CREDIT = f"Разработка: {AUTHOR_SHORT}, {COMPANY}"
 COPYRIGHT = f"© {YEAR} {AUTHOR}, {COMPANY}. Все права защищены."
-CONTACTS = f"{PHONE} · {EMAIL}"
+SUPPORT_NOTICE = "Официальный адрес технической поддержки пока не опубликован."
+COOPERATION_NOTICE = "Официальный адрес для сотрудничества пока не опубликован."
 
 
 def about_html(version="", link_color=""):
-    """Текст окна «О программе» (Qt rich text); link_color - цвет ссылки под оформление."""
+    """Legal information for Settings; retain link_color for source compatibility."""
     ver = f"Версия {version}<br>" if version else ""
-    lc = f" style='color:{link_color}'" if link_color else ""
-    return (f"<p style='font-size:15px'><b>Мониторинг судебных дел</b> (CourtMonitor)</p>"
+    return (f"<p style='font-size:15px'><b>{BRAND_TITLE}</b> (CourtMonitor)</p>"
             f"<p>{ver}Программа для юристов: реестр судебных дел, автоматическая проверка сайтов судов, "
             "судебные акты в папках дел, заседания, сроки и уведомления в Telegram.</p>"
             f"<p><b>Разработчик и правообладатель</b><br>{AUTHOR}<br>{COMPANY}</p>"
-            f"<p><b>Приобретение, подключение и поддержка</b><br>Телефон: {PHONE}<br>"
-            f"Почта: <a href='mailto:{EMAIL}'{lc}>{EMAIL}</a></p>"
             f"<p style='font-size:12px'>{COPYRIGHT}<br>Копирование, распространение и изменение программы "
             "без письменного согласия правообладателя не допускаются.</p>")
 
@@ -37,10 +33,10 @@ def version_info(version, build=0):
     parts = [int(x) for x in (version.split(".") + ["0", "0", "0"])[:3]] + [int(build or 0)]
     t = tuple(parts)
     fields = {
-        "CompanyName": COMPANY, "FileDescription": "Мониторинг судебных дел", "FileVersion": version,
+        "CompanyName": COMPANY, "FileDescription": BRAND_TITLE, "FileVersion": version,
         "InternalName": "CourtMonitor", "LegalCopyright": COPYRIGHT, "OriginalFilename": "CourtMonitor.exe",
         "ProductName": PRODUCT, "ProductVersion": version,
-        "Comments": f"Разработчик: {AUTHOR}. Связь: {PHONE}, {EMAIL}",
+        "Comments": BRAND_TITLE,
     }
     strings = ",\n".join(f"            StringStruct({k!r}, {v!r})" for k, v in fields.items())
     return f"""# UTF-8

@@ -51,12 +51,12 @@ def _post(base, action, data=None):
     return json.loads(r.read())
 
 
-def test_demo_page_has_mark_and_order_button(demo):
+def test_demo_page_has_mark_and_contact_notice(demo):
     page = _get(demo["base"], "/")
     assert "Пример" in page                       # пометка демонстрационных данных
     assert webdemo.MARK in page
-    assert webdemo.DEMO_ORDER_CONTACT in page     # плейсхолдер контакта для заказа
-    assert "Заказать у разработчика" in page
+    assert webdemo.DEMO_CONTACT_NOTICE in page   # only an inactive notice
+    assert "Заказать у разработчика" not in page and "mailto:" not in page
     assert "demobar" in page
 
 

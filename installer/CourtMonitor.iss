@@ -41,13 +41,11 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher=Агентство «Данченко и Партнеры»
 AppCopyright=© 2026 Александр Васильевич Данченко, Агентство «Данченко и Партнеры». Все права защищены.
-AppContact=adanchenko.lawyer@gmail.com
-AppSupportPhone=+7 930 088-69-11
-AppComments=Разработчик: Александр Васильевич Данченко
+AppComments=Судебный мониторинг – календарь юриста
 VersionInfoCompany=Агентство «Данченко и Партнеры»
 VersionInfoCopyright=© 2026 Александр Васильевич Данченко, Агентство «Данченко и Партнеры»
-VersionInfoDescription=Установка программы «Мониторинг судебных дел»
-VersionInfoProductName=CourtMonitor - Мониторинг судебных дел
+VersionInfoDescription=Установка программы «Судебный мониторинг – календарь юриста»
+VersionInfoProductName=CourtMonitor - Судебный мониторинг – календарь юриста
 ; только папка пользователя: без прав администратора и без выбора папки (прежняя установка в
 ; %LOCALAPPDATA%\Programs\CourtMonitor не используется повторно - UsePreviousAppDir=no)
 DefaultDirName={localappdata}\CourtMonitor

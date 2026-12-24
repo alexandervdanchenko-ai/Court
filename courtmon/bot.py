@@ -90,8 +90,8 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 и будет получать уведомления об изменениях по ним.
 В группе: владелец отправляет /allowgroup, после чего бот доступен всем участникам группы; /denygroup — отозвать.
 В группе команды пишутся с кнопками меню или так: /find@бот текст."""
-from .author import CREDIT as _CREDIT
-HELP += f"\n\n<i>Программа «Мониторинг судебных дел» (CourtMonitor). {_CREDIT}.</i>"
+from .author import BRAND_TITLE as _BRAND_TITLE
+HELP += f"\n\n<i>{_BRAND_TITLE} (CourtMonitor).</i>"
 
 SEARCH_CRITERIA = [
     ("name", "Фамилия / наименование"),

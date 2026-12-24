@@ -641,7 +641,7 @@ class SettingsTab(QWidget):
         self.auto_update = QCheckBox("Проверять новые версии автоматически (при запуске и каждый час)")
         self.auto_update.setChecked(setting(db, "auto_update") == "1")
         f4.addRow("", self.auto_update)
-        self.auto_install = QCheckBox("Устанавливать обновления автоматически и сразу перезапускать программу")
+        self.auto_install = QCheckBox("Устанавливать обновления автоматически и перезапускать после завершения работы")
         self.auto_install.setChecked(setting(db, "auto_install") == "1")
         f4.addRow("", self.auto_install)
         self.gh_token = QLineEdit(db.get_setting("gh_token", "")); self.gh_token.setEchoMode(QLineEdit.Password)
@@ -651,7 +651,8 @@ class SettingsTab(QWidget):
         f4.addRow("", ub)
         self._pages["look"].addWidget(g4)
 
-        info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
+        from . import author
+        info = QLabel(f"<b>{author.BRAND_TITLE}</b>, версия {__version__}<br>"
                       f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {cases_root()}<br>"
                       "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
         info.setTextFormat(Qt.RichText); info.setWordWrap(True)
@@ -666,6 +667,8 @@ class SettingsTab(QWidget):
         ob = QPushButton("Открыть рабочую папку")
         ob.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
         self._pages["look"].addWidget(ob, alignment=Qt.AlignLeft)
+
+        self._build_support_page()
 
         # --- подвкладки «Блоки функций», «Уведомления» (по типам), «Лицензия» ---
         self._build_blocks_page()
@@ -738,14 +741,34 @@ class SettingsTab(QWidget):
         self.license_panel = LicensePanel(self.db)
         v.addWidget(self.license_panel)
         self._pages["license"].addWidget(g)
-        from . import __version__, author
-        g2 = QGroupBox("Разработчик и правообладатель"); v2 = QVBoxLayout(g2)
-        from . import theme as _th
-        lab = QLabel(author.about_html(__version__, _th.color("accentText", "")))
-        lab.setWordWrap(True); lab.setOpenExternalLinks(True)
-        lab.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        v2.addWidget(lab)
-        self._pages["license"].addWidget(g2)
+    def _build_support_page(self):
+        from . import author
+        contacts = QGroupBox("Поддержка и сотрудничество")
+        form = QFormLayout(contacts)
+        for label, notice in (("Техническая поддержка:", author.SUPPORT_NOTICE),
+                              ("Сотрудничество:", author.COOPERATION_NOTICE)):
+            value = QLabel(notice)
+            value.setTextFormat(Qt.PlainText); value.setWordWrap(True)
+            form.addRow(label, value)
+        self._pages["look"].addWidget(contacts)
+
+        offers = QGroupBox("Информация и предложения")
+        layout = QVBoxLayout(offers)
+        notice = QLabel("Здесь будет информация о компании и предложения. Сейчас предложений нет.")
+        notice.setTextFormat(Qt.PlainText); notice.setWordWrap(True)
+        layout.addWidget(notice)
+        self._pages["look"].addWidget(offers)
+
+        legal = QGroupBox("Разработчик и правообладатель")
+        about = QVBoxLayout(legal)
+        label = QLabel(author.about_html(__version__))
+        label.setWordWrap(True); label.setOpenExternalLinks(False)
+        about.addWidget(label)
+        self._pages["look"].addWidget(legal)
+
+    def show_support_page(self):
+        index = next(i for i, (key, _title) in enumerate(SETTINGS_PAGES) if key == "look")
+        self.subtabs.setCurrentIndex(index)
 
     def refresh(self):
         self.refresh_users()

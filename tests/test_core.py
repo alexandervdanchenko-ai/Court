@@ -302,14 +302,19 @@ def test_transfer_by_jurisdiction_state(db):
     assert any("частной жалобой" in x for x in out)
 
 
-def test_author_everywhere():
-    """Программа подписана разработчиком: окно «О программе», бот, веб-версия, свойства .exe."""
+def test_branding_and_contact_privacy():
+    """Legal attribution stays available in Settings, unused private contacts are not shipped."""
     from courtmon import author, bot, webdemo
     from courtmon.web_ui import PAGE
     html = author.about_html("1.2.3")
-    assert author.AUTHOR in html and author.PHONE in html and author.EMAIL in html and "1.2.3" in html
-    assert author.CREDIT in bot.HELP
-    assert "{{CREDIT}}" in PAGE and "{{CREDIT}}" not in webdemo.demo_page()
-    assert author.EMAIL in webdemo.DEMO_ORDER_CONTACT
+    assert author.AUTHOR in html and author.COMPANY in html and "1.2.3" in html
+    assert author.BRAND_TITLE in html and "mailto:" not in html and "tel:" not in html
+    assert not any(hasattr(author, key) for key in ("PHONE", "EMAIL", "CONTACTS"))
+    assert author.BRAND_TITLE in bot.HELP and author.CREDIT not in bot.HELP
+    page = webdemo.demo_page()
+    assert "{{CREDIT}}" in PAGE and "{{CREDIT}}" not in page
+    assert webdemo.DEMO_CONTACT_NOTICE in page and "mailto:" not in page
+    assert author.CREDIT not in page
     vi = author.version_info("0.59.0", 77)
     assert "(0, 59, 0, 77)" in vi and "LegalCopyright" in vi and author.COMPANY in vi
+    assert author.BRAND_TITLE in vi and "Связь:" not in vi

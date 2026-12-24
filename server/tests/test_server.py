@@ -91,12 +91,12 @@ def test_license_check_after_activate(env):
 def test_diag_sanitized(env):
     client, st, firm_id, key = env
     client.post("/api/activate", json={"key": key, "install_id": "inst-1"})
-    msg = "Ошибка у клиента Иванов И.И., тел +7 930 088-69-11, почта test@example.ru, токен 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+    msg = "Ошибка у клиента Иванов И.И., тел +7 000 123-45-67, почта test@example.ru, токен 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
     r = client.post("/api/diag", json={"install_id": "inst-1", "app_version": "0.54.0", "kind": "error", "message": msg})
     assert r.status_code == 200
     logs = st.diag_logs(firm_id)
     assert logs and "example.ru" not in logs[0]["message"]
-    assert "930 088" not in logs[0]["message"]
+    assert "000 123" not in logs[0]["message"]
     assert "123456:ABCDEFG" not in logs[0]["message"]
 
 

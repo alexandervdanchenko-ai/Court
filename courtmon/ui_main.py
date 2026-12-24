@@ -2116,7 +2116,8 @@ class MainWindow(QMainWindow):
     def __init__(self, db):
         super().__init__()
         self.db = db
-        self.setWindowTitle(f"Мониторинг судебных дел — {__version__}")
+        from .author import BRAND_TITLE
+        self.setWindowTitle(BRAND_TITLE)
         self.svc = Service(db)
         try:                                   # окно ввода одноразового кода Госуслуг при входе на порталы
             from . import ui_otp
@@ -2268,15 +2269,10 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
-        title = QLabel("Мониторинг судебных дел"); title.setObjectName("brandTitle")
+        from .author import BRAND_TITLE
+        title = QLabel(BRAND_TITLE); title.setObjectName("brandTitle")
         title.setProperty("nowrap", True); title.setWordWrap(False)
-        h.addWidget(title)
-        from . import author
-        credit = QPushButton(author.CREDIT); credit.setObjectName("brandAuthor"); credit.setFlat(True)
-        credit.setCursor(Qt.PointingHandCursor); credit.setFocusPolicy(Qt.TabFocus)
-        credit.setToolTip("О программе: разработчик, контакты для приобретения и поддержки")
-        credit.clicked.connect(self.show_about)
-        h.addWidget(credit); h.addStretch()
+        h.addWidget(title); h.addStretch()
         self._chips = {}
         for key, cls, tip, filt in (("active", "stat", "Показать все дела, кроме архива", "active"),
                                     ("week", "statWarn", "Заседания в ближайшие 7 дней. Показать дела, требующие контроля", "control"),
@@ -2288,20 +2284,14 @@ class MainWindow(QMainWindow):
         return bar
 
     def show_about(self):
-        """Окно «О программе»: версия, разработчик и правообладатель, контакты."""
-        from PySide6.QtWidgets import QDialog, QDialogButtonBox
-        from . import __version__, author, icons
-        dlg = QDialog(self); dlg.setWindowTitle("О программе"); dlg.setMinimumWidth(460)
-        v = QVBoxLayout(dlg); top = QHBoxLayout()
-        logo = QLabel(); pm = icons.logo_pixmap(128); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
-        logo.setAlignment(Qt.AlignTop); top.addWidget(logo)
-        from . import theme
-        text = QLabel(author.about_html(__version__, theme.color("accentText", "")))
-        text.setWordWrap(True); text.setOpenExternalLinks(True)
-        text.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        top.addWidget(text, 1); v.addLayout(top)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok); bb.accepted.connect(dlg.accept); v.addWidget(bb)
-        dlg.exec()
+        """Open support/legal information inside Settings, not a second branded dialog."""
+        tab = self._lazy_tabs.get("settings")
+        if tab is None:
+            return
+        self.tabs.setCurrentWidget(tab)
+        settings = self._lazy_tab("settings")
+        if settings is not None:
+            settings.show_support_page()
 
     def _show_stats(self, active, week, failed):
         if not getattr(self, "_chips", None):
@@ -2350,7 +2340,7 @@ class MainWindow(QMainWindow):
         if prev and prev != __version__:
             msg = f"Программа обновлена: версия {prev} → {__version__}. Что нового — в файле README на GitHub."
             self.statusBar().showMessage(msg, 60_000)
-            QTimer.singleShot(3000, lambda: self._toast("Мониторинг судебных дел обновлён", msg))
+            QTimer.singleShot(3000, lambda: self._toast("Программа обновлена", msg))
 
     def _theme_button(self):
         """Кнопка выбора оформления в правом углу строки состояния."""
@@ -2369,10 +2359,9 @@ class MainWindow(QMainWindow):
         b.setMenu(m)
         self.statusBar().addPermanentWidget(b)
         self._theme_btn = b
-        from . import author
         link = theme.color("muted", "")
         st = f" style='color:{link};text-decoration:none'" if link else ""
-        ab = QLabel(f"<a href='about'{st}>© {author.AUTHOR_SHORT}</a>"); ab.setToolTip("О программе")
+        ab = QLabel(f"<a href='about'{st}>Поддержка</a>"); ab.setToolTip("Открыть информацию в настройках")
         ab.setProperty("nowrap", True); ab.setWordWrap(False)     # перенос строк ломает раскладку строки состояния
         ab.setContentsMargins(4, 0, 8, 0); ab.linkActivated.connect(lambda _=None: self.show_about())
         self.statusBar().addPermanentWidget(ab)
@@ -2398,8 +2387,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QMenu, QSystemTrayIcon
         from . import icons
         self.tray = QSystemTrayIcon(icons.app_icon(), self)
-        from . import author
-        self.tray.setToolTip(f"Мониторинг судебных дел - {author.CREDIT}")
+        from .author import BRAND_TITLE
+        self.tray.setToolTip(BRAND_TITLE)
         m = QMenu()
         m.addAction(icons.icon("open"), "Открыть", self.show_normal)
         m.addAction(icons.icon("refresh"), "Проверить все дела", self.cases_tab.check_all)

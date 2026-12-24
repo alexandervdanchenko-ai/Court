@@ -9,8 +9,7 @@
 журнал изменений, сроки, ГАС «Правосудие», личный кабинет mos-gorsud.ru, зависшие обращения, телефоны судов,
 калькулятор по ст. 236 ТК РФ, поиск по материалам), но на вымышленных данных и без входа по паролю.
 
-У каждого раздела - короткое пояснение, что умеет программа, и кнопка «Заказать у разработчика». Контакт для заказа -
-константа DEMO_ORDER_CONTACT ниже: почта разработчика из courtmon/author.py.
+У каждого раздела - короткое пояснение, что умеет программа. Официальные контакты пока не опубликованы.
 
 Состояние у каждого посетителя своё: демо данные ничего не сохраняют. Любая форма (добавить дело, внести срок,
 изменить карточку, внести получение и т. п.) показывает результат, но ничего не записывает в общие данные - при
@@ -29,8 +28,8 @@ from urllib.parse import parse_qs, urlparse
 
 # ВПИШИТЕ СЮДА СВОЙ КОНТАКТ ДЛЯ ЗАКАЗА (ссылка Telegram, mailto:, адрес сайта и т. п.).
 # Это плейсхолдер - демо само по себе никуда не отправляет заявки, кнопка ведёт по этому адресу.
-from .author import AUTHOR_SHORT as _AUTHOR, COMPANY as _COMPANY, EMAIL as _EMAIL, PHONE as _PHONE
-DEMO_ORDER_CONTACT = f"mailto:{_EMAIL}?subject=CourtMonitor"
+from .author import BRAND_TITLE, COOPERATION_NOTICE
+DEMO_CONTACT_NOTICE = COOPERATION_NOTICE
 
 DEFAULT_PORT = 8777
 MARK = "Пример / демонстрационные данные"
@@ -766,7 +765,7 @@ EXPL = {
 def demo_page():
     """Страница демо: та же веб-версия, но с демо-оформлением, без входа и на вымышленных данных."""
     from .web_ui import PAGE
-    page = PAGE.replace("{{VERSION}}", _ver() + " (демо)").replace("{{CREDIT}}", f"Разработка: {_AUTHOR}, {_COMPANY}")
+    page = PAGE.replace("{{VERSION}}", _ver() + " (демо)").replace("{{CREDIT}}", BRAND_TITLE)
     page = page.replace("<title>Мониторинг судебных дел</title>",
                         "<title>Мониторинг судебных дел - демоверсия</title>")
 
@@ -778,24 +777,23 @@ def demo_page():
 .demonote{background:var(--accent-soft);color:var(--ink);border-radius:12px;padding:11px 14px;font-size:13.5px;line-height:1.4}
 .demonote b{color:var(--accent)}
 .demo-order{margin:10px 0 0;text-align:center}
-.demo-order a{display:inline-block;background:var(--accent);color:#fff;border-radius:10px;padding:10px 18px;font-weight:600;font-size:14px}
+.demo-order p{color:var(--muted);font-size:13px;margin:6px 0}
 </style></head>"""
     page = page.replace("</style></head>", demo_css)
 
     bar = ('<div class="demobar"><b>' + MARK + '.</b> Это ознакомительная демоверсия программы. '
            'Данные вымышленные, суды не опрашиваются. '
-           '<a href="' + DEMO_ORDER_CONTACT + '">Заказать у разработчика</a> &nbsp;·&nbsp; '
-           f'Разработчик: {_AUTHOR}, {_COMPANY}, <a href="tel:{_PHONE.replace(" ", "").replace("-", "")}">{_PHONE}</a></div>')
+           + DEMO_CONTACT_NOTICE + '</div>')
     page = page.replace("<body>", "<body>\n" + bar, 1)
     return page
 
 
-# JS демо-режима добавляется в конце страницы (переопределяет вход и добавляет пояснения с кнопкой заказа).
+# JS демо-режима: пояснения без непроверенной внешней контактной ссылки.
 _DEMO_JS = r"""
 /* ------- демо-режим ------- */
-const DEMO_ORDER=%(order)s;
+const DEMO_NOTICE=%(notice)s;
 const DEMO_EXPL=%(expl)s;
-function demoOrder(){return '<div class="demo-order"><a href="'+DEMO_ORDER+'" target="_blank" rel="noopener">Заказать у разработчика</a></div>'}
+function demoOrder(){return '<div class="demo-order"><p>'+DEMO_NOTICE+'</p></div>'}
 function demoInfo(t){var el=document.getElementById("demoinfo");if(!el)return;
   var x=DEMO_EXPL[t]||"";el.innerHTML=(x?'<div class="demonote"><b>Что умеет программа.</b> '+x+'</div>':'')+demoOrder()}
 showLogin=function(){start()};
@@ -805,7 +803,7 @@ var _render=render;render=async function(f){await _render(f);demoInfo(TAB)};
 
 
 def demo_js():
-    return _DEMO_JS % {"order": json.dumps(DEMO_ORDER_CONTACT, ensure_ascii=False),
+    return _DEMO_JS % {"notice": json.dumps(DEMO_CONTACT_NOTICE, ensure_ascii=False),
                        "expl": json.dumps(EXPL, ensure_ascii=False)}
 
 

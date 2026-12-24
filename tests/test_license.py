@@ -244,5 +244,5 @@ def test_enable_disable_reversible_with_backup(db, tmp_path):
 
 # ------------------------------------------------------------- диагностика: обезличивание
 def test_diag_sanitize():
-    t = DIAG.sanitize("Иванов И.И., +7 930 088-69-11, mail@test.ru, 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ0")
-    assert "test.ru" not in t and "930 088" not in t and "123456:ABCDEFG" not in t
+    t = DIAG.sanitize("Иванов И.И., +7 000 123-45-67, mail@test.ru, 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ0")
+    assert "test.ru" not in t and "000 123" not in t and "123456:ABCDEFG" not in t
