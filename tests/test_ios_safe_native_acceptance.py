@@ -16,8 +16,8 @@ spec.loader.exec_module(checker)
 
 def test_locked_source_staging_and_no_unreviewed_files(tmp_path):
     expected=checker.load(MANIFEST)
-    assert expected["source_commit"]=="06baa56644fa4ed6d27f93b007559db7fa976710"
-    assert expected["source_tree"]=="e7f53bc9259b68b7b2fbbebfdc39673e08bc92af"
+    assert expected["source_commit"]=="8f91eb695e8b89a004756f1831ac68d579ebec03"
+    assert expected["source_tree"]=="3094f32ecaac4a68bc88e2b53ddb3ececb976611"
     assert len(expected["files"])==23
     stage=tmp_path/"stage"
     checker.prepare(ROOT,MANIFEST,stage)
