@@ -171,4 +171,118 @@ final class PersonalLanWireTests:XCTestCase {
         XCTAssertEqual(EphemeralLanPublicCardPresentation(record:exact,detailsAllowed:true).hearingTime,"00:00")
     }
 
+    private func evidence(_ plan:EphemeralLanRequestPlan,status:Int=200,body:Data,
+                          url:URL?=nil,redirected:Bool=false,authenticated:Bool=true,
+                          pin:String?=nil,contentType:String="application/json") -> EphemeralLanResponseEvidence {
+        EphemeralLanResponseEvidence(requestID:plan.id,generation:plan.generation,effectiveURL:url ?? plan.url,
+            wasRedirected:redirected,authenticatedPeer:authenticated,peerSPKI:pin ?? plan.pin,
+            status:status,contentType:contentType,body:body)
+    }
+
+    private func pairedFlow(_ f:[String:Any],details:Bool=true) throws -> EphemeralLanRequestFlow {
+        var flow=EphemeralLanRequestFlow()
+        let plan=try flow.beginPair(invite(f),consented:true,publicDetails:details,uptime:100,foreground:true)
+        let now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        let result=try flow.accept(evidence(plan,body:body(f,"claim")),now:now,uptime:101,foreground:true)
+        guard case .paired=result else { XCTFail("Expected pair result");return flow }
+        return flow
+    }
+
+    func testRequestPlansExactPCContractAndScope() throws {
+        let f=try fixture(),qr=try invite(f),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        var flow=EphemeralLanRequestFlow()
+        XCTAssertThrowsError(try flow.beginPair(qr,consented:false,publicDetails:true,uptime:100,foreground:true))
+        let plan=try flow.beginPair(qr,consented:true,publicDetails:true,uptime:100,foreground:true)
+        XCTAssertEqual(plan.method,"POST")
+        XCTAssertTrue(plan.body.isEmpty)
+        XCTAssertEqual(plan.url.absoluteString,qr.origin.absoluteString+"/api/personal/pair")
+        let fields=plan.headersForPinnedAdapter()
+        let code=try XCTUnwrap(f["code"] as? String),parts=try XCTUnwrap(URLComponents(string:code))
+        let inviteToken=try XCTUnwrap(parts.queryItems?.first(where:{$0.name=="t"})?.value)
+        XCTAssertEqual(fields["Authorization"],"Bearer "+inviteToken)
+        XCTAssertEqual(fields["X-CourtMon-Install-Id"],qr.device)
+        XCTAssertEqual(fields["X-CourtMon-Snapshot-Schema"],"4")
+        XCTAssertEqual(fields["Content-Length"],"0")
+        XCTAssertEqual(Set(fields.keys),Set(["Authorization","X-CourtMon-Install-Id","X-CourtMon-Snapshot-Schema","Content-Length","Accept","Cache-Control"]))
+        XCTAssertFalse(plan.debugDescription.contains(inviteToken))
+        XCTAssertThrowsError(try flow.beginPair(qr,consented:true,publicDetails:true,uptime:101,foreground:true))
+        _=try flow.accept(evidence(plan,body:body(f,"claim")),now:now,uptime:101,foreground:true)
+        let read=try flow.beginSnapshot(uptime:102,foreground:true)
+        XCTAssertEqual(read.method,"GET")
+        XCTAssertEqual(read.url.absoluteString,qr.origin.absoluteString+"/api/personal/snapshot?node_id="+qr.node+"&after=0")
+        XCTAssertTrue(read.body.isEmpty)
+        let claim=try XCTUnwrap((f["claim"] as? [String:String])?["token"])
+        XCTAssertEqual(read.headersForPinnedAdapter()["Authorization"],"Bearer "+claim)
+        XCTAssertEqual(read.headersForPinnedAdapter()["X-CourtMon-Snapshot-Schema"],"5")
+        XCTAssertThrowsError(try flow.beginSnapshot(uptime:103,foreground:true))
+        var basic=try pairedFlow(f,details:false)
+        let basicRead=try basic.beginSnapshot(uptime:102,foreground:true)
+        XCTAssertEqual(basicRead.headersForPinnedAdapter()["X-CourtMon-Snapshot-Schema"],"4")
+        XCTAssertThrowsError(try basic.accept(evidence(basicRead,body:body(f,"envelope5")),now:now,uptime:103,foreground:true))
+    }
+
+    func testResponseOriginPinRedirectStatusAndPairNotRetried() throws {
+        let f=try fixture(),qr=try invite(f),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        for mode in ["redirect","wrongOrigin","wrongPath","wrongPin","unverifiedPeer","wrongContentType","slow"] {
+            var flow=EphemeralLanRequestFlow()
+            let plan=try flow.beginPair(qr,consented:true,publicDetails:true,uptime:100,foreground:true)
+            let url=mode=="wrongOrigin" ? URL(string:"https://192.168.10.3:8799/api/personal/pair") :
+                mode=="wrongPath" ? URL(string:qr.origin.absoluteString+"/api/personal/other") : nil
+            let e=evidence(plan,body:try body(f,"claim"),url:url,redirected:mode=="redirect",
+                           authenticated:mode != "unverifiedPeer",pin:mode=="wrongPin" ? String(repeating:"b",count:64) : nil,
+                           contentType:mode=="wrongContentType" ? "text/html" : "application/json")
+            XCTAssertThrowsError(try flow.accept(e,now:now,uptime:mode=="slow" ? 116:101,foreground:true),mode)
+            XCTAssertThrowsError(try flow.beginSnapshot(uptime:120,foreground:true),mode)
+            XCTAssertThrowsError(try flow.beginPair(qr,consented:true,publicDetails:true,uptime:120,foreground:true),mode)
+        }
+        for status in [401,403] {
+            var flow=try pairedFlow(f)
+            let plan=try flow.beginSnapshot(uptime:102,foreground:true)
+            XCTAssertThrowsError(try flow.accept(evidence(plan,status:status,body:Data("{}".utf8)),now:now,uptime:103,foreground:true)) {
+                XCTAssertEqual($0 as? EphemeralLanFlowError,.accessDenied)
+            }
+            XCTAssertThrowsError(try flow.beginSnapshot(uptime:110,foreground:true))
+        }
+        for status in [422,503] {
+            var flow=try pairedFlow(f)
+            let plan=try flow.beginSnapshot(uptime:102,foreground:true)
+            XCTAssertThrowsError(try flow.accept(evidence(plan,status:status,body:Data("{}".utf8)),now:now,uptime:103,foreground:true)) {
+                XCTAssertEqual($0 as? EphemeralLanFlowError,.unavailable)
+            }
+            XCTAssertThrowsError(try flow.beginSnapshot(uptime:104,foreground:true)) {
+                XCTAssertEqual($0 as? EphemeralLanFlowError,.rateLimited)
+            }
+            _=try flow.beginSnapshot(uptime:107,foreground:true) // explicit caller action only
+        }
+    }
+
+    func testStaleGenerationAndElapsedLease() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        var flow=try pairedFlow(f)
+        let old=try flow.beginSnapshot(uptime:102,foreground:true)
+        flow.suspend()
+        let fresh=try flow.beginSnapshot(uptime:107,foreground:true)
+        XCTAssertThrowsError(try flow.accept(evidence(old,body:body(f,"envelope4")),now:now,uptime:108,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.staleResponse)
+        }
+        let result=try flow.accept(evidence(fresh,body:body(f,"envelope5")),now:now,uptime:112,foreground:true)
+        guard case .snapshot(let snapshot)=result else { return XCTFail("Expected snapshot") }
+        let card=try flow.presentation(at:0,in:snapshot,now:now,uptime:113,foreground:true)
+        XCTAssertEqual(card.plaintiffs,["Synthetic Plaintiff"])
+        // 5 seconds elapsed in request shortens the 60-second grant to 55.
+        _=try flow.presentation(at:0,in:snapshot,now:now,uptime:166,foreground:true)
+        XCTAssertThrowsError(try flow.presentation(at:0,in:snapshot,now:now,uptime:167,foreground:true))
+        var next=try pairedFlow(f)
+        let read=try next.beginSnapshot(uptime:102,foreground:true)
+        XCTAssertThrowsError(try next.accept(evidence(read,body:body(f,"envelope5")),now:now,uptime:101,foreground:true))
+        XCTAssertThrowsError(try next.beginSnapshot(uptime:110,foreground:true))
+        var backwards=try pairedFlow(f)
+        XCTAssertThrowsError(try backwards.beginSnapshot(uptime:99,foreground:true))
+        XCTAssertThrowsError(try backwards.beginSnapshot(uptime:110,foreground:true))
+        var oversized=try pairedFlow(f)
+        let over=try oversized.beginSnapshot(uptime:102,foreground:true)
+        XCTAssertThrowsError(try oversized.accept(evidence(over,body:Data(repeating:0,count:EphemeralLanRequestFlow.maxSnapshotBytes+1)),now:now,uptime:103,foreground:true))
+
+    }
+
 }

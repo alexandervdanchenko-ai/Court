@@ -64,6 +64,14 @@ public struct EphemeralLanInvite: CustomStringConvertible, CustomDebugStringConv
         self.inviteToken=token; self.key=SymmetricKey(data:bytes)
     }
 
+    // Only the future package-owned transport may use this plan. No request
+    // is executed and the one-use invitation is not exposed as a stored key.
+    func pairingPlan(id:UUID,generation:UUID) -> EphemeralLanRequestPlan {
+        EphemeralLanRequestPlan(id:id,generation:generation,kind:.pair,
+            url:URL(string:origin.absoluteString+"/api/personal/pair")!,
+            pin:spkiSHA256,device:device,token:inviteToken,schema:4)
+    }
+
     /// The caller must first obtain explicit user consent AND perform pinned
     /// TLS POST /api/personal/pair. This decodes the resulting body only.
     public func claimed(response:Data,consented:Bool,publicDetails:Bool) throws -> EphemeralLanSession {
@@ -140,6 +148,16 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
         self.invite=invite;self.claimedToken=token;self.publicDetails=publicDetails
     }
 
+    func snapshotPlan(id:UUID,generation:UUID) throws -> EphemeralLanRequestPlan {
+        guard !revoked else { throw EphemeralLanWireError.accessDenied }
+        // The PC accepts one exact path/query. QR node has validated alphabet.
+        return EphemeralLanRequestPlan(id:id,generation:generation,kind:.snapshot,
+            url:URL(string:invite.origin.absoluteString+"/api/personal/snapshot?node_id="+invite.node+"&after=0")!,
+            pin:invite.spkiSHA256,device:invite.device,token:claimedToken,schema:publicDetails ? 5 : 4)
+    }
+
+    mutating func invalidatePresentation() { presentationLease=nil }
+
     public mutating func revoke() {
         revoked=true
         presentationLease=nil
@@ -148,11 +166,11 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
     /// Feed only the exact body of a PIN-authenticated successful GET
     /// /api/personal/snapshot. HTTP status handling belongs to the future
     /// transport: 401/403 revoke; 422/503 are unavailable, not authorization.
-    public mutating func decode(_ data:Data,now:Int64,uptime:TimeInterval=ProcessInfo.processInfo.systemUptime) throws -> EphemeralLanSnapshot {
+    public mutating func decode(_ data:Data,now:Int64,uptime:TimeInterval=ProcessInfo.processInfo.systemUptime,requestElapsed:TimeInterval=0) throws -> EphemeralLanSnapshot {
         // A failed refresh never leaves an older view lease valid.
         presentationLease=nil
         guard !revoked else { throw EphemeralLanWireError.accessDenied }
-        guard !data.isEmpty,data.count<=6*1024*1024,now>=1,now<=4_102_444_800,uptime.isFinite,uptime>=0 else {
+        guard !data.isEmpty,data.count<=6*1024*1024,now>=1,now<=4_102_444_800,uptime.isFinite,uptime>=0,requestElapsed.isFinite,requestElapsed>=0 else {
             throw EphemeralLanWireError.invalidResponse
         }
         do {
@@ -201,13 +219,17 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
             guard stamp>=generated else { throw EphemeralLanWireError.rollback }
             var refs=Set<String>()
             let decoded=try cases.map { try decodeCase($0,version:version,refs:&refs) }
+            // Account for elapsed request time before committing the cursor.
+            // A response cannot acquire a fresh 60-second lease after delay.
+            let remaining=min(60,min(Double(until-now),Double(paid-now)))-requestElapsed
+            guard remaining>0 else { throw EphemeralLanWireError.accessDenied }
             // Commit cursor only after every authenticated row validates.
             sequence=seq;uploadID=id;hash=digest;generated=stamp;ownerUntil=paid
             let lease=UUID()
             presentationLease=lease
             presentationIssuedAt=now
             presentationUptime=uptime
-            presentationDeadline=uptime+min(60,min(Double(until-now),Double(paid-now)))
+            presentationDeadline=uptime+remaining
             return EphemeralLanSnapshot(version:Int(version),generated:stamp,checkedAt:checked,ownerUntil:paid,accessUntil:until,cases:decoded,presentationLease:lease)
         } catch let error as EphemeralLanWireError { throw error }
         catch { throw EphemeralLanWireError.invalidResponse }
