@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.BaseAdapter
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -31,7 +32,8 @@ internal object PublicCaseBrowser {
  * fixed participant count. All verified names are accessible by scrolling. */
 internal object PersonalPublicDetailView {
     fun create(context:Context,case:PersonalReaderCase,notice:String,allowed:()->Boolean,
-               failed:()->Unit,more:(()->Unit)?=null,linkAllowed:()->Boolean=allowed):AlertDialog {
+               failed:()->Unit,more:(()->Unit)?=null,linkAllowed:()->Boolean=allowed,
+               calendarExport:(()->Unit)?=null):AlertDialog {
         val ui=CourtUi(context)
         val slot=CalendarAgenda.slot(case)
         val rows=PersonalCaseDetailPresentation.fields(case.number,case.courtName,case.instance,
@@ -59,7 +61,12 @@ internal object PersonalPublicDetailView {
             }
         }
         val frame=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL
-            addView(list,LinearLayout.LayoutParams(-1,maxOf(ui.dp(100),minOf(ui.dp(520),(context.resources.displayMetrics.heightPixels*.62).toInt()))))}
+            addView(list,LinearLayout.LayoutParams(-1,maxOf(ui.dp(100),minOf(ui.dp(520),(context.resources.displayMetrics.heightPixels*.62).toInt()))))
+            if(calendarExport!=null)addView(Button(context).apply{
+                text="В календарь телефона";ui.style(this,CourtUi.Action.SECONDARY)
+                setOnClickListener{if(allowed())calendarExport() else failed()}
+            },LinearLayout.LayoutParams(-1,-2))
+        }
         val builder=AlertDialog.Builder(context).setTitle("Карточка дела").setView(frame)
             .setNegativeButton("Закрыть",null)
         if(more!=null)builder.setPositiveButton("Действия"){_,_->if(allowed())more()}

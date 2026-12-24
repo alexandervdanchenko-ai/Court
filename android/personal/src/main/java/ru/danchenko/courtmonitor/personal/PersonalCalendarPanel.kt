@@ -29,6 +29,7 @@ import ru.danchenko.courtmonitor.core.PersonalCalendarItem
 import ru.danchenko.courtmonitor.core.PersonalCalendarRecord
 import ru.danchenko.courtmonitor.core.PersonalCalendarState
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
+import ru.danchenko.courtmonitor.core.NativeCalendarHandoff
 
 internal data class CalendarImportedView(val rows:List<PersonalReaderCase>,val notice:String)
 
@@ -57,6 +58,7 @@ internal class PersonalCalendarPanel(
     private var status=""
     private var dialog:AlertDialog?=null
     private var deletion:AlertDialog?=null
+    private var calendarConfirmation:AlertDialog?=null
     private var gridExpanded=false
     private var archiveExpanded=false
     private var importedRows:List<PersonalReaderCase> = emptyList()
@@ -112,7 +114,7 @@ internal class PersonalCalendarPanel(
         }
     }
     fun close(){
-        opened=false;generation++;busy=false;deletion?.dismiss();deletion=null;dialog?.dismiss();dialog=null
+        opened=false;generation++;busy=false;deletion?.dismiss();deletion=null;calendarConfirmation?.dismiss();calendarConfirmation=null;dialog?.dismiss();dialog=null
         state=null;status="";importedRows=emptyList();importedLabel="";localEntries=emptyList();localNotice="";shownList=null;root.removeAllViews()
     }
 
@@ -143,10 +145,23 @@ internal class PersonalCalendarPanel(
         if(!opened||!active()||!localEntries.contains(entry))return
         dialog?.dismiss()
         val checked=Instant.ofEpochSecond(entry.checkedAt).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+        val outbound=NativeCalendarHandoff.publicHearing(entry.case)
+        val exportAllowed={opened&&active()&&localEntries.contains(entry)}
+        val calendarExport:(()->Unit)?=if(outbound!=null){{
+            if(exportAllowed()){
+                dialog?.dismiss()
+                val confirm=NativeCalendarEditor.confirm(activity,outbound,
+                    "Последняя подтверждённая проверка телефона: $checked (московское время).",exportAllowed){
+                    status="Редактор календаря недоступен или сведения изменились.";render(preserveScroll=true)
+                }
+                dialog=confirm;confirm.setOnDismissListener{if(dialog===confirm)dialog=null}
+                confirm.show();confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }}else null
         val modal=PersonalPublicDetailView.create(activity,entry.case,
             "Последние подтверждённые сведения телефона: $checked (московское время проверки). Не зависит от доступа к ПК.",
             allowed={opened&&active()&&localEntries.contains(entry)},
-            failed={status="Официальная ссылка недоступна.";render(preserveScroll=true)})
+            failed={status="Официальная ссылка недоступна.";render(preserveScroll=true)},calendarExport=calendarExport)
         dialog=modal
         modal.setOnDismissListener{if(dialog===modal)dialog=null}
         modal.show();modal.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -342,6 +357,22 @@ internal class PersonalCalendarPanel(
         val notes=field("Заметки",editor.notes,true)
         val reminders=field("Напоминания (минуты до события, через запятую)",editor.reminders)
         form.addView(text("Пока только сохраняются настройки напоминаний; системные уведомления ещё не подключены.",13f,color=ui.muted))
+        val appointment=record?.let{NativeCalendarHandoff.meeting(it)}
+        if(record!=null && appointment!=null){
+            form.addView(button("Передать сохранённую встречу в календарь телефона"){
+                val exportAllowed={opened&&active()&&!busy&&state?.records?.any{it==record}==true}
+                if(exportAllowed()){
+                    calendarConfirmation?.dismiss()
+                    val confirm=NativeCalendarEditor.confirm(activity,appointment,
+                        "Передаётся только сохранённая встреча, не несохранённые изменения формы.",exportAllowed){
+                        status="Редактор календаря недоступен или запись изменилась.";render(preserveScroll=true)
+                    }
+                    calendarConfirmation=confirm
+                    confirm.setOnDismissListener{if(calendarConfirmation===confirm)calendarConfirmation=null}
+                    confirm.show();confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            })
+        }
         val error=text("",13f,color=ui.danger);form.addView(error)
         val scroll=ScrollView(activity).apply{addView(form)}
         val builder=AlertDialog.Builder(activity).setTitle(if(record==null)"Новая запись" else "Редактирование")

@@ -49,6 +49,7 @@ import ru.danchenko.courtmonitor.core.PersonalReadKind
 import ru.danchenko.courtmonitor.core.PersonalLanRecovery
 import ru.danchenko.courtmonitor.core.PersonalReaderAccess
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
+import ru.danchenko.courtmonitor.core.NativeCalendarHandoff
 import ru.danchenko.courtmonitor.core.PersonalReaderDisplayPolicy
 import ru.danchenko.courtmonitor.core.PersonalReaderPair
 import ru.danchenko.courtmonitor.core.PersonalReaderProtocol
@@ -542,8 +543,29 @@ class PersonalActivity:Activity() {
             .joinToString("\n")
         val allowed={isActive() && visibleSnapshot()?.cases?.any{fresh->fresh===c ||
             (c.caseRef!=null && fresh.caseRef==c.caseRef && fresh.publicUrl==c.publicUrl && fresh.uid==c.uid)}==true}
+        val outbound=NativeCalendarHandoff.publicHearing(c)
+        // Unlike display-only offline copy, transfer outside the app needs a live
+        // current authenticated snapshot and exactly the same observed case row.
+        val exportAllowed={
+            val stamp=System.currentTimeMillis()/1000
+            isActive() && liveCurrent(stamp) && visibleSnapshot(stamp)?.let{fresh->
+                !ru.danchenko.courtmonitor.core.PersonalReaderDisplayPolicy.snapshotStale(fresh,stamp) &&
+                    fresh.cases.any{it==c}
+            }==true
+        }
+        val calendarExport:(()->Unit)?=if(outbound!=null && exportAllowed()){{
+            if(exportAllowed()) {
+                detail?.dismiss()
+                val confirm=NativeCalendarEditor.confirm(this,outbound,notice,exportAllowed){
+                    message="Редактор календаря недоступен или сведения изменились.";render()
+                }
+                detail=confirm
+                confirm.setOnDismissListener{if(detail===confirm)detail=null}
+                confirm.show();confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }}else null
         val dialog=PersonalPublicDetailView.create(this,c,notice,allowed,
-            {message="Официальная карточка недоступна или разрешение изменилось.";render()})
+            {message="Официальная карточка недоступна или разрешение изменилось.";render()},calendarExport=calendarExport)
         detail=dialog
         dialog.setOnDismissListener{if(detail===dialog)detail=null}
         dialog.show();dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
