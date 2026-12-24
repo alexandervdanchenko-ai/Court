@@ -8,7 +8,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from . import hearing_slots as HS
-from PySide6.QtCore import QDateTime, QObject, Qt, Signal
+from PySide6.QtCore import QDateTime, QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
 from . import kartoteki as K
 from .constants import CASE_STATES, CATEGORIES, INSTANCES, STATUSES
 from .parsing_input import detect
+from .kad_search_controller import ManualKadSearchController
+from .kad_search_session import run_owned_search
 
 DT_FMT = "yyyy-MM-dd HH:mm"
 NO_COURT = "— суд будет определён по ссылке или выберите из списка —"
@@ -77,6 +79,31 @@ class _Fetcher(QObject):
         ui_jobs.start(work, paid=True, denied=lambda: self.done.emit(None, "Работа остановлена или недоступна."))
 
 
+class _KadSearchWorker(QObject):
+    done=Signal(object,object)
+
+    def run(self,ticket):
+        from .kad_search import CaseSearchResult
+        from . import ui_jobs
+        def emit(result):
+            try:
+                self.done.emit(ticket,result)
+            except RuntimeError:
+                pass  # dialog destroyed
+        def work():
+            if ticket.cancel.is_set():
+                emit(CaseSearchResult("cancelled"))
+                return
+            try:
+                result=run_owned_search(ticket)
+            except Exception:
+                result=CaseSearchResult("unavailable")
+            emit(result)
+        # Same commercial paid-operation/maintenance admission as _Fetcher.
+        ui_jobs.start(work,paid=True,denied=lambda:emit(CaseSearchResult("unavailable")),
+                      name="КАД: ручной поиск")
+
+
 class CaseDialog(QDialog):
     def __init__(self, db, case=None, parent=None, prefill=None):
         super().__init__(parent)
@@ -106,6 +133,21 @@ class CaseDialog(QDialog):
         self.court.completer().setFilterMode(Qt.MatchContains)
         self.court.completer().setCompletionMode(self.court.completer().CompletionMode.PopupCompletion)
         self.number = QLineEdit()
+        self.kad_controller=ManualKadSearchController()
+        self.kad_worker=_KadSearchWorker(self)
+        self.kad_worker.done.connect(self._kad_done)
+        self._kad_ticket=None
+        self._kad_form_state=None
+        self._kad_timer=QTimer(self)
+        self._kad_timer.setInterval(500)
+        self._kad_timer.timeout.connect(self._kad_recheck)
+        controller=self.kad_controller
+        self.finished.connect(lambda _result:controller.cancel())
+        self.destroyed.connect(lambda *_args:controller.cancel())
+        self.kad_search_btn=QPushButton("Найти в КАД")
+        self.kad_search_btn.setToolTip("Поиск по номеру в отдельном пространстве EGO; без сохранения дела")
+        self.kad_search_btn.clicked.connect(self._kad_find)
+        self.kad_search_btn.setVisible(not bool(case))
         self.uid = QLineEdit()
         self.url = QLineEdit()
         self.client = QLineEdit(); self.client.setPlaceholderText("ФИО или наименование доверителя")
@@ -170,7 +212,10 @@ class CaseDialog(QDialog):
         form.addRow("Быстрый ввод:", sw)
         form.addRow("", self.hint)
         form.addRow("Суд:", self.court)
-        form.addRow("Номер дела:", self.number)
+        number_layout=QHBoxLayout();number_layout.setContentsMargins(0,0,0,0)
+        number_layout.addWidget(self.number,1);number_layout.addWidget(self.kad_search_btn)
+        number_widget=QWidget();number_widget.setLayout(number_layout)
+        form.addRow("Номер дела:", number_widget)
         form.addRow("УИД:", self.uid)
         form.addRow("Ссылка на карточку:", self.url)
         form.addRow("Вид дела:", self.category)
@@ -324,6 +369,11 @@ class CaseDialog(QDialog):
                 parts.append("суд определён по адресу сайта")
         if r["uid"]:
             self.uid.setText(r["uid"]); parts.append("УИД")
+        if r["number"] and r["platform"]=="kad":
+            self.number.setText(r["number"])
+            self.hint.setText("Распознан номер арбитражного дела. Нажмите «Найти в КАД» для поиска ссылки."
+                              if self._case_id is None else "Распознан номер арбитражного дела. Проверьте реквизиты.")
+            return  # never auto-fetch a KAD number as a Supreme Court fragment
         if r["number"] and r["platform"] in ("vsrf", "ksrf"):
             self.number.setText(r["number"]); parts.append("номер производства в " + ("Верховном Суде РФ" if r["platform"] == "vsrf"
                                                                                     else "Конституционном Суде РФ"))
@@ -351,6 +401,100 @@ class CaseDialog(QDialog):
         self.hint.setText("Распознано: " + ", ".join(parts) + ".")
         if r["url"]:
             self.fetch()   # по ссылке сведения загружаются сразу
+
+    # ---------- ручной поиск по номеру КАД ----------
+    def _kad_allowed(self):
+        try:
+            from . import license as LIC, maintenance
+            return not LIC.COMMERCIAL_BUILD or (LIC.background_allowed(self.db) and not maintenance.pending(self.db))
+        except Exception:
+            return False
+
+    def _kad_form(self):
+        return (self.number.text(),self.url.text(),self.uid.text(),self.court.currentData(),
+                self.court.currentText(),self.category.currentText())
+
+    def _kad_recheck(self):
+        if self._kad_ticket is not None and (not self._kad_allowed() or not self.isVisible()
+                                              or self._kad_form()!=self._kad_form_state):
+            self.kad_controller.cancel()
+            self._kad_timer.stop()
+            self.hint.setText("Поиск отменён: доступ или реквизиты изменились.")
+
+    def hideEvent(self,event):
+        # A hard licence lock hides owned modeless windows before draining.
+        # Cancel only this task, never close a human-controlled browser tab.
+        if getattr(self,"_kad_ticket",None) is not None:
+            self.kad_controller.cancel()
+            self._kad_timer.stop()
+        super().hideEvent(event)
+
+    def _kad_find(self):
+        if self._case_id is not None or self._kad_ticket is not None or not self.isVisible():
+            return
+        if not self._kad_allowed():
+            self.hint.setText("Поиск недоступен: проверьте лицензию или дождитесь завершения обслуживания.")
+            return
+        if self.url.text().strip() or self.uid.text().strip() or not self.fetch_btn.isEnabled():
+            self.hint.setText("Для поиска по номеру откройте новую карточку без ссылки или УИД.")
+            return
+        ticket=self.kad_controller.begin(self.number.text())
+        if ticket is None:
+            self.hint.setText("Укажите номер арбитражного дела, например А50-5568/2008.")
+            return
+        self._kad_ticket=ticket
+        self._kad_form_state=self._kad_form()
+        self.kad_search_btn.setEnabled(False)
+        self._kad_timer.start()
+        self.hint.setText("Ищу в публичной картотеке КАД в отдельном пространстве EGO…")
+        try:
+            self.kad_worker.run(ticket)
+        except Exception:
+            self.kad_controller.cancel()
+            self._kad_ticket=None
+            self._kad_form_state=None
+            self._kad_timer.stop()
+            self.kad_search_btn.setEnabled(True)
+            self.hint.setText("Не удалось начать ручной поиск.")
+
+    def _kad_done(self,ticket,result):
+        if ticket is not self._kad_ticket:
+            return
+        self._kad_timer.stop()
+        if not self._kad_allowed() or not self.isVisible() or self._kad_form()!=self._kad_form_state:
+            self.kad_controller.cancel()
+        review=self.kad_controller.complete(ticket,result,self.number.text())
+        if review.status=="confirm":
+            match=review.match
+            answer=QMessageBox.question(self,"Карточка найдена в КАД",
+                f"Номер: {match.number}\n{match.url}\n\n"
+                "Вставить этот номер и ссылку в форму? Суд и вид дела проверьте отдельно.",
+                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
+            # The nested confirmation event loop can observe revocation/hide
+            # or changed form state; recheck before applying any result.
+            if (answer==QMessageBox.Yes and self._kad_allowed() and self.isVisible()
+                    and self._kad_form()==self._kad_form_state):
+                fields=self.kad_controller.confirm(ticket,self.number.text())
+                if fields:
+                    self.number.setText(fields["number"])
+                    self.url.setText(fields["url"])
+                    self.hint.setText("Номер и ссылка заполнены. Проверьте остальные поля. Дело не сохранено.")
+                    self._kad_ticket=None;self._kad_form_state=None
+                    self.kad_search_btn.setEnabled(True)
+                    return
+            self.kad_controller.reject(ticket)
+            self.hint.setText("Привязка не выполнена.")
+        else:
+            hints={
+                "stale":"Результат устарел: реквизиты изменены либо поиск отменён.",
+                "ambiguous":"Несколько совпадений; автоматическая привязка невозможна.",
+                "manual_required":"КАД требует действий пользователя. Проверьте отдельное пространство EGO.",
+                "unavailable":"Не удалось надёжно выполнить поиск в отдельном пространстве EGO.",
+                "cancelled":"Поиск отменён.",
+            }
+            self.hint.setText(hints.get(review.status,"Результат не подтверждён. Это не означает, что дела нет."))
+        self._kad_ticket=None;self._kad_form_state=None
+        self.kad_search_btn.setEnabled(True)
 
     # ---------- загрузка с сайта ----------
     def fetch(self):
