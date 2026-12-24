@@ -170,13 +170,15 @@ def test_batch_key_and_search_parsing():
     assert MG.parse_search(html)[0]["url"] == CIVIL
 
 
-def test_find_mos_card_by_number(db):
+def test_find_mos_card_by_number(db, monkeypatch):
     class S(FakeSession):
         def get(self, url, encoding="cp1251"):
             self.asked.append(url)
             return (DATA / "mos_search.html").read_text(encoding="utf-8")
     court = db.conn.execute("SELECT id FROM courts WHERE name = 'Московский городской суд'").fetchone()
     s = S()
+    from courtmon.sudrf import CaseCard
+    monkeypatch.setattr(MG, "fetch_card", lambda session, url, port: CaseCard(url, number="33-31341/2026", info={"Номер материала (жалобы)": "Ж-36890/2026"}))
     url = monitor.find_mos_card(s, db, {"uid": "", "number": "Ж-36890/2026", "court_id": court["id"]})
     assert url.endswith("/87414060-6ec1-11f1-97fb-77771f71df69") and "caseNumber=" in s.asked[0]
 
