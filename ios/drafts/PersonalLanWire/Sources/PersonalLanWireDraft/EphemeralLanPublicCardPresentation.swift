@@ -1,4 +1,4 @@
-import CourtCore
+import CourtPublicCore
 import Foundation
 
 /// A display-only view model for the scoped personal wire draft. No Codable,
@@ -63,9 +63,9 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
         } else {
             eventType=missingKind
             room=missingRoom
-            if let summary=PersonalHearingDate.parse(record.nextHearing) {
-                hearingDate=PersonalAgenda.dateText(summary.date)
-                let time=PersonalAgenda.timeText(summary.date)
+            if let summary=CourtPublicHearingDate.parse(record.nextHearing) {
+                hearingDate=CourtPublicHearingCalendar.dateText(summary.date)
+                let time=CourtPublicHearingCalendar.timeText(summary.date)
                 // The legacy scalar midnight may be a date-only sentinel.
                 // Only v5 evidence can give explicit real midnight.
                 hearingTime=summary.hasKnownTime && time != "00:00" ? time : missingTime

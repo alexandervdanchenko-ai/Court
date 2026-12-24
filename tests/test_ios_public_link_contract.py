@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "ios"
-CORE = IOS / "CourtCore/Sources/CourtCore/PublicCaseLink.swift"
+CORE = IOS / "CourtPublicCore/Sources/CourtPublicCore/PublicCaseLink.swift"
 
 class PublicLinkContracts(unittest.TestCase):
     def test_exact_supported_hosts_and_paths(self):

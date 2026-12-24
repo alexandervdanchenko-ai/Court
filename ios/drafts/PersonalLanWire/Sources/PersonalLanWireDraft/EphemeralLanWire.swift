@@ -1,6 +1,6 @@
 import CoreFoundation
 import CryptoKit
-import CourtCore
+import CourtPublicCore
 import Foundation
 
 /// Draft wire parser only. Do not call with bytes from an unauthenticated

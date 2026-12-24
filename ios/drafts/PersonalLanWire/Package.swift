@@ -6,9 +6,9 @@ let package = Package(
     name: "PersonalLanWireDraft",
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [.library(name: "PersonalLanWireDraft", targets: ["PersonalLanWireDraft"])],
-    dependencies: [.package(path: "../../CourtCore")],
+    dependencies: [.package(path: "../../CourtPublicCore")],
     targets: [
-        .target(name: "PersonalLanWireDraft", dependencies: [.product(name: "CourtCore", package: "CourtCore")]),
+        .target(name: "PersonalLanWireDraft", dependencies: [.product(name: "CourtPublicCore", package: "CourtPublicCore")], sources: ["EphemeralLanWire.swift", "EphemeralLanPublicCardPresentation.swift", "EphemeralLanRequestFlow.swift"]),
         .testTarget(name: "PersonalLanWireTests", dependencies: ["PersonalLanWireDraft"], resources: [.copy("Fixtures")]),
     ]
 )
