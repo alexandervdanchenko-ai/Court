@@ -1270,9 +1270,10 @@ class PersonalActivity:Activity() {
                         addView(text("",14f,burgundy,true));addView(text("",16f,ink,true));addView(text("",13f,muted))
                     }
                     val entry=row.entry
-                    (cell.getChildAt(0) as TextView).text=entry.slot.timeLabel()
+                    (cell.getChildAt(0) as TextView).text=ru.danchenko.courtmonitor.core.PersonalCaseDetailPresentation.hearingTypeLabel(entry.case.details)+" · "+entry.slot.timeLabel()
                     (cell.getChildAt(1) as TextView).text="№ "+entry.case.number.ifEmpty{"не указан"}
-                    (cell.getChildAt(2) as TextView).text=listOf(entry.case.courtName,entry.case.instance)
+                    (cell.getChildAt(2) as TextView).text=listOf(entry.case.courtName,entry.case.instance,
+                        ru.danchenko.courtmonitor.core.PersonalCaseDetailPresentation.hearingRoomLabel(entry.case.details).orEmpty())
                         .filter{it.isNotEmpty()}.joinToString(" · ")
                     cell
                 }

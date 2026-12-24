@@ -31,4 +31,16 @@ class PersonalCaseDetailsTest {
         assertTrue(unknown.any{it.label=="Вид заседания"&&it.value=="Не указано"})
         assertTrue(unknown.any{it.value=="Нет подтверждённых сведений"});assertFalse(unknown.any{it.value=="SYN_D"})
     }
+
+    @Test fun calendarCaptionsUseOnlyExplicitHearingTypeAndRoom(){
+        val d=PersonalCaseDetails("preliminary","2027-01-15","00:00","Зал 101",emptyList(),emptyList(),false)
+        assertEquals("Предварительное заседание",PersonalCaseDetailPresentation.hearingTypeLabel(d))
+        assertEquals("Беседа",PersonalCaseDetailPresentation.hearingTypeLabel(d.copy(hearingType="conversation")))
+        assertEquals("Судебное заседание",PersonalCaseDetailPresentation.hearingTypeLabel(d.copy(hearingType="hearing")))
+        assertEquals("Зал / кабинет: Зал 101",PersonalCaseDetailPresentation.hearingRoomLabel(d))
+        assertEquals("Судебное событие — вид не указан",PersonalCaseDetailPresentation.hearingTypeLabel(null))
+        assertEquals("Судебное событие — вид не указан",PersonalCaseDetailPresentation.hearingTypeLabel(d.copy(hearingType="unknown")))
+        assertNull(PersonalCaseDetailPresentation.hearingRoomLabel(d.copy(room="")))
+        assertNull(PersonalCaseDetailPresentation.hearingRoomLabel(null))
+    }
 }

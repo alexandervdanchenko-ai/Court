@@ -30,6 +30,7 @@ import ru.danchenko.courtmonitor.core.PersonalCalendarRecord
 import ru.danchenko.courtmonitor.core.PersonalCalendarState
 import ru.danchenko.courtmonitor.core.PersonalReaderCase
 import ru.danchenko.courtmonitor.core.NativeCalendarHandoff
+import ru.danchenko.courtmonitor.core.PersonalCaseDetailPresentation
 
 internal data class CalendarImportedView(val rows:List<PersonalReaderCase>,val notice:String)
 
@@ -203,11 +204,10 @@ internal class PersonalCalendarPanel(
         val rows=mutableListOf<Row>()
         val gridHolder=vertical()
         val cutoff=today().minusDays(30)
-        // Suppress only an identical official case and literal hearing slot;
-        // distinct conflicting appointments remain separately source-labelled.
+        // Suppress only an identical official case and fully matching typed hearing;
+        // unknown or conflicting appointments remain separately source-labelled.
         val localVisible=localEntries.filter{entry->importedRows.none{pc->
-            ru.danchenko.courtmonitor.core.IndependentCalendarProjection.samePublicCase(pc,entry.case) &&
-                CalendarAgenda.slot(pc)==CalendarAgenda.slot(entry.case)
+            ru.danchenko.courtmonitor.core.IndependentCalendarProjection.sameConfirmedHearing(pc,entry.case)
         }}
         val judicial=AgendaIndex(importedRows+localVisible.map{it.case}).select(mode,anchor,today(),"").days.filter{it.date>=cutoff}
         val snapshot=state
@@ -278,7 +278,8 @@ internal class PersonalCalendarPanel(
             rows.add(Row(CalendarAgenda.dateLabel(day.date),true))
             day.entries.forEach{e->
                 val local=localVisible.firstOrNull{it.case==e.case}
-                rows.add(Row(listOf(e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName,
+                rows.add(Row(listOf(PersonalCaseDetailPresentation.hearingTypeLabel(e.case.details),e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName,
+                    PersonalCaseDetailPresentation.hearingRoomLabel(e.case.details).orEmpty(),
                     if(local!=null)"Телефон · последняя проверка" else "ПК · снимок")
                     .filter{it.isNotBlank()}.joinToString("\n"),importedCase=if(local==null)e.case else null,localEntry=local))
             }

@@ -14,6 +14,15 @@ object IndependentCalendarProjection {
         val x=publicIdentity(a.publicUrl) ?:return false
         return x==publicIdentity(b.publicUrl) && (a.uid==null || b.uid==null || a.uid==b.uid)
     }
+    /** Suppress duplicates only for fully matching, explicit public hearing
+     * facts. A legacy/partial PC snapshot must not hide a phone observation
+     * with a different date, clock, type, room or case/proceeding identity. */
+    fun sameConfirmedHearing(a:PersonalReaderCase,b:PersonalReaderCase):Boolean {
+        if(!samePublicCase(a,b) || a.number!=b.number || a.courtName!=b.courtName || a.instance!=b.instance || a.uid!=b.uid)return false
+        val x=a.details ?:return false;val y=b.details ?:return false
+        return x.hearingDate!=null && x.hearingDate==y.hearingDate && x.hearingTime!=null && x.hearingTime==y.hearingTime &&
+            x.hearingType!="unknown" && x.hearingType==y.hearingType && x.room.isNotBlank() && x.room==y.room
+    }
     private fun kind(name:String):String=when(name.trim().lowercase(Locale.ROOT)){
         "судебное заседание","заседание"->"hearing"
         "предварительное судебное заседание","предварительное заседание"->"preliminary"

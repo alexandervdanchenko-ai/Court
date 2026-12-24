@@ -43,6 +43,14 @@ data class PersonalDetailRow(val label:String,val value:String,val heading:Boole
     override fun toString()="PersonalDetailRow(redacted)"
 }
 object PersonalCaseDetailPresentation {
+    /** A calendar caption is taken only from explicit typed source fields,
+     * never guessed from a case category, legacy hearing text or a room number. */
+    fun hearingTypeLabel(details:PersonalCaseDetails?):String=when(details?.hearingType){
+        "hearing"->"Судебное заседание";"preliminary"->"Предварительное заседание"
+        "conversation"->"Беседа";"interview"->"Собеседование";"preparation"->"Подготовка дела"
+        else->"Судебное событие — вид не указан"
+    }
+    fun hearingRoomLabel(details:PersonalCaseDetails?):String?=details?.room?.takeIf{it.isNotBlank()}?.let{"Зал / кабинет: $it"}
     fun fields(number:String,court:String,instance:String,nextHearing:String,details:PersonalCaseDetails?,url:String?,legacyDate:String?=null,legacyTime:String?=null):List<PersonalDetailRow>{
         val absent="Не указано"
         val d=details?.validated()

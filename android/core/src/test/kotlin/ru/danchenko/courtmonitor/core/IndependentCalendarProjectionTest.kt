@@ -42,4 +42,23 @@ class IndependentCalendarProjectionTest {
         assertTrue(IndependentCalendarProjection.samePublicCase(entry.case,entry.case.copy(publicUrl=url.replace("www.",""))))
         assertFalse(IndependentCalendarProjection.samePublicCase(entry.case,entry.case.copy(publicUrl=url.replace("000000000001","000000000002"))))
     }
+
+    @Test fun onlyExactKnownCaseAndHearingFactsSuppressCrossSourceDuplicate(){
+        val r=registry()
+        val entry=IndependentCalendarProjection.project(r,result(r,"2027-01-15 09:30",listOf(
+            PublicCourtEvent("2027-01-15","09:30","Предварительное судебное заседание","","Зал 101")))).single().case
+        val details=entry.details!!
+        val pc=entry.copy(caseRef="b".repeat(64),details=details.copy(plaintiffs=listOf("SYN_P"),defendants=listOf("SYN_D")))
+        assertTrue(IndependentCalendarProjection.sameConfirmedHearing(pc,entry))
+        assertTrue(IndependentCalendarProjection.sameConfirmedHearing(pc.copy(publicUrl=url.replace("www.","")),entry))
+        for(other in listOf(pc.copy(details=null),pc.copy(number="33-222/2027"),pc.copy(courtName="Other court"),
+            pc.copy(instance="Other instance"),pc.copy(uid="77RS0001-01-2027-000001-01"),
+            pc.copy(details=details.copy(hearingType="hearing")),pc.copy(details=details.copy(room="Зал 102")),
+            pc.copy(details=details.copy(room="")),pc.copy(details=details.copy(hearingTime=null)),
+            pc.copy(details=details.copy(hearingDate="2027-01-16"))))assertFalse(IndependentCalendarProjection.sameConfirmedHearing(other,entry))
+        val unknown=pc.copy(details=details.copy(hearingType="unknown"))
+        val dateOnly=pc.copy(details=details.copy(hearingTime=null))
+        assertFalse(IndependentCalendarProjection.sameConfirmedHearing(unknown,unknown))
+        assertFalse(IndependentCalendarProjection.sameConfirmedHearing(dateOnly,dateOnly))
+    }
 }
