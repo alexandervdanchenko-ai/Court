@@ -44,3 +44,43 @@ def display(value):
         return value or ""
     dt,unknown=parsed
     return dt.strftime("%d.%m.%Y") + " (время не указано)" if unknown else dt.strftime("%d.%m.%Y %H:%M")
+
+def canonical_next_hearing(value, source_events=()):
+    """Normalize legacy scalar clocks for read-only projections.
+
+    A stored midnight alone is not proof of an appointment time; an exact
+    timed hearing row is required. A callable supplies rows lazily so other
+    slots do not introduce new per-case database queries.
+    """
+    parsed = parse_slot(value)
+    if not parsed:
+        if isinstance(value, str) and " " in value:
+            # Keep a valid ISO day when only the legacy clock is malformed.
+            parsed = parse_slot(value.split(" ", 1)[0])
+        if not parsed:
+            return None
+    dt, unknown = parsed
+    if unknown:
+        return dt.strftime("%Y-%m-%d")
+    exact = dt.strftime("%Y-%m-%d %H:%M")
+    if dt.hour or dt.minute:
+        return exact
+    from .monitor_base import HEARING_RE
+    rows = source_events() if callable(source_events) else source_events
+    if any(HEARING_RE.search(row["name"] or "") and
+           not ("removed" in row.keys() and row["removed"]) and
+           event_slot(row["event_date"], row["event_time"]) == exact
+           for row in rows):
+        return exact
+    return dt.strftime("%Y-%m-%d")
+
+
+def projected_event_clock(row):
+    """Keep actual non-hearing history untouched; avoid invalid hearing clocks."""
+    from .monitor_base import HEARING_RE
+    if not HEARING_RE.search(row["name"] or ""):
+        return row["event_time"]
+    parsed = parse_slot(event_slot(row["event_date"], row["event_time"]))
+    if not parsed or parsed[1]:
+        return None
+    return parsed[0].strftime("%H:%M")

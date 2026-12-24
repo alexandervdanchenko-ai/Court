@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import personal_test_scope as _test_scope
+from .hearing_slots import canonical_next_hearing, projected_event_clock
 
 SNAP_DIR = "mobile"
 BRIEF_LIMIT = 150_000
@@ -79,12 +80,13 @@ def build(db):
             "g": _g(db, "cases", cid), "id": cid,
             **{k: (c[k] if k in c.keys() else None) for k in (
                 "number", "uid", "url", "client", "status", "state", "instance", "category", "judge", "parties",
-                "opponent", "next_hearing", "result", "notes", "monitored", "last_checked", "check_status",
+                "opponent", "result", "notes", "monitored", "last_checked", "check_status",
                 "check_error", "entry_date", "decision_date", "fi_number", "fi_court")},
+            "next_hearing": canonical_next_hearing(c["next_hearing"], evs),
             "court": c["court_name"],
             "groups": [groups[g]["name"] for g in members.get(cid, []) if g in groups],
             "writ": writ, "brief": brief, "contacts": contacts,
-            "events": [{"date": e["event_date"], "time": e["event_time"], "name": e["name"], "result": e["result"],
+            "events": [{"date": e["event_date"], "time": projected_event_clock(e), "name": e["name"], "result": e["result"],
                         "place": e["place"] if "place" in e.keys() else None} for e in evs[-EVENTS_LIMIT:]],
             "events_total": len(evs),
             "acts": [{"name": a["name"], "url": a["url"]} for a in _rows(db, "SELECT * FROM acts WHERE case_id = ? ORDER BY id", (cid,))],

@@ -16,7 +16,7 @@ import re
 import sys
 import threading
 import traceback
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from . import personal_test_scope as _test_scope
@@ -220,13 +220,22 @@ def t_get_case(db, a):
 
 def t_upcoming(db, a):
     from . import deadlines as DL
+    from .hearing_slots import canonical_next_hearing, parse_slot, order
     days = int(a.get("days") or 14)
-    now = datetime.now()
-    till = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
-    hearings = [_clean({"when": c["next_hearing"], "case_id": c["id"], "number": c["number"], "court": c["court_name"],
-                        "client": c["client"], "opponent": c["opponent"]})
-                for c in db.cases() if c["next_hearing"] and now.strftime("%Y-%m-%d %H:%M") <= c["next_hearing"] <= till]
-    hearings.sort(key=lambda x: x["when"])
+    now = datetime.now(timezone(timedelta(hours=3))).replace(tzinfo=None)
+    till = now + timedelta(days=days)
+    hearings = []
+    for c in db.cases():
+        slot = canonical_next_hearing(c["next_hearing"], lambda: db.events(c["id"]))
+        parsed = parse_slot(slot)
+        if not parsed:
+            continue
+        dt, unknown = parsed
+        if not (now.date() <= dt.date() <= till.date() if unknown else now <= dt <= till):
+            continue
+        hearings.append(_clean({"when": slot, "case_id": c["id"], "number": c["number"], "court": c["court_name"],
+                                "client": c["client"], "opponent": c["opponent"]}))
+    hearings.sort(key=lambda x: order(x["when"]))
     dl = [_clean({"due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]),
                   "legal_due": (r["legal_due"] if r["legal_due"] != r["due_date"] else None), "title": r["title"],
                   "case_id": r["case_id"], "number": r["number"], "court": r["court_name"], "client": r["client"],
