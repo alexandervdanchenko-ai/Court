@@ -251,6 +251,49 @@ class CaptchaCenter:
             and found["state"] in (WAITING, EXPIRED, SUSPENDED) else ""
         return status
 
+    def case_status_many(self, cases):
+        """One ordered local queue read for a registry snapshot.
+
+        `cases` supplies the already-read id and last_ok columns. Preserve
+        case_status's type-exact membership, first blocking site (otherwise
+        first site), public fields and registry last_ok override. No queue
+        state or checkpoint is changed or exposed.
+        """
+        wanted = {}
+        for case in cases:
+            cid = case["id"]
+            _ids([cid])
+            wanted[(type(cid), cid)] = (cid, case["last_ok"])
+        if not wanted:
+            return {}
+        blocking = (WAITING, EXPIRED, SUSPENDED)
+        selected = {}
+        for row in self.conn.execute("SELECT * FROM captcha_requests ORDER BY requested_at, site"):
+            ids = self._case_list(row)
+            if not isinstance(ids, list):
+                # Registry wrapper falls back to the exact legacy per-case
+                # behavior for damaged state instead of hiding good rows.
+                raise ValueError("invalid captcha case list")
+            public = self._public(row)
+            for value in ids:
+                if type(value) not in (int, str):
+                    continue
+                key = (type(value), value)
+                if key not in wanted:
+                    continue
+                prior = selected.get(key)
+                if prior is None or (row["state"] in blocking and prior["state"] not in blocking):
+                    selected[key] = public
+        result = {}
+        empty = self._public(None)
+        for key, (cid, last_ok) in wanted.items():
+            status = dict(selected.get(key, empty))
+            if last_ok:
+                status["last_ok"] = last_ok
+            status["text"] = "Ожидает проверки браузера" if status["state"] in blocking else ""
+            result[cid] = status
+        return result
+
     def is_site_paused(self, site, now=None):
         """Пауза относится только к этому сайту; после next_attempt очередь можно продолжить."""
         row = self._row(_site_key(site))
@@ -361,3 +404,25 @@ class CaptchaCenter:
         self.conn.execute(f"DELETE FROM captcha_notifications WHERE id IN ({','.join('?' * len(ids))})", ids)
         self.conn.commit()
         return [{"site": row["site"], "case_count": row["case_count"], "reason": row["reason"]} for row in rows]
+
+
+def registry_case_statuses(center, cases):
+    """Registry read-only snapshot; damaged or older centers retain legacy isolation."""
+    if center is None:
+        return {}
+    # db.cases() supplies a list; retain all cases including filtered/archived
+    # ones because captcha_case_ids() uses the same snapshot to resume work.
+    cases = list(cases)
+    try:
+        result = center.case_status_many(cases)
+        if not isinstance(result, dict):
+            raise TypeError("invalid captcha status batch")
+        return result
+    except Exception:  # noqa — each legacy status remains independently isolated
+        result = {}
+        for case in cases:
+            try:
+                result[case["id"]] = center.case_status(case["id"])
+            except Exception:
+                pass
+        return result

@@ -452,13 +452,8 @@ class CasesTab(QWidget):
         cat = self.cat.currentText() if self.cat.currentIndex() > 0 else None
         allc = self.db.cases()
         center = getattr(self.svc, "captcha", None)
-        self._captcha_status = {}
-        if center is not None:
-            for c in allc:
-                try:
-                    self._captcha_status[c["id"]] = center.case_status(c["id"])
-                except Exception:  # noqa — статус ручной проверки не должен мешать показу реестра
-                    pass
+        from .captcha_center import registry_case_statuses
+        self._captcha_status = registry_case_statuses(center, allc)
         chain_of, basis = CH.build(self.db, allc)
         from . import deadlines as DL
         near = DL.nearest_by_case(self.db)
