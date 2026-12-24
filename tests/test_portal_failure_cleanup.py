@@ -65,7 +65,7 @@ def test_login_gives_up_after_three_lost_connections():
 
 def test_otp_handoff_preserves_visible_authentication_tab():
     tab = MagicMock()
-    tab.eval.return_value = {"stage": "otp", "n": 6}
+    tab.eval.return_value = {"stage": "otp", "origin": gas.ESIA, "n": 6}
     with patch.object(cdp, "handoff") as handoff:
         ok, msg = gas.login_loop(tab, {"password": "test"}, stop_at_otp=True)
     assert not ok and "одноразовый код" in msg
@@ -150,20 +150,21 @@ def test_kad_manual_challenge_has_handoff_before_queue_interrupt():
 
 
 def test_mos_manual_challenge_preserved_after_wait():
+    url = MG.SEARCH
     ch = MagicMock()
     tab, closed = _background(ch)
     tab.wait.return_value = False
-    tab.eval.side_effect = ["challenge", True]
+    tab.eval.side_effect = [url, "challenge", True]
     visible = MagicMock()
     visible.wait.return_value = False
-    visible.eval.side_effect = ["challenge", True]
+    visible.eval.side_effect = [url, "challenge", True]
     ch.tab.return_value.__enter__.return_value = visible
     with patch.object(cdp, "Chrome", return_value=ch), \
          patch.object(cdp, "hold", return_value=contextlib.nullcontext()), \
          patch.object(cdp, "handoff") as handoff, patch.object(MG, "_snapshot_html"), \
          patch.object(gas, "profile_dir", return_value="unused"):
         with pytest.raises(MG.SudrfError):
-            MG._browser_html(12345, MG.SEARCH)
+            MG._browser_html(12345, url)
     assert closed == [True]
     handoff.assert_called_once_with(visible, "ручная проверка браузера Мосгорсуда")
 
@@ -200,19 +201,42 @@ def test_open_esia_tab_blocks_automatic_login_even_without_marker():
 
 
 def test_mos_captcha_over_stale_card_is_not_accepted():
+    url = MG.BASE + "/services/cases/civil/details/test"
     ch = MagicMock()
     tab, closed = _background(ch)
     tab.wait.return_value = True
-    tab.eval.side_effect = ["<div class='card-sud'>stale card</div>", True]
+    tab.eval.side_effect = [url, "<div class='card-sud'>stale card</div>", True]
     visible = MagicMock()
     visible.wait.return_value = False
-    visible.eval.side_effect = ["challenge", True]
+    visible.eval.side_effect = [url, "challenge", True]
     ch.tab.return_value.__enter__.return_value = visible
     with patch.object(cdp, "Chrome", return_value=ch), \
          patch.object(cdp, "hold", return_value=contextlib.nullcontext()), \
          patch.object(cdp, "handoff") as handoff, patch.object(MG, "_snapshot_html"), \
          patch.object(gas, "profile_dir", return_value="unused"):
         with pytest.raises(MG.SudrfError):
-            MG._browser_html(12345, MG.BASE + "/services/cases/civil/details/test")
+            MG._browser_html(12345, url)
     assert closed == [True]
     handoff.assert_called_once_with(visible, "ручная проверка браузера Мосгорсуда")
+
+@pytest.mark.parametrize("origin", [None, "https://other.invalid"])
+def test_unconfirmed_otp_is_not_handed_off(origin):
+    tab = MagicMock()
+    tab.eval.return_value = {"stage": "otp", "origin": origin, "n": 6}
+    with patch.object(cdp, "handoff") as handoff:
+        ok, msg = gas.login_loop(tab, {"password": "test"}, stop_at_otp=True)
+    assert not ok and "вручную" in msg
+    handoff.assert_not_called()
+    tab.call.assert_not_called()
+
+
+def test_mos_unexpected_location_refused_before_reading_card():
+    ch = MagicMock()
+    tab, closed = _background(ch)
+    tab.eval.return_value = "https://other.invalid/"
+    with patch.object(cdp, "Chrome", return_value=ch), patch.object(gas, "profile_dir", return_value="unused"):
+        with pytest.raises(MG.SudrfError, match="Адрес ответа"):
+            MG._browser_html(12345, MG.SEARCH)
+    assert closed == [True]
+    tab.eval.assert_called_once_with("location.href", timeout=10)
+    ch.tab.assert_not_called()

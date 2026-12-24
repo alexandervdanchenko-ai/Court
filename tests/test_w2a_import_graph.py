@@ -53,6 +53,10 @@ def test_mcp_preload_has_no_qtwidgets_qtgui(graph):
     assert not bad, f"модули Qt окна в сервере MCP (модуль -> кто загрузил): {bad}"
 
 
+def test_mcp_skips_settings_layout(graph):
+    assert "settings_layout" not in graph["loaded"]
+
+
 def test_preload_still_loads_non_ui_modules(graph):
     assert {"mcp_server", "service", "db", "consultant_tools"} <= set(graph["loaded"])
     assert "hotkeys" not in graph["loaded"] and not any(m.startswith("ui_") for m in graph["loaded"])

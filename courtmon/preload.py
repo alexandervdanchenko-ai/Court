@@ -14,7 +14,7 @@ import courtmon
 # модули, которые не нужны без окна программы (сервер для Claude Desktop) и загружают графическую библиотеку;
 # hotkeys - справочник горячих клавиш окна (QtGui), импортируется только из ui_* (проверяет tests/test_w2a_import_graph.py)
 UI_PREFIXES = ("ui_",)
-UI_MODULES = {"icons", "bp_icons", "cm_icons", "ph_icons", "theme", "actionlog", "hotkeys"}
+UI_MODULES = {"icons", "bp_icons", "cm_icons", "ph_icons", "theme", "actionlog", "hotkeys", "settings_layout"}
 
 # библиотеки, которые программа загружает «лениво» (внутри функций); при принудительной загрузке - сразу
 LIBRARIES = ("sqlite3", "json", "zipfile", "hashlib", "html", "concurrent.futures", "xml.etree.ElementTree",

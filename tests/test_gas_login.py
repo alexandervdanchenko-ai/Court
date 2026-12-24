@@ -112,7 +112,7 @@ def browser(tmp_path):
         args=["--headless=new","--no-sandbox","--disable-gpu"]
         if os.environ.get("COURTMON_ACCEPTANCE_OFFLINE")=="1":
             args += ["--disable-background-networking","--disable-component-update","--no-proxy-server",
-                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]
+                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]
         ch = Chrome(tmp_path / f"profile{attempt}", port, exe=exe, extra_args=args)
         try:
             ch.launch("about:blank", wait=45)
@@ -376,14 +376,22 @@ def test_mos_portal_pages_through_program_browser(browser, monkeypatch, tmp_path
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
 
+    # Keep official-route validation and redirect checks. Only the transport
+    # maps these two known fixture paths to the loopback server.
+    read_page = MG._browser_html
+    def fixture_page(port, url):
+        assert url in {MG.BASE + path for path in pages}
+        return read_page(port, base + url[len(MG.BASE):])
+    monkeypatch.setattr(MG, "_browser_html", fixture_page)
+
     class NoRequests:
-        def get(self, url, encoding="cp1251"):
+        def get_exact(self, url, encoding="utf-8"):
             raise sudrf.SudrfError("обычный запрос отклонён")
     try:
-        c = MG.parse_card(MG.fetch(NoRequests(), base + "/rs/butyrskij/services/cases/civil/details/a1", browser.port),
+        c = MG.parse_card(MG.fetch(NoRequests(), MG.BASE + "/rs/butyrskij/services/cases/civil/details/a1", browser.port),
                           "https://www.mos-gorsud.ru/rs/butyrskij/services/cases/civil/details/a1")
         assert c.number == "02-6633/2025"
-        html = MG.fetch(NoRequests(), base + "/rs/butyrskij/services/cases/civil/details/a2", browser.port)
+        html = MG.fetch(NoRequests(), MG.BASE + "/rs/butyrskij/services/cases/civil/details/a2", browser.port)
         assert "card-sud" in html
     finally:
         srv.shutdown()

@@ -28,7 +28,7 @@ def browser(tmp_path):
         args=["--headless=new","--no-sandbox","--disable-gpu"]
         if os.environ.get("COURTMON_ACCEPTANCE_OFFLINE")=="1":
             args += ["--disable-background-networking","--disable-component-update","--no-proxy-server",
-                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]
+                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]
         ch = Chrome(tmp_path / f"profile{attempt}", port, exe=exe, extra_args=args)
         try:
             ch.launch("about:blank", wait=45)

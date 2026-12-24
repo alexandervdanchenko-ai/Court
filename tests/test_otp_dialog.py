@@ -21,8 +21,8 @@ class FakeTab:
         if js.startswith("(() => { const e = document.querySelectorAll('input[autocomplete="):
             return None
         if self.entered == self.good:
-            return {"stage": "logged"}
-        return {"stage": "otp", "n": self.n, "err": "Неверный код" if self.entered else "", "filled": self.entered}
+            return {"stage": "logged", "origin": gas.EJ}
+        return {"stage": "otp", "origin": gas.ESIA, "n": self.n, "err": "Неверный код" if self.entered else "", "filled": self.entered}
 
     def call(self, method, **kw):
         self.calls.append(method)
@@ -36,7 +36,11 @@ def _fast(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda s: real(min(s, 0.01)))
     monkeypatch.setattr(gas, "OTP_CHECK_S", 0.05)
     # проверка этапа - через FakeTab.eval: подменяем чтение состояния страницы
-    monkeypatch.setattr(gas, "_enter_code", lambda t, code, n: [t.call("Input.insertText", text=d) for d in code])
+    def enter(tab, code, n):
+        for digit in code:
+            tab.call("Input.insertText", text=digit)
+        return True
+    monkeypatch.setattr(gas, "_enter_code", enter)
     yield
 
 
