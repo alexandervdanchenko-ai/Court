@@ -109,15 +109,48 @@ def save(db, case_id, data, pid=None, source="вручную"):
         cur = db.conn.execute(f"INSERT INTO case_parties({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                               (case_id, *vals.values(), source, now, now))
         pid = cur.lastrowid
-    elif vals:
-        db.conn.execute(f"UPDATE case_parties SET {', '.join(k + ' = ?' for k in vals)}, updated_at = ? WHERE id = ?",
-                        (*vals.values(), now, pid))
+    else:
+        _require_party_owner(db, pid, case_id)
+        if vals:
+            db.conn.execute("SAVEPOINT party_owner_update")
+            try:
+                cur = db.conn.execute(f"UPDATE case_parties SET {', '.join(k + ' = ?' for k in vals)}, updated_at = ? WHERE id = ? AND case_id = ?",
+                                      (*vals.values(), now, pid, case_id))
+                if cur.rowcount != 1:
+                    raise ValueError(_PARTY_OWNER_ERROR)
+            except BaseException:
+                db.conn.execute("ROLLBACK TO party_owner_update")
+                db.conn.execute("RELEASE party_owner_update")
+                raise
+            db.conn.execute("RELEASE party_owner_update")
     db.conn.commit()
     return pid
 
 
-def delete(db, pid):
-    db.conn.execute("DELETE FROM case_parties WHERE id = ?", (pid,))
+_PARTY_OWNER_ERROR = 'Участник не принадлежит выбранному делу.'
+
+
+def _require_party_owner(db, pid, case_id):
+    if db.conn.execute("SELECT 1 FROM case_parties WHERE id = ? AND case_id = ?", (pid, case_id)).fetchone() is None:
+        raise ValueError(_PARTY_OWNER_ERROR)
+
+
+def delete(db, pid, *, case_id=None):
+    # Keep manual UI callers compatible; MCP always supplies the selected case.
+    if case_id is None:
+        db.conn.execute("DELETE FROM case_parties WHERE id = ?", (pid,))
+    else:
+        _require_party_owner(db, pid, case_id)
+        db.conn.execute("SAVEPOINT party_owner_delete")
+        try:
+            cur = db.conn.execute("DELETE FROM case_parties WHERE id = ? AND case_id = ?", (pid, case_id))
+            if cur.rowcount != 1:
+                raise ValueError(_PARTY_OWNER_ERROR)
+        except BaseException:
+            db.conn.execute("ROLLBACK TO party_owner_delete")
+            db.conn.execute("RELEASE party_owner_delete")
+            raise
+        db.conn.execute("RELEASE party_owner_delete")
     db.conn.commit()
 
 

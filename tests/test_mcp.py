@@ -154,9 +154,9 @@ def test_delete_deadline_calendar_and_parallel(tmp_path, monkeypatch):
     db, a, b = _db(tmp_path, monkeypatch)
     M._SESSION.clear()
     msg, err = _call(db, "delete_case", case_id=b)
-    assert err and "confirm" in msg
-    r, err = _call(db, "delete_case", case_id=b, confirm=True, reason="дубль")
-    assert not err and db.case(b) is None
+    assert err and db.case(b) is not None
+    r, err = _call(db, "delete_case", case_id=b, confirm=True, reason="synthetic")
+    assert err and db.case(b) is not None
     _call(db, "add_deadline", case_id=a, title="Кассационная жалоба", due_date="03.10.2026")
     did = _call(db, "get_case", case_id=a)[0]["deadlines"][0]["deadline_id"]
     r, err = _call(db, "set_deadline_done", deadline_id=did, note="не требуется")
@@ -164,7 +164,7 @@ def test_delete_deadline_calendar_and_parallel(tmp_path, monkeypatch):
     r, _ = _call(db, "export_calendar")
     assert Path(r["saved"]).read_bytes().startswith(b"BEGIN:VCALENDAR")
     r, _ = _call(db, "undo_changes")
-    assert db.case(b) is not None and db.case(b)["number"] == "33-1/2027"          # удалённое дело возвращено
+    assert db.case(b) is not None and db.case(b)["number"] == "33-1/2027"          # delete refused; undo only affects permitted operations
     assert db.conn.execute("SELECT done FROM deadlines WHERE id = ?", (did,)).fetchone()[0] == 0
     # одновременные вызовы: каждый поток — со своим подключением к базе
     import threading

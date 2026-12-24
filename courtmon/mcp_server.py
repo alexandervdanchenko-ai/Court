@@ -679,7 +679,7 @@ def t_set_party(db, a):
     from . import case_parties as P
     c = _find_case(db, a)
     if a.get("party_id") and a.get("delete"):
-        P.delete(db, int(a["party_id"])); return {"deleted": a["party_id"]}
+        P.delete(db, int(a["party_id"]), case_id=c["id"]); return {"deleted": a["party_id"]}
     fields = a.get("fields") or {}
     pid = P.save(db, c["id"], fields, pid=int(a["party_id"]) if a.get("party_id") else None, source="ИИ")
     p = P.get(db, pid)
@@ -994,18 +994,9 @@ def t_program_overview(db, a):
 
 
 def t_delete_case(db, a):
-    """Удаление дела из реестра (файлы в папке дела не удаляются). Сведения сохраняются для отмены (undo_changes)."""
-    if not a.get("confirm"):
-        raise ValueError("удаление выполняется только с confirm=true и после подтверждения пользователя")
-    c = _find_case(db, a)
-    snap = {"case": dict(db.conn.execute("SELECT * FROM cases WHERE id = ?", (c["id"],)).fetchone())}
-    for t in ("events", "acts", "deadlines", "changes", "case_group_members"):
-        snap[t] = [dict(r) for r in db.conn.execute(f"SELECT * FROM {t} WHERE case_id = ?", (c["id"],))]
-    db.delete_case(c["id"])
-    _session().undo.append(("restore_case", snap))
-    _log(f"удалено дело {c['id']} {c['number']} ({c['court_name']}): {a.get('reason') or ''}")
-    return {"deleted": {"case_id": c["id"], "number": c["number"], "court": c["court_name"]},
-            "note": "файлы в папке дела не удалены; отмена — undo_changes"}
+    # The legacy undo snapshot omitted case-linked parties, sums, writs and folders.
+    # Reject before querying or mutating the database; a caller-supplied confirm is not UI consent.
+    raise ValueError('Удаление дела через MCP отключено: полный откат не гарантирован. При необходимости удалите дело вручную в CourtMonitor.')
 
 
 def t_set_deadline_done(db, a):
@@ -1218,8 +1209,7 @@ TOOLS = [
      _s(dict(CASE, add=FILES, remove=FILES, whole_chain={"type": "boolean"})), t_set_case_groups, False),
     ("link_cases", "Связать дела в одну цепочку (одно дело в разных инстанциях).",
      _s({"case_ids": {"type": "array", "items": I}}, ["case_ids"]), t_link_cases, False),
-    ("delete_case", "Удалить дело из реестра (дубль, ошибочно добавленное дело). Только после явного согласия "
-                    "пользователя, с confirm=true. Файлы в папке дела сохраняются; отмена — undo_changes.",
+    ("delete_case", 'Удаление дела через MCP отключено: полный откат не гарантирован. При необходимости удалите дело вручную в CourtMonitor.',
      _s(dict(CASE, confirm={"type": "boolean"}, reason=S), ["confirm"]), t_delete_case, False),
     ("set_deadline_done", "Отметить процессуальный срок выполненным или невыполненным (deadline_id — из get_case), "
                           "с пояснением.", _s({"deadline_id": I, "done": {"type": "boolean"}, "note": S}, ["deadline_id"]),
