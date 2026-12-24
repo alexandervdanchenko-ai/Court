@@ -344,6 +344,46 @@ def verify_constants(code, license_public, update_public, build_number):
         raise ValueError("Frozen build configuration mismatch")
 
 
+def verify_client_artifact_names(names):
+    """Reject server/lab material even when the bytes are compressed in PYZ."""
+    for name in names:
+        if not isinstance(name, str) or not name:
+            raise ValueError("Invalid client artifact inventory")
+        n = name.replace("\\", "/").casefold()
+        parts = n.strip("/").split("/")
+        # Whole directory names, not arbitrary name substrings from vendor modules.
+        if ("admincenter" in parts or
+                any(tuple(parts[i:i+2]) in (("server", "admincenter"), ("server", "tests"), ("server", "keys"))
+                    for i in range(len(parts)-1)) or
+                any(p == "admincenter" or p.startswith(("admincenter.", "server.admincenter.",
+                                                         "server.tests.", "server.keys."))
+                    or p in ("server.admincenter", "server.tests", "server.keys") for p in parts) or
+                parts[-1] in ("phone_lab", "phone_lab.py", "phone_lab.pyc", "tests.phone_lab",
+                              "mobile_status", "test_phone_lab", "test_phone_lab.py", "test_phone_lab.pyc",
+                              "tests.test_phone_lab", "test_mobile_status.py", "test_mobile_status.pyc",
+                              "tests.test_mobile_status", "test_mobile_reader_authority_boundary.py",
+                              "test_mobile_reader_authority_boundary.pyc", "tests.test_mobile_reader_authority_boundary",
+                              "mobile_authority_wire_boundary.json") or
+                any(marker in n for marker in ("private.pem", "dev_ed25519", "/server/keys/",
+                                               "synthetic-update-private", "synthetic-license-private",
+                                               "/build-runtime/")) or n.endswith(".env")):
+            raise ValueError("Server, lab or private material in client artifact")
+
+
+def verify_client_pyz(archive):
+    # Actual PyInstaller 6.11.1 CArchive entries carry their typecode in the
+    # final TOC position. Do not select merely by a filename extension.
+    verify_client_artifact_names(archive.toc)
+    pyz_names = [name for name, entry in archive.toc.items() if entry[-1] == "z"]
+    if len(pyz_names) != 1 or not pyz_names[0].lower().endswith(".pyz"):
+        raise ValueError("Unexpected client PYZ inventory")
+    pyz = archive.open_embedded_archive(pyz_names[0])
+    verify_client_artifact_names(pyz.toc)
+    if "courtmon._build" not in pyz.toc:
+        raise ValueError("Missing compiled client configuration")
+    return pyz
+
+
 def verify_compiled_archive(exe, package, envelope, license_public, update_public, build_number):
     """Run in FRESH Python after generated config exists. Never execute EXE."""
     from PyInstaller.archive.readers import CArchiveReader
@@ -357,8 +397,7 @@ def verify_compiled_archive(exe, package, envelope, license_public, update_publi
             cfg.SERVER_PUBLIC_KEY_PEM == lp and cfg.UPDATE_PUBLIC_KEY_PEM == up):
         raise ValueError("Generated fresh-process configuration mismatch")
     archive = CArchiveReader(str(exe))
-    pyz_name = next(n for n in archive.toc if n.lower().endswith(".pyz"))
-    co = archive.open_embedded_archive(pyz_name).extract("courtmon._build")
+    co = verify_client_pyz(archive).extract("courtmon._build")
     verify_constants(co, lp, up, build_number)
     raw = Path(envelope).read_bytes()
     signed.verify_manifest(raw, up, MANIFEST_URL, 0)
@@ -372,12 +411,7 @@ def verify_compiled_archive(exe, package, envelope, license_public, update_publi
         raise ValueError("Synthetic package crossed trust boundary")
     verify_archive(package, raw, 0)
     with zipfile.ZipFile(package) as z:
-        for name in z.namelist():
-            n = name.lower()
-            if any(s in n for s in ("private.pem", "dev_ed25519", "/server/keys/",
-                                    "synthetic-update-private", "synthetic-license-private",
-                                    "/build-runtime/")) or n.endswith(".env"):
-                raise ValueError("Private material path in archive")
+        verify_client_artifact_names(z.namelist())
     print("Frozen public config, synthetic signature and archive verified")
 
 
