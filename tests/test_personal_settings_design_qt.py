@@ -114,6 +114,21 @@ class PersonalSettingsDesignTest(unittest.TestCase):
         self.assertIsNone(self.db.conn.execute("SELECT value FROM settings WHERE key='tg_proxy'").fetchone())
 
 
+    def test_local_phone_connector_opens_only_on_explicit_settings_action(self):
+        with patch("courtmon.ui_personal_lan.open_window") as opened:
+            fresh=SettingsTab(self.db,self.svc)
+            try:
+                opened.assert_not_called()
+                sync_page=fresh._pages["sync"].parentWidget()
+                self.assertTrue(sync_page.isAncestorOf(fresh.b_personal_lan))
+                self.assertIn("локальное подключение телефона",fresh.b_personal_lan.text().lower())
+                fresh.b_personal_lan.click()
+                opened.assert_called_once_with()  # no database/default path or credentials passed
+            finally:
+                fresh.close();fresh.deleteLater()
+                self.app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()
 
