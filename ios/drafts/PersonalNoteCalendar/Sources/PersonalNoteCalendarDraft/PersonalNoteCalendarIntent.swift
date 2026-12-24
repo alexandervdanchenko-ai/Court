@@ -35,6 +35,19 @@ public enum PersonalNoteCalendarTiming: Equatable, CustomStringConvertible, Cust
     public var debugDescription:String { description }
 }
 
+
+/// Editor-only, transient date projection. No calendar identifiers or store.
+public struct PersonalNoteCalendarEditorValues: CustomStringConvertible, CustomDebugStringConvertible {
+    public let title:String
+    public let body:String?
+    public let start:Date
+    public let end:Date
+    public let isAllDay:Bool
+    public let timeZone:TimeZone?
+    public var description:String { "PersonalNoteCalendarEditorValues(redacted)" }
+    public var debugDescription:String { description }
+}
+
 public struct PersonalNoteCalendarIntent: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     public let title:String
     public let timing:PersonalNoteCalendarTiming
@@ -69,6 +82,38 @@ public struct PersonalNoteCalendarIntent: Equatable, CustomStringConvertible, Cu
             timing = .timed(start:start,end:end,zoneID:zoneID)
         }
         return PersonalNoteCalendarIntent(title:record.title,timing:timing,body:includeBody && !record.body.isEmpty ? record.body:nil)
+    }
+
+
+    /// The native editor accepts floating local-day boundaries, not converted
+    /// UTC midnights. Its display/save precision must be validated natively;
+    /// fail closed on subminute appointments instead of rounding.
+    public func editorValues(allDayZone:TimeZone) -> PersonalNoteCalendarEditorValues? {
+        switch timing {
+        case .allDay(let first,_,let endExclusive):
+            guard let start=Self.localMidnight(first,zone:allDayZone),
+                  let end=Self.localMidnight(endExclusive,zone:allDayZone),end>start else { return nil }
+            return PersonalNoteCalendarEditorValues(title:title,body:body,start:start,end:end,
+                                                    isAllDay:true,timeZone:nil)
+        case .timed(let start,let end,let zoneID):
+            guard let zone=TimeZone(identifier:zoneID),
+                  let a=Self.moment(start,zone:zone),let b=Self.moment(end,zone:zone),
+                  a.fraction==0,b.fraction==0,a.seconds%60==0,b.seconds%60==0,b.seconds>a.seconds else { return nil }
+            return PersonalNoteCalendarEditorValues(title:title,body:body,
+                start:Date(timeIntervalSince1970:Double(a.seconds)),end:Date(timeIntervalSince1970:Double(b.seconds)),
+                isAllDay:false,timeZone:zone)
+        }
+    }
+
+    private static func localMidnight(_ text:String,zone:TimeZone) -> Date? {
+        guard let (year,month,day)=civil(text) else { return nil }
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=zone
+        let components=DateComponents(year:year,month:month,day:day,hour:0,minute:0,second:0)
+        guard let instant=calendar.date(from:components) else { return nil }
+        let r=calendar.dateComponents([.year,.month,.day,.hour,.minute,.second],from:instant)
+        guard r.year==year,r.month==month,r.day==day,r.hour==0,r.minute==0,r.second==0 else { return nil }
+        return instant
     }
 
     private static func safeText(_ value:String,max:Int) -> Bool {

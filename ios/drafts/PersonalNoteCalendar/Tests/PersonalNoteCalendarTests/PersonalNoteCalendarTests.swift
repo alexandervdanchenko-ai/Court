@@ -46,4 +46,27 @@ final class PersonalNoteCalendarTests: XCTestCase {
         XCTAssertNotNil(overlap)
         XCTAssertNil(project(record(start:"2027-10-31T02:30+01:00",end:"2027-10-31T02:30+02:00",zone:"Europe/Berlin")))
     }
+
+    func testNativeEditorValuesPreserveFloatingCivilRangeAndExactTime() throws {
+        let berlin=try XCTUnwrap(TimeZone(identifier:"Europe/Berlin"))
+        let note=try XCTUnwrap(project(record(day:"2027-03-28")))
+        let values=try XCTUnwrap(note.editorValues(allDayZone:berlin))
+        XCTAssertTrue(values.isAllDay)
+        XCTAssertNil(values.timeZone)
+        XCTAssertNil(values.body)
+        XCTAssertEqual(values.end.timeIntervalSince(values.start),23*3600)
+        var calendar=Calendar(identifier:.gregorian);calendar.timeZone=berlin
+        XCTAssertEqual(calendar.component(.day,from:values.start),28)
+        XCTAssertEqual(calendar.component(.day,from:values.end),29)
+        let apia=try XCTUnwrap(TimeZone(identifier:"Pacific/Apia"))
+        XCTAssertNil(project(record(day:"2011-12-30"))?.editorValues(allDayZone:apia))
+        let timed=try XCTUnwrap(project(record(start:"2027-01-21T09:30+03:00",end:"2027-01-21T10:00+03:00",zone:"Europe/Moscow"),includeBody:true))
+        let timedValues=try XCTUnwrap(timed.editorValues(allDayZone:berlin))
+        XCTAssertFalse(timedValues.isAllDay)
+        XCTAssertEqual(timedValues.timeZone?.identifier,"Europe/Moscow")
+        XCTAssertEqual(timedValues.end.timeIntervalSince(timedValues.start),1800)
+        XCTAssertEqual(timedValues.body,"Synthetic private body")
+        let subminute=try XCTUnwrap(project(record(start:"2027-01-21T09:30:01+03:00",end:"2027-01-21T10:00+03:00",zone:"Europe/Moscow")))
+        XCTAssertNil(subminute.editorValues(allDayZone:berlin))
+    }
 }

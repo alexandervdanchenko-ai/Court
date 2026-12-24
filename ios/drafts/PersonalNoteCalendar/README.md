@@ -11,3 +11,7 @@ This Foundation-only package is intentionally **not** a public LAN data type and
 - Native gates: run this package's XCTest on Mac; compare synthetic Android/iOS cases and all-day ranges under multiple device zones including DST, exact offset/IANA validation, old/updated/cancelled record rejection, no body by default, confirmation and user cancellation. Native editor permission, lifecycle, actual Save and Cancel require a dedicated device/simulator test on synthetic records and user-approved OS behavior before wiring a production target.
 
 No Swift compilation, EventKit call, iPhone run, actual permission, calendar record or app target activation has occurred. The existing public wire/validation targets and CI remain unchanged.
+
+## Separate editor-adapter source
+
+`../PersonalNoteCalendarEditor` is an unactivated iOS17+ source package. The pure projection now provides transient exact editor dates: all-day local midnight roundtrip in the previewed system zone with exclusive end, rejecting skipped civil days; timed uses the literal validated offset/IANA zone and rejects subminute values rather than round until native precision is verified. No native call is made in this package. The separate adapter requires the exact approved preview, selected version, a synchronous current-record resolver and an explicit active-scene user action; it requests no Calendar access and never saves directly.
