@@ -1985,6 +1985,46 @@ class LazyTab(QWidget):
         super().showEvent(e)
 
 
+class _WorkspaceBrandLabel(QLabel):
+    """Keep the full accessible brand; use a shorter visible title when narrow."""
+
+    def __init__(self, full, compact):
+        super().__init__(full)
+        self._full, self._compact = full, compact
+        self.setToolTip(full)
+        self.setAccessibleName(full)
+
+    def _hint_for(self, hint, text):
+        metrics = self.fontMetrics()
+        hint.setWidth(max(0, hint.width() + metrics.horizontalAdvance(text)
+                          - metrics.horizontalAdvance(self.text())))
+        return hint
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return self._hint_for(hint, self._full) if hasattr(self, "_full") else hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return self._hint_for(hint, self._compact) if hasattr(self, "_compact") else hint
+
+    def _fit_title(self):
+        if not hasattr(self, "_full"):
+            return
+        available = self.contentsRect().width() - 2 * self.margin()
+        text = self._full if self.fontMetrics().horizontalAdvance(self._full) <= available else self._compact
+        if text != self.text():
+            self.setText(text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_title()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        self._fit_title()
+
+
 class MainWindow(QMainWindow):
     # вкладки «Настройки», «ГАС», «Мосгорсуд», «Суды» создаются при первом открытии (LazyTab); свойства - для кода,
     # которому нужна сама вкладка (создают её при первом обращении)
@@ -2414,7 +2454,9 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
         h.addWidget(logo)
-        title = QLabel(self._workspace_title()); title.setObjectName("brandTitle")
+        full, compact = self._workspace_title(), self._workspace_title(compact=True)
+        title = _WorkspaceBrandLabel(full, compact) if full != compact else QLabel(full)
+        title.setObjectName("brandTitle")
         title.setProperty("nowrap", True); title.setWordWrap(False)
         h.addWidget(title)
         h.addStretch()
@@ -2429,14 +2471,17 @@ class MainWindow(QMainWindow):
         return bar
 
     @staticmethod
-    def _workspace_title():
-        """Keep the workspace clean; retain an explicit local/synthetic warning."""
+    def _workspace_title(compact=False):
+        """Visible brand only; technical installation identity is unchanged."""
         from . import build_config
         from urllib.parse import urlsplit
         host = urlsplit(getattr(build_config, "DEFAULT_SERVER", "")).hostname or ""
         synthetic = host.lower().endswith(".invalid")
         pilot = getattr(build_config, "LOCAL_PILOT_BUILD", False)
-        return "CourtMonitor - локальный тест" if synthetic or pilot else "CourtMonitor"
+        title = "CourtMonitor"
+        if build_config.COMMERCIAL_BUILD:
+            title = "Календарь юриста" if compact else "Судебный мониторинг — календарь юриста"
+        return title + " - локальный тест" if synthetic or pilot else title
 
     def show_about(self):
         """Open the single About block in the existing Settings/Support page."""

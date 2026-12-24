@@ -39,12 +39,22 @@ def _asset(path, url, signature):
 
 
 def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
-                  package, package_url, version, build, output, hours=24, notes=""):
+                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
     key_path = Path(private_key)
     output = Path(output)
-    if output.resolve() in {Path(p).resolve() for p in (private_key, license_public_key, exe, package)}:
+    if type(package_only) is not bool:
+        raise ValueError("package_only must be a bool")
+    if package_only:
+        if exe is not None or exe_url is not None:
+            raise ValueError("ZIP-only manifest cannot carry loose EXE metadata")
+        inputs = (private_key, license_public_key, package)
+    else:
+        if not exe or not exe_url:
+            raise ValueError("Legacy v1 manifest requires both EXE path and URL")
+        inputs = (private_key, license_public_key, exe, package)
+    if output.resolve() in {Path(p).resolve() for p in inputs}:
         raise ValueError("Манифест не может перезаписать входной файл.")
     if not 1 <= hours <= 168:
         raise ValueError("Срок действия манифеста: 1–168 часов.")
@@ -59,11 +69,14 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     if pub in (lic_pem, DEV_SERVER_PUBLIC_KEY_PEM):
         raise ValueError("Подпись обновлений требует отдельный ключ, не dev и не ключ лицензий.")
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    payload = {"format": S.FORMAT, "channel": S.CHANNEL, "version": version, "build": build,
+    assets = {"package": _asset(package, package_url, b"PK")}
+    if not package_only:
+        assets["exe"] = _asset(exe, exe_url, b"MZ")
+    payload = {"format": S.PACKAGE_ONLY_FORMAT if package_only else S.FORMAT,
+               "channel": S.CHANNEL, "version": version, "build": build,
                "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                "expires_at": (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               "notes": notes, "assets": {"exe": _asset(exe, exe_url, b"MZ"),
-                                            "package": _asset(package, package_url, b"PK")}}
+               "notes": notes, "assets": assets}
     signed = json.dumps({"payload": payload, "signature": base64.b64encode(key.sign(S.canonical(payload))).decode("ascii")},
                         ensure_ascii=False, indent=2)
     S.verify_manifest(signed, pub, manifest_url, 0, now=now)
@@ -79,9 +92,13 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("private-key", "license-public-key", "manifest-url", "exe", "exe-url", "package", "package-url",
+    for name in ("private-key", "license-public-key", "manifest-url", "package", "package-url",
                  "version", "output"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--exe")
+    parser.add_argument("--exe-url")
+    parser.add_argument("--package-only", action="store_true",
+                        help="Sign courtmon-update/2 (ZIP only); no EXE path or URL allowed.")
     parser.add_argument("--build", required=True, type=int)
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--notes", default="")

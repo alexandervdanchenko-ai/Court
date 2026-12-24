@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 FORMAT = "courtmon-update/1"
+PACKAGE_ONLY_FORMAT = "courtmon-update/2"
 CHANNEL = "commercial-windows-x64"
 MAX_MANIFEST = 64 * 1024
 MAX_ASSET = 1024 * 1024 * 1024
@@ -111,7 +112,8 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
         key.verify(signature, canonical(payload))
     except (ValueError, TypeError, InvalidSignature, UnicodeError, RecursionError):
         raise SignedUpdateError("Подпись манифеста не подтверждена.") from None
-    if payload.get("format") != FORMAT or payload.get("channel") != CHANNEL:
+    format_id = payload.get("format")
+    if format_id not in (FORMAT, PACKAGE_ONLY_FORMAT) or payload.get("channel") != CHANNEL:
         raise SignedUpdateError("Манифест предназначен для другого канала.")
     build = payload.get("build")
     if type(build) is not int or build <= 0 or build > 2**31 - 1 or build < current_build:
@@ -127,7 +129,8 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
     if not isinstance(notes, str) or len(notes) > 4096:
         raise SignedUpdateError("Некорректное описание выпуска.")
     assets = payload.get("assets")
-    if not isinstance(assets, dict) or set(assets) != {"exe", "package"}:
+    required_assets = {"package"} if format_id == PACKAGE_ONLY_FORMAT else {"exe", "package"}
+    if not isinstance(assets, dict) or set(assets) != required_assets:
         raise SignedUpdateError("Не хватает подписанных файлов выпуска.")
     for asset in assets.values():
         if not isinstance(asset, dict) or set(asset) != {"url", "size", "sha256"}:
@@ -175,8 +178,8 @@ def latest(current_build):
     p = verify_manifest(raw, key, url, current_build)
     def asset_info(a):
         return {"asset_url": a["url"], "download_url": a["url"], "size": a["size"], "sha256": a["sha256"]}
-    # The loose executable remains signed metadata for the internal version;
-    # every advertised download is the installed-version update package.
+    # Legacy v1 may have loose executable metadata, but v2 never has it.
+    # Every advertised download is the installed-version update package.
     return dict(asset_info(p["assets"]["package"]), tag=f"v{p['version']}-build{p['build']}",
                 build=p["build"], version=p["version"], notes=p.get("notes", ""),
                 package=asset_info(p["assets"]["package"]), _signed_manifest=raw)

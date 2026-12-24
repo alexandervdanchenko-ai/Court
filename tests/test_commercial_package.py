@@ -24,7 +24,7 @@ def key(monkeypatch):
     return private
 
 
-def make(tmp_path,key,variant=None,build=42,expired=False):
+def make(tmp_path,key,variant=None,build=42,expired=False,package_only=False):
     version="0.70.0"
     vid=layout.vid_for(version,build)
     exe=layout.exe_name(vid)
@@ -72,12 +72,16 @@ def make(tmp_path,key,variant=None,build=42,expired=False):
              "issued_at":now.strftime("%Y-%m-%dT%H:%M:%SZ"),
              "expires_at":(now+timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "assets":{"exe":asset("exe",files[exe]),"package":asset("zip",data)}}
+    if package_only:
+        payload["format"]=signed.PACKAGE_ONLY_FORMAT
+        del payload["assets"]["exe"]
     raw=json.dumps({"payload":payload,"signature":base64.b64encode(key.sign(signed.canonical(payload))).decode()}).encode()
     return path,raw,vid
 
 
-def test_verified_extraction_and_installed_tamper(tmp_path,key):
-    path,raw,vid=make(tmp_path,key)
+@pytest.mark.parametrize("package_only",[False,True])
+def test_verified_extraction_and_installed_tamper(tmp_path,key,package_only):
+    path,raw,vid=make(tmp_path,key,package_only=package_only)
     dest=tmp_path/vid
     result=pkg.verify_archive(path,raw,41,dest)
     assert result.vid==vid
@@ -101,8 +105,9 @@ def test_signed_malformed_zip_fails_closed(tmp_path,key,variant):
     assert not dest.exists() and not (tmp_path/"outside.exe").exists()
 
 
-def test_expired_history_only_and_wrong_archive(tmp_path,key):
-    path,raw,vid=make(tmp_path,key,expired=True)
+@pytest.mark.parametrize("package_only",[False,True])
+def test_expired_history_only_and_wrong_archive(tmp_path,key,package_only):
+    path,raw,vid=make(tmp_path,key,expired=True,package_only=package_only)
     with pytest.raises(signed.SignedUpdateError):
         pkg.verify_archive(path,raw,41)
     assert pkg.verify_archive(path,raw,0,historical=True).vid==vid

@@ -222,3 +222,89 @@ def test_offline_manifest_signing_roundtrip(tmp_path):
     with pytest.raises(ValueError):
         tool.sign_manifest(private, lic, MANIFEST, exe, "https://updates.example.invalid/42.exe",
                            package, "https://updates.example.invalid/42.zip", "0.69.4", 42, private)
+
+
+def _package_only_payload():
+    p = _payload()
+    p["format"] = S.PACKAGE_ONLY_FORMAT
+    del p["assets"]["exe"]
+    return p
+
+
+@pytest.mark.parametrize("change", ["legacy_without_exe", "extra_exe", "unknown_format",
+                                    "off_origin", "expiry", "downgrade", "digest", "size"])
+def test_package_only_format_exact_and_security_unchanged(channel, change):
+    key, pem = channel
+    p = _package_only_payload()
+    if change == "legacy_without_exe":
+        p["format"] = S.FORMAT
+    elif change == "extra_exe":
+        p["assets"]["exe"] = _payload()["assets"]["exe"]
+    elif change == "unknown_format":
+        p["format"] = "courtmon-update/3"
+    elif change == "off_origin":
+        p["assets"]["package"]["url"] = "https://other.invalid/file.zip"
+    elif change == "expiry":
+        p["issued_at"], p["expires_at"] = _date(NOW-timedelta(days=1)), _date(NOW)
+    elif change == "downgrade":
+        p["build"] = 40
+    elif change == "digest":
+        p["assets"]["package"]["sha256"] = "wrong"
+    elif change == "size":
+        p["assets"]["package"]["size"] = True
+    with pytest.raises(S.SignedUpdateError):
+        S.verify_manifest(_sign(key,p), pem, MANIFEST, 41, now=NOW)
+
+
+def test_package_only_download_reverify_and_tamper(channel, monkeypatch):
+    key, pem = channel
+    p = _package_only_payload()
+    raw = _sign(key,p)
+    calls = []
+    def fake(session,url,**kwargs):
+        calls.append(url)
+        assert not session.trust_env and kwargs["allow_redirects"] is False
+        assert "Authorization" not in kwargs["headers"]
+        return Response(raw.encode() if url == MANIFEST else ZIP)
+    monkeypatch.setattr(U.requests.Session,"get",fake)
+    info = U.latest()
+    path = U.download(info, package=True)
+    assert S.verify_staged(path,41,True)==p
+    assert calls == [MANIFEST,p["assets"]["package"]["url"]]
+    with pytest.raises(S.SignedUpdateError):
+        S.verify_staged(path,42,True)
+    tampered = json.loads(raw)
+    tampered["payload"]["format"] = S.FORMAT
+    with pytest.raises(S.SignedUpdateError,match="Подпись"):
+        S.verify_manifest(json.dumps(tampered),pem,MANIFEST,41)
+    path.write_bytes(b"PK"+b"z"*999998)
+    with pytest.raises(S.SignedUpdateError):
+        S.verify_staged(path,41,True)
+
+
+def test_package_only_signer_explicit_mode_no_exe(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[1] / "tools" / "packaging" / "sign_update_manifest.py"
+    spec = importlib.util.spec_from_file_location("test_sign_package_only",script)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    key, lic_key = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    private, lic = tmp_path/"fixture.pem",tmp_path/"fixture-license-public.pem"
+    private.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    private.chmod(0o600)
+    lic.write_bytes(lic_key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+    package, output = tmp_path/"package.zip",tmp_path/"latest.json"
+    package.write_bytes(ZIP)
+    args = (package,"https://updates.example.invalid/42.zip","0.69.4",42,output)
+    tool.sign_manifest(private,lic,MANIFEST,None,None,*args,package_only=True)
+    pem = key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+    result = S.verify_manifest(output.read_bytes(),pem,MANIFEST,41)
+    assert result["format"]==S.PACKAGE_ONLY_FORMAT and set(result["assets"])=={"package"}
+    assert "PRIVATE KEY" not in output.read_text()
+    assert result["assets"]["package"]["sha256"]==hashlib.sha256(ZIP).hexdigest()
+    prior = output.read_bytes()
+    for exe,url,mode in ((None,None,False),(private,None,True),(None,"https://updates.example.invalid/42.exe",True),(None,None,1)):
+        with pytest.raises(ValueError):
+            tool.sign_manifest(private,lic,MANIFEST,exe,url,*args,package_only=mode)
+        assert output.read_bytes()==prior
