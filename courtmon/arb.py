@@ -197,6 +197,10 @@ def _apply_events(db, c, card, first_load):
         header = kad_metadata.header_snapshot(card, fresh, fields)
         if header is not None:
             fields["site_snapshot"] = header
+        from . import kad_calendar
+        hearings = kad_calendar.snapshot(card, fresh, fields)
+        if hearings is not None:
+            fields["site_snapshot"] = hearings
         if fields:
             db.update_case_fields(cid, **fields)
             if "parties" in fields and not first_load and fresh["parties"]:
