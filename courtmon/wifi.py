@@ -773,6 +773,9 @@ class WifiServer:
         max_connections=MAX_CONNECTIONS, read_timeout=READ_TIMEOUT,
         failure_limit=20, failure_window=300,
     ):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            raise RuntimeError("Устаревший Wi-Fi-канал недоступен в коммерческой версии.")
         self.db_path = Path(db.path)
         validate_bind_address(host, allow_lan=allow_lan)
         if not isinstance(firm_key, bytes):
@@ -825,6 +828,9 @@ class WifiServer:
         return "unavailable" if self._advertiser_failed else "stopped"
 
     def issue_qr(self, firm_key=None, host=None, extra=None):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            raise RuntimeError("Устаревший Wi-Fi-канал недоступен в коммерческой версии.")
         return self.pairing.issue_qr(
             host or self.base_url, self._firm_key if firm_key is None else firm_key, extra=extra)
 
@@ -850,6 +856,9 @@ class WifiServer:
         """Вернуть False без явного opt-in; при успехе запустить HTTPS и mDNS."""
         if enabled is not True:
             return False
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            raise RuntimeError("Устаревший Wi-Fi-канал недоступен в коммерческой версии.")
         with self._lifecycle_lock:
             if self._httpd is not None:
                 return True
@@ -1367,17 +1376,9 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             from . import license as LIC
             if LIC.COMMERCIAL_BUILD:
-                from .db import Database
-                db = Database(self.owner.db_path)
-                try:
-                    with LIC.paid_operation(db):
-                        self._dispatch()
-                except LIC.LicenseDenied:
-                    raise WifiError(403, "license_blocked", "Доступ заблокирован.") from None
-                finally:
-                    db.conn.close()
-            else:
-                self._dispatch()
+                raise WifiError(403, "commercial_legacy_disabled",
+                                "Устаревший Wi-Fi-канал недоступен.")
+            self._dispatch()
         except WifiError as error:
             self.owner.limiter.failure(address)
             self._send_error(error)

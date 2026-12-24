@@ -59,6 +59,9 @@ def latest(db, after=0):
     """Последний сохранённый объект без его перестройки и без сетевых side effects."""
     if isinstance(after, bool) or not isinstance(after, int) or after < 0:
         raise ValueError("after должен быть неотрицательным целым")
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return None
     exists = db.conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wifi_snapshots'").fetchone()
     if exists is None:

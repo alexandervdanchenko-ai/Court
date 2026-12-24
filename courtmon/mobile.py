@@ -63,6 +63,9 @@ def build(db):
     Поле полного списка участников и имена в типовых изменениях состава
     исключены. Это минимизация снимка, а не разграничение старых общих журналов.
     """
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        raise RuntimeError("Устаревший широкий снимок недоступен в коммерческой версии.")
     from . import __version__
     from . import casebrief as CB
     from . import plan as PL
@@ -448,6 +451,9 @@ def case_by_gid(db, gid):
 
 def run_command(db, cmd, svc=None):
     """Выполнить команду с телефона. Возвращает (статус, текст результата)."""
+    from . import license as LIC
+    if LIC.COMMERCIAL_BUILD:
+        return "error", "Устаревшие команды телефона недоступны в коммерческой версии."
     try:
         args = json.loads(cmd["args"] or "{}")
     except ValueError:
