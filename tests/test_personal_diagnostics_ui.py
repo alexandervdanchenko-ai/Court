@@ -105,6 +105,9 @@ def test_unauthenticated_preview_and_commercial_entry_points(env,monkeypatch):
     # Both active settings and lock must expose the support entry point and cabinet.
     policy=LicensePanel(db)
     lock=LockDialog(db)
+    # This test calls _account_tick explicitly and closes the DB at teardown.
+    lock._account_timer.stop()
+    lock._account_poll_timer.stop()
     assert policy.b_support and lock.b_support and policy.form.b_cabinet and lock.form.b_cabinet
     monkeypatch.setattr(lic,"hard_locked",lambda _: False)
     lock._support_open=True

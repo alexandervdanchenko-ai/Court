@@ -149,7 +149,8 @@ def test_act_write_error_does_not_abort_case_check(db, tmp_path, monkeypatch):
 class _MosSession:
     browser_port = None
 
-    def get(self, url, encoding="cp1251"):
+    def get_exact(self, url, encoding="utf-8"):
+        assert url == CIVIL
         return (DATA / "mos_civil.html").read_text(encoding="utf-8")
 
 
@@ -167,7 +168,7 @@ def test_download_doc_oserror_handled_per_act(db, monkeypatch):
     assert any(x.startswith(monitor.KIND_FIRST) for x in out)
     assert any(x.startswith(monitor.KIND_ERROR) and "No space left" in x for x in out)
     assert db.case(cid)["judge"] == "Сидорова А.А." and db.events_count(cid) > 0
-    url = MG.parse_card(_MosSession().get(CIVIL), CIVIL).acts[0][1]
+    url = MG.parse_card(_MosSession().get_exact(CIVIL), CIVIL).acts[0][1]
     assert not db.act_known(cid, url) and not db.get_setting(monitor._act_key(cid, url))
 
 
@@ -181,7 +182,7 @@ def test_download_doc_connection_error_counts_as_site_failure(db, monkeypatch):
     monkeypatch.setattr(MG, "download_doc", refused)
     out = monitor.check_case(_MosSession(), db, db.case(cid))
     assert any("Не удалось скачать судебный акт" in x for x in out)
-    url = MG.parse_card(_MosSession().get(CIVIL), CIVIL).acts[0][1]
+    url = MG.parse_card(_MosSession().get_exact(CIVIL), CIVIL).acts[0][1]
     assert db.get_setting(monitor._act_key(cid, url)).startswith("1|")
 
 

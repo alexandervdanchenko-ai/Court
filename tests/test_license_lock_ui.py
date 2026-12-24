@@ -138,6 +138,8 @@ def test_commercial_lock_form_uses_email_password_not_legacy_key(db, app, monkey
     assert dlg.form.key.text() == ""
     assert "Ожидается" in dlg.form.result.text()
     assert dlg.form.server.isReadOnly()
+    dlg._account_timer.stop()
+    dlg._account_poll_timer.stop()
     dlg.close()
 
 
@@ -151,7 +153,11 @@ def test_release_ui_requires_hidden_and_drained_before_ack(db, app, monkeypatch)
     monkeypatch.setattr(LIC, "_secure_account_token", lambda database: "T"*43)
     monkeypatch.setattr(threading, "enumerate", lambda: [threading.main_thread()])
     started = []
-    monkeypatch.setattr(threading, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: started.append(kwargs)))
+    from courtmon import ui_jobs
+    # A fake Thread never runs the worker's finally block, leaving a live
+    # ticket that blocks shutdown in every subsequent test.
+    was_busy = ui_jobs.busy()
+    monkeypatch.setattr(ui_jobs, "start", lambda target, **kwargs: started.append(kwargs))
     parent = QWidget()
     drained = [False]
     parent.svc = SimpleNamespace(begin_license_drain=lambda: None, license_drained=lambda: drained[0])
@@ -176,3 +182,4 @@ def test_release_ui_requires_hidden_and_drained_before_ack(db, app, monkeypatch)
     dlg.close()
     parent.close()
     other.close()
+    assert ui_jobs.busy() == was_busy
