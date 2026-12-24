@@ -1,0 +1,104 @@
+{
+  "claim": {
+    "token": "pl1_sdVfYlNVO9_YQ9MzoacXJTte2uZMsRdmuMDdTNH2hUo"
+  },
+  "code": "courtmon://pair-personal?v=4&r=https%3A%2F%2F192.168.10.2%3A8799&n=p-synthetic-lan&d=682314c952924e5f81299809f6a46358&t=pq1_Y45YpZV4Y5nYe7U6oMVdwqeXqcK7CNpkLZs9v3ESAnE&k=dnZjQNNOSqiH0_snoK68kEkptfR2v5R6dm-YuljHNBk&fp=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "envelope4": {
+    "access": {
+      "access_until": 1800000060,
+      "checked_at": 1800000000,
+      "subscription_until": 1800007200
+    },
+    "items": [
+      {
+        "blob_b64": "d8iNfAZ/LvnxVpLvQcn4Pjn8PUT2vgITkPdxoEa+5MPCofzPsrJJGZdWjSsk6ef/rQ5U9j1TYq5HBr08SruC4yguzs+/fBX+HccLgq5ZbgpfIaO/LqQq6UTySQEHNmeNmAyV+PRWzKVFWNBwAL1pNVibD7U9PQrCQ2D+AT0oBYPxXLdOIb1zC4wPwmWOhJ3a1+tc701eC72CsxArz0GChKfvy0XkfcgC7CRayDyvwn29/aOrDkedYbhNCptkPcqo0MlysegpUI0+rA5O4/87E4n//OggQsjGVicJKdvotgN9lLIpTMfOE8u7UATtBXOGtI0zCPhaQQ7KvHnEMhGxiNTvsBM07e7021/Uq/z8Jp1H9TwyFDNJTqFmNO31QCFGBm0UxVJDKXUDKs74CQdrk9tDE6m+2/VdG2Wiwe6MLeBICkDL6eK9xcQvtgeay5+kK7irw7D11Y/CQC4bP23yigaVzL8SJ/6HfmbGRCluB2+4vHxmuK2cxIl63v/0YFHsocm0A3rS2bFs8WirIRRv44hFSr4L9DEfY9hxejdaGWVxsT7nGnaRPX73MImJzjLfmrap7ZfjM3rEDrkiFdywCo8zQO4C7hmyYRLnVUuGVWvMlVTdXOZ1MszRgqrkdGRnf6m4htafGDdPs9Du/H344Nz91quz6YD8Ul4EH/aggfKITjCu3oAeEBYEOvg7ZUI=",
+        "node_id": "p-synthetic-lan",
+        "received_at": "1800000000",
+        "server_seq": 1,
+        "sha256": "020a97db5a6f5b04fc4c261c02196e40cbe7e7a0b38461783f5ae41ce15f18fd",
+        "upload_id": "3c874b47-e187-4741-ba4b-201fb059244c"
+      }
+    ]
+  },
+  "envelope5": {
+    "access": {
+      "access_until": 1800000060,
+      "checked_at": 1800000000,
+      "subscription_until": 1800007200
+    },
+    "items": [
+      {
+        "blob_b64": "5AI68+9GP1HQwln7LF4DAID4M4XLhJQuZxmm1aZ1Nzn2wwrzHiaQVN21G59t5Ey5QEX/izQ8TGfqig7/jUVwNP0sUa1LuAge0rdwnKF2ribrxPOmmwyHjAX4Sd4dGmC4CVIj+5ufeRJFtJB5+AVWwp4IewGd05aWYgWsR1/YD41ewguKlUx1w0na0d6Uq0Xep10Sdr+hwBW3Ghe7ravN36T1yVB4DDH6D0DOgxZ6LRqhAIv0RkFy8BI4HK13nS3d7UNI+H8UFthgozwrhgXeJfG1qJoizyonQ6ViEkDM1sv7dVaRTv8WbBhDLF6T74/vgs9CIz/lTI6mCQ6vVYZIIk8CqA8F3gZpV8KcHUj/8PfQDuglQj35lEuDLiOExpwFwpSvlQp9jEeg4o1Npm8Q+ALwmF9nzm2EJtM7G+dWfGu46TgWfTwYVTBW5oHzofK82K0ka0CZzrem82CiG4h179fkqyviAYR3uHib/VMmthMtqDmWcgrXt7dqOIAOGZ+oeQL9kg5Ab/lCmZjk50omDFPbTiWMeOtdVzzyonrHFjDKZOHL+jm/jePev8muku+Qyh1DCT80yASk/I/bWh0XGdYidzZgiYcqoy5mdL9aYNBMQV7VPM68EgPBOm2HaIHcrpT0Zmb9YGeHRN9Y/dEh6Si51dem4LlOC8K0BUUh6uJ+2/CiAgWXFJBfLpEmxUJySTP6MHpc8RxfVDx68v6D9GQbD0qZlxjmwhjRt4gDy3p+s/1gKXrhAJk5Gi89e4itI4mQbcsX355zzjLvMrzDcaS68KjX8Ix/XcZF2Ji8Hr6s5Sfcx1QQQkewqqJZ7+ZPyxFGaJLWzYsy9Q8BA/WzKWYGpRHMCkooIdSop9+8iJUqp8fAoTx4nIevaWz1ePioDaUTJkDHDoFL7w+rrvUoAzqt4F8f9sqH4BXex+wGWamL7aEHvVEB3yiKUhY/bBRYqQoYWW5UpMAiarDt37lmFwbz0H19tbcVH+OeDZpbmrNYoC3NIPnv9GefWNUU/l/53yVF7aKEFWtw+eTh",
+        "node_id": "p-synthetic-lan",
+        "received_at": "1800000000",
+        "server_seq": 2,
+        "sha256": "1fb56d9e831c1664d68c233d677ea5531aead08c9dc33da72e81802be502fabd",
+        "upload_id": "328478a6-eb42-4cc9-8237-5416363f73b5"
+      }
+    ]
+  },
+  "now": 1800000000,
+  "origin": "https://192.168.10.2:8799",
+  "plaintext4": {
+    "cases": [
+      {
+        "case_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "court_name": "Synthetic Court",
+        "instance": "First",
+        "next_hearing": "2027-01-15 10:30",
+        "number": "SYN-1",
+        "public_url": "https://kad.arbitr.ru/Card/01234567-89ab-cdef-0123-456789abcdef",
+        "uid": "77RS0001-01-2026-000001-01"
+      },
+      {
+        "court_name": "Synthetic Court",
+        "instance": "Second",
+        "next_hearing": "",
+        "number": "SYN-2"
+      }
+    ],
+    "generated": 1799999997,
+    "node": "p-synthetic-lan",
+    "upload_id": "3c874b47-e187-4741-ba4b-201fb059244c",
+    "v": 4
+  },
+  "plaintext5": {
+    "cases": [
+      {
+        "case_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "court_name": "Synthetic Court",
+        "details": {
+          "defendant_total": 1,
+          "defendants": [
+            "Synthetic Defendant"
+          ],
+          "hearing_date": "2027-01-15",
+          "hearing_time": "10:30",
+          "hearing_type": "preliminary",
+          "participants_complete": true,
+          "plaintiff_total": 1,
+          "plaintiffs": [
+            "Synthetic Plaintiff"
+          ],
+          "room": "SYN_ROOM"
+        },
+        "instance": "First",
+        "next_hearing": "2027-01-15 10:30",
+        "number": "SYN-1",
+        "public_url": "https://kad.arbitr.ru/Card/01234567-89ab-cdef-0123-456789abcdef",
+        "uid": "77RS0001-01-2026-000001-01"
+      },
+      {
+        "court_name": "Synthetic Court",
+        "instance": "Second",
+        "next_hearing": "",
+        "number": "SYN-2"
+      }
+    ],
+    "generated": 1799999997,
+    "node": "p-synthetic-lan",
+    "upload_id": "328478a6-eb42-4cc9-8237-5416363f73b5",
+    "v": 5
+  },
+  "synthetic": true
+}
