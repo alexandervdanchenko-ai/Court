@@ -143,7 +143,8 @@ class CalendarSourceTests(unittest.TestCase):
         projected = self.internal()
         self.assertEqual(len(projected),2)
         slot = next(e for e in projected if e["source_identity"]=="case_next_slot")
-        self.assertTrue(slot["summary"].startswith("Ближайшее по карточке"))
+        self.assertTrue(slot["summary"].startswith("Заседание:"))
+        self.assertIn("Идентификатор конкретного заседания не передан.", slot["description"])
         self.assertEqual(slot["start"].hour,13)
 
     def test_kad_only_explicit_card_slot(self):

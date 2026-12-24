@@ -161,7 +161,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
     if internal and public_feed:
         raise ValueError("Internal calendar data cannot be a public feed")
     from .bot_views import defn, hall
-    from . import kad
+    from . import kad, kad_calendar
     from .display import court_short, initials
     import html
     today = today or datetime.now(MSK).replace(tzinfo=None)
@@ -179,9 +179,14 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             who = re.sub(r"<[^>]+>", "", defn(c))
         seen = set()
         cands = []
-        # For KAD event_date is the act date, not the assigned hearing.
-        # Only the explicit next_hearing is safe until hearing data is validated.
-        rows = () if kad.is_card_url(c["url"] or "") else db.events(c["id"])
+        # KAD event_date is the act date, not the assigned hearing. Use only
+        # explicit structured appointments or the legacy scalar fallback.
+        is_kad = kad.is_card_url(c["url"] or "")
+        structured = kad_calendar.rows_for_case(c) if is_kad else None
+        if structured is not None:
+            out.extend(kad_calendar.project(c, structured, html.unescape(who), cutoff,
+                                            internal=internal, public_feed=public_feed))
+        rows = () if is_kad else db.events(c["id"])
         for index, ev in enumerate(rows):
             if not HEARING_RE.search(ev["name"] or "") or (internal and re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I)):
                 continue
@@ -203,7 +208,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             uid, source = _local_row_uid(c["id"], ev, index) if internal else (None, None)
             missing = ev["missing_since"] if internal and "missing_since" in ev.keys() else None
             cands.append((dt,unknown,ev["name"],ev["result"] or "",place or "",uid,source,missing))
-        if c["next_hearing"]:
+        if c["next_hearing"] and not (structured is not None and kad_calendar.matches_scalar(structured, c["next_hearing"])):
             raw=c["next_hearing"].strip()
             slot_uid = f"hearing-{c['id']}-next-slot@courtmonitor-local" if internal else None
             slot_source = "case_next_slot" if internal else None
@@ -212,7 +217,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
                 # _dt in the older monitor can derive 00:00 for missing
                 # clocks. Without an explicit matching court row don't
                 # present midnight as an assigned hearing time.
-                next_unknown = (internal and next_dt.hour == next_dt.minute == 0
+                next_unknown = ((internal or is_kad) and next_dt.hour == next_dt.minute == 0
                                 and not any(dt == next_dt and not unknown
                                             for dt, unknown, *_ in cands))
                 cands.append((next_dt,next_unknown,"Судебное заседание","","",slot_uid,slot_source,None))
@@ -234,7 +239,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             seen.add(key)
             # hall() falls back to another hearing's room. For internal rows
             # only use the exact source's place, no guessed/other hearing room.
-            h = _public_room(place) if public_feed else place if (internal or unknown) else hall(db,c,dt)
+            h = _public_room(place) if public_feed else place if (internal or unknown or is_kad) else hall(db,c,dt)
             if h and not re.search(r"зал|каб",h,re.I):
                 h="зал "+h
             desc=[f"Дело № {num}",html.unescape(who)]
@@ -264,7 +269,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
                     identity = f"{stage} · {identity}"
                 summary = f"{label}: {identity}"
                 uncertain = bool(missing or (source == "case_next_slot" and
-                                 "check_status" in c.keys() and c["check_status"] in ("partial", "error")))
+                                 (structured is not None or ("check_status" in c.keys() and c["check_status"] in ("partial", "error")))))
                 if source == "case_next_slot":
                     desc.append("Идентификатор конкретного заседания не передан.")
                 if missing:
@@ -279,6 +284,9 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
                 if source == "case_next_slot":
                     summary = "Ближайшее по карточке: " + summary
                     desc.append("Дата ближайшего заседания из карточки; идентификатор конкретного заседания отсутствует.")
+                if is_kad and structured is not None:
+                    summary += " (требуется проверка)"
+                    desc.append("Назначение из сводной карточки отсутствует среди подтверждённых записей.")
                 if missing:
                     summary += " (требуется проверка)"
                     desc.append("Событие временно не найдено при проверке сайта; перенос или отмена не подтверждены.")

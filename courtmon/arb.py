@@ -254,9 +254,13 @@ def _apply_events(db, c, card, first_load):
         fields["parties"] = pt
     if snap is not None:
         fields["site_snapshot"] = snap
+    from . import kad_calendar
+    hearings = kad_calendar.snapshot(card, fresh, fields)
+    if hearings is not None:
+        fields["site_snapshot"] = hearings
     if fields:
         db.update_case_fields(cid, **fields)
-        if not first_load and fresh["parties"]:
+        if "parties" in fields and not first_load and fresh["parties"]:
             # Полный список остаётся в локальной карточке: не отправляем сотни имён в журнал/уведомление.
             out.append((M.KIND_PARTIES, f"Сведения об участниках дела обновлены: {len(raw)}. " + AP.compact_summary(raw)))
     return out
@@ -357,7 +361,8 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         subj = nf.subject if nf.subject and nf.subject != "предмет не установлен" else "предмет не установлен"
         clock = kad.hearing_time(nf.time)
         nh = f"{_iso(nf.date)} {clock}".strip()
-        if nh != (c["next_hearing"] or ""):
+        prior = c["next_hearing"] or ""
+        if nh != prior and not (card.partial and prior and not _expired_hearing(prior) and nh > prior):
             db.update_case_fields(cid, next_hearing=nh)
             if not first_load:
                 changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {clock or '(время не указано)'}"

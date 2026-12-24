@@ -44,8 +44,10 @@ EXPAND_JS = r"""(async () => {
     for (let i = 0; i < 40 && !h.classList.contains('b-chrono-item-header-expanded'); i++) await sleep(250);
     if (!h.classList.contains('b-chrono-item-header-expanded')) partial = true;
   }
-  let last = -1;
-  for (let i = 0; i < 40; i++) { const n = count(); if (n === last && n > 0) break; last = n; await sleep(500); }
+  if (!heads.length) partial = true;
+  let settled = false, last = -1;
+  for (let i = 0; i < 40; i++) { const n = count(); if (n === last && n > 0) { settled = true; break; } last = n; await sleep(500); }
+  if (!settled) partial = true;
   const keep = new Map();
   const add = () => document.querySelectorAll('.b-chrono-item').forEach(e => keep.set(e.outerHTML, 1));
   add();
@@ -58,7 +60,8 @@ EXPAND_JS = r"""(async () => {
       const first = () => { const f = cont.querySelector('.b-chrono-item'); return f ? f.outerHTML : ''; };
       const arrows = pg.querySelectorAll('.js-chrono-pagination-pager-item--arrow');
       const next = arrows[arrows.length - 1];
-      if (!next || next.classList.contains('disabled') || next.classList.contains('g-hidden')) break;
+      if (!next) { partial = true; break; }
+      if (next.classList.contains('disabled') || next.classList.contains('g-hidden')) break;
       const before = first();
       (next.querySelector('a') || next).click();
       let changed = false;
@@ -69,7 +72,7 @@ EXPAND_JS = r"""(async () => {
       if (page === 39) partial = true; // bounded traversal, may have more records
     }
   }
-  return (partial ? '<!-- cm-kad-chrono-partial -->' : '') + [...keep.keys()].join('');
+  return (partial || !keep.size ? '<!-- cm-kad-chrono-partial -->' : '<!-- cm-kad-chrono-complete -->') + [...keep.keys()].join('');
 })()"""
 
 
@@ -212,6 +215,7 @@ class ArbCard:
     entry_date: str = ""                           # дата поступления дела в суд из шапки («30 декабря 2025»)
     age: str = ""                                  # длительность рассмотрения из шапки («10 месяцев 6 дней»)
     partial: bool = False                          # раскрытие полной хронологии не подтверждено
+    chronology_complete: bool = False               # explicit source traversal marker
 
 
 # ---------------------------------------------------------------- признак банкротства
@@ -290,8 +294,8 @@ def _with_chrono(tab, html):
         extra = tab.eval(EXPAND_JS, timeout=150) or ""
     except Exception:  # noqa - сохраним данные шапки, но проверка явно частичная
         extra = "<!-- cm-kad-chrono-partial -->"
-    if not extra:
-        return html
+    if not isinstance(extra, str) or "<!-- cm-kad-chrono-complete -->" not in extra or "b-chrono-item" not in extra:
+        extra = "<!-- cm-kad-chrono-partial -->" + (extra if isinstance(extra, str) else "")
     block = '<div id="cm-chrono-all" style="display:none">' + extra + "</div>"
     return html.replace("</body>", block + "</body>") if "</body>" in html else html + block
 
@@ -484,6 +488,8 @@ def parse_card(html: str, url: str) -> ArbCard:
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html or "", "html.parser")
     card = ArbCard(url=url, card_id=card_id_from_url(url), partial=("<!-- cm-kad-chrono-partial -->" in (html or "")))
+    card.chronology_complete = (not card.partial and "<!-- cm-kad-chrono-complete -->" in (html or "")
+                                and soup.select_one("#cm-chrono-all .b-chrono-item") is not None)
 
     header = soup.select_one(".b-case-header")
     htext = header.get_text(" ", strip=True) if header else ""
@@ -525,7 +531,8 @@ def parse_card(html: str, url: str) -> ArbCard:
             continue
         inst_el = item.select_one(".l-col strong")
         instance = _txt(inst_el)
-        court_ = _txt(item.select_one(".instantion-name")) or card.court
+        source_court = _txt(item.select_one(".instantion-name"))
+        court_ = source_court or card.court
         de = item.select_one(".b-reg-date")
         md = re.search(r"\d{2}\.\d{2}\.\d{4}", _txt(de))
         date = md.group(0) if md else ""
@@ -534,8 +541,10 @@ def parse_card(html: str, url: str) -> ArbCard:
         if href.startswith("/"):
             href = BASE + href
         result = _txt(link)
-        iid = item.get("data-id") or f"i{len(inst_by_id)}"
-        rec = {"id": iid, "instance": instance, "court": court_, "date": date, "result": result, "url": href,
+        source_id = item.get("data-id") or ""
+        iid = source_id or f"i{len(inst_by_id)}"
+        rec = {"id": iid, "source_id": source_id, "source_court": source_court,
+               "instance": instance, "court": court_, "date": date, "result": result, "url": href,
                "next": ""}
         nxt = item.select_one(".b-instanceAdditional")
         if nxt:

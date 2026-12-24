@@ -275,6 +275,10 @@ class CalendarItem:
     location: str = ""
     time_unknown: bool = False
     procedural_type: str = ""
+    source_identity: str = ""
+    source_proceeding_id: str = ""
+    source_court: str = ""
+    source_room: str = ""
 
 
 @dataclass(frozen=True)
@@ -331,7 +335,9 @@ def _court_item(e, zone):
     return CalendarItem("court:"+uid,kind,e["summary"],first,last,start,end,
         e.get("case_ref"),e.get("status","open"),"court",e.get("description",""),
         first if kind=="deadline" else None,location=e.get("location",""),
-        time_unknown=kind=="hearing" and start is None, procedural_type=procedure)
+        time_unknown=kind=="hearing" and start is None, procedural_type=procedure,
+        source_identity=e.get("source_identity", ""), source_proceeding_id=e.get("source_proceeding_id", ""),
+        source_court=e.get("source_court", ""), source_room=e.get("source_room", ""))
 
 
 def _sort(item):
