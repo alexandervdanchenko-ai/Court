@@ -30,16 +30,21 @@ object IndependentCalendarProjection {
         return registry.active().mapNotNull{row->
             val case=registry.monitorCandidate(row.id) ?:return@mapNotNull null
             val observation=record.finding(case)?.observation ?:return@mapNotNull null
-            val raw=observation.nextHearing ?:return@mapNotNull null
-            val match=dateTime.matchEntire(raw) ?:return@mapNotNull null
-            val day=try{LocalDate.parse(match.groupValues[1]).takeIf{it.year in 1900..9998}}catch(_:Exception){null} ?:return@mapNotNull null
-            val clock=match.groupValues[2].takeIf{it.isNotBlank()}
-            if(clock!=null && runCatching{LocalTime.parse(clock)}.isFailure)return@mapNotNull null
-            val event=observation.events.filter{it.date==day.toString()&&it.time==clock&&kind(it.name)!="unknown"}.distinct().singleOrNull()
-            val room=event?.place?.trim().orEmpty().takeIf{it.length<=512&&it.none{c->c.code<32||c.code==127||c.code in 0x202a..0x202e||c.code in 0x2066..0x2069}}.orEmpty()
-            val details=PersonalCaseDetails(event?.let{kind(it.name)} ?: "unknown",day.toString(),clock,room,
-                emptyList(),emptyList(),false)
-            IndependentCalendarEntry(case.copy(nextHearing=raw,details=details),observation.checkedAt)
+            confirmedHearing(case,observation)
         }
+    }
+    /** Same exact current identity only; shared by the calendar and detail view. */
+    fun confirmedHearing(case:PersonalReaderCase,observation:PublicCourtObservation):IndependentCalendarEntry? {
+        if(case.caseRef==null || case.caseRef!=observation.caseRef || case.publicUrl!=observation.publicUrl || case.uid!=observation.uid)return null
+        val raw=observation.nextHearing ?:return null
+        val match=dateTime.matchEntire(raw) ?:return null
+        val day=try{LocalDate.parse(match.groupValues[1]).takeIf{it.year in 1900..9998}}catch(_:Exception){null} ?:return null
+        val clock=match.groupValues[2].takeIf{it.isNotBlank()}
+        if(clock!=null && runCatching{LocalTime.parse(clock)}.isFailure)return null
+        val event=observation.events.filter{it.date==day.toString()&&it.time==clock&&kind(it.name)!="unknown"}.distinct().singleOrNull()
+        val room=event?.place?.trim().orEmpty().takeIf{it.length<=512&&it.none{c->c.code<32||c.code==127||c.code in 0x202a..0x202e||c.code in 0x2066..0x2069}}.orEmpty()
+        val details=PersonalCaseDetails(event?.let{kind(it.name)} ?: "unknown",day.toString(),clock,room,
+            emptyList(),emptyList(),false)
+        return IndependentCalendarEntry(case.copy(nextHearing=raw,details=details),observation.checkedAt)
     }
 }

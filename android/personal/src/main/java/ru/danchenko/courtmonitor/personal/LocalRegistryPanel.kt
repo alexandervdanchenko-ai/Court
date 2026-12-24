@@ -16,6 +16,8 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
+import ru.danchenko.courtmonitor.core.IndependentCaseDetailPresentation
+import ru.danchenko.courtmonitor.core.PersonalDetailRow
 import ru.danchenko.courtmonitor.core.LocalCaseFields
 import ru.danchenko.courtmonitor.core.LocalCaseRecord
 import ru.danchenko.courtmonitor.core.LocalCaseRegistry
@@ -475,6 +477,20 @@ internal class LocalRegistryPanel(
     }
 
     private fun showRecord(record:LocalCaseRecord){
+        val candidate=state?.monitorCandidate(record.id)
+        if(backgroundWorker==null || candidate==null){renderRecord(record,emptyList());return}
+        backgroundTask({IndependentMonitorRuntime.finding(context.applicationContext,record.id)}){result->
+            // Never reopen a stale row after the asynchronous local store read.
+            val current=state?.find(record.id)?.takeIf{it.revision==record.revision} ?:return@backgroundTask
+            val exact=state?.monitorCandidate(current.id)
+            if(exact!=candidate)return@backgroundTask
+            val rows=result.fold({IndependentCaseDetailPresentation.rows(exact,it)},
+                {listOf(PersonalDetailRow("Проверка сайта на телефоне","",true),
+                    PersonalDetailRow("Результат","Не удалось прочитать сохранённые результаты проверки телефона."))})
+            renderRecord(current,rows)
+        }
+    }
+    private fun renderRecord(record:LocalCaseRecord,independentRows:List<PersonalDetailRow>){
         val fields=record.fields ?: return
         val link=record.pc
         val c=PersonalReaderCase(fields.number,fields.court,fields.instance,link?.hearing.orEmpty(),
@@ -490,7 +506,7 @@ internal class LocalRegistryPanel(
         val linkAllowed={allowed()&&state?.find(record.id)?.let{it.pc?.identityConflict!=true && it.fields?.publicUrl==fields.publicUrl}==true}
         val dialog=PersonalPublicDetailView.create(context,c,notice,allowed,
             {status.text="Официальная ссылка недоступна или запись изменилась."},
-            more={state?.find(record.id)?.let(::showRecordActions)},linkAllowed=linkAllowed)
+            more={state?.find(record.id)?.let(::showRecordActions)},linkAllowed=linkAllowed,independentRows=independentRows)
         showDialog(dialog)
     }
     private fun showRecordActions(record:LocalCaseRecord) {

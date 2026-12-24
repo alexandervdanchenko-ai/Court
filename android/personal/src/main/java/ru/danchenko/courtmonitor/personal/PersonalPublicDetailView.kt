@@ -33,12 +33,13 @@ internal object PublicCaseBrowser {
 internal object PersonalPublicDetailView {
     fun create(context:Context,case:PersonalReaderCase,notice:String,allowed:()->Boolean,
                failed:()->Unit,more:(()->Unit)?=null,linkAllowed:()->Boolean=allowed,
-               calendarExport:(()->Unit)?=null):AlertDialog {
+               calendarExport:(()->Unit)?=null,independentRows:List<PersonalDetailRow> = emptyList()):AlertDialog {
         val ui=CourtUi(context)
         val slot=CalendarAgenda.slot(case)
         val rows=PersonalCaseDetailPresentation.fields(case.number,case.courtName,case.instance,
             case.nextHearing,case.details,case.publicUrl,slot?.date?.toString(),slot?.time?.toString()).toMutableList()
         if(notice.isNotBlank())rows.add(PersonalDetailRow("Источник / актуальность",notice))
+        if(independentRows.isNotEmpty())rows.addAll(0,independentRows+PersonalDetailRow("Импортированные / локальные реквизиты","",true))
         val list=ListView(context).apply{
             setBackgroundColor(ui.surface);divider=android.graphics.drawable.ColorDrawable(ui.line);dividerHeight=ui.dp(1)
             adapter=object:BaseAdapter(){
