@@ -1,0 +1,45 @@
+package ru.danchenko.courtmonitor.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class IndependentCalendarProjectionTest {
+    private val now=1_800_000_000L
+    private val url="https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/00000000-0000-4000-8000-000000000001"
+    private val fields=LocalCaseFields("33-111/2027","Синтетический городской суд","Апелляция",url)
+    private fun registry()=LocalCaseRegistry.create().addManual(fields,now=now)
+    private fun result(registry:LocalCaseRegistry,hearing:String?,events:List<PublicCourtEvent>):IndependentMonitorRecord {
+        val case=registry.monitorCandidate(registry.active().single().id)!!
+        val selected=IndependentMonitorRecord.create(registry.registryId).configure(listOf(case),true,true,15,now)
+        val (claimed,step)=selected.claim(listOf(case),IndependentMonitorBudget(now),now)
+        val claim=(step.decision as IndependentMonitorDecision.Check).claim
+        val observation=PublicCourtObservation(case.caseRef!!,url,null,"SYN","",hearing,now,events)
+        return claimed.complete(claim,case,PublicCourtResult(PublicCourtStatus.VERIFIED,observation),now+1)
+    }
+    @Test fun trueSourceDateTimeTypeAndRoomWithoutInventedParties(){
+        val r=registry()
+        val obs=result(r,"2027-01-15 00:00",listOf(PublicCourtEvent("2027-01-15","00:00","Предварительное судебное заседание","","зал 101")))
+        val entry=IndependentCalendarProjection.project(r,obs).single()
+        assertEquals(now,entry.checkedAt);assertEquals("2027-01-15 00:00",entry.case.nextHearing)
+        val d=entry.case.details!!
+        assertEquals("preliminary",d.hearingType);assertEquals("00:00",d.hearingTime);assertEquals("зал 101",d.room)
+        assertTrue(d.plaintiffs.isEmpty());assertTrue(d.defendants.isEmpty());assertFalse(d.participantsComplete)
+        val disabled=obs.configure(emptyList(),false,true,15,now+2)
+        assertEquals(listOf(entry),IndependentCalendarProjection.project(r,disabled))
+        val row=r.active().single()
+        assertTrue(IndependentCalendarProjection.project(r.archive(row.id,row.revision,true,now+3),obs).isEmpty())
+        assertTrue(IndependentCalendarProjection.project(registry(),obs).isEmpty())
+        assertTrue(IndependentCalendarProjection.project(r.editManualFields(row.id,row.revision,fields.copy(number="33-222/2027"),true,now+3),obs).isEmpty())
+    }
+    @Test fun cancelledMissingAndAmbiguousHearingNotInvented(){
+        val r=registry()
+        assertTrue(IndependentCalendarProjection.project(r,result(r,null,emptyList())).isEmpty())
+        val entry=IndependentCalendarProjection.project(r,result(r,"2027-01-16",listOf(
+            PublicCourtEvent("2027-01-16",null,"Беседа","","зал A"),
+            PublicCourtEvent("2027-01-16",null,"Судебное заседание","","зал B")))).single()
+        assertNull(entry.case.details!!.hearingTime);assertEquals("unknown",entry.case.details!!.hearingType)
+        assertEquals("",entry.case.details!!.room)
+        assertTrue(IndependentCalendarProjection.samePublicCase(entry.case,entry.case.copy(publicUrl=url.replace("www.",""))))
+        assertFalse(IndependentCalendarProjection.samePublicCase(entry.case,entry.case.copy(publicUrl=url.replace("000000000001","000000000002"))))
+    }
+}

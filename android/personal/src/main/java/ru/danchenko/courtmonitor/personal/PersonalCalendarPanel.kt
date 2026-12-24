@@ -45,6 +45,7 @@ internal class PersonalCalendarPanel(
     private val active:()->Boolean,
     private val imported:()->CalendarImportedView = {CalendarImportedView(emptyList(),"Нет доступного снимка судебных заседаний.")},
     private val openImported:(PersonalReaderCase)->Unit={},
+    private val loadLocal:()->List<ru.danchenko.courtmonitor.core.IndependentCalendarEntry> = {emptyList()},
 ) {
     private val ui=CourtUi(activity)
     private val zone=ZoneId.of("Europe/Moscow")
@@ -59,6 +60,8 @@ internal class PersonalCalendarPanel(
     private var gridExpanded=false
     private var archiveExpanded=false
     private var importedRows:List<PersonalReaderCase> = emptyList()
+    private var localEntries:List<ru.danchenko.courtmonitor.core.IndependentCalendarEntry> = emptyList()
+    private var localNotice=""
     private var importedLabel=""
     private var shownList:ListView?=null
     @Volatile private var generation=0L
@@ -99,7 +102,7 @@ internal class PersonalCalendarPanel(
     /** Re-entering reloads only when explicitly requested by host. */
     fun open(){
         if(!active())return
-        opened=true;generation++;busy=false;state=null;status="";reload()
+        opened=true;generation++;busy=false;state=null;status="";localEntries=emptyList();localNotice="";reload()
     }
     /** Host invokes immediately after imported authorization/snapshot changes. */
     fun refreshHearings(){
@@ -110,7 +113,7 @@ internal class PersonalCalendarPanel(
     }
     fun close(){
         opened=false;generation++;busy=false;deletion?.dismiss();deletion=null;dialog?.dismiss();dialog=null
-        state=null;status="";importedRows=emptyList();importedLabel="";shownList=null;root.removeAllViews()
+        state=null;status="";importedRows=emptyList();importedLabel="";localEntries=emptyList();localNotice="";shownList=null;root.removeAllViews()
     }
 
     private fun reload(){
@@ -120,18 +123,35 @@ internal class PersonalCalendarPanel(
             worker.execute{
                 if(!opened || generation!=token)return@execute
                 val result=runCatching{store().load()}
+                val localResult=runCatching{loadLocal()}
                 activity.runOnUiThread{
                     if(!current(token))return@runOnUiThread
                     busy=false
                     result.onSuccess{state=it;status=""}
                     result.onFailure{state=null;status="Не удалось прочитать локальный календарь. Данные не заменены."}
+                    localResult.onSuccess{localEntries=it;localNotice="Проверено телефоном: "+it.size}
+                    localResult.onFailure{localEntries=emptyList();localNotice="Локальные результаты проверки недоступны; данные не удалены."}
                     render()
                 }
             }
         }catch(_:Exception){busy=false;status="Локальное хранилище недоступно.";render()}
     }
 
-    private data class Row(val text:String,val heading:Boolean=false,val record:PersonalCalendarRecord?=null,val importedCase:PersonalReaderCase?=null)
+    private data class Row(val text:String,val heading:Boolean=false,val record:PersonalCalendarRecord?=null,val importedCase:PersonalReaderCase?=null,
+        val localEntry:ru.danchenko.courtmonitor.core.IndependentCalendarEntry?=null)
+    private fun showLocalHearing(entry:ru.danchenko.courtmonitor.core.IndependentCalendarEntry){
+        if(!opened||!active()||!localEntries.contains(entry))return
+        dialog?.dismiss()
+        val checked=Instant.ofEpochSecond(entry.checkedAt).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+        val modal=PersonalPublicDetailView.create(activity,entry.case,
+            "Последние подтверждённые сведения телефона: $checked (московское время проверки). Не зависит от доступа к ПК.",
+            allowed={opened&&active()&&localEntries.contains(entry)},
+            failed={status="Официальная ссылка недоступна.";render(preserveScroll=true)})
+        dialog=modal
+        modal.setOnDismissListener{if(dialog===modal)dialog=null}
+        modal.show();modal.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     private fun render(preserveScroll:Boolean=false){
         if(!opened||!active()){root.removeAllViews();return}
         val first=if(preserveScroll)shownList?.firstVisiblePosition ?: 0 else 0
@@ -168,7 +188,13 @@ internal class PersonalCalendarPanel(
         val rows=mutableListOf<Row>()
         val gridHolder=vertical()
         val cutoff=today().minusDays(30)
-        val judicial=AgendaIndex(importedRows).select(mode,anchor,today(),"").days.filter{it.date>=cutoff}
+        // Suppress only an identical official case and literal hearing slot;
+        // distinct conflicting appointments remain separately source-labelled.
+        val localVisible=localEntries.filter{entry->importedRows.none{pc->
+            ru.danchenko.courtmonitor.core.IndependentCalendarProjection.samePublicCase(pc,entry.case) &&
+                CalendarAgenda.slot(pc)==CalendarAgenda.slot(entry.case)
+        }}
+        val judicial=AgendaIndex(importedRows+localVisible.map{it.case}).select(mode,anchor,today(),"").days.filter{it.date>=cutoff}
         val snapshot=state
         if(snapshot!=null){
             val range=CalendarAgenda.range(mode,anchor,today())
@@ -231,12 +257,16 @@ internal class PersonalCalendarPanel(
             // personal notes/events are not automatically purged after 30 days.
         } else if(!busy) rows.add(Row("Календарь недоступен."))
         rows.add(Row("Судебные заседания · только чтение",true))
-        rows.add(Row(importedLabel+" Время заседания как указано судом; часовой пояс не передан."))
-        if(judicial.isEmpty())rows.add(Row("В выбранном периоде нет доступных заседаний из снимка."))
+        rows.add(Row(listOf(importedLabel,localNotice,"Время заседания как указано судом; часовой пояс не передан.").filter{it.isNotBlank()}.joinToString("\n")))
+        if(judicial.isEmpty())rows.add(Row("В выбранном периоде нет доступных подтверждённых заседаний."))
         judicial.forEach{day->
             rows.add(Row(CalendarAgenda.dateLabel(day.date),true))
-            day.entries.forEach{e->rows.add(Row(listOf(e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName)
-                .filter{it.isNotBlank()}.joinToString("\n"),importedCase=e.case))}
+            day.entries.forEach{e->
+                val local=localVisible.firstOrNull{it.case==e.case}
+                rows.add(Row(listOf(e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName,
+                    if(local!=null)"Телефон · последняя проверка" else "ПК · снимок")
+                    .filter{it.isNotBlank()}.joinToString("\n"),importedCase=if(local==null)e.case else null,localEntry=local))
+            }
         }
         val list=ListView(activity).apply{
             setBackgroundColor(ui.surface)
@@ -248,13 +278,13 @@ internal class PersonalCalendarPanel(
                 override fun getCount()=rows.size
                 override fun getItem(position:Int)=rows[position]
                 override fun getItemId(position:Int)=position.toLong()
-                override fun isEnabled(position:Int)=!busy&&(rows[position].record!=null || rows[position].importedCase!=null)
+                override fun isEnabled(position:Int)=!busy&&(rows[position].record!=null || rows[position].importedCase!=null || rows[position].localEntry!=null)
                 override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
                     val r=rows[position]
                     return (convertView as? TextView ?: text("")).apply{
                         text=r.text;textSize=if(r.heading)13f else 15f
                         typeface=ui.font(r.heading)
-                        minimumHeight=if(r.record!=null || r.importedCase!=null)dp(48) else 0
+                        minimumHeight=if(r.record!=null || r.importedCase!=null || r.localEntry!=null)dp(48) else 0
                         setTextColor(when{r.heading->ui.muted;r.text.startsWith("Срок задачи")->ui.warning;else->ui.ink})
                         setBackgroundColor(if(r.heading)ui.raised else ui.surface)
                     }
@@ -262,7 +292,7 @@ internal class PersonalCalendarPanel(
             }
             setOnItemClickListener{_,_,position,_->if(!busy&&opened&&active()){
                 val row=getItemAtPosition(position) as? Row
-                row?.record?.let(::edit) ?: row?.importedCase?.let(openImported)
+                row?.record?.let(::edit) ?: row?.localEntry?.let(::showLocalHearing) ?: row?.importedCase?.let(openImported)
             }}
         }
         shownList=list

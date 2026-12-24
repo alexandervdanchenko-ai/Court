@@ -28,7 +28,7 @@ def test_native_cards_and_imported_hearings_open_only_exact_public_url():
     assert 'PersonalPublicDetailView.create(this,c,notice,allowed' in activity
     assert 'openImported=::showCaseDetail' in activity
     calendar=read(BASE,"PersonalCalendarPanel.kt")
-    assert 'importedCase=e.case' in calendar and 'row?.importedCase?.let(openImported)' in calendar
+    assert 'importedCase=if(local==null)e.case else null,localEntry=local' in calendar and 'row?.importedCase?.let(openImported)' in calendar
     view=read(BASE,"PersonalPublicDetailView.kt")
     assert 'ListView(context)' in view and 'override fun getCount()=rows.size' in view
     assert 'PublicMonitorLink.safeUrl(raw) ?:return false' in view

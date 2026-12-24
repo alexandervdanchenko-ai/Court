@@ -46,6 +46,7 @@ internal class LocalRegistryPanel(
     private val openDocuments:((String)->Unit)?=null,
     private val requireNoDocuments:(String)->Unit={throw IllegalStateException("Document guard unavailable")},
     private val backgroundWorker:java.util.concurrent.Executor?=null,
+    private val identityWorker:java.util.concurrent.Executor?=null,
 ):LinearLayout(context) {
     private val ui=CourtUi(context)
     private var state:LocalCaseRegistry?=null
@@ -390,6 +391,72 @@ internal class LocalRegistryPanel(
     }
 
     private fun showAdd() {
+        showDialog(AlertDialog.Builder(context).setTitle("Добавить дело")
+            .setItems(arrayOf("По официальной ссылке","Заполнить вручную")){_,which->
+                if(!visibleScreen||busy)return@setItems
+                if(which==0)showAddByLink() else showAddManual()
+            }.setNegativeButton("Отмена",null).create())
+    }
+    private fun showAddByLink(){
+        form("Добавить по официальной ссылке",listOf(Triple("Ссылка на открытую карточку дела","",false))){values,done->
+            val url=PublicMonitorLink.fromUserInput(values[0].trim()) ?:run{done(false);return@form}
+            change({it.addManual(LocalCaseFields(publicUrl=url),now=now())}){ok->
+                done(ok)
+                if(ok){
+                    val row=state?.active()?.singleOrNull{it.fields?.publicUrl==url}
+                    if(row!=null && ru.danchenko.courtmonitor.core.PublicCourtMonitor.isDiscoverable(url))promptIdentity(row)
+                    else status.text="Ссылка сохранена. Для этого источника заполните реквизиты вручную или откройте карточку суда."
+                }
+            }
+        }
+    }
+    /** Explicit public GET only after the user saves a link and confirms this
+     * request. The network executor never holds the registry/document gate. */
+    private fun promptIdentity(record:LocalCaseRecord){
+        val url=record.fields?.publicUrl ?:return
+        if(record.pc!=null || record.stage!=LocalCaseStage.ACTIVE ||
+            !ru.danchenko.courtmonitor.core.PublicCourtMonitor.isDiscoverable(url))return
+        confirm("Получить реквизиты с сайта суда?",
+            "Программа откроет только указанную публичную карточку и предложит номер, суд, инстанцию и УИД. Сохранение найденных реквизитов потребует отдельного подтверждения. При капче запрос прекратится."){
+            val executor=identityWorker ?:return@confirm
+            val epoch=backgroundEpoch
+            val captured=state?.find(record.id)
+            if(captured==null || captured.revision!=record.revision || captured.fields?.publicUrl!=url)return@confirm
+            busy=true;status.text="Проверяем публичную карточку суда…";render()
+            try{
+                executor.execute{
+                    val result=ru.danchenko.courtmonitor.core.PublicCourtMonitor.discoverIdentity(url,now())
+                    android.os.Handler(context.mainLooper).post{
+                        if(!visibleScreen || backgroundEpoch!=epoch)return@post
+                        busy=false;render()
+                        if(state?.find(record.id)?.revision!=record.revision){status.text="Дело изменилось; повторите проверку.";return@post}
+                        when(result){
+                            is ru.danchenko.courtmonitor.core.PublicCaseIdentityDiscovery.Candidate->{
+                                val found=result.identity
+                                confirm("Подтвердить реквизиты дела?",
+                                    listOf("№ "+found.number,found.court,found.instance,"УИД: "+(found.uid ?: "не указан"),found.canonicalUrl,
+                                        "Будут заполнены только согласующиеся реквизиты. Ссылка, заметки и документы сохраняются.").joinToString("\n")){
+                                    change({it.confirmDiscoveredIdentity(record.id,record.revision,found,true,now())}){ok->
+                                        status.text=if(ok)"Реквизиты подтверждены. Дело можно выбрать для автономного мониторинга."
+                                            else "Реквизиты не сохранены: конфликт или дело изменилось. Проверьте карточку вручную."
+                                    }
+                                }
+                            }
+                            is ru.danchenko.courtmonitor.core.PublicCaseIdentityDiscovery.Failed->{
+                                status.text=when(result.reason){
+                                    ru.danchenko.courtmonitor.core.PublicCourtStatus.MANUAL_REQUIRED->"Сайт требует ручную проверку. Ссылка сохранена; откройте карточку суда."
+                                    ru.danchenko.courtmonitor.core.PublicCourtStatus.IDENTITY_MISMATCH->"Реквизиты неоднозначны или не совпадают. Ссылка сохранена."
+                                    else->"Не удалось подтвердить реквизиты. Ссылка и прежние сведения сохранены."
+                                }
+                            }
+                        }
+                    }
+                }
+            }catch(_:Exception){busy=false;status.text="Не удалось начать проверку; ссылка сохранена.";render()}
+        }
+    }
+
+    private fun showAddManual() {
         form("Новое локальное дело",identityInput(LocalCaseFields())+
             listOf(Triple("Название","",false),Triple("Личная заметка","",true))){values,done->
             val fields=identity(values) ?: run{done(false);return@form}
@@ -408,6 +475,7 @@ internal class LocalRegistryPanel(
             link?.identityConflict==true->"Требуется сверка. Показаны ранее сохранённые данные; переход к карточке отключён до сверки."
             link?.publicDetailsGenerated!=null->"Публичные реквизиты сохранены при явном импорте. "+
                 CalendarAgenda.snapshotNotice(PersonalReaderSnapshot(requireNotNull(link.publicDetailsGenerated),emptyList()),now())
+            record.publicIdentityCheckedAt!=null->"Реквизиты подтверждены с публичной карточки суда; расписание требует отдельной проверки."
             else->"Локальная запись на телефоне; отсутствующие публичные реквизиты не подставляются."
         }
         val allowed={visibleScreen&&!busy&&state?.find(record.id)!=null}
@@ -443,6 +511,8 @@ internal class LocalRegistryPanel(
         openDocuments?.let{open->action("Документы (локально)"){open(record.id)}}
         if(backgroundWorker!=null&&record.stage==LocalCaseStage.ACTIVE)action("Автономная проверка: результат"){showBackgroundResult(record)}
         if(record.pc==null) {
+            if(identityWorker!=null && record.stage==LocalCaseStage.ACTIVE && ru.danchenko.courtmonitor.core.PublicCourtMonitor.isDiscoverable(fields.publicUrl))
+                action("Получить реквизиты с сайта суда"){promptIdentity(record)}
             action("Уточнить реквизиты"){
                 form("Реквизиты локального дела",identityInput(fields)){v,done->
                     val fields=identity(v);if(fields==null)done(false) else change({it.editManualFields(record.id,record.revision,fields,true,now())},done)

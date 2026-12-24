@@ -585,7 +585,7 @@ class PersonalActivity:Activity() {
                         val flow=LocalDocumentFlow(this,docs,worker,{active->main.post{active()}},{desiredLocalScreen()==0})
                         documentFlow=flow
                         registryPanel=LocalRegistryPanel(this,controller,::registryPc,flow::open,
-                            {caseId->require(!vault().hasStoredEntries(caseId)){"Local documents block case deletion"}},registryDocumentWorker)
+                            {caseId->require(!vault().hasStoredEntries(caseId)){"Local documents block case deletion"}},registryDocumentWorker,worker)
                     }
                     val target=registryHolder
                     if(desiredLocalScreen()==0 && target!=null){
@@ -610,7 +610,7 @@ class PersonalActivity:Activity() {
                 val note=if(data==null)"Нет доступного снимка судебных заседаний."
                     else offlineNotice(now) ?: CalendarAgenda.snapshotNotice(data,now)
                 CalendarImportedView(data?.cases.orEmpty(),note)
-            },openImported=::showCaseDetail).also{calendarPanel=it}
+            },openImported=::showCaseDetail,loadLocal={IndependentMonitorRuntime.calendar(applicationContext)}).also{calendarPanel=it}
         (panel.root.parent as? ViewGroup)?.removeView(panel.root)
         panel.open();return panel.root
     }

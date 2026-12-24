@@ -15,7 +15,7 @@ private fun validId(value:String)=registryIdPattern.matches(value)
 private fun registryTime(value:Long)=value in 1..REGISTRY_MAX_EPOCH
 // Compare only known aliases; do not normalize arbitrary query parameters or
 // infer a tribunal/case from a number. The actual validated URL remains stored.
-private fun publicIdentity(raw:String?):String? {
+internal fun publicIdentity(raw:String?):String? {
     val safe=PublicMonitorLink.safeUrl(raw) ?: return null
     val uri=URI(safe)
     val host=when(uri.host){"mos-gorsud.ru"->"www.mos-gorsud.ru";"www.vsrf.ru"->"vsrf.ru";else->uri.host}
@@ -95,18 +95,22 @@ data class LocalCaseRecord(
     val revision:Long=1,
     val createdAt:Long,
     val updatedAt:Long,
+    val publicIdentityCheckedAt:Long?=null,
 ) {
     override fun toString()="LocalCaseRecord(redacted)"
     internal fun validated():LocalCaseRecord {
         require(validId(id) && revision>0 && registryTime(createdAt) && registryTime(updatedAt) && updatedAt>=createdAt)
         pc?.validated()
         if(stage==LocalCaseStage.DELETED) {
-            require(fields==null && title.isEmpty() && notes.isEmpty())
+            require(fields==null && title.isEmpty() && notes.isEmpty() && publicIdentityCheckedAt==null)
             require(pc==null || (pc.hearing.isEmpty() && !pc.identityConflict && pc.publicDetails==null))
         }else {
             val value=requireNotNull(fields).validated()
             require(safeText(title,160) && safeText(notes,8192,true))
             require(pc==null || value.publicUrl!=null)
+            if(publicIdentityCheckedAt!=null)require(pc==null && registryTime(publicIdentityCheckedAt) &&
+                publicIdentityCheckedAt<=updatedAt && value.number.isNotBlank() && value.court.isNotBlank() &&
+                value.instance.isNotBlank() && PublicCourtMonitor.isDiscoverable(value.publicUrl))
         }
         return this
     }
@@ -188,7 +192,28 @@ data class LocalCaseRegistry(
         require(old.pc==null)
         fields.validated();checkUrl(fields,id)
         if(old.fields==fields)return this
-        return replace(old,old.copy(fields=fields),now)
+        return replace(old,old.copy(fields=fields,publicIdentityCheckedAt=null),now)
+    }
+
+
+    /** Candidate is a preview from one exact public card. Fill missing fields
+     * only after explicit confirmation; no silent identity replacement or PC write. */
+    fun confirmDiscoveredIdentity(id:String,expectedRevision:Long,candidate:PublicCaseIdentity,
+                                  confirmed:Boolean,now:Long):LocalCaseRegistry {
+        require(confirmed && registryTime(now) && candidate.checkedAt in (now-600).coerceAtLeast(1)..now)
+        val old=record(id,expectedRevision)
+        require(old.pc==null && old.stage==LocalCaseStage.ACTIVE)
+        val before=requireNotNull(old.fields)
+        val fields=LocalCaseFields(candidate.number,candidate.court,candidate.instance,candidate.canonicalUrl,candidate.uid).validated()
+        require(publicIdentity(before.publicUrl)!=null && publicIdentity(before.publicUrl)==publicIdentity(fields.publicUrl) &&
+            PublicCourtMonitor.isDiscoverable(fields.publicUrl))
+        require((before.number.isBlank() || before.number==fields.number) &&
+            (before.court.isBlank() || before.court==fields.court) &&
+            (before.instance.isBlank() || before.instance==fields.instance) &&
+            (before.uid==null || before.uid==fields.uid))
+        checkUrl(fields,id)
+        if(old.fields==fields && old.publicIdentityCheckedAt==candidate.checkedAt)return this
+        return replace(old,old.copy(fields=fields,publicIdentityCheckedAt=candidate.checkedAt),now)
     }
 
     fun archive(id:String,expectedRevision:Long,confirmed:Boolean,now:Long):LocalCaseRegistry {
@@ -210,7 +235,7 @@ data class LocalCaseRegistry(
         require(confirmed)
         val old=record(id,expectedRevision)
         return replace(old,old.copy(fields=null,title="",notes="",pc=old.pc?.tombstone(),
-            stage=LocalCaseStage.DELETED),now)
+            stage=LocalCaseStage.DELETED,publicIdentityCheckedAt=null),now)
     }
 
     private fun importedMap(binding:String,snapshot:PersonalReaderSnapshot):Map<String,PersonalReaderCase> {
@@ -265,7 +290,7 @@ data class LocalCaseRegistry(
             (manual.court.isBlank() || manual.court==fields.court) &&
             (manual.instance.isBlank() || manual.instance==fields.instance))
         require(entries.none{it.pc?.let{p->p.binding==binding && p.caseRef==caseRef}==true})
-        return replace(old,old.copy(fields=fields,pc=link(binding,snapshot,case)),now)
+        return replace(old,old.copy(fields=fields,pc=link(binding,snapshot,case),publicIdentityCheckedAt=null),now)
     }
 
     /**

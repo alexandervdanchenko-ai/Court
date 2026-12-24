@@ -244,6 +244,11 @@ object PublicCourtMonitor {
     /** Separate opt-in identity preview. It does not update a registry or return a
      * verified monitoring observation. Transport is explicit; nothing calls this
      * automatically. Ordinary selected-case verification remains strict. */
+    fun isDiscoverable(rawUrl:String?):Boolean=canonicalUrl(rawUrl)!=null
+    /** Call only after explicit visible user action. No automatic discovery. */
+    fun discoverIdentity(rawUrl:String,now:Long):PublicCaseIdentityDiscovery =
+        discoverIdentity(rawUrl,DirectPublicCourtTransport,now)
+
     fun discoverIdentity(rawUrl:String,transport:PublicCourtTransport,now:Long):PublicCaseIdentityDiscovery {
         val url=canonicalUrl(rawUrl) ?: return PublicCaseIdentityDiscovery.Failed(PublicCourtStatus.UNSUPPORTED)
         try {

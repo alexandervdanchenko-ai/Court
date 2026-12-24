@@ -82,6 +82,12 @@ internal object IndependentMonitorRuntime {
         val record=independentMonitorStore(context).load()?.takeIf{it.registryId==registry.registryId} ?:return@guarded null
         record.finding(case)
     }
+    /** Read-only local calendar projection; no authentication or network. */
+    fun calendar(context:Context):List<IndependentCalendarEntry> = guarded {
+        val registry=registry(context) ?:return@guarded emptyList()
+        val record=independentMonitorStore(context).load() ?:return@guarded emptyList()
+        IndependentCalendarProjection.project(registry,record)
+    }
     fun resume(context:Context,id:String){
         guarded {
             val registry=requireNotNull(registry(context))
