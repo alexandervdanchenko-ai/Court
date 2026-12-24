@@ -37,9 +37,15 @@ class PersonalQrUiTest {
         ActivityScenario.launch(PersonalActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val root=activity.window.decorView
+                assertNull(findButton(root,"Скачать для Windows — скоро"))
                 val account=findButton(root,"Аккаунт")
                 assertNotNull(account)
                 account!!.performClick()
+                val download=findButton(root,"Скачать для Windows — скоро")
+                assertNotNull(download)
+                assertFalse(download!!.isEnabled)
+                assertFalse(download.isClickable)
+                assertFalse(download.hasOnClickListeners())
                 assertNotNull(findButton(root,"Сканировать QR-код с ПК"))
                 assertNotNull(findButton(root,"Применить код"))
             }

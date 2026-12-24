@@ -1397,6 +1397,15 @@ class PersonalActivity:Activity() {
                     .setNegativeButton("Отмена",null).setPositiveButton("Отключить"){_,_->field.text.clear();disconnect()}.show()
             }.apply{isEnabled=!loading})
         }
+        // Download distribution is not published yet. Do not reuse the pairing
+        // QR or server origin and do not accept a URL from account data or preferences.
+        body.addView(label("Программа для Windows"))
+        body.addView(label("Официальная ссылка появится здесь после публикации установщика."))
+        body.addView(Button(this).apply {
+            text="Скачать для Windows — скоро"
+            ui.style(this,CourtUi.Action.SECONDARY)
+            isEnabled=false;isClickable=false
+        })
         return ScrollView(this).apply{addView(body)}
     }
 }
