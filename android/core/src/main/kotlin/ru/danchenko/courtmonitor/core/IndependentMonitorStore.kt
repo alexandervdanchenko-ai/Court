@@ -42,7 +42,12 @@ data class IndependentMonitorRecord(
 
     fun claim(cases:List<PersonalReaderCase>,budget:IndependentMonitorBudget,now:Long):Pair<IndependentMonitorRecord,IndependentMonitorStep>{
         val step=IndependentMonitorPolicy.claimNext(schedule,cases,budget,now)
-        return copy(schedule=step.schedule).validated() to step
+        // The policy may recover an abandoned lease before claiming a following
+        // row. Record the same failure atomically in the observation cache;
+        // otherwise the old verified result would still appear latest/current.
+        val expired=schedule.active?.takeIf{now>=it.expiresAt && step.schedule.active!=it}
+        val updated=expired?.let{cache.failed(it.ref,PublicCourtStatus.UNAVAILABLE.name,now)} ?:cache
+        return copy(schedule=step.schedule,cache=updated).validated() to step
     }
     fun complete(claim:IndependentMonitorClaim,case:PersonalReaderCase,result:PublicCourtResult,now:Long):IndependentMonitorRecord {
         require(IndependentMonitorPolicy.selected(schedule,case) && case.caseRef==claim.ref)

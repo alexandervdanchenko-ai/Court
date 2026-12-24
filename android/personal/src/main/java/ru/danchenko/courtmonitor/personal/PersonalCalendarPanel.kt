@@ -163,7 +163,10 @@ internal class PersonalCalendarPanel(
         if(!opened||!active()||!localEntries.contains(entry))return
         dialog?.dismiss()
         val checked=Instant.ofEpochSecond(entry.checkedAt).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
-        val attemptNotice=if(entry.latestAttemptVerified)"" else {
+        val attemptNotice=if(entry.latestAttemptVerified)"" else if(entry.pendingClaimStartedAt!=null){
+            val stamp=Instant.ofEpochSecond(requireNotNull(entry.pendingClaimStartedAt)).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+            " Проверка, начатая $stamp (МСК), ещё не завершена. Перед передачей в календарь дождитесь подтверждённого результата."
+        }else{
             val stamp=Instant.ofEpochSecond(entry.lastAttempt).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
             " Последняя попытка $stamp (МСК) не подтвердила новые сведения. Перед передачей в календарь обновите проверку."
         }
@@ -305,7 +308,7 @@ internal class PersonalCalendarPanel(
                 val local=localVisible.firstOrNull{it.case==e.case}
                 rows.add(Row(listOf(PersonalCaseDetailPresentation.hearingTypeLabel(e.case.details),e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName,
                     PersonalCaseDetailPresentation.hearingRoomLabel(e.case.details).orEmpty(),
-                    if(local!=null)if(local.latestAttemptVerified)"Телефон · последняя проверка" else "Телефон · последняя попытка не подтвердила сведения" else "ПК · снимок")
+                    if(local!=null)when{local.latestAttemptVerified->"Телефон · последняя проверка";local.pendingClaimStartedAt!=null->"Телефон · проверка не завершена";else->"Телефон · последняя попытка не подтвердила сведения"} else "ПК · снимок")
                     .filter{it.isNotBlank()}.joinToString("\n"),importedCase=if(local==null)e.case else null,localEntry=local))
             }
         }

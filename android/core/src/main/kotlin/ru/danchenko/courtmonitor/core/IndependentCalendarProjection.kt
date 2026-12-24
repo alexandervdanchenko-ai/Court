@@ -7,9 +7,9 @@ import java.util.Locale
 /** Last-known confirmed public hearing, not a calendar write or live PC lease.
  * Only current active local registry identities become rows. */
 data class IndependentCalendarEntry(val case:PersonalReaderCase,val checkedAt:Long,
-                                    val lastAttempt:Long=checkedAt,val lastError:String?=null) {
+                                    val lastAttempt:Long=checkedAt,val lastError:String?=null,val pendingClaimStartedAt:Long?=null) {
     /** Last-known evidence is retained for display, not an export grant after a failed attempt. */
-    val latestAttemptVerified:Boolean get()=checkedAt>0 && lastAttempt==checkedAt && lastError==null
+    val latestAttemptVerified:Boolean get()=checkedAt>0 && lastAttempt==checkedAt && lastError==null && pendingClaimStartedAt==null
     override fun toString()="IndependentCalendarEntry(redacted)"
 }
 object IndependentCalendarProjection {
@@ -43,7 +43,8 @@ object IndependentCalendarProjection {
             val case=registry.monitorCandidate(row.id) ?:return@mapNotNull null
             val finding=record.finding(case) ?:return@mapNotNull null
             val observation=finding.observation ?:return@mapNotNull null
-            confirmedHearing(case,observation)?.copy(lastAttempt=finding.lastAttempt,lastError=finding.lastError)
+            confirmedHearing(case,observation)?.copy(lastAttempt=finding.lastAttempt,lastError=finding.lastError,
+                pendingClaimStartedAt=record.schedule.active?.takeIf{it.ref==case.caseRef}?.startedAt)
         }
     }
     /** Same exact current identity only; shared by the calendar and detail view. */

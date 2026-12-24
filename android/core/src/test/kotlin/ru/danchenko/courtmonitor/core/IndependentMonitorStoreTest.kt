@@ -67,4 +67,29 @@ class IndependentMonitorStoreTest {
         assertThrows(IllegalArgumentException::class.java){checked.complete(active,case,
             PublicCourtResult(PublicCourtStatus.VERIFIED,observation(now)),now+2)}
     }
+
+    @Test fun expiredClaimMarksCacheFailureAndStillClaimsFollowingEligibleSource(){
+        val (claimed,step)=configured().claim(listOf(case),IndependentMonitorBudget(now),now)
+        val good=claimed.complete((step.decision as IndependentMonitorDecision.Check).claim,case,
+            PublicCourtResult(PublicCourtStatus.VERIFIED,observation(now)),now+1)
+        val other=PersonalReaderCase("5-КГ26-9999-К2","Верховный Суд Российской Федерации","Верховный Суд РФ","",
+            "b".repeat(64),"https://www.vsrf.ru/lk/practice/claims/123456")
+        val t=now+910;val cases=listOf(case,other)
+        val selected=good.configure(cases,true,true,15,t)
+        val (interrupted,retry)=selected.claim(cases,IndependentMonitorBudget(t),t)
+        val abandoned=(retry.decision as IndependentMonitorDecision.Check).claim
+        assertEquals(case.caseRef,abandoned.ref)
+        // An early concurrent pass cannot claim or alter the active lease.
+        val (held,early)=interrupted.claim(cases,IndependentMonitorBudget(t+1),t+1)
+        assertEquals(interrupted,held);assertTrue(early.decision is IndependentMonitorDecision.RetryAfter)
+        val end=abandoned.expiresAt
+        val (recovered,next)=interrupted.claim(cases,IndependentMonitorBudget(end),end)
+        assertEquals(other.caseRef,(next.decision as IndependentMonitorDecision.Check).claim.ref)
+        assertEquals(observation(now),recovered.previous(case))
+        assertEquals("UNAVAILABLE",recovered.finding(case)!!.lastError)
+        assertEquals(end,recovered.finding(case)!!.lastAttempt)
+        assertEquals(1,recovered.schedule.entries[case.caseRef]!!.failures)
+        assertThrows(IllegalArgumentException::class.java){recovered.complete(abandoned,case,
+            PublicCourtResult(PublicCourtStatus.VERIFIED,observation(now)),end+1)}
+    }
 }

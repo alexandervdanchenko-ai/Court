@@ -79,4 +79,24 @@ class IndependentCalendarProjectionTest {
         assertFalse(NativeCalendarHandoff.currentIndependent(before,listOf(after)))
         assertFalse(NativeCalendarHandoff.currentIndependent(after,listOf(after)))
     }
+
+    @Test fun pendingAndAbandonedLeaseNeverAuthorizeOlderCalendarHandoff(){
+        val r=registry()
+        val good=result(r,"2027-01-15 09:30",listOf(PublicCourtEvent("2027-01-15","09:30","Судебное заседание","","Зал 101")))
+        val before=IndependentCalendarProjection.project(r,good).single()
+        val candidate=r.monitorCandidate(r.active().single().id)!!
+        val t=now+1000
+        val (claimed,step)=good.claim(listOf(candidate),IndependentMonitorBudget(t),t)
+        val pending=IndependentCalendarProjection.project(r,claimed).single()
+        assertEquals(before.case,pending.case);assertEquals(before.checkedAt,pending.checkedAt)
+        assertEquals(t,pending.pendingClaimStartedAt);assertFalse(pending.latestAttemptVerified)
+        assertFalse(NativeCalendarHandoff.currentIndependent(before,listOf(pending)))
+        assertFalse(NativeCalendarHandoff.currentIndependent(pending,listOf(pending)))
+        val deadline=(step.decision as IndependentMonitorDecision.Check).claim.expiresAt
+        val (recovered,_)=claimed.claim(listOf(candidate),IndependentMonitorBudget(deadline),deadline)
+        val after=IndependentCalendarProjection.project(r,recovered).single()
+        assertEquals(before.case,after.case);assertEquals(before.checkedAt,after.checkedAt)
+        assertNull(after.pendingClaimStartedAt);assertEquals("UNAVAILABLE",after.lastError)
+        assertFalse(after.latestAttemptVerified);assertFalse(NativeCalendarHandoff.currentIndependent(after,listOf(after)))
+    }
 }
