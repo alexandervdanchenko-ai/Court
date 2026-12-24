@@ -20,7 +20,7 @@ data class IndependentMonitorRecord(
         require(cache.binding==binding(registryId) && !cache.enabled && cache.intervalMinutes==schedule.intervalMinutes)
         cache.validated()
         require(cache.entries.map{it.case.caseRef}.toSet()==schedule.entries.keys)
-        require(cache.entries.all{e->e.case.details==null && IndependentMonitorPolicy.selected(schedule,e.case)})
+        require(cache.entries.all{e->e.case.details==null && IndependentMonitorPolicy.matches(schedule,e.case)})
         return this
     }
 
@@ -36,7 +36,8 @@ data class IndependentMonitorRecord(
             previous!=null && current!=null && previous.identity==current.identity
         }
         val clean=cache.copy(entries=unchanged)
-        val selected=clean.select(cases,now,false,interval)
+        val manual=unchanged.filter{next.entries[it.case.caseRef]?.manualOnly==true}.map{it.case}
+        val selected=clean.select(cases+manual,now,false,interval)
         return copy(schedule=next,cache=selected).validated()
     }
 
@@ -49,8 +50,19 @@ data class IndependentMonitorRecord(
         val updated=expired?.let{cache.failed(it.ref,PublicCourtStatus.UNAVAILABLE.name,now)} ?:cache
         return copy(schedule=step.schedule,cache=updated).validated() to step
     }
+    /** Explicit single-case admission, sharing the persisted lease and cache. */
+    fun claimManual(case:PersonalReaderCase,confirmed:Boolean,now:Long):Pair<IndependentMonitorRecord,IndependentMonitorStep>{
+        val step=IndependentMonitorPolicy.claimManual(schedule,case,confirmed,now)
+        val expired=schedule.active?.takeIf{now>=it.expiresAt && step.schedule.active!=it}
+        var updated=expired?.let{cache.failed(it.ref,PublicCourtStatus.UNAVAILABLE.name,now)} ?:cache
+        if(step.decision is IndependentMonitorDecision.Check && !IndependentMonitorPolicy.matches(schedule,case)){
+            val kept=updated.entries.filter{it.case.caseRef!=case.caseRef}
+            updated=updated.copy(entries=kept).select(kept.map{it.case}+case,now,false,schedule.intervalMinutes)
+        }
+        return copy(schedule=step.schedule,cache=updated).validated() to step
+    }
     fun complete(claim:IndependentMonitorClaim,case:PersonalReaderCase,result:PublicCourtResult,now:Long):IndependentMonitorRecord {
-        require(IndependentMonitorPolicy.selected(schedule,case) && case.caseRef==claim.ref)
+        require(IndependentMonitorPolicy.matches(schedule,case) && case.caseRef==claim.ref)
         val next=IndependentMonitorPolicy.finish(schedule,claim,result.status,now)
         val updated=when(result.status){
             PublicCourtStatus.VERIFIED,PublicCourtStatus.UNCHANGED->{
@@ -64,11 +76,11 @@ data class IndependentMonitorRecord(
         return copy(schedule=next,cache=updated).validated()
     }
     fun previous(case:PersonalReaderCase):PublicCourtObservation? =
-        if(IndependentMonitorPolicy.selected(schedule,case))cache.entries.firstOrNull{it.case.caseRef==case.caseRef}?.observation else null
+        if(IndependentMonitorPolicy.matches(schedule,case))cache.entries.firstOrNull{it.case.caseRef==case.caseRef}?.observation else null
 
     /** UI reads only an exact current candidate, never removed/edited identities. */
     fun finding(case:PersonalReaderCase):LocalMonitorEntry? =
-        if(IndependentMonitorPolicy.selected(schedule,case))cache.entries.firstOrNull{it.case.caseRef==case.caseRef} else null
+        if(IndependentMonitorPolicy.matches(schedule,case))cache.entries.firstOrNull{it.case.caseRef==case.caseRef} else null
     companion object {
         private fun binding(id:String)=MessageDigest.getInstance("SHA-256")
             .digest(("courtmon-independent-monitor/1|"+id).toByteArray(Charsets.UTF_8))

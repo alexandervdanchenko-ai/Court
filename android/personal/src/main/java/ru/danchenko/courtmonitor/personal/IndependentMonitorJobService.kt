@@ -21,6 +21,13 @@ internal data class BackgroundSettings(val registryId:String,val generation:Long
     val scheduled:Boolean,val interval:Int,val choices:List<BackgroundChoice>,val manualOnly:Int,
     val continuationPending:Boolean,val progress:IndependentMonitorContinuationPolicy.Progress)
 
+internal sealed interface ManualCheckResult {
+    data class Completed(val status:PublicCourtStatus):ManualCheckResult
+    data class Wait(val epochSeconds:Long):ManualCheckResult
+    data object Blocked:ManualCheckResult
+    data object Changed:ManualCheckResult
+}
+
 internal object IndependentMonitorRuntime {
     const val JOB_ID=0x434d31 // unique personal periodic background monitor
     private const val CONTINUATION_A=0x434d32
@@ -106,7 +113,7 @@ internal object IndependentMonitorRuntime {
             val case=requireNotNull(registry.monitorCandidate(id))
             val store=independentMonitorStore(context)
             val record=requireNotNull(store.load()).also{require(it.registryId==registry.registryId)}
-            require(IndependentMonitorPolicy.selected(record.schedule,case))
+            require(IndependentMonitorPolicy.matches(record.schedule,case))
             store.save(record.copy(schedule=IndependentMonitorPolicy.resume(record.schedule,requireNotNull(case.caseRef),true,now())))
         }
     }
@@ -150,6 +157,44 @@ internal object IndependentMonitorRuntime {
     }
 
     private data class Work(val claim:IndependentMonitorClaim,val case:PersonalReaderCase,val prior:PublicCourtObservation?)
+    /** Explicit foreground user action. A single shared persisted lease owns
+     * both manual and OS runs; no schedule/job is enabled here. */
+    fun checkNow(context:Context,id:String,expectedRevision:Long):ManualCheckResult {
+        if(context.getSystemService(UserManager::class.java)?.isUserUnlocked!=true)return ManualCheckResult.Blocked
+        val admission=guarded {
+
+            val registry=registry(context) ?:return@guarded ManualCheckResult.Changed
+            val row=registry.find(id)?.takeIf{it.revision==expectedRevision} ?:return@guarded ManualCheckResult.Changed
+            if(row.publicIdentityCheckedAt==null && row.pc==null)return@guarded ManualCheckResult.Blocked
+            val case=registry.monitorCandidate(id)?.takeIf(PublicCourtMonitor::support) ?:return@guarded ManualCheckResult.Blocked
+            val store=independentMonitorStore(context)
+            val old=store.load()?.takeIf{it.registryId==registry.registryId} ?:IndependentMonitorRecord.create(registry.registryId)
+            val (next,step)=old.claimManual(case,true,now())
+            if(next!=old)store.save(next)
+            when(val decision=step.decision){
+                is IndependentMonitorDecision.Check->Work(decision.claim,decision.case,next.previous(decision.case))
+                is IndependentMonitorDecision.RetryAfter->return@guarded ManualCheckResult.Wait(decision.epochSeconds)
+                else->return@guarded ManualCheckResult.Blocked
+            }
+        }
+        if(admission is ManualCheckResult)return admission;val work=admission as Work
+        if(Thread.currentThread().isInterrupted)return ManualCheckResult.Changed
+        val result=try{PublicCourtMonitor.check(work.case,work.prior,now=work.claim.startedAt)}
+            catch(_:Exception){PublicCourtResult(PublicCourtStatus.UNAVAILABLE,work.prior)}
+        if(Thread.currentThread().isInterrupted)return ManualCheckResult.Changed
+        return guarded {
+            val registry=registry(context) ?:return@guarded ManualCheckResult.Changed
+            val row=registry.find(id)?.takeIf{it.revision==expectedRevision} ?:return@guarded ManualCheckResult.Changed
+            val fresh=registry.monitorCandidate(row.id) ?:return@guarded ManualCheckResult.Changed
+            val store=independentMonitorStore(context)
+            val current=store.load()?.takeIf{it.registryId==registry.registryId} ?:return@guarded ManualCheckResult.Changed
+            val stamp=now()
+            if(current.schedule.active!=work.claim || !IndependentMonitorPolicy.matches(current.schedule,fresh) || stamp>=work.claim.expiresAt)
+                return@guarded ManualCheckResult.Changed
+            store.save(current.complete(work.claim,work.case,result,stamp))
+            ManualCheckResult.Completed(result.status)
+        }
+    }
     /** One bounded pass. Every claim is atomically saved before public GET;
      * compare current scope/registry again before committing any observation. */
     fun runPass(context:Context,request:IndependentMonitorContinuation?,cancelled:()->Boolean):IndependentMonitorContinuation? {

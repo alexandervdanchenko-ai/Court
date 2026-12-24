@@ -275,6 +275,33 @@ internal class LocalRegistryPanel(
             showDialog(dialog);dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled=options.choices.isNotEmpty()
         }
     }
+    private fun checkCaseNow(record:LocalCaseRecord){
+        val current=state?.find(record.id)?.takeIf{it.revision==record.revision} ?:return
+        val case=state?.monitorCandidate(current.id)?.takeIf(ru.danchenko.courtmonitor.core.PublicCourtMonitor::support) ?:return
+        confirm("Проверить дело сейчас?","№ ${case.number}\nОдна проверка официальной открытой карточки. Фоновый режим и выбор других дел не изменяются; без учётных данных, документов и обхода проверки сайта."){
+            backgroundTask({IndependentMonitorRuntime.checkNow(context.applicationContext,current.id,current.revision)}){result->
+                when(val outcome=result.getOrNull()){
+                    is ManualCheckResult.Completed->{
+                        status.text=when(outcome.status){
+                            ru.danchenko.courtmonitor.core.PublicCourtStatus.VERIFIED,ru.danchenko.courtmonitor.core.PublicCourtStatus.UNCHANGED->"Сведения подтверждены телефоном."
+                            ru.danchenko.courtmonitor.core.PublicCourtStatus.MANUAL_REQUIRED->"Сайт требует ручную проверку; новые сведения не подтверждены."
+                            ru.danchenko.courtmonitor.core.PublicCourtStatus.PARTIAL->"Карточка неполная; прежние сведения сохранены."
+                            else->"Новые сведения не подтверждены; прежние сохранены."
+                        }
+                        state?.find(current.id)?.takeIf{it.revision==current.revision}?.let(::showBackgroundResult)
+                    }
+                    is ManualCheckResult.Wait->{
+                        val stamp=java.time.Instant.ofEpochSecond(outcome.epochSeconds).atZone(java.time.ZoneId.of("Europe/Moscow"))
+                            .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm:ss"))
+                        status.text="Другая проверка ещё выполняется или действует пауза источника. Повторите после $stamp (МСК)."
+                    }
+                    ManualCheckResult.Blocked->status.text="Проверка пока недоступна: подтвердите точные реквизиты дела или пройдите ручную проверку источника."
+                    ManualCheckResult.Changed->status.text="Дело или состояние проверки изменилось. Обновите список и повторите."
+                    null->status.text="Не удалось проверить дело; прежние данные не удалены."
+                }
+            }
+        }
+    }
     private fun showBackgroundResult(record:LocalCaseRecord){
         backgroundTask({IndependentMonitorRuntime.finding(context.applicationContext,record.id)}){result->
             val entry=result.getOrElse{status.text="Не удалось прочитать результат проверки.";return@backgroundTask}
@@ -533,7 +560,12 @@ internal class LocalRegistryPanel(
             }
         }
         openDocuments?.let{open->action("Документы (локально)"){open(record.id)}}
-        if(backgroundWorker!=null&&record.stage==LocalCaseStage.ACTIVE)action("Автономная проверка: результат"){showBackgroundResult(record)}
+        if(backgroundWorker!=null&&record.stage==LocalCaseStage.ACTIVE){
+            action("Автономная проверка: результат"){showBackgroundResult(record)}
+            if((record.publicIdentityCheckedAt!=null || record.pc!=null) &&
+                state?.monitorCandidate(record.id)?.let(ru.danchenko.courtmonitor.core.PublicCourtMonitor::support)==true)
+                action("Проверить дело сейчас"){checkCaseNow(record)}
+        }
         if(record.pc==null) {
             if(identityWorker!=null && record.stage==LocalCaseStage.ACTIVE && ru.danchenko.courtmonitor.core.PublicCourtMonitor.isDiscoverable(fields.publicUrl))
                 action("Получить реквизиты с сайта суда"){promptIdentity(record)}

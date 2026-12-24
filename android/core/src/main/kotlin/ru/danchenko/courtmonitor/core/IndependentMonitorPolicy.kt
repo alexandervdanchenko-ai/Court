@@ -10,11 +10,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class IndependentMonitorEntry(
     val ref:String,val identity:String,val host:String,val dueAt:Long,
-    val failures:Int=0,val paused:PublicCourtStatus?=null
+    val failures:Int=0,val paused:PublicCourtStatus?=null,val manualOnly:Boolean=false
 ) { override fun toString()="IndependentMonitorEntry(redacted)" }
 @Serializable
 data class IndependentMonitorClaim(
-    val ref:String,val identity:String,val host:String,val startedAt:Long,val expiresAt:Long,val serial:Long
+    val ref:String,val identity:String,val host:String,val startedAt:Long,val expiresAt:Long,val serial:Long,val manual:Boolean=false
 ) { override fun toString()="IndependentMonitorClaim(redacted)" }
 @Serializable
 data class IndependentMonitorSchedule(
@@ -69,21 +69,23 @@ object IndependentMonitorPolicy {
     }
     private fun serial(state:IndependentMonitorSchedule)=Math.addExact(state.serial,1)
     private fun valid(state:IndependentMonitorSchedule):Boolean {
-        if(state.serial<0 || state.intervalMinutes !in 15..1440 || (!state.enabled && state.active!=null))return false
+        if(state.serial<0 || state.intervalMinutes !in 15..1440 || (!state.enabled && state.active?.manual==false))return false
         if(state.entries.any{(k,v)->k!=v.ref || !PublicMonitorLink.validRef(v.ref) || !PublicMonitorLink.validRef(v.identity) ||
             v.host.isBlank() || v.dueAt !in 1..MAX_EPOCH || v.failures !in 0..8 || (v.paused!=null && v.paused !in stops)})return false
         if(state.hostNotBefore.any{(_,v)->v !in 1..MAX_EPOCH})return false
         val a=state.active ?:return true
         val e=state.entries[a.ref] ?:return false
-        return e.identity==a.identity && e.host==a.host && a.serial==state.serial &&
+        return e.identity==a.identity && e.host==a.host && a.serial==state.serial && (a.manual || !e.manualOnly) &&
             validTime(a.startedAt) && a.expiresAt==a.startedAt+LEASE_SECONDS
     }
     internal fun validated(state:IndependentMonitorSchedule):IndependentMonitorSchedule {require(valid(state));return state}
-    fun selected(state:IndependentMonitorSchedule,case:PersonalReaderCase):Boolean {
+    fun matches(state:IndependentMonitorSchedule,case:PersonalReaderCase):Boolean {
         val fresh=candidate(case,1) ?:return false
         val existing=state.entries[fresh.ref] ?:return false
         return existing.identity==fresh.identity && existing.host==fresh.host
     }
+    fun selected(state:IndependentMonitorSchedule,case:PersonalReaderCase):Boolean =
+        matches(state,case) && state.entries[case.caseRef]?.manualOnly==false
     /** Explicit selection only. Unsupported entries must be shown as manual-only
      * by future UI; never quietly enable a new case or expand altered identity.
      * The user's existing 15..1440-minute interval is preserved. */
@@ -94,15 +96,15 @@ object IndependentMonitorPolicy {
         require(state.active==null)
         val chosen=cases.map{candidate(it,now) ?:throw IllegalArgumentException("Unsupported monitor identity")}
         require(chosen.map{it.ref}.toSet().size==chosen.size)
-        val entries=chosen.associate{fresh->fresh.ref to (state.entries[fresh.ref]?.takeIf{
+        val entries=state.entries.filterValues{it.manualOnly}+chosen.associate{fresh->fresh.ref to (state.entries[fresh.ref]?.takeIf{
             it.identity==fresh.identity && it.host==fresh.host
-        } ?:fresh)}
+        } ?:fresh).copy(manualOnly=false)}
         return state.copy(enabled=true,serial=serial(state),entries=entries,intervalMinutes=intervalMinutes,
             hostNotBefore=state.hostNotBefore.filterValues{it>now})
     }
     /** Explicit human review only, no CAPTCHA solving or bypass. */
     fun resume(state:IndependentMonitorSchedule,ref:String,confirmed:Boolean,now:Long):IndependentMonitorSchedule {
-        checked(now);require(valid(state));require(confirmed && state.enabled && state.active==null)
+        checked(now);require(valid(state));require(confirmed && state.active==null)
         val old=requireNotNull(state.entries[ref])
         return state.copy(serial=serial(state),entries=state.entries+(ref to old.copy(dueAt=now,failures=0,paused=null)),
             challengedHosts=state.challengedHosts-old.host)
@@ -124,7 +126,7 @@ object IndependentMonitorPolicy {
             return done(current,IndependentMonitorDecision.EndPass)
         val groups=cases.filter{PublicMonitorLink.validRef(it.caseRef)}.groupBy{it.caseRef!!}
         // No arbitrary case count limit, no request for duplicate refs or changed identity.
-        val ordered=current.entries.values.filter{it.paused==null && it.host !in current.challengedHosts}
+        val ordered=current.entries.values.filter{!it.manualOnly && it.paused==null && it.host !in current.challengedHosts}
             .sortedWith(compareBy<IndependentMonitorEntry>{maxOf(it.dueAt,current.hostNotBefore[it.host] ?:1L)}
                 .thenBy{it.dueAt}.thenBy{it.ref})
         for(e in ordered){
@@ -139,6 +141,33 @@ object IndependentMonitorPolicy {
                 IndependentMonitorDecision.Check(claim,source.copy(details=null)))
         }
         return done(current,IndependentMonitorDecision.NoEligibleCases)
+    }
+    /** One explicit case only; never turns on the OS schedule or enlarges its automatic scope.
+     * Success cadence may be manually refreshed, but host pacing, failed-check
+     * deadlines and CAPTCHA/identity pauses cannot be bypassed. */
+    fun claimManual(state:IndependentMonitorSchedule,case:PersonalReaderCase,confirmed:Boolean,now:Long):IndependentMonitorStep {
+        checked(now);require(valid(state));require(confirmed)
+        val budget=IndependentMonitorBudget(now)
+        fun done(s:IndependentMonitorSchedule,d:IndependentMonitorDecision)=IndependentMonitorStep(s,budget,d)
+        var current=state
+        state.active?.let{a->
+            if(now<a.expiresAt)return done(state,IndependentMonitorDecision.RetryAfter(a.expiresAt))
+            current=finishInternal(state,a,PublicCourtStatus.UNAVAILABLE,now)
+        }
+        val fresh=candidate(case,now) ?:return done(current,IndependentMonitorDecision.NoEligibleCases)
+        val prior=current.entries[fresh.ref]
+        // A changed identity needs the normal explicit selection/identity review;
+        // do not silently revive a paused or replaced record under the same ref.
+        val exact=prior?.takeIf{it.identity==fresh.identity && it.host==fresh.host}
+        if(prior!=null && exact==null && !prior.manualOnly)return done(current,IndependentMonitorDecision.NoEligibleCases)
+        val entry=exact ?:fresh.copy(manualOnly=true)
+        if(entry.paused!=null || entry.host in current.challengedHosts)return done(current,IndependentMonitorDecision.NoEligibleCases)
+        val due=maxOf(if(entry.failures>0)entry.dueAt else now,current.hostNotBefore[entry.host] ?:1L)
+        if(due>now)return done(current,IndependentMonitorDecision.RetryAfter(due))
+        val claim=IndependentMonitorClaim(entry.ref,entry.identity,entry.host,now,now+LEASE_SECONDS,serial(current),manual=true)
+        val next=current.copy(serial=claim.serial,active=claim,entries=current.entries+(entry.ref to entry),
+            hostNotBefore=current.hostNotBefore+(entry.host to now+3))
+        return IndependentMonitorStep(next,budget.copy(claimed=1),IndependentMonitorDecision.Check(claim,case.copy(details=null)))
     }
     /** Update schedule only. Failure cannot delete a verified observation. */
     fun finish(state:IndependentMonitorSchedule,claim:IndependentMonitorClaim,status:PublicCourtStatus,now:Long):IndependentMonitorSchedule {
