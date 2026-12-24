@@ -18,6 +18,17 @@ data class NativeCalendarDraft internal constructor(
 ) { override fun toString()="NativeCalendarDraft(redacted)" }
 
 object NativeCalendarHandoff {
+    /** Re-check the exact saved revision immediately before an external editor
+     * is opened; a changed/deleted/cancelled row requires another user review. */
+    fun currentSaved(expected:PersonalCalendarRecord,records:List<PersonalCalendarRecord>):Boolean =
+        expected.draft?.status=="open" && records.filter{it.id==expected.id}.singleOrNull()==expected
+
+    /** Local monitoring is mutable while the calendar is visible. Compare the
+     * entire exact case and confirmation stamp, not only its hearing date. */
+    fun currentIndependent(expected:IndependentCalendarEntry,entries:List<IndependentCalendarEntry>):Boolean {
+        val ref=expected.case.caseRef ?:return false
+        return expected.latestAttemptVerified && entries.filter{it.case.caseRef==ref}.singleOrNull()==expected
+    }
     private val datePattern=Regex("([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{2}\\.[0-9]{2}\\.[0-9]{4})(?:[ T]([0-9]{1,2}:[0-9]{2}))?")
     private val dotDate=DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale.ROOT).withResolverStyle(ResolverStyle.STRICT)
     private fun safe(s:String,required:Boolean=true)=(!required || s.isNotBlank()) && s.length<=512 &&

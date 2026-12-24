@@ -84,4 +84,23 @@ class NativeCalendarHandoffTest {
         assertNull(NativeCalendarHandoff.note(rec.copy(draft=d.copy(kind="task")),true))
         assertNull(NativeCalendarHandoff.meeting(rec))
     }
+
+    @Test fun `calendar handoff requires same saved id revision and full draft after confirmation`() {
+        val d=PersonalCalendarDraft("note","Synthetic title",notes="Synthetic text",day=date)
+        val rec=PersonalCalendarRecord("00000000-0000-0000-0000-000000000001",1,100,d)
+        assertTrue(NativeCalendarHandoff.currentSaved(rec,listOf(rec)))
+        for(fresh in listOf(emptyList(),listOf(rec,rec),listOf(rec.copy(version=2)),listOf(rec.copy(id="other")),
+            listOf(rec.copy(draft=null)),listOf(rec.copy(draft=d.copy(status="cancelled"))),
+            listOf(rec.copy(draft=d.copy(notes="Changed text"))),listOf(rec.copy(updatedAt=101))))
+            assertFalse(NativeCalendarHandoff.currentSaved(rec,fresh))
+    }
+    @Test fun `independent calendar handoff requires exact current observation not only date and case link`() {
+        val expected=IndependentCalendarEntry(case,1_800_000_000L)
+        assertTrue(NativeCalendarHandoff.currentIndependent(expected,listOf(expected)))
+        for(current in listOf(emptyList(),listOf(expected,expected),listOf(expected.copy(checkedAt=expected.checkedAt+1)),
+            listOf(expected.copy(case=case.copy(caseRef="b".repeat(64)))),listOf(expected.copy(case=case.copy(number="33-999/2027"))),
+            listOf(expected.copy(case=case.copy(details=details.copy(room="Moved room")))),
+            listOf(expected.copy(case=case.copy(nextHearing="$date 10:30",details=details.copy(hearingTime="10:30"))))))
+            assertFalse(NativeCalendarHandoff.currentIndependent(expected,current))
+    }
 }

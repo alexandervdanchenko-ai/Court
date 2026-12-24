@@ -61,4 +61,22 @@ class IndependentCalendarProjectionTest {
         assertFalse(IndependentCalendarProjection.sameConfirmedHearing(unknown,unknown))
         assertFalse(IndependentCalendarProjection.sameConfirmedHearing(dateOnly,dateOnly))
     }
+
+    @Test fun failedNewAttemptPreservesLastKnownButRevokesCalendarHandoff(){
+        val r=registry()
+        val good=result(r,"2027-01-15 09:30",listOf(PublicCourtEvent("2027-01-15","09:30","Судебное заседание","","Зал 101")))
+        val before=IndependentCalendarProjection.project(r,good).single()
+        assertTrue(before.latestAttemptVerified)
+        val candidate=r.monitorCandidate(r.active().single().id)!!
+        val t=now+1000
+        val (claimed,step)=good.claim(listOf(candidate),IndependentMonitorBudget(t),t)
+        val failed=claimed.complete((step.decision as IndependentMonitorDecision.Check).claim,candidate,
+            PublicCourtResult(PublicCourtStatus.PARTIAL,good.previous(candidate)),t+1)
+        val after=IndependentCalendarProjection.project(r,failed).single()
+        assertEquals(before.case,after.case);assertEquals(before.checkedAt,after.checkedAt)
+        assertEquals(t+1,after.lastAttempt);assertEquals("PARTIAL",after.lastError)
+        assertFalse(after.latestAttemptVerified)
+        assertFalse(NativeCalendarHandoff.currentIndependent(before,listOf(after)))
+        assertFalse(NativeCalendarHandoff.currentIndependent(after,listOf(after)))
+    }
 }

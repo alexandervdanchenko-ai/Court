@@ -142,17 +142,42 @@ internal class PersonalCalendarPanel(
 
     private data class Row(val text:String,val heading:Boolean=false,val record:PersonalCalendarRecord?=null,val importedCase:PersonalReaderCase?=null,
         val localEntry:ru.danchenko.courtmonitor.core.IndependentCalendarEntry?=null)
+    /** Worker-owned disk check at the explicit native-editor confirmation.
+     * Never open a previous draft after a close/pause or a failed read. */
+    private fun revalidateHandoff(check:()->Boolean,stale:()->Unit,openEditor:()->Unit){
+        if(!opened||!active()||busy)return
+        val token=generation;busy=true
+        try{
+            worker.execute{
+                if(!opened||generation!=token)return@execute
+                val verified=runCatching(check).getOrDefault(false)
+                activity.runOnUiThread{
+                    if(!current(token))return@runOnUiThread
+                    busy=false
+                    if(verified)openEditor() else stale()
+                }
+            }
+        }catch(_:Exception){busy=false;stale()}
+    }
     private fun showLocalHearing(entry:ru.danchenko.courtmonitor.core.IndependentCalendarEntry){
         if(!opened||!active()||!localEntries.contains(entry))return
         dialog?.dismiss()
         val checked=Instant.ofEpochSecond(entry.checkedAt).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
-        val outbound=NativeCalendarHandoff.publicHearing(entry.case)
+        val attemptNotice=if(entry.latestAttemptVerified)"" else {
+            val stamp=Instant.ofEpochSecond(entry.lastAttempt).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+            " Последняя попытка $stamp (МСК) не подтвердила новые сведения. Перед передачей в календарь обновите проверку."
+        }
+        val outbound=NativeCalendarHandoff.publicHearing(entry.case).takeIf{entry.latestAttemptVerified}
         val exportAllowed={opened&&active()&&localEntries.contains(entry)}
         val calendarExport:(()->Unit)?=if(outbound!=null){{
             if(exportAllowed()){
                 dialog?.dismiss()
                 val confirm=NativeCalendarEditor.confirm(activity,outbound,
-                    "Последняя подтверждённая проверка телефона: $checked (московское время).",exportAllowed){
+                    "Последняя подтверждённая проверка телефона: $checked (московское время).",exportAllowed,
+                    revalidate={openEditor->revalidateHandoff({NativeCalendarHandoff.currentIndependent(entry,loadLocal())},{
+                        localEntries=emptyList();localNotice="Сохранённые результаты изменились или недоступны. Обновите календарь."
+                        status="Передача отменена: подтвердите актуальное заседание заново.";render(preserveScroll=true)
+                    },openEditor)}){
                     status="Редактор календаря недоступен или сведения изменились.";render(preserveScroll=true)
                 }
                 dialog=confirm;confirm.setOnDismissListener{if(dialog===confirm)dialog=null}
@@ -160,7 +185,7 @@ internal class PersonalCalendarPanel(
             }
         }}else null
         val modal=PersonalPublicDetailView.create(activity,entry.case,
-            "Последние подтверждённые сведения телефона: $checked (московское время проверки). Не зависит от доступа к ПК.",
+            "Последние подтверждённые сведения телефона: $checked (московское время проверки). Не зависит от доступа к ПК.$attemptNotice",
             allowed={opened&&active()&&localEntries.contains(entry)},
             failed={status="Официальная ссылка недоступна.";render(preserveScroll=true)},calendarExport=calendarExport)
         dialog=modal
@@ -206,7 +231,7 @@ internal class PersonalCalendarPanel(
         val cutoff=today().minusDays(30)
         // Suppress only an identical official case and fully matching typed hearing;
         // unknown or conflicting appointments remain separately source-labelled.
-        val localVisible=localEntries.filter{entry->importedRows.none{pc->
+        val localVisible=localEntries.filter{entry->!entry.latestAttemptVerified || importedRows.none{pc->
             ru.danchenko.courtmonitor.core.IndependentCalendarProjection.sameConfirmedHearing(pc,entry.case)
         }}
         val judicial=AgendaIndex(importedRows+localVisible.map{it.case}).select(mode,anchor,today(),"").days.filter{it.date>=cutoff}
@@ -280,7 +305,7 @@ internal class PersonalCalendarPanel(
                 val local=localVisible.firstOrNull{it.case==e.case}
                 rows.add(Row(listOf(PersonalCaseDetailPresentation.hearingTypeLabel(e.case.details),e.slot.timeLabel(),"№ "+e.case.number,e.case.courtName,
                     PersonalCaseDetailPresentation.hearingRoomLabel(e.case.details).orEmpty(),
-                    if(local!=null)"Телефон · последняя проверка" else "ПК · снимок")
+                    if(local!=null)if(local.latestAttemptVerified)"Телефон · последняя проверка" else "Телефон · последняя попытка не подтвердила сведения" else "ПК · снимок")
                     .filter{it.isNotBlank()}.joinToString("\n"),importedCase=if(local==null)e.case else null,localEntry=local))
             }
         }
@@ -363,7 +388,10 @@ internal class PersonalCalendarPanel(
                 val exportAllowed={opened&&active()&&!busy&&state?.records?.any{it==record}==true}
                 if(exportAllowed()){
                     calendarConfirmation?.dismiss()
-                    val confirm=NativeCalendarEditor.confirm(activity,draft,notice,exportAllowed){
+                    val confirm=NativeCalendarEditor.confirm(activity,draft,notice,exportAllowed,
+                        revalidate={openEditor->revalidateHandoff({record!=null && NativeCalendarHandoff.currentSaved(record,store().load().records)},{
+                            dialog?.dismiss();status="Передача отменена: запись изменилась или недоступна. Обновите календарь.";render(preserveScroll=true)
+                        },openEditor)}){
                         status="Системный календарь недоступен или запись изменилась.";render(preserveScroll=true)
                     }
                     calendarConfirmation=confirm

@@ -6,7 +6,10 @@ import java.util.Locale
 
 /** Last-known confirmed public hearing, not a calendar write or live PC lease.
  * Only current active local registry identities become rows. */
-data class IndependentCalendarEntry(val case:PersonalReaderCase,val checkedAt:Long) {
+data class IndependentCalendarEntry(val case:PersonalReaderCase,val checkedAt:Long,
+                                    val lastAttempt:Long=checkedAt,val lastError:String?=null) {
+    /** Last-known evidence is retained for display, not an export grant after a failed attempt. */
+    val latestAttemptVerified:Boolean get()=checkedAt>0 && lastAttempt==checkedAt && lastError==null
     override fun toString()="IndependentCalendarEntry(redacted)"
 }
 object IndependentCalendarProjection {
@@ -38,8 +41,9 @@ object IndependentCalendarProjection {
         if(registry.registryId!=record.registryId)return emptyList()
         return registry.active().mapNotNull{row->
             val case=registry.monitorCandidate(row.id) ?:return@mapNotNull null
-            val observation=record.finding(case)?.observation ?:return@mapNotNull null
-            confirmedHearing(case,observation)
+            val finding=record.finding(case) ?:return@mapNotNull null
+            val observation=finding.observation ?:return@mapNotNull null
+            confirmedHearing(case,observation)?.copy(lastAttempt=finding.lastAttempt,lastError=finding.lastError)
         }
     }
     /** Same exact current identity only; shared by the calendar and detail view. */
