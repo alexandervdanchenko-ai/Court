@@ -66,4 +66,61 @@ final class PublicHelpersTests:XCTestCase {
         XCTAssertNil(registry.commitManualImport(oversized,confirmed:true))
         XCTAssertEqual(registry.links,[first,second])
     }
+
+    func testLocalSnapshotExactRoundTripAndRestorationInvalidatesPreview() throws {
+        let first="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000001"
+        let second="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000002"
+        let third="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000003"
+        var registry=PublicCaseLinkRegistry()
+        XCTAssertEqual(registry.importManual(second+"\n"+first).added,2)
+        let before=try registry.exportSnapshot()
+        let object=try XCTUnwrap(try JSONSerialization.jsonObject(with:before) as? [String:Any])
+        XCTAssertEqual(Set(object.keys),Set(["version","links"]))
+        XCTAssertEqual(object["version"] as? Int,1)
+        XCTAssertEqual(object["links"] as? [String],[second,first])
+        XCTAssertEqual(try registry.exportSnapshot(),before)
+        var restored=PublicCaseLinkRegistry()
+        try restored.restoreSnapshot(before,confirmed:true)
+        XCTAssertEqual(restored.links,[second,first])
+        XCTAssertEqual(try restored.exportSnapshot(),before)
+
+        let stale=registry.previewManualImport(third)
+        try registry.restoreSnapshot(before,confirmed:true)
+        XCTAssertNil(registry.commitManualImport(stale,confirmed:true))
+        XCTAssertEqual(registry.links,[second,first])
+        let empty=try PublicCaseLinkRegistry().exportSnapshot()
+        try restored.restoreSnapshot(empty,confirmed:true)
+        XCTAssertTrue(restored.links.isEmpty)
+    }
+
+    func testLocalSnapshotMalformedUnknownDuplicateAndDeclinedRestoreAreAtomic() throws {
+        let first="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000001"
+        let second="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000002"
+        var registry=PublicCaseLinkRegistry()
+        _=registry.importManual(first)
+        let original=try registry.exportSnapshot()
+        let preview=registry.previewManualImport(second)
+        let json=try XCTUnwrap(String(data:original,encoding:.utf8))
+        let duplicateKey=json.replacingOccurrences(of:"\"version\":1",with:"\"version\":1,\"version\":1")
+        let unknownKey=json.replacingOccurrences(of:"\"version\":1",with:"\"version\":1,\"participant\":\"SYNTHETIC\"")
+        let unknownVersion=json.replacingOccurrences(of:"\"version\":1",with:"\"version\":2")
+        let nonCanonical=json.replacingOccurrences(of:"https://",with:"http://")
+        let duplicateLink=json.replacingOccurrences(of:"\""+first+"\"",with:"\""+first+"\",\""+first+"\"")
+        for raw in [duplicateKey,unknownKey,unknownVersion,nonCanonical,duplicateLink,json+"\n","{","{\"links\":[],\"version\":\"1\"}"] {
+            XCTAssertThrowsError(try registry.restoreSnapshot(Data(raw.utf8),confirmed:true),raw) {
+                XCTAssertEqual($0 as? PublicCaseLinkRegistry.SnapshotError,.invalid)
+            }
+            XCTAssertEqual(registry.links,[first])
+            XCTAssertEqual(try registry.exportSnapshot(),original)
+        }
+        XCTAssertThrowsError(try registry.restoreSnapshot(original,confirmed:false)) {
+            XCTAssertEqual($0 as? PublicCaseLinkRegistry.SnapshotError,.confirmationRequired)
+        }
+        XCTAssertThrowsError(try registry.restoreSnapshot(Data(repeating:0,count:PublicCaseLinkRegistry.maxSnapshotBytes+1),confirmed:true)) {
+            XCTAssertEqual($0 as? PublicCaseLinkRegistry.SnapshotError,.tooLarge)
+        }
+        // Failed/declined restore must not rotate the local revision.
+        XCTAssertEqual(registry.commitManualImport(preview,confirmed:true)?.added,1)
+        XCTAssertEqual(registry.links,[first,second])
+    }
 }

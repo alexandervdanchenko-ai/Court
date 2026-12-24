@@ -188,4 +188,61 @@ public struct PublicCaseLinkRegistry: CustomStringConvertible, CustomDebugString
         links.removeAll { $0==canonical }
         if links.count != before { revision=UUID() }
     }
+
+    /// Local-format bytes only; the caller owns any encrypted persistence.
+    /// No server/account/device cursor or mutable preview revision is stored.
+    public static let maxSnapshotBytes=32*1024*1024
+    public enum SnapshotError:Error,Equatable {
+        case confirmationRequired, invalid, tooLarge
+    }
+    private struct LocalSnapshot:Codable {
+        let version:Int
+        let links:[String]
+    }
+
+    /// Export the exact ordered local list without raw paste or observations.
+    /// The returned data is plaintext in memory, not a file or wire format.
+    public func exportSnapshot() throws -> Data {
+        try Self.encodeSnapshot(LocalSnapshot(version:1,links:links))
+    }
+
+    /// Atomic replacement on explicit local restore. Revoke all old preview
+    /// decisions even when the new list is equal to the old list.
+    public mutating func restoreSnapshot(_ data:Data,confirmed:Bool) throws {
+        guard confirmed else { throw SnapshotError.confirmationRequired }
+        guard !data.isEmpty else { throw SnapshotError.invalid }
+        guard data.count<=Self.maxSnapshotBytes else { throw SnapshotError.tooLarge }
+        let decoded:LocalSnapshot
+        do {
+            decoded=try JSONDecoder().decode(LocalSnapshot.self,from:data)
+        } catch { throw SnapshotError.invalid }
+        // A local exporter is the only supported producer. Exact canonical
+        // encoding rejects duplicate/unknown JSON keys, extra whitespace,
+        // lossy coercion and alternate encodings that a decoder may accept.
+        guard try Self.encodeSnapshot(decoded)==data else { throw SnapshotError.invalid }
+        links=decoded.links
+        revision=UUID()
+    }
+
+    private static func encodeSnapshot(_ snapshot:LocalSnapshot) throws -> Data {
+        guard snapshot.version==1 else { throw SnapshotError.invalid }
+        var seen=Set<String>()
+        // Canonical URL syntax is ASCII without JSON-escaped characters;
+        // compute byte bound before allocating the encoded snapshot. This is
+        // an export size budget, never a cap on registered case count.
+        var size=#"{"links":[],"version":1}"#.utf8.count
+        for link in snapshot.links {
+            guard PublicCaseLink.canonical(link)==link,seen.insert(link).inserted else { throw SnapshotError.invalid }
+            let extra=link.utf8.count+2+(seen.count>1 ? 1:0)
+            guard size<=maxSnapshotBytes-extra else { throw SnapshotError.tooLarge }
+            size+=extra
+        }
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+        let bytes:Data
+        do { bytes=try encoder.encode(snapshot) }
+        catch { throw SnapshotError.invalid }
+        guard bytes.count<=maxSnapshotBytes else { throw SnapshotError.tooLarge }
+        return bytes
+    }
 }

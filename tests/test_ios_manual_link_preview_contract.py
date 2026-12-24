@@ -12,7 +12,9 @@ def test_preview_is_read_only_minimal_and_redacted():
     assert "links.append(" not in preview and "revision=UUID()" not in preview
     assert "ManualImportPreview(baseRevision:revision,additions:additions" in preview
     assert "ManualImportPreview(redacted)" in source
-    for forbidden in ("URLSession","URLRequest","UserDefaults","FileManager","Keychain","openURL(","Codable"):
+    preview_type=source.split("public struct ManualImportPreview:",1)[1].split("public func previewManualImport(",1)[0]
+    assert "Codable" not in preview_type
+    for forbidden in ("URLSession","URLRequest","UserDefaults","FileManager","Keychain","openURL("):
         assert forbidden not in source
 
 def test_confirmation_rejects_stale_preview_and_existing_callers_remain():
