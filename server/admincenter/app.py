@@ -104,23 +104,37 @@ _PAY_PAGE_TEMPLATE = """<!doctype html>
 </html>"""
 
 
+def _positive_tariff_int(value):
+    """Accept an exact positive integer, including legacy digit strings."""
+    if type(value) is str and re.fullmatch(r"[0-9]+", value.strip()):
+        value = int(value)
+    if type(value) is not int or value <= 0:
+        raise ValueError("Invalid tariff integer")
+    return value
+
+
 def _payment_details(firm):
     """Подготовить только публичные сведения тарифа и проверить возможность оплаты."""
     tariff = _tariff(firm)
+    if not isinstance(tariff, dict):
+        tariff = {}
     try:
-        period_days = int(tariff.get("period_days", 30))
-        period_valid = period_days > 0
+        period_days = _positive_tariff_int(tariff.get("period_days", 30))
+        period_valid = True
     except (TypeError, ValueError):
-        period_days, period_valid = tariff.get("period_days") or "не задан", False
+        period_days, period_valid = "не задан", False
     try:
-        seats = int(tariff.get("seats", 1) or 1)
-        seats_valid = seats > 0
+        seats = _positive_tariff_int(tariff.get("seats", 1))
+        seats_valid = True
     except (TypeError, ValueError):
-        seats, seats_valid = tariff.get("seats") or "не задано", False
+        seats, seats_valid = "не задано", False
     price = None
-    if tariff.get("price") not in (None, ""):
+    raw_price = tariff.get("price")
+    if type(raw_price) in (str, int):
         try:
-            amount = Decimal(str(tariff["price"])).quantize(Decimal("0.01"))
+            # Validate the original amount before formatting, never round cents
+            # or interpret a JSON float/bool as a price.
+            amount = Decimal(str(raw_price))
             if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
                 raise ValueError
             price = f"{amount:.2f}"
