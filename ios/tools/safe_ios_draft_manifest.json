@@ -1,0 +1,72 @@
+{
+  "source_commit": "06baa56644fa4ed6d27f93b007559db7fa976710",
+  "source_tree": "e7f53bc9259b68b7b2fbbebfdc39673e08bc92af",
+  "files": {
+    "ios/CourtPublicCore/Package.swift": "56f4d644dd6b6af3cf0b50b51254f806e3f7a70a",
+    "ios/CourtPublicCore/Sources/CourtPublicCore/CourtPublicHearingDate.swift": "fd016f414dcc438ef03cd02b3c387927a0c3b45b",
+    "ios/CourtPublicCore/Sources/CourtPublicCore/PublicCaseLink.swift": "9f4626a0673dbaa54c43897aa85cf5f551a4fb8e",
+    "ios/CourtPublicCore/Tests/CourtPublicCoreTests/PublicHelpersTests.swift": "d1b243f92693e307e86d12f8909529a48c07b924",
+    "ios/drafts/PersonalLanValidation/PublicCaseDetailView.swift": "af3efbaa10f2e336f8bad01360e6a11e8b2dd9e9",
+    "ios/drafts/PersonalLanValidation/README.md": "6eac883d84c3686830adc7e63cfe60a24a5d9b72",
+    "ios/drafts/PersonalLanValidation/Validation-Info.plist": "c655afe3f5234e48871e6e4a645b527654b9eecf",
+    "ios/drafts/PersonalLanValidation/ValidationApp.swift": "d98852f006717acfe885dbea3c78dbeeb35b52e7",
+    "ios/drafts/PersonalLanValidation/project.json": "6edc85fd2bb5f2b4b506b46f22a2c0364ccc78ba",
+    "ios/drafts/PersonalLanWire/Package.swift": "c01703b4e39656ea415970e70421bfa002e9fc39",
+    "ios/drafts/PersonalLanWire/README.md": "8f9e02fff14743f9dfe733934679acb17b543f72",
+    "ios/drafts/PersonalLanWire/Sources/PersonalLanWireDraft/EphemeralLanPublicCardPresentation.swift": "1f2d03797042b7f5fb735776d0d2895413008b60",
+    "ios/drafts/PersonalLanWire/Sources/PersonalLanWireDraft/EphemeralLanRequestFlow.swift": "1db6c865b4246499dc716b045471d0f71bdaf1a1",
+    "ios/drafts/PersonalLanWire/Sources/PersonalLanWireDraft/EphemeralLanWire.swift": "8b6b581754022be050fa27c8986130152b4d6cd1",
+    "ios/drafts/PersonalLanWire/Tests/PersonalLanWireTests/Fixtures/personal_lan_v5_synthetic.json": "33e82c3a9bad3bd365feab7e8d5bc67853f634b6",
+    "ios/drafts/PersonalLanWire/Tests/PersonalLanWireTests/PersonalLanWireTests.swift": "e146ca7493f676d27d05285d9d22f198a5738467",
+    "ios/drafts/PersonalNoteCalendar/Package.swift": "2f6e92b116e73d89f38dbebbbb6fe3a01135f2f0",
+    "ios/drafts/PersonalNoteCalendar/README.md": "a26203171ceddb24e8c541121aef06aa83cf66ea",
+    "ios/drafts/PersonalNoteCalendar/Sources/PersonalNoteCalendarDraft/PersonalNoteCalendarIntent.swift": "922c1838db966ad152d386882c0a51febafc74aa",
+    "ios/drafts/PersonalNoteCalendar/Tests/PersonalNoteCalendarTests/PersonalNoteCalendarTests.swift": "c47a6cd6529f2b47afe8e668be75a1d2eeceb584",
+    "ios/drafts/PersonalNoteCalendarEditor/Package.swift": "31d2d82bb75653246a821eb6cbecef9059b33a0f",
+    "ios/drafts/PersonalNoteCalendarEditor/README.md": "04119a0b58018a6ca64ef1443c1e72f2518a526d",
+    "ios/drafts/PersonalNoteCalendarEditor/Sources/PersonalNoteCalendarEditorDraft/PersonalNoteCalendarEditor.swift": "86612da4401df14bfb7da3af2ef60e66e93eb44e"
+  },
+  "packages": {
+    "CourtPublicCore": {
+      "path": "ios/CourtPublicCore",
+      "dependencies": []
+    },
+    "PersonalLanWireDraft": {
+      "path": "ios/drafts/PersonalLanWire",
+      "dependencies": [
+        "CourtPublicCore"
+      ]
+    },
+    "PersonalNoteCalendarDraft": {
+      "path": "ios/drafts/PersonalNoteCalendar",
+      "dependencies": []
+    },
+    "PersonalNoteCalendarEditorDraft": {
+      "path": "ios/drafts/PersonalNoteCalendarEditor",
+      "dependencies": [
+        "PersonalNoteCalendarDraft"
+      ]
+    }
+  },
+  "compile": {
+    "validation": {
+      "sources": [
+        "ios/CourtPublicCore/Sources/CourtPublicCore/CourtPublicHearingDate.swift",
+        "ios/CourtPublicCore/Sources/CourtPublicCore/PublicCaseLink.swift",
+        "ios/drafts/PersonalLanValidation/PublicCaseDetailView.swift",
+        "ios/drafts/PersonalLanValidation/ValidationApp.swift",
+        "ios/drafts/PersonalLanWire/Sources/PersonalLanWireDraft/EphemeralLanPublicCardPresentation.swift",
+        "ios/drafts/PersonalLanWire/Sources/PersonalLanWireDraft/EphemeralLanRequestFlow.swift",
+        "ios/drafts/PersonalLanWire/Sources/PersonalLanWireDraft/EphemeralLanWire.swift"
+      ],
+      "target": "CourtMobileWireValidation"
+    },
+    "editor": {
+      "sources": [
+        "ios/drafts/PersonalNoteCalendar/Sources/PersonalNoteCalendarDraft/PersonalNoteCalendarIntent.swift",
+        "ios/drafts/PersonalNoteCalendarEditor/Sources/PersonalNoteCalendarEditorDraft/PersonalNoteCalendarEditor.swift"
+      ],
+      "target": "PersonalNoteCalendarEditorDraft"
+    }
+  }
+}
