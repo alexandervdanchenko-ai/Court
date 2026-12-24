@@ -85,7 +85,7 @@ def test_owner_device_summary_not_limited_to_history_rows(tmp_path):
     # Advance login expiry so latest history excludes the outstanding issued lease.
     for i in range(11):
         clock[0]+=1
-        b=_login(c,("test_pc_%02d"%i)+"x"*24)
+        b=_login(c,("test_pc_%02d"%i)+"x"*24,transfer=True)
         assert b["state"]=="waiting_for_previous"
     d=detail(c,aid)
     assert len(d["desktop_permits"])==10

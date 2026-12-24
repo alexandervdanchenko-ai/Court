@@ -113,7 +113,10 @@ def test_auto_renew_skips_not_due_disabled_and_unsaved_firms(store):
     assert calls == []
 
 
-def test_auto_renew_succeeded_uses_payment_path_and_extends_once(store):
+def test_auto_renew_succeeded_uses_payment_path_and_extends_once(store, monkeypatch):
+    # The scheduler's eligibility clock is not the verified settlement clock.
+    # Freeze both in this immediate-payment fixture; never shorten delayed credit.
+    monkeypatch.setattr("admincenter.storage._utcnow", lambda: NOW)
     before = NOW + timedelta(days=2)
     firm_id = _firm(store, before)
     store.conn.execute("UPDATE firms SET renew_fail_count = 2, last_renew_error = 'old' WHERE id = ?", (firm_id,))
@@ -136,6 +139,31 @@ def test_auto_renew_succeeded_uses_payment_path_and_extends_once(store):
     assert store.renew_payment(firm_id, _iso(before))["status"] == "succeeded"
 
     assert run_auto_renew(store, fetch=fake_create, now=NOW) == []
+    assert len(calls) == 1 and len(_payments(store)) == 1
+
+
+def test_auto_renew_delayed_settlement_credits_from_actual_payment_time(store, monkeypatch):
+    before = NOW + timedelta(days=2)
+    settlement = before + timedelta(hours=5)
+    clock = [NOW]
+    monkeypatch.setattr("admincenter.storage._utcnow", lambda: clock[0])
+    firm_id = _firm(store, before)
+    calls = []
+
+    def fake_create(*args):
+        calls.append(args)
+        clock[0] = settlement
+        return _provider_response(args[0], args[1], id="renew-delayed", status="succeeded")
+
+    result = run_auto_renew(store, fetch=fake_create, now=NOW)
+    expected = _iso(settlement + timedelta(days=30))
+    assert result[0]["status"] == "succeeded" and result[0]["paid_until"] == expected
+    assert store.firm(firm_id)["paid_until"] == expected
+    payments = _payments(store)
+    assert len(payments) == 1 and payments[0]["received_at"] == _iso(settlement)
+    assert payments[0]["new_paid_until"] == expected
+    assert store.renew_payment(firm_id, _iso(before))["status"] == "succeeded"
+    assert run_auto_renew(store, fetch=fake_create, now=settlement) == []
     assert len(calls) == 1 and len(_payments(store)) == 1
 
 
