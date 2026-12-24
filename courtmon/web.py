@@ -51,6 +51,9 @@ def _db():
 
 def log(text):
     try:
+        from . import log_safety
+        if log_safety.commercial():
+            text = log_safety.action_label(text)
         from .paths import app_dir
         with (app_dir() / "web.log").open("a", encoding="utf-8") as f:
             f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")

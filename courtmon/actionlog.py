@@ -16,6 +16,7 @@ import traceback
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from . import log_safety
 
 KEEP_ACTIONS = 300          # действий в памяти (попадают в отчёт)
 KEEP_REPORTS = 50           # отчётов в папке
@@ -46,7 +47,13 @@ def setup(folder: Path):
         crash = folder / "аварийное завершение.tmp"
         _state["crash_file"] = crash
         _state["crash"] = open(crash, "w", encoding="utf-8")
-        faulthandler.enable(_state["crash"], all_threads=True)
+        if log_safety.commercial():
+            # No raw fault stack in a commercial support file. A nonempty
+            # marker means only that the previous session did not finish normally.
+            _state["crash"].write("commercial session pending\n")
+            _state["crash"].flush()
+        else:
+            faulthandler.enable(_state["crash"], all_threads=True)
     except Exception:  # noqa
         pass
     threading.excepthook = _thread_hook
@@ -65,7 +72,8 @@ def set_theme(name):
 
 def record(text):
     """Запись действия (время — с точностью до секунды)."""
-    line = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {_scrub(text)}"
+    safe = log_safety.action_label(text) if log_safety.commercial() else _scrub(text)
+    line = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {safe}"
     with _lock:
         if _actions and _actions[-1] == line:
             return          # одно и то же событие, полученное дважды (например, окном и полем ввода)
@@ -105,6 +113,12 @@ def _header(title):
         build = updater.current_build()
     except Exception:  # noqa
         build = ""
+    if log_safety.commercial():
+        title = log_safety.report_title(title)
+        n = log_safety.build_number(build)
+        return [title, "=" * len(title), f"Время: {datetime.now():%d.%m.%Y %H:%M:%S}",
+                "Программа: Мониторинг судебных дел, версия " + log_safety.version(__version__) + (", сборка " + n if n else ""),
+                "Система: " + log_safety.system_name(), "Оформление: " + log_safety.theme_name(_state["theme"]), ""]
     return [title, "=" * len(title),
             f"Время:        {datetime.now():%d.%m.%Y %H:%M:%S}",
             f"Программа:    Мониторинг судебных дел, версия {__version__}" + (f", сборка {build}" if build else ""),
@@ -116,7 +130,12 @@ def _header(title):
 def write_report(exc_type=None, exc=None, tb=None, title="Отчёт об ошибке", details=""):
     """Отдельный текстовый файл: ошибка и предшествовавшие ей действия. Возвращает путь к файлу."""
     lines = _header(title)
-    if exc_type is not None:
+    if log_safety.commercial():
+        if exc_type is not None:
+            lines += ["ОШИБКА", "------", log_safety.exception_text(exc_type, tb), ""]
+        else:
+            lines += ["Подробности события скрыты.", ""]
+    elif exc_type is not None:
         where = ""
         try:
             last = traceback.extract_tb(tb)[-1]
@@ -128,9 +147,9 @@ def write_report(exc_type=None, exc=None, tb=None, title="Отчёт об оши
             lines.append(f"Место: {where}")
         lines += ["", "Подробности (для разработчика):",
                   _scrub("".join(traceback.format_exception(exc_type, exc, tb))).rstrip(), ""]
-    if details:
+    if details and not log_safety.commercial():
         lines += [_scrub(details).rstrip(), ""]
-    acts = recent()
+    acts = log_safety.report_actions(recent()) if log_safety.commercial() else recent()
     lines += [f"ДЕЙСТВИЯ ПЕРЕД ОШИБКОЙ (последние {len(acts)}, новые — внизу)", "-" * 40] + (acts or ["(нет записей)"])
     folder = reports_dir()
     folder.mkdir(parents=True, exist_ok=True)
@@ -181,6 +200,14 @@ def _collect_previous_crash(folder):
     crash = folder / "аварийное завершение.tmp"
     if not crash.exists():
         return ""
+    if log_safety.commercial():
+        # Never import a previous version's free-text crash dump or log tail.
+        try:
+            pending = crash.stat().st_size > 0
+            crash.unlink()
+        except OSError:
+            return ""
+        return str(write_report(title="Отчёт об аварийном завершении программы")) if pending else ""
     try:
         dump = crash.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:

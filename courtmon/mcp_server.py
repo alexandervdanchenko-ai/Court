@@ -1812,8 +1812,8 @@ else:
             os.close(fd)
 
 
-def _log_append(text):
-    """Дописать текст в журнал своего процесса; сбой записи журнала не прерывает работу сервера."""
+def _write_log_record(text):
+    """Дописать разрешённый текст; сбой журнала не прерывает работу сервера."""
     try:
         from .paths import app_dir
         with _log_lock:
@@ -1829,8 +1829,19 @@ def _log_append(text):
         pass
 
 
+def _log_append(text):
+    from . import log_safety
+    # Raw stdout/stderr can contain arbitrary program secrets.
+    if not log_safety.commercial():
+        _write_log_record(text)
+
+
 def _log(text):
-    _log_append(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+    from . import log_safety
+    if log_safety.commercial():
+        _write_log_record(f"{datetime.now():%Y-%m-%d %H:%M:%S} {log_safety.mcp_label(text)}\n")
+    else:
+        _log_append(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
 
 
 class _LogBuffer(io.RawIOBase):

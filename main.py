@@ -82,9 +82,11 @@ from courtmon.appctl import PIPE_NAME as SERVER_NAME   # канал «уже з�
 
 
 def excepthook(exc_type, exc, tb):
-    from courtmon import actionlog
+    from courtmon import actionlog, log_safety
     from courtmon.tg_api import scrub
-    actionlog.record(f"ОШИБКА: {exc_type.__name__}: {scrub(exc)}")
+    commercial_log = log_safety.commercial()
+    visible_error = log_safety.exception_text(exc_type, tb) if commercial_log else f"{exc_type.__name__}: {scrub(exc)}"
+    actionlog.record("ОШИБКА: " + visible_error)
     report = None
     try:
         report = actionlog.write_report(exc_type, exc, tb)
@@ -92,8 +94,11 @@ def excepthook(exc_type, exc, tb):
         pass
     from datetime import datetime
     from courtmon import __version__
-    text = f"{datetime.now():%Y-%m-%d %H:%M:%S} версия {__version__}\n" + \
-        scrub("".join(traceback.format_exception(exc_type, exc, tb)))
+    if commercial_log:
+        text = f"{datetime.now():%Y-%m-%d %H:%M:%S} версия {log_safety.version(__version__)}\n" + visible_error
+    else:
+        text = f"{datetime.now():%Y-%m-%d %H:%M:%S} версия {__version__}\n" + \
+            scrub("".join(traceback.format_exception(exc_type, exc, tb)))
     try:
         from courtmon.backup import rotate_log
         rotate_log(app_dir() / "error.log")
@@ -101,20 +106,26 @@ def excepthook(exc_type, exc, tb):
     except Exception:
         pass
     where = ""
-    try:
-        last = traceback.extract_tb(tb)[-1]
-        where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
-    except Exception:  # noqa
-        pass
+    if not commercial_log:
+        try:
+            last = traceback.extract_tb(tb)[-1]
+            where = f"\nМесто: {os.path.basename(last.filename)}, строка {last.lineno} ({last.name})"
+        except Exception:  # noqa
+            pass
     if os.environ.get("COURTMON_NONINTERACTIVE") == "1":
         # проверки сборки (Packaging) и замеры: ошибка записана в error.log и отчёт; модальное окно не показывается,
         # иначе процесс без человека у экрана ждёт нажатия кнопки бесконечно
         return
-    box = QMessageBox(QMessageBox.Critical, "Ошибка",
-                      f"Произошла ошибка.\n\n{exc_type.__name__}: {scrub(exc)}{where}\n\n"
-                      + (f"Отчёт об ошибке и действиях, которые ей предшествовали, сохранён в файл:\n{report}\n\n"
-                         "Пришлите этот файл разработчику." if report else
-                         f"Подробности записаны в файл error.log в папке {app_dir()}."))
+    if commercial_log:
+        body = ("Произошла ошибка.\n\n" + visible_error + "\n\n"
+                "Технические сведения сохранены локально. Для обращения в поддержку сформируйте "
+                "структурированный отчёт в личном кабинете программы.")
+    else:
+        body = (f"Произошла ошибка.\n\n{visible_error}{where}\n\n"
+                + (f"Отчёт об ошибке и действиях, которые ей предшествовали, сохранён в файл:\n{report}\n\n"
+                   "Пришлите этот файл разработчику." if report else
+                   f"Подробности записаны в файл error.log в папке {app_dir()}."))
+    box = QMessageBox(QMessageBox.Critical, "Ошибка", body)
     if report:
         open_btn = box.addButton("Открыть отчёт", QMessageBox.ActionRole)
         folder_btn = box.addButton("Открыть папку отчётов", QMessageBox.ActionRole)
@@ -440,9 +451,15 @@ def main():
         actionlog.record(moved)
         QMessageBox.information(w, "Рабочая папка программы", moved)
     if previous_crash:
-        QMessageBox.information(w, "Программа была аварийно завершена",
-                                "При прошлом запуске программа аварийно завершилась. Отчёт о сбое и действиях, "
-                                f"которые ему предшествовали, сохранён в файл:\n{previous_crash}\n\nПришлите этот файл разработчику.")
+        if commercial():
+            QMessageBox.information(w, "Предыдущий сеанс",
+                                    "Предыдущий сеанс завершился без штатной отметки. "
+                                    "Технические сведения сохранены локально. "
+                                    "Для поддержки сформируйте структурированный отчёт.")
+        else:
+            QMessageBox.information(w, "Программа была аварийно завершена",
+                                    "При прошлом запуске программа аварийно завершилась. Отчёт о сбое и действиях, "
+                                    f"которые ему предшествовали, сохранён в файл:\n{previous_crash}\n\nПришлите этот файл разработчику.")
     if "--after-update" in sys.argv:
         from PySide6.QtCore import QTimer
         from courtmon import __version__
@@ -556,10 +573,19 @@ def handover_exit(w, db, code):
 
 def report_exit_fault(folder):
     """Сбой при прошлом завершении с передачей работы: запись в журнал действий; пустой файл удаляется."""
+    from courtmon import log_safety
     p = folder / EXIT_FAULT_LOG
     try:
         if not p.exists():
             return ""
+        if log_safety.commercial():
+            if p.stat().st_size == 0:
+                p.unlink()
+                return ""
+            os.replace(p, p.with_name(p.name + ".1"))
+            from courtmon import actionlog
+            actionlog.record("Сбой при прошлом завершении")
+            return "Предыдущий сеанс завершился без штатной отметки."
         text = p.read_text(encoding="utf-8", errors="replace").strip()
         if not text:
             p.unlink()
