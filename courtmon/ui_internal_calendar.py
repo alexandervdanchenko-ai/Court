@@ -318,10 +318,11 @@ class InternalCalendarView(QWidget):
     refresh_court uses the existing local collector on demand, not the web.
     """
     openCaseRequested=Signal(str)
+    boardDirectoryRequested=Signal(object)
     recordsChanged=Signal()
 
     def __init__(self,store,parent=None,*,court_events=(),view_timezone="Europe/Moscow",
-                 today=None,case_ref=None):
+                 today=None,case_ref=None,board_directory=False):
         super().__init__(parent)
         self.store=store
         self.view_timezone=view_timezone
@@ -330,6 +331,7 @@ class InternalCalendarView(QWidget):
         self.anchor=max(MIN_DAY,min(MAX_DAY,self.today))
         self.display_anchor=self.anchor
         self.new_case_ref=case_ref
+        self._board_directory=bool(board_directory)
         self._court=()
         self._projection=None
         self._pending_projection=None
@@ -763,6 +765,13 @@ class InternalCalendarView(QWidget):
         info=QPlainTextEdit();info.setReadOnly(True)
         info.setPlainText("\n".join(x for x in (_label(item),item.location,item.notes) if x))
         layout.addWidget(info)
+        if self._board_directory:
+            from .commercial_board_directory_ui import board_directory_candidate, MSK
+            if board_directory_candidate(item,datetime.now(MSK)):
+                board=QPushButton("Открыть список табло суда")
+                board.setToolTip("Официальный список залов; выберите свой зал. Очередь не рассчитывается.")
+                board.clicked.connect(lambda:self.boardDirectoryRequested.emit(item))
+                layout.addWidget(board)
         close=QPushButton("Закрыть");close.clicked.connect(d.accept);layout.addWidget(close)
         geometry=self.screen().availableGeometry() if self.screen() else None
         d.resize(min(500,geometry.width()-30) if geometry else 500,

@@ -32,6 +32,14 @@ def exact_case_id(db,ref,identity):
     return cid if row is not None and row["id"]==cid and case_identity(row)==identity else None
 
 
+def _open_official_board_directory(url):
+    from .live_board_directory import INDEX_URL
+    if url!=INDEX_URL:return False
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    return QDesktopServices.openUrl(QUrl(INDEX_URL))
+
+
 class CalendarTab(QWidget):
     """One local calendar controller; tab and optional desktop widget share it."""
     snapshotChanged = Signal()
@@ -181,8 +189,12 @@ class CalendarTab(QWidget):
                 self.store=ProfileCalendar.open(self.db)
             self.store.require()
             if self._tab_active() and self.view is None:
-                self.view=InternalCalendarView(self.store,parent=self,court_events=self._court_events)
+                from . import license as LIC
+                self.view=InternalCalendarView(self.store,parent=self,court_events=self._court_events,
+                                               board_directory=LIC.COMMERCIAL_BUILD)
                 self.view.openCaseRequested.connect(self._case_requested)
+                if LIC.COMMERCIAL_BUILD:
+                    self.view.boardDirectoryRequested.connect(self._board_directory_requested)
                 self.view.recordsChanged.connect(self._records_changed)
                 self._layout.addWidget(self.view,1)
                 for b in (self._backup,self._restore,self._update):b.setEnabled(True)
@@ -239,6 +251,38 @@ class CalendarTab(QWidget):
             self.open_court_ref(ref)
         except (CalendarAccessError,sqlite3.Error):
             self._info.setText("Карточка дела недоступна.")
+
+    def _board_directory_requested(self,item):
+        ok=self._try_open_board_directory(item)
+        if not ok:
+            self._info.setText("Список табло не открыт: проверьте доступ и обновите календарь.")
+        return ok
+
+    def _try_open_board_directory(self,item):
+        """Explicit paid action; revalidate selection and current appointment before opening public index."""
+        from . import license as LIC
+        from .commercial_board_directory_ui import confirmed_board_directory_link, MSK
+        try:
+            if (not LIC.COMMERCIAL_BUILD or self._closed or self.store is None or self.view is None
+                or not self._tab_active() or self.view._item()!=item):
+                return False
+            self.store.require()
+            with LIC.paid_operation(self.db):
+                self.store.require()
+                if self.view is None or self.view._item()!=item or not self._tab_active():
+                    return False
+                ref=getattr(item,"case_ref",None)
+                identity=self._court_identities.get(ref)
+                cid=exact_case_id(self.db,ref,identity)
+                if cid is None:return False
+                case=self.db.case(cid)
+                if case_identity(case)!=identity:return False
+                link=confirmed_board_directory_link(item,case,datetime.now(MSK))
+                if link is None:return False
+                self.store.require()
+                return bool(_open_official_board_directory(link))
+        except (CalendarAccessError,LIC.LicenseDenied,sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError):
+            return False
 
     def open_court_ref(self,ref):
         """Same exact case routing for both views, never guess personal links."""
