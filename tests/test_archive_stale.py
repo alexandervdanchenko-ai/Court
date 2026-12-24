@@ -37,6 +37,8 @@ def test_archive_candidates_and_light_checks(db):
     assert got == [old]
     assert AR.light(db, db.case(old), today) and not AR.light(db, db.case(fresh), today)
     assert not AR.light(db, db.case(active), today) and not AR.light(db, db.case(with_dl), today)
+    stamp = datetime(2026, 10, 31, 12, tzinfo=AR.MSK).astimezone().strftime("%Y-%m-%d %H:%M")
+    db.update_case_fields(old, check_status="ok", last_ok=stamp, last_checked=stamp)
     ids_first = AR.scheduled_ids(db, True, today)
     ids_later = AR.scheduled_ids(db, False, today)
     assert old in ids_first and old not in ids_later and active in ids_later and with_dl in ids_later
