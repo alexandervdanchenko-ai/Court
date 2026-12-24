@@ -462,12 +462,7 @@ class CasesTab(QWidget):
         from . import plan as PL
         plan_open = PL.open_counts(self.db)
         from . import writs as WR
-        writ_of = {}
-        for c in allc:
-            try:
-                writ_of[c["id"]] = WR.state(self.db, c)
-            except Exception:  # noqa
-                pass
+        writ_of = WR.state_many(self.db, allc)
         for c in allc:
             if cat and c["category"] != cat:
                 continue

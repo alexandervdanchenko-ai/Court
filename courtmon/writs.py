@@ -102,6 +102,15 @@ def force_date(db, c, now=None):
     Прогноз сайта («Вступит в силу 24.11.2026») и любая дата позже сегодняшней фактом вступления в силу не считаются:
     до этой даты акт может быть обжалован, и исполнительный лист не выдаётся (ч. 1 ст. 428 ГПК РФ)."""
     now = now or datetime.now()
+    from_info = _force_from_info(c, now)
+    if from_info is not None:
+        return from_info
+    return _force_from_events(db.conn.execute(
+        "SELECT event_date, name, result FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0",
+        (c["id"],)), now)
+
+
+def _force_from_info(c, now):
     info = _snap(c).get("info", {})
     for k, v in info.items():
         if FORCE_RE.search(k) or re.search(r"вступлени", k, re.I):
@@ -110,9 +119,12 @@ def force_date(db, c, now=None):
             d = _date(v)
             if d and d <= now:
                 return d
+    return None
+
+
+def _force_from_events(events, now):
     best = None
-    for e in db.conn.execute("SELECT event_date, name, result FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0",
-                             (c["id"],)):
+    for e in events:
         if FORCE_RE.search(f"{e['name']} {e['result'] or ''}"):
             d = _date(e["event_date"])
             if d and d <= now and (best is None or d > best):
@@ -221,11 +233,13 @@ def state(db, c, now=None):
     'days', 'immediate', 'template'}."""
     now = now or datetime.now()
     rows = [dict(r) for r in requests(db, c["id"])]
+    return _state_from_evidence(c, now, rows, writ_events(db, c["id"]), force_date(db, c, now))
+
+
+def _state_from_evidence(c, now, rows, evs, force):
     main = [r for r in rows if r["kind"] == "main" and (r["issued"] or r["sent"] or r["received"])]
     duty = [r for r in rows if r["kind"] == "duty"]
     reqs = [r for r in rows if r["kind"] == "main" and r["requested"] and not (r["issued"] or r["sent"] or r["received"])]
-    evs = writ_events(db, c["id"])
-    force = force_date(db, c, now)
     closed = [r for r in rows if r["kind"] == "closed"]
     res = (c["result"] if "result" in c.keys() else "") or ""
     immediate = bool(IMMEDIATE_RE.search(res))
@@ -263,6 +277,65 @@ def state(db, c, now=None):
         out["detail"] = (out["detail"] + "; " if out["detail"] else "") + f"ИЛ на госпошлину: {len(duty)}"
     out["title"] = STATE_TITLES[out["state"]]
     return out
+
+
+def state_many(db, cases, now=None):
+    """Registry-only read snapshot; ordinary single-case reads stay available.
+
+    Two ordered streaming reads, no cache or writes. The current schema's
+    UNIQUE(case_id, fingerprint) is the existing per-case event lookup order;
+    id breaks ties (including null fingerprints). Keep only relevant event
+    facts and the requested cases. Broken/older source falls back to the
+    independently isolated single-case behavior used by the registry.
+    """
+    now = now or datetime.now()
+    cases = list(cases)
+    if not cases:
+        return {}
+
+    def legacy():
+        result = {}
+        for case in cases:
+            try:
+                result[case["id"]] = state(db, case, now)
+            except Exception:
+                pass
+        return result
+
+    try:
+        wanted = {case["id"] for case in cases}
+        rows_by_case, events_by_case = {}, {}
+        for row in db.conn.execute(
+                "SELECT * FROM writs ORDER BY case_id, COALESCE(requested, issued, ''), id"):
+            cid = row["case_id"]
+            if cid in wanted:
+                rows_by_case.setdefault(cid, []).append(dict(row))
+        for row in db.conn.execute(
+                "SELECT case_id, event_date, name, result FROM events "
+                "WHERE COALESCE(removed, 0) = 0 ORDER BY case_id, fingerprint, id"):
+            cid = row["case_id"]
+            if cid not in wanted:
+                continue
+            hay = f"{row['name']} {row['result'] or ''}"
+            if WRIT_EVENT_RE.search(hay) or FORCE_RE.search(hay):
+                events_by_case.setdefault(cid, []).append(
+                    {key: row[key] for key in ("event_date", "name", "result")})
+    except Exception:
+        return legacy()
+
+    result = {}
+    for case in cases:
+        try:
+            cid = case["id"]
+            events = events_by_case.get(cid, ())
+            evs = [e for e in events if WRIT_EVENT_RE.search(f"{e['name']} {e['result'] or ''}")]
+            force = _force_from_info(case, now)
+            if force is None:
+                force = _force_from_events(events, now)
+            result[cid] = _state_from_evidence(case, now, rows_by_case.get(cid, ()), evs, force)
+        except Exception:
+            pass
+    return result
 
 
 def short(st):
