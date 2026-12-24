@@ -167,9 +167,12 @@ def decrypt_snapshot(key,node,upload_id,blob):
 def _snapshot(db,node,upload_id):
     # Scope is intentionally small: no documents, URLs with access tokens, names,
     # free-text notes, browser data, settings, licence, commands, or local paths.
-    fields=("number","court_name","instance","next_hearing")
+    from .hearing_slots import projected_next_hearing
+    fields=("number","court_name","instance")
     return {"v":3,"node":node,"upload_id":upload_id,"generated":int(time.time()),
-            "cases":[{f:str(row[f] or "")[:512] for f in fields} for row in db.cases()]}
+            "cases":[{**{f:str(row[f] or "")[:512] for f in fields},
+                      "next_hearing": projected_next_hearing(row, lambda: db.events(row["id"])) or ""}
+                      for row in db.cases()]}
 
 
 def _push(db,session,install,publisher,node,key,obj=None):

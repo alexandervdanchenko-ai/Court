@@ -16,8 +16,9 @@ import re
 import sys
 import threading
 import traceback
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from .hearing_slots import projected_next_hearing, projected_event_clock, parse_slot, order
 
 SERVER_NAME = "court-monitor"
 PROTOCOL = "2025-06-18"
@@ -53,10 +54,10 @@ def _clean(d):
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
-def _case_brief(c, groups=None):
+def _case_brief(c, groups=None, source_events=()):
     fields={"case_id":c["id"],"number":c["number"],"uid":c["uid"],"court":c["court_name"],
             "instance":c["instance"],"client":c["client"],"opponent":c["opponent"],"category":c["category"],
-            "state":c["state"],"next_hearing":c["next_hearing"],"result":c["result"],"decision_date":c["decision_date"],
+            "state":c["state"],"next_hearing":projected_next_hearing(c, source_events),"result":c["result"],"decision_date":c["decision_date"],
             "judge":c["judge"],"groups":groups or None}
     if not _commercial():
         fields["parties"]=c["parties"]
@@ -205,7 +206,7 @@ def t_list_cases(db, a):
         hay = " ".join(str(c[k] or "") for k in fields).lower() + " " + " ".join(names).lower()
         if text and text not in hay:
             continue
-        out.append(_case_brief(c, names))
+        out.append(_case_brief(c, names, lambda: db.events(c["id"])))
     limit = _bounded(a,"limit",200,1,200) if _commercial() else int(a.get("limit") or 200)
     return {"total": len(out), "cases": out[:limit]}
 
@@ -214,7 +215,8 @@ def t_get_case(db, a):
     from . import chains as CH
     c = _find_case(db, a)
     gm = db.groups_by_case()
-    d = _case_brief(c, [n for _i, n in gm.get(c["id"], [])])
+    ev=db.events(c["id"])
+    d = _case_brief(c, [n for _i, n in gm.get(c["id"], [])], ev)
     d.update(_clean({"url":_public_link(c["url"]) if _commercial() else c["url"],
                      "entry_date":c["entry_date"],"status":c["status"],"first_instance_number":c["fi_number"],
                      "first_instance_court":c["fi_court"],"last_checked":c["last_checked"]}))
@@ -226,9 +228,8 @@ def t_get_case(db, a):
             d["folder"]=str(_read_case_folder(c))
         except Exception:
             pass
-    ev=db.events(c["id"])
     n=_bounded(a,"events",40,1,100) if _commercial() else int(a.get("events") or 40)
-    d["events"] = [_clean({"date": e["event_date"], "time": e["event_time"], "name": e["name"], "result": e["result"],
+    d["events"] = [_clean({"date": e["event_date"], "time": projected_event_clock(e), "name": e["name"], "result": e["result"],
                            "place": e["place"] if "place" in e.keys() else None}) for e in ev[-n:]]
     if len(ev) > n:
         d["events_note"] = f"показаны последние {n} из {len(ev)} событий"
@@ -282,12 +283,20 @@ def t_get_case(db, a):
 def t_upcoming(db, a):
     from . import deadlines as DL
     days = _bounded(a,"days",14,1,365) if _commercial() else int(a.get("days") or 14)
-    now = datetime.now()
-    till = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
-    hearings = [_clean({"when": c["next_hearing"], "case_id": c["id"], "number": c["number"], "court": c["court_name"],
-                        "client": c["client"], "opponent": c["opponent"]})
-                for c in db.cases() if c["next_hearing"] and now.strftime("%Y-%m-%d %H:%M") <= c["next_hearing"] <= till]
-    hearings.sort(key=lambda x: x["when"])
+    now = datetime.now(timezone(timedelta(hours=3))).replace(tzinfo=None)
+    till = now + timedelta(days=days)
+    hearings = []
+    for c in db.cases():
+        slot = projected_next_hearing(c, lambda: db.events(c["id"]))
+        parsed = parse_slot(slot)
+        if not parsed:
+            continue
+        dt, unknown = parsed
+        if not (now.date() <= dt.date() <= till.date() if unknown else now <= dt <= till):
+            continue
+        hearings.append(_clean({"when": slot, "case_id": c["id"], "number": c["number"], "court": c["court_name"],
+                                "client": c["client"], "opponent": c["opponent"]}))
+    hearings.sort(key=lambda x: order(x["when"]))
     dl = [_clean({"due_date": r["due_date"], "days_left": DL.days_left(r["due_date"]),
                   "legal_due": (r["legal_due"] if r["legal_due"] != r["due_date"] else None), "title": r["title"],
                   "case_id": r["case_id"], "number": r["number"], "court": r["court_name"], "client": r["client"],
