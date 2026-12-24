@@ -1435,7 +1435,27 @@ def check_case(session, db, c):
         url = c["url"] or (HC.url_for(court, (c["number"] or "").strip()) if court else "")
         if not url:
             raise NeedsCaptcha()      # нет ни ссылки, ни номера — сообщение «нет ссылки на карточку»
-        return apply_card(db, c, HC.fetch(session, url), session)
+        actual_platform = HC.platform_of(url)
+        if platform in ("vsrf", "ksrf") and actual_platform != platform:
+            raise sudrf.SudrfError("Не совпадает высший суд по ссылке; данные дела не изменены.")
+        card = HC.fetch(session, url)
+        known_number = HC.number_key(c["number"])
+        if (HC.platform_of(card.url) != actual_platform or
+                known_number and HC.number_key(card.number) != known_number):
+            raise sudrf.SudrfError("Не подтверждено соответствие карточки высшего суда; данные дела не изменены.")
+        if actual_platform == "ksrf":
+            # Use previously observed official applicant, not the lawyer's
+            # possibly unrelated local client name or abbreviated alias.
+            import json
+            try:
+                raw = c["site_snapshot"] if "site_snapshot" in c.keys() else None
+                old = json.loads(raw) if raw else {}
+                known_name = HC.name_key(old.get("info", {}).get("Заявитель"))
+            except (TypeError, ValueError, AttributeError):
+                known_name = ""
+            if known_name and HC.name_key(card.info.get("Заявитель")) != known_name:
+                raise sudrf.SudrfError("Не совпадает имя заявителя КС РФ; данные дела не изменены.")
+        return apply_card(db, c, card, session)
     existing = bool(c["url"] and sudrf.is_card_url(c["url"]))
     url = resolve_card_url(session, db, c)
     if not _sudrf_card_key(url):

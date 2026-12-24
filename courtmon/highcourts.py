@@ -40,7 +40,38 @@ KS_PENDING_RE = re.compile(r"^\s*(находится|передан|принят
 
 
 def host_of(url):
-    return urlparse(url or "").netloc.lower().removeprefix("www.")
+    try:
+        p = urlparse(url or "")
+        if (p.scheme not in ("http", "https") or p.username is not None or
+                p.password is not None or p.port is not None):
+            return ""
+        host = (p.hostname or "").lower()
+        return host.removeprefix("www.") if host in ("vsrf.ru", "www.vsrf.ru", "ksrf.ru", "www.ksrf.ru") else ""
+    except ValueError:
+        return ""
+
+
+def number_key(value):
+    """Conservative exact case/complaint number, no fuzzy or prefix matching."""
+    return re.sub(r"\s+", "", (value or "").split("~")[0]).strip(".").casefold()
+
+
+def name_key(value):
+    return " ".join((value or "").casefold().split())
+
+
+def _vs_card_key(url):
+    if host_of(url) != "vsrf.ru":
+        return None
+    p = urlparse(url)
+    return p.path.rstrip("/") if re.fullmatch(r"/lk/practice/claims/[\w-]+/?", p.path) and not p.params else None
+
+
+def _query_value(q, key):
+    values = q.get(key, [""])
+    if len(values) != 1:
+        raise SudrfError("Неоднозначные параметры поиска; уточните карточку вручную.")
+    return values[0].strip()
 
 
 def platform_of(url):
@@ -201,7 +232,7 @@ def vsrf_find(session, number="", fio="", fi_number=""):
     rows = parse_vsrf_search(session.get(vsrf_search_url(number, fio), encoding="utf-8"), VSRF)
     if fi_number:
         rows = [r for r in rows if numbers(r[2]["info"].get("Номер дела 1-й инстанции", "")) & numbers(fi_number)]
-    return [r for r in rows if r[0]]
+    return [r for r in rows if _vs_card_key(r[0]) and (not number or number_key(r[1]) == number_key(number))]
 
 
 # ---------- Конституционный Суд ----------
@@ -211,8 +242,12 @@ def ksrf_url(number="", fio=""):
 
 def parse_ksrf(html, url):
     soup = BeautifulSoup(html, "lxml")
-    q = parse_qs(urlparse(url).query)
-    want = (q.get("decNumber") or [""])[0].strip()
+    p = urlparse(url)
+    if host_of(url) != "ksrf.ru" or p.path != "/Petition/CurrentStatus.php":
+        raise SudrfError("Недопустимая ссылка на сайт КС РФ.")
+    q = parse_qs(p.query, keep_blank_values=True)
+    want = number_key(_query_value(q, "decNumber"))
+    fio = name_key(_query_value(q, "fio"))
     rows = []
     for li in soup.select("ol li"):
         cells = [s.get_text(" ", strip=True) for s in li.find_all("span", recursive=False)]
@@ -222,7 +257,13 @@ def parse_ksrf(html, url):
         if soup.find("form", attrs={"name": "statusSearchForm"}) is None:
             raise SudrfError("Страница Конституционного Суда не похожа на сведения об обращениях (возможно, изменилась разметка).")
         raise SudrfError("Обращение с таким номером на сайте Конституционного Суда не найдено.")
-    row = next((r for r in rows if r[0] == want), rows[0])
+    # Never bind an unrelated complaint from a broader search page.
+    matches = {tuple(r) for r in rows if (want or fio) and
+               (not want or number_key(r[0]) == want) and
+               (not fio or name_key(r[1]) == fio)}
+    if len(matches) != 1:
+        raise SudrfError("Обращение КС РФ не подтверждено однозначно; уточните номер и ФИО.")
+    row = next(iter(matches))
     card = CaseCard(url=url)
     card.number, card.court_name = row[0], KSRF_NAME
     card.title = f"{INST_KS} — обращение"
@@ -252,16 +293,28 @@ def ksrf_find(session, number="", fio=""):
 # ---------- общее ----------
 def fetch(session, url):
     p = platform_of(url)
+    parsed = urlparse(url or "")
+    q = parse_qs(parsed.query, keep_blank_values=True)
     if p == "vsrf":
-        if re.search(r"/lk/practice/claims/[\w-]+", url):
+        if _vs_card_key(url):
             return parse_vsrf_card(session.get(url, encoding="utf-8"), url)
-        q = parse_qs(urlparse(url).query)
-        number = (q.get("number") or [""])[0]
+        if parsed.path.rstrip("/") != "/lk/practice/claims" or parsed.params:
+            raise SudrfError("Недопустимая ссылка на сайт ВС РФ.")
+        number = _query_value(q, "number")
         found = vsrf_find(session, number=number) if number else []
-        if not found:
-            raise SudrfError("Нужна ссылка на карточку производства ВС РФ (страница «Карточка производства»).")
-        return parse_vsrf_card(session.get(found[0][0], encoding="utf-8"), found[0][0])
+        exact = {key: link for link, n, _ in found if
+                 (key := _vs_card_key(link)) and number_key(n) == number_key(number)}
+        if not number or len(exact) != 1:
+            raise SudrfError("Производство ВС РФ не подтверждено однозначно; уточните ссылку.")
+        target = next(iter(exact.values()))
+        card = parse_vsrf_card(session.get(target, encoding="utf-8"), target)
+        if number_key(card.number) != number_key(number):
+            raise SudrfError("Номер карточки ВС РФ не совпал с запрошенным; данные не приняты.")
+        return card
     if p == "ksrf":
+        if parsed.path != "/Petition/CurrentStatus.php" or parsed.params or not (
+                _query_value(q, "decNumber") or _query_value(q, "fio")):
+            raise SudrfError("Уточните номер или фио заявителя на сайте КС РФ.")
         return parse_ksrf(session.get(url, encoding="utf-8"), url)
     raise SudrfError("Сайт не поддерживается.")
 
