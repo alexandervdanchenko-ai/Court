@@ -1462,8 +1462,14 @@ def check_case(session, db, c):
         return arb.check_arb_case(session, db, c)
     if platform == "mos-gorsud":
         session.browser_port = _browser_port(db)
-        url = c["url"] if MG.is_card_url(c["url"] or "") else find_mos_card(session, db, c)
-        return apply_card(db, c, MG.fetch_card(session, url, session.browser_port), session)
+        existing = MG.is_card_url(c["url"] or "")
+        url = c["url"] if existing else find_mos_card(session, db, c)
+        if not _mos_link_key(url):
+            raise sudrf.SudrfError("Недопустимая ссылка на карточку Мосгорсуда; проверьте её вручную.")
+        card = MG.fetch_card(session, url, session.browser_port)
+        if not _mos_card_identity(c, url, card, resolved=not existing):
+            raise sudrf.SudrfError("Не подтверждено соответствие карточки Мосгорсуда; данные дела не изменены.")
+        return apply_card(db, c, card, session)
     url = resolve_card_url(session, db, c)
     card = sudrf.fetch_card(session, url)
     return apply_card(db, c, card, session)
@@ -1478,27 +1484,74 @@ def _browser_port(db):
         return None
 
 
+def _mos_official_court_path(url):
+    try:
+        p = urlparse(url or "")
+        if (p.scheme not in ("http", "https") or
+                p.hostname not in ("mos-gorsud.ru", "www.mos-gorsud.ru") or
+                p.username is not None or p.password is not None or p.port is not None):
+            return ""
+        return MG.court_path(url)
+    except ValueError:
+        return ""
+
+
+def _mos_card_matches_number(card, number):
+    expected = _bare(number)
+    info = getattr(card, "info", {}) or {}
+    # Only the actual number or explicitly marked aliases on the case card.
+    values = [card.number, info.get("Номер материала (жалобы)"), info.get("Прежний номер")]
+    return bool(expected and expected in {_bare(v) for v in values})
+
+
+def _mos_card_identity(c, url, card, *, resolved):
+    key = _mos_link_key(url)
+    if not key or _mos_link_key(card.url) != key:
+        return False
+    expected = K.normalize_uid(c["uid"] or "")
+    actual = K.normalize_uid(card.uid or "")
+    if expected:
+        # A newly discovered URL always requires corroborated UID. A saved
+        # explicit URL may have no public UID, but a conflicting one is unsafe.
+        return actual == expected if resolved or actual else True
+    if resolved:
+        return _mos_card_matches_number(card, c["number"])
+    return True
+
+
 def find_mos_card(session, db, c):
-    """Карточка дела на mos-gorsud.ru по УИД или номеру дела (поиск портала капчи не требует)."""
+    """Resolve a Moscow case only from an unambiguous, corroborated source."""
     court = court_of(db, c)
     port = getattr(session, "browser_port", None)
     uid = K.normalize_uid(c["uid"] or "")
+    want_path = _mos_official_court_path(court["url"]) if court else ""
+    num = _bare(c["number"] or "")
+    if not uid and not (num and want_path):
+        # A bare court number is not globally unique.
+        raise NeedsCaptcha()
     queries = []
     if uid:
         queries.append(MG.search_url(uid=uid))
-    if c["number"]:
-        queries.append(MG.search_url(number=c["number"].strip(), court=court["url"] if court and MG.is_mos(court["url"] or "") else ""))
-    want_path = MG.court_path(court["url"]) if court and MG.is_mos(court["url"] or "") else ""
+    if num:
+        queries.append(MG.search_url(number=c["number"].strip(), court=court["url"] if want_path else ""))
     for q in queries:
         try:
             rows = MG.parse_search(MG.fetch(session, q, port), q)
         except sudrf.SudrfError:
             continue
-        rows = [r for r in rows if not want_path or MG.court_path(r["url"]) == want_path] or rows
-        num = _bare(c["number"] or "")
-        exact = [r for r in rows if num and num in (_bare(r["number"]), _bare(r["alt"]))]
-        if exact or (uid and len(rows) == 1):
-            return (exact or rows)[0]["url"]
+        valid = [(key, r) for r in rows if (key := _mos_link_key(r.get("url"))) and
+                 (not want_path or _mos_official_court_path(r["url"]) == want_path)]
+        exact = {key: r for key, r in valid if num and num in (_bare(r.get("number")), _bare(r.get("alt")))}
+        candidates = exact or ({key: r for key, r in valid} if uid else {})
+        if len(candidates) != 1:
+            continue
+        candidate = next(iter(candidates.values()))["url"]
+        try:
+            card = MG.fetch_card(session, candidate, port)
+        except sudrf.SudrfError:
+            continue
+        if _mos_card_identity(c, candidate, card, resolved=True):
+            return candidate
     raise NeedsCaptcha()
 
 
