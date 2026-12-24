@@ -155,15 +155,100 @@ def _num(n):
     return (n or "").split("~")[0].strip().lower()
 
 
-def pick_row(rows, number="", uid=""):
-    """Выбор строки результатов поиска, соответствующей делу; при неоднозначности — None."""
-    if number:
-        exact = [r for r in rows if _num(r.number) == _num(number) or _num(r.number).startswith(_num(number) + " ")]
-        if len(exact) == 1:
-            return exact[0]
-    if len(rows) == 1:
-        return rows[0]
-    return None
+def _sudrf_court_host(url):
+    try:
+        p = urlparse(url or "")
+        host = (p.hostname or "").lower()
+        if (p.scheme not in ("http", "https") or
+                not host.endswith(".sudrf.ru") or p.username is not None or
+                p.password is not None or p.port is not None):
+            return ""
+        # Official old/new court domain variants share one court identity.
+        return host.removeprefix("www.").replace("--", ".")
+    except ValueError:
+        return ""
+
+
+def _sudrf_card_key(url):
+    host = _sudrf_court_host(url)
+    if not host:
+        return None
+    p = urlparse(url)
+    if p.path != "/modules.php" or p.params:
+        return None
+    q = parse_qs(p.query, keep_blank_values=True)
+    if q.get("name_op") != ["case"] or q.get("name", ["sud_delo"]) != ["sud_delo"]:
+        return None
+
+    def one(*keys, default=""):
+        values = [v for k in keys for v in q.get(k, [])]
+        if not values:
+            return default
+        if any(len(q.get(k, [])) > 1 for k in keys) or len(set(values)) != 1 or not values[0]:
+            raise ValueError("ambiguous selector")
+        return values[0]
+
+    try:
+        ident = one("case_id")
+        opaque = one("case_uid", "_uid")
+        if bool(ident) == bool(opaque):
+            return None
+        return (host, one("srv_num", default="1"), "id" if ident else "uid",
+                ident or opaque, one("delo_id", "_deloId"), one("new", "_new"))
+    except ValueError:
+        return None
+
+
+def _sudrf_card_identity(number, uid, url, card, *, resolved):
+    key = _sudrf_card_key(url)
+    if not key or _sudrf_card_key(card.url) != key:
+        return False
+    expected = K.normalize_uid(uid or "")
+    actual = K.normalize_uid(card.uid or "")
+    if expected:
+        # A newly resolved link must prove UID. A saved explicit link may
+        # omit a public UID, but must never replace a contradictory UID.
+        return actual == expected if resolved or actual else True
+    if resolved:
+        return bool(_bare(number) and _bare(card.number) == _bare(number))
+    return True
+
+
+def pick_row(rows, number="", uid="", *, session=None, court_url=None):
+    """Select and corroborate an unambiguous card from the specified court."""
+    host = _sudrf_court_host(court_url)
+    expected_uid = K.normalize_uid(uid or "")
+    expected_number = _bare(number)
+    if not host or session is None or not (expected_uid or expected_number):
+        return None
+    valid = [(key, r) for r in rows if (key := _sudrf_card_key(r.url)) and key[0] == host]
+    exact = {key: r for key, r in valid if expected_number and _bare(r.number) == expected_number}
+    candidates = exact or ({key: r for key, r in valid} if expected_uid else {})
+    if not candidates or (not expected_uid and len(candidates) != 1):
+        return None
+    if not exact and len(candidates) != 1:
+        return None
+    confirmed = []
+    for r in candidates.values():
+        try:
+            card = sudrf.fetch_card(session, r.url)
+        except sudrf.SudrfError:
+            # One unreadable ambiguous candidate cannot be ruled out.
+            return None
+        if _sudrf_card_identity(number, uid, r.url, card, resolved=True):
+            confirmed.append(r)
+    return confirmed[0] if len(confirmed) == 1 else None
+
+
+def bind_sudrf_search_row(db, case, row):
+    """Compare-and-set: do not overwrite a case changed while fetching."""
+    if row is None or not _sudrf_card_key(row.url):
+        return False
+    cur = db.conn.execute(
+        "UPDATE cases SET url=? WHERE id=? AND court_id IS ? AND number IS ? AND uid IS ? AND url IS ?",
+        (row.url, case["id"], case["court_id"], case["number"], case["uid"], case["url"]))
+    db.conn.commit()
+    return cur.rowcount == 1
 
 
 def court_of(db, c):
@@ -1470,8 +1555,13 @@ def check_case(session, db, c):
         if not _mos_card_identity(c, url, card, resolved=not existing):
             raise sudrf.SudrfError("Не подтверждено соответствие карточки Мосгорсуда; данные дела не изменены.")
         return apply_card(db, c, card, session)
+    existing = bool(c["url"] and sudrf.is_card_url(c["url"]))
     url = resolve_card_url(session, db, c)
+    if not _sudrf_card_key(url):
+        raise sudrf.SudrfError("Недопустимая ссылка на карточку суда; проверьте её вручную.")
     card = sudrf.fetch_card(session, url)
+    if not _sudrf_card_identity(c["number"], c["uid"], url, card, resolved=not existing):
+        raise sudrf.SudrfError("Не подтверждено соответствие карточки суда; данные дела не изменены.")
     return apply_card(db, c, card, session)
 
 
