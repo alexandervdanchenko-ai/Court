@@ -78,8 +78,6 @@ def find_card_interactive(parent, db, case_id):
             return False
         return True      # сведения загрузятся при проверке по номеру
     if court["platform"] == "mos-gorsud":
-        from PySide6.QtWidgets import QApplication
-        from . import monitor
         from .gas import port_of
         if not (c["uid"] or c["number"]):
             QMessageBox.information(parent, "Нужен номер или УИД", "Укажите в карточке дела номер дела или УИД.")
@@ -122,13 +120,19 @@ def find_card_interactive(parent, db, case_id):
     if not rows:
         QMessageBox.information(parent, "Не найдено", "Сайт суда не нашёл дело с такими реквизитами.")
         return False
-    row = monitor.pick_row(rows, number=number)
-    if row is None:
+    with_cursor = QApplication.instance() is not None
+    if with_cursor:
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        row = monitor.pick_row(rows, number=number, uid=c["uid"], session=session, court_url=court["url"])
+    finally:
+        if with_cursor:
+            QApplication.restoreOverrideCursor()
+    if not monitor.bind_sudrf_search_row(db, c, row):
         QMessageBox.information(parent, "Уточните дело",
-                                f"Найдено несколько дел ({len(rows)}); однозначно определить нужное не удалось. "
-                                "Откройте карточку дела на сайте суда и вставьте ссылку на неё в карточку дела в программе.")
+                                "Не подтверждено однозначное соответствие карточки делу. "
+                                "Данные не изменены. Проверьте ссылку на сайте суда.")
         return False
-    db.update_case_fields(case_id, url=row.url)
     return True
 
 

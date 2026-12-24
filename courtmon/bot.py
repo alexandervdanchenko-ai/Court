@@ -1043,11 +1043,13 @@ class Bot:
         if st.get("find_card_for"):
             case_id = st["find_card_for"]
             c = self.db.case(case_id)
-            row = monitor.pick_row([r for _, _, r in results], number=c["number"])
             self.state.pop(cid, None)
-            if not row:
+            court = self.db.court(c["court_id"]) if c and c["court_id"] else None
+            row = (monitor.pick_row([r for court_id, _, r in results if court_id == c["court_id"]],
+                                    number=c["number"], uid=c["uid"], session=st.get("session"),
+                                    court_url=court["url"]) if court and court["platform"] == "sudrf" else None)
+            if not c or not monitor.bind_sudrf_search_row(self.db, c, row):
                 return self.api.send(cid, "Карточку дела однозначно определить не удалось. Добавьте ссылку на неё в программе.")
-            self.db.update_case_fields(case_id, url=row.url)
             return self.run_check(cid, [case_id])
         known = set()
         if st.get("saved_id"):
