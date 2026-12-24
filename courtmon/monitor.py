@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .monitor_base import HEARING_RE, case_folder, safe_name  # noqa: F401 - реэкспорт (прежние импорты из monitor)
 from .paths import cases_root
+from . import hearing_slots as HS
 
 
 class _LazyModule:
@@ -640,10 +641,7 @@ def _ev_text(ev):
 
 
 def _fmt_dt(s):
-    try:
-        return datetime.strptime(s, "%Y-%m-%d %H:%M").strftime("%d.%m.%Y %H:%M")
-    except (TypeError, ValueError):
-        return s or "—"
+    return HS.display(s) or "-"
 
 
 _NOISE_RESULTS = ("", "без результата", "публикация запрещена")
@@ -1009,24 +1007,28 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     now = datetime.now()
     # предстоящим считается заседание без результата: если результат уже внесён (отложено, перерыв,
     # вынесено решение и т. п.), заседание состоялось либо снято
-    future = [(_dt(e.date, e.time), e) for e in card.events if HEARING_RE.search(e.name)
-              and (not (e.result or "").strip() or re.match(r"назнач", e.result.strip(), re.I))]
-    future = sorted([x for x in future if x[0] and x[0] >= now], key=lambda x: x[0])
-    new_hearing = future[0][0].strftime("%Y-%m-%d %H:%M") if future else None
+    candidates = [HS.event_slot(e.date, e.time) for e in card.events if HEARING_RE.search(e.name)
+                  and (not (e.result or "").strip() or re.match(r"назнач", e.result.strip(), re.I))]
+    future = sorted((slot for slot in candidates if HS.pending(slot, now)), key=HS.order)
+    new_hearing = future[0] if future else None
     old_hearing = c["next_hearing"]
-    old_future = old_hearing and old_hearing >= now.strftime("%Y-%m-%d %H:%M")
+    if old_hearing and old_hearing.endswith(" 00:00"):
+        # Migrate legacy synthetic midnight only if the matching source row
+        # confirms an unknown clock and no explicit midnight row exists.
+        slots = {HS.event_slot(r["event_date"], r["event_time"])
+                 for r in db.all_events(cid) if not r["removed"] and HEARING_RE.search(r["name"] or "")}
+        if old_hearing[:10] in slots and old_hearing not in slots:
+            old_hearing = old_hearing[:10]
+    old_future = HS.pending(old_hearing, now)
     old_closed = bool(old_future and any(
         HEARING_RE.search(e.name) and (e.result or "").strip()
         and not re.match(r"назнач", e.result.strip(), re.I)
-        and (_dt(e.date, e.time) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing
+        and HS.event_slot(e.date, e.time) == old_hearing
         for e in card.events))
-    if old_future and not old_closed and (not new_hearing or old_hearing < new_hearing):
-        # Неполная карточка либо одно временное исчезновение строки — не отмена заседания.
-        # Не теряем ближайшую ранее подтверждённую дату до явного результата или двух
-        # полных проверок без этой строки; новая более ранняя дата остаётся видимой.
+    if old_future and not old_closed and (not new_hearing or HS.order(old_hearing) < HS.order(new_hearing)):
         missing_once = not partial and any(
             r["missing_since"] and not r["removed"] and HEARING_RE.search(r["name"] or "")
-            and (_dt(r["event_date"], r["event_time"]) or datetime.min).strftime("%Y-%m-%d %H:%M") == old_hearing
+            and HS.event_slot(r["event_date"], r["event_time"]) == old_hearing
             for r in db.all_events(cid) if "missing_since" in r.keys())
         if partial or missing_once:
             new_hearing = old_hearing
