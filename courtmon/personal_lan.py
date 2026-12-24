@@ -296,47 +296,59 @@ class PersonalLanServer:
                         send(200,_json({"token":new}))
                         return
                     upload=str(uuid.uuid4())
-                    raw=self.snapshot_provider(self._node,upload)
-                    # Only a trusted paired client requesting 5 AND the explicit
-                    # PC grant can receive public details. Older clients and an
-                    # ungranted request get precisely the previous projection.
-                    effective=4 if schema==5 and not (item.allow_details and self._allow_public_details) else schema
-                    fields=("number","court_name","instance","next_hearing")
-                    cases=[];refs={}
-                    if effective in (4,5):
-                        from .stable_lan_snapshot import validate_public_case_url,validate_public_uid
-                    for row in raw["cases"]:
-                        case={f:str(row[f] or "")[:512] for f in fields}
+                    projection_error=None
+                    try:
+                        raw=self.snapshot_provider(self._node,upload)
+                        if type(raw) is not dict or type(raw.get("cases")) is not list:
+                            raise ValueError("Invalid snapshot provider payload.")
+                        # Only a trusted paired client requesting 5 AND the explicit
+                        # PC grant can receive public details. Older clients and an
+                        # ungranted request get precisely the previous projection.
+                        effective=4 if schema==5 and not (item.allow_details and self._allow_public_details) else schema
+                        fields=("number","court_name","instance","next_hearing")
+                        cases=[];refs={}
                         if effective in (4,5):
-                            ref=row.get("case_ref")
-                            url=validate_public_case_url(row.get("public_url"))
-                            uid=validate_public_uid(row.get("uid"))
-                            if isinstance(ref,str) and re.fullmatch(r"[a-f0-9]{64}",ref) and url:
-                                if ref in refs:
-                                    old=refs[ref]
-                                    if old is not None:
-                                        for k in ("case_ref","public_url","uid","details"):old.pop(k,None)
-                                    refs[ref]=None
-                                else:
-                                    refs[ref]=case
-                                    case.update(case_ref=ref,public_url=url)
-                                    if uid:case["uid"]=uid
-                                    if effective==5 and "details" in row:
-                                        case["details"]=_validated_public_details(row["details"])
-                        cases.append(case)
-                    # The provider may cross a wall-clock second while reading.
-                    # Never fabricate freshness, but validate against the current time.
-                    now=int(self.now())
-                    generated=raw.get("generated",now)
-                    if type(generated) is not int or not 0<generated<=now:
-                        raise LanError("Некорректное время снимка.")
-                    obj={"v":effective,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
-                    try:blob=P._seal(item.key,self._node,upload,obj)
-                    except P.MobileError:
-                        if effective==5:raise PublicDetailError("Публичный снимок слишком большой.") from None
-                        raise
+                            from .stable_lan_snapshot import validate_public_case_url,validate_public_uid
+                        for row in raw["cases"]:
+                            case={f:str(row[f] or "")[:512] for f in fields}
+                            if effective in (4,5):
+                                ref=row.get("case_ref")
+                                url=validate_public_case_url(row.get("public_url"))
+                                uid=validate_public_uid(row.get("uid"))
+                                if isinstance(ref,str) and re.fullmatch(r"[a-f0-9]{64}",ref) and url:
+                                    if ref in refs:
+                                        old=refs[ref]
+                                        if old is not None:
+                                            for k in ("case_ref","public_url","uid","details"):old.pop(k,None)
+                                        refs[ref]=None
+                                    else:
+                                        refs[ref]=case
+                                        case.update(case_ref=ref,public_url=url)
+                                        if uid:case["uid"]=uid
+                                        if effective==5 and "details" in row:
+                                            case["details"]=_validated_public_details(row["details"])
+                            cases.append(case)
+                        # The provider may cross a wall-clock second while reading.
+                        # Never fabricate freshness, but validate against the current time.
+                        now=int(self.now())
+                        generated=raw.get("generated",now)
+                        if type(generated) is not int or not 0<generated<=now:
+                            raise LanError("Некорректное время снимка.")
+                        obj={"v":effective,"node":self._node,"upload_id":upload,"generated":generated,"cases":cases}
+                        try:blob=P._seal(item.key,self._node,upload,obj)
+                        except P.MobileError:
+                            if effective==5:raise PublicDetailError("Публичный снимок слишком большой.") from None
+                            raise
+                    except PublicDetailError:
+                        projection_error=422
+                    except Exception:
+                        # Source/projection failures are temporary, not token revocation.
+                        # No payload has been sent yet; do not disclose the source error.
+                        projection_error=503
                     # The guard is held; recheck the local lease and stop signal before sending.
                     if self._stop.is_set() or int(self.now())>=until:raise LanError("Разрешение истекло.")
+                    if projection_error is not None:
+                        send(projection_error,b'{}');return
                     item.sequence+=1
                     env={"access":{"checked_at":now,"subscription_until":paid,"access_until":until},
                          "items":[{"node_id":self._node,"server_seq":item.sequence,"upload_id":upload,
@@ -347,8 +359,6 @@ class PersonalLanServer:
                 # The connection may already have received headers or been
                 # cancelled by stop(); do not attempt a second HTTP response.
                 return
-            except PublicDetailError:
-                send(422,b'{}')
             except (LanError,P.MobileError,ValueError,KeyError,TypeError):
                 send(403,b'{}')
             except Exception:

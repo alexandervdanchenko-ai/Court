@@ -185,3 +185,71 @@ class PersonalLanTests(unittest.TestCase):
         self.assertEqual(decoded(full,full_token,5)["cases"][0]["details"],details)
         self.server._allow_public_details=False
         self.assertEqual(decoded(full,full_token,5)["v"],4)
+
+
+    def test_bad_snapshot_projection_does_not_revoke_pairing(self):
+        qr=self.invite();token=self.claim(qr)
+        original=self.server.snapshot_provider
+        self.assertEqual(self.read(qr,token)[1]["items"][0]["server_seq"],1)
+        malformed=[
+            None,
+            {},
+            {"cases":None},
+            {"cases":{}},
+            {"cases":""},
+            {"cases":[{}]},
+            {"cases":[],"generated":True},
+            {"cases":[],"generated":NOW+1},
+        ]
+        for body in malformed:
+            with self.subTest(body=body):
+                self.server.snapshot_provider=lambda node,upload:body
+                self.assertEqual(self.read(qr,token),(503,{}))
+                self.assertEqual(self.server._devices[qr["d"]].sequence,1)
+        self.server.snapshot_provider=original
+        self.assertEqual(self.read(qr,token)[1]["items"][0]["server_seq"],2)
+        self.server.revoke(qr["d"])
+        self.assertEqual(self.read(qr,token),(403,{}))
+
+    def test_provider_read_or_seal_failure_returns_unavailable(self):
+        from unittest.mock import patch
+        qr=self.invite();token=self.claim(qr)
+        original=self.server.snapshot_provider
+        for failure in (OSError("private"),ValueError("private"),L.P.MobileError("private")):
+            with self.subTest(kind=type(failure).__name__):
+                def fail(node,upload):
+                    raise failure
+                self.server.snapshot_provider=fail
+                self.assertEqual(self.read(qr,token),(503,{}))
+        self.server.snapshot_provider=original
+        with patch.object(L.P,"_seal",side_effect=L.P.MobileError("private")):
+            self.assertEqual(self.read(qr,token),(503,{}))
+        self.assertEqual(self.read(qr,token)[1]["items"][0]["server_seq"],1)
+
+    def test_expired_or_stopped_during_projection_remains_denied(self):
+        qr=self.invite();token=self.claim(qr)
+        def late_bad(node,upload):
+            self.now+=60
+            return {}
+        self.server.snapshot_provider=late_bad
+        self.assertEqual(self.read(qr,token),(403,{}))
+        def stopped_bad(node,upload):
+            self.server._stop.set()
+            return {}
+        self.server.snapshot_provider=stopped_bad
+        self.assertEqual(self.read(qr,token),(403,{}))
+
+    def test_valid_empty_case_list_and_transport_write_failure(self):
+        qr=self.invite();token=self.claim(qr)
+        self.server.snapshot_provider=lambda node,upload:{"cases":[]}
+        status,env=self.read(qr,token)
+        self.assertEqual(status,200)
+        row=env["items"][0]
+        snap=decrypt_snapshot(base64.urlsafe_b64decode(qr["k"]+"="),qr["n"],row["upload_id"],base64.b64decode(row["blob_b64"]))
+        self.assertEqual(snap["cases"],[])
+        writes=[]
+        def closed(status,body):
+            writes.append(status)
+            raise OSError("closed")
+        self.server._dispatch("GET","/api/personal/snapshot?node_id="+qr["n"]+"&after=0",qr["d"],"Bearer "+token,closed)
+        self.assertEqual(writes,[200])
