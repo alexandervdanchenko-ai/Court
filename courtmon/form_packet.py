@@ -79,13 +79,13 @@ def _digest(path, remaining):
     return digest.hexdigest(), before
 
 
-def _scan(plan, record):
+def _scan(plan, record, *, draft=None):
     """Raise CliError on any discrepancy. Store only hashes, never document names."""
     _local_name(plan)
     if plan.suffix.lower() != ".json":
         raise CliError("Укажите опись в формате JSON.")
     proof = plan.with_suffix(".sha256")
-    raw = _read_bounded(plan, 128000)
+    raw = _read_bounded(plan, 128000) if draft is None else draft
     entries = _plan(raw)
     expected = [] if record else _read_bounded(proof, 16000).splitlines()
     hashes = [hashlib.sha256(raw.encode("utf-8")).hexdigest()]
@@ -119,7 +119,7 @@ def _scan(plan, record):
             errors.append(f"{label} — файл стал недоступен.")
     if errors:
         raise CliError("\n".join(errors))
-    if raw != _read_bounded(plan, 128000):
+    if draft is None and raw != _read_bounded(plan, 128000):
         raise CliError("Опись изменилась во время проверки.")
     return raw, tuple(hashes)
 
@@ -152,6 +152,35 @@ def main(argv=None):
     print("Контрольные суммы сохранены." if args.record else "Состав и контрольные суммы совпадают.")
     print(f"Проверено файлов — {count}. Юридическое содержание и действительность подписей проверьте вручную.")
     return 0
+
+
+def review_draft(plan, data, *, reviewed=None):
+    """Scan in memory. Only an exact second pass may create a new inventory."""
+    _member(plan.parent, plan.name)
+    if not plan.stem.strip(" .") or plan.name.lower() == ".json":
+        raise CliError("Введите имя описи.")
+    raw = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    try:
+        encoded = raw.encode("utf-8")
+    except UnicodeError:
+        raise CliError("Недопустимые символы в имени файла.") from None
+    if len(encoded) > 128000:
+        raise CliError("Слишком большая опись.")
+    _local_name(plan)
+    for path in (plan, plan.with_suffix(".sha256")):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise CliError("Нет доступа к папке описи.") from None
+        raise CliError("Опись или контрольный файл уже существует. Выберите другое имя.")
+    snapshot = _scan(plan, True, draft=raw)
+    if reviewed is not None:
+        if reviewed != (plan, snapshot):
+            raise CliError("После проверки изменились файлы или опись. Повторите проверку.")
+        _write_new(plan, encoded)
+    return plan, snapshot
 
 
 if __name__ == "__main__":

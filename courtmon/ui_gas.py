@@ -70,7 +70,7 @@ class GasTab(QWidget):
         fl = QHBoxLayout(); fl.addWidget(QLabel("Найти:")); fl.addWidget(self.find, 3); fl.addWidget(self.status_f, 1)
         packet = QPushButton("Сверить пакет…")
         packet.setObjectName("gasPacketCheck")
-        packet.setToolTip("Локальная сверка документов по описи JSON без отправки")
+        packet.setToolTip("Создание описи и локальная сверка документов без отправки")
         packet.clicked.connect(self.open_packet)
         fl.addWidget(packet)
         self.table = QTableWidget(0, len(COLS))

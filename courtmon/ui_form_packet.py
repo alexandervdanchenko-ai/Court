@@ -40,13 +40,18 @@ class PacketDialog(QDialog):
         self.path = self.snapshot = None
         self.busy = self.has_proof = False
         layout = QVBoxLayout(self)
-        note = QLabel("Выберите локальную опись JSON. Проверяются только перечисленные файлы. "
+        note = QLabel("Создайте опись или выберите готовую. Проверяются только перечисленные файлы. "
                       "Содержание документов и действительность подписей проверьте вручную. "
                       "Отправки в суд нет.")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.pick = QPushButton("Выбрать опись…")
-        layout.addWidget(self.pick)
+        self.create = QPushButton("Создать опись…")
+        self.create.clicked.connect(self.create_plan)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.create)
+        buttons.addWidget(self.pick)
+        layout.addLayout(buttons)
         self.view = QPlainTextEdit()
         self.view.setReadOnly(True)
         self.view.setPlaceholderText("Здесь появятся документы и файлы подписей.")
@@ -76,6 +81,7 @@ class PacketDialog(QDialog):
 
     def _controls(self):
         ready = not self.busy and self.snapshot is not None
+        self.create.setEnabled(not self.busy)
         self.pick.setEnabled(not self.busy)
         self.close_btn.setEnabled(not self.busy)
         self.verify.setEnabled(ready and self.has_proof)
@@ -91,6 +97,19 @@ class PacketDialog(QDialog):
             event.ignore()
         else:
             super().closeEvent(event)
+
+    def create_plan(self):
+        from .ui_packet_builder import PacketBuilder
+        editor = PacketBuilder(self)
+        editor.saved.connect(self._use_plan)
+        editor.setAttribute(Qt.WA_DeleteOnClose)
+        editor.open()
+
+    def _use_plan(self, path, snapshot):
+        self.path = path
+        self.confirm.setChecked(False)
+        self._done("preview", (snapshot, False), "")
+        self.status.setPlainText("Опись создана. Проверьте перечень перед сохранением контрольных сумм.")
 
     def choose(self):
         name, _ = QFileDialog.getOpenFileName(self, "Выберите локальную опись", "", "Опись (*.json)")
