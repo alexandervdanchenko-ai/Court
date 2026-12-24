@@ -42,4 +42,17 @@ class NativeCalendarEditorInstrumentedTest {
         assertTrue(intent.getStringExtra(Events.DESCRIPTION)!!.contains(url))
         assertFalse(intent.getStringExtra(Events.DESCRIPTION)!!.contains("Do not transmit"))
     }
+
+    @Test fun datedNoteIntentIncludesBodyOnlyWithExplicitChoice() {
+        val record=PersonalCalendarRecord("00000000-0000-0000-0000-000000000001",1,100,
+            PersonalCalendarDraft("note","Synthetic note",notes="Synthetic note body",day="2027-01-21",location="private place"))
+        val minimal=NativeCalendarEditor.intent(NativeCalendarHandoff.note(record)!!)
+        assertEquals(Intent.ACTION_INSERT,minimal.action);assertEquals(Events.CONTENT_URI,minimal.data)
+        assertFalse(minimal.hasExtra(Events.DESCRIPTION));assertFalse(minimal.hasExtra(Events.EVENT_LOCATION))
+        val full=NativeCalendarEditor.intent(NativeCalendarHandoff.note(record,true)!!)
+        assertEquals("Synthetic note body",full.getStringExtra(Events.DESCRIPTION))
+        assertFalse(full.hasExtra(Events.EVENT_LOCATION));assertEquals(0,full.flags)
+        assertTrue(full.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY,false))
+        assertEquals(Instant.parse("2027-01-21T00:00:00Z").toEpochMilli(),full.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME,-1))
+    }
 }

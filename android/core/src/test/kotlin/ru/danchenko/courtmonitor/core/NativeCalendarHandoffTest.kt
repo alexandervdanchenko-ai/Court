@@ -54,4 +54,34 @@ class NativeCalendarHandoffTest {
         assertNull(NativeCalendarHandoff.meeting(rec.copy(draft=null)))
         assertNull(NativeCalendarHandoff.meeting(rec.copy(draft=d.copy(kind="task"))))
     }
+
+    @Test fun `dated note keeps exact days and text only if explicitly included`() {
+        val d=PersonalCalendarDraft("note","Synthetic title",notes="Synthetic text\nSecond line",day=date,dayEnd="2027-01-23",
+            caseRef="private-case",category="private-category",location="private-room",reminders=listOf(20))
+        val rec=PersonalCalendarRecord("00000000-0000-0000-0000-000000000001",1,100,d)
+        val minimal=NativeCalendarHandoff.note(rec)!!
+        assertTrue(minimal.allDay);assertEquals("UTC",minimal.zoneId)
+        assertEquals(Instant.parse("2027-01-21T00:00:00Z").toEpochMilli(),minimal.beginMillis)
+        assertEquals(Instant.parse("2027-01-24T00:00:00Z").toEpochMilli(),minimal.endMillis)
+        assertNull(minimal.description);assertFalse(minimal.preview.contains(d.notes));assertNull(minimal.location)
+        val full=NativeCalendarHandoff.note(rec,true)!!
+        assertEquals(d.notes,full.description);assertTrue(full.preview.contains(d.notes))
+        for(privateValue in listOf(d.caseRef!!,d.category,d.location))assertFalse(full.preview.contains(privateValue))
+        assertNull(full.location);assertEquals(minimal.beginMillis,full.beginMillis);assertEquals(minimal.endMillis,full.endMillis)
+        assertFalse(full.toString().contains(d.notes))
+    }
+    @Test fun `timed note exact offset and no undated cancelled or deleted export`() {
+        val d=PersonalCalendarDraft("note","Synthetic note",notes="SYN",start="2027-01-21T09:30:00+03:00",
+            end="2027-01-21T10:15:00+03:00",tzid="Europe/Moscow")
+        val rec=PersonalCalendarRecord("00000000-0000-0000-0000-000000000001",1,100,d)
+        val out=NativeCalendarHandoff.note(rec,true)!!
+        assertFalse(out.allDay);assertEquals("Europe/Moscow",out.zoneId)
+        assertEquals(Instant.parse("2027-01-21T06:30:00Z").toEpochMilli(),out.beginMillis)
+        assertEquals(Instant.parse("2027-01-21T07:15:00Z").toEpochMilli(),out.endMillis)
+        assertNull(NativeCalendarHandoff.note(rec.copy(draft=d.copy(start=null,end=null,tzid=null)),true))
+        assertNull(NativeCalendarHandoff.note(rec.copy(draft=d.copy(status="cancelled")),true))
+        assertNull(NativeCalendarHandoff.note(rec.copy(draft=null),true))
+        assertNull(NativeCalendarHandoff.note(rec.copy(draft=d.copy(kind="task")),true))
+        assertNull(NativeCalendarHandoff.meeting(rec))
+    }
 }

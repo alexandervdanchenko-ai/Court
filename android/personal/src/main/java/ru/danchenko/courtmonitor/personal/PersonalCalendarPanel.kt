@@ -357,21 +357,34 @@ internal class PersonalCalendarPanel(
         val notes=field("Заметки",editor.notes,true)
         val reminders=field("Напоминания (минуты до события, через запятую)",editor.reminders)
         form.addView(text("Пока только сохраняются настройки напоминаний; системные уведомления ещё не подключены.",13f,color=ui.muted))
-        val appointment=record?.let{NativeCalendarHandoff.meeting(it)}
-        if(record!=null && appointment!=null){
-            form.addView(button("Передать сохранённую встречу в календарь телефона"){
+        fun calendarHandoff(label:String,draft:ru.danchenko.courtmonitor.core.NativeCalendarDraft,notice:String){
+            form.addView(button(label){
                 val exportAllowed={opened&&active()&&!busy&&state?.records?.any{it==record}==true}
                 if(exportAllowed()){
                     calendarConfirmation?.dismiss()
-                    val confirm=NativeCalendarEditor.confirm(activity,appointment,
-                        "Передаётся только сохранённая встреча, не несохранённые изменения формы.",exportAllowed){
-                        status="Редактор календаря недоступен или запись изменилась.";render(preserveScroll=true)
+                    val confirm=NativeCalendarEditor.confirm(activity,draft,notice,exportAllowed){
+                        status="Системный календарь недоступен или запись изменилась.";render(preserveScroll=true)
                     }
                     calendarConfirmation=confirm
                     confirm.setOnDismissListener{if(calendarConfirmation===confirm)calendarConfirmation=null}
                     confirm.show();confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             })
+        }
+        if(record!=null){
+            NativeCalendarHandoff.meeting(record)?.let{appointment->calendarHandoff("Передать сохранённую встречу в календарь телефона",appointment,
+                "Передаётся только сохранённая версия, не изменения редактора выше.")}
+            val note=NativeCalendarHandoff.note(record)
+            if(note!=null){
+                calendarHandoff("Передать заметку: только название и дату/время",note,
+                    "Передаётся только сохранённая версия заметки, без её текста.")
+                if(record.draft?.notes?.isNotEmpty()==true)NativeCalendarHandoff.note(record,true)?.let{full->
+                    calendarHandoff("Передать заметку вместе с текстом",full,
+                        "Передаётся сохранённый текст, не изменения редактора выше. Текст получает другое приложение; проверьте его и настройки синхронизации календаря.")
+                }
+            } else if(record.draft?.kind=="note" && record.draft?.status=="open" && record.draft?.day==null && record.draft?.start==null){
+                form.addView(text("Для передачи заметки в системный календарь сначала сохраните выбранную дату или время.",13f,color=ui.muted))
+            }
         }
         val error=text("",13f,color=ui.danger);form.addView(error)
         val scroll=ScrollView(activity).apply{addView(form)}

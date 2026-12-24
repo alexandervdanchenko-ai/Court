@@ -87,4 +87,25 @@ object NativeCalendarHandoff {
                 "${d.title}\nНачало: $start\nОкончание: $end\nЧасовой пояс: $zone\nЗаметки, место и связанные дела не передаются.")
         }
     }.getOrNull()
+
+    /** Dated, saved note only. Explicit includeBody choice is independent
+     * of the normal meeting export; never creates a date for an undated note,
+     * nor exports linkage/category/location/reminders. */
+    fun note(record:PersonalCalendarRecord,includeBody:Boolean=false):NativeCalendarDraft?=runCatching {
+        val d=requireNotNull(record.draft).validated()
+        require(d.kind=="note" && d.status=="open" && (d.day!=null || d.start!=null))
+        val description=d.notes.takeIf{includeBody && it.isNotEmpty()}
+        val transfer=if(description!=null)"Текст заметки:\n$description" else "Текст заметки не передаётся."
+        val notice="$transfer\nСвязь с делом, место, категория и напоминания не передаются."
+        if(d.day!=null){
+            val first=PersonalCalendarDraft.civil(d.day);val last=PersonalCalendarDraft.civil(d.dayEnd?:d.day)
+            NativeCalendarDraft(d.title,utcDay(first),utcDay(last.plusDays(1)),true,"UTC",null,description,
+                "${d.title}\nСобытие на дату: $first - $last\n$notice")
+        }else{
+            val start=OffsetDateTime.parse(requireNotNull(d.start));val end=OffsetDateTime.parse(requireNotNull(d.end))
+            val zone=requireNotNull(d.tzid)
+            NativeCalendarDraft(d.title,start.toInstant().toEpochMilli(),end.toInstant().toEpochMilli(),false,zone,null,description,
+                "${d.title}\nНачало: $start\nОкончание: $end\nЧасовой пояс: $zone\n$notice")
+        }
+    }.getOrNull()
 }
