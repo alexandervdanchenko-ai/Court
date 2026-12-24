@@ -424,12 +424,39 @@ def identity(c):
     return c["fi_court"] or "", c["fi_number"] or ""
 
 
+def _lower_court_key(name):
+    """Normalize presentation only; retain full court identity."""
+    return " ".join((name or "").casefold().replace("ё", "е").split()).rstrip(". ")
+
+
 def _same_lower(card, fi_court, fi_number):
-    """Карточка вышестоящего суда относится к делу первой инстанции (суд, номер)?"""
-    from .chains import court_stem, numbers
+    from .highcourts import _lower_numbers
     num = card.lower("Номер дела в первой инстанции")
-    court = card.lower("Суд (судебный участок) первой инстанции")
-    return bool(numbers(num) & numbers(fi_number)) and (not court or not fi_court or court_stem(court) == court_stem(fi_court))
+    court = _lower_court_key(card.lower("Суд (судебный участок) первой инстанции"))
+    expected = _lower_court_key(fi_court)
+    return bool(expected and court and court == expected and _lower_numbers(num) & _lower_numbers(fi_number))
+
+
+def _known_lower_identity(case, chain):
+    from .highcourts import _lower_numbers
+    court, number = identity(case)
+    if court and number:
+        return court, number
+    candidates = [(a, b) for a, b in (identity(x) for x in chain) if a and b]
+    if not candidates:
+        return "", ""
+    first_court, first_num = candidates[0]
+    common = _lower_numbers(first_num)
+    for candidate_court, candidate_num in candidates:
+        if _lower_court_key(candidate_court) != _lower_court_key(first_court):
+            return "", ""
+        common &= _lower_numbers(candidate_num)
+    if not common:
+        return "", ""
+    if common == _lower_numbers(first_num):
+        return first_court, first_num
+    # Do not borrow uncorroborated historical aliases from the first record.
+    return (first_court, next(iter(common))) if len(common) == 1 else ("", "")
 
 
 def _search_by_lower(session, court, kart, fi_court, fi_number, *, notes=None, deadline=None):
@@ -465,6 +492,10 @@ def _search_by_lower(session, court, kart, fi_court, fi_number, *, notes=None, d
             continue
         if _same_lower(card, fi_court, fi_number):
             out.append((row.url, card))
+        elif notes is not None:
+            from .highcourts import _lower_numbers
+            if _lower_numbers(card.lower("Номер дела в первой инстанции")) & _lower_numbers(fi_number):
+                notes.append(f"{court['name']}: не подтверждён суд первой инстанции; нужна ручная проверка.")
     return out
 
 
@@ -549,7 +580,7 @@ def find_all_instances(session, db, c):
     have_levels = {x["court_level"] for x in chain}
     known = known_keys(db)
     fi_courts = {court_stem(x["fi_court"]) for x in chain if x["fi_court"]}
-    fi_court, fi_number = next(((a, b) for a, b in (identity(x) for x in chain) if a and b), ("", ""))
+    fi_court, fi_number = _known_lower_identity(c, chain)
     if not uid and not fi_number:
         raise sudrf.SudrfError("У дела нет ни УИД, ни сведений о деле первой инстанции (суд и номер); "
                                "другие инстанции можно связать вручную («Связать с делом…»).")
@@ -601,7 +632,7 @@ def find_all_instances(session, db, c):
     # ВС РФ: полное ФИО и точный суд/номер нижестоящего дела. Не добавляем первые строки выдачи:
     # номер без суда не уникален, а фоновые проверки сами добавляют найденные карточки в реестр.
     vs = next((x for x in db.courts() if x["platform"] == "vsrf" and x["enabled"]), None)
-    client = next((x["client"] for x in chain if x["client"]), "")
+    client = c["client"] or next((x["client"] for x in chain if x["client"]), "")
     if vs and fi_number and "supreme" not in have_levels \
             and ("cassation" in have_levels or any(cc["level"] == "cassation" for cc, _u, _k in out)):
         from . import highcourts as HC
