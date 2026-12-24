@@ -5,7 +5,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, Qt, QUrl
+from contextlib import contextmanager
+from PySide6.QtCore import QDateTime, Qt, QUrl, QSignalBlocker
 from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -84,6 +85,31 @@ def _style_toolbar(tb, db):
 
 GROUP_MODES = [("none", "Без группировки"), ("client", "По доверителям"), ("group", "По группам дел")]
 GROUP_ROLE = Qt.UserRole + 1      # ключ группы в строке-заголовке группы
+REGISTRY_IDENTITY_ROLE = Qt.UserRole + 2  # локальная идентичность выбранного дела
+
+
+@contextmanager
+def _registry_table_update(table):
+    """Suppress intermediate repaint/selection events, restoring prior state."""
+    previous_updates = table.updatesEnabled()
+    blocker = QSignalBlocker(table)
+    try:
+        table.setUpdatesEnabled(False)
+        yield
+    finally:
+        try:
+            table.setUpdatesEnabled(previous_updates)
+        finally:
+            blocker.unblock()
+
+
+def _registry_case_identity(case):
+    # Row IDs may be reused after deletion. Require the exact old local identity;
+    # a changed identity safely clears selection rather than selecting another case.
+    keys = case.keys()
+    if "created_at" not in keys or not case["created_at"]:
+        return None
+    return [case[k] if k in keys else None for k in ("id", "created_at", "number", "uid", "url")]
 
 STATE_FILTERS = [
     ("active", "Все, кроме архива"),
@@ -506,139 +532,154 @@ class CasesTab(QWidget):
             key = chain_of[c["id"]]
             if sizes[key] > 1 and key not in colors:
                 colors[key] = QColor(theme.tint(pastel(n))); n += 1
-        self.table.setSortingEnabled(False)
-        self.table.clearSpans()
-        now = QDateTime.currentDateTime()
-        from . import theme  # noqa: F811
-        spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
-        empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
-        layout = self._group_layout(rows, groups_of, spec, empty)
-        self.table.setRowCount(len(layout))
-        collapsed = self._collapsed()
-        hidden_rows, cur_key = set(), None
-        for r, entry in enumerate(layout):
-            if entry[0] == "h":
-                cur_key = entry[1]
-                self._header_row(r, entry, cur_key in collapsed)
-                continue
-            c = entry[1]
-            if cur_key is not None and cur_key in collapsed:
-                hidden_rows.add(r)
-            k = chain_of[c["id"]]
-            dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
-            hearing = HS.display(c["next_hearing"])
-            # предстоящих заседаний нет — показывается последнее прошедшее (серым, с пометкой)
-            last = past.get(c["id"]) if not c["next_hearing"] else None
-            if last is not None:
-                hearing = last.strftime("%d.%m.%Y %H:%M") + " (прошло)"
-            inst = c["instance"] or ""
-            if sizes[k] > 1:
-                inst = ("↳ " if CH.inst_num(c) > 1 else "") + inst + (" (?)" if basis.get(c["id"]) == "heur" else "")
-            sides = short_parties(c["parties"])
-            vals = {
-                "hearing": (hearing, c["next_hearing"] or ("~" + last.strftime("%Y-%m-%d %H:%M") if last else "~~~~")),
-                "client": (c["client"], (c["client"] or "").lower()),
-                "sides": (sides, sides.lower()),
-                "instance": (inst, (CH.inst_num(c), inst)),
-                "court": (c["court_name"], (c["court_name"] or "").lower()),
-                "number": (c["number"], natural_key(c["number"])),
-                "uid": (c["uid"], c["uid"] or "~"),
-                "category": (short_category(c["category"]), short_category(c["category"])),
-                "status": (c["status"], (c["status"] or "").lower()),
-                "state": (c["state"], c["state"] or ""),
-                "judge": (c["judge"], (c["judge"] or "").lower()),
-                "parties": (c["parties"], (c["parties"] or "").lower()),
-                "notes": (c["notes"], (c["notes"] or "").lower()),
-                "checked": (c["last_checked"], c["last_checked"] or ""),
-                "entry": (c["entry_date"], date_key(c["entry_date"], empty)),
-                "decided": (c["decision_date"], date_key(c["decision_date"], empty)),
-                "result": (c["result"], (c["result"] or "").lower()),
-                "opponent": (short_org(c["opponent"] or defendant(c["parties"])), (short_org(c["opponent"] or defendant(c["parties"])) or "").lower()),
-                "check": (CHECK_MARKS.get(c["check_status"] or "", ("", None))[0], c["check_status"] or ""),
-                "groups": (", ".join(g for _i, g in groups_of.get(c["id"], [])),
-                           ", ".join(g for _i, g in groups_of.get(c["id"], [])).lower() or "~"),
-                "deadline": ((f"{DL.fmt(DL.parse_date(near[c['id']]['due_date']))} {near[c['id']]['title'].split()[0].lower()}"
-                              if c["id"] in near else ""),
-                             near[c["id"]]["due_date"] if c["id"] in near else "9999"),
-                "plan": (str(plan_open[c["id"]]) if plan_open.get(c["id"]) else "", plan_open.get(c["id"], 0)),
-                "awarded": (C236.money(money_of[c["id"]]["awarded"]) if money_of.get(c["id"], {}).get("awarded") else "",
-                            money_of.get(c["id"], {}).get("awarded", 0)),
-                "planned": (C236.money(money_of[c["id"]]["planned"]) if money_of.get(c["id"], {}).get("planned") else "",
-                            money_of.get(c["id"], {}).get("planned", 0)),
-                "received": (C236.money(money_of[c["id"]]["received"]) if money_of.get(c["id"], {}).get("received") else "",
-                             money_of.get(c["id"], {}).get("received", 0)),
-                "remaining": (C236.money(money_of[c["id"]]["remaining"]) if money_of.get(c["id"], {}).get("remaining") else "",
-                              money_of.get(c["id"], {}).get("remaining", 0)),
-                "writ": (WR.short(writ_of[c["id"]]) if c["id"] in writ_of else "",
-                         {"delayed": 0, "need_request": 1, "requested": 2, "issued": 3, "sent": 4}.get(
-                             writ_of.get(c["id"], {}).get("state"), 9)),
-            }
-            bg = colors.get(k)
-            for col, (key, *_ignored) in enumerate(COLUMNS):
-                text, skey = vals[key]
-                it = SortItem(text, skey, c["id"])
-                if bg is not None:
-                    it.setBackground(QBrush(bg))
-                if key == "uid" and bg is not None:
-                    it.setToolTip("Одним цветом выделено одно дело в разных инстанциях (одинаковый УИД или связь в цепочке)")
-                self.table.setItem(r, col, it)
-            ci = [x[0] for x in COLUMNS].index("check")
-            mark, color = CHECK_MARKS.get(c["check_status"] or "", ("", None))
-            it = self.table.item(r, ci)
-            if theme.is_branded() and c["check_status"] in CHECK_ICONS:
-                ic_name, ic_color, label, tok = CHECK_ICONS[c["check_status"]]
-                it.setIcon(icons.icon(ic_name, theme.color(ic_color))); it.setText(label)
-                color = theme.token(tok) if tok else None
-            if color:
-                it.setBackground(QBrush(QColor(color)))
-            if c["check_status"] in ("error", "partial"):
-                it.setToolTip(("Сайт суда не ответил или вернул ошибку" if c["check_status"] == "error"
-                               else "Сведения получены не полностью") + f":\n{c['check_error'] or ''}\n"
-                              + (f"Последняя полная проверка: {c['last_ok']}" if c["last_ok"] else "Полных проверок ещё не было")
-                              + "\nСведения по делу в программе могут быть неактуальны.")
-            elif c["check_status"] == "ok":
-                it.setToolTip(f"Последняя проверка прошла полностью: {c['last_ok'] or c['last_checked'] or ''}")
-            captcha = self._captcha_status.get(c["id"], {})
-            if captcha.get("text"):
-                it = self.table.item(r, ci)
-                it.setIcon(QIcon())
-                it.setText(captcha["text"])
-                it.setBackground(QBrush(QColor("#FFF3C4")))
-                it.setToolTip(captcha["text"] + f"\nСайт: {captcha['site']}"
-                              + (f"\nПоследняя успешная проверка: {captcha['last_ok']}" if captcha.get("last_ok")
-                                 else "\nПоследняя успешная проверка: сведений нет")
-                              + "\nОткройте очередь «Требуют действия» в строке состояния.")
-            if c["id"] in near:
-                dcol = [x[0] for x in COLUMNS].index("deadline")
-                n = DL.days_left(near[c["id"]]["due_date"])
-                it = self.table.item(r, dcol)
-                it.setToolTip(f"{near[c['id']]['title']}: {DL.left_text(n)}\n{near[c['id']]['basis'] or ''}")
-                if n is not None and n <= 7:
-                    it.setBackground(QBrush(QColor(theme.tint("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4"))))
-            if (c["state"] or "") == "Архив":
-                for col in range(len(COLUMNS)):
-                    self.table.item(r, col).setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
-            if last is not None:
-                hc = [x[0] for x in COLUMNS].index("hearing")
-                it = self.table.item(r, hc)
-                it.setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
-                it.setToolTip("Предстоящих заседаний нет; показано последнее прошедшее заседание")
-            if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
-                it = self.table.item(r, 0)
-                it.setBackground(QBrush(QColor(theme.token("soon") or "#FFE38A")))
-                f = it.font(); f.setBold(True); it.setFont(f)
-                it.setToolTip("Заседание в ближайшие 7 дней")
-            if basis.get(c["id"]) == "heur":
-                self.table.item(r, 3).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
-                                                 "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
-        for r in range(self.table.rowCount()):
-            self.table.setRowHidden(r, r in hidden_rows)
-        if self._grouping():
-            # в режиме группировки порядок строк задаётся группами (внутри группы — по списку «Порядок»)
-            self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
-        else:
-            self.table.setSortingEnabled(True)
-            self._apply_sort(refresh=False)
+        selected = self._registry_selection()
+        was_sorting = self.table.isSortingEnabled()
+        with _registry_table_update(self.table):
+            try:
+                self.table.setSortingEnabled(False)
+                self.table.clearSpans()
+                now = QDateTime.currentDateTime()
+                from . import theme  # noqa: F811
+                spec = next((x for x in SORTS if x[0] == self.sort_f.currentData()), SORTS[0])
+                empty = "0000" if spec[3] == Qt.DescendingOrder else "9999"   # дела без даты — всегда внизу
+                layout = self._group_layout(rows, groups_of, spec, empty)
+                self.table.setRowCount(len(layout))
+                collapsed = self._collapsed()
+                hidden_rows, cur_key = set(), None
+                for r, entry in enumerate(layout):
+                    if entry[0] == "h":
+                        cur_key = entry[1]
+                        self._header_row(r, entry, cur_key in collapsed)
+                        continue
+                    c = entry[1]
+                    if cur_key is not None and cur_key in collapsed:
+                        hidden_rows.add(r)
+                    k = chain_of[c["id"]]
+                    dt = QDateTime.fromString(c["next_hearing"], DT_FMT) if c["next_hearing"] else None
+                    hearing = HS.display(c["next_hearing"])
+                    # предстоящих заседаний нет — показывается последнее прошедшее (серым, с пометкой)
+                    last = past.get(c["id"]) if not c["next_hearing"] else None
+                    if last is not None:
+                        hearing = last.strftime("%d.%m.%Y %H:%M") + " (прошло)"
+                    inst = c["instance"] or ""
+                    if sizes[k] > 1:
+                        inst = ("↳ " if CH.inst_num(c) > 1 else "") + inst + (" (?)" if basis.get(c["id"]) == "heur" else "")
+                    sides = short_parties(c["parties"])
+                    vals = {
+                        "hearing": (hearing, c["next_hearing"] or ("~" + last.strftime("%Y-%m-%d %H:%M") if last else "~~~~")),
+                        "client": (c["client"], (c["client"] or "").lower()),
+                        "sides": (sides, sides.lower()),
+                        "instance": (inst, (CH.inst_num(c), inst)),
+                        "court": (c["court_name"], (c["court_name"] or "").lower()),
+                        "number": (c["number"], natural_key(c["number"])),
+                        "uid": (c["uid"], c["uid"] or "~"),
+                        "category": (short_category(c["category"]), short_category(c["category"])),
+                        "status": (c["status"], (c["status"] or "").lower()),
+                        "state": (c["state"], c["state"] or ""),
+                        "judge": (c["judge"], (c["judge"] or "").lower()),
+                        "parties": (c["parties"], (c["parties"] or "").lower()),
+                        "notes": (c["notes"], (c["notes"] or "").lower()),
+                        "checked": (c["last_checked"], c["last_checked"] or ""),
+                        "entry": (c["entry_date"], date_key(c["entry_date"], empty)),
+                        "decided": (c["decision_date"], date_key(c["decision_date"], empty)),
+                        "result": (c["result"], (c["result"] or "").lower()),
+                        "opponent": (short_org(c["opponent"] or defendant(c["parties"])), (short_org(c["opponent"] or defendant(c["parties"])) or "").lower()),
+                        "check": (CHECK_MARKS.get(c["check_status"] or "", ("", None))[0], c["check_status"] or ""),
+                        "groups": (", ".join(g for _i, g in groups_of.get(c["id"], [])),
+                                   ", ".join(g for _i, g in groups_of.get(c["id"], [])).lower() or "~"),
+                        "deadline": ((f"{DL.fmt(DL.parse_date(near[c['id']]['due_date']))} {near[c['id']]['title'].split()[0].lower()}"
+                                      if c["id"] in near else ""),
+                                     near[c["id"]]["due_date"] if c["id"] in near else "9999"),
+                        "plan": (str(plan_open[c["id"]]) if plan_open.get(c["id"]) else "", plan_open.get(c["id"], 0)),
+                        "awarded": (C236.money(money_of[c["id"]]["awarded"]) if money_of.get(c["id"], {}).get("awarded") else "",
+                                    money_of.get(c["id"], {}).get("awarded", 0)),
+                        "planned": (C236.money(money_of[c["id"]]["planned"]) if money_of.get(c["id"], {}).get("planned") else "",
+                                    money_of.get(c["id"], {}).get("planned", 0)),
+                        "received": (C236.money(money_of[c["id"]]["received"]) if money_of.get(c["id"], {}).get("received") else "",
+                                     money_of.get(c["id"], {}).get("received", 0)),
+                        "remaining": (C236.money(money_of[c["id"]]["remaining"]) if money_of.get(c["id"], {}).get("remaining") else "",
+                                      money_of.get(c["id"], {}).get("remaining", 0)),
+                        "writ": (WR.short(writ_of[c["id"]]) if c["id"] in writ_of else "",
+                                 {"delayed": 0, "need_request": 1, "requested": 2, "issued": 3, "sent": 4}.get(
+                                     writ_of.get(c["id"], {}).get("state"), 9)),
+                    }
+                    bg = colors.get(k)
+                    for col, (key, *_ignored) in enumerate(COLUMNS):
+                        text, skey = vals[key]
+                        it = SortItem(text, skey, c["id"])
+                        if col == 0:
+                            it.setData(REGISTRY_IDENTITY_ROLE, _registry_case_identity(c))
+                        if bg is not None:
+                            it.setBackground(QBrush(bg))
+                        if key == "uid" and bg is not None:
+                            it.setToolTip("Одним цветом выделено одно дело в разных инстанциях (одинаковый УИД или связь в цепочке)")
+                        self.table.setItem(r, col, it)
+                    ci = [x[0] for x in COLUMNS].index("check")
+                    mark, color = CHECK_MARKS.get(c["check_status"] or "", ("", None))
+                    it = self.table.item(r, ci)
+                    if theme.is_branded() and c["check_status"] in CHECK_ICONS:
+                        ic_name, ic_color, label, tok = CHECK_ICONS[c["check_status"]]
+                        it.setIcon(icons.icon(ic_name, theme.color(ic_color))); it.setText(label)
+                        color = theme.token(tok) if tok else None
+                    if color:
+                        it.setBackground(QBrush(QColor(color)))
+                    if c["check_status"] in ("error", "partial"):
+                        it.setToolTip(("Сайт суда не ответил или вернул ошибку" if c["check_status"] == "error"
+                                       else "Сведения получены не полностью") + f":\n{c['check_error'] or ''}\n"
+                                      + (f"Последняя полная проверка: {c['last_ok']}" if c["last_ok"] else "Полных проверок ещё не было")
+                                      + "\nСведения по делу в программе могут быть неактуальны.")
+                    elif c["check_status"] == "ok":
+                        it.setToolTip(f"Последняя проверка прошла полностью: {c['last_ok'] or c['last_checked'] or ''}")
+                    captcha = self._captcha_status.get(c["id"], {})
+                    if captcha.get("text"):
+                        it = self.table.item(r, ci)
+                        it.setIcon(QIcon())
+                        it.setText(captcha["text"])
+                        it.setBackground(QBrush(QColor("#FFF3C4")))
+                        it.setToolTip(captcha["text"] + f"\nСайт: {captcha['site']}"
+                                      + (f"\nПоследняя успешная проверка: {captcha['last_ok']}" if captcha.get("last_ok")
+                                         else "\nПоследняя успешная проверка: сведений нет")
+                                      + "\nОткройте очередь «Требуют действия» в строке состояния.")
+                    if c["id"] in near:
+                        dcol = [x[0] for x in COLUMNS].index("deadline")
+                        n = DL.days_left(near[c["id"]]["due_date"])
+                        it = self.table.item(r, dcol)
+                        it.setToolTip(f"{near[c['id']]['title']}: {DL.left_text(n)}\n{near[c['id']]['basis'] or ''}")
+                        if n is not None and n <= 7:
+                            it.setBackground(QBrush(QColor(theme.tint("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4"))))
+                    if (c["state"] or "") == "Архив":
+                        for col in range(len(COLUMNS)):
+                            self.table.item(r, col).setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
+                    if last is not None:
+                        hc = [x[0] for x in COLUMNS].index("hearing")
+                        it = self.table.item(r, hc)
+                        it.setForeground(QBrush(QColor(theme.token("archived") or "#888888")))
+                        it.setToolTip("Предстоящих заседаний нет; показано последнее прошедшее заседание")
+                    if dt is not None and dt.isValid() and dt >= now and now.daysTo(dt) <= 7:
+                        it = self.table.item(r, 0)
+                        it.setBackground(QBrush(QColor(theme.token("soon") or "#FFE38A")))
+                        f = it.font(); f.setBold(True); it.setFont(f)
+                        it.setToolTip("Заседание в ближайшие 7 дней")
+                    if basis.get(c["id"]) == "heur":
+                        self.table.item(r, 3).setToolTip("Связь установлена предположительно (стороны, суд, даты). "
+                                                         "Подтвердите её кнопкой «Связать с делом…» или разорвите кнопкой «Отвязать».")
+                for r in range(self.table.rowCount()):
+                    self.table.setRowHidden(r, r in hidden_rows)
+                if self._grouping():
+                    # в режиме группировки порядок строк задаётся группами (внутри группы — по списку «Порядок»)
+                    self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
+                else:
+                    self.table.setSortingEnabled(True)
+                    self._apply_sort(refresh=False)
+                self._restore_registry_selection(selected)
+            except BaseException:
+                # Never leave an old current-row index referring to a partially
+                # rebuilt table if rendering failed.
+                self.table.selectionModel().clear()
+                self.table.setSortingEnabled(was_sorting)
+                if self.details is not None:
+                    self.details.setText("Выберите дело в списке.")
+                raise
         if not rows:
             self.empty.show_text("Дел пока нет\nДобавьте первое дело кнопкой «Добавить дело» (Ctrl+N)."
                                  if not allc else "Ничего не найдено\nНет дел, подходящих под условия отбора. "
@@ -989,11 +1030,49 @@ class CasesTab(QWidget):
             rows.append(f"<span style='color:{theme.token('error_text') or '#B00000'}'><b>⚠ Сбой проверки:</b> {h(c['check_error'] or '')}</span>")
         self.details.setText("<br>".join(rows))
 
+    def _registry_selection(self):
+        r = self.table.currentRow()
+        if self.current_id() is None:
+            return None
+        it = self.table.item(r, 0)
+        identity = it.data(REGISTRY_IDENTITY_ROLE)
+        if not it.isSelected() or not identity:
+            return None
+        group = next((self._group_key_at(i) for i in range(r, -1, -1) if self._group_key_at(i)), None)
+        return tuple(identity), group
+
+    def _restore_registry_selection(self, selected):
+        # clear() also clears the current index, unlike clearSelection().
+        self.table.selectionModel().clear()
+        if selected is None:
+            return
+        identity, group = selected
+        first = None
+        key = None
+        for r in range(self.table.rowCount()):
+            header = self._group_key_at(r)
+            if header is not None:
+                key = header
+            if self.table.isRowHidden(r):
+                continue
+            it = self.table.item(r, 0)
+            value = it.data(REGISTRY_IDENTITY_ROLE) if it is not None else None
+            if not value or tuple(value) != identity:
+                continue
+            if first is None:
+                first = r
+            if key == group:
+                self.table.selectRow(r)
+                return
+        if first is not None:
+            self.table.selectRow(first)
+
     def current_id(self):
         r = self.table.currentRow()
-        if r < 0:
+        if r < 0 or self.table.isRowHidden(r):
             return None
-        return self.table.item(r, 0).data(Qt.UserRole)
+        it = self.table.item(r, 0)
+        return it.data(Qt.UserRole) if it is not None else None
 
     def add_case(self):
         def save(d):
