@@ -2,7 +2,7 @@
 import threading
 import time
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from . import maintenance, updater
@@ -18,6 +18,21 @@ def _open_editor(w, allowed):
     # Some dialogs are constructed outside ui_windows. No forced close.
     return any(item is not w and item is not allowed and isinstance(item, QDialog)
                and item.isVisible() for item in QApplication.topLevelWidgets())
+
+
+def _qthreads_busy():
+    """Match ordinary quit: hidden and allowed dialog workers are still work."""
+    return any(thread.isRunning() for window in QApplication.topLevelWidgets()
+               for thread in window.findChildren(QThread))
+
+
+def _gui_work_idle(w, allowed):
+    """GUI-thread-only inspection. Errors are handled fail-closed by callers."""
+    app = QApplication.instance()
+    if not isinstance(app, QApplication) or QThread.currentThread() != app.thread():
+        return False
+    from . import ui_jobs
+    return not (_open_editor(w, allowed) or ui_jobs.busy() or _qthreads_busy())
 
 
 def automatic_install_enabled(w):
@@ -59,8 +74,7 @@ class Switch(QObject):
         if self.worker_started:
             return
         try:
-            from . import ui_jobs
-            drained = self.w.svc.maintenance_drained() and not _open_editor(self.w, self.allowed) and not ui_jobs.busy()
+            drained = self.w.svc.maintenance_drained() and _gui_work_idle(self.w, self.allowed)
         except Exception:
             self.timer.stop()
             self._finish("Не удалось проверить остановку всех операций.", False)
@@ -137,8 +151,11 @@ def begin(w, action, callback, *, allowed=None, automatic=False, launch=None):
         return False
     if w is None or getattr(w, "_commercial_switch", None) is not None or not updater.commercial_current_matches():
         return False
-    from . import ui_jobs
-    if _open_editor(w, allowed) or w.svc.busy() or ui_jobs.busy():
+    try:
+        if w.svc.busy() or not _gui_work_idle(w, allowed):
+            return False
+    except Exception:
+        # Never acquire maintenance when local operation state is unreadable.
         return False
     if automatic and getattr(w, "_lazy_tabs", {}).get("settings") is w.tabs.currentWidget():
         # Settings fields are staged until the user saves them.
