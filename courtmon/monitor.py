@@ -1531,10 +1531,14 @@ def check_case(session, db, c):
         # Проверяем именно уже известное обращение, не новый единственный результат по ФИО.
         if HC.platform_of(url) == "ksrf" and HC.KS_NUMBER_RE.fullmatch(expected):
             from urllib.parse import parse_qs
-            pinned = (parse_qs(urlparse(url).query).get("decNumber") or [""])[0].strip()
+            q = parse_qs(urlparse(url).query, keep_blank_values=True)
+            if any(len(q.get(k, [])) > 1 for k in ("decNumber", "fio")):
+                raise sudrf.SudrfError("Неоднозначные параметры обращения КС РФ; уточните ссылку.")
+            pinned = (q.get("decNumber") or [""])[0].strip()
+            fio = (q.get("fio") or [""])[0].strip() if pinned else ""
             if pinned and pinned != expected:
                 raise sudrf.SudrfError("Номер обращения КС РФ в ссылке и реестре различается.")
-            url = HC.ksrf_url(expected)
+            url = HC.ksrf_url(expected, fio)
         card = HC.fetch(session, url)
         if expected and card.number.casefold() != expected.casefold():
             raise sudrf.SudrfError("Номер карточки высшего суда изменился; проверьте ссылку вручную.")

@@ -321,8 +321,16 @@ def ksrf_url(number="", fio=""):
 
 def parse_ksrf(html, url):
     soup = BeautifulSoup(html, "lxml")
-    q = parse_qs(urlparse(url).query)
+    p = _official_url(url, "ksrf")
+    if p.path != "/Petition/CurrentStatus.php" or p.params:
+        raise SudrfError("Недопустимая ссылка на сайт КС РФ.")
+    q = parse_qs(p.query, keep_blank_values=True)
+    if any(len(q.get(k, [])) > 1 for k in ("decNumber", "fio")):
+        raise SudrfError("Неоднозначные параметры обращения КС РФ.")
     want = (q.get("decNumber") or [""])[0].strip()
+    fio = _identity_text((q.get("fio") or [""])[0])
+    if not want and not fio:
+        raise SudrfError("Уточните номер или ФИО заявителя КС РФ.")
     rows = []
     for li in soup.select("ol li"):
         cells = [s.get_text(" ", strip=True) for s in li.find_all("span", recursive=False)]
@@ -333,7 +341,7 @@ def parse_ksrf(html, url):
             raise SudrfError("Страница Конституционного Суда не похожа на сведения об обращениях (возможно, изменилась разметка).")
         raise SudrfError("Обращение с таким номером на сайте Конституционного Суда не найдено.")
     if want:
-        matches = [r for r in rows if r[0] == want]
+        matches = [r for r in rows if r[0] == want and (not fio or _identity_text(r[1]) == fio)]
         if len(matches) != 1:
             raise SudrfError("Точное обращение Конституционного Суда не найдено однозначно; проверьте номер.")
         row = matches[0]
@@ -408,11 +416,14 @@ def fetch(session, url):
         parsed = _official_url(url, p)
         if parsed.path != "/Petition/CurrentStatus.php":
             raise SudrfError("Нужна официальная страница обращений КС РФ.")
-        q = parse_qs(parsed.query)
+        q = parse_qs(parsed.query, keep_blank_values=True)
         number = (q.get("decNumber") or [""])[0].strip()
+        fio = (q.get("fio") or [""])[0].strip()
+        if len(q.get("fio", [])) > 1:
+            raise SudrfError("Неоднозначно указано ФИО заявителя КС РФ.")
         if len(q.get("decNumber", [])) != 1 or not KS_NUMBER_RE.fullmatch(number):
             raise SudrfError("Для мониторинга КС РФ выберите точный номер обращения из результатов поиска.")
-        pinned = ksrf_url(number)
+        pinned = ksrf_url(number, fio)
         return parse_ksrf(_get(session, pinned), pinned)
     raise SudrfError("Сайт не поддерживается.")
 
