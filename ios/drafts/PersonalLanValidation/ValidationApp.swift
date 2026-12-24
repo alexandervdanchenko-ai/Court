@@ -1,0 +1,27 @@
+import SwiftUI
+import PersonalLanWireDraft
+
+// Offline compile-only harness. It does NOT create a session or exchange data.
+@main
+struct CourtMobileWireValidationApp: App {
+    // Refer to the reviewed public API so the independent target must resolve
+    // the real dependency. No invitations, keys, records or links are loaded.
+    private let reviewedAPI: [Any.Type] = [
+        EphemeralLanInvite.self,
+        EphemeralLanSession.self,
+        EphemeralLanPublicCardPresentation.self
+    ]
+
+    var body: some Scene {
+        WindowGroup {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("CourtMonitor").font(.largeTitle.bold())
+                Text("Offline validation target").font(.headline)
+                Text("Reviewed API types: \(reviewedAPI.count)")
+                Text("No connection, account, case data or payment.")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(24)
+        }
+    }
+}

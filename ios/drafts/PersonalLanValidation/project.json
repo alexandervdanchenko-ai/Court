@@ -1,0 +1,59 @@
+{
+  "name": "CourtMobileWireValidation",
+  "options": {
+    "deploymentTarget": {
+      "iOS": "16.0"
+    }
+  },
+  "packages": {
+    "PersonalLanWireDraft": {
+      "path": "../PersonalLanWire"
+    }
+  },
+  "targets": {
+    "CourtMobileWireValidation": {
+      "type": "application",
+      "platform": "iOS",
+      "sources": [
+        {
+          "path": "ValidationApp.swift"
+        }
+      ],
+      "dependencies": [
+        {
+          "package": "PersonalLanWireDraft",
+          "product": "PersonalLanWireDraft"
+        }
+      ],
+      "settings": {
+        "base": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "ru.danchenko.courtmonitor.wirevalidation",
+          "PRODUCT_NAME": "CourtMobileWireValidation",
+          "INFOPLIST_FILE": "Validation-Info.plist",
+          "GENERATE_INFOPLIST_FILE": "NO",
+          "SUPPORTED_PLATFORMS": "iphonesimulator",
+          "SDKROOT": "iphonesimulator",
+          "TARGETED_DEVICE_FAMILY": "1",
+          "MARKETING_VERSION": "0.0.1",
+          "CURRENT_PROJECT_VERSION": "1",
+          "SWIFT_VERSION": "5.0",
+          "CODE_SIGNING_ALLOWED": "NO",
+          "CODE_SIGNING_REQUIRED": "NO",
+          "CODE_SIGN_IDENTITY": "",
+          "SKIP_INSTALL": "YES"
+        }
+      }
+    }
+  },
+  "schemes": {
+    "CourtMobileWireValidation": {
+      "build": {
+        "targets": {
+          "CourtMobileWireValidation": [
+            "running"
+          ]
+        }
+      }
+    }
+  }
+}
