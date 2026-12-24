@@ -10,7 +10,8 @@ from . import maintenance, updater
 
 def _open_editor(w, allowed):
     from .ui_windows import open_windows
-    if any(item is not allowed for item in open_windows()):
+    windows = open_windows()
+    if not isinstance(windows, list) or any(item is not allowed for item in windows):
         return True
     modal = QApplication.activeModalWidget()
     if modal is not None and modal is not allowed:
@@ -22,7 +23,7 @@ def _open_editor(w, allowed):
 
 def _qthreads_busy():
     """Match ordinary quit: hidden and allowed dialog workers are still work."""
-    return any(thread.isRunning() for window in QApplication.topLevelWidgets()
+    return any(thread.isRunning() is not False for window in QApplication.topLevelWidgets()
                for thread in window.findChildren(QThread))
 
 
@@ -32,16 +33,49 @@ def _gui_work_idle(w, allowed):
     if not isinstance(app, QApplication) or QThread.currentThread() != app.thread():
         return False
     from . import ui_jobs
-    return not (_open_editor(w, allowed) or ui_jobs.busy() or _qthreads_busy())
+    return (_open_editor(w, allowed) is False and ui_jobs.busy() is False
+            and _qthreads_busy() is False)
+
+
+def automatic_install_state(w):
+    """Literal saved preference: True/False or None when unreadable/unknown."""
+    try:
+        value = w.db.get_setting("auto_install", "1") if w is not None else None
+        if type(value) is not str:
+            return None
+        return True if value == "1" else False if value == "0" else None
+    except Exception:
+        return None
 
 
 def automatic_install_enabled(w):
-    """Read the saved preference, not a stale result or staged form value."""
-    try:
-        return w is not None and w.db.get_setting("auto_install", "1") == "1"
-    except Exception:
-        # Unreadable settings cannot authorize an automatic transition.
-        return False
+    return automatic_install_state(w) is True
+
+
+def cancel_automatic_attempt(w):
+    """Invalidate UI callbacks only; never interrupt an acquired switch worker."""
+    w._commercial_update_ticket = None
+    w._commercial_download_pending = None
+    w._commercial_install_pending = None
+    w._commercial_retry_pending = None
+    w._ready_update = None
+    w._auto_updating = False
+
+
+def defer_automatic_install(w, ready, text):
+    """At most one queued timer for the exact downloaded candidate."""
+    if getattr(w, "_commercial_retry_pending", None) is ready:
+        return
+    w._commercial_retry_pending = ready
+    w._upd(text)
+
+    def retry():
+        if (getattr(w, "_commercial_retry_pending", None) is not ready
+                or getattr(w, "_ready_update", None) is not ready):
+            return
+        w._commercial_retry_pending = None
+        w._try_install()
+    QTimer.singleShot(60_000, retry)
 
 
 class Switch(QObject):
@@ -74,7 +108,8 @@ class Switch(QObject):
         if self.worker_started:
             return
         try:
-            drained = self.w.svc.maintenance_drained() and _gui_work_idle(self.w, self.allowed)
+            drained = (self.w.svc.maintenance_drained() is True
+                       and _gui_work_idle(self.w, self.allowed) is True)
         except Exception:
             self.timer.stop()
             self._finish("Не удалось проверить остановку всех операций.", False)
@@ -84,10 +119,13 @@ class Switch(QObject):
                 self.timer.stop()
                 self._finish("Завершите фоновые операции. Переключение не выполнено.", False)
             return
-        if self.automatic and not automatic_install_enabled(self.w):
-            self.timer.stop()
-            self._finish("Автоматическая установка отключена. Обновление не применено.", False)
-            return
+        if self.automatic:
+            preference = automatic_install_state(self.w)
+            if preference is not True:
+                self.timer.stop()
+                self._finish("Автоматическая установка отключена. Обновление не применено." if preference is False
+                             else "Не удалось подтвердить настройки автообновления. Обновление не применено.", False)
+                return
         try:
             maintenance.require(self.w.db.path, self.token)
         except Exception:
@@ -149,23 +187,25 @@ def begin(w, action, callback, *, allowed=None, automatic=False, launch=None):
     """Returns False if unsafe to start. Caller may retry after edits/operations finish."""
     if automatic and not automatic_install_enabled(w):
         return False
-    if w is None or getattr(w, "_commercial_switch", None) is not None or not updater.commercial_current_matches():
-        return False
     try:
-        if w.svc.busy() or not _gui_work_idle(w, allowed):
+        if (w is None or getattr(w, "_commercial_switch", None) is not None
+                or getattr(w, "_quit", False) or getattr(w, "_handover", False)
+                or updater.commercial_current_matches() is not True):
+            return False
+        if w.svc.busy() is not False or _gui_work_idle(w, allowed) is not True:
+            return False
+        if automatic and getattr(w, "_lazy_tabs", {}).get("settings") is w.tabs.currentWidget():
+            # Settings fields are staged until the user saves them.
             return False
     except Exception:
-        # Never acquire maintenance when local operation state is unreadable.
-        return False
-    if automatic and getattr(w, "_lazy_tabs", {}).get("settings") is w.tabs.currentWidget():
-        # Settings fields are staged until the user saves them.
+        # Never acquire maintenance when local operation/install state is unreadable.
         return False
     try:
         token = maintenance.acquire(w.db)
     except Exception:
         return False
     try:
-        if not w.svc.pause_for_maintenance():
+        if w.svc.pause_for_maintenance() is not True:
             maintenance.release(w.db, token)
             return False
     except Exception:
@@ -201,6 +241,9 @@ def rollback_now(w):
         current, previous = updater.commercial_previous()
     except updater.UpdateError as ex:
         QMessageBox.information(w, "Откат", str(ex))
+        return False
+    except Exception:
+        QMessageBox.information(w, "Откат", "Не удалось подтвердить текущую и предыдущую версии.")
         return False
     if QMessageBox.question(w, "Откат на предыдущую версию",
                             f"Текущая сборка: {current}\nПредыдущая: {previous}\n\n"

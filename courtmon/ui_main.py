@@ -2595,9 +2595,22 @@ class MainWindow(QMainWindow):
     def _update_found(self, info):
         from .service import setting
         from .build_config import COMMERCIAL_BUILD
-        if COMMERCIAL_BUILD and setting(self.db, "auto_update") != "1":
-            return     # saved setting changed while a background request was in flight
-        if setting(self.db, "auto_install") == "1" and not getattr(self, "_auto_updating", False):
+        if COMMERCIAL_BUILD:
+            if (getattr(self, "_quit", False) or getattr(self, "_handover", False)
+                    or getattr(self, "_commercial_switch", None) is not None
+                    or getattr(self, "_auto_updating", False)):
+                return     # stale background result must not notify/write during a switch
+            try:
+                if setting(self.db, "auto_update") != "1":
+                    return
+                preference = setting(self.db, "auto_install")
+                if preference not in ("0", "1"):
+                    return
+            except Exception:
+                return
+        else:
+            preference = setting(self.db, "auto_install")
+        if preference == "1" and not getattr(self, "_auto_updating", False):
             return self._auto_update(info)
         self._notify_update(info)
 
@@ -2672,29 +2685,60 @@ class MainWindow(QMainWindow):
         import threading
         from PySide6.QtCore import QObject, Signal
         from . import updater
+        from .build_config import COMMERCIAL_BUILD
         if getattr(self, "_commercial_switch", None) is not None:
             return
+        ticket = None
+        if COMMERCIAL_BUILD:
+            if (getattr(self, "_quit", False) or getattr(self, "_handover", False)
+                    or getattr(self, "_auto_updating", False)):
+                return
+            ticket = object()
+            self._commercial_update_ticket = self._commercial_download_pending = ticket
+            self._commercial_retry_pending = self._commercial_install_pending = None
+            self._ready_update = None
         self._auto_updating = True
         self._upd(f"Загружается обновление до версии {info['version']}…")
 
         class _Sig(QObject):
             done = Signal(object, str)
-        self._upd_sig = _Sig()
-        self._upd_sig.done.connect(lambda path, err: self._auto_downloaded(info, path, err))
-        token = self.db.get_setting("gh_token", "")
+        signal = self._upd_sig = _Sig()
+        signal.done.connect(lambda path, err: self._auto_downloaded(info, path, err, ticket))
+        token = "" if COMMERCIAL_BUILD else self.db.get_setting("gh_token", "")
 
         def work():
             try:
-                self._upd_sig.done.emit(updater.download(info, token), "")
+                signal.done.emit(updater.download(info, token), "")
             except Exception as ex:  # noqa
-                self._upd_sig.done.emit(None, str(ex))
+                signal.done.emit(None, str(ex))
         from . import ui_jobs
-        ui_jobs.start(work, name="Загрузка обновления")
+        try:
+            ui_jobs.start(work, name="Загрузка обновления")
+        except Exception:
+            if not COMMERCIAL_BUILD:
+                raise
+            from .ui_maintenance import cancel_automatic_attempt
+            cancel_automatic_attempt(self)
+            self._upd("Не удалось начать загрузку обновления.")
+            self._notify_update(info)
 
-    def _auto_downloaded(self, info, path, err):
+    def _auto_downloaded(self, info, path, err, ticket=None):
         from . import updater
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from .ui_maintenance import cancel_automatic_attempt
+            if (ticket is None or getattr(self, "_commercial_update_ticket", None) is not ticket
+                    or getattr(self, "_commercial_download_pending", None) is not ticket):
+                return
+            self._commercial_download_pending = None
+            if getattr(self, "_quit", False) or getattr(self, "_handover", False):
+                cancel_automatic_attempt(self)
+                return
         if path is None or not updater.is_frozen():
-            self._auto_updating = False
+            if COMMERCIAL_BUILD:
+                cancel_automatic_attempt(self)
+            else:
+                self._auto_updating = False
             if err:
                 self._upd(f"Обновление не загружено: {err}")
             self._notify_update(info)
@@ -2705,36 +2749,52 @@ class MainWindow(QMainWindow):
     def _try_install(self):
         """Установка, когда нет открытых окон ввода (карточка дела, поиск, помощник) и не идёт проверка дел;
         иначе повтор через минуту — несохранённый ввод не теряется."""
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QApplication
+        from .build_config import COMMERCIAL_BUILD
         ready = getattr(self, "_ready_update", None)
         if ready is None:
             return
         info, path = ready
+        if COMMERCIAL_BUILD:
+            from . import updater
+            from .ui_maintenance import (automatic_install_state, begin, cancel_automatic_attempt,
+                                         defer_automatic_install)
+            if (getattr(self, "_quit", False) or getattr(self, "_handover", False)
+                    or getattr(self, "_commercial_switch", None) is not None):
+                cancel_automatic_attempt(self)
+                return
+            preference = automatic_install_state(self)
+            if preference is False:
+                cancel_automatic_attempt(self)
+                self._upd("Автоматическая установка отключена. Обновление можно установить вручную.")
+                self._notify_update(info)
+                return
+            if preference is not True:
+                defer_automatic_install(self, ready, "Не удалось подтвердить настройки автообновления; ожидание.")
+                return
+            self._commercial_install_pending = ready
+            try:
+                started = begin(self, lambda token: updater.install_and_restart(path, launch=False, maintenance_token=token),
+                                lambda error: self._auto_installed(info, error, ready), automatic=True) is True
+            except Exception:
+                started = False
+            if started:
+                # The acquired maintenance worker now exclusively owns this
+                # candidate. No queued timer may install it a second time.
+                self._ready_update = None
+                self._commercial_retry_pending = None
+                self._upd(f"Подготавливается безопасное обновление {info['version']}…")
+            else:
+                self._commercial_install_pending = None
+                defer_automatic_install(self, ready, f"Обновление {info['version']} загружено. "
+                                         "Ожидаю завершения операций и сохранения изменений.")
+            return
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
         from .ui_windows import open_windows
         editing = [w for w in open_windows() if type(w).__name__ in ("CaseDialog", "MoneyItemDialog", "ReceiptDialog",
                                                                      "WritDialog", "DeadlineDialog", "LetterDialog",
                                                                      "PartiesWindow", "AIDialog", "AssistantWindow")]
         waited = getattr(self, "_install_waits", 0)
-        from .build_config import COMMERCIAL_BUILD
-        if COMMERCIAL_BUILD:
-            from . import updater
-            from .ui_maintenance import automatic_install_enabled, begin
-            if not automatic_install_enabled(self):
-                # A downloaded signed package is not permission to install
-                # after the user switched automatic installation off.
-                self._ready_update = None
-                self._auto_updating = False
-                self._upd("Автоматическая установка отключена. Обновление можно установить вручную.")
-                self._notify_update(info)
-                return
-            if begin(self, lambda token: updater.install_and_restart(path, launch=False, maintenance_token=token),
-                     lambda error: self._auto_installed(info, error), automatic=True):
-                self._upd(f"Подготавливается безопасное обновление {info['version']}…")
-            else:
-                self._upd(f"Обновление {info['version']} загружено. Ожидаю завершения операций и сохранения изменений.")
-                QTimer.singleShot(60_000, self._try_install)
-            return
         if (QApplication.activeModalWidget() is not None or self.svc.busy() or editing) and (COMMERCIAL_BUILD or waited < 30):
             self._install_waits = waited + 1
             self._upd(f"Обновление {info['version']} загружено и будет установлено, "
@@ -2747,8 +2807,21 @@ class MainWindow(QMainWindow):
         from .ui_update import install_async
         install_async(path, lambda err: self._auto_installed(info, err), launch=False)
 
-    def _auto_installed(self, info, err):
+    def _auto_installed(self, info, err, marker=None):
         from . import updater
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from .ui_maintenance import cancel_automatic_attempt
+            if marker is None or getattr(self, "_commercial_install_pending", None) is not marker:
+                return
+            cancel_automatic_attempt(self)
+            if getattr(self, "_quit", False) or getattr(self, "_handover", False):
+                return
+            # Commercial Switch handles its own verified launch/exit on success;
+            # its callback is failure-only. Never invoke legacy handover here.
+            self._upd(f"Обновление не установлено: {err}" if err else "Переключение версии не подтверждено.")
+            self._notify_update(info)
+            return
         if err:
             self._auto_updating = False
             self._upd(f"Обновление не установлено: {err}")
@@ -2881,6 +2954,10 @@ class MainWindow(QMainWindow):
 
     def _finish_quit(self):
         self._quit = True
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from .ui_maintenance import cancel_automatic_attempt
+            cancel_automatic_attempt(self)
         # The legacy handover keeps its existing Cloudflare address.
         self.svc.web_keep_tunnel = bool(getattr(self, "_hard_exit", False))
         self.svc.stop_bot()
