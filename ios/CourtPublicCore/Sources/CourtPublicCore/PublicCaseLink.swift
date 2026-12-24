@@ -118,9 +118,13 @@ public enum PublicCaseLink {
 /// In-memory manual registry primitive, not connected to network or storage.
 /// Duplicate canonical links are harmless. No case-count tariff cap is used;
 /// import batches are bounded by byte budget, not by the number of cases.
-public struct PublicCaseLinkRegistry {
+/// The revision is opaque and local to this value, not a server cursor.
+public struct PublicCaseLinkRegistry: CustomStringConvertible, CustomDebugStringConvertible {
     public private(set) var links:[String]=[]
+    private var revision=UUID()
     public init() {}
+    public var description:String { "PublicCaseLinkRegistry(redacted)" }
+    public var debugDescription:String { description }
 
     public struct ImportResult:Equatable {
         public let added:Int
@@ -129,12 +133,24 @@ public struct PublicCaseLinkRegistry {
         public let tooLarge:Bool
     }
 
-    public mutating func importManual(_ text:String) -> ImportResult {
+    /// Preview only canonical accepted additions and counts. Do not retain
+    /// the pasted search context, rejected text, or a full alternate registry.
+    public struct ManualImportPreview: CustomStringConvertible, CustomDebugStringConvertible {
+        fileprivate let baseRevision:UUID
+        public let additions:[String]
+        public let report:ImportResult
+        public var description:String { "ManualImportPreview(redacted)" }
+        public var debugDescription:String { description }
+    }
+
+    public func previewManualImport(_ text:String) -> ManualImportPreview {
         guard text.utf8.count<=4*1024*1024 else {
-            return ImportResult(added:0,duplicates:0,rejected:0,tooLarge:true)
+            return ManualImportPreview(baseRevision:revision,additions:[],
+                report:ImportResult(added:0,duplicates:0,rejected:0,tooLarge:true))
         }
         var known=Set(links)
-        var added=0,duplicates=0,rejected=0
+        var additions=[String]()
+        var duplicates=0,rejected=0
         for line in text.split(whereSeparator:{ $0.isNewline }) {
             guard !String(line).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { continue }
             guard let safe=PublicCaseLink.fromManualPaste(String(line)) else {
@@ -142,12 +158,34 @@ public struct PublicCaseLinkRegistry {
                 continue
             }
             guard known.insert(safe).inserted else { duplicates+=1; continue }
-            links.append(safe); added+=1
+            additions.append(safe)
         }
-        return ImportResult(added:added,duplicates:duplicates,rejected:rejected,tooLarge:false)
+        return ManualImportPreview(baseRevision:revision,additions:additions,
+            report:ImportResult(added:additions.count,duplicates:duplicates,rejected:rejected,tooLarge:false))
+    }
+
+    /// Only a new explicit confirmation against the same registry version
+    /// can commit. A stale/declined/oversized preview does not change anything.
+    /// No merge, server revision, deletion or fetch is implied.
+    public mutating func commitManualImport(_ preview:ManualImportPreview,confirmed:Bool) -> ImportResult? {
+        guard confirmed,preview.baseRevision==revision,!preview.report.tooLarge else { return nil }
+        if !preview.additions.isEmpty {
+            links.append(contentsOf:preview.additions)
+            revision=UUID()
+        }
+        return preview.report
+    }
+
+    /// Compatibility for existing explicit one-step callers. The safer
+    /// two-phase UI path previews then confirms the exact additions.
+    public mutating func importManual(_ text:String) -> ImportResult {
+        let preview=previewManualImport(text)
+        return commitManualImport(preview,confirmed:true) ?? preview.report
     }
 
     public mutating func remove(_ canonical:String) {
+        let before=links.count
         links.removeAll { $0==canonical }
+        if links.count != before { revision=UUID() }
     }
 }

@@ -32,10 +32,11 @@ def test_draft_only_depends_on_explicit_public_core_sources():
             assert forbidden not in code
 
 def test_public_link_validator_exact_move_and_old_module_source_api():
-    # Blob SHA of the reviewed source in exact parent9d8434e.
+    # The URL validator/paste sanitization prefix remains byte-for-byte
+    # identical to the exact reviewed parent9d8434e; only registry changed.
     raw=(SOURCES/"PublicCaseLink.swift").read_bytes()
-    blob=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
-    assert blob=="9f4626a0673dbaa54c43897aa85cf5f551a4fb8e"
+    prefix=raw.split(b"/// In-memory manual registry primitive",1)[0]
+    assert hashlib.sha256(prefix).hexdigest()=="da9939712232690fbd09652d265ffdf0f20c0658607c91cd4e03b74b75e6659a"
     compat=body(LEGACY/"PublicCaseLink.swift")
     assert "public typealias PublicCaseLink = CourtPublicCore.PublicCaseLink" in compat
     assert "public typealias PublicCaseLinkRegistry = CourtPublicCore.PublicCaseLinkRegistry" in compat
