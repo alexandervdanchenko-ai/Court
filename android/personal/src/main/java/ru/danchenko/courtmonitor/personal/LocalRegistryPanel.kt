@@ -227,10 +227,16 @@ internal class LocalRegistryPanel(
             val note=if(options.enabled&&options.scheduled)"Фоновая проверка включена."
                 else if(options.enabled)"Настройки сохранены, но задача Android отсутствует. Включите повторно."
                 else "Фоновая проверка выключена."
-            layout.addView(text(note+"\nТолько выбранные открытые карточки, даже без ПК. Интервал задаёт частоту запуска; большой список проверяется партиями, без лимита дел. Android сам определяет фактическое время; при капче проверка приостанавливается. После перезагрузки возобновляется после разблокировки. Неподдерживаемые: "+options.manualOnly,14f,ui.muted))
+
+            val progress=options.progress
+            val stampFormat=java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(java.time.ZoneId.of("Europe/Moscow"))
+            fun stamp(epoch:Long?)=epoch?.let{stampFormat.format(java.time.Instant.ofEpochSecond(it))} ?: "нет"
+            val coverage="Подтверждённые результаты: ${progress.confirmed} из ${progress.selected}; ожидают проверки: ${progress.due}; приостановлены: ${progress.paused}. Последняя проверка: ${stamp(progress.latestConfirmed)}; самый давний результат: ${stamp(progress.oldestConfirmed)} (МСК)."
+            val next=if(options.continuationPending)" Дополнительная партия ожидает запуска Android." else ""
+            layout.addView(text(note+"\n$coverage$next\nТолько выбранные открытые карточки, даже без ПК. Целевой интервал не гарантирует частоту проверки каждого дела. Большой список проверяется партиями в ограниченном временном окне, без лимита дел. Android определяет фактическое время с учётом сети, батареи и ограничений сайтов; при капче проверка приостанавливается. После перезагрузки возобновляется после разблокировки. Неподдерживаемые: "+options.manualOnly,14f,ui.muted))
             val intervals=(listOf(15,30,60,120,360,720,1440)+options.interval).distinct().sorted()
             val spinner=android.widget.Spinner(context).apply{
-                adapter=android.widget.ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,intervals.map{"Интервал: $it мин."})
+                adapter=android.widget.ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,intervals.map{"Целевой интервал: $it мин."})
                 setSelection(intervals.indexOf(options.interval));minimumHeight=ui.dp(48)
             }
             layout.addView(spinner)
