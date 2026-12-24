@@ -1,0 +1,24 @@
+# Draft public KAD mobile detail contract — not activated
+
+Baseline personal source 498201ded5ceaf8f63154b62aeaad12c5e49a323. Existing LAN v5 explicitly permits only single hearing type/date/time/room and plaintiff/defendant name arrays (see personal_lan._validated_public_details). The current public_case_details.py intentionally excludes KAD. This is correct: the v5 contract cannot represent all KAD party roles, multiple slots, proceedings or incoming statements. Older mobile readers must not receive new keys under v5. No v3/v4/v5 transport, provider, authorization setting, cloud, phone refresh, registry, existing source snapshot writer or application startup is changed by this draft.
+
+Existing KAD arb_parties does not include an identity/observation stamp, can preserve old data when the card is partial or rows seem smaller, and may deliberately preserve a locally edited summary. arb_hearings v1 has card ID/number and typed slot evidence but no observation stamp tied to every successful check. last_ok alone cannot turn preserved rows into a fresh verified snapshot. The new helper rejects these old snapshots even if check status is OK.
+
+## Proposed future schema
+
+A parser-written separate kad_mobile_public envelope (version 1) must be generated atomically from the actual successful official public HTTPS KAD card check. Require canonical /Card/<UUID>, case number, matching source URL/card ID, exact current checked_at matching last_checked and last_ok, and a caller-supplied positive freshness window measured using the same PC civil-clock context. Do not copy case-local client flags, notes, files, credentials, manually edited parties, retained stale rows or opaque data from untrusted storage. No automatic generation from the old arb_parties/arb_hearings fields.
+
+Participant rows carry the published role and display name only. Six source roles currently recognized: plaintiff/applicant, defendant/debtor, creditor/applicant, debtor, third party and other. Namesakes remain separate rows; no invented totals, contact data, INN, participant ID or selected client marker. Redacted, unsafe or unknown-role rows reduce completeness. Empty lists may claim completeness only with explicit source empty evidence.
+
+Appointment rows carry actual appointment date, validated optional clock (null if unknown), observed hearing type or unknown, explicit verified court/room/proceeding labels, and actual optional source proceeding/incoming IDs plus actual source event IDs. No publication-date inference, invented official appointment/dispute ID or guessed room or court. Incomplete/previously unconfirmed rows are not sent as current; contradictory repeated event identities are withheld. Distinct proceedings/incoming statements remain distinct even at an identical time. The ordinary KAD view does not prove complete coverage of the separate bankruptcy view; incoming identifiers only when a future verified source adapter proves them.
+
+The pure helper also requires an explicit grant and the new capability kad_public_details_v1. This is a draft shape, not an existing LAN schema. It does not negotiate or activate anything. Output has no extra raw or private fields.
+
+## Required gates before activation
+
+1. Preserve exact identity and provenance on a new writer, with atomic complete/partial evidence and check timestamp. Normalize participant rows directly from the actual verified public card, not legacy editable/stale data; confirm source-specific coverage and all roles. Verify official source markup and currently proven all-slot fields, including real proceeding IDs and room. Any unsupported field stays unknown. Separate bankruptcy incoming-scope gate remains.
+2. Agree a versioned negotiated mobile protocol with explicit per-device/per-case authenticated encrypted detail grant, backward-compatible v3/v4/v5 behavior, byte-budget with no artificial case count, separate mobile clients and fixtures. Do not multiplex into v5 or cloud unless explicitly authorized by design.
+3. Android/iOS native parser/rendering and privacy regression: role groups and multiple appointments, date-only, stale/partial, same-name parties, different proceedings, wrong-case/redirect, revoked grant and legacy readers. No source event detail when revoked or stale; retain local list as separately authorized.
+4. Optional manual/background phone KAD refresh is separate. Use only a verified official public access path and bounded user-enabled behavior; Android/iOS scheduling limitations are separate. No CAPTCHA bypass, hidden login, downloading closed materials, or claiming complete bankruptcy coverage.
+
+Synthetic tests prove the draft's conservative pure normalization and rejection by existing v5 validator only. No live court, actual mobile device, transport or real source writer is implemented or tested here.

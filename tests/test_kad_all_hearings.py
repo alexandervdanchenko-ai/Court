@@ -96,7 +96,8 @@ def test_real_parser_shape_and_unknown_time_no_publication_date():
     assert len(rows)==3
     assert all(r["date"]!="2027-01-01" for r in rows)
     first=next(r for r in rows if r["time"]=="09:00")
-    assert [q["source_event_id"] for q in first["questions"]]==["doc1","doc2"]
+    assert [q["source_row_data_id"] for q in first["questions"]]==["doc1","doc2"]
+    assert all(not q["source_event_id"] for q in first["questions"])
     assert next(r for r in rows if r["date"]=="2027-02-03")["time"] is None
 
 def test_missing_room_and_conflicting_room_are_not_false_confirmed_duplicates():

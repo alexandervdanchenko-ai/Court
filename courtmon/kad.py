@@ -189,7 +189,12 @@ class ArbEvent:
     hearing_time: str = ""
     hearing_place: str = ""
     url: str = ""         # ссылка на PDF, если документ опубликован
-    ext_id: str = ""      # идентификатор документа в КАД (data-id), если есть
+    ext_id: str = ""      # прежний ключ документа/строки; не официальный ID события
+    source_instance_id: str = ""  # actual unique proceeding header data-id
+    source_court: str = ""        # explicitly published proceeding court, no fallback
+    source_row_data_id: str = ""  # literal DOM data-id, never asserted to be an event ID
+    source_document_id: str = ""  # verified public PDF link belonging to this card
+    source_event_id: str = ""     # no confirmed event identity in ordinary markup yet
 
 
 @dataclass
@@ -328,6 +333,25 @@ def _doc_id(href: str) -> str:
     return m.group(1) if m else ""
 
 
+def _source_id(value):
+    """Conservative explicit source token; never derive identity from a label."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) else ""
+
+
+def source_document_id(href, card_id):
+    """Public document identity, not event or incoming-statement identity.
+
+    Use the same origin/route parser as the P0 PDF guard, and retain the
+    stricter witnessed UUID shape for typed ordinary-card provenance.
+    """
+    uuid = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    if not isinstance(card_id, str) or not re.fullmatch(uuid, card_id, re.I):
+        return ""
+    identity = _act_identity(href)
+    return (identity[1] if identity and identity[0] == card_id.lower()
+            and re.fullmatch(uuid, identity[1], re.I) else "")
+
+
 def _txt(el):
     return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip() if el is not None else ""
 
@@ -449,7 +473,8 @@ def parse_card(html: str, url: str) -> ArbCard:
             continue
         inst_el = item.select_one(".l-col strong")
         instance = _txt(inst_el)
-        court_ = _txt(item.select_one(".instantion-name")) or card.court
+        source_court = _txt(item.select_one(".instantion-name"))
+        court_ = source_court or card.court
         de = item.select_one(".b-reg-date")
         md = re.search(r"\d{2}\.\d{2}\.\d{4}", _txt(de))
         date = md.group(0) if md else ""
@@ -461,8 +486,10 @@ def parse_card(html: str, url: str) -> ArbCard:
         canonical = _card_doc_id(href, source_card_id)
         if href and not canonical:
             href = ""  # foreign/invalid PDF is not linked to this card
+        source_id = _source_id(item.get("data-id"))
         iid = item.get("data-id") or f"i{len(inst_by_id)}"
-        rec = {"id": iid, "instance": instance, "court": court_, "date": date, "result": result, "url": href,
+        rec = {"id": iid, "source_id": source_id, "source_court": source_court,
+               "instance": instance, "court": court_, "date": date, "result": result, "url": href,
                "next": ""}
         nxt = item.select_one(".b-instanceAdditional")
         if nxt:
@@ -491,6 +518,18 @@ def parse_card(html: str, url: str) -> ArbCard:
             if rec.get("act") is not None:
                 rec["act"].instance = rec["label"]
 
+    # Explicit proceeding source identity may be used only when unambiguous.
+    # A generated display iN is not an official ID. Duplicate header IDs
+    # cannot prove which court an event belongs to.
+    source_groups = {}
+    display_counts = {}
+    for rec in card.instances:
+        display_counts[rec["id"]] = display_counts.get(rec["id"], 0) + 1
+        if rec["source_id"]:
+            source_groups.setdefault(rec["source_id"], []).append(rec)
+    source_instances = {key: values[0] for key, values in source_groups.items()
+                        if len(values) == 1 and display_counts.get(key) == 1}
+
     # хронология (все страницы, если окно браузера их раскрыло); дубли страниц отбрасываются
     seen_ev = set()
     known_acts = {a.ext_id for a in card.acts}
@@ -515,6 +554,7 @@ def parse_card(html: str, url: str) -> ArbCard:
         href = link["href"] if link is not None and link.has_attr("href") else ""
         if href.startswith("/"):
             href = BASE + href
+        row_data_id = _source_id(it.get("data-id"))
         doc = it.get("data-id") or _doc_id(href)  # legacy chronology key remains local
         canonical = _card_doc_id(href, source_card_id)
         if href and not canonical:
@@ -524,8 +564,16 @@ def parse_card(html: str, url: str) -> ArbCard:
             continue
         seen_ev.add(key)
         rec = inst_by_id.get(iid)
+        source_rec = source_instances.get(_source_id(iid))
+        # Do not let a colliding display fallback masquerade as a source ID.
+        if source_rec is not rec:
+            source_rec = None
         ev = ArbEvent(date=date, kind=kind, text=text, who=who, instance=(rec or {}).get("label", ""),
-                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "")
+                      instance_id=iid, hearing_date=hd, hearing_time=ht, hearing_place=hp, url=href, ext_id=doc or "",
+                      source_instance_id=(source_rec or {}).get("source_id", ""),
+                      source_court=(source_rec or {}).get("source_court", ""),
+                      source_row_data_id=row_data_id,
+                      source_document_id=source_document_id(href, source_card_id))
         card.events.append(ev)
         if canonical and canonical not in known_acts:
             known_acts.add(canonical)
