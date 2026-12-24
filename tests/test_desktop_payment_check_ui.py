@@ -1,6 +1,8 @@
 """The desktop cabinet return requests one bounded check, not a payment."""
 import os
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,12 +16,21 @@ def app():
 
 
 def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch):
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import Qt, QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
     from courtmon import db as db_module, license as lic, ui_jobs
     from courtmon.ui_license import ActivationForm, QDesktopServices
 
     class DB:
         path = Path(":memory:")
+
+        def __init__(self):
+            # The real hard-lock predicate reads license_state even when a
+            # payment is still pending. A genuine empty synthetic cache is
+            # locked; do not mock away the predicate or suppress Qt errors.
+            self.conn = sqlite3.connect(":memory:")
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("CREATE TABLE license_state (id INTEGER PRIMARY KEY, blob TEXT)")
 
         def get_setting(self, key, default=""):
             return default
@@ -32,7 +43,7 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
         def close(self):
             closed.append(True)
 
-    opened, workers, checks, closed, unlocked = [], [], [], [], []
+    opened, workers, checks, closed, unlocked, locked = [], [], [], [], [], []
     blocked = [True]
     monkeypatch.setattr(lic, "COMMERCIAL_BUILD", True)
     monkeypatch.setattr(lic, "server_url", lambda _: "https://license.example.invalid")
@@ -52,7 +63,11 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
     monkeypatch.setattr(ui_jobs, "start", start)
     monkeypatch.setattr(lic, "desktop_payment_check", check)
 
-    form = ActivationForm(DB())
+    db = DB()
+    owner = SimpleNamespace(enforce_license_lock=lambda: locked.append(True))
+    # No unrelated real window participates; exercise the actual queued guard.
+    monkeypatch.setattr(QApplication, "topLevelWidgets", lambda: [owner])
+    form = ActivationForm(db)
     form.on_unlocked = lambda: unlocked.append(True)
     try:
         assert form.b_refresh.text() == "Проверить оплату и лицензию"
@@ -69,6 +84,8 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
         assert len(workers) == 1  # while in flight, no duplicate attempt
         workers[0]()
         app.processEvents()
+        app.processEvents()  # allow the zero-delay hard-lock guard to run
+        assert locked == [True]
         assert checks == [True] and closed == [True]
         assert "ещё не подтверждён" in form.result.text() and not unlocked
         assert form.b_refresh.isEnabled()
@@ -81,7 +98,10 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
         app.processEvents()
         assert "Платёж подтверждён сервером" in form.result.text()
         assert unlocked == [True] and len(closed) == 2
+        assert locked == [True]  # successful lease does not schedule another lock
     finally:
         form.close()
         form.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
+        db.conn.close()
