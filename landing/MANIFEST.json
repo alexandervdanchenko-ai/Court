@@ -1,5 +1,5 @@
 {
-  "status": "source-only; local HTTP/static acceptance passed; browser render pending",
+  "status": "source-only seller amendment; static HTTP acceptance only; public/visual/legal approval pending",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,9 +8,9 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 15268,
-      "sha256": "9e43e97ab2e234286b3108360476de53e151264fa4ffe2b0ece8c3c018b8ae3f",
-      "git_blob": "b8c39155b94a95bfbf8e408819bdc57bb0ccaf13"
+      "bytes": 16613,
+      "sha256": "f5a898f1bc649384e47c3a2a23a0b5039b4d7032558a5472b574b9fe9f5718e7",
+      "git_blob": "adac3a8956238ed8e564f7ef28913307bf97acb1"
     },
     "styles.css": {
       "bytes": 14654,
