@@ -16,7 +16,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from .staff_projection_mapping import require_mapping, MappingUnavailable
+from .staff_projection_mapping import require_mapping, require_main_only, MappingUnavailable
 
 MAX_REQUEST=4096
 MAX_RESPONSE=65536
@@ -269,6 +269,8 @@ class LicensingReadProjection:
                 if item is None or item[0]!=identity: _deny()
                 after=item[1];del self._cursors[req["cursor"]]
             if self._db.in_transaction or self._db.execute("PRAGMA query_only").fetchone()[0]!=1: _deny()
+            try:require_main_only(self._db)
+            except MappingUnavailable:_deny()
             busy=self._db.execute("PRAGMA busy_timeout").fetchone()[0]
             if type(busy) is not int or not 0<=busy<=int(TIMEOUT*1000): _deny()
             deadline=time.monotonic()+TIMEOUT
