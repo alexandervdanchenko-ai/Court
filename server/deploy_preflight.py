@@ -94,7 +94,7 @@ def assess(env: Mapping[str, str], *, platform: str, uid: int | None,
     # particular the legacy HMAC webhook could mutate a firm if configured;
     # leaving its secret absent is essential even with the fiscal gate.
     if any(v for k, v in env.items()
-           if k == "WEBHOOK_SECRET" or k.startswith(("YOOKASSA_", "ROBOKASSA_", "PAYMENT_"))):
+           if k == "WEBHOOK_SECRET" or k.startswith(("YOOKASSA_", "ROBOKASSA_", "TOCHKA_", "PAYMENT_"))):
         fail("PAYMENT_CREDENTIALS_FORBIDDEN")
     if any(v for k, v in env.items() if k.startswith("ACCOUNT_SMTP_")):
         fail("SMTP_FORBIDDEN")
