@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>CourtMonitor / Обзор владельца (учебный макет)</title>
+  <link rel="stylesheet" href="owner-preview.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">CourtMonitor<span>Кабинет владельца</span></div>
+    <div class="badge">Учебный макет</div>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="heading">
+      <div>
+        <p class="kicker">Обзор бизнеса</p>
+        <h1 id="heading">Подписки и развитие</h1>
+        <p class="lead">Только учебные данные. Это не статистика сервера, банка или пользователей.</p>
+      </div>
+      <dl class="period">
+        <div><dt>Период примера</dt><dd>Декабрь 2026, MSK</dd></div>
+        <div><dt>Снимок примера</dt><dd><time datetime="2026-12-25T12:00:00Z">25.12.2026, 15:00 MSK</time></dd></div>
+      </dl>
+    </section>
+    <section class="coverage" aria-label="Охват учебного снимка">
+      <strong>Частичный охват</strong>
+      <span>12 привязанных учебных аккаунтов. Число всех пользователей неизвестно.</span>
+    </section>
+    <section class="overview" aria-labelledby="overview-title">
+      <h2 id="overview-title">Состояние доступа</h2>
+      <div class="overview-grid">
+        <article class="card account-card">
+          <div class="card-heading"><h3>Привязанные аккаунты</h3><span class="tag">Учебный охват</span></div>
+          <div class="big">12 <span>аккаунтов</span></div>
+          <div class="segments" role="img" aria-label="Пробный срок 3, активный вне пробного 4, истекший срок 3, заблокирован 1, на сверке 1">
+            <span class="trial"></span><span class="nontrial"></span><span class="expired"></span><span class="blocked"></span><span class="review"></span>
+          </div>
+          <dl class="breakdown">
+            <div><dt><i class="swatch trial"></i>Пробный период</dt><dd data-metric="trial">3</dd></div>
+            <div><dt><i class="swatch nontrial"></i>Активный вне пробного</dt><dd data-metric="nontrial">4</dd></div>
+            <div><dt><i class="swatch expired"></i>Срок истёк</dt><dd data-metric="expired">3</dd></div>
+            <div><dt><i class="swatch blocked"></i>Заблокированы</dt><dd data-metric="blocked">1</dd></div>
+            <div><dt><i class="swatch review"></i>На сверке</dt><dd data-metric="review">1</dd></div>
+          </dl>
+          <p class="note">Активный доступ вне пробного периода не обязательно оплачен.</p>
+        </article>
+        <div class="stack">
+          <article class="card unknown">
+            <h3>Всего пользователей</h3>
+            <p class="missing" data-metric="total" data-state="unknown">Неизвестно</p>
+            <p class="note">Нет полного снимка всех аккаунтов.</p>
+          </article>
+          <article class="card unknown">
+            <h3>Активные оплаченные</h3>
+            <p class="missing" data-metric="paid" data-state="unknown">Не подтверждено</p>
+            <p class="note">Нужна сверка подтверждённых оплаченных периодов.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section class="business" aria-labelledby="business-title">
+      <div class="section-title"><h2 id="business-title">Поступления и продления</h2><span class="tag neutral">Данные не подтверждены</span></div>
+      <div class="business-grid">
+        <article class="card unknown">
+          <h3>Поступления за месяц</h3>
+          <p class="missing" data-metric="revenue" data-state="unknown">Не подтверждено</p>
+          <p class="note">Без сверенного платёжного журнала сумма неизвестна.</p>
+        </article>
+        <article class="card unknown">
+          <h3>Продления</h3>
+          <p class="missing" data-metric="renewals" data-state="unknown">Не подтверждено</p>
+          <p class="note">Подтверждённые операции, не число активных аккаунтов.</p>
+        </article>
+      </div>
+    </section>
+    <section class="scenario" aria-labelledby="scenario-title">
+      <div class="section-title">
+        <h2 id="scenario-title">Как выглядят метрики при сверке</h2>
+        <span class="tag">Отдельный учебный пример</span>
+      </div>
+      <p class="scenario-note">Ниже независимые вымышленные наборы для иллюстрации расчётов, не данные бизнеса.</p>
+      <div class="scenario-grid">
+        <article class="card cash">
+          <h3>Поступления после возвратов</h3>
+          <p class="big smaller" data-metric="fixture-net">15 500 <span>₽</span></p>
+          <dl class="breakdown finance">
+            <div><dt>8 учебных оплат</dt><dd>16 000 ₽</dd></div>
+            <div><dt>1 учебный возврат</dt><dd>500 ₽</dd></div>
+          </dl>
+          <p class="note"><strong data-metric="fixture-renewals">4 продления</strong> из 8 учебных операций; остальные 4 - первые оплаты.</p>
+          <p class="note">Не чистая прибыль и не бухгалтерская выручка.</p>
+        </article>
+        <article class="card conversion">
+          <h3>Конверсия пробного периода</h3>
+          <p class="big smaller" data-metric="fixture-conversion">40<span>%</span></p>
+          <div class="progress" role="img" aria-label="Четыре из десяти учебных зрелых регистраций">
+            <span class="conversion-fill"></span>
+          </div>
+          <p class="note">4 из 10 зрелых регистраций. 6 незрелых не входят в знаменатель.</p>
+          <p class="footnote">Реальная конверсия неизвестна.</p>
+        </article>
+        <article class="card health">
+          <h3>Доступность API лицензий</h3>
+          <p class="big smaller" data-metric="fixture-health">98,98<span>%</span></p>
+          <div class="progress" role="img" aria-label="Охват учебных проверок 98 процентов">
+            <span class="coverage-fill"></span>
+          </div>
+          <p class="note">97 успешных из 98 известных проверок; охват 98 из 100.</p>
+          <p class="footnote">2 неизвестны. Не гарантия SLA; реальное состояние не измерялось.</p>
+        </article>
+      </div>
+    </section>
+    <footer>
+      <p>Макет для обсуждения. Здесь нет регистрации, входа, оплаты или доступа к рабочим данным. Нулевое значение показывается только для полностью проверенного пустого окна.</p>
+    </footer>
+  </main>
+</body>
+</html>
