@@ -1,5 +1,4 @@
 """Окно «ИИ-помощник по делу»: анализ всех материалов дела и подготовка документов."""
-import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from . import ai, ai_tasks, casefiles, ai_policy as P
 from .db import Database
 from .monitor import case_folder, safe_name
 from .paths import db_path
+from .ui_jobs import AdmissionClosed, application_jobs
 
 
 class _Runner(QObject):
@@ -21,18 +21,24 @@ class _Runner(QObject):
 
     def run(self, cfg, messages, grant):
         def work():
+            tdb = Database(db_path())
             try:
-                tdb = Database(db_path())
-                try:
-                    with P.operation(tdb, cfg, grant):
-                        text, usage = ai.chat(cfg, messages)
-                finally:
-                    tdb.conn.close()
-                u = f"модель {cfg['model']}; токенов: запрос {usage.get('prompt_tokens', '?')}, ответ {usage.get('completion_tokens', '?')}" if usage else ""
-                self.done.emit(text, "", u)
-            except Exception as ex:  # noqa
-                self.done.emit("", str(ex), "")
-        threading.Thread(target=work, daemon=True).start()
+                # The exact prior case grant is revalidated by P.operation
+                # against current provider settings before sending materials.
+                with P.operation(tdb, cfg, grant):
+                    text, usage = ai.chat(cfg, messages)
+            finally:
+                tdb.conn.close()
+            u = f"модель {cfg['model']}; токенов: запрос {usage.get('prompt_tokens', '?')}, ответ {usage.get('completion_tokens', '?')}" if usage else ""
+            return text, u
+
+        def done(result, error):
+            if error is not None:
+                self.done.emit("", str(error) or type(error).__name__, "")
+            else:
+                self.done.emit(result[0], "", result[1])
+
+        return application_jobs().start(work, on_done=done, name="case-ai-dialog")
 
 
 class AIDialog(QDialog):
@@ -157,6 +163,14 @@ class AIDialog(QDialog):
         return "\n".join(rows) if rows else "не заполнены (оставь места в квадратных скобках)"
 
     def run(self):
+        if not self.go.isEnabled():
+            return
+        try:
+            if not application_jobs().accepting():
+                raise AdmissionClosed("GUI admission closed")
+        except AdmissionClosed:
+            self.info.setText("Новый запрос сейчас недоступен. Материалы не отправлены.")
+            return
         task = self.task_text.toPlainText().strip()
         if not task:
             QMessageBox.information(self, "Задача", "Опишите задачу."); return
@@ -171,6 +185,14 @@ class AIDialog(QDialog):
         if not P.destination(cfg)[1] and QMessageBox.question(self, "Передача данных", notice,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
+        # The confirmation dialog can run a nested GUI loop. Recheck the
+        # gate before even collecting the same locally selected materials.
+        try:
+            if not application_jobs().accepting():
+                raise AdmissionClosed("GUI admission closed")
+        except AdmissionClosed:
+            self.info.setText("Новый запрос сейчас недоступен. Материалы не отправлены.")
+            return
         db = Database(db_path())
         try:
             context, used, cut = casefiles.build_context(db, self.c, files, cfg["context"])
@@ -180,9 +202,16 @@ class AIDialog(QDialog):
                 f"СВЕДЕНИЯ О ПРЕДСТАВИТЕЛЕ (для реквизитов документа):\n{self._rep()}\n\n"
                 f"СЕГОДНЯШНЯЯ ДАТА: {datetime.now():%d.%m.%Y}\n\nМАТЕРИАЛЫ ДЕЛА:\n{context}")
         self.go.setEnabled(False)
-        self.info.setText(f"Отправлено материалов: {len(used)} (≈{len(context) // 1000} тыс. знаков)"
+        self.info.setText(f"Подготовлено материалов: {len(used)} (≈{len(context) // 1000} тыс. знаков)"
                           + (f"; не вошли из-за ограничения объёма: {len(cut)}" if cut else "") + ". Ожидание ответа…")
-        self.runner.run(cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}], grant)
+        try:
+            self.runner.run(cfg, [{"role": "system", "content": ai_tasks.SYSTEM}, {"role": "user", "content": user}], grant)
+        except AdmissionClosed:
+            self.go.setEnabled(True)
+            self.info.setText("Новый запрос сейчас недоступен. Материалы не отправлены.")
+        except RuntimeError:
+            self.go.setEnabled(True)
+            self.info.setText("Запуск запроса не подтверждён. Результат неизвестен.")
 
     def _done(self, text, err, usage):
         self.go.setEnabled(True)

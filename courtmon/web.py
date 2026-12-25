@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import wraps
 from datetime import datetime, timedelta
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -98,6 +99,122 @@ def token(db):
     _test_scope.deny_unverified_external_operation()
     pw = cfg(db)["password"]
     return hmac.new(secret(db).encode(), ("v1:" + pw).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+# ====================================================================== ownership of admitted Web work
+class _WebAdmission:
+    """Reversible admission only; it is NOT a server or tunnel shutdown.
+
+    An owner is reserved before a worker can run, including idle/keep-alive
+    connections. Already admitted work may delegate to a child; unrelated new
+    work cannot enter after freeze. Unknown legacy ownership stays a blocker.
+    """
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        self._epoch = None
+        self._owners = {}
+        self._unknown = set()
+
+    def reserve(self, kind, inherit=False):
+        with self._lock:
+            parent = getattr(self._local, "owner", None)
+            if self._epoch is not None and not (inherit and parent in self._owners):
+                return None
+            ticket = object()
+            self._owners[ticket] = kind
+            return ticket
+
+    def _release(self, ticket):
+        with self._lock:
+            self._owners.pop(ticket, None)
+
+    def unknown(self, reason):
+        with self._lock:
+            self._unknown.add(reason)
+
+    def _run(self, ticket, work):
+        previous = getattr(self._local, "owner", None)
+        self._local.owner = ticket
+        try:
+            return work()
+        finally:
+            self._local.owner = previous
+            self._release(ticket)
+
+    def start_thread(self, kind, work, name, inherit=True):
+        ticket = self.reserve(kind, inherit=inherit)
+        if ticket is None:
+            return False
+        try:
+            thread = threading.Thread(target=lambda: self._run(ticket, work),
+                                      daemon=True, name=name)
+        except BaseException:
+            self._release(ticket)  # constructor failed, no thread was started
+            raise
+        try:
+            thread.start()
+        except BaseException:
+            # A failed start must not certify that the target never ran.
+            self.unknown("thread-start")
+            raise
+        return True
+
+    def freeze(self):
+        with self._lock:
+            if self._epoch is not None:
+                return None
+            self._epoch = object()
+            return self._epoch
+
+    def drained(self, epoch):
+        with self._lock:
+            return (epoch is not None and self._epoch is epoch
+                    and not self._owners and not self._unknown)
+
+    def cancel(self, epoch):
+        with self._lock:
+            if epoch is None or self._epoch is not epoch:
+                return False
+            self._epoch = None
+            return True
+
+    def closing(self):
+        with self._lock:
+            return self._epoch is not None
+
+
+def _web_control(admission, refusal=None):
+    """Own synchronous control operations and allow nested admitted work."""
+    def decorate(fn):
+        @wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            _test_scope.deny_unverified_external_operation()
+            gate = admission(self)
+            ticket = gate.reserve(fn.__name__, inherit=True)
+            if ticket is None:
+                if refusal is False:
+                    return False
+                raise RuntimeError("Веб-версия приостановлена для завершения программы")
+            return gate._run(ticket, lambda: fn(self, *args, **kwargs))
+        return wrapper
+    return decorate
+
+
+class _OwnedHTTPServer(ThreadingHTTPServer):
+    """Own the whole connection, before any request-body/auth/DB handling."""
+    def __init__(self, address, handler, admission):
+        self._admission = admission
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        # The listener itself is an owner, not authority to admit fresh clients
+        # while frozen. No handler or DB access occurs on refusal.
+        started = self._admission.start_thread(
+            "connection", lambda: self.process_request_thread(request, client_address),
+            "Веб-версия: запрос", inherit=False)
+        if not started:
+            self.shutdown_request(request)
 
 
 # ====================================================================== туннель
@@ -207,10 +324,14 @@ class Tunnel:
         tmp.replace(path)
         return path
 
+    @_web_control(lambda self: self.server._admission)
     def start(self):
         _test_scope.deny_unverified_external_operation()
         if self._thread is not None and self._thread.is_alive():
             return
+        # Legacy tunnel discovery/adoption, Popen and watchdog have no proven
+        # retirement/transfer protocol. Do not infer completion from stop().
+        self.server._admission.unknown("legacy-tunnel")
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True, name="Веб-версия: туннель")
         self._thread.start()
@@ -330,6 +451,7 @@ class Tunnel:
             if self._stop.wait(WATCH_EVERY):
                 return
 
+    @_web_control(lambda self: self.server._admission)
     def stop(self, keep=False):
         """keep — оставить cloudflared работать (передача работы новой копии программы при обновлении)."""
         _test_scope.deny_unverified_external_operation()
@@ -434,12 +556,35 @@ class WebServer:
         self.httpd = None
         self.port = 0
         self.error = ""
+        self._admission = _WebAdmission()
         self.tunnel = Tunnel(self)
         self._fails = []
         self._lock = threading.Lock()
         self._gen = 0
 
     # ---------------------------------------------------------------- управление
+    def begin_web_exit_admission(self):
+        """Freeze only admissions; leave existing work and listener untouched."""
+        return self._admission.freeze()
+
+    def web_exit_admission_drained(self, epoch):
+        """Scoped proof, not global shutdown; active/unknown listener blocks."""
+        if not self._admission.drained(epoch):
+            return False
+        # With an exact frozen epoch and no owners, no new tracked operation
+        # can mutate lifecycle state. Unresolved old references fail closed.
+        with self._lock:
+            if self.httpd is not None:
+                return False
+        if (self.tunnel.proc is not None or self.tunnel.pid
+                or self.tunnel._thread is not None or self.tunnel._watch is not None):
+            return False
+        return self._admission.drained(epoch)
+
+    def cancel_web_exit_admission(self, epoch):
+        return self._admission.cancel(epoch)
+
+    @_web_control(lambda self: self._admission)
     def status(self):
         _test_scope.deny_unverified_external_operation()
         stable = ""
@@ -451,6 +596,7 @@ class WebServer:
                 "local": f"http://localhost:{self.port}" if self.httpd is not None else "",
                 "url": self.tunnel.url, "stable": stable, "error": self.error or self.tunnel.error}
 
+    @_web_control(lambda self: self._admission)
     def apply(self, db=None):
         """Запустить, перезапустить или остановить веб-версию по текущим настройкам."""
         _test_scope.deny_unverified_external_operation()
@@ -466,6 +612,7 @@ class WebServer:
             self.error = "не задан пароль для входа"
         return self.status()
 
+    @_web_control(lambda self: self._admission)
     def start(self, c):
         """Запуск в фоне. Пока порт занят (например, новая копия программы запущена, а прежняя ещё работает),
         попытки повторяются каждые 5 секунд."""
@@ -481,7 +628,7 @@ class WebServer:
                 if gen != self._gen:
                     return
                 try:
-                    httpd = ThreadingHTTPServer((host, self.port), _handler(self))
+                    httpd = _OwnedHTTPServer((host, self.port), _handler(self), self._admission)
                     httpd.daemon_threads = True
                 except OSError as ex:
                     self.error = f"порт {self.port} занят ({ex.strerror or ex}); повтор через 5 с"
@@ -499,8 +646,10 @@ class WebServer:
                 finally:
                     httpd.server_close()
                 return
-        threading.Thread(target=work, daemon=True, name="Веб-версия").start()
+        if not self._admission.start_thread("listener", work, "Веб-версия"):
+            raise RuntimeError("Веб-версия приостановлена для завершения программы")
 
+    @_web_control(lambda self: self._admission)
     def stop(self, keep_tunnel=False):
         _test_scope.deny_unverified_external_operation()
         with self._lock:
@@ -603,6 +752,7 @@ class WebServer:
                 except Exception:  # noqa
                     pass
 
+    @_web_control(lambda self: self._admission)
     def retarget(self):
         """Повторно направить постоянный адрес на текущий туннель (после настройки или сбоя обновления)."""
         _test_scope.deny_unverified_external_operation()
@@ -636,6 +786,7 @@ class WebServer:
         return bool(tok) and bool(cfg(db)["password"]) and hmac.compare_digest(tok, token(db))
 
     # ---------------------------------------------------------------- проверка дел
+    @_web_control(lambda self: self._admission, refusal=False)
     def run_check(self, ids, source="веб-версия"):
         """Запуск проверки через службу программы (в основном потоке); без службы — в фоне здесь."""
         _test_scope.deny_unverified_external_operation()
@@ -643,6 +794,11 @@ class WebServer:
         if svc is not None and hasattr(svc, "web_check"):
             if self.check_running():
                 return False
+            # Existing Qt Signal(list,str) has no owner ticket or acceptance
+            # acknowledgement. Retain a bounded unresolved marker before emit,
+            # even if emit raises; the next integrated Service handoff must
+            # provide proof instead of silently clearing this marker.
+            self._admission.unknown("legacy-service-check")
             svc.web_check.emit(list(ids), source)
             return True
 
@@ -652,8 +808,7 @@ class WebServer:
                 botmod.run_checks(ids, workers=3)
             except Exception as ex:  # noqa
                 log(f"проверка: {ex}")
-        threading.Thread(target=work, daemon=True, name="Веб-версия: проверка").start()
-        return True
+        return self._admission.start_thread("check", work, "Веб-версия: проверка")
 
     def check_running(self):
         """Идёт проверка дел или разбор её результатов (папки дел, «Входящие», индекс): новая проверка сейчас не
@@ -667,6 +822,8 @@ class WebServer:
     def check_refusal(self):
         """Почему проверка не запущена - текст службы (Service.check_refusal_text) или прежний."""
         _test_scope.deny_unverified_external_operation()
+        if self._admission.closing():
+            return "Веб-версия приостановлена для завершения программы"
         fn = getattr(self.svc, "check_refusal_text", None)
         if callable(fn):
             try:
@@ -1260,7 +1417,8 @@ def a_add_case(server, db, a):
         except Exception as ex:  # noqa
             log(f"добавление дела: {ex}")
             d.add_change(None, f"{ACTOR}: не удалось добавить дело по ссылке {url}: {ex}", "Ошибка")
-    threading.Thread(target=work, daemon=True, name="Веб-версия: добавление дела").start()
+    if not server._admission.start_thread("add-case", work, "Веб-версия: добавление дела"):
+        raise ValueError("Веб-версия приостановлена для завершения программы")
     return {"ok": True, "note": "Дело добавляется: сведения загружаются с сайта суда. Результат — в журнале изменений."}
 
 
