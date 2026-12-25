@@ -92,7 +92,7 @@ def _analyze_acts(db, c, card, session, port):
             _recheck_kad_case(db, c)
             if roots is None:
                 roots = _act_case_roots(db, current, IB)
-            if known and _arb_saved(db, cid, act.ext_id, roots):
+            if known and _arb_saved(db, cid, act.ext_id, roots, identity):
                 continue
             if folder is None:
                 approved = _case_path(IB.acts_dir(db, current), roots, directory=True)
@@ -104,7 +104,8 @@ def _analyze_acts(db, c, card, session, port):
             # Do not publish a path string before the actual complete PDF and
             # its approved location are verified.
             path = _case_path(result, roots)
-            if path is None or path.parent != folder or not kad._complete_act_pdf(path):
+            from .kad_receipts import verified
+            if path is None or path.parent != folder or not verified(path, identity, max_size=kad.ACT_MAX):
                 raise OSError("скачанный PDF не подтверждён в папке актов")
             spath = str(path)
             if known:
@@ -175,11 +176,13 @@ def _case_path(value, roots, *, directory=False):
     return None
 
 
-def _arb_saved(db, cid, ext_id, roots):
+def _arb_saved(db, cid, ext_id, roots, identity=None):
     r = db.conn.execute("SELECT saved_path FROM arb_acts WHERE case_id = ? AND ext_id = ?", (cid, ext_id)).fetchone()
-    # Do not read every existing PDF again on each background pass. A
-    # previously registered path must still name a regular file in this case.
-    return bool(r and _case_path(r["saved_path"], roots) is not None)
+    path = _case_path(r["saved_path"], roots) if r else None
+    if path is None or not identity:
+        return False
+    from .kad_receipts import verified
+    return verified(path, identity, max_size=kad.ACT_MAX)
 
 
 def _event_of(ev: kad.ArbEvent):

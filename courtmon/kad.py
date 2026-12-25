@@ -766,20 +766,26 @@ def _complete_act_pdf(path):
         return f.read().rstrip(bytes((0, 9, 10, 12, 13, 32))).endswith(b"%%EOF")
 
 
-def _cached_act_or_free(dest):
-    """Готовый PDF того же акта можно использовать без повторного запроса.
-    Чужой/неполный файл или ссылка остаются нетронутыми, выбирается свободное имя.
-    """
+def _cached_act_or_free(dest, identity=None):
+    """Reuse only an exact verified receipt; preserve all other files."""
     from pathlib import Path
+    from .kad_receipts import verified, receipt_path
     dest = Path(dest)
+    free = None
+    # Look through every bounded suffix even if an earlier name became free.
     for i in range(1, 100):
         candidate = dest if i == 1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
-        if candidate.is_symlink():
+        receipt = receipt_path(candidate)
+        if candidate.is_symlink() or receipt.is_symlink():
             continue
-        if not candidate.exists():
-            return None, candidate
-        if candidate.is_file() and _complete_act_pdf(candidate):
+        if not candidate.exists() and not receipt.exists():
+            if free is None:
+                free = candidate
+            continue
+        if identity and verified(candidate, identity, max_size=ACT_MAX):
             return candidate, candidate
+    if free is not None:
+        return None, free
     raise OSError("Не найдено свободное имя судебного акта")
 
 
@@ -787,10 +793,12 @@ def _publish_new_pdf(tmp, dest):
     """Publish a verified transfer without overwriting an existing file."""
     import os
     from . import mosgorsud as MG
+    from .kad_receipts import receipt_path
     MG._set_attrs(tmp, MG._FILE_ATTRIBUTE_NORMAL)
     for i in range(1, 100):
         target = dest if i == 1 else dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
-        if target.exists() or target.is_symlink():
+        receipt = receipt_path(target)
+        if target.exists() or target.is_symlink() or receipt.exists() or receipt.is_symlink():
             continue
         try:
             if os.name == "nt":
@@ -819,7 +827,7 @@ def download_act(session, act: "ArbAct", folder, port=None):
     folder = Path(folder)
     dest = act_destination(folder, act)
     folder.mkdir(parents=True, exist_ok=True)
-    cached, dest = _cached_act_or_free(dest)
+    cached, dest = _cached_act_or_free(dest, identity)
     if cached is not None:
         return cached
     path = None
@@ -848,6 +856,9 @@ def download_act(session, act: "ArbAct", folder, port=None):
         if why == "html":
             why = "КАД вернул страницу вместо PDF; пройдите проверку браузера самостоятельно."
         raise KadError(f"не удалось скачать акт «{act.name}» ({why})")
+    from .kad_receipts import verified
+    if not verified(path, identity, max_size=ACT_MAX):
+        raise OSError("Не подтверждены контрольные данные сохранённого акта КАД")
     mark_downloaded(path, act.url)
     return path
 
@@ -894,7 +905,9 @@ def _fetch_pdf_to(tab, url, dest, viewer=None):
     import binascii
     import json
     import secrets
+    import hashlib
     from . import mosgorsud as MG
+    from .kad_receipts import write_verified
     identity = _act_identity(url)
     if not identity:
         return None, "недопустимый адрес акта КАД"
@@ -927,6 +940,7 @@ def _fetch_pdf_to(tab, url, dest, viewer=None):
             return None, "неверный размер файла"
         f, tmp = MG.tmp_beside(dest)
         done = 0
+        digest = hashlib.sha256()
         try:
             with f:
                 while done < size:
@@ -940,6 +954,7 @@ def _fetch_pdf_to(tab, url, dest, viewer=None):
                     if len(chunk) != min(ACT_CHUNK, size-done):
                         break
                     f.write(chunk)
+                    digest.update(chunk)
                     done += len(chunk)
             if done != size:
                 MG._unlink(tmp)
@@ -947,7 +962,12 @@ def _fetch_pdf_to(tab, url, dest, viewer=None):
             if not _complete_act_pdf(tmp):
                 MG._unlink(tmp)
                 return None, "PDF не завершён или имеет неверную рамку"
-            return _publish_new_pdf(tmp, dest), ""
+            path = _publish_new_pdf(tmp, dest)
+            # The digest is computed from transferred bytes, not a local PDF
+            # discovered at a predictable filename. Receipt failure preserves
+            # the already published file but prevents its association.
+            write_verified(path, identity, size, digest.hexdigest(), max_size=ACT_MAX)
+            return path, ""
         except BaseException:
             MG._unlink(tmp)
             raise
