@@ -21,14 +21,14 @@ function historical() {
  return {order_id:QID,mode:"manual",state:"pending",amount:"2000.00",currency:"RUB",period_days:30,
    created_at:"2027-01-01",local_confirmation:reference("historical-order",QID,"2000.00")};
 }
-function harness({profile={...base},orders=[],confirm=true,issue={...quote},failFirst=false,wrongRef=false}={}) {
+function harness({profile={...base},orders=[],confirm=true,issue={...quote},failFirst=false,wrongRef=false,loseAfterCommit=false}={}) {
  const elements=new Map(),posts=[],confirms=[],locations=[];
  function make(){return {textContent:"",disabled:false,checked:false,dataset:{},handlers:{},children:[],
    addEventListener(name,fn){this.handlers[name]=fn;},replaceChildren(){this.children=[];},
    append(row){this.children.push(row);},querySelector(){return make();}};}
  function get(id){if(!elements.has(id))elements.set(id,make());return elements.get(id);}
  function ok(data){return {ok:true,json:async()=>data};}
- let failures=failFirst?1:0;
+ let failures=failFirst?1:0, lost=loseAfterCommit?1:0;
  const ctx={document:{getElementById:get,querySelector:()=>({content:"synthetic-csrf"}),createElement:make},
   fetch:async(url,init)=>{
    assert.ok(url.startsWith("/api/account/"),"only fixture routes");
@@ -41,6 +41,7 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
      const ref=reference("synthetic-order",body.order_id,wrongRef?"999.00":"2500.37");
      orders=[{order_id:body.order_id,mode:"manual",state:"pending",amount:"2500.37",currency:"RUB",period_days:30,
       created_at:"2027-01-15",retry_available:false,local_confirmation:ref}];
+     if(lost-->0)throw new Error("synthetic transport loss after canonical commit");
      return ok({state:"synthetic-order",can_pay:false,amount:"2500.37",currency:"RUB",period_days:30,local_confirmation:ref});
     }
     throw new Error("canonical payment POST prohibited");
@@ -48,10 +49,10 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
    const responses={"/api/account/me":profile,"/api/account/orders":{orders},"/api/account/support/reports":{reports:[]}};
    assert.ok(Object.hasOwn(responses,url));return ok(responses[url]);
   },
-  location:{assign:v=>locations.push(v),replace:v=>locations.push(v)},
+  location:{assign:v=>locations.push(v),replace:v=>locations.push(v),search:"?status=APPROVED"},
   window:{confirm:s=>{confirms.push(s);return confirm;}}, URL,Date,crypto:{randomUUID:()=>OID}};
  vm.createContext(ctx);vm.runInContext(code,ctx);
- return {get,posts,confirms,locations,settle:()=>new Promise(resolve=>setImmediate(resolve))};
+ return {get,posts,confirms,locations,orders:()=>orders,update:(p,o)=>{profile=p;orders=o;},settle:()=>new Promise(resolve=>setImmediate(resolve))};
 }
 (async()=>{
  let h=harness();await h.settle();
@@ -61,9 +62,11 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  assert.equal(h.posts[1].csrf,"synthetic-csrf");assert.equal(h.posts[1].body.confirmed,true);
  assert.deepEqual(h.posts[1].body.acknowledgement,{quote_id:QID,version:2,amount_minor:250037,currency:"RUB",period_days:30,effective_at:effective});
  assert.match(h.confirms[0],/2500\.37 ₽ \/ 30 дней.*версия 2.*2027-01-15T00:00:00Z.*UTC/);
- assert.equal(h.get("pay").disabled,true);assert.match(h.get("payment-note").textContent,/Реальная оплата и QR недоступны/);
+ assert.equal(h.get("pay").disabled,false);assert.match(h.get("payment-note").textContent,/Реальная оплата и QR недоступны/);
+ assert.match(h.get("trial").textContent,/7 дней бесплатно, без карты и автосписаний/);
+ assert.equal(h.get("save-method").disabled,true);assert.equal(h.get("renew").hidden,true);
  assert.match(h.get("orders").children[0].textContent,/Тестовый заказ \(без оплаты\)/);
- assert.deepEqual(h.locations,[]);
+ assert.deepEqual(h.locations,["/account/tariff-preview/order/"+OID]);
 
  h=harness({confirm:false});await h.settle();await h.get("pay").handlers.click();
  assert.equal(h.posts.length,1);assert.equal(h.posts[0].url,"/api/account/tariff-preview/quote");
@@ -87,5 +90,30 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  h=harness({profile:{...base,synthetic_checkout_available:false,synthetic_local_preview_available:false}});
  await h.settle();assert.equal(h.get("pay").disabled,true);await h.get("pay").handlers.click();
  assert.equal(h.posts.length,0);
- console.log("7 synthetic browser cabinet scenarios passed");
+ // Lost response *after* commit, recovered after process/page crash; no
+ // second quote or accept and no redirect/query claim of payment.
+ h=harness({loseAfterCommit:true});await h.settle();await h.get("pay").handlers.click();
+ const recovered=h.orders();assert.equal(recovered.length,1);
+ h=harness({orders:recovered});await h.settle();
+ assert.match(h.get("orders").children[0].textContent,/Тестовый заказ \(без оплаты\)/);
+ await h.get("pay").handlers.click();assert.deepEqual(h.posts.map(x=>x.url),["/api/account/tariff-preview/local-order"]);
+ assert.deepEqual(h.locations,["/account/tariff-preview/order/"+OID]);
+ await h.get("reconcile").handlers.click();assert.match(h.get("message").textContent,/ожидает подтверждения/);
+ assert.equal(h.posts.length,1);
+ // UI settlement/cancel/review projections are mocked authenticated server
+ // results. The actual synthetic DB intentionally cannot settle these orders.
+ // Do not infer entitlement from a credited order alone or return query.
+ for(const state of ["credited","canceled","refunded"]){
+   h=harness({orders:recovered,profile:{...base,active:false,paid_until:null}});await h.settle();
+   h.update({...base,active:false,paid_until:null},[{...recovered[0],state,local_confirmation:null}]);
+   await h.get("reconcile").handlers.click();
+   assert.equal(h.get("status").textContent,"Неактивна");
+   assert.match(h.get("orders").children[0].textContent,new RegExp({credited:"Зачислен",canceled:"Отменён",refunded:"Возврат"}[state]));
+   assert.equal(h.posts.length,0);
+ }
+ h=harness({orders:recovered,profile:{...base,active:false,paid_until:null}});await h.settle();
+ h.update({...base,active:true},[{...recovered[0],state:"credited",local_confirmation:null}]);
+ await h.get("reconcile").handlers.click();assert.equal(h.get("status").textContent,"Активна");
+ assert.equal(h.posts.length,0);assert.deepEqual(h.locations,[]);
+ console.log("12 synthetic browser cabinet scenarios passed");
 })().catch(err=>{console.error(err);process.exitCode=1;});

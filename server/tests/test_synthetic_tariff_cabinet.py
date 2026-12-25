@@ -94,6 +94,40 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(snapshot(self.st.conn,oid)["amount_minor"],250037)
         self.assertIsNone(self.st.payment_order(oid)["credited_until"])
 
+    def test_readonly_checkout_page_recovery_and_forged_return(self):
+        self.publish();q=self.quote();oid=str(uuid.uuid4())
+        self.assertEqual(self.accept(q,oid).status_code,200)
+        path="/account/tariff-preview/order/"+oid
+        before=dict(self.st.payment_order(oid))
+        for suffix in ("", "?status=APPROVED&amount=0&redirect=https://untrusted.invalid", "?status=canceled"):
+            response=self.c.get(path+suffix,base_url=ORIGIN)
+            self.assertEqual(response.status_code,200)
+            self.assertIn("Тестовая страница СБП",response.text)
+            self.assertIn("2500.37",response.text)
+            self.assertIn("Возврат в кабинет не подтверждает платёж",response.text)
+            self.assertNotIn("untrusted.invalid",response.text)
+            self.assertEqual(response.headers["Cache-Control"],"no-store")
+            self.assertIn("form-action 'none'",response.headers["Content-Security-Policy"])
+            self.assertEqual(dict(self.st.payment_order(oid)),before)
+        self.assertEqual(self.c.post(path,base_url=ORIGIN,headers=self.h,json={"status":"approved"}).status_code,405)
+        another,_,_=self.account("other@example.invalid")
+        self.assertEqual(another.get(path,base_url=ORIGIN).status_code,404)
+        self.assertEqual(self.app.test_client().get(path,base_url=ORIGIN).status_code,404)
+        self.assertEqual(self.c.get(path,base_url=ORIGIN,headers={"Authorization":"Bearer fake"}).status_code,404)
+        self.assertEqual(self.c.get("/account/tariff-preview/order/invalid",base_url=ORIGIN).status_code,404)
+        # New browser session for the same owner recovers the original immutable
+        # order through order history even after a crash and loss of old CSRF.
+        recovered=self.app.test_client()
+        self.assertEqual(recovered.post("/api/account/browser/login",base_url=ORIGIN,
+            headers={"Origin":ORIGIN},json={"email":"a@example.invalid","password":"synthetic-only-password"}).status_code,200)
+        self.assertEqual(recovered.get(path,base_url=ORIGIN).status_code,200)
+        history=recovered.get("/api/account/orders",base_url=ORIGIN).json["orders"]
+        self.assertEqual([o["order_id"] for o in history],[oid])
+        self.assertEqual(history[0]["state"],"pending")
+        self.assertEqual(dict(self.st.payment_order(oid)),before)
+        with patch.dict(os.environ,{"PAYMENT_VERSIONED_CHECKOUT_CONSENT_SYNTHETIC":"0"}):
+            self.assertEqual(recovered.get(path,base_url=ORIGIN).status_code,404)
+
     def test_csrf_origin_bearer_other_account_and_nonfixture_denied(self):
         self.publish()
         self.assertEqual(self.req("quote",{},headers={"Origin":ORIGIN}).status_code,403)
@@ -160,6 +194,7 @@ class BridgeTests(unittest.TestCase):
             self.addCleanup(normal.config["STORE"].close_current)
             self.assertFalse(normal.config["SYNTHETIC_TARIFF_CABINET_REGISTERED"])
             self.assertEqual(normal.test_client().post("/api/account/tariff-preview/quote",json={}).status_code,404)
+            self.assertEqual(normal.test_client().get("/account/tariff-preview/order/"+str(uuid.uuid4())).status_code,404)
             self.assertIs(normal.config["YOOKASSA_CREATE"],self.provider)
 
     def test_nonfixture_origin_or_provider_credentials_refused(self):
