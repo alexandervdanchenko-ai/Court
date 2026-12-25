@@ -9,6 +9,7 @@
 import json
 import re
 import uuid
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 
@@ -23,8 +24,18 @@ PAST_DAYS = 14          # прошедшие заседания остаются
 
 # ---------- события ----------
 def _esc(s):
-    return (str(s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "")
-            .replace("\n", "\\n"))
+    text = str(s or "").replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+def _ics_url(value):
+    """URI property: preserve valid address bytes, omit raw line/control chars."""
+    if not isinstance(value, str) or not value:
+        return ""
+    if any(ch.isspace() or unicodedata.category(ch) in {"Cc", "Cf", "Cs"} for ch in value):
+        return ""
+    # Do not apply TEXT escaping or percent-decode a URI.
+    return value
 
 
 def _fold(line):
@@ -43,7 +54,11 @@ def _fold(line):
 
 
 def _utc(dt):
-    return dt.replace(tzinfo=MSK).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # Existing court dates are naive Moscow civil time. Aware instants
+    # already carry their intended offset or IANA-zone fold.
+    if dt.utcoffset() is None:
+        dt = dt.replace(tzinfo=MSK)
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 TALK_RE = re.compile(r"беседа|собеседовани|подготовка дела|подготовка к судебному разбирательству", re.I)
@@ -293,7 +308,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
                 desc.append(f"Сведения суда: {result}")
             elif not public_feed and not internal and result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
                 desc.append(f"Результат: {result}")
-            url=_public_case_url(c["url"]) if public_feed else c["url"] or ""
+            url=_public_case_url(c["url"]) if public_feed else _ics_url(c["url"])
             if url:
                 desc.append(url)
             side=html.unescape(who).split(": ",1)[-1].strip()
@@ -365,15 +380,16 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         c = db.case(r["case_id"])
         num = ((c["number"] if c else "") or "дело").split("~")[0].strip()
         who = re.sub(r"<[^>]+>", "", defn(c)) if c else ""
+        url = _ics_url(c["url"] if c else "")
         item = {
             "uid": f"deadline-{r['id']}@courtmonitor",
             "summary": f"⚠ Срок: {r['title']} — {num}",
             "all_day": due,
             "location": court_short(r["court_name"] or ""),
             "description": "\n".join(x for x in (html.unescape(who), f"Основание: {r['basis']}" if r["basis"] else "",
-                                                 r["note"] or "", c["url"] if c and c["url"] else "") if x),
+                                                 r["note"] or "", url) if x),
             # за 3 дня и накануне, в 9:00
-            "alarms": ["-P2DT15H", "-PT15H"], "url": (c["url"] if c else "") or "",
+            "alarms": ["-P2DT15H", "-PT15H"], "url": url,
         }
         if internal:
             item.update(kind="deadline",case_ref=str(r["case_id"]) if c else None,
@@ -397,9 +413,9 @@ def vevent(e, stamp=None):
         lines.append(f"LOCATION:{_esc(e['location'])}")
     if e.get("description"):
         lines.append(f"DESCRIPTION:{_esc(e['description'])}")
-    url=e.get("url")
-    # Raw URI property must not inject additional iCalendar lines.
-    if isinstance(url,str) and url.startswith(("https://","http://")) and not any(ord(ch)<32 for ch in url):
+    url=_ics_url(e.get("url"))
+    # Retain this edition's existing HTTP(S) scheme gate as well.
+    if url.startswith(("https://","http://")):
         lines.append(f"URL:{url}")
     for trig in e.get("alarms", []):
         lines += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_esc(e['summary'])}", f"TRIGGER:{trig}", "END:VALARM"]
@@ -576,8 +592,9 @@ def _public_case_url(url):
     # Only public court origins: never publish local/GAS authenticated links or
     # credentials contained in URL userinfo, fragments or unknown query fields.
     from urllib.parse import urlsplit, parse_qsl
+    url = _ics_url(url)
     try:
-        p=urlsplit(url or "")
+        p=urlsplit(url)
         host=p.hostname or ""
         if p.scheme not in ("http","https") or p.username or p.password or p.fragment or p.port:
             return ""
