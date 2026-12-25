@@ -176,6 +176,9 @@ def _open_connection(path, existing_identity=None):
 
 
 def connect(path, existing_identity=None):
+    from .provider_order_provenance import enabled as provider_journal_enabled
+    if existing_identity is not None and provider_journal_enabled():
+        raise RuntimeError("Synthetic provider journal cannot use production database")
     conn = _open_connection(path, existing_identity)
     conn.executescript(SCHEMA)
     # Serialize read/check/ALTER across startup workers.
@@ -212,6 +215,8 @@ def connect(path, existing_identity=None):
     from .versioned_tariff import install_schema
     try:
         install_schema(conn)
+        from .provider_order_provenance import install_schema as install_provider_journal
+        install_provider_journal(conn)
     except BaseException:
         conn.rollback()
         conn.close()
@@ -753,6 +758,9 @@ class Storage:
             moment = now or _utcnow()
             from .versioned_tariff import verify_existing_selection, bind_new_selection
             previous = self.payment_order(order_id)
+            from .provider_order_provenance import is_fixture_firm, is_bound
+            if is_fixture_firm(self.conn, firm_id) or (previous and is_bound(self.conn, order_id)):
+                raise ValueError("Synthetic provider order is not a legacy checkout")
             if previous:
                 verify_existing_selection(self.conn, order_id, tariff_selection)
             if personal_limit and not previous:
@@ -853,6 +861,9 @@ class Storage:
                 raise ValueError("Заказ ЮKassa не найден в данном магазине.")
             if not isinstance(payment, dict):
                 raise ValueError("Некорректный ответ платёжного сервиса.")
+            from .provider_order_provenance import is_bound
+            if is_bound(self.conn, order_id):
+                raise ValueError("Synthetic provider order is not a canonical payment")
             from .versioned_tariff import snapshot as tariff_snapshot, synthetic_versioned_enabled
             if tariff_snapshot(self.conn, order_id) is not None and (
                     not synthetic_versioned_enabled() or payment.get("test") is not True):
