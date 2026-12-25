@@ -1,0 +1,34 @@
+# REVIEW TEMPLATE ONLY -- no installation, enabling, network or payment.
+# Dedicated locked service account court-tochka must be reviewed before use.
+[Unit]
+Description=CourtMonitor Tochka local-only credential and TLS preflight
+
+[Service]
+Type=oneshot
+User=court-tochka
+Group=court-tochka
+WorkingDirectory=/opt/court-tochka
+LoadCredential=api-token:/etc/courtlic-tochka-pending/token
+LoadCredential=selection:/etc/courtlic-tochka-pending/selection.json
+LoadCredential=bank-ca:/etc/courtlic-tochka-pending/bank-root.pem
+LoadCredential=bank-ca-sha256:/etc/courtlic-tochka-pending/bank-root.sha256
+ExecStart=/usr/bin/python3 -I -S /opt/court-tochka/tochka_adapter_gate.py --check
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=20
+Restart=no
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+# Intentionally no [Install], no listen/socket, no writable paths, no routes.
