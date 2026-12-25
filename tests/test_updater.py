@@ -34,42 +34,18 @@ def test_download_goes_to_local_folder(tmp_path, monkeypatch):
 
 
 def test_install_retries_busy_file(tmp_path, monkeypatch):
-    prog = tmp_path / "OneDrive" / "CourtMonitor.exe"
-    prog.parent.mkdir(); prog.write_bytes(b"old")
-    new = tmp_path / "new.exe"; new.write_bytes(b"new")
-    monkeypatch.setattr(sys, "executable", str(prog))
-    monkeypatch.setattr(U, "is_frozen", lambda: True)
-    started = []
+    prog=tmp_path/"CourtMonitor.exe"; prog.write_bytes(b"old")
+    new=tmp_path/"new.exe"; new.write_bytes(b"new")
+    monkeypatch.setattr(sys,"executable",str(prog))
+    monkeypatch.setattr(U.Path,"rename",lambda *a: pytest.fail("rename attempted"))
     from courtmon import selfproc
-    monkeypatch.setattr(selfproc.subprocess, "Popen",
-                        lambda args, **k: started.append(args) or k["env"]["PYINSTALLER_RESET_ENVIRONMENT"])
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    real_rename, calls = U.Path.rename, []
-
-    def flaky(self, target):
-        calls.append(self.name)
-        if len(calls) < 3:
-            raise PermissionError(13, "Permission denied")
-        return real_rename(self, target)
-    monkeypatch.setattr(U.Path, "rename", flaky)
-    U.install_and_restart(new)
-    assert prog.read_bytes() == b"new" and (tmp_path / "OneDrive" / "CourtMonitor.old.exe").read_bytes() == b"old"
-    assert started and started[0][1] == "--after-update"
-
+    monkeypatch.setattr(selfproc,"spawn",lambda *a: pytest.fail("launch attempted"))
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.install_and_restart(new)
+    assert prog.read_bytes()==b"old" and new.read_bytes()==b"new"
 
 def test_install_explains_onedrive(tmp_path, monkeypatch):
-    prog = tmp_path / "OneDrive" / "CourtMonitor.exe"
-    prog.parent.mkdir(); prog.write_bytes(b"old")
-    monkeypatch.setattr(sys, "executable", str(prog))
-    monkeypatch.setattr(U, "is_frozen", lambda: True)
-    monkeypatch.setattr("time.sleep", lambda s: None)
-
-    def busy(self, target):
-        raise PermissionError(13, "Permission denied")
-    monkeypatch.setattr(U.Path, "rename", busy)
-    with pytest.raises(U.UpdateError, match="OneDrive"):
-        U.install_and_restart(tmp_path / "new.exe")
-
+    monkeypatch.setattr(U.Path,"rename",lambda *a: pytest.fail("rename attempted"))
+    with pytest.raises(U.UpdateError,match="резервного"): U.install_and_restart(tmp_path/"new.exe")
 
 def test_program_files_not_writable(tmp_path, monkeypatch):
     folder = tmp_path / "Program Files" / "001. МОНИТОР"

@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 from . import personal_test_scope as _test_scope
+from .personal_update_hold import HOLD_MESSAGE, activation_allowed
 
 
 def __getattr__(name):
@@ -58,6 +59,11 @@ def _deny_personal_test_update():
     # TEST must not even probe its settings, cache, launchers or registry before native isolation.
     if _test_scope.enabled():
         raise UpdateError("Обновление и перенос старой установки недоступны в персональной тестовой версии.")
+
+
+def require_in_process_activation():
+    if activation_allowed() is not True:
+        raise UpdateError(HOLD_MESSAGE)
 
 
 def current_build() -> int:
@@ -267,6 +273,7 @@ def launch_new(extra_args=()):
     """Запустить установленную (новую) версию программы: по постоянному пути (запускатель новой раскладки
     выберет активную версию; в старой схеме на месте файла уже новая версия)."""
     _deny_personal_test_update()
+    require_in_process_activation()
     from .paths import launcher_path
     from .selfproc import spawn
     spawn([str(launcher_path()), "--after-update", *extra_args])
@@ -276,6 +283,7 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True):
     """Подменяет файл программы и запускает новую версию (текущая после этого должна завершиться).
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
     _deny_personal_test_update()
+    require_in_process_activation()
     if not is_frozen():
         raise UpdateError("Установка обновления возможна только из собранной программы (CourtMonitor.exe).")
     if versioned():
@@ -327,6 +335,7 @@ def _install_package(zip_path, extra_args=(), launch=True):
     """Новая раскладка: пакет -> versions\\<vid>, проверка манифеста и PRE_SWITCH_CHECKS, переключение указателя.
     При любой ошибке указатель не меняется и установка остаётся рабочей."""
     _deny_personal_test_update()
+    require_in_process_activation()
     from . import layout
     try:
         vid = layout.install_package(zip_path, layout.version_root(), checks=PRE_SWITCH_CHECKS)
@@ -350,7 +359,9 @@ def cleanup_old():
     версии и брошенные распаковки (новая раскладка; занятые процессами версии не удаляются). В старой схеме -
     перевод установки на новую раскладку (W3-A3): передача работы запускателю, если раскладка уже есть, иначе
     перевод в фоне (migrate_or_handover)."""
-    if _test_scope.enabled():
+    if _test_scope.enabled() or activation_allowed() is not True:
+        # Keep previous artifacts/registrations intact while global admission
+        # and a verified offline release transition are not proved.
         return
     if versioned():
         from . import layout
@@ -487,6 +498,7 @@ def migrate_or_handover(root=None, delay=None, wait=False):
     версии в %LOCALAPPDATA%\\CourtMonitor и перевести записи (работа продолжается в старой схеме с preload, со
     следующего запуска - новая). Прерывание на любом шаге оставляет рабочей старую или новую установку."""
     _deny_personal_test_update()
+    require_in_process_activation()
     from . import layout
     root = Path(root) if root is not None else layout.default_root()
     ready = layout_ready(root)
@@ -518,6 +530,7 @@ def _self_rejected(root):
 
 def _migrate_worker(root, delay):
     _deny_personal_test_update()
+    require_in_process_activation()
     import time
     time.sleep(max(0.0, delay))
     try:
@@ -564,6 +577,7 @@ def migrate(root):
     PRE_SWITCH_CHECKS, запускатель, указатель последним), затем внешние записи. Возвращает vid или None (уже
     переведено, перевод отложен или его выполняет другой процесс)."""
     _deny_personal_test_update()
+    require_in_process_activation()
     import time
     from . import layout
     root = Path(root)
@@ -773,6 +787,7 @@ def handover(root, terminate=True):
     """Запустить окно через запускатель новой раскладки и завершить эту копию (старая схема, до открытия базы).
     Новая копия (--restart) дожидается, пока эта освободит канал программы."""
     _deny_personal_test_update()
+    require_in_process_activation()
     import json
     import time
     from . import layout

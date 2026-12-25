@@ -76,14 +76,15 @@ def test_second_launch_shows_existing_window(tmp_path, monkeypatch):
 
 
 def test_after_update_asks_old_copy_to_quit_and_starts(tmp_path, monkeypatch):
-    name = f"CMTest-upd-{os.getpid()}"
-    p, out = _start(tmp_path, name)
-    try:
-        M = _main(monkeypatch, name, ["CourtMonitor.exe", "--after-update"])
-        t0 = time.time()
-        assert M.already_running() is False              # новая версия запускается
-        log = out.read_text(encoding="utf-8")
-        assert "quit" in log and "show" not in log        # прежнюю попросили закрыться; её окно не «мигало»
-        assert time.time() - t0 < 70
-    finally:
-        p.kill()
+    from types import SimpleNamespace
+    M=_main(monkeypatch,"synthetic-not-connected",["CourtMonitor.exe","--after-update"])
+    sent=[]; sock=SimpleNamespace(disconnectFromServer=lambda:None)
+    monkeypatch.setattr(M,"_ping",lambda timeout:sock)
+    monkeypatch.setattr(M,"_send",lambda s,data:sent.append(data))
+    assert M.already_running() is True and sent==[b"show"]
+    monkeypatch.setattr(M,"_ping",lambda timeout:None)
+    assert M.already_running() is True
+    monkeypatch.setattr(sys,"argv",["CourtMonitor.exe","--restart"])
+    assert M.already_running() is True
+    monkeypatch.setattr(sys,"argv",["CourtMonitor.exe"])
+    assert M.already_running() is False

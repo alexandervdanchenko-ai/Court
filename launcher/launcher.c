@@ -6,7 +6,7 @@
  * записи Claude Desktop. Что делает:
  *   1. читает указатель активной версии "current" рядом с собой (UTF-8, одна строка: путь к exe версии
  *      относительно своей папки, versions\<vid>\CourtMonitor-<vid>.exe); если указателя нет, он неверен или exe
- *      версии отсутствует - указатель "previous" (восстановление после прерванного обновления);
+ *      версии отсутствует, временно прекращает запуск: только отдельно проверенное восстановление, без previous;
  *   2. запускает exe версии с остатком своей командной строки после argv[0] БЕЗ разбора и изменения (кавычки и
  *      экранирование сохраняются), тем же рабочим каталогом и окружением; добавляет COURTMON_LAUNCHER=<свой путь>
  *      (признак запуска через запускатель);
@@ -63,6 +63,7 @@ void *__cdecl memcpy(void *dst, const void *src, size_t n)
 #define EXIT_CREATE_FAIL  92
 #define EXIT_NO_MEMORY    93
 #define EXIT_WAIT_FAIL    94
+#define EXIT_RECOVERY_REQUIRED 95
 
 #ifndef JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
 #define JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK 0x00001000
@@ -181,7 +182,6 @@ static BOOL pointer_shape(const wchar_t *rel, int n)
     for (i = 0; i < n; i++) if (rel[i] == L'\\' || rel[i] == L'/') { seps++; last = i; }
     if (seps != 2 || last <= 9 || last + 1 >= n) return FALSE;
     if (!starts_ci(rel + last + 1, n - last - 1, CM_VERSION_PREFIX)) return FALSE;
-#if defined(COURTMON_PERSONAL_TEST_BUILD)
     {
         int vid_len = last - 9;
         int prefix_len = (int)wlen(CM_VERSION_PREFIX);
@@ -195,7 +195,6 @@ static BOOL pointer_shape(const wchar_t *rel, int n)
             if (lower(v) != lower(rel[start + i])) return FALSE;
         }
     }
-#endif
     return n >= 4 && starts_ci(rel + n - 4, 4, L".exe");
 }
 
@@ -207,6 +206,7 @@ static int read_pointer(const wchar_t *name, wchar_t **target)
     HANDLE f;
     char raw[2048];
     DWORD got = 0;
+    LARGE_INTEGER size;
     int wn, start = 0, end, i;
     wchar_t *rel, *full;
     DWORD attr;
@@ -214,7 +214,10 @@ static int read_pointer(const wchar_t *name, wchar_t **target)
     f = CreateFileW(pointer_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return EXIT_NO_POINTER;
-    if (!ReadFile(f, raw, sizeof(raw) - 1, &got, NULL)) { CloseHandle(f); return EXIT_NO_POINTER; }
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 || size.QuadPart >= (LONGLONG)sizeof(raw) ||
+        !ReadFile(f, raw, sizeof(raw) - 1, &got, NULL) || (LONGLONG)got != size.QuadPart) {
+        CloseHandle(f); return EXIT_BAD_POINTER;
+    }
     CloseHandle(f);
     end = (int)got;
     if (end >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB && (unsigned char)raw[2] == 0xBF)
@@ -237,18 +240,18 @@ static int read_pointer(const wchar_t *name, wchar_t **target)
     full = wjoin(g_dir, g_dir_len, rel);
     if (!full) return EXIT_NO_MEMORY;
     attr = GetFileAttributesW(full);
-    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return EXIT_BAD_POINTER;
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return EXIT_BAD_POINTER;
     *target = full;
     return 0;
 }
 
-/* ---- сбои при запуске и запасной запуск previous (контракт docs/perf/wave-3-contracts.md, раздел 11.5) ----
+/* ---- launch failures: current-only interim hold; no automatic previous ----
  * launch-failures рядом с запускателем: строки ASCII "<vid>\t<pid>\t<код>\t<время unix>\r\n". Запускатель пишет
  * строку, если процесс версии, запущенный по current, завершился быстрее FAST_FAIL_MS с кодом не 0, 1, 2 и не 75
  * (1 и 2 - обычный выход Python с ошибкой: его разбирает сам процесс версии, отличая сбой версии от сбоя окружения;
  * 75 - контролируемый выход при более новой базе). Это сбои загрузчика PyInstaller, исключения Windows, отсутствие
- * DLL - до запуска Python. Если последние строки - FAIL_LIMIT разных pid подряд с vid текущего current, запускается
- * previous с COURTMON_FALLBACK=<vid>; указатель меняет (или оставляет) уже процесс версии (layout.startup_guard). */
+ * DLL - до запуска Python. При FAIL_LIMIT или неизвестной истории запуск временно закрыт до отдельного восстановления. */
 #define FAST_FAIL_MS 20000
 #define FAIL_LIMIT 3
 #define VID_MAX 64
@@ -289,18 +292,27 @@ static int count_failures(const char *vid)
     char pids[8][16];
     int npids = 0, got_n, pos, k;
     HANDLE f;
-    DWORD got = 0;
+    DWORD got = 0, err;
     LARGE_INTEGER size, off;
-    if (!path || !vid[0]) return 0;
+    BOOL truncated = FALSE;
+    if (!path || !vid[0]) return -1;
     f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    if (GetFileSizeEx(f, &size) && size.QuadPart > (LONGLONG)(sizeof(buf) - 1)) {
-        off.QuadPart = size.QuadPart - (LONGLONG)(sizeof(buf) - 1);
-        SetFilePointerEx(f, off, NULL, FILE_BEGIN);
+    if (f == INVALID_HANDLE_VALUE) {
+        err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND ? 0 : -1;
     }
-    if (!ReadFile(f, buf, sizeof(buf) - 1, &got, NULL)) got = 0;
+    if (!GetFileSizeEx(f, &size)) { CloseHandle(f); return -1; }
+    off.QuadPart = 0;
+    if (size.QuadPart > (LONGLONG)(sizeof(buf) - 1)) {
+        truncated = TRUE;
+        off.QuadPart = size.QuadPart - (LONGLONG)(sizeof(buf) - 1);
+        if (!SetFilePointerEx(f, off, NULL, FILE_BEGIN)) { CloseHandle(f); return -1; }
+    }
+    if (!ReadFile(f, buf, sizeof(buf) - 1, &got, NULL) ||
+        (LONGLONG)got != size.QuadPart - off.QuadPart) { CloseHandle(f); return -1; }
     CloseHandle(f);
+    if (got && buf[got - 1] != '\n') return -1;
     got_n = (int)got;
     pos = got_n;
     while (pos > 0) {
@@ -313,11 +325,21 @@ static int count_failures(const char *vid)
         t1 = beg; while (t1 < end && buf[t1] != '\t') t1++;
         t2 = t1 + 1; while (t2 < end && buf[t2] != '\t') t2++;
         t3 = t2 + 1; while (t3 < end && buf[t3] != '\t') t3++;
-        if (t1 >= end || t2 >= end) continue;            /* испорченная строка пропускается */
-        if (!field_eq(buf + beg, t1 - beg, vid)) break;  /* другая версия прерывает серию */
+        if (truncated && beg == 0) return -1; /* series not fully known */
+        if (t1 >= end || t2 >= end || t3 >= end || t1 == beg || t2 == t1 + 1 ||
+            t3 == t2 + 1 || t3 + 1 == end) return -1;
+        for (i = t1 + 1; i < t2; i++) if (buf[i] < '0' || buf[i] > '9') return -1;
+        for (i = t3 + 1; i < end; i++) if (buf[i] < '0' || buf[i] > '9') return -1;
+        if (!(t3 - t2 == 3 && buf[t2 + 1] == 'p' && buf[t2 + 2] == 'y')) {
+            i = t2 + 1;
+            if (buf[i] == '-') i++;
+            if (i == t3) return -1;
+            for (; i < t3; i++) if (buf[i] < '0' || buf[i] > '9') return -1;
+        }
+        if (!field_eq(buf + beg, t1 - beg, vid)) break;
         if ((t3 - t2 - 1 == 1 && (buf[t2 + 1] == '0')) || (t3 - t2 - 1 == 2 && buf[t2 + 1] == '7' && buf[t2 + 2] == '5'))
             continue;                                    /* 0 и 75 - не сбой */
-        if (t2 - t1 - 1 <= 0 || t2 - t1 - 1 >= 16) continue;
+        if (t2 - t1 - 1 <= 0 || t2 - t1 - 1 >= 16) return -1;
         for (k = 0; k < npids; k++) {
             for (i = 0; i < t2 - t1 - 1 && pids[k][i] == buf[t1 + 1 + i]; i++) {}
             if (i == t2 - t1 - 1 && pids[k][i] == 0) dup = 1;
@@ -403,24 +425,20 @@ int run(void)
     vid[0] = 0;
     rc = read_pointer(L"current", &target);
     if (rc) {
-        int rc2 = read_pointer(L"previous", &target);
-        log_error(rc2 ? "pointer current and previous unusable" : "pointer current unusable, using previous", rc, 0);
-        if (rc2) return rc;
-    } else {
-        from_current = TRUE;
-        vid_of(target, vid);
-        if (vid[0] && count_failures(vid) >= FAIL_LIMIT) {
-            wchar_t *prev = NULL;
-            if (read_pointer(L"previous", &prev) == 0) {
-                wchar_t wvid[VID_MAX];
-                for (i = 0; vid[i]; i++) wvid[i] = (wchar_t)vid[i];
-                wvid[i] = 0;
-                SetEnvironmentVariableW(L"COURTMON_FALLBACK", wvid);
-                log_error("start failures of current version, running previous", FAIL_LIMIT, 0);
-                target = prev;
-                from_current = FALSE;
-            }
-        }
+        log_error("current unusable; offline verified recovery required, no fallback", rc, 0);
+        return rc;
+    }
+    from_current = TRUE;
+    vid_of(target, vid);
+    if (!vid[0]) {
+        log_error("current identity invalid; offline verified recovery required", EXIT_BAD_POINTER, 0);
+        return EXIT_BAD_POINTER;
+    }
+    rc = count_failures(vid);
+    if (rc < 0 || rc >= FAIL_LIMIT) {
+        log_error("current startup history unknown/failing; offline verified recovery required",
+                  EXIT_RECOVERY_REQUIRED, 0);
+        return EXIT_RECOVERY_REQUIRED;
     }
 
     /* командная строка: "<exe версии>" <аргументы как есть> */

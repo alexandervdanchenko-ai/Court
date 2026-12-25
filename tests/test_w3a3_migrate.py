@@ -68,35 +68,22 @@ def servers(cfg):
 
 
 def test_migrate_installs_layout_and_retargets(old):
-    root = old["root"]
-    assert L.external_path() == old["exe"]                   # до перевода - прежний exe
-    assert U.migrate(root) == "0.69.0-b412"
-    assert U.layout_ready(root) == ("0.69.0-b412", 412)
-    assert not L.verify(root / "versions" / "0.69.0-b412")
-    launcher = root / L.LAUNCHER_NAME
-    assert launcher.read_bytes() == b"MZlauncher"
-    s = servers(old["cfg"])
-    assert s["court-monitor"]["command"] == str(launcher) and s["consultant"]["command"] == str(launcher)
-    assert s["other"]["command"] == "C:\\other.exe"
-    assert L.external_path() == launcher                     # старая копия больше не пишет себя во внешние записи
-    assert old["exe"].exists()                               # прежний файл остаётся (запасной путь)
-    assert U.migrate(root) is None                           # повторно - ничего не делается
-
+    root=old["root"]; cfg=old["cfg"].read_bytes()
+    assert old['exe'].exists()
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate(root)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
 
 def test_migrate_refuses_wrong_checksum(old, monkeypatch):
-    monkeypatch.setenv(U.PACKAGE_SHA_ENV, "0" * 64)
-    with pytest.raises(U.UpdateError):
-        U.migrate(old["root"])
-    assert U.layout_ready(old["root"]) is None
-    assert L.external_path() == old["exe"]
-    assert servers(old["cfg"])["court-monitor"]["command"] == str(old["exe"])
-
+    root=old["root"]; cfg=old["cfg"].read_bytes()
+    monkeypatch.setenv(U.PACKAGE_SHA_ENV, '0'*64)
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate(root)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
 
 def test_migrate_respects_disabled_auto_update(old, monkeypatch):
+    root=old["root"]; cfg=old["cfg"].read_bytes()
     monkeypatch.delenv(U.PACKAGE_ENV)
-    monkeypatch.setattr(U, "_setting", lambda key, default="": "0" if key == "auto_update" else default)
-    assert U.migrate(old["root"]) is None and U.layout_ready(old["root"]) is None
-
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate(root)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
 
 def _stop_at(monkeypatch, step):
     """Снять «процесс» на шаге перевода."""
@@ -139,64 +126,30 @@ STEPS = ["до установки", "распаковка", "проверка м
 
 @pytest.mark.parametrize("step", STEPS)
 def test_interrupted_migration_leaves_working_install(old, monkeypatch, step):
-    root = old["root"]
-    with monkeypatch.context() as m:
-        _stop_at(m, step)
-        with pytest.raises(Killed):
-            U.migrate(root)
-    (root / "migrate.lock").unlink(missing_ok=True)          # замок умершего процесса (снимается через час)
-    ready = U.layout_ready(root)
-    ext = L.external_path()
-    if ready:                                                 # новая установка уже рабочая
-        assert not L.verify(root / "versions" / ready[0]) and (root / L.LAUNCHER_NAME).is_file()
-        assert ext == root / L.LAUNCHER_NAME
-    else:                                                     # старая установка рабочая и записи на неё
-        assert ext == old["exe"] and old["exe"].exists()
-        assert servers(old["cfg"])["court-monitor"]["command"] == str(old["exe"])
-    # следующий запуск завершает перевод
-    U.migrate(root)
-    assert U.layout_ready(root) == ("0.69.0-b412", 412)
-    assert servers(old["cfg"])["court-monitor"]["command"] == str(root / L.LAUNCHER_NAME)
-
+    root=old["root"]; cfg=old["cfg"].read_bytes()
+    _stop_at(monkeypatch, step)
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate(root)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
 
 def test_migrate_or_handover_decisions(old, monkeypatch):
-    root = old["root"]
-    calls = []
-    monkeypatch.setattr(U, "handover", lambda r: calls.append(r) or "handover")
-    monkeypatch.setattr(U, "_migrate_worker", lambda r, d: calls.append(("worker", d)))
-    assert U.migrate_or_handover(root, delay=0, wait=True) == "migrating"     # раскладки нет - перевод в фоне
-    assert calls == [("worker", 0)]
-    U.migrate(root)
-    calls.clear()
-    assert U.migrate_or_handover(root) == "handover" and calls == [root]
-    monkeypatch.setattr(U, "current_build", lambda: 500)      # раскладка старше этой версии - сначала обновить её
-    calls.clear()
-    assert U.migrate_or_handover(root, delay=0, wait=True) == "migrating"
-
+    root=old["root"]; cfg=old["cfg"].read_bytes()
+    monkeypatch.setattr(U,'_migrate_worker',lambda *a:pytest.fail('worker'))
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate_or_handover(root,delay=0,wait=True)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
 
 def test_handover_not_looping(old, monkeypatch):
-    root = old["root"]
-    U.migrate(root)
-    spawned = []
-    monkeypatch.setattr("courtmon.selfproc.spawn", lambda args: spawned.append(args))
-    monkeypatch.setattr(sys, "argv", [str(old["exe"]), "--minimized", "--after-update"])
-    for _ in range(U.HANDOVER_LIMIT):
-        assert U.handover_allowed(root)
-        assert U.handover(root, terminate=False) == "handover"
-    assert spawned[0] == [str(root / L.LAUNCHER_NAME), "--restart", "--minimized"]
-    assert not U.handover_allowed(root)                       # окно новой схемы так и не запустилось
-    U._handover_done(root)                                    # окно новой схемы запустилось (cleanup_old)
-    assert U.handover_allowed(root)
-
+    root=old["root"]; cfg=old["cfg"].read_bytes()
+    monkeypatch.setattr('courtmon.selfproc.spawn',lambda *a:pytest.fail('launch'))
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.handover(root,terminate=False)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
 
 def test_preload_forced_in_old_scheme(old, monkeypatch):
     from courtmon import preload
-    monkeypatch.setenv("COURTMON_NO_PRELOAD", "1")
-    monkeypatch.setenv("COURTMON_LAUNCHER", str(old["root"] / L.LAUNCHER_NAME))
-    assert preload.required()                                 # до перевода
-    U.migrate(old["root"])
-    assert preload.required()                                 # после перевода старая копия - тоже со всем кодом
-
+    monkeypatch.setenv("COURTMON_NO_PRELOAD","1")
+    monkeypatch.setenv("COURTMON_LAUNCHER",str(old["root"]/L.LAUNCHER_NAME))
+    assert preload.required()
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate(old["root"])
+    assert preload.required()
 
 def test_is_old_exe(tmp_path):
     root = tmp_path / "Local" / "CourtMonitor"
@@ -208,7 +161,8 @@ def test_is_old_exe(tmp_path):
 
 def test_retire_old_install_after_migration(old, tmp_path, monkeypatch):
     root = old["root"]
-    U.migrate(root)
+    root.mkdir(parents=True)
+    U.remember_old_install(root,old["exe"])
     assert str(old["exe"]) in json.loads((root / U.OLD_INSTALLS).read_text(encoding="utf-8"))
     prog = Path(tmp_path / "Local" / "Programs" / "CourtMonitor" / "CourtMonitor.exe")    # прежний установщик
     prog.parent.mkdir(parents=True)
@@ -225,7 +179,8 @@ def test_retire_old_install_after_migration(old, tmp_path, monkeypatch):
 def test_retire_skips_files_inside_root(old, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     root = old["root"]
-    U.migrate(root)
+    assert L.install_package(old["zip"],root,checks=())=="0.69.0-b412"
+    U.remember_old_install(root,old["exe"])
     U.remember_old_install(root, root / L.LAUNCHER_NAME)
     U.retire_old_installs(root)
     assert (root / L.LAUNCHER_NAME).exists()
@@ -258,7 +213,8 @@ def test_unsafe_to_retire_env_root(tmp_path, monkeypatch):
 def test_retire_skips_cloud_folder(old, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     root = old["root"]
-    U.migrate(root)
+    assert L.install_package(old["zip"],root,checks=())=="0.69.0-b412"
+    U.remember_old_install(root,old["exe"])
     ya = tmp_path / "YandexDisk" / "CourtMonitor.exe"
     ya.parent.mkdir()
     ya.write_bytes(b"MZ")
@@ -274,7 +230,8 @@ def test_claude_retarget_keeps_user_fields(old):
     data["mcpServers"]["court-monitor"]["args"] = ["--mcp", "--extra"]
     del data["mcpServers"]["consultant"]
     cfg.write_text(json.dumps(data), encoding="utf-8")
-    U.migrate(old["root"])
+    assert L.install_package(old["zip"],old["root"],checks=())=="0.69.0-b412"
+    U.retarget_external(old["root"])
     s = servers(cfg)
     launcher = str(old["root"] / L.LAUNCHER_NAME)
     assert s["court-monitor"] == {"command": launcher, "args": ["--mcp", "--extra"], "env": {"COURTMON_HOME": "D:\\Дела"}}
@@ -319,10 +276,8 @@ def test_repair_launcher_from_version(tmp_path):
 
 
 def test_rejected_onefile_hands_over(old, monkeypatch):
-    root = old["root"]
-    U.migrate(root)
-    monkeypatch.setattr(U, "current_build", lambda: 500)                    # exe новее раскладки...
-    from courtmon import __version__
-    L.add_rejected(root, L.vid_for(__version__, 500))                       # ...но на компьютере отменён откатом
-    monkeypatch.setattr(U, "handover", lambda r: "handover")
-    assert U.migrate_or_handover(root) == "handover"
+    root=old["root"]; cfg=old["cfg"].read_bytes()
+    monkeypatch.setattr(U,'handover',lambda *a:pytest.fail('handover'))
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.migrate_or_handover(root)
+    assert not root.exists() and old["cfg"].read_bytes()==cfg and old["exe"].exists()
+

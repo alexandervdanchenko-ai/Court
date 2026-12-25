@@ -25,10 +25,36 @@ import sys
 import time
 
 from . import personal_test_scope as _test_scope
+from .personal_update_hold import HOLD_MESSAGE, activation_allowed
 
 PIPE_NAME = _test_scope.test_ipc_name() if _test_scope.enabled() else f"CourtMonitor-{getpass.getuser()}"
 COMMANDS = ("status", "update", "restart", "show")
 _APP = []
+
+
+def local_message(window, connection, data):
+    """Exact one-command GUI notification; no legacy forced handover."""
+    if connection.property("got"):
+        return
+    connection.setProperty("got", True)
+    def reply(value):
+        try:
+            wire = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode("utf-8")
+            connection.write(wire)
+            connection.flush()
+        except RuntimeError:
+            pass
+    if type(data) is bytes and data in (b"status",b"update",b"restart"):
+        try:
+            result = window.remote_command(data.decode("ascii"))
+        except Exception:
+            result = {"error":"Команда не выполнена."}
+        reply(result)
+    elif type(data) is bytes and data == b"show":
+        reply(b"ok")
+        window.show_normal()
+    else:
+        reply({"error":HOLD_MESSAGE})
 
 
 def _qt():
@@ -50,6 +76,9 @@ def send(cmd: str, timeout_ms=4000):
     _test_scope.deny_unverified_external_operation()
     if cmd not in COMMANDS:
         raise ValueError(f"Неизвестная команда: {cmd}")
+    if cmd in ("update","restart") and activation_allowed() is not True:
+        # A new MCP process may be connected to an older, unsafe GUI.
+        return json.dumps({"error": HOLD_MESSAGE}, ensure_ascii=False)
     if os.environ.get("COURTMON_APPCTL_QT") == "1":
         return _send_qt(cmd, timeout_ms)
     conn = _connect(min(timeout_ms, 1500))
@@ -361,13 +390,15 @@ def start():
 def command(cmd):
     """update / restart / show: передать команду запущенной программе."""
     _test_scope.deny_unverified_external_operation()
+    if cmd in ("update","restart") and activation_allowed() is not True:
+        return {"ok":False,"message":HOLD_MESSAGE}
     reply = _parse(send(cmd))
     if reply is None:
         return {"ok": False, "message": "Программа не запущена. Запустите её (app_start) и повторите."}
     if reply.get("old_version"):
         return {"ok": False, "message": "Запущенная версия программы не принимает эту команду (до 0.62.0): "
                                         "обновите её один раз вручную (Настройки → «Проверить обновления»)."}
-    return dict(reply, ok=True)
+    return dict(reply, ok=not bool(reply.get("error")))
 
 
 def rollback(restart=True):
@@ -377,6 +408,8 @@ def rollback(restart=True):
     (через запускатель - уже предыдущая версия); серверы Claude Desktop переходят на неё после перезапуска
     Claude Desktop. Возвращает словарь для ответа (ok, message, from, to)."""
     _test_scope.deny_unverified_external_operation()
+    if activation_allowed() is not True:
+        return {"ok":False,"message":HOLD_MESSAGE}
     from . import layout, updater
     root = layout.version_root() if layout.versioned() else layout.default_root()
     if not layout.read_pointer(root):

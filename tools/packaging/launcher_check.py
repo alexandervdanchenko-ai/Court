@@ -84,7 +84,7 @@ def main(argv=None):
         (root / "previous").write_text(POINTER, encoding="utf-8")
         (root / "current").write_text("..\\evil.exe", encoding="utf-8")
         r = run(root, "exit 3")
-        check("current неверен - previous", r.returncode == 3, r.returncode)
+        check("current неверен - previous не запускается", r.returncode == 91, r.returncode)
         (root / "previous").unlink()
         r = run(root, "exit 3")
         check("указатель с '..' - код 91", r.returncode == 91, r.returncode)
@@ -103,6 +103,18 @@ def main(argv=None):
         (root / "current").write_text("\ufeff" + POINTER + "\n", encoding="utf-8")
         r = run(root, "exit 4")
         check("указатель с BOM", r.returncode == 4, r.returncode)
+
+        # Repeated failure is a refusal, not an automatic launch of previous.
+        (root / "previous").write_text(POINTER, encoding="utf-8")
+        (root / "launch-failures").write_text("".join(f"{VID}\t{i}\t1\t1234\n" for i in range(1,4)), encoding="ascii")
+        r = run(root, "exit 3")
+        check("три сбоя - отказ без previous", r.returncode == 95, r.returncode)
+        check("указатели остались неизменны", (root/"previous").read_text(encoding="utf-8")==POINTER)
+        (root / "launch-failures").write_bytes(b"malformed\n")
+        r = run(root, "exit 3")
+        check("неизвестный журнал - отказ", r.returncode == 95, r.returncode)
+        (root / "launch-failures").unlink()
+        (root / "previous").unlink()
 
         # Job Object: завершение запускателя завершает процесс версии
         p = subprocess.Popen([str(root / "CourtMonitor.exe"), "sleep"], stdin=subprocess.DEVNULL,
