@@ -1,5 +1,8 @@
 """Actual isolated Flask browser cabinet, no network/real provider."""
 import os
+import json
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -15,6 +18,7 @@ from admincenter.versioned_tariff import publish_synthetic_version,snapshot
 from admincenter.web_auth import SESSION_COOKIE,csrf_for
 
 ORIGIN="https://license.example.invalid"
+NODE=shutil.which("node")  # Resolve executable before fixture clears inherited environment.
 
 def echo(q):
     return {k:q[k] for k in ("quote_id","version","amount_minor","currency","period_days","effective_at")}
@@ -94,6 +98,78 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(snapshot(self.st.conn,oid)["amount_minor"],250037)
         self.assertIsNone(self.st.payment_order(oid)["credited_until"])
 
+    def test_readonly_checkout_page_recovery_and_forged_return(self):
+        self.publish();q=self.quote();oid=str(uuid.uuid4())
+        self.assertEqual(self.accept(q,oid).status_code,200)
+        path="/account/tariff-preview/order/"+oid
+        before=dict(self.st.payment_order(oid))
+        for suffix in ("", "?status=APPROVED&amount=0&redirect=https://untrusted.invalid", "?status=canceled"):
+            response=self.c.get(path+suffix,base_url=ORIGIN)
+            self.assertEqual(response.status_code,200)
+            self.assertIn("Тестовая страница СБП",response.text)
+            self.assertIn("2500.37",response.text)
+            self.assertIn("Возврат в кабинет не подтверждает платёж",response.text)
+            self.assertNotIn("untrusted.invalid",response.text)
+            self.assertEqual(response.headers["Cache-Control"],"no-store")
+            self.assertIn("form-action 'none'",response.headers["Content-Security-Policy"])
+            self.assertEqual(dict(self.st.payment_order(oid)),before)
+        self.assertEqual(self.c.post(path,base_url=ORIGIN,headers=self.h,json={"status":"approved"}).status_code,405)
+        another,_,_=self.account("other@example.invalid")
+        self.assertEqual(another.get(path,base_url=ORIGIN).status_code,404)
+        self.assertEqual(self.app.test_client().get(path,base_url=ORIGIN).status_code,404)
+        self.assertEqual(self.c.get(path,base_url=ORIGIN,headers={"Authorization":"Bearer fake"}).status_code,404)
+        self.assertEqual(self.c.get("/account/tariff-preview/order/invalid",base_url=ORIGIN).status_code,404)
+        # New browser session for the same owner recovers the original immutable
+        # order through order history even after a crash and loss of old CSRF.
+        recovered=self.app.test_client()
+        self.assertEqual(recovered.post("/api/account/browser/login",base_url=ORIGIN,
+            headers={"Origin":ORIGIN},json={"email":"a@example.invalid","password":"synthetic-only-password"}).status_code,200)
+        self.assertEqual(recovered.get(path,base_url=ORIGIN).status_code,200)
+        history=recovered.get("/api/account/orders",base_url=ORIGIN).json["orders"]
+        self.assertEqual([o["order_id"] for o in history],[oid])
+        self.assertEqual(history[0]["state"],"pending")
+        self.assertEqual(dict(self.st.payment_order(oid)),before)
+        with patch.dict(os.environ,{"PAYMENT_VERSIONED_CHECKOUT_CONSENT_SYNTHETIC":"0"}):
+            self.assertEqual(recovered.get(path,base_url=ORIGIN).status_code,404)
+
+    def test_actual_http_transcript_drives_buyer_ui_contract(self):
+        node=NODE
+        if node is None:self.skipTest("Node unavailable for actual cabinet JS contract")
+        other,firm,headers=self.account("unknown@example.invalid")
+        unknown_id=str(uuid.uuid4())
+        self.st.create_payment_order(unknown_id,firm,"old-shop","2000.00",30)
+        self.publish(1,200000);stale=self.quote()
+        self.now+=1;self.publish(2,250037)
+        self.assertEqual(self.accept(stale).status_code,409)
+        q=self.quote();oid=str(uuid.uuid4())
+        def view(client):
+            profile=client.get("/api/account/me",base_url=ORIGIN)
+            history=client.get("/api/account/orders",base_url=ORIGIN)
+            self.assertEqual(profile.status_code,200);self.assertEqual(history.status_code,200)
+            return {"profile":profile.json,"orders":history.json["orders"]}
+        before=view(self.c)
+        body={"order_id":oid,"acknowledgement":echo(q),"confirmed":True}
+        accepted=self.req("accept",body)
+        self.assertEqual(accepted.status_code,200)
+        after=view(self.c)
+        local=self.req("local-order",{"order_id":oid});self.assertEqual(local.status_code,200)
+        # Unobserved provider state maps to canonical pending, not credit.
+        self.assertIsNone(self.st.payment_order(unknown_id)["provider_status"])
+        unknown=view(other)
+        self.assertEqual(unknown["orders"][0]["state"],"pending")
+        historical=self.req("local-order",{"order_id":unknown_id},client=other,headers=headers)
+        self.assertEqual(historical.status_code,200)
+        transcript={"before":before,"after":after,"quote":q,"body":body,
+                    "accepted":accepted.json,"local":local.json,"unknown":unknown,
+                    "historical":historical.json}
+        proc=subprocess.run([node,str(Path(__file__).with_name("test_synthetic_tariff_cabinet_ui.js")),"--api-fixture"],
+                            input=json.dumps(transcript,ensure_ascii=False),encoding="utf-8",
+                            capture_output=True,timeout=30,check=False)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        self.assertIn("3 actual HTTP transcript UI contract scenarios passed",proc.stdout)
+        self.assertEqual(before["profile"]["paid_until"],after["profile"]["paid_until"])
+        self.assertIsNone(self.st.payment_order(oid)["credited_until"])
+
     def test_csrf_origin_bearer_other_account_and_nonfixture_denied(self):
         self.publish()
         self.assertEqual(self.req("quote",{},headers={"Origin":ORIGIN}).status_code,403)
@@ -160,6 +236,7 @@ class BridgeTests(unittest.TestCase):
             self.addCleanup(normal.config["STORE"].close_current)
             self.assertFalse(normal.config["SYNTHETIC_TARIFF_CABINET_REGISTERED"])
             self.assertEqual(normal.test_client().post("/api/account/tariff-preview/quote",json={}).status_code,404)
+            self.assertEqual(normal.test_client().get("/account/tariff-preview/order/"+str(uuid.uuid4())).status_code,404)
             self.assertIs(normal.config["YOOKASSA_CREATE"],self.provider)
 
     def test_nonfixture_origin_or_provider_credentials_refused(self):

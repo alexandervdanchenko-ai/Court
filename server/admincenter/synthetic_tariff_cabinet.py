@@ -5,6 +5,7 @@ proof. A historical provider confirmation URL was not stored by the
 canonical order schema and must not be reconstructed.
 """
 import os
+from html import escape
 from urllib.parse import urlsplit
 from flask import abort, jsonify, request
 from .versioned_checkout_consent import SyntheticCheckoutConsent, enabled, is_consented, _uuid
@@ -133,3 +134,36 @@ def register_synthetic_tariff_cabinet(app,service):
             abort(404)
         try:return jsonify(local_confirmation(service.st,order))
         except ValueError:abort(404)
+
+    @app.get("/account/tariff-preview/order/<order_id>")
+    def synthetic_checkout_page(order_id):
+        # Read-only same-origin stand-in for a hosted SBP page. This route
+        # accepts no result, redirect, callback or settlement from the buyer.
+        owner=service.session(browser_token())
+        if "Authorization" in request.headers or not available(app,owner):
+            abort(404)
+        try:oid=_uuid(order_id)
+        except ValueError:abort(404)
+        order=service.st.payment_order(oid)
+        if (not order or order["firm_id"]!=owner["firm_id"] or order["mode"]!="manual"
+                or order["save_method"] or not is_consented(service.st.conn,oid)):
+            abort(404)
+        try:ref=local_confirmation(service.st,order)
+        except ValueError:abort(404)
+        # The synthetic consent trigger prohibits settlement. A return/back
+        # navigation must never claim success or cancel the immutable order.
+        if order["credited_until"] or order["provider_status"]=="canceled" or order["refunded_amount"]!="0.00":
+            abort(409)
+        return ("<!doctype html><html lang='ru'><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                "<title>Тестовая страница СБП | CourtMonitor</title>"
+                "<main><h1>Тестовая страница СБП</h1><p>Заказ № " + escape(ref["reference"]) + "</p>"
+                "<p>" + escape(ref["amount"]) + " ₽ / " + str(ref["period_days"]) + " дней. "
+                "Ожидает подтверждения. Реальная оплата и QR недоступны.</p>"
+                "<p>Возврат в кабинет не подтверждает платёж и не отменяет заказ.</p>"
+                "<p>Никаких автосписаний. Продление вручную через СБП.</p>"
+                "<a href='/account'>Вернуться без оплаты / проверить статус</a></main></html>",200,
+                {"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
+                 "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
+                 "X-Frame-Options":"DENY","Content-Security-Policy":
+                 "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
