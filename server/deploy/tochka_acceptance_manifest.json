@@ -1,0 +1,365 @@
+{
+  "schema": "courtmonitor-tochka-acceptance-manifest-v1",
+  "source_commit": "7d72ee9bfd4ad2045791bb0d5f9860be56de3a53",
+  "source_tree": "60deb3e580b5be7bc9ebbf1547cab17712f50892",
+  "p0_server_baseline": "fd1b091fc8ada54530b2a2e3b213d676c0a9a35d",
+  "kind": "source-only-offline-acceptance",
+  "source_file_count": 36,
+  "files": [
+    {
+      "path": "server/admincenter/__init__.py",
+      "bytes": 183,
+      "sha256": "665276b51e9e57449db266832cc50182e1a1d044c29dc68fca7e70c1e8dba562",
+      "git_blob": "64e919fa3ddb41371015da35b206d5be32d60551"
+    },
+    {
+      "path": "server/admincenter/account_pages.py",
+      "bytes": 7310,
+      "sha256": "e8f385b26df9a173a2fedd7a17b5a65d0a8b1f234e066b7f276777a87a3afe8a",
+      "git_blob": "a5afcc941e336d7ffccf43a0539a137e1828c378"
+    },
+    {
+      "path": "server/admincenter/accounts.py",
+      "bytes": 34171,
+      "sha256": "1d99d9cd9abf3ad16292d8e6151750477b3a34bc6de650c55dfeb8b419352cec",
+      "git_blob": "552dc501767f836e367b3143cb0225c0aa97dde1"
+    },
+    {
+      "path": "server/admincenter/app.py",
+      "bytes": 32626,
+      "sha256": "4d19b21da5795ae74175f20aa230ba9e8a34db2be1ee63a2e63c26d627fc4083",
+      "git_blob": "0ad7371844b1b47c56bba130353f0de2131f0ea3"
+    },
+    {
+      "path": "server/admincenter/fiscal_contract.py",
+      "bytes": 3428,
+      "sha256": "5ca832f76f054ca7b3dd53e6ad9aad6f70b44f9faf4fc576dc86da444772b5ae",
+      "git_blob": "bfd86301f4878e2a665b6f5462cc75d805361d47"
+    },
+    {
+      "path": "server/admincenter/keys.py",
+      "bytes": 4587,
+      "sha256": "67e098aa979af9fe86a2e249604f822c7f3ed311e191590b240d23dc1f5c3cd7",
+      "git_blob": "c84b87749a797550051c96f463ffde37595d60c3"
+    },
+    {
+      "path": "server/admincenter/personal_checkout.py",
+      "bytes": 14473,
+      "sha256": "ee7c9a59ef725c43b6fd3e81cb7c5e353d40ea4e146331756739e6322bb86d15",
+      "git_blob": "a45b9a08c788a6391ceed2f1c2bfd5e2e8463ac6"
+    },
+    {
+      "path": "server/admincenter/personal_relay.py",
+      "bytes": 9223,
+      "sha256": "e54adbb7ec7b93b1b5c16c70ec81bc02b40cbdedae79b1c1eda331071ccca122",
+      "git_blob": "cf6e315305641806386ece2e958f3470b6e7c7a1"
+    },
+    {
+      "path": "server/admincenter/provider_order_provenance.py",
+      "bytes": 19814,
+      "sha256": "26c28b85899a836ffd1bd03f3927bd2cb969d37b1381a672fa95f2fe53ef8e07",
+      "git_blob": "c354e0fd3b2296f48e795e2d5f84ff2e778a1845"
+    },
+    {
+      "path": "server/admincenter/reconciliation.py",
+      "bytes": 3762,
+      "sha256": "8c3aa771efc43d725a3ff9b5c0f1e4688d87048addc2998b463f97456187f5c4",
+      "git_blob": "20e584959646020743c452a32fc0c6779077afb2"
+    },
+    {
+      "path": "server/admincenter/relay.py",
+      "bytes": 44240,
+      "sha256": "9cf52897f5aefbc47ebd2a8f7b5bb6536c532bf3a9bb441930d390ef7c23d974",
+      "git_blob": "00058b2b149d1ca89e36e7f6e0404c960074655c"
+    },
+    {
+      "path": "server/admincenter/staff.py",
+      "bytes": 42577,
+      "sha256": "133c78f645f9af0e627532ae1d202aefbbd92da6aa9c093a299aea368eac9e22",
+      "git_blob": "e0cb10666531499c9ff5514db52b5e6e768f37ee"
+    },
+    {
+      "path": "server/admincenter/staff_mfa.py",
+      "bytes": 1452,
+      "sha256": "f7f72551cfb394555026618d744632661f718f6b21e83860a00b9ee2715db0ad",
+      "git_blob": "dba717d36268bec7723455de356b82f513e1852b"
+    },
+    {
+      "path": "server/admincenter/staff_pages.py",
+      "bytes": 14298,
+      "sha256": "c7d33e0dbd17af2d239896729a7f3b4411607245011bdf1790cefe7cf779dcbf",
+      "git_blob": "163a6336a18ead45a13e71966f65bfc1f6aad4d9"
+    },
+    {
+      "path": "server/admincenter/static/account.css",
+      "bytes": 6197,
+      "sha256": "f640da3c33c25f39080fa189e0eeabf77f7df8ee7a44751865f5022532722d61",
+      "git_blob": "2cba956428655e258abc1486d09b6c2a87c27133"
+    },
+    {
+      "path": "server/admincenter/static/account_cabinet.js",
+      "bytes": 20021,
+      "sha256": "f30ab1a0f53cd7f12b10b6a8aaba7e8930133985662145fc7fe29f1400db547a",
+      "git_blob": "8b23dfb33a473b3368448e69a50d8489740bd95e"
+    },
+    {
+      "path": "server/admincenter/static/account_challenge.js",
+      "bytes": 1703,
+      "sha256": "a2ff31b2cb7f7b77e94bbb50b1b88b30f67484f8aff7b50bf867c8934cd0272d",
+      "git_blob": "916a349f2f1b49f14fc7765cdada5ba37367eb33"
+    },
+    {
+      "path": "server/admincenter/storage.py",
+      "bytes": 60019,
+      "sha256": "1678a8327b98bde0a8cdf484eeee74d4dab394045a38eb3e0e088e4c449bf569",
+      "git_blob": "fd98aa2d2b7066992ad8c06e075d215902179a28"
+    },
+    {
+      "path": "server/admincenter/support_reports.py",
+      "bytes": 12651,
+      "sha256": "96808aca02c635e1b0e36471aa466fac61a684238f1a4158bcc475cf0f5ea542",
+      "git_blob": "bc9b7cc1a7f087143da8e146a53d0186c63d2523"
+    },
+    {
+      "path": "server/admincenter/synthetic_tariff_cabinet.py",
+      "bytes": 8800,
+      "sha256": "a2ea50fa46ce6360cfb9e0745d4cd9fe5553af43671a9c0239cc541cc6262506",
+      "git_blob": "2ab5a5166ab46bce2b462a37f3046a39c68e1667"
+    },
+    {
+      "path": "server/admincenter/tochka_contract.py",
+      "bytes": 33362,
+      "sha256": "854c7e3a8532367382ee0d3ecedb58dcecec2a2662030fe3d59a4a72850cec63",
+      "git_blob": "dec010c781d93a19b760ab34e3a8b081f7c889b0"
+    },
+    {
+      "path": "server/admincenter/tochka_fiscal_wire.py",
+      "bytes": 11259,
+      "sha256": "139be0bd1accf6b081917247beb639878c886a2d159ab374acd45f53eabc6259",
+      "git_blob": "a9f67c74b230632afb735fde6cc4cc7d34f2cf8b"
+    },
+    {
+      "path": "server/admincenter/tochka_internal_wiring_lab.py",
+      "bytes": 9131,
+      "sha256": "aaf2289b24f6fa975ee2090d3a6d1a38bbdeccc50fc137d4caef5ef8db0b14d3",
+      "git_blob": "55af60375beea4c8f0ac08360ad9b0b7cfc74da0"
+    },
+    {
+      "path": "server/admincenter/tochka_order_evidence.py",
+      "bytes": 6985,
+      "sha256": "35b1c42566d63cf3e22b9bf109b2cb161cb5d9670c53f620442eb97ac7d5fa48",
+      "git_blob": "e3a42569d153c34af17068a6b09e055612a16f74"
+    },
+    {
+      "path": "server/admincenter/tochka_retailer_fiscal_admission.py",
+      "bytes": 4717,
+      "sha256": "701601490f5343d6ac4a40e2ffaad88d3043a0839369998edb5aa89096282769",
+      "git_blob": "81a13eb3358bc1556843ecd86fcf1373e8d68f14"
+    },
+    {
+      "path": "server/admincenter/tochka_settlement_lab.py",
+      "bytes": 15153,
+      "sha256": "5ecac1665183ef570c0b697485e0eddae8d99e8da51cbd7fd73ab967792a537a",
+      "git_blob": "88ba8ddb6b5d8422c6d32fb3c2fa0c322bc3562e"
+    },
+    {
+      "path": "server/admincenter/versioned_checkout_consent.py",
+      "bytes": 15101,
+      "sha256": "f2d1417093399bc507e0b91deb7958daabcd0f2518eb80674d18760205ee2e60",
+      "git_blob": "533e74235bca27ea186755887023e80906a22d51"
+    },
+    {
+      "path": "server/admincenter/versioned_tariff.py",
+      "bytes": 14940,
+      "sha256": "dc371261ab66f69c3562994782cecf93c086666743f77979acb2be668a2b5312",
+      "git_blob": "1121ff1c167295ac9d9885cda311eed9467834e1"
+    },
+    {
+      "path": "server/admincenter/web_auth.py",
+      "bytes": 2058,
+      "sha256": "9b0248952708cfbdff095ef43413a56dc308685e36ea04d0800a3690cb839132",
+      "git_blob": "d44dd34677ff760aba5b362ec2083d90b7759518"
+    },
+    {
+      "path": "server/admincenter/yookassa.py",
+      "bytes": 2904,
+      "sha256": "c6580d4684138167716a388cd1734a6a5558d29833c5607067bcf6cf1dacb0fe",
+      "git_blob": "cf5a092f4cf05ab05630ed8e1344662060de28df"
+    },
+    {
+      "path": "server/deploy/court-tochka-preflight.service.example",
+      "bytes": 1111,
+      "sha256": "da36972fb64551f41babbd597e721333d45163445445795d9a29e3c8dc623c7a",
+      "git_blob": "a05a2da2157ee0413c4ce1c581c5a7368318befb"
+    },
+    {
+      "path": "server/deploy/requirements-tochka-acceptance.lock",
+      "bytes": 402,
+      "sha256": "f012c2407b2c1a35ac4e7870a40604366b9967b09c836dfc8fb2dc8396108cfe",
+      "git_blob": "0332ccd9205efdd66b9f011f182a8f159d6c4f30"
+    },
+    {
+      "path": "server/deploy/tochka_acceptance_runner.py",
+      "bytes": 9127,
+      "sha256": "a9d2ed223f014658529e3cb9528a427824b0ea34ddfc1606a564e842e3dd7a55",
+      "git_blob": "36adb79f695d4e07a1ac258c2355a787c40d036b"
+    },
+    {
+      "path": "server/deploy/tochka_adapter_gate.py",
+      "bytes": 11469,
+      "sha256": "bf4e1bba5cb118cac98e379c8f8f0da20685369f4d5231bd2d21e1cbd2477ecd",
+      "git_blob": "4318cbcd5d1d99b1e971f6fa485d145708c30d23"
+    },
+    {
+      "path": "server/tests/test_tochka_adapter_gate.py",
+      "bytes": 13269,
+      "sha256": "e49213e1347b336d27cf1dff44389475d688f71fde4ac3485982fcc223bd1583",
+      "git_blob": "2493fa57c64bbbbe40ec0d800527f76b658eb14e"
+    },
+    {
+      "path": "server/tests/test_tochka_internal_wiring_lab.py",
+      "bytes": 11303,
+      "sha256": "8721faca3b75beb1f263441f4fdaa0b561377c0368268d4b94f24899396f1e79",
+      "git_blob": "d709716c29dc3c974a1baaaa67c7d342f6329099"
+    }
+  ],
+  "dependency_wheelhouse_included": false,
+  "dependency_reference": {
+    "python": "3.12.16",
+    "machine": "x86_64",
+    "system": "Debian 13 cloud Linux; Ubuntu 24.04 remains target acceptance",
+    "installed_distributions": [
+      {
+        "name": "Flask",
+        "version": "3.1.3",
+        "installed_record_sha256": "24cd066557bcf5b7893df83d650fee97bf03b09ed5bf2ef887cbd6ce6314072a",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "Werkzeug",
+        "version": "3.1.9",
+        "installed_record_sha256": "b605745c43e74811a731083a34516fce51121a23cfb3b7734660fd7de0134064",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "cryptography",
+        "version": "50.0.2",
+        "installed_record_sha256": "1e639ca10155a1cf4b8b5eac33cde9b1f14dca329be54161b2ed41d2d0499850",
+        "wheel_tags": [
+          "cp311-abi3-manylinux_2_34_x86_64"
+        ]
+      },
+      {
+        "name": "Jinja2",
+        "version": "3.1.6",
+        "installed_record_sha256": "1bb3b46d00f55f63d24c3a34a7f955ef6692d4691217a53b15261769607f9f7c",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "MarkupSafe",
+        "version": "3.0.4",
+        "installed_record_sha256": "f1c1ebcc3629b6371b96ab97205f93935cd971b2cceb082f1dd7a9a20fe6f22d",
+        "wheel_tags": [
+          "cp312-cp312-manylinux_2_17_x86_64",
+          "cp312-cp312-manylinux2014_x86_64",
+          "cp312-cp312-manylinux_2_28_x86_64"
+        ]
+      },
+      {
+        "name": "itsdangerous",
+        "version": "2.2.0",
+        "installed_record_sha256": "b303bcd128d85b48cefd16f82f5c7c48a95e8dd186422c220a4c79bf176cb1aa",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "click",
+        "version": "8.5.1",
+        "installed_record_sha256": "89049fea3f534646f0f232cbd9e188f7e96e937cf80ec5b9fb420cbe04bd1725",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "blinker",
+        "version": "1.9.0",
+        "installed_record_sha256": "120ec4f992a9123a6e063f430208b31e97b7d3bd11474c0a9c4b19f6bc531058",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "requests",
+        "version": "2.34.2",
+        "installed_record_sha256": "da741c2b9ead7ebcdbe3837ca1f094090666b76db41385596e6c57ee5d90938e",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "urllib3",
+        "version": "2.8.1",
+        "installed_record_sha256": "90286d974a514cc39df1ce4a2b2a5a116b793d8a500f2961cd5f2fe28a2467d2",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "certifi",
+        "version": "2026.11.20",
+        "installed_record_sha256": "f3db27947b2da2ecd5d9336da0b468dca0f32efa436606afbce420fb736c91ad",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.5.3",
+        "installed_record_sha256": "ddbbb850ede699e57ca5ef3bf82a1d8ca52fe44901252eb7e5abdf62cafce554",
+        "wheel_tags": [
+          "cp312-cp312-manylinux_2_5_x86_64",
+          "cp312-cp312-manylinux1_x86_64",
+          "cp312-cp312-manylinux_2_28_x86_64"
+        ]
+      },
+      {
+        "name": "idna",
+        "version": "3.22",
+        "installed_record_sha256": "3138224bceaaf128cd81db8103652c28335fff93764f1ced1467ca6fed585b13",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      },
+      {
+        "name": "cffi",
+        "version": "2.1.1",
+        "installed_record_sha256": "92f96d1c9cf03043537ef2d7f74622feccd36b63bcab8aaa6b975ddf83821833",
+        "wheel_tags": [
+          "cp312-cp312-manylinux_2_17_x86_64",
+          "cp312-cp312-manylinux2014_x86_64"
+        ]
+      },
+      {
+        "name": "pycparser",
+        "version": "3.12",
+        "installed_record_sha256": "e9ec7a54646268297ba417f7c6a6d8a41543c197bbdd4ed1492f676063b3c28c",
+        "wheel_tags": [
+          "py3-none-any"
+        ]
+      }
+    ]
+  },
+  "synthetic_acceptance": {
+    "actual_local_start_health_stop": true,
+    "offline_wiring_preflight_tests": 17,
+    "real_provider_network_used": false,
+    "payment_ready": false
+  }
+}
