@@ -1,5 +1,6 @@
 "use strict";
 const get=id=>document.getElementById(id);
+const privateReadonly=document.body?.dataset.privateReadonly==="1";
 const csrf=document.querySelector('meta[name="court-staff-csrf"]')?.content;
 const notify=text=>{get("message").textContent=text;};
 let busy=false,role="",selected=null,cursor=0,emailFilter="",paymentCursor=null;
@@ -100,8 +101,10 @@ if(!csrf){
     field("Оплачено до",time(data.paid_until));field("Пробный срок",time(data.trial_until));
     field("Автопродление",data.auto_renew?"Включено":"Выключено");
     field("Сверка возврата",data.payment_review?"Требуется":"Нет");
-    get("owner-tools").hidden=role!=="owner";
-    get("block").textContent=data.status==="active"?"Заблокировать":"Разблокировать";
+    if(!privateReadonly){
+      get("owner-tools").hidden=role!=="owner";
+      get("block").textContent=data.status==="active"?"Заблокировать":"Разблокировать";
+    }
     renderDeviceAccess(data.device_access,time);
     displayList("permits",data.desktop_permits,p=>{
       const now=data.device_access?.checked_at;
@@ -119,7 +122,7 @@ if(!csrf){
       const head=document.createElement("strong");head.textContent="№ "+r.report_id+" · "+({new:"Получен",reviewing:"В работе",resolved:"Решён"}[r.status]||r.status);card.append(head);
       const summary=document.createElement("p");summary.textContent=time(r.received_at)+" · "+r.report.os+" "+r.report.os_build+" · "+r.report.app_version+" / "+r.report.build;card.append(summary);
       const events=document.createElement("ul");for(const e of r.report.events)row(events,e.component+" / "+e.code+" × "+e.count);card.append(events);
-      for(const [status,label] of [["reviewing","Взять в работу"],["resolved","Решено"]]){
+      if(!privateReadonly)for(const [status,label] of [["reviewing","Взять в работу"],["resolved","Решено"]]){
         const b=document.createElement("button");b.type="button";b.textContent=label;b.disabled=r.status===status;
         b.addEventListener("click",()=>task(async()=>{await api("reports/"+r.report_id+"/status",{status});await detail(id);}));
         card.append(b);
@@ -160,7 +163,7 @@ if(!csrf){
     const {audit:data}=await api("audit");
     displayList("audit",data,a=>time(a.created_at)+" · "+a.email+" · "+a.action+" · "+a.target+" · "+a.reason+" · "+(a.before_value||"-")+" → "+(a.after_value||"-"));
   }
-  get("mail-import").addEventListener("submit",e=>{
+  get("mail-import")?.addEventListener("submit",e=>{
     e.preventDefault();task(async()=>{
       get("mail-result").textContent="";
       const input=get("mail-file"),file=input.files?.[0];
@@ -191,7 +194,7 @@ if(!csrf){
   get("refresh-audit").addEventListener("click",()=>task(audit));
   get("refresh-payments")?.addEventListener("click",()=>task(()=>recentPayments()));
   get("next-payments")?.addEventListener("click",()=>{if(paymentCursor)task(()=>recentPayments(paymentCursor));});
-  get("extend").addEventListener("click",()=>task(async()=>{
+  get("extend")?.addEventListener("click",()=>task(async()=>{
     if(role!=="owner"||!selected||!get("days").reportValidity())return;
     const days=Number(get("days").value);
     if(!Number.isInteger(days)||days<1||days>365)return;
@@ -200,7 +203,7 @@ if(!csrf){
     await api("accounts/"+id+"/license",{action:"extend",reason:get("reason").value,days,expected_paid_until:selected.paid_until});
     await detail(id);await audit();
   }));
-  get("block").addEventListener("click",()=>task(async()=>{
+  get("block")?.addEventListener("click",()=>task(async()=>{
     if(role!=="owner"||!selected)return;
     const id=selected.id,action=selected.status==="active"?"block":"unblock";
     if(!confirm((action==="block"?"Заблокировать ":"Разблокировать ")+selected.email+"?"))return;

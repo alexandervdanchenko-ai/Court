@@ -1,0 +1,26 @@
+# Review-only template; do not install/enable by copying without acceptance.
+[Unit]
+Description=CourtMonitor private synthetic read-only staff pilot
+After=network.target
+
+[Service]
+Type=simple
+User=courtstaff
+Group=courtstaff
+WorkingDirectory=/opt/courtstaff/server
+EnvironmentFile=/etc/courtstaff/staff-pilot.env
+UMask=0077
+ExecStartPre=/opt/courtstaff/.venv/bin/python -B /opt/courtstaff/server/private_staff_pilot.py
+ExecStart=/opt/courtstaff/.venv/bin/gunicorn --config /opt/courtstaff/server/private_staff_gunicorn.py private_staff_run:app
+Restart=no
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/courtstaff
+InaccessiblePaths=/var/lib/courtlic /etc/courtlic /opt/courtlic
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
