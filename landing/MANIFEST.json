@@ -1,5 +1,5 @@
 {
-  "status": "source-only seller amendment; static HTTP acceptance only; public/visual/legal approval pending",
+  "status": "archive of root-verified live FAQ hotfix; static source only; prior seller amendment otherwise unchanged",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,9 +8,9 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 16613,
-      "sha256": "f5a898f1bc649384e47c3a2a23a0b5039b4d7032558a5472b574b9fe9f5718e7",
-      "git_blob": "adac3a8956238ed8e564f7ef28913307bf97acb1"
+      "bytes": 16227,
+      "sha256": "56a9322d94c2dc11bf189f926953b6c2fe4ec7259b418904c1bebed365d0adc7",
+      "git_blob": "1dc6261b3402ec3c66a7a27531925d312e59bc7c"
     },
     "styles.css": {
       "bytes": 14654,
