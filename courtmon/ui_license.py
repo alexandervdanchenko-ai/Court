@@ -75,11 +75,12 @@ class ActivationForm(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(7)
         renewal, renew = section("Продление подписки",
-                                 "Цена и оплата доступны в веб-кабинете.")
+                                 "Продление вручную через СБП, без автосписаний. Цена и статус заказа — в веб-кабинете.")
         self.b_cabinet = QPushButton("Личный кабинет / оплата")
         self.b_cabinet.clicked.connect(self.open_cabinet)
-        self.b_cabinet.setToolTip("Открывает веб-кабинет в браузере. После оплаты вернитесь в программу для проверки.")
+        self.b_cabinet.setToolTip("Открывает только доверенный веб-кабинет. Если заказ уже создан, продолжите его там. Возврат не подтверждает оплату.")
         self.b_refresh = QPushButton("Проверить оплату и лицензию")
+        self.b_refresh.setToolTip("Сверяет прежний заказ и подписанное разрешение сервера. Не создаёт новый платёж.")
         self.b_refresh.clicked.connect(self.refresh)
         actions(renew, self.b_cabinet, self.b_refresh)
         self.result = ActionResult()
@@ -124,6 +125,7 @@ class ActivationForm(QWidget):
         self.b_activate.setProperty("cabinetPrimary", True)
         self.b_activate.clicked.connect(self.activate)
         self.b_register = QPushButton("Создать аккаунт (7 дней бесплатно)")
+        self.b_register.setToolTip("7 дней бесплатно, без банковской карты и автосписаний. Условия и срок уточняются в кабинете.")
         self.b_register.clicked.connect(lambda: self.open_account_challenge("register"))
         self.b_reset = QPushButton("Восстановить пароль")
         self.b_reset.clicked.connect(lambda: self.open_account_challenge("reset"))
@@ -173,10 +175,26 @@ class ActivationForm(QWidget):
             dlg.deleteLater()
 
     def open_cabinet(self):
-        if LIC.COMMERCIAL_BUILD:
-            # Fixed trusted server address; never add a token or password to the URL.
-            self._cabinet_check_armed = bool(QDesktopServices.openUrl(
-                QUrl(LIC.server_url(self.db).rstrip("/") + "/account")))
+        if not LIC.COMMERCIAL_BUILD or self._payment_busy:
+            return
+        if self._cabinet_check_armed:
+            self.result.setText("Кабинет уже открыт. Продолжите прежний заказ в браузере или нажмите «Проверить оплату и лицензию».")
+            return
+        from .personal_cabinet import trusted_cabinet_url
+        try:
+            # The fixed commercial origin only; no provider URL, login token,
+            # query/return status, password or user input is accepted here.
+            url = trusted_cabinet_url(LIC.server_url(self.db))
+        except Exception:
+            self.result.setText("Недопустимый адрес личного кабинета. Обратитесь в поддержку.")
+            return
+        try:
+            self._cabinet_check_armed = bool(QDesktopServices.openUrl(QUrl(url)))
+        except Exception:
+            self._cabinet_check_armed = False
+        self.result.setText("Кабинет открыт. Возврат в программу не подтверждает платёж; статус сверяется с сервером."
+                            if self._cabinet_check_armed else
+                            "Не удалось открыть кабинет. Повторите позже; новый платёж не создан.")
 
     def _application_state_changed(self, state):
         # This is a one-shot UI event, not recurring polling and not a trusted
@@ -191,7 +209,8 @@ class ActivationForm(QWidget):
             return
         self._payment_busy = True
         self.b_refresh.setEnabled(False)
-        self.result.setText("Проверяем оплату и лицензию…")
+        self.b_cabinet.setEnabled(False)
+        self.result.setText("Проверяем прежний платёж и подписанное разрешение сервера. Новый заказ не создаётся…")
         path = self.db.path
 
         def run():
@@ -222,6 +241,7 @@ class ActivationForm(QWidget):
     def _payment_done(self, ok, msg):
         self._payment_busy = False
         self.b_refresh.setEnabled(True)
+        self.b_cabinet.setEnabled(True)
         # A pending payment and an already active lease can coexist: do not
         # show a green checkmark implying payment success.
         self.result.setText(msg)
