@@ -12,6 +12,8 @@ class OwnedHarness(Harness):
     prepare_owned_service_resume = S.Service.prepare_owned_service_resume
     stage_owned_service_resume = S.Service.stage_owned_service_resume
     abort_owned_service_resume_stage = S.Service.abort_owned_service_resume_stage
+    _service_owned_children_ready = S.Service._service_owned_children_ready
+    staged_owned_service_resume_ready = S.Service.staged_owned_service_resume_ready
     release_owned_service_resume = S.Service.release_owned_service_resume
 
 

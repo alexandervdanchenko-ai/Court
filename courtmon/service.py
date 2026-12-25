@@ -4,6 +4,7 @@ from functools import wraps
 import secrets
 import sys
 import threading
+import weakref
 import time
 from datetime import datetime, timedelta
 
@@ -575,6 +576,10 @@ class Service(QObject):
         self._service_exit_owner = None
         self._service_exit_token = None
         self._service_exit_latch = None
+        self._service_exit_outer = None
+        self._service_exit_outer_seen = weakref.WeakSet()
+        self._service_exit_outer_ready = False
+        self._service_exit_outer_open_seen = False
         self._service_exit_phase = None
         self._flags = {}
         self._flags_lock = threading.Lock()
@@ -840,25 +845,50 @@ class Service(QObject):
             with self._service_exit_lock:
                 self._service_exit_active -= 1
 
-    def _matches_service_owner(self, owner, token):
-        return (owner is not None and owner is self._service_exit_owner
+    def _matches_service_owner(self, owner, token, outer=None, *, post_open=False):
+        if not (owner is not None and owner is self._service_exit_owner
                 and token is not None and token is self._service_exit_token
+                and outer is self._service_exit_outer
                 and self._service_exit_latch is not None
-                and not self._service_exit_latch.is_set())
+                and not self._service_exit_latch.is_set()):
+            return False
+        if outer is None:
+            return not post_open
+        # The master Event is only a capability. Child workers remain behind
+        # our separate private Event until explicit owner-bound local release.
+        if outer.is_set():
+            self._service_exit_outer_open_seen = True
+            if not self._service_exit_outer_ready:
+                self._service_exit_unknown = True
+                return False
+            return post_open
+        if self._service_exit_outer_open_seen:
+            self._service_exit_unknown = True
+            return False
+        return not post_open
 
-    def claim_owned_service_exit(self, owner):
+    def claim_owned_service_exit(self, owner, outer=None):
         """Capture a service-only owner capability; no global exit authority."""
-        if owner is None or QThread.currentThread() != self.thread():
+        if (owner is None or QThread.currentThread() != self.thread()
+                or (outer is not None and (type(outer) is not threading.Event or outer.is_set()))):
             return None
         with self._service_exit_lock:
             if self._service_exit_owner is not None:
-                return self._service_exit_token if self._service_exit_owner is owner else None
+                token = self._service_exit_token
+                return token if self._matches_service_owner(owner, token, outer) else None
             if self._service_exit_paused or self._service_exit_unknown or self._service_exit_active:
                 return None
+            if outer is not None:
+                if outer in self._service_exit_outer_seen:
+                    return None
+                self._service_exit_outer_seen.add(outer)
             token = object()
             self._service_exit_owner = owner
             self._service_exit_token = token
             self._service_exit_latch = threading.Event()
+            self._service_exit_outer = outer
+            self._service_exit_outer_ready = False
+            self._service_exit_outer_open_seen = False
             self._service_exit_phase = "claiming"
             if self.begin_service_exit_admission(_owned_token=token):
                 self._service_exit_phase = "paused"
@@ -866,21 +896,22 @@ class Service(QObject):
                 self._service_exit_phase = "failed"
             return token
 
-    def owned_service_exit_drained(self, owner, token):
+    def owned_service_exit_drained(self, owner, token, outer=None):
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
-            return (self._matches_service_owner(owner, token)
+            return (self._matches_service_owner(owner, token, outer)
                     and self._service_exit_phase == "paused"
                     and self.service_exit_admission_drained(_owned_token=token))
 
-    def prepare_owned_service_resume(self, owner, token):
+    def prepare_owned_service_resume(self, owner, token, outer=None):
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
-            if (not self._matches_service_owner(owner, token) or self._service_exit_unknown
+            if (not self._matches_service_owner(owner, token, outer) or self._service_exit_unknown
                     or self._service_exit_active or self._service_exit_phase not in ("paused", "prepared", "staged")):
                 return False
+            self._service_exit_outer_ready = False
             latch = self._service_exit_latch
             try:
                 with self._bot_lock:
@@ -893,11 +924,11 @@ class Service(QObject):
             except Exception:
                 return False
 
-    def stage_owned_service_resume(self, owner, token):
+    def stage_owned_service_resume(self, owner, token, outer=None):
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
-            if not self.prepare_owned_service_resume(owner, token):
+            if not self.prepare_owned_service_resume(owner, token, outer):
                 return False
             latch = self._service_exit_latch
             try:
@@ -917,14 +948,15 @@ class Service(QObject):
             except Exception:
                 return False
 
-    def abort_owned_service_resume_stage(self, owner, token):
+    def abort_owned_service_resume_stage(self, owner, token, outer=None):
         """Discard inert stage handles only, keep the same attempt paused."""
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
-            if (not self._matches_service_owner(owner, token)
+            if (not self._matches_service_owner(owner, token, outer)
                     or self._service_exit_phase not in ("prepared", "staged")):
                 return False
+            self._service_exit_outer_ready = False
             latch = self._service_exit_latch
             try:
                 outcomes = [pool.abort_staged_resume(latch) for pool in self._pools.values()]
@@ -939,27 +971,53 @@ class Service(QObject):
             except Exception:
                 return False
 
-    def release_owned_service_resume(self, owner, token):
+    def _service_owned_children_ready(self):
+        latch = self._service_exit_latch
+        bot = self._service_exit_paused_bot
+        try:
+            with self._bot_lock:
+                if self.bot is not self._service_exit_bot_snapshot or self._bot_pending_starts:
+                    return False
+                if bot is not None and bot.staged_resume_ready(latch) is not True:
+                    return False
+            if self.timer.isActive() is not self._service_exit_timer_active:
+                return False
+            return all(p.staged_resume_ready(latch) for p in self._pools.values())
+        except Exception:
+            return False
+
+    def staged_owned_service_resume_ready(self, owner, token, outer=None):
+        """Affirm local readiness while master and private child gates stay closed."""
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
-            if (not self._matches_service_owner(owner, token) or self._service_exit_unknown
+            if (not self._matches_service_owner(owner, token, outer) or self._service_exit_unknown
                     or self._service_exit_active or self._service_exit_phase != "staged"):
+                return False
+            ready = self._service_owned_children_ready()
+            self._service_exit_outer_ready = ready
+            return ready
+
+    def release_owned_service_resume(self, owner, token, outer=None):
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if (not self._matches_service_owner(owner, token, outer, post_open=outer is not None)
+                    or self._service_exit_unknown or self._service_exit_active
+                    or self._service_exit_phase != "staged"):
+                return False
+            if outer is not None and not self._service_exit_outer_ready:
+                self._service_exit_unknown = True
+                return False
+            if not self._service_owned_children_ready():
+                if outer is not None:
+                    self._service_exit_unknown = True
+                return False
+            if outer is not None and not outer.is_set():
+                self._service_exit_unknown = True
                 return False
             latch = self._service_exit_latch
             bot = self._service_exit_paused_bot
-            try:
-                with self._bot_lock:
-                    if self.bot is not self._service_exit_bot_snapshot or self._bot_pending_starts:
-                        return False
-                    if bot is not None and bot.staged_resume_ready(latch) is not True:
-                        return False
-                if self.timer.isActive() is not self._service_exit_timer_active:
-                    return False
-                if not all(p.staged_resume_ready(latch) for p in self._pools.values()):
-                    return False
-            except Exception:
-                return False
             # Single irreversible authorization. Inert workers and Bot can
             # become eligible only now. No failure-prone thread/timer starts.
             latch.set()
@@ -976,6 +1034,9 @@ class Service(QObject):
                     released = False
             self._service_exit_owner = self._service_exit_token = self._service_exit_latch = None
             self._service_exit_phase = None
+            self._service_exit_outer = None
+            self._service_exit_outer_ready = False
+            self._service_exit_outer_open_seen = False
             self._service_exit_paused_bot = self._service_exit_bot_snapshot = None
             self._service_exit_paused = False
             if not released:

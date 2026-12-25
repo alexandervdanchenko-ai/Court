@@ -140,7 +140,7 @@ def test_failed_emit_retains_unknown_handoff(deferred):
     svc = SimpleNamespace(web_check=SimpleNamespace(emit=Mock(side_effect=RuntimeError("ambiguous"))),
                           busy=lambda: False)
     srv = web.WebServer(svc)
-    with pytest.raises(RuntimeError, match="ambiguous"):
+    with pytest.raises(ValueError, match="Не повторяйте"):
         srv.run_check([1])
     assert not srv.web_exit_admission_drained(srv.begin_web_exit_admission())
 
@@ -192,3 +192,119 @@ def test_legacy_tunnel_unknown_fails_closed_even_after_worker_references_clear(d
     srv.tunnel._thread = srv.tunnel._watch = None
     assert not srv.web_exit_admission_drained(epoch)
     assert srv.cancel_web_exit_admission(epoch)
+
+
+def test_exact_service_ticket_ack_has_no_legacy_fallback_and_retires_web_owner(deferred):
+    legacy = Mock()
+    observed = []
+
+    def queue(ticket, ids, source):
+        # The Service counterpart must reserve the exact ticket before ACK.
+        assert type(ticket) is object
+        assert type(ids) is tuple
+        observed.append((ticket, ids, source))
+        epoch = srv.begin_web_exit_admission()
+        assert not srv.web_exit_admission_drained(epoch)
+        assert srv.cancel_web_exit_admission(epoch)
+        return ticket
+
+    srv = web.WebServer(SimpleNamespace(queue_web_check=queue, web_check=SimpleNamespace(emit=legacy),
+                                       busy=lambda: False))
+    assert srv.run_check([7], "synthetic")
+    assert len(observed) == 1 and observed[0][1:] == ((7,), "synthetic")
+    legacy.assert_not_called()
+    epoch = srv.begin_web_exit_admission()
+    # Only scoped Web is drained; the recipient is responsible for Service.
+    assert srv.web_exit_admission_drained(epoch)
+    assert srv.cancel_web_exit_admission(epoch)
+
+
+def test_service_explicit_pre_dispatch_refusal_is_retryable_and_not_accepted(deferred):
+    legacy = Mock()
+    queue = Mock(return_value=False)
+    srv = web.WebServer(SimpleNamespace(queue_web_check=queue, web_check=SimpleNamespace(emit=legacy),
+                                       busy=lambda: False))
+    assert not srv.run_check([7])
+    epoch = srv.begin_web_exit_admission()
+    assert srv.web_exit_admission_drained(epoch)
+    assert srv.cancel_web_exit_admission(epoch)
+    assert not srv.run_check([7])
+    assert queue.call_count == 2
+    assert queue.call_args_list[0].args[0] is not queue.call_args_list[1].args[0]
+    legacy.assert_not_called()
+
+
+class EqualButNotIdentical:
+    def __eq__(self, _):
+        return True
+
+
+@pytest.mark.parametrize("reply", [True, None, 0, "OK", object(), EqualButNotIdentical()])
+def test_wrong_ack_retains_one_owner_and_blocks_repeat_and_legacy(deferred, reply):
+    legacy = Mock()
+    queue = Mock(return_value=reply)
+    svc = SimpleNamespace(queue_web_check=queue, web_check=SimpleNamespace(emit=legacy),
+                          busy=lambda: False)
+    srv = web.WebServer(svc)
+    with pytest.raises(ValueError, match="Не повторяйте") as exc:
+        srv.run_check([7])
+    assert str(exc.value) == web._WEB_TRANSFER_UNCERTAIN
+    with pytest.raises(ValueError, match="Не повторяйте"):
+        srv.run_check([7])
+    assert queue.call_count == 1
+    # Loss of the upgraded method cannot fall back after ambiguous ownership.
+    del svc.queue_web_check
+    with pytest.raises(ValueError, match="Не повторяйте"):
+        srv.run_check([7])
+    legacy.assert_not_called()
+    epoch = srv.begin_web_exit_admission()
+    assert not srv.web_exit_admission_drained(epoch)
+    assert srv.cancel_web_exit_admission(epoch)
+    assert not srv.web_exit_admission_drained(srv.begin_web_exit_admission())
+
+
+def test_ambiguous_exception_never_exposes_ticket_or_repeats(deferred):
+    legacy = Mock()
+    queue = Mock(side_effect=RuntimeError("host-private diagnostics"))
+    srv = web.WebServer(SimpleNamespace(queue_web_check=queue, web_check=SimpleNamespace(emit=legacy),
+                                       busy=lambda: False))
+    with pytest.raises(ValueError, match="Не повторяйте") as exc:
+        srv.run_check([7])
+    assert "host-private" not in str(exc.value)
+    with pytest.raises(ValueError):
+        srv.run_check([7])
+    queue.assert_called_once()
+    legacy.assert_not_called()
+
+
+def test_legacy_dispatch_cannot_start_from_existing_connection_during_freeze(deferred):
+    emit = Mock()
+    srv = web.WebServer(SimpleNamespace(web_check=SimpleNamespace(emit=emit), busy=lambda: False))
+    results = []
+    assert srv._admission.start_thread("request", lambda: results.append(srv.run_check([7])), "request",
+                                       inherit=False)
+    epoch = srv.begin_web_exit_admission()
+    deferred.run_next()
+    assert results == [False]
+    emit.assert_not_called()
+    assert srv.web_exit_admission_drained(epoch)
+
+
+def test_api_acceptance_wording_does_not_claim_worker_started(deferred):
+    srv = web.WebServer(SimpleNamespace(queue_web_check=lambda ticket, ids, source: ticket,
+                                       busy=lambda: False))
+    db = SimpleNamespace(cases=lambda: [{"id": 7, "monitored": 1}])
+    reply = web.a_check(srv, db, {})
+    assert reply["ok"] and "передан на обработку" in reply["note"]
+    assert "Запущена проверка" not in reply["note"]
+    assert set(reply) == {"ok", "note"}
+
+
+def test_pre_dispatch_refusal_http_message_does_not_query_service_db(deferred):
+    legacy_reason = Mock(side_effect=AssertionError("service DB query"))
+    srv = web.WebServer(SimpleNamespace(queue_web_check=Mock(return_value=False), busy=lambda: False,
+                                       check_refusal_text=legacy_reason))
+    db = SimpleNamespace(cases=lambda: [{"id": 7, "monitored": 1}])
+    with pytest.raises(ValueError, match="не принята службой"):
+        web.a_check(srv, db, {})
+    legacy_reason.assert_not_called()

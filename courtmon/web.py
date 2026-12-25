@@ -44,6 +44,8 @@ MAX_FILE = 60 * 1024 * 1024
 WATCH_FIRST = 90          # первая проверка адреса туннеля после запуска, с
 WATCH_EVERY = 300         # далее — каждые 5 минут
 WATCH_FAILS = 3           # столько неудач подряд — и туннель перезапускается
+_WEB_TRANSFER_UNCERTAIN = ("Передача запроса проверки не подтверждена. Не повторяйте запрос: "
+                           "сначала проверьте состояние программы и журнал изменений.")
 
 
 def _reserved_test_path(path):
@@ -116,8 +118,10 @@ class _WebAdmission:
         self._owners = {}
         self._unknown = set()
 
-    def reserve(self, kind, inherit=False):
+    def reserve(self, kind, inherit=False, unique=False):
         with self._lock:
+            if unique and kind in self._owners.values():
+                return None
             parent = getattr(self._local, "owner", None)
             if self._epoch is not None and not (inherit and parent in self._owners):
                 return None
@@ -182,6 +186,10 @@ class _WebAdmission:
     def closing(self):
         with self._lock:
             return self._epoch is not None
+
+    def has_owner(self, kind):
+        with self._lock:
+            return kind in self._owners.values()
 
 
 def _web_control(admission, refusal=None):
@@ -791,16 +799,50 @@ class WebServer:
         """Запуск проверки через службу программы (в основном потоке); без службы — в фоне здесь."""
         _test_scope.deny_unverified_external_operation()
         svc = self.svc
+        if self._admission.has_owner("service-check-transfer"):
+            raise ValueError(_WEB_TRANSFER_UNCERTAIN)
+        queue = getattr(svc, "queue_web_check", None)
+        if callable(queue):
+            if self.check_running():
+                return False
+            # The opaque owner is registered before calling Service; no
+            # Web lock is held during the cross-thread reservation. Service
+            # must first own exactly this ticket in its pending/active map.
+            # Identity is the ACK; emit(), a bool or an equal value is not.
+            payload = tuple(ids)
+            ticket = self._admission.reserve("service-check-transfer", inherit=True, unique=True)
+            if ticket is None:
+                raise ValueError(_WEB_TRANSFER_UNCERTAIN)
+            try:
+                ack = queue(ticket, payload, source)
+            except Exception:
+                # The other side may already have reserved or dispatched it.
+                # Retain exactly one unknown owner, never retry or expose it.
+                raise ValueError(_WEB_TRANSFER_UNCERTAIN) from None
+            if ack is ticket:
+                self._admission._release(ticket)
+                return True
+            if ack is False:  # explicit pre-reservation/pre-emit refusal ONLY
+                self._admission._release(ticket)
+                return False
+            raise ValueError(_WEB_TRANSFER_UNCERTAIN)
+
         if svc is not None and hasattr(svc, "web_check"):
             if self.check_running():
                 return False
-            # Existing Qt Signal(list,str) has no owner ticket or acceptance
-            # acknowledgement. Retain a bounded unresolved marker before emit,
-            # even if emit raises; the next integrated Service handoff must
-            # provide proof instead of silently clearing this marker.
-            self._admission.unknown("legacy-service-check")
-            svc.web_check.emit(list(ids), source)
-            return True
+            # Preserve the old signal outside a freeze, but never confuse it
+            # with acknowledged ownership or fall back after an ACK attempt.
+            dispatch = self._admission.reserve("legacy-service-dispatch", inherit=False)
+            if dispatch is None:
+                return False
+            try:
+                self._admission.unknown("legacy-service-check")
+                svc.web_check.emit(list(ids), source)
+                return True
+            except Exception:
+                raise ValueError(_WEB_TRANSFER_UNCERTAIN) from None
+            finally:
+                self._admission._release(dispatch)
 
         def work():
             from . import bot as botmod
@@ -824,6 +866,8 @@ class WebServer:
         _test_scope.deny_unverified_external_operation()
         if self._admission.closing():
             return "Веб-версия приостановлена для завершения программы"
+        if callable(getattr(self.svc, "queue_web_check", None)):
+            return "Проверка не принята службой. Повторите после завершения текущей работы."
         fn = getattr(self.svc, "check_refusal_text", None)
         if callable(fn):
             try:
@@ -1395,7 +1439,7 @@ def a_check(server, db, a):
         raise ValueError("нет дел для проверки")
     if not server.run_check(ids):
         raise ValueError(server.check_refusal())
-    return {"ok": True, "note": f"Запущена проверка {what}. Изменения появятся в журнале."}
+    return {"ok": True, "note": f"Запрос проверки {what} передан на обработку. Результат — в журнале изменений."}
 
 
 def a_add_case(server, db, a):
