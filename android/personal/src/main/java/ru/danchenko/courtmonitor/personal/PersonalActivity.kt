@@ -1399,10 +1399,10 @@ class PersonalActivity:Activity() {
         }
         // Download distribution is not published yet. Do not reuse the pairing
         // QR or server origin and do not accept a URL from account data or preferences.
-        body.addView(label("Программа для Windows"))
-        body.addView(label("Официальная ссылка появится здесь после публикации установщика."))
+        body.addView(label(getString(R.string.personal_windows_download_title)))
+        body.addView(label(getString(R.string.personal_windows_download_notice)))
         body.addView(Button(this).apply {
-            text="Скачать для Windows — скоро"
+            text=getString(R.string.personal_windows_download_unavailable)
             ui.style(this,CourtUi.Action.SECONDARY)
             isEnabled=false;isClickable=false
         })

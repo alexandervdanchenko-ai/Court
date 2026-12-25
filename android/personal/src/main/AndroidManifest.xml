@@ -7,7 +7,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
-    <application android:allowBackup="false" android:label="CourtMonitor" android:icon="@mipmap/court_icon" android:roundIcon="@mipmap/court_icon"
+    <application android:allowBackup="false" android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/personal_no_automatic_transfer" android:label="CourtMonitor" android:icon="@mipmap/court_icon" android:roundIcon="@mipmap/court_icon"
         android:theme="@style/Theme.CourtPersonal" android:usesCleartextTraffic="false">
         <!-- Only our secure, non-exported scanner is available, not the library's generic capture activity. -->
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" tools:node="remove"/>
