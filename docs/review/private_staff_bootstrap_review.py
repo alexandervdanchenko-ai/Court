@@ -23,6 +23,9 @@ HOST = "courtmon-staff.localhost"
 ORIGIN = "https://" + HOST
 STAGE = "private-staff-synthetic-readonly"
 CONFIRM = "--confirm-synthetic-bootstrap"
+EXPECTED_UID=997
+EXPECTED_GID=988
+BOOTSTRAP_CHILD_DEADLINE_SECONDS=180
 # Exact 70931de runtime server file SHA-256, source package verified separately.
 SOURCE_SHA256 = {
     "admincenter/__init__.py": "665276b51e9e57449db266832cc50182e1a1d044c29dc68fca7e70c1e8dba562",
@@ -112,6 +115,30 @@ def check_rooted_source(path):
             require(hashlib.sha256(p.read_bytes()).hexdigest()==SOURCE_SHA256[rel])
             seen.add(rel)
     require(seen==set(SOURCE_SHA256))
+
+def require_no_service_processes(uid, proc=Path("/proc")):
+    # Operator must also hold exclusive control and ensure no service can restart.
+    for p in proc.iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            lines=(p/"status").read_bytes().splitlines()
+        except FileNotFoundError:
+            continue  # process exited while inspecting it
+        values=[line.split()[1:] for line in lines if line.startswith(b"Uid:")]
+        require(len(values)==1 and len(values[0])==4 and all(v.isdigit() for v in values[0]))
+        require(uid not in [int(v) for v in values[0]])
+
+def bounded_wait(pid,wait=None,monotonic=time.monotonic,sleep=time.sleep):
+    wait=os.waitpid if wait is None else wait
+    deadline=monotonic()+BOOTSTRAP_CHILD_DEADLINE_SECONDS
+    while True:
+        finished,result=wait(pid,os.WNOHANG)
+        if finished==pid:
+            return result
+        require(finished==0 and monotonic()<deadline)
+        sleep(0.1)
+    # Timeout refuses admission; no process is killed and env is never installed.
 
 def protected_material():
     from cryptography import x509
@@ -241,7 +268,9 @@ def main():
     group=grp.getgrnam("courtstaff")
     require(user.pw_uid>0 and user.pw_gid==group.gr_gid and group.gr_gid>0)
     uid,gid=user.pw_uid,user.pw_gid
+    require((uid,gid)==(EXPECTED_UID,EXPECTED_GID))
     require(set(os.getgrouplist("courtstaff",gid))=={gid})
+    require_no_service_processes(uid)
     # Dedicated state/config directories must be empty, no adoption of prior state.
     for p in (Path("/"),Path("/var"),Path("/var/lib"),Path("/etc")):
         require(ancestor_metadata(p.lstat()))
@@ -273,7 +302,7 @@ def main():
                 os._exit(0)
             except BaseException:
                 os._exit(2)
-        _,result=os.waitpid(pid,0)
+        result=bounded_wait(pid)
         require(os.WIFEXITED(result) and os.WEXITSTATUS(result)==0)
         # Ensure no unexpected artifacts/sidecars; do not remove anything.
         require(set(os.listdir(sf))==set(STATE_NAMES))
