@@ -1,0 +1,9 @@
+# Ordinary Mac file selection and Windows-only WSL helper UI
+
+Exact parent `dcd107128af990b72b8d1e723290bf69f0bf081f` tree `7a831679518e528bd2fa9c1cac042bd8fa0b6569`. This is a bounded portability preparation, not a macOS application release.
+
+- Custom browser path selected explicitly in settings: on Darwin only, the file must be absolute, regular and executable; a bundle directory or a relative/non-executable path is not a resolved executable. The picker uses a general file filter and Qt nonnative dialog for an intended file inside Contents/MacOS. The Windows picker/filter and legacy custom selection semantics stay unchanged. No browser process, QDesktopServices, shell command or actual Mac bundle used in tests. No publisher verification asserted.
+- The existing Windows WSL/xtool iPhone sideload helper is explicitly unavailable on non-Windows: disabled settings button with unsupported tooltip, guard before settings token lookup/helper import, public dialog entry guard and start guard before loader. This does not enable, change or recommend sideload, Apple account, signing or download operations; no token read and no actual helper run. Other phone pairing options unchanged.
+- Existing direct external court and document opening uses Qt QDesktopServices and browser helpers; no general rewrite or security-policy change. ICS help still names Windows and native calendar behavior remains unverified. Inbox sorting moves files and produces PowerShell rollback script (`inbox.py:_write_rollback`); defer destructive workflow cross-platform acceptance, do not claim native rollback or edit it as ordinary file opener.
+
+Portable tests exercise exact browser helpers and AST-extracted UI entry points/guards using synthetic path and widget doubles; no actual native Qt or macOS execution. Separate P0 platform identity, credential, IPC and signed update requirements remain unchanged.

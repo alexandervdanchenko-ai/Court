@@ -1,4 +1,6 @@
 """Окно «Установить приложение на iPhone» (через xtool): загрузка свежей сборки и запуск установщика."""
+import sys
+
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton,
                                QVBoxLayout)
@@ -57,6 +59,10 @@ class IphoneInstallDialog(QDialog):
         self.resize(560, 380)
 
     def start(self):
+        if sys.platform != "win32":
+            self.state.setText("Установщик через WSL/xtool доступен только в Windows.")
+            self.go.setEnabled(False)
+            return
         self.go.setEnabled(False)
         self.bar.setVisible(True); self.bar.setRange(0, 0)
         self.loader.run(self.token)
@@ -89,6 +95,9 @@ class IphoneInstallDialog(QDialog):
 
 
 def install_on_iphone(parent, token):
+    if sys.platform != "win32":
+        QMessageBox.information(parent, "Приложение для iPhone", "Установщик через WSL/xtool доступен только в Windows.")
+        return
     from .ui_windows import show_window
     d = IphoneInstallDialog(token, parent)
     show_window(d, key=("install_iphone",))
