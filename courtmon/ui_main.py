@@ -1305,7 +1305,7 @@ class CasesTab(QWidget):
         if cid is None:
             return
         from .ui_check import find_card_interactive
-        if find_card_interactive(self, self.db, cid):
+        if find_card_interactive(self, self.db, cid, on_bound=lambda: self._check([cid])):
             self._check([cid])
 
     def find_appeal(self):

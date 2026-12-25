@@ -1,5 +1,9 @@
 """Проверка дел, окно капчи, поиск дел по фамилии или наименованию, просмотр движения дела."""
-from PySide6.QtCore import Qt, Signal
+from dataclasses import replace
+from threading import Event
+from weakref import ref
+
+from PySide6.QtCore import QEvent, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QWidget, 
     QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
@@ -72,30 +76,142 @@ def run_search(parent, session, court, kart, **criteria):
     return None
 
 
-def _find_kad_card(parent, db, case_id, case):
-    from . import kad, kad_navigation as KN
+class _KadResult(QObject):
+    # The worker retains only this relay, never the owner widget. The marker
+    # remains until result delivery even if the cancelled dialog is destroyed.
+    ready = Signal(object, str)
+
+    def __init__(self, owner):
+        super().__init__(QApplication.instance())
+        self._owner_ref = ref(owner)
+
+    @Slot(object, str)
+    def _release_owner(self, *_):
+        try:
+            owner = self._owner_ref()
+            if owner is not None and getattr(owner, "_kad_read_inflight", None) is self:
+                owner._kad_read_inflight = None
+        except RuntimeError:
+            # A destroyed Qt wrapper cannot be revived by completion.
+            pass
+        finally:
+            self.deleteLater()
+
+
+def _kad_read_pending(owner):
+    return getattr(owner, "_kad_read_inflight", None) is not None
+
+
+class _KadRead(QDialog):
+    def __init__(self, parent, callback):
+        super().__init__(parent)
+        self.setWindowTitle("КАД")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.cancel = Event()
+        self.callback = callback
+        cancel = self.cancel
+        self.destroyed.connect(lambda *_: cancel.set())
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Чтение карточки КАД…"))
+        stop = QPushButton("Отменить")
+        stop.clicked.connect(self.reject)
+        layout.addWidget(stop)
+        parent.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Hide and obj is self.parent() and self.isVisible():
+            self.reject()
+        return super().eventFilter(obj, event)
+
+    def hideEvent(self, event):
+        self.cancel.set()
+        self.callback = None
+        super().hideEvent(event)
+
+    @Slot(object, str)
+    def _deliver(self, result, error):
+        if self.cancel.is_set() or not self.isVisible():
+            return
+        callback = self.callback
+        self.accept()
+        callback(result, error)
+
+
+def _start_kad_read(parent, db, case, callback):
+    from . import kad, kad_navigation as KN, ui_jobs
     from .gas import port_of
-    session = sudrf.Session()
-    session.browser_port = port_of(db)
-    QApplication.setOverrideCursor(Qt.WaitCursor)
+    if (not _kad_allowed(db) or _kad_read_pending(parent)
+            or any(d.isVisible() for d in parent.findChildren(_KadRead))):
+        return
+    port = port_of(db)
+    snapshot = {k: case[k] for k in ("number", "url")}
+    dialog = _KadRead(parent, callback)
+    cancel = dialog.cancel
+    relay = _KadResult(parent)
+    parent._kad_read_inflight = relay
+    relay.ready.connect(dialog._deliver, Qt.QueuedConnection)
+    relay.ready.connect(relay._release_owner, Qt.QueuedConnection)
+
+    def search(ticket):
+        result = KN.run_owned_search(replace(ticket, cancel=cancel))
+        if cancel.is_set():
+            return KN.KS.CaseSearchResult("cancelled")
+        return result
+
+    def emit(result=None, error="Поиск в КАД сейчас недоступен."):
+        relay.ready.emit(result, error)
+
+    def work():
+        if cancel.is_set():
+            emit()
+            return
+        try:
+            session = sudrf.Session()
+            session.browser_port = port
+            try:
+                result = KN.read_case(session, snapshot, port, search=search)
+            finally:
+                session.s.close()
+        except kad.KadError as ex:
+            emit(None, str(ex))
+        except Exception:
+            emit(None, "Не удалось прочитать карточку КАД.")
+        else:
+            emit(result, "")
+
     try:
-        with LIC.paid_operation(db):
-            match, card = KN.read_case(session, case, session.browser_port)
-    except LIC.LicenseDenied:
-        return False
-    except kad.KadError as ex:
-        QMessageBox.warning(parent, "КАД", str(ex))
-        return False
-    finally:
-        QApplication.restoreOverrideCursor()
-    if not _kad_allowed(db):
+        dialog.open()
+        ui_jobs.start(work, paid=True, denied=emit, name="КАД: чтение карточки")
+    except Exception:
+        emit(None, "Не удалось запустить чтение КАД.")
+    return dialog
+
+
+def _find_kad_card(parent, db, case_id, case, on_bound):
+    def done(result, error):
+        if not _kad_allowed(db):
+            return
+        if result is None:
+            QMessageBox.warning(parent, "КАД", error)
+        elif _bind_kad_card(parent, db, case_id, case, result[0]) and on_bound:
+            on_bound()
+    _start_kad_read(parent, db, case, done)
+    return False  # only a synchronous binding returns True
+
+
+def _bind_kad_card(parent, db, case_id, case, match):
+    def unchanged():
+        current = db.case(case_id)
+        return current is not None and all(current[k] == case[k] for k in ("number", "url", "court_id", "category"))
+
+    if not unchanged():
+        QMessageBox.information(parent, "КАД", "Реквизиты дела изменились. Повторите поиск.")
         return False
     if QMessageBox.question(parent, "Карточка найдена в КАД",
                             f"Номер: {match.number}\n{match.url}\n\nПривязать эту карточку к делу?",
                             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
         return False
-    current = db.case(case_id)
-    if current is None or any(current[k] != case[k] for k in ("number", "url", "court_id", "category")):
+    if not unchanged():
         QMessageBox.information(parent, "КАД", "Реквизиты дела изменились. Повторите поиск.")
         return False
     try:
@@ -108,13 +224,13 @@ def _find_kad_card(parent, db, case_id, case):
     return True
 
 
-def find_card_interactive(parent, db, case_id):
+def find_card_interactive(parent, db, case_id, *, on_bound=None):
     """Разовый поиск карточки дела по номеру или УИД через форму поиска (с капчей)."""
     c = db.case(case_id)
     court = db.court(c["court_id"]) if c["court_id"] else None
     from . import kad_navigation as KN
     if KN.is_kad_case(c, court):
-        return _find_kad_card(parent, db, case_id, c)
+        return _find_kad_card(parent, db, case_id, c, on_bound)
     if not court or not court["url"]:
         QMessageBox.information(parent, "Нет адреса сайта",
                                 f"Для суда «{c['court_name']}» не указан адрес сайта. Укажите его на вкладке «Суды» "
@@ -196,25 +312,22 @@ def find_card_interactive(parent, db, case_id):
 
 
 def show_kad_instances(parent, db, case):
-    """Show explicit KAD proceedings in the existing case, not duplicate rows."""
-    from . import kad, kad_navigation as KN
-    from .gas import port_of
-    session = sudrf.Session()
-    session.browser_port = port_of(db)
-    QApplication.setOverrideCursor(Qt.WaitCursor)
-    try:
-        with LIC.paid_operation(db):
-            match, card = KN.read_case(session, case, session.browser_port)
-        rows = KN.published_proceedings(card)
-    except LIC.LicenseDenied:
-        return
-    except kad.KadError as ex:
-        QMessageBox.warning(parent, "Поиск в других инстанциях КАД", str(ex))
-        return
-    finally:
-        QApplication.restoreOverrideCursor()
-    if not _kad_allowed(db):
-        return
+    def done(result, error):
+        if not _kad_allowed(db):
+            return
+        current = db.case(case["id"])
+        if current is None or any(current[k] != case[k] for k in ("number", "url", "court_id", "category")):
+            return
+        if result is None:
+            QMessageBox.warning(parent, "Поиск в других инстанциях КАД", error)
+            return
+        _display_kad_instances(parent, *result)
+    _start_kad_read(parent, db, case, done)
+
+
+def _display_kad_instances(parent, match, card):
+    from . import kad_navigation as KN
+    rows = KN.published_proceedings(card)
     box = QMessageBox(parent)
     box.setTextFormat(Qt.PlainText)
     box.setWindowTitle("Производства по делу КАД")
@@ -348,13 +461,15 @@ class SearchDialog(QDialog):
         self.rows = []
 
     def search(self):
+        if _kad_read_pending(self):
+            self.status.setText("Предыдущее чтение КАД ещё завершается.")
+            return
         q = self.query.text().strip()
         if len(q) < 3:
             QMessageBox.information(self, "Поиск", "Введите не менее трёх символов."); return
         key = self.crit.currentData()
         criteria = {key: q.upper() if key == "uid" else q,
                     "entry_from": self.date_from.text().strip(), "entry_to": self.date_to.text().strip()}
-        session = sudrf.Session()
         self.rows = []; self.table.setRowCount(0)
         self._kad_prefills = {}
         errors = []
@@ -364,13 +479,22 @@ class SearchDialog(QDialog):
         kad_courts = [c for c in chosen if c is not None and c["platform"] == "kad"]
         numeric_kad = key in ("number", "number_i") and KN.KS.parse_query(q) is not None
         kad_only = numeric_kad or self.kind.currentData() == KN.CATEGORY
+
+        def finish(errors):
+            self._finish_search(key, q, criteria, chosen, kad_only, errors)
+
         if kad_courts:
-            errors += self._search_kad(session, key, q, kad_courts)
-        elif kad_only:
+            self._search_kad(key, q, kad_courts, finish)
+            return
+        if kad_only:
             errors.append("КАД: отметьте арбитражные суды для поиска.")
+        finish(errors)
+
+    def _finish_search(self, key, q, criteria, chosen, kad_only, errors):
         if kad_only:
             self.status.setText(f"Найдено дел: {len(self.rows)}." + (" Ошибки: " + "; ".join(errors) if errors else ""))
             return
+        session = sudrf.Session()
         ids = [c["id"] for c in chosen if c is not None and c["platform"] in ("sudrf", "mos-gorsud")]
         mos = [i for i in ids if (self.db.court(i)["platform"] or "") == "mos-gorsud"]
         if mos:
@@ -423,32 +547,34 @@ class SearchDialog(QDialog):
             cell = QTableWidgetItem(v); cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(n, col, cell)
 
-    def _search_kad(self, session, key, q, courts):
-        from . import kad, kad_navigation as KN
-        from .gas import port_of
+    def _kad_form(self):
+        return (self.query.text(), self.crit.currentData(), tuple(self.courts.checked_ids()),
+                self.kind.currentData(), self.date_from.text(), self.date_to.text())
+
+    def _search_kad(self, key, q, courts, finish):
         if key not in ("number", "number_i"):
-            return ["КАД: адресный поиск поддерживает только номер дела, не фамилию/ИНН/УИД."]
+            return finish(["КАД: адресный поиск поддерживает только номер дела, не фамилию/ИНН/УИД."])
         if self.date_from.text().strip() or self.date_to.text().strip():
-            return ["КАД: адресный поиск по номеру не поддерживает фильтр даты. Очистите даты."]
+            return finish(["КАД: адресный поиск по номеру не поддерживает фильтр даты. Очистите даты."])
         if not _kad_allowed(self.db):
-            return ["КАД: поиск сейчас недоступен."]
-        form = (self.query.text(), self.crit.currentData(), tuple(self.courts.checked_ids()), self.kind.currentData(), self.date_from.text(), self.date_to.text())
+            return finish(["КАД: поиск сейчас недоступен."])
+        form = self._kad_form()
         self.status.setText("Поиск по номеру в КАД…")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            with LIC.paid_operation(self.db):
-                match, status = KN.resolve_number(q)
-                if match is None:
-                    return ["КАД: " + KN.search_message(status)]
-                card = KN.verified_card(session, match, port_of(self.db))
-        except LIC.LicenseDenied:
-            return ["КАД: доступ отозван."]
-        except kad.KadError as ex:
-            return ["КАД: " + str(ex)]
-        finally:
-            QApplication.restoreOverrideCursor()
-        if not _kad_allowed(self.db) or form != (self.query.text(), self.crit.currentData(), tuple(self.courts.checked_ids()), self.kind.currentData(), self.date_from.text(), self.date_to.text()):
-            return ["КАД: реквизиты поиска изменились или доступ отозван."]
+
+        def done(result, error):
+            if not _kad_allowed(self.db) or form != self._kad_form():
+                self.status.setText("КАД: реквизиты поиска изменились или доступ отозван.")
+                return
+            finish(["КАД: " + error] if result is None else self._kad_rows(key, courts, *result))
+
+        dialog = _start_kad_read(self, self.db, {"number": q, "url": ""}, done)
+        if dialog is not None:
+            dialog.rejected.connect(lambda: self.status.setText("Поиск в КАД отменён."))
+        else:
+            self.status.setText("КАД: поиск сейчас недоступен.")
+
+    def _kad_rows(self, key, courts, match, card):
+        from . import kad_navigation as KN
         matched = KN.selected_proceedings(card, courts, higher_only=key == "number_i")
         if not matched:
             return ["КАД: карточка найдена, но принадлежность к отмеченным инстанциям не подтверждена; это не доказывает отсутствие дела."]

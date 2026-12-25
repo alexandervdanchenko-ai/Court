@@ -46,8 +46,11 @@ class CommercialKadPort(unittest.TestCase):
     def test_paid_numeric_batch_and_higher_paths(self):
         for name in ("_search_kad", "_find_kad_card", "show_kad_instances"):
             src = source("ui_check.py", name)
-            self.assertIn("LIC.paid_operation(", src)
+            self.assertIn("_start_kad_read(", src)
             self.assertIn("_kad_allowed(", src)
+        worker = source("ui_check.py", "_start_kad_read")
+        self.assertIn("ui_jobs.start(work, paid=True, denied=", worker)
+        self.assertIn("LIC.paid_operation(", source("ui_check.py", "_bind_kad_card"))
         self.assertIn("search_court_available(", (ROOT / "ui_check.py").read_text(encoding="utf-8"))
         self.assertIn("show_kad_instances", source("ui_main.py", "find_appeal"))
         self.assertIn("preserve_selected_court", (ROOT / "arb.py").read_text(encoding="utf-8"))
