@@ -31,6 +31,67 @@ COMMANDS = ("status", "update", "restart", "show")
 _APP = []
 
 
+def local_message(window, connection, data, *, commercial_mode):
+    """Dispatch one notification-channel command; commercial never reaches legacy exit.
+
+    The commercially scoped QLocalServer is OS-user-only. Its protocol is the
+    existing exact ASCII status/update/restart/show commands (version changes
+    still denied by the commercial remote_command handler). No arbitrary
+    control bytes, legacy handover or second command on one connection.
+    """
+    # Unknown mode must never fall through to personal handover.
+    if commercial_mode is not False and connection.property("got"):
+        return
+    connection.setProperty("got", True)
+    def reply(value):
+        try:
+            wire = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode("utf-8")
+            connection.write(wire)
+            connection.flush()
+        except RuntimeError:
+            pass
+
+    if commercial_mode is not False:
+        if commercial_mode is not True or type(data) is not bytes:
+            reply({"error": "Команда недоступна."})
+            return
+        if data in (b"status", b"update", b"restart"):
+            try:
+                result = window.remote_command(data.decode("ascii"))
+            except Exception:
+                result = {"error": "Команда не выполнена."}
+            reply(result)
+        elif data == b"show":
+            reply(b"ok")
+            window.show_normal()
+        else:
+            reply({"error": "Команда недоступна."})
+        return  # commercial never evaluates personal substring commands
+
+    # Legacy personal protocol preserves its existing behavior.
+    cmd = data.strip()
+    if cmd in (b"status", b"update", b"restart"):
+        try:
+            result = window.remote_command(cmd.decode("ascii"))
+        except Exception as ex:
+            result = {"error": str(ex)}
+        reply(result)
+        return
+    reply(b"ok")
+    if b"quit" in data:
+        window._hard_exit = True
+        window.quit_app()
+    elif b"ping" in data:
+        window.successor_ready()
+    else:
+        window.show_normal()
+
+
+def local_disconnected(window, connection, *, commercial_mode):
+    if commercial_mode is False and not connection.property("got"):
+        window.show_normal()
+
+
 def _qt():
     """Ожидающие методы QLocalSocket работают и без цикла событий, но объект приложения Qt должен существовать."""
     from PySide6.QtCore import QCoreApplication

@@ -394,38 +394,14 @@ def main():
                 return 0
     w = MainWindow(db)
 
+    from courtmon.appctl import local_message, local_disconnected
+
     def on_message(c, data):
-        c.setProperty("got", True)
-        cmd = data.strip()
-        if cmd in (b"status", b"update", b"restart"):      # команды сервера инструментов Claude (courtmon/appctl.py)
-            try:
-                reply = w.remote_command(cmd.decode("ascii"))
-            except Exception as ex:  # noqa — ответ об ошибке, а не обрыв канала
-                reply = {"error": str(ex)}
-            try:
-                import json
-                c.write(json.dumps(reply, ensure_ascii=False).encode("utf-8")); c.flush()
-            except RuntimeError:
-                pass
-            return
-        try:
-            c.write(b"ok"); c.flush()
-        except RuntimeError:
-            pass
-        if commercial() and cmd in (b"quit", b"ping"):
-            return  # no forced exit / handover from a notification pipe
-        if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
-            w._hard_exit = True
-            w.quit_app()
-        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась — эта уступает ей место
-            w.successor_ready()
-        else:                        # повторный запуск программы — показать окно
-            w.show_normal()
+        local_message(w, c, data, commercial_mode=commercial())
 
     def attach(c):
         c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
-        # прежние версии программы не ждали подтверждения: соединение без команды — «показать окно»
-        c.disconnected.connect(lambda: None if c.property("got") else w.show_normal())
+        c.disconnected.connect(lambda: local_disconnected(w, c, commercial_mode=commercial()))
         if c.bytesAvailable():                   # команда пришла раньше, чем подключён обработчик
             on_message(c, bytes(c.readAll()))
 
