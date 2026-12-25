@@ -65,6 +65,7 @@ class DeploymentChecks(unittest.TestCase):
 
     def test_live_credentials_reject_even_with_production_mode(self):
         for var in ("YOOKASSA_SECRET_KEY", "YOOKASSA_SHOP_ID", "ROBOKASSA_PASSWORD_1",
+                    "TOCHKA_API_TOKEN", "TOCHKA_OTHER_CREDENTIAL",
                     "PAYMENT_PROVIDER", "WEBHOOK_SECRET"):
             with self.subTest(var=var):
                 self.assertIn("PAYMENT_CREDENTIALS_FORBIDDEN",
