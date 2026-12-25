@@ -68,7 +68,7 @@ def _link(owner, url):
     return hashlib.sha256(f"shared-link/1:{owner}:{url}".encode("utf-8")).digest()
 
 
-def _history(db, owner, *, reading):
+def _history(db, owner, *, reading, visit=None):
     # The per-owner sequence is contiguous. Each identifier alternates add /
     # remove, and only its last, still-live add may retain an address.
     head, urls, size = 0, [], 0
@@ -92,6 +92,8 @@ def _history(db, owner, *, reading):
                     raise Unavailable()
             except ValueError:
                 raise Unavailable() from None
+            if visit is not None:
+                visit(rev, digest, url)
             if reading:
                 size += len(canonical(url)) + bool(urls)
                 if size > MAX_REPLY_BYTES:
@@ -133,12 +135,17 @@ class SharedLinks:
         auth._paid_until(row["firm_id"], now)
         return row["account_id"]
 
+    def _channel_handler(self):
+        # A lab subclass may scope a read continuation to this exact channel.
+        return self._apply
+
     def channel(self, token, device):
         """Lab-only trusted bootstrap. No keys or credentials written to disk."""
         with self._authority._transaction() as db:
             _verify_schema(db)
             bound_owner = self._owner(token, device)
         key = secrets.token_bytes(32)
+        handle = self._channel_handler()
 
         def exchange(packet):
             try:
@@ -155,7 +162,7 @@ class SharedLinks:
                 owner = self._owner(token, device)
                 if owner != bound_owner:
                     raise Unavailable()
-                result = self._apply(db, owner, request)
+                result = handle(db, owner, request)
                 response = sync.seal(key, {
                     "reply_to": hashlib.sha256(packet.encode("ascii")).hexdigest(),
                     "result": result,
