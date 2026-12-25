@@ -1317,6 +1317,12 @@ class CasesTab(QWidget):
         from . import monitor, sudrf
         from .ui_instance_results import show_instance_results
         c = self.db.case(cid)
+        from . import kad_navigation as KN
+        court = self.db.court(c["court_id"]) if c["court_id"] else None
+        if KN.is_kad_case(c, court):
+            from .ui_check import show_kad_instances
+            show_kad_instances(self, self.db, c)
+            return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             try:
