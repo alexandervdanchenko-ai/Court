@@ -102,7 +102,15 @@ def resolve(db):
         return None, CHOICES["system"]
     if kind == "custom":
         path = (db.get_setting("browser_path", "") or "").strip().strip('"')
-        return (path if path and Path(path).exists() else None), path or "путь не указан"
+        if sys.platform == "darwin":
+            # A user-selected .app directory is not an executable.
+            try:
+                valid = bool(path and Path(path).is_absolute() and Path(path).is_file() and os.access(path, os.X_OK))
+            except (OSError, ValueError):
+                valid = False
+        else:
+            valid = bool(path and Path(path).exists())
+        return (path if valid else None), path or "путь не указан"
     path = find(kind)
     if not path and kind == "ego":          # ego не установлен - как раньше, Chrome
         path = find("chrome")

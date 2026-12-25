@@ -311,8 +311,12 @@ class SettingsTab(QWidget):
         b_sync_off = QPushButton("Отключить"); b_sync_off.clicked.connect(self.sync_disable)
         b_phone = QPushButton("Подключить iPhone…"); b_phone.clicked.connect(self.sync_phone)
         b_ipa = QPushButton("Установить на iPhone…"); b_ipa.clicked.connect(self.install_iphone)
-        b_ipa.setToolTip("Скачать свежую сборку приложения «Мониторинг дел» и установить её на iPhone по кабелю "
-                         "через xtool (без Mac и Sideloadly). Повторять раз в 7 дней.")
+        if sys.platform == "win32":
+            b_ipa.setToolTip("Скачать свежую сборку приложения «Мониторинг дел» и установить её на iPhone по кабелю "
+                             "через xtool (без Mac и Sideloadly). Повторять раз в 7 дней.")
+        else:
+            b_ipa.setEnabled(False)
+            b_ipa.setToolTip("Установщик через WSL/xtool доступен только в Windows.")
         sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addWidget(b_phone)
         sb.addWidget(b_ipa); sb.addStretch()
         f11.addRow("", sb)
@@ -1074,6 +1078,9 @@ class SettingsTab(QWidget):
 
     def install_iphone(self):
         """Установка приложения для iPhone через xtool: свежая сборка из выпусков ios-buildN и установщик."""
+        if sys.platform != "win32":
+            QMessageBox.information(self, "Приложение для iPhone", "Установщик через WSL/xtool доступен только в Windows.")
+            return
         from .ui_iphone import install_on_iphone
         token = self.gh_token.text().strip() if hasattr(self, "gh_token") else ""
         install_on_iphone(self, token or self.db.get_setting("gh_token", ""))
@@ -1419,7 +1426,13 @@ class SettingsTab(QWidget):
 
     def browse_browser(self):
         from PySide6.QtWidgets import QFileDialog
-        f, _ = QFileDialog.getOpenFileName(self, "Браузер", "", "Программы (*.exe)")
+        if sys.platform == "darwin":
+            # Explicit custom path: select the file inside Contents/MacOS,
+            # not the .app directory. Use a file dialog that can browse bundles.
+            f, _ = QFileDialog.getOpenFileName(self, "Исполняемый файл браузера", "", "Все файлы (*)",
+                                               options=QFileDialog.DontUseNativeDialog)
+        else:
+            f, _ = QFileDialog.getOpenFileName(self, "Браузер", "", "Программы (*.exe)")
         if f:
             self.browser_path.setText(f)
             self.browser.setCurrentIndex(self.browser.findData("custom"))
