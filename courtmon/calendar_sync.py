@@ -154,6 +154,21 @@ def _procedural_type(name):
     return "hearing" if "заседан" in text else "unknown"
 
 
+def _arbitration_case(case):
+    """Movement dates of arbitration cases are not appointments.
+
+    The official KAD host or explicitly named arbitrazh court is enough to
+    skip movement rows, never enough to accept a structured card identity.
+    """
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(case["url"] or "").hostname
+    except (ValueError, TypeError):
+        host = None
+    court = (case["court_name"] if "court_name" in case.keys() else "") or ""
+    return host == "kad.arbitr.ru" or "арбитраж" in court.casefold()
+
+
 def _collect(db, today=None, *, public_feed=False, public_parties=False,
              past_days=PAST_DAYS, internal=False):
     if type(past_days) is not int or not 0 <= past_days <= 366:
@@ -176,7 +191,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
     if callable(batch_method):
         cases = list(cases)
         ids = (c["id"] for c in cases if (c["state"] or "") != "Архив"
-               and not kad.is_card_url(c["url"] or ""))
+               and not _arbitration_case(c))
         batches = iter(batch_method(ids))
     for c in cases:
         if (c["state"] or "") == "Архив":
@@ -191,8 +206,10 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         cands = []
         # KAD event_date is the act date, not the assigned hearing. Use only
         # explicit structured appointments or the legacy scalar fallback.
-        is_kad = kad.is_card_url(c["url"] or "")
-        structured = kad_calendar.rows_for_case(c) if is_kad else None
+        is_kad = _arbitration_case(c)
+        # Conservative classification only skips movement rows. Structured
+        # appointments still pass the original card URL + snapshot gate.
+        structured = kad_calendar.rows_for_case(c) if kad.is_card_url(c["url"] or "") else None
         if structured is not None:
             out.extend(kad_calendar.project(c, structured, html.unescape(who), cutoff,
                                             internal=internal, public_feed=public_feed))
@@ -208,7 +225,8 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             if type(case_id) is not int or case_id != c["id"]:
                 raise ValueError("Calendar event batch identity mismatch")
         for index, ev in enumerate(rows):
-            if not HEARING_RE.search(ev["name"] or "") or (internal and re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I)):
+            # A determination mentioning a hearing isn't an asserted appointment.
+            if not HEARING_RE.search(ev["name"] or "") or re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I):
                 continue
             try:
                 dt = datetime.strptime(ev["event_date"], "%d.%m.%Y")
