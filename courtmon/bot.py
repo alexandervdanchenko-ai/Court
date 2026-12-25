@@ -151,6 +151,7 @@ class Bot:
         self.on_status = on_status or (lambda s: None)
         self.stop_flag = threading.Event()
         self.thread = None
+        self._init_admission()
         self.db = None
         self.state = {}          # chat_id -> состояние диалога
         self.username = ""
@@ -158,77 +159,232 @@ class Bot:
         self._fails = {}         # user_id -> [время неверного кода, …] (ограничение перебора кодов)
 
     # ---------- запуск и остановка ----------
-    def start(self):
-        me = self.api.me()
-        self.username = me.get("username", "")
-        self.api.delete_webhook()
+    def _init_admission(self):
+        self._admission = threading.Condition()
+        self._admission_paused = False
+        self._admitted = 0
+        self._children = set()
+        self._starting = False
+        self._close_failed = False
+        self._poll_db_idle = True
+
+    def _enter(self, *, wait=False):
+        with self._admission:
+            while wait and self._admission_paused and not self.stop_flag.is_set():
+                self._admission.wait()
+            if self._admission_paused or self.stop_flag.is_set() or self._close_failed:
+                return False
+            self._admitted += 1
+            return True
+
+    def _leave(self):
+        with self._admission:
+            self._admitted -= 1
+            self._admission.notify_all()
+
+    def pause_admission(self):
+        """Reversible: forbid new poll requests, dispatches and child work."""
+        with self._admission:
+            if self.stop_flag.is_set() or self._close_failed:
+                return False
+            self._admission_paused = True
+            return True
+
+    def resume_admission(self):
+        """Resume this exact bot; a terminal stop/failed close cannot be undone."""
+        with self._admission:
+            if self.stop_flag.is_set() or self._close_failed:
+                return False
+            if self.thread is not None and not self.thread.is_alive():
+                return False
+            self._admission_paused = False
+            self._admission.notify_all()
+            return True
+
+    def activity_drained(self):
+        """True only while paused/stopped and all admitted operations are done.
+
+        A live but parked poller is not stopped; call stopped() for final exit.
+        Child thread ownership remains until is_alive() is false.
+        """
+        with self._admission:
+            self._children = {t for t in self._children if t.is_alive()}
+            return ((self._admission_paused or self.stop_flag.is_set())
+                    and not self._close_failed and self._poll_db_idle is True and self._admitted == 0
+                    and not self._children and not self._starting)
+
+    def stopped(self):
+        """Actual worker termination and proven DB close; not merely idle."""
+        with self._admission:
+            self._children = {t for t in self._children if t.is_alive()}
+            return (not self._close_failed and self._poll_db_idle is True
+                    and self._admitted == 0 and not self._children and not self._starting
+                    and (self.thread is None or not self.thread.is_alive()))
+
+    def _note_poll_db(self, db):
+        # This runs only on the poller, never inspect a foreign SQLite connection.
         try:
-            self.api.set_commands(COMMANDS)
-        except TgError:
-            pass
-        self.thread = threading.Thread(target=self._loop, daemon=True)
-        self.thread.start()
-        return self.username
+            idle = db.conn.in_transaction is False
+        except Exception:
+            idle = False
+        with self._admission:
+            self._poll_db_idle = idle
+
+    def _close_worker_db(self, db):
+        if db is None:
+            return
+        try:
+            clean = db.conn.in_transaction is False
+        except Exception:
+            clean = False
+        try:
+            db.conn.close()  # in its owning thread; never commit ambiguous work
+        except Exception:
+            clean = False
+        if not clean:
+            with self._admission:
+                self._close_failed = True
+                self._admission.notify_all()
+            log("Бот: завершение соединения с базой не подтверждено.")
+
+    def _spawn_admitted_child(self, work, before=None):
+        """Transfer one already admitted ticket to a tracked worker."""
+        thread = None
+        def owned():
+            try:
+                work()
+            finally:
+                self._leave()
+        try:
+            if before is not None:
+                before()
+            thread = threading.Thread(target=owned, daemon=True)
+            with self._admission:
+                self._children = {t for t in self._children if t.is_alive()}
+                self._children.add(thread)
+                thread.start()
+        except BaseException:
+            with self._admission:
+                self._children.discard(thread)
+            self._leave()
+            raise
+
+    def _launch_child(self, work, before=None):
+        if not self._enter():
+            return False
+        self._spawn_admitted_child(work, before)
+        return True
+
+    def start(self):
+        with self._admission:
+            if self._starting or self.thread is not None or not self._enter():
+                raise TgError("Бот не может начать новое подключение.")
+            self._starting = True
+        try:
+            me = self.api.me()
+            self.username = me.get("username", "")
+            if self.stop_flag.is_set():
+                raise TgError("Бот остановлен.")
+            self.api.delete_webhook()
+            if self.stop_flag.is_set():
+                raise TgError("Бот остановлен.")
+            try:
+                self.api.set_commands(COMMANDS)
+            except TgError:
+                pass
+            with self._admission:
+                if self.stop_flag.is_set():
+                    raise TgError("Бот остановлен.")
+                self.thread = threading.Thread(target=self._loop, daemon=True)
+                self.thread.start()
+            return self.username
+        finally:
+            with self._admission:
+                self._starting = False
+            self._leave()
 
     def stop(self):
-        self.stop_flag.set()
+        """Terminal stop; wake an admission waiter, never interrupt a write."""
+        with self._admission:
+            self.stop_flag.set()
+            self._admission.notify_all()
 
     def _loop(self):
-        """Цикл получения сообщений. Любая ошибка записывается в bot.log, цикл продолжается."""
+        """Poller owns its DB; pause between operations or stop after current work."""
+        db = None
         try:
-            self.db = Database(db_path())
-        except Exception:
-            log("Бот: не удалось открыть базу: " + traceback.format_exc())
-            self.on_status("Бот остановлен: не удалось открыть базу данных (подробности в bot.log)")
-            return
-        offset = None
-        conflicts = 0
-        self.on_status(self.status_text())
-        while not self.stop_flag.is_set():
+            if not self._enter(wait=True):
+                return
             try:
-                ups = self.api.updates(offset, timeout=25)
-            except TgError as ex:
-                if "не принял токен" in str(ex):
-                    log(f"getUpdates: {ex}")
-                    self.on_status(f"Бот остановлен: {ex}")
-                    return
-                if str(ex).startswith("Конфликт"):
-                    # бот уже работает в другой копии программы (обычно на другом компьютере с общей базой):
-                    # эта копия не мешает ей и проверяет раз в 5 минут, не освободился ли бот
-                    conflicts += 1
-                    if conflicts == 2:
-                        log("Бот работает в другой копии программы (на другом компьютере) — здесь он ожидает и "
-                            "подключится сам, когда та копия будет закрыта")
-                    self.on_status("Бот работает на другом компьютере — здесь он подключится, когда там программа "
-                                   "будет закрыта")
-                    self.stop_flag.wait(15 if conflicts < 2 else 300)
-                    continue
-                conflicts = 0
-                log(f"getUpdates: {ex}")
-                self.on_status(f"Ошибка связи с Telegram, повтор через 15 с: {ex}")
-                time.sleep(15)
-                continue
-            except Exception:
-                log("getUpdates: " + traceback.format_exc())
-                time.sleep(15)
-                continue
-            if conflicts:
-                conflicts = 0
+                db = self.db = Database(db_path())
+                self._note_poll_db(db)
                 self.on_status(self.status_text())
-            for u in ups:
-                offset = u["update_id"] + 1
+            except Exception:
+                log("Бот: не удалось открыть базу: " + traceback.format_exc())
+                self.on_status("Бот остановлен: не удалось открыть базу данных (подробности в bot.log)")
+                return
+            finally:
+                self._leave()
+            offset = None
+            conflicts = 0
+            while self._enter(wait=True):
+                retry_delay = None
                 try:
-                    self.handle(u)
-                except Exception:
-                    log(traceback.format_exc())
                     try:
-                        chat = (u.get("message") or (u.get("callback_query") or {}).get("message") or {}).get("chat", {})
-                        if chat.get("id"):
-                            self.api.send(chat["id"], "Произошла ошибка при обработке команды; подробности записаны "
-                                                      "в журнал программы (bot.log).")
+                        ups = self.api.updates(offset, timeout=25)
+                    except TgError as ex:
+                        if "не принял токен" in str(ex):
+                            log(f"getUpdates: {ex}")
+                            self.on_status(f"Бот остановлен: {ex}")
+                            return
+                        if str(ex).startswith("Конфликт"):
+                            conflicts += 1
+                            if conflicts == 2:
+                                log("Бот работает в другой копии программы (на другом компьютере) — здесь он ожидает и "
+                                    "подключится сам, когда та копия будет закрыта")
+                            self.on_status("Бот работает на другом компьютере — здесь он подключится, когда там программа "
+                                           "будет закрыта")
+                            retry_delay = 15 if conflicts < 2 else 300
+                        else:
+                            conflicts = 0
+                            log(f"getUpdates: {ex}")
+                            self.on_status(f"Ошибка связи с Telegram, повтор через 15 с: {ex}")
+                            retry_delay = 15
                     except Exception:
-                        pass
-        self.on_status("Бот остановлен")
+                        log("getUpdates: " + traceback.format_exc())
+                        retry_delay = 15
+                    else:
+                        if conflicts:
+                            conflicts = 0
+                            self.on_status(self.status_text())
+                finally:
+                    self._leave()
+                if retry_delay is not None:
+                    self.stop_flag.wait(retry_delay)
+                    continue
+                for u in ups:
+                    if not self._enter(wait=True):
+                        return  # do not advance offset for an unadmitted update
+                    try:
+                        offset = u["update_id"] + 1
+                        try:
+                            self.handle(u)
+                        except Exception:
+                            log(traceback.format_exc())
+                            try:
+                                chat = (u.get("message") or (u.get("callback_query") or {}).get("message") or {}).get("chat", {})
+                                if chat.get("id"):
+                                    self.api.send(chat["id"], "Произошла ошибка при обработке команды; подробности записаны "
+                                                              "в журнал программы (bot.log).")
+                            except Exception:
+                                pass
+                    finally:
+                        self._note_poll_db(db)
+                        self._leave()
+        finally:
+            self._close_worker_db(db)
+            self.db = None
+            self.on_status("Бот остановлен")
 
     def status_text(self):
         if any(u["role"] == "owner" for u in self.db.tg_users()):
@@ -646,11 +802,10 @@ class Bot:
 
     def send_report(self, cid, case_id):
         """Сводный отчёт по делу во всех инстанциях — файлом Word (формируется в фоне)."""
-        self.api.send(cid, "Формирую сводный отчёт по делу во всех инстанциях…")
-
         def work():
             import tempfile
             from . import dossier
+            db = None
             try:
                 db = Database(db_path())
                 path = Path(tempfile.mkdtemp()) / dossier.report_path(db, case_id).name
@@ -660,7 +815,9 @@ class Bot:
             except Exception as ex:  # noqa
                 log(f"Сводный отчёт: {ex}")
                 self.api.send(cid, f"Не удалось сформировать отчёт: {e(ex)}")
-        threading.Thread(target=work, daemon=True).start()
+            finally:
+                self._close_worker_db(db)
+        self._launch_child(work, lambda: self.api.send(cid, "Формирую сводный отчёт по делу во всех инстанциях…"))
 
     def send_acts(self, cid, c):
         acts = self.db.acts(c["id"])
@@ -709,13 +866,18 @@ class Bot:
         self.run_check(cid, ids)
 
     def run_check(self, cid, ids):
+        if not self._enter():
+            return
         if not self.lock.acquire(blocking=False):
-            return self.api.send(cid, "Проверка уже выполняется, дождитесь её окончания.")
-        self.api.send(cid, f"Проверяю дел: {len(ids)}. Изменения придут отдельными уведомлениями.")
+            try:
+                return self.api.send(cid, "Проверка уже выполняется, дождитесь её окончания.")
+            finally:
+                self._leave()
 
         def work():
+            ldb = None
             try:
-                res = run_checks(ids)
+                res = run_checks(ids, close_db=self._close_worker_db)
                 ldb = Database(db_path())      # своё соединение с базой для этого потока
                 broadcast_changes(self.api, ldb, res)
                 from .bot_views import SERVICE_KINDS
@@ -725,12 +887,20 @@ class Bot:
                     names = [monitor.case_label(x) for x in (ldb.case(i) for i in res["need_card"]) if x]
                     msg += ("\nНе удалось открыть карточку на сайте суда (нужна ссылка на страницу дела — "
                             "укажите её в карточке дела в программе):\n" + "\n".join(f"– {e(n)}" for n in names[:10]))
-                self.api.send(cid, msg)          # сбои проверки — в журнале программы, не в Telegram
+                self.api.send(cid, msg)
             except Exception:
                 log(traceback.format_exc())
             finally:
-                self.lock.release()
-        threading.Thread(target=work, daemon=True).start()
+                try:
+                    self._close_worker_db(ldb)
+                finally:
+                    self.lock.release()
+        try:
+            self._spawn_admitted_child(work, lambda: self.api.send(
+                cid, f"Проверяю дел: {len(ids)}. Изменения придут отдельными уведомлениями."))
+        except BaseException:
+            self.lock.release()
+            raise
 
     # ---------- добавление дела ----------
     def cmd_add(self, chat, frm, arg):
@@ -785,21 +955,25 @@ class Bot:
     def add_batch(self, cid, items):
         """Несколько ссылок в одном сообщении: /add и ссылки, каждая с новой строки (можно «ссылка ; доверитель ; статус»)."""
         from . import batch
-        self.api.send(cid, f"Добавляю дел: {len(items)}. Это займёт около {max(1, len(items) * 4 // 60)} мин.; итог пришлю.")
 
         def work():
-            db = Database(db_path())
-            res = batch.add_many(db, items, {"monitored": True})
-            text = "<b>Пакетное добавление</b>\n" + e(batch.summary(res))
-            if len(res) <= LIMIT:
-                text += "\n" + "\n".join(f"• {e(n or 'дело')}{link(u)} — {e(r)}" for u, r, c, n, _ in res)
-                self.api.send(cid, text)
-            else:
-                self.api.send(cid, text)
-                self.api.document(cid, xlsx_rows(["Результат", "Суд", "Номер дела", "Ссылка"],
-                                                 [(r, c, n, u) for u, r, c, n, _ in res], "Добавление"),
-                                  f"Добавление дел {datetime.now():%Y-%m-%d %H-%M}.xlsx")
-        threading.Thread(target=work, daemon=True).start()
+            db = None
+            try:
+                db = Database(db_path())
+                res = batch.add_many(db, items, {"monitored": True})
+                text = "<b>Пакетное добавление</b>\n" + e(batch.summary(res))
+                if len(res) <= LIMIT:
+                    text += "\n" + "\n".join(f"• {e(n or 'дело')}{link(u)} — {e(r)}" for u, r, c, n, _ in res)
+                    self.api.send(cid, text)
+                else:
+                    self.api.send(cid, text)
+                    self.api.document(cid, xlsx_rows(["Результат", "Суд", "Номер дела", "Ссылка"],
+                                                     [(r, c, n, u) for u, r, c, n, _ in res], "Добавление"),
+                                      f"Добавление дел {datetime.now():%Y-%m-%d %H-%M}.xlsx")
+            finally:
+                self._close_worker_db(db)
+        self._launch_child(work, lambda: self.api.send(
+            cid, f"Добавляю дел: {len(items)}. Это займёт около {max(1, len(items) * 4 // 60)} мин.; итог пришлю."))
 
     def ask_client(self, cid, data):
         self.state[cid] = {"mode": "add_client", "data": data}
@@ -1128,42 +1302,46 @@ class Bot:
 
 
 # ---------- общие функции для программы и бота ----------
-def _check_group(ids, cancel=None):
+def _check_group(ids, cancel=None, close_db=None):
     """Проверка дел одного сайта — последовательно, с паузой между обращениями (своя сессия и соединение с базой).
     cancel - threading.Event отмены (сторож фоновой службы, W5-A): проверяется перед каждым делом."""
     db = Database(db_path())
-    session = sudrf.Session()
-    res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "cancelled": 0}
-    for cid in ids:
-        if cancel is not None and cancel.is_set():
-            res["cancelled"] += 1
-            continue
-        c = db.case(cid)
-        if not c:
-            continue
-        label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
-        try:
-            changes = monitor.check_case(session, db, c)
-            c = db.case(cid)  # номер мог появиться после первой загрузки
+    try:
+        session = sudrf.Session()
+        res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "cancelled": 0}
+        for cid in ids:
+            if cancel is not None and cancel.is_set():
+                res["cancelled"] += 1
+                continue
+            c = db.case(cid)
+            if not c:
+                continue
             label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
-            for ch in changes:
-                res["changes"].append((label, c["client"], ch, c["url"], cid))
-            res["checked"] += 1
-            if c["check_status"] == monitor.CHECK_PARTIAL:
-                res["partial"].append(f"{label}: {c['check_error'] or 'неполная карточка'}")
-        except monitor.NeedsCaptcha as ex:
-            _saved_before_fail(res, ex, label, c, cid)
-            res["need_card"].append(cid)
-            _fail(db, res, cid, label, c, monitor.NO_CARD_TEXT)
-        except sudrf.SudrfError as ex:
-            _saved_before_fail(res, ex, label, c, cid)
-            res["errors"].append(f"{label}: {ex}")
-            _fail(db, res, cid, label, c, str(ex))
-        except Exception as ex:  # noqa
-            _saved_before_fail(res, ex, label, c, cid)
-            res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
-            _fail(db, res, cid, label, c, f"непредвиденная ошибка — {ex}")
-    return res
+            try:
+                changes = monitor.check_case(session, db, c)
+                c = db.case(cid)  # номер мог появиться после первой загрузки
+                label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
+                for ch in changes:
+                    res["changes"].append((label, c["client"], ch, c["url"], cid))
+                res["checked"] += 1
+                if c["check_status"] == monitor.CHECK_PARTIAL:
+                    res["partial"].append(f"{label}: {c['check_error'] or 'неполная карточка'}")
+            except monitor.NeedsCaptcha as ex:
+                _saved_before_fail(res, ex, label, c, cid)
+                res["need_card"].append(cid)
+                _fail(db, res, cid, label, c, monitor.NO_CARD_TEXT)
+            except sudrf.SudrfError as ex:
+                _saved_before_fail(res, ex, label, c, cid)
+                res["errors"].append(f"{label}: {ex}")
+                _fail(db, res, cid, label, c, str(ex))
+            except Exception as ex:  # noqa
+                _saved_before_fail(res, ex, label, c, cid)
+                res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
+                _fail(db, res, cid, label, c, f"непредвиденная ошибка — {ex}")
+        return res
+    finally:
+        if close_db is not None:
+            close_db(db)
 
 
 def _saved_before_fail(res, ex, label, c, cid):
@@ -1190,21 +1368,26 @@ def _site_of(db, c):
     return urlparse(url).netloc.lower().replace("--", ".") or f"без-сайта-{c['id']}"
 
 
-def run_checks(ids, workers=6, cancel=None):
+def run_checks(ids, workers=6, cancel=None, close_db=None):
     """Параллельная проверка: разные сайты судов опрашиваются одновременно (до 6 сайтов),
     обращения к одному сайту идут по очереди с паузой — чтобы не перегружать сайт и не попасть под блокировку."""
     from concurrent.futures import ThreadPoolExecutor
     db = Database(db_path())
     groups = {}
-    for cid in ids:
-        c = db.case(cid)
-        if c:
-            groups.setdefault(_site_of(db, c), []).append(cid)
+    try:
+        for cid in ids:
+            c = db.case(cid)
+            if c:
+                groups.setdefault(_site_of(db, c), []).append(cid)
+    finally:
+        if close_db is not None:
+            close_db(db)
     res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "sites": len(groups)}
     if not groups:
         return res
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
-        for part in ex.map(lambda g: _check_group(g, cancel), groups.values()):
+        check = (lambda g: _check_group(g, cancel)) if close_db is None else (lambda g: _check_group(g, cancel, close_db))
+        for part in ex.map(check, groups.values()):
             for k in ("changes", "errors", "need_card", "partial"):
                 res[k].extend(part.get(k, []))
             res["checked"] += part["checked"]
