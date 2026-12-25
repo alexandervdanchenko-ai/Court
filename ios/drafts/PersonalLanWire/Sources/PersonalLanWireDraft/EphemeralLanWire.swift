@@ -238,23 +238,40 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
     /// Draft-only pure projection. Do not retain the result beyond this view
     /// lease. A future foreground UI must re-resolve on every display/action,
     /// clear on lock/background/failure/denial and own a single session.
-    public mutating func presentation(at index:Int,in snapshot:EphemeralLanSnapshot,now:Int64,
-                                      uptime:TimeInterval=ProcessInfo.processInfo.systemUptime,
-                                      foreground:Bool) throws -> EphemeralLanPublicCardPresentation {
+    private mutating func requirePresentationLease(_ snapshot:EphemeralLanSnapshot,now:Int64,
+                                                   uptime:TimeInterval,foreground:Bool) throws {
         guard foreground,!revoked else {
             presentationLease=nil
             throw EphemeralLanWireError.accessDenied
         }
         guard let lease=presentationLease,lease==snapshot.presentationLease,
-              snapshot.version==4 || (snapshot.version==5 && publicDetails),
-              snapshot.cases.indices.contains(index) else { throw EphemeralLanWireError.accessDenied }
+              snapshot.version==4 || (snapshot.version==5 && publicDetails)
+        else { throw EphemeralLanWireError.accessDenied }
         guard now>=presentationIssuedAt,now<snapshot.accessUntil,now<snapshot.ownerUntil,
               uptime.isFinite,uptime>=presentationUptime,uptime<presentationDeadline else {
             presentationLease=nil
             throw EphemeralLanWireError.accessDenied
         }
+    }
+
+    public mutating func presentation(at index:Int,in snapshot:EphemeralLanSnapshot,now:Int64,
+                                      uptime:TimeInterval=ProcessInfo.processInfo.systemUptime,
+                                      foreground:Bool) throws -> EphemeralLanPublicCardPresentation {
+        try requirePresentationLease(snapshot,now:now,uptime:uptime,foreground:foreground)
+        guard snapshot.cases.indices.contains(index) else { throw EphemeralLanWireError.accessDenied }
         return EphemeralLanPublicCardPresentation(record:snapshot.cases[index],
                                                   detailsAllowed:snapshot.version==5 && publicDetails)
+    }
+
+    /// Current lease only, even when the snapshot has no dated rows.
+    /// No system timezone conversion, persistence or network operation.
+    mutating func calendar(in snapshot:EphemeralLanSnapshot,fromDay:String,throughDay:String,
+                           now:Int64,uptime:TimeInterval,foreground:Bool) throws -> EphemeralLanCalendarPresentation {
+        try requirePresentationLease(snapshot,now:now,uptime:uptime,foreground:foreground)
+        guard validDate(fromDay),validDate(throughDay),fromDay<=throughDay
+        else { throw EphemeralLanCalendarError.invalidRange }
+        return EphemeralLanCalendarPresentation(records:snapshot.cases,
+            detailsAllowed:snapshot.version==5 && publicDetails,fromDay:fromDay,throughDay:throughDay)
     }
 }
 

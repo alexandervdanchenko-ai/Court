@@ -18,6 +18,9 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
     public let participantsNote:String
     public let scheduleNote:String
     public let officialURL:URL?
+    // Same typed civil date/time used by the local calendar projection.
+    let civilDay:String?
+    let knownClock:String?
     public var description:String { "EphemeralLanPublicCardPresentation(redacted)" }
     public var debugDescription:String { description }
 
@@ -44,9 +47,13 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
             eventType=types[detail.hearingType] ?? missingKind
             if let date=detail.hearingDate {
                 let parts=date.split(separator:"-")
+                civilDay=date
+                knownClock=detail.hearingTime
                 hearingDate=parts.count==3 ? "\(parts[2]).\(parts[1]).\(parts[0])" : missingDate
                 hearingTime=detail.hearingTime ?? missingTime
             } else {
+                civilDay=nil
+                knownClock=nil
                 hearingDate=missingDate
                 hearingTime=missingTime
             }
@@ -65,11 +72,17 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
             room=missingRoom
             if let summary=CourtPublicHearingDate.parse(record.nextHearing) {
                 hearingDate=CourtPublicHearingCalendar.dateText(summary.date)
+                let c=CourtPublicHearingCalendar.calendar.dateComponents([.year,.month,.day],from:summary.date)
+                civilDay=String(format:"%04d-%02d-%02d",c.year ?? 0,c.month ?? 0,c.day ?? 0)
                 let time=CourtPublicHearingCalendar.timeText(summary.date)
                 // The legacy scalar midnight may be a date-only sentinel.
                 // Only v5 evidence can give explicit real midnight.
-                hearingTime=summary.hasKnownTime && time != "00:00" ? time : missingTime
+                let known=summary.hasKnownTime && time != "00:00" ? time : nil
+                knownClock=known
+                hearingTime=known ?? missingTime
             } else {
+                civilDay=nil
+                knownClock=nil
                 hearingDate=missingDate
                 hearingTime=missingTime
             }
@@ -99,3 +112,82 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
         return "\(label): \(shown) передано."
     }
 }
+
+/// One displayed hearing summary from a current leased snapshot row.
+/// Do not cache, serialize, log or use this as a system-calendar appointment.
+/// The wire has no complete multi-hearing/dispute list or timezone.
+struct EphemeralLanCalendarEntry: CustomStringConvertible, CustomDebugStringConvertible {
+    let snapshotIndex:Int
+    let day:String
+    let clock:String?
+    let number:String
+    let court:String
+    let instance:String
+    let eventType:String
+    let room:String
+    var description:String { "EphemeralLanCalendarEntry(redacted)" }
+    var debugDescription:String { description }
+
+    fileprivate init(index:Int,day:String,card:EphemeralLanPublicCardPresentation) {
+        snapshotIndex=index;self.day=day;clock=card.knownClock
+        number=card.number;court=card.court;instance=card.instance
+        eventType=card.eventType;room=card.room
+    }
+}
+
+struct EphemeralLanCalendarDay: CustomStringConvertible, CustomDebugStringConvertible {
+    let day:String
+    let entries:[EphemeralLanCalendarEntry]
+    var description:String { "EphemeralLanCalendarDay(redacted)" }
+    var debugDescription:String { description }
+}
+
+struct EphemeralLanCalendarPresentation: CustomStringConvertible, CustomDebugStringConvertible {
+    let days:[EphemeralLanCalendarDay]
+    let undatedCount:Int
+    let note="По переданной сводке — не полный список мероприятий; время местное, часовой пояс не указан."
+    var description:String { "EphemeralLanCalendarPresentation(redacted)" }
+    var debugDescription:String { description }
+
+    // Only the session lease path may supply authenticated snapshot records.
+    // The range has already been validated as canonical civil dates.
+    init(records:[EphemeralLanCase],detailsAllowed:Bool,fromDay:String,throughDay:String) {
+        var entries=[EphemeralLanCalendarEntry]()
+        var undated=0
+        for (index,record) in records.enumerated() {
+            let card=EphemeralLanPublicCardPresentation(record:record,detailsAllowed:detailsAllowed)
+            guard let day=card.civilDay,day >= "1900-01-01",day <= "9998-12-31" else {
+                undated+=1
+                continue
+            }
+            guard day >= fromDay,day <= throughDay else { continue }
+            entries.append(EphemeralLanCalendarEntry(index:index,day:day,card:card))
+        }
+        // Known clock first, then date-only; stable row order within an equal
+        // appointment. Never merge same case number/date or invent IDs.
+        entries.sort { a,b in
+            if a.day != b.day { return a.day < b.day }
+            switch (a.clock,b.clock) {
+            case let (left?,right?) where left != right: return left < right
+            case (_?,nil): return true
+            case (nil,_?): return false
+            default: return a.snapshotIndex < b.snapshotIndex
+            }
+        }
+        var result=[EphemeralLanCalendarDay]()
+        var current=[EphemeralLanCalendarEntry]()
+        var day:String?=nil
+        for entry in entries {
+            if let previous=day,previous != entry.day {
+                result.append(EphemeralLanCalendarDay(day:previous,entries:current))
+                current=[]
+            }
+            day=entry.day
+            current.append(entry)
+        }
+        if let day=day { result.append(EphemeralLanCalendarDay(day:day,entries:current)) }
+        self.days=result;undatedCount=undated
+    }
+}
+
+enum EphemeralLanCalendarError:Error,Equatable { case invalidRange }

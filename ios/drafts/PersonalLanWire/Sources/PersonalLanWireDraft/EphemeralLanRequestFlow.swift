@@ -268,6 +268,21 @@ struct EphemeralLanRequestFlow: CustomStringConvertible, CustomDebugStringConver
         return try current.presentation(at:index,in:snapshot,now:now,uptime:uptime,foreground:foreground)
     }
 
+    /// Future calendar view uses the same foreground snapshot lease as a
+    /// case card. No calendar data while an authorization/refresh is pending.
+    mutating func calendar(in snapshot:EphemeralLanSnapshot,fromDay:String,throughDay:String,
+                           now:Int64,uptime:TimeInterval,foreground:Bool) throws -> EphemeralLanCalendarPresentation {
+        guard foreground,var current=session else {
+            suspend()
+            throw EphemeralLanFlowError.inactive
+        }
+        guard pending==nil else { throw EphemeralLanFlowError.busy }
+        guard observe(uptime) else { disconnect(); throw EphemeralLanFlowError.unavailable }
+        defer { session=current }
+        return try current.calendar(in:snapshot,fromDay:fromDay,throughDay:throughDay,
+                                    now:now,uptime:uptime,foreground:foreground)
+    }
+
     /// Resolve again at the actual explicit tap through the live lease.
     /// No arbitrary destination, cached view, raw case URL or preview input.
     /// No system/browser action is performed by this pure contract.

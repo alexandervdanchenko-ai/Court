@@ -403,4 +403,127 @@ final class PersonalLanWireTests:XCTestCase {
                                                               foreground:true,explicitUserTap:true),mode)
         }
     }
+
+    func testCalendarUsesVerifiedFixtureAndCurrentFlowLease() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        var flow=try pairedFlow(f)
+        let read=try flow.beginSnapshot(uptime:102,foreground:true)
+        let result=try flow.accept(evidence(read,body:body(f,"envelope5")),now:now,uptime:103,foreground:true)
+        guard case .snapshot(let current)=result else { return XCTFail("Expected snapshot") }
+
+        let calendar=try flow.calendar(in:current,fromDay:"2027-01-15",throughDay:"2027-01-15",
+                                       now:now,uptime:104,foreground:true)
+        XCTAssertEqual(calendar.days.count,1)
+        XCTAssertEqual(calendar.undatedCount,1)
+        let day=try XCTUnwrap(calendar.days.first)
+        XCTAssertEqual(day.day,"2027-01-15")
+        XCTAssertEqual(day.entries.count,1)
+        let entry=try XCTUnwrap(day.entries.first)
+        XCTAssertEqual(entry.snapshotIndex,0)
+        XCTAssertEqual(entry.number,"SYN-1")
+        XCTAssertEqual(entry.court,"Synthetic Court")
+        XCTAssertEqual(entry.instance,"First")
+        XCTAssertEqual(entry.eventType,"Предварительное заседание")
+        XCTAssertEqual(entry.clock,"10:30")
+        XCTAssertEqual(entry.room,"SYN_ROOM")
+        XCTAssertFalse(String(reflecting:entry).contains("SYN-1"))
+        // Open a selected row only by re-resolving its index with the same
+        // live snapshot; no stale presentation or independent URL.
+        let card=try flow.presentation(at:entry.snapshotIndex,in:current,now:now,uptime:104,foreground:true)
+        XCTAssertEqual(card.number,entry.number)
+        let week=try flow.calendar(in:current,fromDay:"2027-01-11",throughDay:"2027-01-17",
+                                   now:now,uptime:104,foreground:true)
+        XCTAssertEqual(week.days.first?.entries.first?.number,"SYN-1")
+        let month=try flow.calendar(in:current,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                    now:now,uptime:104,foreground:true)
+        XCTAssertEqual(month.days.first?.entries.first?.number,"SYN-1")
+        let empty=try flow.calendar(in:current,fromDay:"2027-02-01",throughDay:"2027-02-28",
+                                    now:now,uptime:104,foreground:true)
+        XCTAssertTrue(empty.days.isEmpty)
+        XCTAssertEqual(empty.undatedCount,1)
+        XCTAssertThrowsError(try flow.calendar(in:current,fromDay:"2027-02-30",throughDay:"2027-03-01",
+                                                now:now,uptime:104,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanCalendarError,.invalidRange)
+        }
+
+        let next=try flow.beginSnapshot(uptime:107,foreground:true)
+        XCTAssertThrowsError(try flow.calendar(in:current,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                                now:now,uptime:107,foreground:true)) {
+            XCTAssertEqual($0 as? EphemeralLanFlowError,.busy)
+        }
+        let refreshed=try flow.accept(evidence(next,body:body(f,"envelope5")),now:now,uptime:108,foreground:true)
+        guard case .snapshot(let latest)=refreshed else { return XCTFail("Expected snapshot") }
+        XCTAssertThrowsError(try flow.calendar(in:current,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                                now:now,uptime:109,foreground:true))
+        XCTAssertEqual(try flow.calendar(in:latest,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                          now:now,uptime:109,foreground:true).days.count,1)
+        XCTAssertThrowsError(try flow.calendar(in:latest,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                                now:now,uptime:109,foreground:false))
+        XCTAssertThrowsError(try flow.calendar(in:latest,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                                now:now,uptime:110,foreground:true))
+    }
+
+    func testCalendarDateOnlyMidnightAndSameDayDistinctRowsWithoutFabrication() {
+        func details(_ day:String?,_ clock:String?,kind:String) -> EphemeralLanPublicDetails {
+            EphemeralLanPublicDetails(hearingType:kind,hearingDate:day,hearingTime:clock,
+                room:"SYN_ROOM",plaintiffs:["Synthetic A"],defendants:[],participantsComplete:false,
+                plaintiffTotal:nil,defendantTotal:nil)
+        }
+        func row(_ number:String,_ instance:String,_ summary:String,_ detail:EphemeralLanPublicDetails?) -> EphemeralLanCase {
+            EphemeralLanCase(number:number,courtName:"Synthetic Court",instance:instance,
+                             nextHearing:summary,caseRef:nil,publicURL:nil,uid:nil,details:detail)
+        }
+        let rows=[
+            row("SYN-1","First","2027-01-15 00:00",nil), // legacy unknown
+            row("SYN-1","Second","2027-01-15",details("2027-01-15","00:00",kind:"hearing")),
+            row("SYN-1","First","2027-01-15 10:30",details("2027-01-15","10:30",kind:"preliminary")),
+            row("SYN-2","Third","2027-01-15 10:30",details("2027-01-15","10:30",kind:"conversation")),
+            row("SYN-3","First","2027-01-16 12:00",details(nil,nil,kind:"unknown")),
+            row("SYN-4","First","2027-01-16",nil)
+        ]
+        let p=EphemeralLanCalendarPresentation(records:rows,detailsAllowed:true,
+                                              fromDay:"2027-01-15",throughDay:"2027-01-16")
+        XCTAssertEqual(p.days.map(\.day),["2027-01-15","2027-01-16"])
+        XCTAssertEqual(p.days[0].entries.map(\.snapshotIndex),[1,2,3,0])
+        XCTAssertEqual(p.days[0].entries.map(\.clock),["00:00","10:30","10:30",nil])
+        XCTAssertEqual(p.days[0].entries.map(\.eventType),
+                       ["Заседание","Предварительное заседание","Беседа","Вид мероприятия не указан"])
+        XCTAssertEqual(p.days[0].entries[0].instance,"Second")
+        XCTAssertEqual(p.days[1].entries.first?.snapshotIndex,5)
+        XCTAssertNil(p.days[1].entries.first?.clock)
+        XCTAssertEqual(p.undatedCount,1) // explicit missing date does not fall back
+        XCTAssertFalse(String(reflecting:p).contains("Synthetic"))
+        let restricted=EphemeralLanCalendarPresentation(records:rows,detailsAllowed:false,
+                                                        fromDay:"2027-01-15",throughDay:"2027-01-16")
+        XCTAssertTrue(restricted.days[0].entries.allSatisfy{$0.eventType=="Вид мероприятия не указан"})
+        XCTAssertNil(restricted.days[0].entries.first(where:{$0.snapshotIndex==1})?.clock)
+    }
+
+    func testCalendarExpiryFailureRevocationAndRollbackCannotReturnRows() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        for mode in ["expiry","failure","denial","disconnect","monotonic"] {
+            var flow=try pairedFlow(f)
+            let read=try flow.beginSnapshot(uptime:102,foreground:true)
+            let result=try flow.accept(evidence(read,body:body(f,"envelope5")),now:now,uptime:103,foreground:true)
+            guard case .snapshot(let current)=result else { return XCTFail("Expected snapshot") }
+            if mode=="failure" || mode=="denial" {
+                let next=try flow.beginSnapshot(uptime:107,foreground:true)
+                if mode=="failure" {
+                    _=try flow.fail(requestID:next.id,generation:next.generation,reason:.unavailable,
+                                    uptime:108,foreground:true)
+                } else {
+                    XCTAssertThrowsError(try flow.accept(evidence(next,status:403,body:Data("{}".utf8)),
+                                                         now:now,uptime:108,foreground:true))
+                }
+            } else if mode=="disconnect" {
+                flow.disconnect()
+            } else if mode=="monotonic" {
+                _=try flow.calendar(in:current,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                    now:now,uptime:105,foreground:true)
+            }
+            let uptime:TimeInterval=mode=="expiry" ? 163 : (mode=="monotonic" ? 104 : 109)
+            XCTAssertThrowsError(try flow.calendar(in:current,fromDay:"2027-01-01",throughDay:"2027-01-31",
+                                                    now:now,uptime:uptime,foreground:true),mode)
+        }
+    }
 }
