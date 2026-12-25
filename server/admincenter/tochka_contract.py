@@ -9,13 +9,11 @@ import hashlib
 from decimal import Decimal, InvalidOperation
 import base64
 import json
-import os
 import re
 import ssl
-from http.client import HTTPException
 from time import monotonic
 from urllib.parse import urlsplit
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request
 
 from cryptography import x509
@@ -48,8 +46,23 @@ class TochkaError(ValueError):
 
 
 class _RejectRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
+    @staticmethod
+    def _reject(fp):
+        # Do not parse Location or keep a response/socket open on 3xx.
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
         raise TochkaError("Переадресация банка запрещена")
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._reject(fp)
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        self._reject(fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 def _unique(pairs):
@@ -385,7 +398,10 @@ def _bank_url(url):
         parts = urlsplit(url)
         return (parts.scheme == "https" and parts.netloc == "enter.tochka.com"
                 and not parts.query and not parts.fragment
-                and (url == PUBLIC_KEY or parts.path.startswith(("/uapi/", "/sandbox/v2/"))))
+                and (url == PUBLIC_KEY or any(
+                    parts.path in (prefix + CUSTOMERS, prefix + RETAILERS, prefix + PAYMENTS)
+                    or re.fullmatch(re.escape(prefix + PAYMENTS) + r"/[A-Za-z0-9_-]{1,128}", parts.path)
+                    for prefix in ("/uapi", "/sandbox/v2"))))
     except (TypeError, ValueError):
         return False
 
@@ -398,6 +414,21 @@ def _open_json(request, *, ca_bundle_pem=None):
     """
     if not _bank_url(request.full_url):
         raise TochkaError("Недопустимый адрес API")
+    # Keep the low-level boundary read-only on production too; future internal
+    # callers must not be able to bypass TochkaClient's method admission.
+    method = request.get_method()
+    auth = request.get_header("Authorization")
+    if request.full_url == PUBLIC_KEY:
+        allowed = method == "GET" and request.data is None and auth is None
+    elif method == "GET":
+        allowed = request.data is None and request.full_url != LIVE + PAYMENTS and request.full_url != SANDBOX + PAYMENTS
+    elif method == "POST" and request.full_url == SANDBOX + PAYMENTS and auth == "Bearer " + TEST_TOKEN:
+        _validate_sandbox_body(_parse_json(request.data))
+        allowed = True
+    else:
+        allowed = False
+    if not allowed:
+        raise TochkaError("Недопустимый метод API")
     deadline = monotonic() + REQUEST_TIMEOUT
     try:
         with _direct_opener(ca_bundle_pem).open(request, timeout=REQUEST_TIMEOUT) as response:
@@ -433,11 +464,16 @@ def _open_json(request, *, ca_bundle_pem=None):
         code = exc.code
         try:
             exc.close()
-        except (OSError, AttributeError):
+        except Exception:
             pass
         raise TochkaError(f"API Точки: HTTP {code}" if type(code) is int and 100 <= code <= 599
                           else "Ошибка HTTP API Точки") from None
-    except (URLError, TimeoutError, OSError, HTTPException, UnicodeError):
+    except TochkaError:
+        # Fixed, internal diagnostics only; never log exception locals.
+        raise
+    except Exception:
+        # Unexpected header/URL/parser/library errors may contain confidential
+        # response text. The transport boundary returns a fixed diagnostic.
         raise TochkaError("Не удалось получить ответ от API Точки") from None
 
 
@@ -633,29 +669,12 @@ class TochkaClient:
 
 
 def probe_cli():
-    """Read-only диагностика. Не записывает ответы, ключи или персональные данные."""
-    import getpass
-    token = os.environ.get("TOCHKA_API_TOKEN") or getpass.getpass("JWT Точки (только ввод): ")
-    client = TochkaClient(token=token)
-    for label, fn in (("Get Customers List", client.customers), ("Get Retailers", client.retailers)):
-        try:
-            data = _data(fn())
-            # Не выводить исходный банковский ответ; только статусы и названия коллекций.
-            print(label + ": HTTP 200 / Data получен; поля: " + ", ".join(sorted(data)))
-            if label == "Get Retailers":
-                for collection in data.values():
-                    if isinstance(collection, list):
-                        for row in collection:
-                            if isinstance(row, dict) and isinstance(row.get("merchantId"), str) and _MERCHANT.fullmatch(row["merchantId"]):
-                                modes = row.get("paymentModes")
-                                print("  торговая точка: " + row["merchantId"] + "; REG/active=" +
-                                      str(row.get("status") == "REG" and row.get("isActive") is True) +
-                                      "; SBP=" + str(isinstance(modes, list) and "sbp" in modes) +
-                                      "; cashbox присутствует=" + str(bool(row.get("cashbox"))))
-        except TochkaError as exc:
-            print(label + ": " + str(exc))
-            return 1
-    return 0
+    """Deprecated generic diagnostic: never read a bearer token or bank data.
+
+    Use the separate reviewed owner-only dormant probe, not this module.
+    """
+    print("TOCHKA_GENERIC_PROBE_DISABLED")
+    return 2
 
 
 if __name__ == "__main__":
