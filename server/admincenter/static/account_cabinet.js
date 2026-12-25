@@ -38,6 +38,16 @@ async function task(work) {
   catch (error) { notify(error instanceof Error ? error.message : "Не удалось связаться с сервером."); }
   finally { busy = false; updateButtons(); }
 }
+// Commercial server policy reports effective auto-renew disabled separately
+// from a historical, still-revocable consent. Old test profiles lack both fields.
+function priorRenewalConsent(current) {
+  if (!current) return null;
+  if (!Object.hasOwn(current,"legacy_auto_renew_consent") && !Object.hasOwn(current,"auto_renew_allowed"))
+    return typeof current.auto_renew === "boolean" ? current.auto_renew : null;
+  if (current.auto_renew_allowed !== false || current.auto_renew !== false ||
+      typeof current.legacy_auto_renew_consent !== "boolean" || current.next_charge_at !== null) return null;
+  return current.legacy_auto_renew_consent;
+}
 function updateButtons() {
   if (!csrf) {
     for (const id of ["enter","register","reset"]) get(id).disabled = busy;
@@ -49,10 +59,10 @@ function updateButtons() {
       (pending.local_confirmation.kind === "synthetic-order" || pending.retry_available !== false) :
     profile?.synthetic_checkout_available === true;
   get("pay").disabled = busy || !loaded || (fixture ? !fixtureCanOpen :
-    pending?.retry_available === false || !!pending?.save_payment_method || profile?.auto_renew === true || (profile?.new_checkout_available === false && !pending));
+    pending?.retry_available === false || !!pending?.save_payment_method || priorRenewalConsent(profile) !== false || (profile?.new_checkout_available === false && !pending));
   get("reconcile").disabled = busy || !loaded || !pending ||
     (fixture ? pending.local_confirmation?.kind !== "synthetic-order" : pending.retry_available === false);
-  get("renew").disabled = busy || !loaded || profile?.auto_renew !== true;
+  get("renew").disabled = busy || !loaded || priorRenewalConsent(profile) !== true;
   get("logout").disabled = busy;
   get("support-refresh").disabled = busy;
 }
@@ -121,10 +131,12 @@ if (!csrf) {
       current.price_rub + " ₽ / " + current.period_days + " дней (тестовый тариф, не для оплаты)" :
       current.new_checkout_available === false ? "Новый тариф пока недоступен" :
       current.price_rub + " ₽ / " + current.period_days + " дней";
-    get("previous-renewal").hidden = current.auto_renew !== true;
-    get("renew").hidden = current.auto_renew !== true;
-    get("renew-status").textContent = current.auto_renew === true ?
-      "Сервис сообщает о ранее сохранённом согласии. Его можно отключить. Новое автоматическое продление не предлагается." : "";
+    const priorConsent = priorRenewalConsent(current);
+    get("previous-renewal").hidden = priorConsent === false;
+    get("renew").hidden = priorConsent !== true;
+    get("renew-status").textContent = priorConsent === true ?
+      "Сервис сообщает о ранее сохранённом согласии. Его можно отключить. Новое автоматическое продление не предлагается." :
+      priorConsent === null ? "Не удалось подтвердить состояние прежнего согласия. Обновите кабинет или обратитесь в поддержку." : "";
     get("orders").replaceChildren();
     for (const order of history.orders) {
       const row = document.createElement("li");
@@ -172,8 +184,9 @@ if (!csrf) {
     if (current.fixture_checkout_mode !== true && pending?.save_payment_method) {
       get("payment-note").textContent = "Прежний заказ сохранён: " + pending.amount + " ₽. Для него запрошено сохранение способа оплаты; не повторяйте заказ, сначала проверьте его или обратитесь в поддержку.";
       get("pay").textContent = "Прежний заказ требует проверки";
-    } else if (current.fixture_checkout_mode !== true && current.auto_renew === true) {
-      get("payment-note").textContent = "Сначала отключите прежнее согласие. Новое продление проводится вручную.";
+    } else if (current.fixture_checkout_mode !== true && priorConsent !== false) {
+      get("payment-note").textContent = priorConsent === true ? "Сначала отключите прежнее согласие. Новое продление проводится вручную." :
+        "Не удалось подтвердить состояние прежнего согласия. Проверьте кабинет или обратитесь в поддержку.";
       get("pay").textContent = "Продление пока недоступно";
     }
     loaded = true;
@@ -240,7 +253,7 @@ if (!csrf) {
     // Refresh may discover a new effective price after the user clicked.
     if (pending?.retry_available === false || (profile.new_checkout_available === false && !pending))
       throw new Error("Новая оплата пока недоступна.");
-    if (profile.auto_renew === true || pending?.save_payment_method)
+    if (priorRenewalConsent(profile) !== false || pending?.save_payment_method)
       throw new Error("Сначала проверьте прежний заказ или отключите прежнее согласие.");
     const order = pending || candidate || {
       order_id:crypto.randomUUID(), save_payment_method:false
@@ -284,10 +297,12 @@ if (!csrf) {
   }));
   get("renew").addEventListener("click", () => task(async () => {
     await refresh();
-    if (profile?.auto_renew !== true) { notify("Прежнего согласия нет."); return; }
+    const priorConsent = priorRenewalConsent(profile);
+    if (priorConsent !== true) { notify(priorConsent === false ? "Прежнего согласия нет." : "Статус прежнего согласия требует проверки."); return; }
     await api("autorenew", {enabled:false});
     await refresh();
-    notify(profile?.auto_renew === false ? "Прежнее согласие отключено." : "Статус прежнего согласия требует проверки.");
+    notify(priorRenewalConsent(profile) === false ?
+      "Прежнее согласие отключено." : "Статус прежнего согласия требует проверки.");
   }));
   get("logout").addEventListener("click", () => task(async () => {
     await api("logout", {});
