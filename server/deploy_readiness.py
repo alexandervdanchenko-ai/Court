@@ -16,7 +16,10 @@ import stat
 import sys
 import time
 
-from deploy_preflight import assess, DB_PATH, KEY_PATH
+if __package__:
+    from .deploy_preflight import assess, DB_PATH, KEY_PATH
+else:
+    from deploy_preflight import assess, DB_PATH, KEY_PATH
 
 # SHA-256 of SubjectPublicKeyInfo DER from the checked-in development public
 # key (admincenter.keys.DEV_PUBLIC_PEM). No private development key is read.
@@ -91,7 +94,7 @@ def _read_key(p, m, expected_pin):
     return _same_private_artifact(p, m, immutable=True)
 
 
-def _check_database(p, m):
+def _check_database(p, m, *, same_artifact=_same_private_artifact):
     if m.st_size < 100:
         return False
     deadline = time.monotonic() + 10.0
@@ -105,7 +108,7 @@ def _check_database(p, m):
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.set_progress_handler(stop_after_deadline, 1000)
-        if not _same_private_artifact(p, m):
+        if not same_artifact(p, m):
             return False
         # A local schema pass is deliberately bounded, not a deep audit. Use
         # offline integrity/backup verification for larger recovery checks.
@@ -121,7 +124,35 @@ def _check_database(p, m):
                 return False
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             return False
-    return _same_private_artifact(p, m)
+    return same_artifact(p, m)
+
+
+def existing_database_identity(value):
+    """Read-only initialized, explicitly named DB for the internal factory.
+
+    Full Linux pilot owner/mode/fixed-path policy remains in assess and
+    _check_artifacts. No fallback to a local/default/empty database.
+    """
+    def metadata(p):
+        m = p.lstat()
+        if (p.resolve(strict=True) != p or not stat.S_ISREG(m.st_mode)
+                or m.st_nlink != 1 or m.st_size < 100):
+            raise ValueError("Invalid database")
+        return m
+
+    def same(p, original):
+        return _identity(metadata(p)) == _identity(original)
+
+    try:
+        p = Path(value)
+        if not p.is_absolute():
+            return None
+        m = metadata(p)
+        if _check_database(p, m, same_artifact=same):
+            return _identity(m)
+    except Exception:
+        pass
+    return None
 
 
 def _check_artifacts(db_path, key_path, expected_public_sha256):
@@ -144,7 +175,8 @@ def _check_artifacts(db_path, key_path, expected_public_sha256):
         return False
 
 
-def main():
+def pilot_is_ready():
+    """Same fail-closed readiness in CLI and inside the WSGI import."""
     ready = False
     try:
         if sys.platform == "linux":
@@ -156,6 +188,11 @@ def main():
                 ready = _check_artifacts(DB_PATH, KEY_PATH, os.environ.get("COURTMON_LICENSE_PUBLIC_KEY_SHA256"))
     except Exception:
         ready = False
+    return ready
+
+
+def main():
+    ready = pilot_is_ready()
     print(json.dumps({"ready": ready}, separators=(",", ":")))
     return 0 if ready else 2
 

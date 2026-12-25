@@ -15,6 +15,13 @@ STATE_DIR = "/var/lib/courtlic"
 DB_PATH = STATE_DIR + "/admincenter.db"
 KEY_DIR = "/etc/courtlic"
 KEY_PATH = KEY_DIR + "/license-private.pem"
+ENV_PATH = KEY_DIR + "/pilot.env"
+# The service unit fixes the entrypoint. A separate loader/argument override
+# must not silently change which code is run or how Gunicorn is configured.
+_FORBIDDEN_RUNTIME_OVERRIDES = frozenset((
+    "GUNICORN_CMD_ARGS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "PYTHONINSPECT", "PYTHONUSERBASE", "LD_PRELOAD", "LD_LIBRARY_PATH",
+))
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z", re.ASCII)
 
 
@@ -74,6 +81,8 @@ def assess(env: Mapping[str, str], *, platform: str, uid: int | None,
         fail("DEBUG_FORBIDDEN")
     if env.get("HOST", "127.0.0.1") != "127.0.0.1":
         fail("NON_LOOPBACK_HOST_FORBIDDEN")
+    if any(env.get(name) for name in _FORBIDDEN_RUNTIME_OVERRIDES):
+        fail("RUNTIME_OVERRIDE_FORBIDDEN")
     if not _valid_origin(env.get("PUBLIC_BASE_URL")):
         fail("FIXED_HTTPS_ORIGIN_REQUIRED")
     if env.get("ADMINCENTER_DB") != DB_PATH:
@@ -116,6 +125,16 @@ def assess(env: Mapping[str, str], *, platform: str, uid: int | None,
     key_dir = metadata(KEY_DIR, "UNSAFE_KEY_DIR")
     if key_dir is None or not stat.S_ISDIR(key_dir.st_mode) or key_dir.st_uid != 0 or stat.S_IMODE(key_dir.st_mode) not in (0o710, 0o750):
         fail("UNSAFE_KEY_DIR")
+    if errors:
+        return Readiness(tuple(errors))
+
+    # systemd reads this root-owned file, but the unprivileged service can
+    # lstat it after traversing KEY_DIR. Never read or echo its contents.
+    env_file = metadata(ENV_PATH, "MISSING_OR_UNSAFE_ENV_FILE")
+    if (env_file is None or not stat.S_ISREG(env_file.st_mode) or env_file.st_uid != 0
+            or stat.S_IMODE(env_file.st_mode) != 0o600 or env_file.st_nlink != 1
+            or env_file.st_size == 0 or env_file.st_dev != key_dir.st_dev):
+        fail("MISSING_OR_UNSAFE_ENV_FILE")
     if errors:
         return Readiness(tuple(errors))
 

@@ -27,13 +27,26 @@ The supplied unit is a review template only, not a generator/installer.
    PUBLIC_BASE_URL set to the eventual exact HTTPS DNS origin. Do not
    include any real payment, webhook, SMTP or staff-dashboard secrets.
    They remain outside this pilot. Do not publish this file or keys.
+   Preflight now validates the fixed EnvironmentFile metadata (root owner,
+   mode 0600, unique regular nonempty file on the same filesystem as its
+   parent). The service account needs only directory traversal to inspect
+   metadata; it never reads the root-owned file. Effective environment must
+   not contain nonempty GUNICORN_CMD_ARGS, PYTHONPATH, PYTHONHOME,
+   PYTHONSTARTUP, PYTHONINSPECT, PYTHONUSERBASE, LD_PRELOAD or LD_LIBRARY_PATH.
+   Any such override is rejected before probing even the fixed paths.
 5. Run the preflight as the intended OS service account before starting.
    The unit template additionally applies a restrictive umask, disables
    debug/public host bindings by preflight, binds Gunicorn to loopback,
    sets a read-only system/code filesystem and permits state writes only
    where explicitly necessary. Root owner must separately verify
-   EnvironmentFile rights, nginx/TLS, firewall and systemd sandboxing;
+   actual EnvironmentFile content/supply chain, nginx/TLS, firewall and systemd sandboxing;
    no public reverse-proxy configuration or port opening is included.
+   The metadata and environment checks cannot retroactively protect a Python
+   process launched under a malicious loader environment. Do not invoke
+   Gunicorn directly: run:app currently does not independently enforce the
+   complete readiness gate, and a database removed after ExecStartPre can
+   still race the application Storage initializer. A fail-closed production
+   startup admission and no-create database opening need separate acceptance.
 
 Before actual VPS deployment: select Russian hosting and seller/account;
 verify OS patching, SSH access, encrypted off-host SQLite backup and restore

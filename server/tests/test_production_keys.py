@@ -54,7 +54,12 @@ def test_production_rejects_dev_key_even_if_renamed(tmp_path, monkeypatch):
 def test_production_works_with_fresh_key(tmp_path, monkeypatch):
     monkeypatch.setenv("COURTMON_LICENSE_MODE", "production")
     monkeypatch.setenv("LICENSE_PRIVATE_KEY", str(generate_key(tmp_path / "new.pem")))
-    app = create_app(tmp_path / "new.db")
+    db = tmp_path / "new.db"
+    monkeypatch.setenv("COURTMON_LICENSE_MODE", "development")
+    bootstrap = create_app(db)
+    bootstrap.config["STORE"].close_current()
+    monkeypatch.setenv("COURTMON_LICENSE_MODE", "production")
+    app = create_app(db)
     assert app.test_client().get("/api/health").status_code == 200
     assert keys.public_pem() != keys.DEV_PUBLIC_PEM
 
@@ -89,6 +94,6 @@ def test_wsgi_import_defaults_to_production(tmp_path, monkeypatch):
     # Register restoration even if the variable was initially absent.
     monkeypatch.setenv("COURTMON_LICENSE_MODE", "development")
     monkeypatch.delenv("COURTMON_LICENSE_MODE")
-    with pytest.raises(RuntimeError, match="явный LICENSE_PRIVATE_KEY"):
+    with pytest.raises(RuntimeError, match="WSGI_PILOT_NOT_READY"):
         runpy.run_path(str(Path(__file__).resolve().parents[1] / "run.py"), run_name="wsgi_test")
     assert not db.exists()
