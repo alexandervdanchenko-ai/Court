@@ -43,7 +43,11 @@ class _Fetcher(QObject):
                 s = sudrf.Session()
                 s.browser_port = port
                 from . import highcourts as HC
-                if url and HC.is_supported(url) or court and court["platform"] in ("vsrf", "ksrf"):
+                from . import kad_autofill as KA
+                if KA.is_kad_input(url):
+                    # Route by exact KAD card URL before a previously selected court.
+                    card = KA.fetch_card(s, url, port)
+                elif url and HC.is_supported(url) or court and court["platform"] in ("vsrf", "ksrf"):
                     target = url or HC.url_for(court, number)
                     if not target:
                         raise sudrf.SudrfError("Для Верховного и Конституционного Суда укажите ссылку на карточку "
@@ -361,6 +365,17 @@ class CaseDialog(QDialog):
             self.hint.setText("Не распознано. Заполните поля вручную." if text.strip() else "")
             return
         parts = []
+        if r["url"] and r["platform"] == "kad":
+            from . import kad_autofill as KA
+            target = KA.canonical_url(r["url"])
+            self._kad_expected_number = None
+            self._kad_numeric_intent = None
+            self.url.setText(target or r["url"])
+            if not target:
+                self.hint.setText("Вставьте официальный адрес карточки КАД вида https://kad.arbitr.ru/Card/…")
+                return
+            self.hint.setText("Распознана карточка КАД.")
+            return self.fetch()
         if r["url"]:
             self.url.setText(r["url"]); parts.append("ссылка")
             if self._set_court_by_host(r["url"]):
@@ -376,6 +391,14 @@ class CaseDialog(QDialog):
             self.instance.setCurrentText("Верховный Суд РФ" if r["platform"] == "vsrf" else "Конституционный Суд РФ")
             self.hint.setText("Распознано: " + ", ".join(parts) + ".")
             return self.fetch()
+        if r["number"] and r["platform"] == "kad":
+            self.number.setText(r["number"])
+            # Quick input by number is an explicit new request, even if an old URL
+            # still occupies the form. Preserve the URL until a result is confirmed.
+            self._kad_numeric_intent = (r["number"], self.url.text())
+            self.category.setCurrentText("Арбитражное дело (АПК РФ)")
+            self.hint.setText("Номер дела КАД распознан. Нажмите «Найти в КАД» или «Заполнить с сайта суда».")
+            return
         if r["number"]:
             self.number.setText(r["number"]); parts.append("номер дела")
             n = r["number"].lower()
@@ -401,6 +424,7 @@ class CaseDialog(QDialog):
         if ticket is None:
             self.hint.setText("Укажите номер арбитражного дела, например А50-5568/2008.")
             return
+        self._kad_url_ticket = (ticket, self.url.text())
         self.kad_search_btn.setEnabled(False)
         self.hint.setText("Ищу в публичной картотеке КАД в отдельном пространстве EGO…")
         try:
@@ -417,18 +441,26 @@ class CaseDialog(QDialog):
     def _kad_done(self,ticket,result):
         review=self.kad_controller.complete(ticket,result,self.number.text())
         self.kad_search_btn.setEnabled(True)
+        before = getattr(self, "_kad_url_ticket", (None, None))
+        if review.status=="confirm" and before != (ticket, self.url.text()):
+            self.kad_controller.reject(ticket)
+            self.hint.setText("Результат устарел: ссылка изменена. Повторите поиск.")
+            return
         if review.status=="confirm":
             match=review.match
             answer=QMessageBox.question(self,"Карточка найдена в КАД",
                 f"Номер: {match.number}\n{match.url}\n\n"
                 "Вставить этот номер и ссылку в форму? Суд и вид дела проверьте отдельно.",
                 QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
-            if answer==QMessageBox.Yes:
+            if answer==QMessageBox.Yes and before == (ticket, self.url.text()):
                 fields=self.kad_controller.confirm(ticket,self.number.text())
                 if fields:
                     self.number.setText(fields["number"])
                     self.url.setText(fields["url"])
-                    self.hint.setText("Номер и ссылка заполнены. Проверьте остальные поля. Дело не сохранено.")
+                    self._kad_expected_number = (fields["url"], fields["number"])
+                    self._kad_numeric_intent = None
+                    self.hint.setText("Номер и ссылка подтверждены. Загружаю сведения карточки КАД…")
+                    self.fetch()
                     return
             self.kad_controller.reject(ticket)
             self.hint.setText("Привязка не выполнена.")
@@ -447,6 +479,12 @@ class CaseDialog(QDialog):
         court_id = self.court.currentData()
         court = self.db.court(court_id) if court_id else None
         uid = K.normalize_uid(self.uid.text())
+        from .kad_search import parse_query
+        query = parse_query(self.number.text())
+        intent = getattr(self, "_kad_numeric_intent", None)
+        if query is not None and (not url or intent == (query.number, self.url.text())):
+            return self._kad_find()
+        self._kad_numeric_intent = None
         if not url and not (uid and court):
             self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд.")
             return
@@ -467,6 +505,13 @@ class CaseDialog(QDialog):
         if card is None:
             self.hint.setText(f"Не удалось загрузить с сайта: {err} Поля можно заполнить вручную.")
             return
+        from . import kad, kad_autofill as KA
+        if isinstance(card, kad.ArbCard):
+            return self._fetched_kad(card)
+        if KA.is_kad_input(self.url.text().strip()):
+            self.hint.setText("Результат устарел: сейчас выбрана карточка КАД. Повторите загрузку.")
+            return
+        self.site_info.setTextFormat(Qt.AutoText)
         from .monitor import HEARING_RE
         self.url.setText(card.url)
         if not self._set_court_by_host(card.url):
@@ -515,6 +560,75 @@ class CaseDialog(QDialog):
                           + (f"; последнее — {last.date} {last.name}" if last else "")
                           + "." + getattr(self, "new_court_note", "")
                           + " Проверьте сведения и укажите доверителя и процессуальный статус.")
+        if not self.client.text().strip():
+            self.client.setFocus()
+
+    def _fetched_kad(self, card):
+        from . import kad, kad_autofill as KA
+        requested = self.url.text().strip()
+        previous = KA.canonical_url(getattr(self, "_kad_autofill_url", ""))
+        selected = self.db.court(self.court.currentData()) if self.court.currentData() else None
+        selected_court = (selected["name"] if selected and selected["platform"] == "kad"
+                          and (not previous or previous == KA.canonical_url(requested)) else "")
+        selected_stage = self.instance.currentText()
+        expected = getattr(self, "_kad_expected_number", None)
+        expected_number = expected[1] if expected and KA.canonical_url(expected[0]) == KA.canonical_url(requested) else ""
+        try:
+            fields = KA.form_fields(requested, card, selected_stage=selected_stage,
+                                    selected_court=selected_court, expected_number=expected_number)
+        except kad.KadError as ex:
+            self.hint.setText(str(ex))
+            return
+        # All identity checks precede any form changes or court catalogue writes.
+        original = self.db.case(self._case_id) if self._case_id is not None else None
+        same = previous == fields.url or (original is not None and
+                KA.canonical_url(original["url"]) == fields.url and original["number"] == fields.number)
+        same_proceeding = (same and bool(fields.instance and fields.court) and selected_stage == fields.instance and
+                           KA._court_key(selected_court) == KA._court_key(fields.court))
+        if self.category.findText(KA.CATEGORY) < 0:
+            self.category.addItem(KA.CATEGORY)
+        self.category.setCurrentText(KA.CATEGORY)
+        self.url.setText(fields.url)
+        self.number.setText(fields.number)
+        self.uid.clear()  # a KAD card UUID is not a ГАС УИД
+        court = None
+        if fields.court:
+            import sqlite3
+            try:
+                court = self.db.ensure_arb_court(fields.court)
+            except sqlite3.Error:
+                # A catalogue conflict cannot be treated as confirmation of some
+                # unrelated court. Keep the remaining verified form fields.
+                pass
+        if court:
+            idx = self.court.findData(court["id"])
+            if idx < 0:
+                self.court.addItem(court["name"], court["id"])
+                idx = self.court.findData(court["id"])
+            self.court.setCurrentIndex(idx)
+        else:
+            self.court.setCurrentIndex(0)
+        if fields.instance:
+            self.instance.setCurrentText(fields.instance)
+        else:
+            self.instance.setCurrentIndex(-1)
+        if fields.judge or not same_proceeding:
+            self.judge.setText(fields.judge)
+        if fields.parties or not same:
+            self.parties.setPlainText(fields.parties)
+        if not same_proceeding:
+            self.has_hearing.setChecked(False)
+        if fields.next_hearing:
+            self._set_hearing_slot(fields.next_hearing)
+        self.site_data = {"entry_date": fields.entry_date} if fields.entry_date else {}
+        self.site_info.setTextFormat(Qt.PlainText)
+        self.site_info.setText(fields.summary or "—")
+        self._kad_autofill_url = fields.url
+        suffix = "" if court and fields.instance else " Суд или инстанцию необходимо уточнить вручную."
+        if fields.partial:
+            suffix += " Хронология получена не полностью."
+        self.hint.setText(f"Загружена карточка КАД: дело № {fields.number}." + suffix +
+                          " Проверьте сведения и сохраните дело вручную.")
         if not self.client.text().strip():
             self.client.setFocus()
 

@@ -325,9 +325,12 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
     if card.court:
-        court = db.ensure_arb_court(card.court) if hasattr(db, "ensure_arb_court") else None
-        if court and court["id"] != c["court_id"]:
-            fields["court_id"] = court["id"]
+        from .kad_navigation import preserve_selected_court
+        selected = db.court(c["court_id"]) if c["court_id"] and hasattr(db, "court") else None
+        if not preserve_selected_court(card, selected, c["instance"] if "instance" in c.keys() else ""):
+            court = db.ensure_arb_court(card.court) if hasattr(db, "ensure_arb_court") else None
+            if court and court["id"] != c["court_id"]:
+                fields["court_id"] = court["id"]
     if card.number and card.number != (c["number"] or ""):
         fields["number"] = card.number
     if card.is_bankruptcy and (c["notes"] or "").find("банкрот") < 0:
