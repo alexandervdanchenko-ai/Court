@@ -178,6 +178,40 @@ public struct PersonalAgenda {
         let knownTime:Bool
     }
 
+    private static func withinDayOrder(_ lhs:Entry,_ rhs:Entry) -> Bool {
+        // A date-only entry is not a midnight hearing.
+        if lhs.knownTime != rhs.knownTime { return lhs.knownTime }
+        if lhs.knownTime && lhs.date != rhs.date { return lhs.date<rhs.date }
+        if lhs.record.number != rhs.record.number { return lhs.record.number<rhs.record.number }
+        return lhs.index<rhs.index
+    }
+
+    /// Keep every snapshot row, without inventing case identity or dates.
+    /// Both registry and agenda use known times first within each court date.
+    /// Missing/unrecognized dates follow every real date (no sentinel Date).
+    public static func registryOrder(cases:[PersonalReaderCase]) -> [PersonalReaderCase] {
+        let calendar=Self.calendar
+        var dated=[Entry]()
+        var undated=[(index:Int,record:PersonalReaderCase)]()
+        for (index,record) in cases.enumerated() {
+            if let hearing=PersonalHearingDate.parse(record.next_hearing) {
+                dated.append(Entry(index:index,record:record,date:hearing.date,knownTime:hearing.hasKnownTime))
+            } else {
+                undated.append((index:index,record:record))
+            }
+        }
+        dated.sort { lhs,rhs in
+            let left=calendar.startOfDay(for:lhs.date),right=calendar.startOfDay(for:rhs.date)
+            if left != right { return left<right }
+            return withinDayOrder(lhs,rhs)
+        }
+        undated.sort { lhs,rhs in
+            if lhs.record.number != rhs.record.number { return lhs.record.number<rhs.record.number }
+            return lhs.index<rhs.index
+        }
+        return dated.map { $0.record } + undated.map { $0.record }
+    }
+
     public static func build(cases:[PersonalReaderCase],period:PersonalAgendaPeriod,
                              now:Date=Date()) -> PersonalAgenda {
         let calendar=Self.calendar
@@ -212,13 +246,7 @@ public struct PersonalAgenda {
         }
         let grouped=Dictionary(grouping:entries) { calendar.startOfDay(for:$0.date) }
         let days=grouped.keys.sorted().map { day -> PersonalAgendaDay in
-            let rows=(grouped[day] ?? []).sorted { lhs,rhs in
-                // Unknown times follow scheduled time slots, not midnight.
-                if lhs.knownTime != rhs.knownTime { return lhs.knownTime }
-                if lhs.knownTime && lhs.date != rhs.date { return lhs.date<rhs.date }
-                if lhs.record.number != rhs.record.number { return lhs.record.number<rhs.record.number }
-                return lhs.index<rhs.index
-            }
+            let rows=(grouped[day] ?? []).sorted(by:withinDayOrder)
             return PersonalAgendaDay(day:day,cases:rows.map { $0.record })
         }
         return PersonalAgenda(days:days,count:entries.count,withoutDate:withoutDate,pastDate:pastDate)

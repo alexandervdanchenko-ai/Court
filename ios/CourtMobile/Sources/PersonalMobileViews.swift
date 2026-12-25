@@ -150,11 +150,7 @@ struct PersonalCaseList: View {
                         if hearingsOnly {
                             agenda(matching)
                         } else {
-                            let entries=matching.map { c in
-                                (record:c,date:PersonalHearingDate.parse(c.next_hearing)?.date ?? .distantFuture)
-                            }.sorted { lhs,rhs in
-                                (lhs.date,lhs.record.number)<(rhs.date,rhs.record.number)
-                            }.map { $0.record }
+                            let entries=PersonalAgenda.registryOrder(cases:matching)
                             CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
                             if entries.isEmpty {
                                 CourtEmptyState(icon:"folder",title:"Нет записей в выборке",

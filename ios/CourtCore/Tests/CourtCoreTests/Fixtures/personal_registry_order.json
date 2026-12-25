@@ -1,0 +1,101 @@
+{
+  "kind": "synthetic-four-field-snapshot-order-fixture",
+  "now": "2026-12-25 16:00",
+  "rows": [
+    {
+      "number": "A",
+      "court_name": "Synthetic court 0",
+      "instance": "test",
+      "next_hearing": "2026-12-25"
+    },
+    {
+      "number": "Z",
+      "court_name": "Synthetic court 1",
+      "instance": "test",
+      "next_hearing": "2026-12-25 12:00"
+    },
+    {
+      "number": "X",
+      "court_name": "Synthetic court 2",
+      "instance": "test",
+      "next_hearing": "2026-12-25 00:00"
+    },
+    {
+      "number": "A",
+      "court_name": "Synthetic court 3",
+      "instance": "test",
+      "next_hearing": "2026-02-31"
+    },
+    {
+      "number": "P",
+      "court_name": "Synthetic court 4",
+      "instance": "test",
+      "next_hearing": "2026-12-24 15:00"
+    },
+    {
+      "number": "B",
+      "court_name": "Synthetic court 5",
+      "instance": "test",
+      "next_hearing": "2026-12-25"
+    },
+    {
+      "number": "X",
+      "court_name": "Synthetic court 6",
+      "instance": "test",
+      "next_hearing": "2026-12-25 00:00"
+    },
+    {
+      "number": "F",
+      "court_name": "Synthetic court 7",
+      "instance": "test",
+      "next_hearing": "9998-12-31 01:00"
+    },
+    {
+      "number": "B",
+      "court_name": "Synthetic court 8",
+      "instance": "test",
+      "next_hearing": ""
+    },
+    {
+      "number": "C",
+      "court_name": "Synthetic court 9",
+      "instance": "test",
+      "next_hearing": "2026-12-25T10:00:00+03:00"
+    },
+    {
+      "number": "A",
+      "court_name": "Synthetic court 10",
+      "instance": "test",
+      "next_hearing": "2026-12-25 12:00"
+    },
+    {
+      "number": "Q",
+      "court_name": "Synthetic court 11",
+      "instance": "test",
+      "next_hearing": "25.12.2026 9:30"
+    }
+  ],
+  "registry_order": [
+    4,
+    2,
+    6,
+    11,
+    10,
+    1,
+    0,
+    5,
+    7,
+    3,
+    8,
+    9
+  ],
+  "today_order": [
+    2,
+    6,
+    11,
+    10,
+    1,
+    0,
+    5
+  ]
+}
