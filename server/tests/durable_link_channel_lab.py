@@ -92,7 +92,19 @@ class DurableLinkLab(SharedLinks):
                 generation=excluded.generation,session_digest=excluded.session_digest,device_digest=excluded.device_digest,
                 issued=excluded.issued,expires=excluded.expires,nonce_digest=NULL,nonce_issued=NULL""",
                        (owner, role, generation, session, device_hash, issued, expires))
-        deadline = monotonic() + (expires - issued)
+        return self._bound_handle(token, device, owner, role, generation, session,
+                                  device_hash, issued, expires, key, handle)
+
+    def _bound_handle(self, token, device, owner, role, generation, session,
+                      device_hash, issued, expires, key, handle, *, response_key=None,
+                      verify_bound=None):
+        """Internal closure reuse only after caller atomically issues exact generation.
+        The trusted lab retains the single-key API; proof transport supplies
+        directional keys and an additional persistent fingerprint check.
+        """
+        authority = self._authority
+        deadline = monotonic() + max(0, min(expires - issued, expires - authority.accounts.now()))
+        response_key = key if response_key is None else response_key
 
         def admit(db):
             _schema(db)
@@ -109,6 +121,8 @@ class DurableLinkLab(SharedLinks):
                     (row[5] is not None and (type(row[5]) is not bytes or len(row[5]) != 32 or
                      type(row[6]) is not int or not issued <= row[6] < expires))):
                 raise Unavailable()
+            if verify_bound is not None:
+                verify_bound(db)
             return now, row
 
         def challenge():
@@ -147,7 +161,7 @@ class DurableLinkLab(SharedLinks):
                 if not 0 <= now-row[6] < _NONCE_SECONDS:
                     raise Conflict("Expired request")
                 result = handle(db, owner, request)
-                response = sync.seal(key, {"reply_to": hashlib.sha256(packet.encode("ascii")).hexdigest(), "result": result})
+                response = sync.seal(response_key, {"reply_to": hashlib.sha256(packet.encode("ascii")).hexdigest(), "result": result})
                 if len(response) > 4*((MAX_REPLY_BYTES+28+2)//3):
                     raise ResponseTooLarge()
                 if finish is not None:
