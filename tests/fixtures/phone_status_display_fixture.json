@@ -1,0 +1,24 @@
+{
+  "kind": "synthetic-callback-status-fixture-not-a-real-signature-or-token",
+  "existing_contract": "courtmonitor-commercial-mobile/v1",
+  "envelope": {
+    "payload": {
+      "v": 1,
+      "audience": "courtmonitor-commercial-mobile",
+      "key_id": "fixture-only",
+      "device_id": "synthetic_phone_001",
+      "grant_tag": "c0950a8cd36808c9735de5f97b5a32cd0d6df1af15bb4d2e1cbb2b416d2745aa",
+      "nonce": "YWFhYWFhYWFhYWFhYWFhYQ",
+      "checked_at": 1798100000,
+      "access_until": 1798100060
+    },
+    "sig": "8AkN1RpR953ndQyU38LUnOvBQICcPudGiAIYixWbstzgQuINh6QZ9TG8FuE84xE9J0XJhYAInrpR9xBcFweS7Q=="
+  },
+  "canonical_payload_utf8": "{\"access_until\":1798100060,\"audience\":\"courtmonitor-commercial-mobile\",\"checked_at\":1798100000,\"device_id\":\"synthetic_phone_001\",\"grant_tag\":\"c0950a8cd36808c9735de5f97b5a32cd0d6df1af15bb4d2e1cbb2b416d2745aa\",\"key_id\":\"fixture-only\",\"nonce\":\"YWFhYWFhYWFhYWFhYWFhYQ\",\"v\":1}",
+  "canonical_envelope_utf8": "{\"payload\":{\"access_until\":1798100060,\"audience\":\"courtmonitor-commercial-mobile\",\"checked_at\":1798100000,\"device_id\":\"synthetic_phone_001\",\"grant_tag\":\"c0950a8cd36808c9735de5f97b5a32cd0d6df1af15bb4d2e1cbb2b416d2745aa\",\"key_id\":\"fixture-only\",\"nonce\":\"YWFhYWFhYWFhYWFhYWFhYQ\",\"v\":1},\"sig\":\"8AkN1RpR953ndQyU38LUnOvBQICcPudGiAIYixWbstzgQuINh6QZ9TG8FuE84xE9J0XJhYAInrpR9xBcFweS7Q==\"}",
+  "expected": {
+    "online_fresh": "confirmed",
+    "offline": "unknown_offline",
+    "expired_or_wrong_context": "unknown"
+  }
+}

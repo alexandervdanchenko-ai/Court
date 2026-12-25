@@ -26,6 +26,8 @@ import java.util.concurrent.RejectedExecutionException
 import ru.danchenko.courtmonitor.core.ChannelException
 import ru.danchenko.courtmonitor.core.CoreException
 import ru.danchenko.courtmonitor.core.CommercialReaderGrant
+import ru.danchenko.courtmonitor.core.IndependentPhoneStatusKind
+import ru.danchenko.courtmonitor.core.IndependentPhoneStatusView
 import ru.danchenko.courtmonitor.core.LicenseLockMode
 import ru.danchenko.courtmonitor.core.PairInfo
 import ru.danchenko.courtmonitor.core.PairingState
@@ -46,6 +48,12 @@ class MainActivity : Activity() {
     private lateinit var resetButton: Button
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
+    // Separate dormant independent-phone display, never old firm/license data.
+    private lateinit var independentPhoneGroup: LinearLayout
+    private lateinit var independentPhoneStatus: TextView
+    private var independentPhoneView: IndependentPhoneStatusView? = null
+    private var independentPhoneForeground = false
+    private val independentStatusTick = Runnable { renderIndependentPhoneStatus(independentPhoneView) }
     private var busy = false
     private var destroyed = false
 
@@ -116,6 +124,21 @@ class MainActivity : Activity() {
         resetButton = button(R.id.reset_button, R.string.new_pairing, ::confirmReset)
         pairedGroup.addView(resetButton, matchWrap(top = 8))
         content.addView(pairedGroup, matchWrap())
+
+        independentPhoneGroup = LinearLayout(this).apply {
+            id = R.id.independent_phone_group
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE // no independently verified phone flow wired
+        }
+        independentPhoneGroup.addView(text(R.string.independent_phone_title, 20f, R.color.ink))
+        independentPhoneStatus = text(null, 16f, R.color.ink_secondary).apply {
+            id = R.id.independent_phone_status
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        independentPhoneGroup.addView(independentPhoneStatus, matchWrap(top = 8))
+        independentPhoneGroup.addView(text(R.string.independent_phone_manual_payment, 15f, R.color.ink_secondary),
+            matchWrap(top = 6))
+        content.addView(independentPhoneGroup, matchWrap(top = 16))
 
         // Separate account-scoped grant; never reuses or depends on old firm PairInfo.
         if (CommercialReaderGrant.available(BuildConfig.COMMERCIAL_READER_EXPERIMENTAL,
@@ -245,6 +268,39 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Display seam for the future independently verified phone flow only.
+     * Null keeps the panel hidden. Never feeds activation, license, payment,
+     * reader, operation availability or credentials. No caller wired today.
+     */
+    internal fun renderIndependentPhoneStatus(view: IndependentPhoneStatusView?) {
+        mainHandler.removeCallbacks(independentStatusTick)
+        val visible = view?.takeIf { independentPhoneForeground && !destroyed }
+        independentPhoneView = visible
+        independentPhoneGroup.visibility = if (visible == null) View.GONE else View.VISIBLE
+        if (visible == null) {
+            independentPhoneStatus.text = ""
+            return
+        }
+        val now = Instant.now().epochSecond
+        when (visible.kindAt(now)) {
+            IndependentPhoneStatusKind.UNKNOWN -> {
+                independentPhoneView = IndependentPhoneStatusView.unknown()
+                independentPhoneStatus.setText(R.string.independent_phone_unknown)
+            }
+            IndependentPhoneStatusKind.UNKNOWN_OFFLINE ->
+                independentPhoneStatus.setText(R.string.independent_phone_offline)
+            IndependentPhoneStatusKind.CONFIRMED -> {
+                val end = visible.accessUntil ?: return
+                val formatted = android.text.format.DateFormat.getTimeFormat(this)
+                    .format(java.util.Date(end * 1000L))
+                independentPhoneStatus.text = getString(R.string.independent_phone_confirmed, formatted)
+                // Visual expiry only; never network refresh or background access.
+                mainHandler.postDelayed(independentStatusTick, (end-now).coerceIn(1L,60L)*1000L)
+            }
+        }
+    }
+
     private fun setBusy(value: Boolean) {
         busy = value
         pairInput.isEnabled = !value
@@ -288,6 +344,17 @@ class MainActivity : Activity() {
     ).apply { topMargin = dp(top) }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onStart() {
+        super.onStart()
+        independentPhoneForeground = true
+    }
+
+    override fun onStop() {
+        independentPhoneForeground = false
+        if (::independentPhoneGroup.isInitialized) renderIndependentPhoneStatus(null)
+        super.onStop()
+    }
 
     override fun onDestroy() {
         destroyed = true

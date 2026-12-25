@@ -39,4 +39,9 @@
     <string name="commercial_reader_stale">Устаревший снимок, не актуальный мониторинг. Дел: %1$d. Обновите на ПК.</string>
     <string name="commercial_reader_unknown">Не указано</string>
     <string name="commercial_reader_case_row">Дело: %1$s\nСуд: %2$s\nИнстанция: %3$s\nСледующее заседание: %4$s</string>
+    <string name="independent_phone_title">Независимый доступ телефона</string>
+    <string name="independent_phone_unknown">Статус доступа телефона не подтверждён.</string>
+    <string name="independent_phone_offline">Нет связи. Статус доступа телефона неизвестен.</string>
+    <string name="independent_phone_confirmed">Доступ подтверждён до %1$s. Это срок проверки статуса, не оплаченный период.</string>
+    <string name="independent_phone_manual_payment">Оплата и продление подписки выполняются на компьютере.</string>
 </resources>
