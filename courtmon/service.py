@@ -134,6 +134,8 @@ class TaskPool:
         self._stuck = 0          # из них заняты зависшими задачами
         self._last_watch = None
         self._closing = False
+        self._exit_paused_at = None
+        self._worker_threads = []
 
     # --- постановка ---
     def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None):  # noqa: C901
@@ -141,7 +143,7 @@ class TaskPool:
         self.watchdog()
         name = name or key
         with self._cv:
-            if self._closing or key in self._keys:
+            if self._closing or self._exit_paused_at is not None or key in self._keys:
                 return False
             full = len(self._queue) >= self.queue_max
             if not full:
@@ -157,11 +159,21 @@ class TaskPool:
         return False
 
     def _spawn_locked(self):
+        if self._exit_paused_at is not None:
+            return
+        self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
         need = len(self._queue) - self._idle
         while need > 0 and self._threads - self._stuck < self.workers and self._threads < self.workers + self.spare:
             self._threads += 1
             need -= 1
-            threading.Thread(target=self._worker, daemon=True, name=f"Исполнитель: {self.name}").start()
+            worker = threading.Thread(target=self._worker, daemon=True, name=f"Исполнитель: {self.name}")
+            self._worker_threads.append(worker)
+            try:
+                worker.start()
+            except BaseException:
+                self._worker_threads.remove(worker)
+                self._threads -= 1
+                raise
 
     # --- поток ---
     def _worker(self):
@@ -169,8 +181,8 @@ class TaskPool:
         base = th.name
         while True:
             with self._cv:
-                while not self._queue:
-                    if self._closing:
+                while not self._queue or self._exit_paused_at is not None:
+                    if self._closing or self._exit_paused_at is not None:
                         self._threads -= 1
                         self._cv.notify_all()
                         return
@@ -218,7 +230,8 @@ class TaskPool:
                     if self._keys.get(t.key) is t:
                         del self._keys[t.key]
                     hung, spent = t.hung, self.clock() - t.started
-                    leave = self._threads - self._stuck > self.workers or self._closing   # был заменён / закрытие
+                    leave = (self._threads - self._stuck > self.workers or self._closing
+                             or self._exit_paused_at is not None)
                     if leave:
                         self._threads -= 1
                         self._cv.notify_all()
@@ -255,6 +268,41 @@ class TaskPool:
             self.report(f"Фоновые задачи ({self.name}): после задачи «{t.name}» осталось подключений к базе с "
                         f"незавершённой транзакцией: {left}", "error")
 
+    def pause_for_exit(self):
+        """Park queued work and reject new admissions; active jobs finish normally."""
+        with self._cv:
+            if self._closing:
+                return False
+            if self._exit_paused_at is None:
+                self._exit_paused_at = self.clock()
+                self._cv.notify_all()
+            return True
+
+    def exit_workers_drained(self):
+        """Pool-only evidence; never a claim about UI, service, or external writers."""
+        with self._cv:
+            if self._closing or self._exit_paused_at is None:
+                return False
+            return (not self._running and self._threads == 0
+                    and not any(t.is_alive() for t in self._worker_threads))
+
+    def resume_after_exit_cancel(self):
+        """Restore parked queue exactly once; no cancellation or retry of active work."""
+        with self._cv:
+            if self._closing:
+                return False
+            if self._exit_paused_at is None:
+                return True
+            now = self.clock()
+            delta = max(0.0, now - self._exit_paused_at)
+            for t in self._queue:
+                t.submitted += delta
+            self._last_watch = now
+            self._exit_paused_at = None
+            self._spawn_locked()
+            self._cv.notify_all()
+            return True
+
     def shutdown(self, timeout=5.0):
         """Остановка исполнителя: очередь сбрасывается, новые задачи не принимаются, ожидание завершения потоков
         (выполняющиеся задачи не прерываются). True - все потоки завершились. Для тестов и выхода из программы."""
@@ -275,6 +323,8 @@ class TaskPool:
         now = self.clock()
         hung, late = [], []
         with self._cv:
+            if self._exit_paused_at is not None:
+                return
             last, self._last_watch = self._last_watch, now
             if last is not None and now - last > SLEEP_GAP:      # сон компьютера: время сна не считается работой
                 shift = now - last - TICK_SECONDS
