@@ -477,6 +477,11 @@ class Service(QObject):
         self._next_gas = datetime.now() + timedelta(minutes=2)
         self._bot_wanted = False
         self._bot_lock = threading.Lock()
+        self._bot_owned = set()
+        self._bot_pending_starts = set()
+        self._bot_start_objects = {}
+        self._service_exit_bot_snapshot = None
+        self._service_exit_paused_bot = None
         self._bot_gen = 0
         self._connecting = False
         self._last_attempt = None
@@ -512,6 +517,73 @@ class Service(QObject):
     def _startup_web_apply(self):
         return self.web_apply()
 
+    def _prune_stopped_bots_locked(self):
+        # Keep every retired/stale-start object until it proves terminal stop.
+        for bot in tuple(self._bot_owned):
+            if bot is self.bot or bot in self._bot_start_objects.values():
+                continue
+            try:
+                if bot.stopped() is True:
+                    self._bot_owned.discard(bot)
+            except Exception:
+                # Unknown ownership/liveness stays retained, never silently lost.
+                pass
+
+    def _pause_owned_bot_for_exit(self):
+        with self._bot_lock:
+            self._prune_stopped_bots_locked()
+            if self._connecting or self._bot_pending_starts or self._bot_start_objects:
+                return False
+            bot = self.bot
+            self._service_exit_bot_snapshot = bot
+            self._service_exit_paused_bot = None
+            if bot is None:
+                return True
+            if bot not in self._bot_owned:
+                return False
+            if bot.stopped() is True:
+                return True
+            if bot.pause_admission() is not True:
+                return False
+            self._service_exit_paused_bot = bot
+            return True
+
+    def _resume_owned_bot_after_cancel(self):
+        with self._bot_lock:
+            bot = self._service_exit_paused_bot
+            if self.bot is not self._service_exit_bot_snapshot:
+                return False
+            if bot is not None and (bot is not self.bot or bot.resume_admission() is not True):
+                return False
+            self._service_exit_paused_bot = self._service_exit_bot_snapshot = None
+            return True
+
+    def _owned_bot_activity_drained(self):
+        with self._bot_lock:
+            if (self._connecting or self._bot_pending_starts or self._bot_start_objects
+                    or self.bot is not self._service_exit_bot_snapshot):
+                return False
+            self._prune_stopped_bots_locked()
+            for bot in self._bot_owned:
+                if bot is self._service_exit_paused_bot and bot is self.bot:
+                    if bot.activity_drained() is not True:
+                        return False
+                elif bot.stopped() is not True:
+                    return False
+            return self.bot is None or self.bot in self._bot_owned
+
+    def owned_bots_stopped(self):
+        """Read-only terminal evidence, not permission to stop or quit."""
+        try:
+            with self._bot_lock:
+                if self._connecting or self._bot_pending_starts or self._bot_start_objects:
+                    return False
+                self._prune_stopped_bots_locked()
+                return ((self.bot is None or self.bot in self._bot_owned)
+                        and all(bot.stopped() is True for bot in self._bot_owned))
+        except Exception:
+            return False
+
     def begin_service_exit_admission(self):
         """Reversible service-only freeze. GUI owner must coordinate other writers."""
         if QThread.currentThread() != self.thread():
@@ -526,6 +598,8 @@ class Service(QObject):
             timer_stopped = False
             try:
                 self._service_exit_timer_active = self.timer.isActive()
+                if not self._pause_owned_bot_for_exit():
+                    raise RuntimeError("bot ownership not ready")
                 for pool in self._pools.values():
                     if not pool.pause_for_exit():
                         raise RuntimeError("pool not available")
@@ -540,6 +614,14 @@ class Service(QObject):
                             self._service_exit_unknown = True
                     except Exception:
                         self._service_exit_unknown = True
+                if self._service_exit_paused_bot is not None:
+                    try:
+                        if not self._resume_owned_bot_after_cancel():
+                            self._service_exit_unknown = True
+                    except Exception:
+                        self._service_exit_unknown = True
+                else:
+                    self._service_exit_bot_snapshot = None
                 if timer_stopped and self._service_exit_timer_active:
                     try:
                         self.timer.start()
@@ -572,6 +654,8 @@ class Service(QObject):
                         return False
                 if self._portals_chain or self._connecting:
                     return False
+                if not self._owned_bot_activity_drained():
+                    return False
                 return all(pool.exit_workers_drained() and not pool.stats()["queued"]
                            for pool in self._pools.values())
             except Exception:
@@ -585,6 +669,12 @@ class Service(QObject):
             if not self._service_exit_paused:
                 return not self._service_exit_unknown
             try:
+                try:
+                    bot_resumed = self._resume_owned_bot_after_cancel()
+                except Exception:
+                    bot_resumed = False
+                if not bot_resumed:
+                    self._service_exit_unknown = True
                 if not all([pool.resume_after_exit_cancel() for pool in self._pools.values()]):
                     raise RuntimeError("pool resume refused")
                 self._service_exit_paused = False
@@ -607,7 +697,7 @@ class Service(QObject):
                         self._service_exit_unknown = True
                         self._service_exit_deferred.extend(deferred[index+1:])
                     return False
-            return True
+            return bot_resumed
         finally:
             with self._service_exit_lock:
                 self._service_exit_active -= 1
@@ -776,12 +866,21 @@ class Service(QObject):
             gen = self._bot_gen
             self._bot_wanted = True
             self._connecting = True
+            self._bot_pending_starts.add(gen)
         self._last_attempt = datetime.now()
 
         def work():
             bot = None
             try:
+                with self._bot_lock:
+                    if gen != self._bot_gen or not self._bot_wanted:
+                        return
                 bot = botmod.Bot(token, on_status=self.status.emit, proxy=proxy, api_base=base)
+                with self._bot_lock:
+                    self._bot_owned.add(bot)
+                    self._bot_start_objects[gen] = bot
+                    if gen != self._bot_gen or not self._bot_wanted:
+                        return
                 bot.start()
                 with self._bot_lock:
                     if gen == self._bot_gen and self._bot_wanted:
@@ -794,21 +893,29 @@ class Service(QObject):
                 botmod.log("Запуск бота: " + traceback.format_exc())
                 self.status.emit(f"Не удалось запустить бота (подробности в bot.log): {botmod.scrub(ex)}")
             finally:
-                with self._bot_lock:
-                    if gen == self._bot_gen:
-                        self._connecting = False
-                if bot is not None:      # подключение устарело (бот остановлен или перезапущен) — завершаем его
-                    bot.stop()
+                try:
+                    if bot is not None:
+                        bot.stop()
+                finally:
+                    with self._bot_lock:
+                        self._bot_pending_starts.discard(gen)
+                        self._bot_start_objects.pop(gen, None)
+                        if gen == self._bot_gen:
+                            self._connecting = False
+                        self._prune_stopped_bots_locked()
 
         def hung():                      # подключение зависло: tick повторит запуск через 5 минут
             with self._bot_lock:
                 if gen == self._bot_gen:
                     self._connecting = False
         if not self._submit(f"bot_start_{gen}", work, "Подключение Telegram-бота", kind="bot_start", on_hung=hung):
+            with self._bot_lock:
+                self._bot_pending_starts.discard(gen)
             hung()
             return False
         return True
 
+    @_service_exit_admitted()
     def stop_bot(self):
         _test_scope.deny_unverified_external_operation()
         self._bot_since = None
@@ -816,9 +923,16 @@ class Service(QObject):
             self._bot_wanted = False
             self._bot_gen += 1          # идущее подключение (если есть) будет отменено
             self._connecting = False
-            bot, self.bot = self.bot, None
-        if bot:
+            targets = set(self._bot_start_objects.values())
+            if self.bot is not None:
+                targets.add(self.bot)
+            self._bot_owned.update(targets)
+            self.bot = None
+        for bot in targets:
             bot.stop()
+        with self._bot_lock:
+            self._prune_stopped_bots_locked()
+        if targets:
             self.status.emit("Бот остановлен")
 
     def bot_alive(self):

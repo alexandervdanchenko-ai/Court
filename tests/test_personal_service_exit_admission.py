@@ -36,10 +36,22 @@ class Harness:
         self._post_lock = threading.Lock()
         self._post_busy = self._post_again = False
         self._portals_chain = self._connecting = False
+        self._bot_lock = threading.Lock()
+        self.bot = None
+        self._bot_owned = set()
+        self._bot_pending_starts = set()
+        self._bot_start_objects = {}
+        self._service_exit_bot_snapshot = None
+        self._service_exit_paused_bot = None
         self.owner = QThread.currentThread()
     def thread(self):
         return self.owner
     begin_service_exit_admission = S.Service.begin_service_exit_admission
+    _prune_stopped_bots_locked = S.Service._prune_stopped_bots_locked
+    _pause_owned_bot_for_exit = S.Service._pause_owned_bot_for_exit
+    _resume_owned_bot_after_cancel = S.Service._resume_owned_bot_after_cancel
+    _owned_bot_activity_drained = S.Service._owned_bot_activity_drained
+    owned_bots_stopped = S.Service.owned_bots_stopped
     service_exit_admission_drained = S.Service.service_exit_admission_drained
     cancel_service_exit_admission = S.Service.cancel_service_exit_admission
     _emit_service_completion = S.Service._emit_service_completion
