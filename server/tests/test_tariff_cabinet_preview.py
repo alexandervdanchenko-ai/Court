@@ -161,18 +161,20 @@ class CabinetPreviewTests(unittest.TestCase):
 
     def test_legacy_auto_consent_remains_disableable_not_admitted(self):
         method="synthetic-sbp-method"
-        self.st.conn.execute("UPDATE firms SET saved_payment_method_id=?,saved_payment_method_type='sbp' WHERE id=?",(method,self.firm));self.st.conn.commit()
-        self.st.set_personal_auto_renew(self.firm,True,"2000.00",30,self.me()["paid_until"],now=self.dt())
-        self.assertTrue(self.me()["auto_renew"])
+        import hashlib
+        self.st.conn.execute("UPDATE firms SET auto_renew=1,saved_payment_method_id=?,saved_payment_method_type='sbp' WHERE id=?",(method,self.firm))
+        self.st.conn.execute("INSERT INTO personal_renew_consents(firm_id,amount,period_days,method_fingerprint,agreed_at) VALUES(?,?,?,?,?)",(self.firm,"2000.00",30,hashlib.sha256(method.encode()).hexdigest(),self.dt().strftime("%Y-%m-%d %H:%M:%S")))
+        self.st.conn.commit()
+        self.assertFalse(self.me()["auto_renew"]);self.assertTrue(self.me()["legacy_auto_renew_consent"]);self.assertFalse(self.me()["auto_renew_allowed"])
         self.publish()
-        self.assertTrue(self.me()["auto_renew"]);self.assertIsNone(self.me()["next_charge_at"])
+        self.assertFalse(self.me()["auto_renew"]);self.assertTrue(self.me()["legacy_auto_renew_consent"]);self.assertIsNone(self.me()["next_charge_at"])
         expired=self.st._parse(self.old_paid)+timedelta(seconds=1)
         result=run_auto_renew(self.st,fetch=self.app.config["YOOKASSA_CREATE"],now=expired)
         self.assertEqual(self.creates,[]);self.assertTrue(result)
         self.assertIsNone(self.st.renew_payment(self.firm,self.old_paid))
         with self.assertRaises(ValueError):self.st.set_personal_auto_renew(self.firm,True,"2000.00",30,self.me()["paid_until"],now=self.dt())
         self.st.set_personal_auto_renew(self.firm,False,now=self.dt())
-        self.assertFalse(self.me()["auto_renew"])
+        self.assertFalse(self.me()["auto_renew"]);self.assertFalse(self.me()["legacy_auto_renew_consent"])
 
     def test_actual_cabinet_static_and_auth_boundary(self):
         self.assertEqual(self.c.get("/api/account/me",base_url=self.url).status_code,401)

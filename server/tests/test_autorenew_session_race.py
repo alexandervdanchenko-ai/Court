@@ -4,7 +4,7 @@ Only existing synthetic saved-payment fixture and account state; no provider I/O
 """
 import pytest
 
-from test_personal_autorenew import env, saved_payment, quote
+from test_personal_autorenew import env, seed_legacy_consent, quote
 from test_personal_accounts import _login, _auth, EMAIL
 
 
@@ -14,10 +14,9 @@ def test_consent_rechecks_web_owner_inside_storage_transaction(env, monkeypatch,
     c,svc,owner,other,firm=env
     c.application.config["YOOKASSA_CREATE"]=lambda *a:pytest.fail("provider create forbidden")
     c.application.config["YOOKASSA_FETCH"]=lambda *a:pytest.fail("provider fetch forbidden")
-    saved_payment(svc,firm)
     path="/api/account/autorenew"
     if operation=="disable":
-        assert c.post(path,headers=owner,json=quote(c,owner)).status_code==200
+        seed_legacy_consent(svc,firm)
     before=svc.st.firm(firm)["auto_renew"]
     rows_before=[tuple(row) for row in svc.db.execute(
         "SELECT * FROM personal_renew_consents ORDER BY firm_id,agreed_at")]
