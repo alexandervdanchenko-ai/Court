@@ -2467,14 +2467,16 @@ class MainWindow(QMainWindow):
             if getattr(self, "_auto_updating", False):
                 return {"message": "Обновление уже выполняется: " + getattr(self, "_upd_state", "")}
             QTimer.singleShot(0, self.remote_update)
-            return {"message": "Проверка обновлений начата; ход — в ответе status (update_state)."}
+            return {"message": "Проверка обновлений и при наличии загрузка начаты. " + updater.HOLD_MESSAGE}
         if cmd == "restart":
+            if updater.activation_allowed() is not True:
+                return {"error": updater.HOLD_MESSAGE}
             QTimer.singleShot(0, self.restart_app)
             return {"message": "Программа перезапускается."}
         return {"error": f"Неизвестная команда: {cmd}"}
 
     def remote_update(self):
-        """Проверка выпусков в фоне и установка новой версии без вопросов (по команде пользователя через Claude)."""
+        """Проверка выпусков в фоне; в режиме временного запрета только загрузка."""
         import threading
         from PySide6.QtCore import QObject, Signal
         from . import updater
@@ -2505,13 +2507,21 @@ class MainWindow(QMainWindow):
 
     # ---------- автоматическое обновление ----------
     def _auto_update(self, info, *, automatic=True):
-        """Тихая загрузка; установка и перезапуск только при подтверждённом простое."""
+        """Тихая загрузка; активация удерживается до общей доказанной остановки."""
         if (getattr(self, "_quit", False) or getattr(self, "_handover", False)
                 or getattr(self, "_auto_updating", False)):
             return
         import threading
         from PySide6.QtCore import QObject, Signal
         from . import updater
+        cached = getattr(self, "_downloaded_update", None)
+        if updater.activation_allowed() is not True and automatic and cached is not None:
+            try:
+                if cached[0].get("build")==info["build"] and Path(cached[1]).is_file():
+                    self._upd("Пакет уже загружен, не установлен. " + updater.HOLD_MESSAGE)
+                    return
+            except (OSError, ValueError, TypeError):
+                pass
         ticket = object()
         self._update_ticket = ticket
         self._update_automatic = automatic
@@ -2607,6 +2617,16 @@ class MainWindow(QMainWindow):
         if ready is None and installed is None:
             return  # already installing, or callback has been consumed
         info = installed if installed is not None else ready[0]
+        from . import updater
+        if updater.activation_allowed() is not True:
+            if ready is not None and installed is None:
+                self._downloaded_update = ready
+            self._cancel_auto_update(ticket)
+            self._notify_update(info)
+            self._upd(("Пакет загружен, не установлен. " if installed is None else
+                       "Состояние прежнего переключения требует отдельной проверки. ")
+                      + updater.HOLD_MESSAGE)
+            return
         if getattr(self, "_update_automatic", True):
             from .service import setting
             try:
@@ -2674,8 +2694,11 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QSystemTrayIcon
         self._pending_update = info
         self.db.set_setting("update_notified", str(info["build"]))
-        self._toast("Доступна новая версия программы",
-                    f"Версия {info['version']} (сборка {info['build']}). Нажмите здесь, чтобы обновить.", 15000)
+        from . import updater
+        text = f"Версия {info['version']} (сборка {info['build']}). Нажмите здесь, чтобы узнать подробнее."
+        if updater.activation_allowed() is not True:
+            text += " " + updater.HOLD_MESSAGE
+        self._toast("Доступна новая версия программы", text, 15000)
         self.statusBar().showMessage(f"Доступна новая версия {info['version']} — меню значка в трее → «Проверить обновления»")
 
     def _tray_clicked(self):
@@ -2724,14 +2747,22 @@ class MainWindow(QMainWindow):
             pass
 
     def restart_app(self):
-        """Перезапуск программы (новый экземпляр дожидается завершения текущего)."""
-        from . import selfproc
+        """Перезапуск требует общей доказанной остановки, пока недоступен."""
+        from . import selfproc, updater
+        if updater.activation_allowed() is not True:
+            self._upd(updater.HOLD_MESSAGE)
+            self._toast("Перезапуск отложен", updater.HOLD_MESSAGE)
+            return False
         self.handover(lambda: selfproc.spawn(selfproc.self_args(["--restart"])), "Перезапуск программы…")
 
     def handover(self, launch, text="Запускается новая версия программы…"):
         """Передача работы новой копии программы (после обновления или при перезапуске): новая копия запускается,
         эта завершается, как только новая откликнется. Если новая копия не откликнулась — повторный запуск, а при
         повторной неудаче эта копия продолжает работать: программа никогда не остаётся незапущенной."""
+        from . import updater
+        if updater.activation_allowed() is not True:
+            self._upd(updater.HOLD_MESSAGE)
+            return False
         from PySide6.QtCore import QTimer
         from . import actionlog
         self._handover = True
@@ -2761,12 +2792,23 @@ class MainWindow(QMainWindow):
 
     def successor_ready(self):
         """Новая копия программы откликнулась — эта завершается (без ожидания фоновых операций)."""
+        from . import updater
+        if updater.activation_allowed() is not True:
+            self._handover = False
+            self._hard_exit = False
+            return
         if getattr(self, "_handover", False):
             self._handover = False
             self._hard_exit = True
             self.quit_app()
 
     def quit_app(self):
+        from . import updater
+        if updater.activation_allowed() is not True and getattr(self, "_hard_exit", False):
+            self._hard_exit = False
+            self._handover = False
+            self._upd(updater.HOLD_MESSAGE)
+            return False
         self._quit = True
         self._cancel_auto_update()
         self._close_calendar_surfaces()
@@ -2777,6 +2819,9 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, ev):
+        from . import updater
+        if updater.activation_allowed() is not True:
+            self._hard_exit = False
         self._save_window()
         if not self._quit and setting(self.db, "close_to_tray") == "1":
             ev.ignore(); self.hide()

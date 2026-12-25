@@ -82,73 +82,42 @@ def tick(q):
 @pytest.mark.parametrize("reason",["busy","unknown","falsey-non-bool","modal","window","unknown-windows","probe-error"])
 def test_busy_or_unknown_defers_one_retry_then_idle_installs_once(env,reason):
     w,q,starts=env
-    if reason=="busy":w.busy=True
-    if reason=="unknown":w.busy=None
-    if reason=="falsey-non-bool":w.busy=0
-    if reason=="modal":w.modal=object()
-    if reason=="window":w.windows=[object()]
-    if reason=="unknown-windows":w.windows=None
+    w.busy={"busy":True,"unknown":None,"falsey-non-bool":0}.get(reason,False)
+    w.modal=object() if reason=="modal" else None
+    w.windows=None if reason=="unknown-windows" else ([object()] if reason=="window" else [])
     if reason=="probe-error":
         def error():raise RuntimeError("fixture probe")
         w.svc.busy=error
     w._try_install()
+    w.busy=False; w.modal=None; w.windows=[]
     w._try_install()
-    assert len(q)==1 and not starts and not w.handovers
-    w.busy=False;w.modal=None;w.windows=[];w.svc.busy=lambda:False
-    tick(q)
-    assert len(starts)==1 and not q
-    w._try_install()
-    assert len(starts)==1
-    starts[0]("")
-    starts[0]("") # duplicate completion is ignored
-    assert len(w.handovers)==1 and not q
+    assert not q and not starts and not w.handovers
+    assert w._downloaded_update==(INFO,PATH) and w.notifications==[INFO]
 
 
 def test_more_than_old_timeout_never_installs_or_duplicates_retry(env):
     w,q,starts=env
-    w.busy=True
-    w._install_waits=30 # formerly the fail-open threshold
-    w._try_install()
-    for _ in range(35):
-        assert len(q)==1 and not starts and not w.handovers
-        w._try_install()
-        tick(q)
-    assert len(q)==1 and not starts
-    w.busy=False
-    tick(q)
-    assert len(starts)==1 and not q
+    w._install_waits=1000
+    for _ in range(35): w._try_install()
+    assert not q and not starts and not w.handovers
 
 
 def test_busy_after_async_install_defers_handover_without_reinstall(env):
     w,q,starts=env
-    w._try_install()
-    assert len(starts)==1
-    w.windows=[object()] # new window opened while background install runs
-    starts[0]("")
-    assert not w.handovers and len(q)==1 and len(starts)==1
-    w._try_install()
-    assert len(q)==1
-    w.windows=[]
-    tick(q)
-    assert len(starts)==1 and len(w.handovers)==1
+    ticket=w._update_ticket
+    w._ready_update=None; w._installing_update=ticket
+    w._auto_installed(INFO,"",ticket)
+    assert not q and not starts and not w.handovers
+    assert w.notifications==[INFO] and not w._auto_updating
 
 
 def test_user_cancels_or_quits_before_install_stale_timer_cannot_restart(env):
     w,q,starts=env
-    w.busy=True
     first=w._update_ticket
-    w._try_install()
-    old=q.pop(0)
     w._cancel_auto_update(first)
-    w.busy=False
-    old()
-    assert not starts and not w.handovers and not w._auto_updating
-    w.begin()
-    w.busy=True
-    w._try_install()
-    w._quit=True
-    tick(q)
-    assert not starts and not w.handovers and not w._auto_updating
+    w._try_install(first)
+    w.begin(); w._quit=True; w._try_install()
+    assert not q and not starts and not w.handovers and not w._auto_updating
 
 
 def test_old_generation_callback_and_duplicate_download_are_not_action_targets(env):
@@ -157,59 +126,39 @@ def test_old_generation_callback_and_duplicate_download_are_not_action_targets(e
     w._cancel_auto_update(first)
     second=w.begin(downloaded=False)
     w._auto_downloaded(INFO,PATH,"",first)
-    assert not starts
+    assert not w.notifications
     w._auto_downloaded(INFO,PATH,"",second)
     w._auto_downloaded(INFO,PATH,"",second)
-    assert len(starts)==1
-    w._auto_update(INFO) # already active: never start a second worker
-    assert len(starts)==1
-    w._cancel_auto_update(second)
-    w.begin()
-    starts[0]("")
-    assert not w.handovers
+    assert w.notifications==[INFO] and not starts and not q
+    assert w._downloaded_update==(INFO,PATH)
 
 
 def test_disable_auto_install_waits_but_explicit_request_respects_idle(env):
     w,q,starts=env
-    w.mode=None
-    w._try_install()
-    assert len(q)==1 and not starts
-    w.mode="0"
-    tick(q)
-    assert not starts and not w._auto_updating and w._pending_update==INFO
-    w.begin(automatic=False)
-    w.busy=True
-    w._try_install()
-    assert len(q)==1 and not starts
-    w.busy=False
-    tick(q)
-    assert len(starts)==1
+    for mode in (None,"0","1"):
+        w.mode=mode; w.begin(); w._try_install()
+    w.begin(automatic=False); w._try_install()
+    assert not q and not starts and not w.handovers
 
 
 def test_disable_auto_after_install_does_not_handover_or_reinstall(env):
     w,q,starts=env
-    w._try_install()
-    w.busy=True
-    starts[0]("")
-    assert len(q)==1 and not w.handovers
-    w.mode="0"
-    tick(q)
-    assert not w.handovers and len(starts)==1 and not w._auto_updating
+    t=w._update_ticket
+    w.mode="0"; w._ready_update=None; w._installing_update=t
+    w._auto_installed(INFO,"",t)
+    assert not w.handovers and not starts and not q and not w._auto_updating
 
 
 def test_install_failure_notifies_without_retry_or_handover(env):
     w,q,starts=env
-    w._try_install()
-    starts[0]("fixture failure")
-    assert w.notifications==[INFO] and not q and not w.handovers
+    t=w._update_ticket
+    w._ready_update=None; w._installing_update=t
+    w._auto_installed(INFO,"fixture failure",t)
+    assert w.notifications==[INFO] and not starts and not q and not w.handovers
     assert not w._auto_updating
 
 
 def test_existing_manual_handover_cancels_waiting_auto_attempt(env):
     w,q,starts=env
-    w.busy=True
-    w._try_install()
-    w.busy=False
-    w._handover=True
-    tick(q)
-    assert not starts and not w.handovers and not w._auto_updating
+    w._handover=True; w._try_install()
+    assert not starts and not w.handovers and not q and not w._auto_updating

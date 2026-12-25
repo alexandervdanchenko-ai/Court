@@ -85,16 +85,12 @@ def test_autostart_uses_launcher(versioned, monkeypatch):
 
 def test_restart_and_update_launch_via_launcher(versioned, monkeypatch):
     from courtmon import selfproc, updater
-    got = []
-    monkeypatch.setattr(selfproc.subprocess, "Popen", lambda args, **k: got.append((args, k["env"])))
-    monkeypatch.setenv("COURTMON_LAUNCHER", str(versioned.launcher))
-    selfproc.spawn(selfproc.self_args(["--restart"]))
-    updater.launch_new(["--minimized"])
-    assert got[0][0] == [str(versioned.launcher), "--restart"]
-    assert got[1][0] == [str(versioned.launcher), "--after-update", "--minimized"]
-    assert all(_no_version_dir(" ".join(a), versioned) for a, _ in got)
-    assert all("COURTMON_LAUNCHER" not in env for _, env in got)       # признак ставит только запускатель
-
+    got=[]
+    monkeypatch.setattr(selfproc.subprocess,"Popen",lambda args,**k:got.append((args,k["env"])))
+    monkeypatch.setenv("COURTMON_LAUNCHER",str(versioned.launcher))
+    assert selfproc.self_args(["--restart"])==[str(versioned.launcher),"--restart"]
+    with pytest.raises(updater.UpdateError,match="временно недоступны"): updater.launch_new(["--minimized"])
+    assert not got
 
 def test_legacy_paths_unchanged(tmp_path, monkeypatch):
     """Старая схема (одиночный exe): всё по-прежнему указывает на sys.executable."""
@@ -117,6 +113,8 @@ def test_docsearch_bundle_next_to_launcher(versioned, monkeypatch):
 
 
 def test_appctl_status_reports_launcher(versioned, monkeypatch):
+    from courtmon import appctl
+    monkeypatch.setattr(appctl, "processes", lambda *a, **k: [])
     from courtmon import appctl
     monkeypatch.setattr(appctl, "send", lambda *a, **k: None)
     monkeypatch.setattr(appctl, "browser_status", lambda: {})
@@ -215,30 +213,19 @@ def test_download_rejects_wrong_signature(versioned, monkeypatch, tmp_path):
 
 
 def test_install_and_restart_versioned(versioned, monkeypatch, tmp_path):
-    from courtmon import selfproc, updater as U
-    calls, started = [], []
-    monkeypatch.setattr(L, "install_package", lambda z, root, checks=(): calls.append((Path(z), root, checks)) or "0.70.0-b413")
-    monkeypatch.setattr(selfproc.subprocess, "Popen", lambda args, **k: started.append(args))
-    z = tmp_path / "p.zip"
-    z.write_bytes(b"PK")
-    assert U.install_and_restart(z) == "0.70.0-b413"
-    assert calls[0][1] == versioned.root and calls[0][2] is U.PRE_SWITCH_CHECKS
-    assert started == [[str(versioned.launcher), "--after-update"]] and not z.exists()
-
-    def bad(*a, **k):
-        raise L.LayoutError("не прошёл проверку")
-    monkeypatch.setattr(L, "install_package", bad)
-    with pytest.raises(U.UpdateError, match="не прошёл"):
-        U.install_and_restart(z, launch=False)
-
+    from courtmon import selfproc,updater as U
+    monkeypatch.setattr(L,"install_package",lambda *a,**k:pytest.fail("pointer mutation"))
+    monkeypatch.setattr(selfproc,"spawn",lambda *a,**k:pytest.fail("launch"))
+    z=tmp_path/"p.zip";z.write_bytes(b"PK")
+    before=L.read_pointer(versioned.root)
+    for launch in (True,False):
+        with pytest.raises(U.UpdateError,match="временно недоступны"): U.install_and_restart(z,launch=launch)
+    assert L.read_pointer(versioned.root)==before and z.read_bytes()==b"PK"
 
 def test_cleanup_old_prunes_in_versioned_mode(versioned, monkeypatch):
     from courtmon import updater as U
-    called = []
-    monkeypatch.setattr(L, "prune", lambda *a, **k: called.append(1) or [])
+    monkeypatch.setattr(L,"prune",lambda *a,**k:pytest.fail("prune attempted"))
     U.cleanup_old()
-    assert called == [1]
-
 
 def test_check_writable_versioned(versioned):
     from courtmon import updater as U
@@ -294,35 +281,15 @@ def test_retarget_and_remove_claude_entries(versioned, tmp_path):
 
 def test_install_package_bad_zip_is_update_error(versioned, tmp_path):
     from courtmon import updater as U
-    z = tmp_path / "broken.zip"
-    z.write_bytes(b"PK\x03\x04 not a zip")
-    with pytest.raises(U.UpdateError, match="повреждён"):
-        U.install_and_restart(z, launch=False)
-    assert L.read_pointer(versioned.root) is None
-
+    z=tmp_path/"broken.zip";z.write_bytes(b"PK not a zip")
+    before=L.read_pointer(versioned.root)
+    with pytest.raises(U.UpdateError,match="временно недоступны"): U.install_and_restart(z,launch=False)
+    assert L.read_pointer(versioned.root)==before and z.exists()
 
 def test_install_async_runs_in_background(monkeypatch):
-    import os
-    import threading
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QCoreApplication
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    from courtmon import ui_update, updater as U
-    main_thread, seen, done = threading.get_ident(), [], []
+    from courtmon import ui_update,updater as U
+    done=[]
+    monkeypatch.setattr(U,"install_and_restart",lambda *a,**k:pytest.fail("installer invoked"))
+    ui_update.install_async("fixture",done.append)
+    assert done==[U.HOLD_MESSAGE]
 
-    def fake(path, launch=True):
-        seen.append(threading.get_ident())
-        if path == "bad":
-            raise ValueError("сбой")
-    monkeypatch.setattr(U, "install_and_restart", fake)
-    ui_update.install_async("ok", done.append)
-    ui_update.install_async("bad", done.append)
-    import time
-    for _ in range(200):
-        QCoreApplication.processEvents()
-        if len(done) == 2:
-            break
-        time.sleep(0.01)
-    assert sorted(done) == ["", "ValueError: сбой"] and main_thread not in seen
-    assert app is not None

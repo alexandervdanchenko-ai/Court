@@ -8,7 +8,15 @@ from courtmon import layout as _layout
 
 # новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
 # папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
-_layout.hold_version()
+from courtmon.personal_update_hold import activation_allowed
+_legacy_takeover = "--after-update" in sys.argv or "--restart" in sys.argv
+if _legacy_takeover and activation_allowed() is not True:
+    if any(flag in sys.argv for flag in ("--mcp","--mcp-consultant","--mcp-flash",
+                                         "--after-install","--before-uninstall","--demo","--smoke-exit")):
+        sys.exit(2)
+    # A refused takeover is only a transient GUI show request, not a startup.
+else:
+    _layout.hold_version()
 
 if "--after-install" in sys.argv or "--before-uninstall" in sys.argv:
     # вызывается установщиком (installer/CourtMonitor.iss) через запускатель: перевести существующие записи Claude
@@ -132,25 +140,16 @@ def _send(sock, data, wait=1500):
 
 
 def already_running() -> bool:
-    """Если программа уже запущена, просим её показать окно и завершаемся (без второй копии).
-    После обновления или перезапуска новая версия сообщает о себе прежней (та сразу завершается); если прежняя
-    не завершилась за 10 с, новая просит её закрыться и через минуту запускается в любом случае."""
-    import time
-    if "--after-update" in sys.argv or "--restart" in sys.argv:
-        for i in range(120):                       # до ~60 с
-            probe = _ping()
-            if probe is None:
-                return False
-            _send(probe, b"quit" if i >= 20 else b"ping", 300)   # через 10 с просим прежнюю копию закрыться
-            probe.disconnectFromServer()
-            time.sleep(0.5)
-        return False                               # прежняя копия «зависла» — всё равно запускаемся
+    """Normal second launch shows the GUI; never force an old version to exit."""
+    takeover = "--after-update" in sys.argv or "--restart" in sys.argv
     sock = _ping(500)
     if sock is not None:
         _send(sock, b"show")
         sock.disconnectFromServer()
         return True
-    return False
+    # Absence/timeout of the notification pipe is not global quiescence.
+    # A separately verified offline transition uses the ordinary shortcut.
+    return takeover
 
 
 APP_USER_MODEL_ID = "Danchenko.CourtMonitor"      # тот же в ярлыках установщика (installer/CourtMonitor.iss)
@@ -244,31 +243,10 @@ def main():
         smoke_guard()
     w = MainWindow(db)
 
+    from courtmon.appctl import local_message
+
     def on_message(c, data):
-        c.setProperty("got", True)
-        cmd = data.strip()
-        if cmd in (b"status", b"update", b"restart"):      # команды сервера инструментов Claude (courtmon/appctl.py)
-            try:
-                reply = w.remote_command(cmd.decode("ascii"))
-            except Exception as ex:  # noqa — ответ об ошибке, а не обрыв канала
-                reply = {"error": str(ex)}
-            try:
-                import json
-                c.write(json.dumps(reply, ensure_ascii=False).encode("utf-8")); c.flush()
-            except RuntimeError:
-                pass
-            return
-        try:
-            c.write(b"ok"); c.flush()
-        except RuntimeError:
-            pass
-        if b"quit" in data:          # новая версия после обновления просит прежнюю закрыться
-            w._hard_exit = True
-            w.quit_app()
-        elif b"ping" in data:        # новая копия (обновление, перезапуск) запустилась — эта уступает ей место
-            w.successor_ready()
-        else:                        # повторный запуск программы — показать окно
-            w.show_normal()
+        local_message(w, c, data)
 
     def attach(c):
         c.readyRead.connect(lambda: on_message(c, bytes(c.readAll())))
@@ -309,9 +287,7 @@ def main():
                                                  f"Установлена версия {__version__}. Данные и настройки сохранены."))
         w.statusBar().showMessage(f"Программа обновлена до версии {__version__}")
     code = app.exec()
-    if getattr(w, "_hard_exit", False):
-        # передача работы новой копии: не ждать фоновых операций (опрос Telegram, браузер) — иначе новая версия
-        # ждёт завершения этой; журналы к этому моменту уже закрыты (aboutToQuit)
+    if activation_allowed() is True and getattr(w, "_hard_exit", False):
         handover_exit(w, db, code)
     return code
 

@@ -22,6 +22,7 @@ import time
 from pathlib import Path, PurePath, PureWindowsPath
 
 from . import personal_test_scope as _test_scope
+from .personal_update_hold import HOLD_MESSAGE, activation_allowed
 
 LAUNCHER_NAME = _test_scope.TEST_LAUNCHER if _test_scope.enabled() else "CourtMonitor.exe"
 POINTER = "current"
@@ -361,10 +362,13 @@ def hold_version():
         _held.append(open(p, "ab"))        # noqa: SIM115 - держится открытым до завершения процесса
     except OSError:
         p = None
+        if activation_allowed() is not True:
+            _hold_refusal(version_root(), "Не подтверждено владение файлами текущей версии.")
     try:
         startup_guard()
-    except Exception:  # noqa - сторож запуска не должен мешать запуску
-        pass
+    except Exception:
+        if activation_allowed() is not True:
+            _hold_refusal(version_root(), "Не удалось проверить текущую версию.")
     return p
 
 
@@ -698,12 +702,63 @@ def rollback(root=None, checks=(), hashes=True, reason="вручную"):
 def _relaunch_window(root):
     """Окно после автоматического отката: запустить программу заново через запускатель (уже предыдущая версия) и
     завершиться. Серверы MCP не перезапускаются (их каналы stdio у Claude Desktop): следующий запуск - предыдущая."""
+    if activation_allowed() is not True:
+        raise LayoutError(HOLD_MESSAGE)
     import subprocess
     flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0    # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     env = {k: v for k, v in os.environ.items() if k != LAUNCHER_ENV}
     subprocess.Popen([str(Path(root) / LAUNCHER_NAME), *sys.argv[1:]], env=env, creationflags=flags,
                      close_fds=True)
     os._exit(0)
+
+
+def _hold_refusal(root, reason):
+    """Refuse this not-yet-started process; never terminate an existing one."""
+    message = reason + " " + HOLD_MESSAGE
+    if root is not None:
+        _notice(root, message)
+    try:
+        if sys.stderr is not None:
+            sys.stderr.write(message + "\n")
+    except Exception:
+        pass
+    raise SystemExit(2)
+
+
+def _held_start_failures(root, vid):
+    """Read only bounded failure evidence; unknown/partial history is not zero."""
+    path = Path(root) / FAILURES
+    try:
+        with path.open("rb") as stream:
+            size = stream.seek(0, 2)
+            offset = max(0, size - 8192)
+            stream.seek(offset)
+            raw = stream.read(8193)
+    except FileNotFoundError:
+        return 0
+    if len(raw) != size - offset or len(raw)>8192:
+        raise LayoutError("История запуска изменилась.")
+    if offset:
+        _, separator, raw = raw.partition(b"\n")
+        if not separator:
+            raise LayoutError("Неизвестный формат истории запуска.")
+    if raw and not raw.endswith(b"\n"):
+        raise LayoutError("Неполная история запуска.")
+    pids = set()
+    for line in reversed(raw.decode("ascii").splitlines()):
+        parts = line.split("\t")
+        if (len(parts)!=4 or not valid_vid(parts[0]) or not parts[1].isdigit()
+                or int(parts[1])<=0 or not parts[3].isdigit()
+                or (parts[2]!="py" and not parts[2].lstrip("-").isdigit())):
+            raise LayoutError("Неизвестный формат истории запуска.")
+        if parts[0]!=vid:
+            return len(pids)
+        if parts[2]!="py" and int(parts[2]) in NOT_A_CRASH:
+            continue
+        pids.add(parts[1])
+    if offset:
+        raise LayoutError("Серия сбоев не подтверждена полностью.")
+    return len(pids)
 
 
 def startup_guard():
@@ -722,6 +777,19 @@ def startup_guard():
     if not versioned():
         return None
     root, vid = version_root(), version_dir().name
+    if activation_allowed() is not True:
+        try:
+            bad = os.environ.pop(FALLBACK_ENV, "")
+            if bad or read_pointer(root)!=vid or Path(sys.executable).name.lower()!=exe_name(vid).lower():
+                _hold_refusal(root, "Запуск не из подтверждённой текущей версии.")
+            if not (version_dir()/MANIFEST).is_file() or _damaged(root,vid):
+                _hold_refusal(root, "Файлы текущей версии не подтверждены.")
+            if _held_start_failures(root,vid)>=AUTO_ROLLBACK_AFTER:
+                _hold_refusal(root, "Повторные сбои запуска текущей версии.")
+        except Exception:
+            _hold_refusal(root, "Не удалось подтвердить текущую версию и историю запуска.")
+        _watch_start(root,vid)
+        return None
     action = None
     try:
         if repair_launcher(root):
@@ -821,6 +889,9 @@ def auto_rollback_allowed(root, bad, target, kind):
 
 def _auto_rollback(root, bad, target, kind, why, hashes=True):
     """Автоматический откат с проверками (С1); при отказе - сообщение, серия сбоев снимается (без повторов)."""
+    if activation_allowed() is not True:
+        _notice(root, HOLD_MESSAGE)
+        return None
     why_not = auto_rollback_allowed(root, bad, target, kind)
     checks = None if why_not else _auto_checks()
     if not why_not and checks is None:

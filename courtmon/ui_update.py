@@ -32,6 +32,9 @@ _running = []          # объекты установки, пока идёт р
 def install_async(path, on_done, launch=False):
     """Установка загруженного обновления в фоновом потоке (W3-A2, рецензия С3): распаковка пакета и проверка
     SHA256 сотен файлов не останавливают окно. on_done(ошибка или "") вызывается в потоке интерфейса."""
+    if updater.activation_allowed() is not True:
+        on_done(updater.HOLD_MESSAGE)
+        return None
     inst = _Installer()
     _running.append(inst)
 
@@ -63,10 +66,14 @@ class UpdateDialog(QDialog):
                              f"Установлена: {__version__} (сборка {updater.current_build() or 'неизвестна'})."))
         notes = QTextEdit(); notes.setReadOnly(True); notes.setPlainText(info["notes"] or "Описание изменений отсутствует.")
         notes.setMaximumHeight(120); lay.addWidget(notes)
-        lay.addWidget(QLabel("Данные программы (база, папки дел, настройки) при обновлении сохраняются. "
-                             "После загрузки программа перезапустится автоматически."))
+        if updater.activation_allowed() is not True:
+            lay.addWidget(QLabel(updater.HOLD_MESSAGE + " Здесь можно только загрузить пакет."))
+        else:
+            lay.addWidget(QLabel("Данные программы (база, папки дел, настройки) при обновлении сохраняются. "
+                                 "После загрузки программа перезапустится автоматически."))
         self.bar = QProgressBar(); self.bar.setVisible(False); lay.addWidget(self.bar)
-        self.go = QPushButton("Обновить сейчас"); self.go.clicked.connect(self.start)
+        self.go = QPushButton("Скачать обновление" if updater.activation_allowed() is not True else "Обновить сейчас")
+        self.go.clicked.connect(self.start)
         later = QPushButton("Позже"); later.clicked.connect(self.reject)
         h = QHBoxLayout(); h.addStretch(); h.addWidget(self.go); h.addWidget(later); lay.addLayout(h)
         self.loader = _Loader(); self.loader.progress.connect(self._progress); self.loader.done.connect(self._done)
@@ -91,12 +98,23 @@ class UpdateDialog(QDialog):
             self.go.setEnabled(True); self.bar.setVisible(False)
             QMessageBox.warning(self, "Обновление", f"Не удалось загрузить обновление: {err}")
             return
+        if updater.activation_allowed() is not True:
+            self.downloaded_path = path
+            self.bar.setVisible(False)
+            self.setWindowTitle("Пакет загружен — не установлен")
+            self.go.setText("Пакет загружен")
+            QMessageBox.information(self, "Обновление", f"Пакет сохранён: {path}\n\n" + updater.HOLD_MESSAGE)
+            return
         w = self.parent().window() if self.parent() else None
         self.bar.setRange(0, 0)
         self.setWindowTitle("Обновление программы - установка…")
         install_async(path, lambda err: self._installed(w, err), launch=not hasattr(w, "handover"))
 
     def _installed(self, w, err):
+        if updater.activation_allowed() is not True:
+            self.bar.setVisible(False)
+            QMessageBox.information(self, "Обновление", updater.HOLD_MESSAGE)
+            return
         if err:
             self.bar.setVisible(False)
             self.setWindowTitle("Обновление программы")
@@ -127,7 +145,7 @@ def check_now(parent, db, silent_if_latest=False):
     if info["build"] > updater.current_build():
         from .service import setting
         w = parent.window() if parent is not None else None
-        if setting(db, "auto_install") == "1" and updater.is_frozen() and hasattr(w, "_auto_update") \
+        if updater.activation_allowed() is True and setting(db, "auto_install") == "1" and updater.is_frozen() and hasattr(w, "_auto_update") \
                 and not getattr(w, "_auto_updating", False):
             w._auto_update(info)                 # загрузка, установка и перезапуск — сами, без вопросов
             return True

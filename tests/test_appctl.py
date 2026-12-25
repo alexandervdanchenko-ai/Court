@@ -25,15 +25,17 @@ def test_parse_replies():
 
 
 def test_status_when_not_running(monkeypatch):
+    monkeypatch.setattr(appctl, "processes", lambda *a, **k: [])
     monkeypatch.setattr(appctl, "send", lambda cmd, timeout_ms=4000: None)
     out = appctl.status(None, check_latest=False)
     assert out["running"] is False and out["program"] is None
     assert "version" in out["tools_server"]
     r = appctl.command("update")
-    assert r["ok"] is False and "не запущена" in r["message"]
+    assert r["ok"] is False and "временно недоступны" in r["message"]
 
 
 def test_status_old_version_and_stale_tools_server(monkeypatch):
+    monkeypatch.setattr(appctl, "processes", lambda *a, **k: [])
     monkeypatch.setattr(appctl, "send", lambda cmd, timeout_ms=4000: "ok")
     assert "до 0.62.0" in appctl.status(None, check_latest=False)["note"]
     assert appctl.command("restart")["ok"] is False
