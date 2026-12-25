@@ -29,7 +29,7 @@ static BOOL publisher_code_eku(PCCERT_CONTEXT leaf)
         return FALSE;
     for (DWORD i = 0; i < decoded.usage.cUsageIdentifier; ++i) {
         const char *oid = decoded.usage.rgpszUsageIdentifier[i];
-        if (oid && strcmp(oid, szOID_KP_CODE_SIGNING) == 0) return TRUE;
+        if (oid && strcmp(oid, szOID_PKIX_KP_CODE_SIGNING) == 0) return TRUE;
     }
     return FALSE;
 }
