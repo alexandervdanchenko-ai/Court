@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
+from .storage import ManualRenewalOnly
 
 TRIAL_DAYS = 7
 PRICE_RUB = "2000.00"  # New personal subscriptions; saved orders keep their exact amount.
@@ -455,17 +456,15 @@ class Accounts:
         active = not review and firm["status"] == "active" and paid is not None and paid > datetime.fromtimestamp(
             self.now(), timezone.utc).replace(tzinfo=None)
         tariff = json.loads(firm["tariff"])
-        try:
-            terms = self.st._renew_terms(firm)
-            auto = self.st.personal_renew_authorized(firm, *terms)
-        except (ValueError, TypeError, ArithmeticError):
-            auto = False
+        legacy_consent = self.st.legacy_personal_renew_consent(firm)
         result = {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
                 "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
                 "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
                 "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True,
-                "auto_renew": auto, "saved_payment_method": bool(self.st.valid_payment_method_id(firm["saved_payment_method_id"]) and firm.get("saved_payment_method_type")=="sbp"),
-                "next_charge_at": paid.replace(tzinfo=timezone.utc).isoformat() if paid and auto else None}
+                "auto_renew": False, "auto_renew_allowed": False,
+                "legacy_auto_renew_consent": legacy_consent,
+                "saved_payment_method": bool(self.st.valid_payment_method_id(firm["saved_payment_method_id"]) and firm.get("saved_payment_method_type")=="sbp"),
+                "next_charge_at": None}
         from .versioned_tariff import cabinet_tariff_preview
         preview=cabinet_tariff_preview(self.db,datetime.fromtimestamp(self.now(),timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
         if preview is not None:
@@ -660,6 +659,8 @@ def register_accounts(app, storage, mailer=None, clock=None):
                 authorize=still_authorized)
         except PermissionError:
             return jsonify({"error": "Требуется вход."}), 401
+        except ManualRenewalOnly:
+            return jsonify({"error": "Продление возможно только вручную через СБП."}), 409
         except (ValueError, TypeError, ArithmeticError):
             return jsonify({"error": "Условия изменились или способ оплаты не сохранён. Обновите кабинет."}), 409
         return jsonify(service.profile(owner))

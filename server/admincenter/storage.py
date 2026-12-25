@@ -254,6 +254,10 @@ class CheckoutPending(ValueError):
     """An unresolved personal browser payment already exists."""
 
 
+class ManualRenewalOnly(ValueError):
+    """Commercial individual accounts may only renew manually by SBP."""
+
+
 class Storage:
     def __init__(self, path, *, existing_identity=None):
         self.path = Path(path).absolute() if str(path) != ":memory:" else Path(path)
@@ -371,27 +375,25 @@ class Storage:
         return f"{amount:.2f}", period, fingerprint
 
     def personal_renew_authorized(self, firm, amount, period, fingerprint):
-        """Read against current method, price and explicit personal consent."""
-        if (not firm or not firm["auto_renew"] or firm["status"] != "active"
-                or firm.get("saved_payment_method_type")!="sbp" or self.payment_review_pending(firm["id"])):
-            return False
-        try:
-            if self._renew_terms(firm) != (amount, period, fingerprint) or not fingerprint:
-                return False
-        except (ValueError, TypeError, InvalidOperation):
-            return False
-        row = self.conn.execute(
-            "SELECT 1 FROM personal_renew_consents WHERE firm_id=? AND amount=? AND period_days=? "
-            "AND method_fingerprint=? AND revoked_at IS NULL",
-            (firm["id"], amount, period, fingerprint)).fetchone()
-        return row is not None
+        """Commercial individual buyers never authorize automatic charges.
+
+        Retain the callable contract for older internal consumers; a saved
+        method and historical consent are evidence, not current authority.
+        """
+        return False
+
+    def legacy_personal_renew_consent(self, firm):
+        """Read-only marker for a prior consent that may still be revoked."""
+        return bool(firm.get("auto_renew") or self.conn.execute(
+            "SELECT 1 FROM personal_renew_consents WHERE firm_id=? AND revoked_at IS NULL",
+            (firm["id"],)).fetchone())
 
     def set_personal_auto_renew(self, firm_id, enabled, amount=None, period=None, paid_until=None, now=None,
                                 *, authorize=None):
-        """Only authenticated personal-account route can grant consent.
-        Quote and saved method are bound atomically to the consent record.
-        HTTP owner reauthorization, when provided, runs on this connection
-        under the same write lock before reading or mutating consent.
+        """Revoke commercial individual consent; new automatic consent is forbidden.
+
+        Existing HTTP owner reauthorization still runs under the same write
+        lock before reading or mutating consent. Old rows are retained.
         """
         moment = now or _utcnow()
         self.conn.execute("BEGIN IMMEDIATE")
@@ -402,27 +404,10 @@ class Storage:
             if not firm or not self.is_personal_firm(firm_id):
                 raise ValueError("Личный аккаунт не найден.")
             if enabled:
-                from .versioned_tariff import current_effective_version
-                if current_effective_version(self.conn,_iso(moment)) is not None:
-                    raise ValueError("New tariff requires separate manual consent")
-                terms = self._renew_terms(firm)
-                paid = self._parse(firm["paid_until"])
-                if (firm["status"] != "active" or self.payment_review_pending(firm_id)
-                        or not paid or paid <= moment or not terms[2] or firm.get("saved_payment_method_type")!="sbp"):
-                    raise ValueError("Сначала оплатите активную подписку и сохраните способ оплаты.")
-                if (amount, period) != terms[:2] or paid_until != paid.replace(tzinfo=timezone.utc).isoformat():
-                    raise ValueError("Условия подписки изменились. Обновите личный кабинет.")
-                if not self.personal_renew_authorized(firm, *terms):
-                    self._revoke_personal_consent_locked(firm_id, moment)
-                    self.conn.execute(
-                        "INSERT INTO personal_renew_consents(firm_id,amount,period_days,method_fingerprint,agreed_at) "
-                        "VALUES(?,?,?,?,?)", (firm_id,*terms,_iso(moment)))
-                    self.conn.execute("UPDATE firms SET auto_renew=1,renew_fail_count=0,last_renew_error=NULL,"
-                                      "last_renew_attempt=NULL,auto_renew_disabled_at=NULL WHERE id=?", (firm_id,))
-            else:
-                self._revoke_personal_consent_locked(firm_id, moment)
-                self.conn.execute("UPDATE firms SET auto_renew=0,auto_renew_disabled_at=? WHERE id=?",
-                                  (_iso(moment),firm_id))
+                raise ManualRenewalOnly("Продление возможно только вручную через СБП.")
+            self._revoke_personal_consent_locked(firm_id, moment)
+            self.conn.execute("UPDATE firms SET auto_renew=0,auto_renew_disabled_at=? WHERE id=?",
+                              (_iso(moment),firm_id))
             self.conn.commit()
         except BaseException:
             self.conn.rollback()
@@ -432,7 +417,7 @@ class Storage:
         """Legacy administration cannot opt a personal account into recurring charges."""
         if self.is_personal_firm(firm_id):
             if enabled:
-                raise ValueError("Включить автопродление может только владелец личного аккаунта.")
+                raise ManualRenewalOnly("Продление возможно только вручную через СБП.")
             return self.set_personal_auto_renew(firm_id, False, now=now)
         disabled_at = _iso(now or _utcnow()) if by_user and not enabled else None
         if enabled:
@@ -448,7 +433,7 @@ class Storage:
     def payment_succeeded(self, firm_id, payment_method_id=None):
         """Зафиксировать успешную оплату и, если ЮKassa её вернула, сохранённую привязку способа."""
         if self.is_personal_firm(firm_id) and payment_method_id:
-            raise ValueError("Личной подписке нужен подтверждённый СБП-метод.")
+            raise ManualRenewalOnly("Сохранение способа для автосписания недоступно.")
         self.conn.execute(
             "UPDATE firms SET saved_payment_method_id = COALESCE(?, saved_payment_method_id), "
             "renew_fail_count = 0, last_renew_error = NULL WHERE id = ?",
@@ -474,6 +459,10 @@ class Storage:
         return dict(row) if row else None
 
     def renew_admission_valid(self, firm_id, period_end, amount, period_days, fingerprint, now, order_id=None):
+        # Even a pre-policy reservation or consent must not dispatch another
+        # commercial individual charge. Legacy nonpersonal firms are separate.
+        if self.is_personal_firm(firm_id):
+            return False
         firm = self.firm(firm_id)
         if (not firm or firm["status"] != "active" or not firm["auto_renew"]
                 or firm["paid_until"] != period_end or self.payment_review_pending(firm_id)):
@@ -483,20 +472,6 @@ class Storage:
                 return False
         except (ValueError, TypeError, InvalidOperation):
             return False
-        if self.is_personal_firm(firm_id):
-            from .versioned_tariff import current_effective_version
-            if current_effective_version(self.conn,_iso(now)) is not None:
-                return False
-            paid = self._parse(period_end)
-            if not (paid and paid <= now and self.personal_renew_authorized(firm,amount,period_days,fingerprint)):
-                return False
-            # Any other uncredited, not authoritatively canceled/refunded order
-            # can still settle. Don't create a competing auto-charge.
-            unsettled = self.conn.execute(
-                "SELECT 1 FROM payment_orders WHERE firm_id=? AND order_id!=? AND credited_until IS NULL "
-                "AND (provider_status IS NULL OR provider_status NOT IN ('canceled')) AND refunded_amount='0.00' LIMIT 1",
-                (firm_id, order_id or "")).fetchone()
-            return unsettled is None
         return True
 
     def begin_renew_payment(self, firm_id, period_end, idempotence_key, now=None, terms=None):
@@ -767,6 +742,10 @@ class Storage:
             moment = now or _utcnow()
             from .versioned_tariff import verify_existing_selection, bind_new_selection
             previous = self.payment_order(order_id)
+            if self.is_personal_firm(firm_id) and (mode != "manual" or bool(save_method) or str(method_fingerprint) != ""):
+                # Reject creation/re-dispatch of a historical automatic or
+                # saved-method order; its status/refund/history remain readable.
+                raise ManualRenewalOnly("Продление возможно только вручную через СБП без сохранения способа.")
             from .versioned_checkout_consent import enabled as consent_enabled, _ConsentBinding
             if consent_binding is not None:
                 if type(consent_binding) is not _ConsentBinding or tariff_selection is not None or not consent_enabled() or not personal_limit or not browser_single_pending:
@@ -970,13 +949,11 @@ class Storage:
                     method_type = method.get("type") if method_id else None
                     if not isinstance(method_type, str) or not 0 < len(method_type) <= 64:
                         method_type = None
-                    if personal and method_type != "sbp":
-                        method_id = None
-                    if method_id and personal:
-                        original=self.firm(order["firm_id"])
-                        if original["saved_payment_method_id"]!=method_id or original.get("saved_payment_method_type")!="sbp":
-                            self._revoke_personal_consent_locked(order["firm_id"], _utcnow())
-                            self.conn.execute("UPDATE firms SET auto_renew=0 WHERE id=?", (order["firm_id"],))
+                    # A confirmed historical payment may settle, but its
+                    # returned method cannot create or replace a commercial
+                    # saved binding. Preserve old records for explicit revoke.
+                    if personal:
+                        method_id = method_type = None
                     self.conn.execute(
                         "UPDATE firms SET saved_payment_method_type=CASE WHEN ? IS NOT NULL THEN ? ELSE saved_payment_method_type END, "
                         "saved_payment_method_id=COALESCE(?,saved_payment_method_id), "

@@ -107,13 +107,15 @@ def test_checkout_requires_configured_https_and_rejects_foreign_redirect(tmp_pat
     c, svc = app.test_client(), app.config["ACCOUNTS"]
     _register((c, svc, sent, None))
     auth = _auth(_login(c).get_json()["token"])
-    body = {"order_id": str(uuid.uuid4()), "save_payment_method": True}
+    body = {"order_id": str(uuid.uuid4()), "save_payment_method": False}
     assert c.post("/api/account/checkout", json=body, headers=auth).status_code == 503
     assert not calls
     app.config["PUBLIC_BASE_URL"] = "https://license.example.invalid"
+    assert c.post("/api/account/checkout", json={**body,"save_payment_method":True}, headers=auth).status_code == 409
+    assert not calls
     response = c.post("/api/account/checkout", json=body, headers=auth)
     assert response.status_code == 502 and "evil.invalid" not in response.get_data(as_text=True)
-    assert calls[0]["save_payment_method"] is True
+    assert "save_payment_method" not in calls[0]
 
 
 def test_checkout_caps_new_orders_and_provider_replay(tmp_path, monkeypatch):

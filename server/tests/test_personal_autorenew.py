@@ -1,14 +1,15 @@
-"""Explicit paid-user recurring consent and cancellation race, synthetic provider only."""
+"""Manual-only commercial individual renewal policy, synthetic historical rows."""
+import hashlib
 import json
 import uuid
 from datetime import datetime, timedelta
 
 import pytest
 
-from test_personal_accounts import _register, _login, _auth, EMAIL, PASSWORD
+from test_personal_accounts import _register, _login, _auth, EMAIL
 from admincenter import create_app
 from admincenter.renew import run_auto_renew
-from admincenter.storage import Storage
+from admincenter.storage import ManualRenewalOnly
 
 
 @pytest.fixture
@@ -16,7 +17,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("YOOKASSA_SHOP_ID","shop")
     monkeypatch.setenv("YOOKASSA_SECRET_KEY","synthetic-secret")
     sent = []
-    app = create_app(tmp_path/"test.db",account_mailer=lambda *a: sent.append(a))
+    def never(*args,**kwargs): pytest.fail("No provider network or creation")
+    app = create_app(tmp_path/"test.db",account_mailer=lambda *a: sent.append(a),
+                     yookassa_create=never,yookassa_fetch=never,public_base_url="https://license.example.invalid")
     c,svc = app.test_client(), app.config["ACCOUNTS"]
     _register((c,svc,sent,None))
     _register((c,svc,sent,None),"other@example.invalid")
@@ -26,13 +29,29 @@ def env(tmp_path, monkeypatch):
     return c,svc,owner,other,firm
 
 
-def saved_payment(svc,firm,method="synthetic-pm",amount="2000.00"):
-    oid = str(uuid.uuid4())
-    order = svc.st.create_payment_order(oid,firm,"shop",amount,30,save_method=True)
-    return svc.st.apply_order_payment(oid,"shop",{"id":"pay-"+oid,
-        "recipient":{"account_id":"shop"},"amount":{"value":amount,"currency":"RUB"},
-        "metadata":{"firm_id":str(firm),"order_id":oid},"status":"succeeded","paid":True,
-        "payment_method":{"type":"sbp","id":method,"saved":True}},credit=True)
+def iso(dt):
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def seed_legacy_consent(svc,firm,method="synthetic-pm",amount="2000.00",*,flag=True,row=True):
+    """Populate pre-policy historical rows; never use current enable/save APIs."""
+    fingerprint=hashlib.sha256(method.encode()).hexdigest()
+    svc.db.execute("UPDATE firms SET auto_renew=?,saved_payment_method_id=?,saved_payment_method_type='sbp' WHERE id=?",
+                   (int(flag),method,firm))
+    if row:
+        svc.db.execute("INSERT INTO personal_renew_consents(firm_id,amount,period_days,method_fingerprint,agreed_at) VALUES(?,?,?,?,?)",
+                       (firm,amount,30,fingerprint,iso(datetime.now())))
+    svc.db.commit()
+    return fingerprint
+
+
+def seed_legacy_order(svc,firm,*,mode="manual",save_method=True,fingerprint="",amount="2000.00"):
+    oid=str(uuid.uuid4())
+    svc.db.execute("INSERT INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,period_days,mode,"
+                   "save_method,method_fingerprint,created_at) VALUES(?,?,'yookassa','shop',?,'RUB',30,?,?,?,?)",
+                   (oid,firm,amount,mode,int(save_method),fingerprint,iso(datetime.now())))
+    svc.db.commit()
+    return oid
 
 
 def quote(c,owner):
@@ -40,146 +59,160 @@ def quote(c,owner):
     return {"enabled":True,"amount":p["price_rub"],"period_days":p["period_days"],"paid_until":p["paid_until"]}
 
 
-def enable(c,svc,owner,firm,amount="2000.00"):
-    saved_payment(svc,firm,amount=amount)
-    assert c.post("/api/account/autorenew",headers=owner,json=quote(c,owner)).status_code == 200
-    return datetime.fromisoformat(svc.st.firm(firm)["paid_until"])
+def history(svc):
+    return [tuple(x) for x in svc.db.execute("SELECT * FROM personal_renew_consents ORDER BY id")]
 
 
-def response(data,shop,key):
-    return {"id":"renew-"+key,"recipient":{"account_id":shop},"amount":data["amount"],
-            "metadata":data["metadata"],"status":"succeeded","paid":True,"payment_method":{"type":"sbp","id":data["payment_method_id"]}}
+def confirmed(svc,oid,method="synthetic-pm"):
+    o=svc.st.payment_order(oid)
+    return {"id":"pay-"+oid,"recipient":{"account_id":"shop"},"amount":{"value":o["amount"],"currency":"RUB"},
+            "metadata":{"firm_id":str(o["firm_id"]),"order_id":oid},"status":"succeeded","paid":True,
+            "payment_method":{"type":"sbp","id":method,"saved":True}}
 
 
-def test_explicit_consent_quote_and_due(env):
-    c,svc,owner,other,firm = env
-    path = "/api/account/autorenew"
-    assert c.post(path,json={"enabled":False}).status_code == 401
-    assert c.post(path,headers=owner,json=quote(c,owner)).status_code == 409
-    saved_payment(svc,firm)
-    assert c.get("/api/account/me",headers=owner).get_json()["auto_renew"] is False
-    assert c.post(path,headers=other,json=quote(c,owner)).status_code == 409
-    assert c.post(path,headers=owner,json={**quote(c,owner),"amount":"1.00"}).status_code == 409
-    assert c.post(path,headers=owner,json={**quote(c,owner),"firm_id":firm}).status_code == 400
-    assert c.post(path,headers=owner,json=quote(c,owner)).get_json()["auto_renew"] is True
-    assert c.post(path,headers=owner,json=quote(c,owner)).status_code == 200
-    assert svc.db.execute("SELECT COUNT(*) FROM personal_renew_consents").fetchone()[0] == 1
-    paid = datetime.fromisoformat(svc.st.firm(firm)["paid_until"])
-    calls = []
-    def create(data,shop,secret,key):
-        calls.append(data)
-        return response(data,shop,key)
-    assert run_auto_renew(svc.st,create,now=paid-timedelta(seconds=1)) == []
-    assert not calls
-    assert run_auto_renew(svc.st,create,now=paid)[0]["status"] == "succeeded"
-    assert len(calls) == 1 and calls[0]["amount"]["value"] == "2000.00"
-    assert run_auto_renew(svc.st,create,now=paid) == []
-    assert len(calls) == 1
-    assert c.post(path,headers=owner,json={"enabled":False}).get_json()["auto_renew"] is False
-    assert svc.db.execute("SELECT revoked_at FROM personal_renew_consents").fetchone()[0]
-    with pytest.raises(ValueError):
-        svc.st.set_auto_renew(firm,True)
+def assert_manual_profile(c,owner,legacy):
+    p=c.get("/api/account/me",headers=owner).get_json()
+    assert p["auto_renew"] is False
+    assert p["auto_renew_allowed"] is False
+    assert p["next_charge_at"] is None
+    assert p["legacy_auto_renew_consent"] is legacy
 
 
-def test_method_change_and_tariff_change_require_new_consent(env):
-    c,svc,owner,other,firm = env
-    # An existing legacy 999-RUB consent must not authorize the new 2000-RUB price.
-    tariff = json.loads(svc.st.firm(firm)["tariff"])
-    tariff["price"] = "999.00"
-    svc.db.execute("UPDATE firms SET tariff=? WHERE id=?",(json.dumps(tariff),firm))
-    svc.db.commit()
-    assert c.get("/api/account/me",headers=owner).get_json()["price_rub"] == "999.00"
-    paid = enable(c,svc,owner,firm,amount="999.00")
-    tariff["price"] = "2000.00"
-    svc.db.execute("UPDATE firms SET tariff=? WHERE id=?",(json.dumps(tariff),firm))
-    svc.db.commit()
-    assert c.get("/api/account/me",headers=owner).get_json()["auto_renew"] is False
-    assert run_auto_renew(svc.st,lambda *a:pytest.fail("unapproved tariff"),now=paid)[0]["status"] == "consent_required"
-    tariff["price"]="999.00"
-    svc.db.execute("UPDATE firms SET tariff=? WHERE id=?",(json.dumps(tariff),firm))
-    svc.db.commit()
-    saved_payment(svc,firm,"different-method")
-    assert svc.st.firm(firm)["auto_renew"] == 0
-    assert svc.db.execute("SELECT revoked_at FROM personal_renew_consents").fetchone()[0]
-
-
-def test_opt_out_after_snapshot_before_claim_prevents_network(env, monkeypatch):
-    c,svc,owner,other,firm = env
-    paid = enable(c,svc,owner,firm)
-    orig = svc.st.begin_renew_payment
-    def race(*a,**k):
-        other_connection = Storage(svc.st.path)
-        try:
-            other_connection.set_personal_auto_renew(firm,False)
-        finally:
-            other_connection.conn.close()
-        return orig(*a,**k)
-    monkeypatch.setattr(svc.st,"begin_renew_payment",race)
-    result = run_auto_renew(svc.st,lambda *a:pytest.fail("revoked consent"),now=paid)
-    assert result[0]["skipped"] and not svc.st.firm(firm)["auto_renew"]
-
-
-def test_opt_out_after_claim_before_provider_prevents_network(env, monkeypatch):
-    c,svc,owner,other,firm = env
-    paid = enable(c,svc,owner,firm)
-    orig = svc.st.create_payment_order
-    def race(*a,**k):
-        result = orig(*a,**k)
-        svc.st.set_personal_auto_renew(firm,False)
-        return result
-    monkeypatch.setattr(svc.st,"create_payment_order",race)
-    result = run_auto_renew(svc.st,lambda *a:pytest.fail("revoked consent"),now=paid)
-    assert result[0]["status"] == "authorization_changed"
-
-
-def test_already_submitted_attempt_can_settle_after_optout(env):
-    c,svc,owner,other,firm = env
-    paid = enable(c,svc,owner,firm)
-    def create(data,shop,secret,key):
-        svc.st.set_personal_auto_renew(firm,False)
-        return response(data,shop,key)
-    assert run_auto_renew(svc.st,create,now=paid)[0]["status"] == "succeeded"
-    assert svc.st.firm(firm)["auto_renew"] == 0
-    assert run_auto_renew(svc.st,lambda *a:pytest.fail("opted out"),now=paid+timedelta(days=31)) == []
-
-
-def test_uncertain_manual_order_prevents_competing_autocharge(env):
-    c,svc,owner,other,firm = env
-    paid = enable(c,svc,owner,firm)
-    svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","2000.00",30,now=paid-timedelta(minutes=1))
-    result = run_auto_renew(svc.st,lambda *a:pytest.fail("uncertain manual order"),now=paid)
-    assert result[0]["skipped"]
-
-def test_unknown_saved_method_cannot_autorenew(env):
+def test_new_enable_denied_even_with_matching_historical_consent(env):
     c,svc,owner,other,firm=env
-    paid=enable(c,svc,owner,firm)
-    svc.db.execute("UPDATE firms SET saved_payment_method_type=NULL WHERE id=?",(firm,))
-    svc.db.commit()
-    assert c.get("/api/account/me",headers=owner).get_json()["saved_payment_method"] is False
-    assert c.get("/api/account/me",headers=owner).get_json()["auto_renew"] is False
-    assert c.post("/api/account/autorenew",headers=owner,json=quote(c,owner)).status_code==409
-    calls=[]
-    result=run_auto_renew(svc.st,lambda *a:calls.append(a),now=paid)
-    assert result[0]["status"]=="consent_required" and not calls
+    path="/api/account/autorenew"
+    assert c.post(path,json={"enabled":False}).status_code==401
+    assert_manual_profile(c,owner,False)
+    assert c.post(path,headers=owner,json=quote(c,owner)).status_code==409
+    seed_legacy_consent(svc,firm)
+    assert_manual_profile(c,owner,True)
+    prior=svc.st.firm(firm);rows=history(svc)
+    assert c.post(path,headers=owner,json=quote(c,owner)).status_code==409
+    assert c.post(path,headers=other,json=quote(c,owner)).status_code==409
+    assert c.post(path,headers=owner,json={**quote(c,owner),"firm_id":firm}).status_code==400
+    with pytest.raises(ManualRenewalOnly):svc.st.set_personal_auto_renew(firm,True)
+    with pytest.raises(ManualRenewalOnly):svc.st.set_auto_renew(firm,True)
+    assert svc.st.firm(firm)==prior and history(svc)==rows
+    assert c.post(path,headers=other,json={"enabled":False}).status_code==200
+    assert history(svc)==rows
+    assert c.post(path,headers=owner,json={"enabled":False}).status_code==200
+    assert_manual_profile(c,owner,False)
+    assert svc.st.firm(firm)["paid_until"]==prior["paid_until"]
+    assert svc.st.firm(firm)["saved_payment_method_id"]==prior["saved_payment_method_id"]
+    assert len(history(svc))==1 and svc.db.execute("SELECT revoked_at FROM personal_renew_consents").fetchone()[0]
+    assert c.post(path,headers=owner,json={"enabled":False}).status_code==200
+    assert len(history(svc))==1
 
 
-def test_wrong_sbp_saved_method_cannot_credit_renewal(env):
+@pytest.mark.parametrize("flag,row", [(True,False),(False,True),(True,True)])
+def test_legacy_marker_supports_revoke_without_current_authority(env,flag,row):
     c,svc,owner,other,firm=env
-    paid=enable(c,svc,owner,firm)
-    before=svc.st.firm(firm)["paid_until"]
-    def create(data,shop,secret,key):
-        wrong=response(data,shop,key)
-        wrong["payment_method"]={"type":"sbp","id":"other-synthetic-binding"}
-        return wrong
-    result=run_auto_renew(svc.st,create,now=paid)
-    assert result[0]["status"]=="failed"
-    assert svc.st.firm(firm)["paid_until"]==before
+    seed_legacy_consent(svc,firm,flag=flag,row=row)
+    assert_manual_profile(c,owner,True)
+    assert not svc.st.personal_renew_authorized(svc.st.firm(firm),*svc.st._renew_terms(svc.st.firm(firm)))
+    assert c.post("/api/account/autorenew",headers=owner,json={"enabled":False}).status_code==200
+    assert_manual_profile(c,owner,False)
+    assert svc.db.execute("SELECT COUNT(*) FROM personal_renew_consents WHERE revoked_at IS NULL").fetchone()[0]==0
 
 
-@pytest.mark.parametrize("method", [123, {"unexpected": "object"}, " " , "x"*257])
-def test_invalid_saved_method_cannot_be_authorized(env, method):
+@pytest.mark.parametrize("prior_status",[None,"creating","pending","failed","succeeded"])
+def test_scheduler_never_reserves_or_retries_commercial_history(env,monkeypatch,prior_status):
     c,svc,owner,other,firm=env
-    saved_payment(svc,firm,method)
+    fingerprint=seed_legacy_consent(svc,firm)
+    before=svc.st.firm(firm);paid=before["paid_until"]
+    now=datetime.fromisoformat(paid)+timedelta(seconds=1)
+    if prior_status:
+        oid=seed_legacy_order(svc,firm,mode="renew",save_method=False,fingerprint=fingerprint)
+        svc.db.execute("INSERT INTO renew_payments VALUES(?,?,?,?,?,?,?)",
+                       (firm,paid,"historic-"+oid,oid,prior_status,iso(now),iso(now)))
+        svc.db.commit()
+    terms=svc.st._renew_terms(before)
+    assert not svc.st.renew_admission_valid(firm,paid,*terms,now)
+    assert not svc.st.begin_renew_payment(firm,paid,"synthetic-new-attempt",now,terms=terms)
+    before_rows=[tuple(r) for r in svc.db.execute("SELECT * FROM renew_payments")]
+    before_orders=[tuple(r) for r in svc.db.execute("SELECT * FROM payment_orders")]
+    monkeypatch.setattr(svc.st,"begin_renew_payment",lambda *a,**k:pytest.fail("commercial reservation"))
+    monkeypatch.setattr(svc.st,"create_payment_order",lambda *a,**k:pytest.fail("commercial order"))
+    result=run_auto_renew(svc.st,lambda *a:pytest.fail("commercial provider"),now=now)
+    assert result==[{"firm_id":firm,"status":"manual_renewal_required","skipped":True}]
+    assert svc.st.firm(firm)==before
+    assert [tuple(r) for r in svc.db.execute("SELECT * FROM renew_payments")]==before_rows
+    assert [tuple(r) for r in svc.db.execute("SELECT * FROM payment_orders")]==before_orders
+    assert svc.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0]==0
+
+
+def test_direct_commercial_order_and_saved_method_writes_denied(env):
+    c,svc,owner,other,firm=env
+    for changes in ({"save_method":True},{"mode":"renew"},{"method_fingerprint":"old-fingerprint"}):
+        with pytest.raises(ManualRenewalOnly):
+            svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","2000.00",30,**changes)
+    with pytest.raises(ManualRenewalOnly):
+        svc.st.payment_succeeded(firm,"synthetic-method")
+    assert svc.db.execute("SELECT COUNT(*) FROM payment_orders").fetchone()[0]==0
     assert svc.st.firm(firm)["saved_payment_method_id"] is None
-    assert c.get("/api/account/me",headers=owner).get_json()["saved_payment_method"] is False
-    assert c.post("/api/account/autorenew",headers=owner,json=quote(c,owner)).status_code==409
+    new=svc.st.create_payment_order(str(uuid.uuid4()),firm,"shop","2000.00",30)
+    assert new["mode"]=="manual" and new["save_method"]==0 and new["method_fingerprint"]==""
+    assert svc.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0]==0
+
+
+def test_saved_method_checkout_new_and_old_retry_denied_but_history_readable(env):
+    c,svc,owner,other,firm=env
+    path="/api/account/checkout"
+    assert c.post(path,headers=owner,json={"order_id":str(uuid.uuid4()),"save_payment_method":True}).status_code==409
+    assert svc.db.execute("SELECT COUNT(*) FROM payment_orders").fetchone()[0]==0
+    oid=seed_legacy_order(svc,firm)
+    assert c.post(path,headers=owner,json={"order_id":oid,"save_payment_method":False}).status_code==409
+    assert c.post(path,headers=owner,json={"order_id":oid,"save_payment_method":True}).status_code==409
+    status=c.get(path+"/"+oid,headers=owner).get_json()
+    assert status["save_payment_method"] is True and status["retry_available"] is False and status["state"]=="pending"
+    assert c.get(path+"/"+oid,headers=other).status_code==404
+    assert c.get("/api/account/orders",headers=owner).get_json()["orders"][0]["order_id"]==oid
+    with pytest.raises(ManualRenewalOnly):
+        svc.st.create_payment_order(oid,firm,"shop","2000.00",30,save_method=True)
+    assert svc.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0]==0
+
+
+def test_historical_manual_order_credits_once_without_saving_new_method(env):
+    c,svc,owner,other,firm=env
+    seed_legacy_consent(svc,firm,method="old-synthetic-method")
+    oid=seed_legacy_order(svc,firm,amount="999.00")
+    before=svc.st.firm(firm);rows=history(svc)
+    p=confirmed(svc,oid,method="new-synthetic-method")
+    first=svc.st.observe_order_payment(oid,"shop",p)
+    assert first["credited_until"]
+    assert svc.st.observe_order_payment(oid,"shop",p)["credited_until"]==first["credited_until"]
+    after=svc.st.firm(firm)
+    assert after["saved_payment_method_id"]==before["saved_payment_method_id"]
+    assert after["saved_payment_method_type"]==before["saved_payment_method_type"]
+    assert after["paid_until"]==iso(datetime.fromisoformat(before["paid_until"])+timedelta(days=30))
+    assert history(svc)==rows
+    assert svc.db.execute("SELECT amount FROM payments").fetchone()[0]=="999.00"
+    assert_manual_profile(c,owner,True)
+
+
+def test_historical_renew_wrong_method_denied_but_prior_submitted_payment_can_settle_after_revoke(env):
+    c,svc,owner,other,firm=env
+    fingerprint=seed_legacy_consent(svc,firm)
+    oid=seed_legacy_order(svc,firm,mode="renew",save_method=False,fingerprint=fingerprint)
+    prior=svc.st.firm(firm)["paid_until"]
+    assert c.post("/api/account/autorenew",headers=owner,json={"enabled":False}).status_code==200
+    with pytest.raises(ValueError):svc.st.observe_order_payment(oid,"shop",confirmed(svc,oid,"other-method"))
+    assert svc.st.firm(firm)["paid_until"]==prior
+    assert svc.st.observe_order_payment(oid,"shop",confirmed(svc,oid))["credited_until"]
+    assert svc.st.firm(firm)["saved_payment_method_id"]=="synthetic-pm"
+    assert_manual_profile(c,owner,False)
+    assert run_auto_renew(svc.st,lambda *a:pytest.fail("no auto"),now=datetime.fromisoformat(prior)+timedelta(days=31))==[]
+
+
+def test_legacy_nonpersonal_scope_not_changed_or_exposed_to_commercial_token(env):
+    c,svc,owner,other,firm=env
+    assert svc.st.firm_by_pay_token(svc.st.firm(firm)["pay_token"]) is None
+    legacy=svc.st.create_firm("Legacy synthetic firm",price="999.00")
+    svc.st.payment_succeeded(legacy,"legacy-method")
+    svc.st.set_auto_renew(legacy,True)
+    f=svc.st.firm(legacy)
+    assert not svc.st.is_personal_firm(legacy)
+    assert f["auto_renew"] and f["saved_payment_method_id"]=="legacy-method"
+    assert svc.st.renew_admission_valid(legacy,f["paid_until"],*svc.st._renew_terms(f),datetime.now())
+    assert svc.st.firm_by_pay_token(f["pay_token"])["id"]==legacy
+    assert c.get("/api/account/orders",headers=owner).get_json()["orders"]==[]

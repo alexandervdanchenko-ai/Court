@@ -66,12 +66,18 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
     secret_key = os.environ.get("YOOKASSA_SECRET_KEY", "")
     results = []
     for firm in store.firms():
+        # The commercial individual-account model is manual SBP only. Skip
+        # before reserving, retrying or contacting the provider, even if an
+        # old consent, payment method or pending reservation remains.
+        if store.is_personal_firm(firm["id"]):
+            if firm.get("auto_renew"):
+                results.append({"firm_id": firm["id"], "status": "manual_renewal_required", "skipped": True})
+            continue
         if (firm.get("status") != "active" or not firm.get("auto_renew") or not firm.get("saved_payment_method_id")
                 or store.payment_review_pending(firm["id"])):
             continue
         period = Storage._parse(firm.get("paid_until"))
-        personal = store.is_personal_firm(firm["id"])
-        if not period or period > moment + timedelta(days=0 if personal else int(days)):
+        if not period or period > moment + timedelta(days=int(days)):
             continue
         if not new_payment_creation_allowed():
             results.append({"firm_id": firm["id"], "status": "fiscal_policy_required"})
@@ -109,10 +115,6 @@ def run_auto_renew(store, fetch=None, now=None, days=RENEW_WINDOW_DAYS):
 
         method_fingerprint = hashlib.sha256(firm["saved_payment_method_id"].encode("utf-8")).hexdigest()
         terms = (price, period_days, method_fingerprint)
-        if personal and not store.personal_renew_authorized(firm, *terms):
-            results.append({"firm_id": firm["id"], "status": "consent_required"})
-            continue
-
         if existing and existing.get("idempotence_key"):
             key = existing["idempotence_key"]
         else:

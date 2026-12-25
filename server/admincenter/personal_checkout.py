@@ -53,6 +53,8 @@ def register_personal_checkout(app, service, payment_details):
         save_method = data.get("save_payment_method", False)
         if type(save_method) is not bool:
             return fail("Некорректное согласие на сохранение способа оплаты.", 400)
+        if save_method:
+            return fail("Продление возможно только вручную через СБП без сохранения способа.", 409)
         try:
             order_id = str(uuid.UUID(data.get("order_id")))
             if order_id != data.get("order_id") or uuid.UUID(order_id).version != 4:
@@ -75,7 +77,6 @@ def register_personal_checkout(app, service, payment_details):
         try:
             order = st.payment_order(order_id)
             from .versioned_tariff import current_effective_version, snapshot as tariff_snapshot
-            moment = datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None)
             if order:
                 if (order["provider"] != "yookassa" or order["firm_id"] != owner["firm_id"]
                         or order["shop_id"] != shop_id or order["mode"] != "manual"):
@@ -83,8 +84,8 @@ def register_personal_checkout(app, service, payment_details):
                 # A fixture versioned order must never dispatch a provider POST.
                 if tariff_snapshot(st.conn,order_id) is not None:
                     return fail("Новый тариф требует отдельного подтверждения.", 409)
-                if bool(order["save_method"]) != save_method:
-                    return fail("Условия заказа уже зафиксированы.", 409)
+                if order["save_method"] or order["method_fingerprint"]:
+                    return fail("Прежний заказ требует сверки, повтор оплаты недоступен.", 409)
                 if order["refunded_amount"] != "0.00" or order["provider_status"] == "canceled":
                     return jsonify(order_view(order))
                 if order["credited_until"]:
@@ -92,6 +93,7 @@ def register_personal_checkout(app, service, payment_details):
                 if datetime.now(timezone.utc).replace(tzinfo=None) - Storage._parse(order["created_at"]) >= timedelta(hours=23):
                     return fail("Требуется сверка прежнего платежа.", 409)
             else:
+                moment = datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None)
                 if current_effective_version(st.conn,moment.strftime("%Y-%m-%d %H:%M:%S")) is not None:
                     return fail("Новый тариф требует отдельного подтверждения. Новая оплата пока недоступна.", 409)
                 details = payment_details(firm)
@@ -111,8 +113,6 @@ def register_personal_checkout(app, service, payment_details):
                 "description": "CourtMonitor: личная подписка",
                 "metadata": {"firm_id": str(order["firm_id"]), "order_id": order_id},
             }
-            if save_method:
-                payload["save_payment_method"] = True
             payment = app.config["YOOKASSA_CREATE"](payload, shop_id, secret, order_id)
             order = st.apply_order_payment(order_id, shop_id, payment)
             if order["credited_until"]:
@@ -148,7 +148,8 @@ def register_personal_checkout(app, service, payment_details):
                 "currency": order["currency"], "period_days": order["period_days"],
                 "refunded_amount": order["refunded_amount"]}
         from .versioned_tariff import snapshot as tariff_snapshot
-        if tariff_snapshot(service.st.conn,order["order_id"]) is not None:
+        if (order["save_method"] or order["method_fingerprint"] or order["mode"] != "manual"
+                or tariff_snapshot(service.st.conn,order["order_id"]) is not None):
             result["retry_available"] = False
         if fixture_mode(app):
             try:
