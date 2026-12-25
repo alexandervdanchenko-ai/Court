@@ -1,5 +1,5 @@
 {
-  "status": "source-only prelaunch marketing candidate; local Chrome 4/4 visual/interaction acceptance; public publication approval pending",
+  "status": "source-only prelaunch marketing candidate; FAQ removed; local Chrome 4/4 visual/interaction acceptance; public publication approval pending",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,9 +8,9 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 21039,
-      "sha256": "e0f0375d7c1e1b24e592a2dfa08d2b902c74d30fc3bdba07d3f4dd1f203c3b31",
-      "git_blob": "09c7f5856bfa85e3603d3d0d2126bfecf60f81e9"
+      "bytes": 20653,
+      "sha256": "4de00b525c2346ed1f33294e0543433804e85b38ca0afe1a3629e1c2ad9313e6",
+      "git_blob": "28730144f9bfe1562c9d7c80fab190c0e38fa908"
     },
     "styles.css": {
       "bytes": 15180,
