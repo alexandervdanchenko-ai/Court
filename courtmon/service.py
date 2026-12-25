@@ -137,6 +137,11 @@ class TaskPool:
         self._closing = False
         self._exit_paused_at = None
         self._worker_threads = []
+        self._exit_latch = None
+        self._exit_stage_epoch = None
+        self._exit_stage_threads = []
+        self._exit_stage_snapshot = None
+        self._exit_last_released = None
 
     # --- постановка ---
     def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None):  # noqa: C901
@@ -269,14 +274,24 @@ class TaskPool:
             self.report(f"Фоновые задачи ({self.name}): после задачи «{t.name}» осталось подключений к базе с "
                         f"незавершённой транзакцией: {left}", "error")
 
-    def pause_for_exit(self):
-        """Park queued work and reject new admissions; active jobs finish normally."""
+    def pause_for_exit(self, latch=None):
+        """Park queued work; optional exact closed Event owns this pause."""
         with self._cv:
             if self._closing:
                 return False
-            if self._exit_paused_at is None:
-                self._exit_paused_at = self.clock()
-                self._cv.notify_all()
+            if latch is not None and (type(latch) is not threading.Event or latch.is_set()):
+                return False
+            if self._exit_latch is not None:
+                return self._exit_latch is latch and not latch.is_set()
+            if self._exit_paused_at is not None:
+                return latch is None
+            self._exit_latch = latch
+            self._exit_last_released = None
+            self._exit_stage_epoch = None
+            self._exit_stage_threads = []
+            self._exit_stage_snapshot = None
+            self._exit_paused_at = self.clock()
+            self._cv.notify_all()
             return True
 
     def exit_workers_drained(self):
@@ -290,7 +305,7 @@ class TaskPool:
     def resume_after_exit_cancel(self):
         """Restore parked queue exactly once; no cancellation or retry of active work."""
         with self._cv:
-            if self._closing:
+            if self._closing or self._exit_latch is not None:
                 return False
             if self._exit_paused_at is None:
                 return True
@@ -304,10 +319,118 @@ class TaskPool:
             self._cv.notify_all()
             return True
 
+    def _owned_pause_matches(self, latch):
+        return (type(latch) is threading.Event and self._exit_latch is latch
+                and not latch.is_set() and self._exit_paused_at is not None
+                and not self._closing)
+
+    def prepare_owned_resume(self, latch):
+        with self._cv:
+            if not self._owned_pause_matches(latch) or self._running:
+                return False
+            staged = {t for t in self._exit_stage_threads if t.is_alive()}
+            workers = {t for t in self._worker_threads if t.is_alive()}
+            return self._threads == len(staged) and workers == staged
+
+    def stage_resume_admission(self, latch):
+        """Start only inert waiters; no queued body executes before Event.set."""
+        with self._cv:
+            if not self.prepare_owned_resume(latch):
+                return False
+            self._exit_stage_threads = [t for t in self._exit_stage_threads if t.is_alive()]
+            self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
+            if self._exit_stage_epoch is None:
+                self._exit_stage_epoch = object()
+            epoch = self._exit_stage_epoch
+            self._exit_stage_snapshot = None
+            need = min(len(self._queue), self.workers)
+            while len(self._exit_stage_threads) < need:
+                worker = threading.Thread(target=self._staged_worker, args=(latch, epoch),
+                                          daemon=True, name="CourtMonitor-staged-pool-waiter")
+                self._exit_stage_threads.append(worker)
+                self._worker_threads.append(worker)
+                self._threads += 1
+                try:
+                    worker.start()
+                except Exception:
+                    if not worker.is_alive():
+                        self._threads -= 1
+                        self._exit_stage_threads.remove(worker)
+                        self._worker_threads.remove(worker)
+                    # Already started inert waiters remain owned behind latch.
+                    return False
+            return self.staged_resume_ready(latch)
+
+    def staged_resume_ready(self, latch):
+        with self._cv:
+            if not self.prepare_owned_resume(latch) or self._exit_stage_epoch is None:
+                return False
+            need = min(len(self._queue), self.workers)
+            if len(self._exit_stage_threads) != need or not all(t.is_alive() for t in self._exit_stage_threads):
+                return False
+            # Compute failure-prone clock/queue metadata before final release.
+            try:
+                now = self.clock()
+                delta = max(0.0, now - self._exit_paused_at)
+                self._exit_stage_snapshot = (now, tuple((t, t.submitted + delta) for t in self._queue))
+            except Exception:
+                self._exit_stage_snapshot = None
+                return False
+            return True
+
+    def abort_staged_resume(self, latch):
+        """Invalidate only inert stage handles; queue and closed pause remain."""
+        with self._cv:
+            if not self._owned_pause_matches(latch):
+                return False
+            self._exit_stage_epoch = None
+            self._exit_stage_snapshot = None
+            self._cv.notify_all()
+            return True
+
+    def _staged_worker(self, latch, epoch):
+        with self._cv:
+            while (not latch.is_set() and self._exit_stage_epoch is epoch and not self._closing):
+                self._cv.wait(0.05)   # local passive wait; never provider polling
+            if self._closing or self._exit_stage_epoch is not epoch:
+                self._threads -= 1
+                self._cv.notify_all()
+                return
+            # Final gate open but owner notification may race the waiter.
+            if not self._commit_owned_resume_locked(latch):
+                self._threads -= 1
+                self._cv.notify_all()
+                return
+        self._worker()
+
+    def _commit_owned_resume_locked(self, latch):
+        if self._exit_last_released is latch and latch.is_set():
+            return True
+        if (self._exit_latch is not latch or not latch.is_set()
+                or self._exit_stage_snapshot is None or self._closing):
+            return False
+        now, parked = self._exit_stage_snapshot
+        if tuple(t for t, _ in parked) != tuple(self._queue):
+            return False
+        for t, submitted in parked:
+            t.submitted = submitted
+        self._last_watch = now
+        self._exit_paused_at = self._exit_latch = None
+        self._exit_last_released = latch
+        self._exit_stage_snapshot = None
+        self._cv.notify_all()
+        return True
+
+    def release_staged_resume(self, latch):
+        with self._cv:
+            return self._commit_owned_resume_locked(latch)
+
     def shutdown(self, timeout=5.0):
         """Остановка исполнителя: очередь сбрасывается, новые задачи не принимаются, ожидание завершения потоков
         (выполняющиеся задачи не прерываются). True - все потоки завершились. Для тестов и выхода из программы."""
         with self._cv:
+            if self._exit_latch is not None:
+                return False
             self._closing = True
             for t in self._queue:
                 if self._keys.get(t.key) is t:
@@ -449,6 +572,10 @@ class Service(QObject):
         self._service_exit_unknown = False
         self._service_exit_timer_active = False
         self._service_exit_direct = []
+        self._service_exit_owner = None
+        self._service_exit_token = None
+        self._service_exit_latch = None
+        self._service_exit_phase = None
         self._flags = {}
         self._flags_lock = threading.Lock()
         self._incidents = collections.deque(maxlen=30)     # для сводки: задержки и зависания фоновых задач
@@ -529,7 +656,7 @@ class Service(QObject):
                 # Unknown ownership/liveness stays retained, never silently lost.
                 pass
 
-    def _pause_owned_bot_for_exit(self):
+    def _pause_owned_bot_for_exit(self, latch=None):
         with self._bot_lock:
             self._prune_stopped_bots_locked()
             if self._connecting or self._bot_pending_starts or self._bot_start_objects:
@@ -543,7 +670,7 @@ class Service(QObject):
                 return False
             if bot.stopped() is True:
                 return True
-            if bot.pause_admission() is not True:
+            if (bot.pause_admission() if latch is None else bot.pause_admission(latch)) is not True:
                 return False
             self._service_exit_paused_bot = bot
             return True
@@ -584,13 +711,16 @@ class Service(QObject):
         except Exception:
             return False
 
-    def begin_service_exit_admission(self):
+    def begin_service_exit_admission(self, _owned_token=None):
         """Reversible service-only freeze. GUI owner must coordinate other writers."""
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
+            if self._service_exit_owner is not None and self._service_exit_token is not _owned_token:
+                return False
             if self._service_exit_unknown or self._service_exit_active:
                 return False
+            latch = self._service_exit_latch if self._service_exit_owner is not None else None
             if self._service_exit_paused:
                 return True
             self._service_exit_paused = True
@@ -598,16 +728,20 @@ class Service(QObject):
             timer_stopped = False
             try:
                 self._service_exit_timer_active = self.timer.isActive()
-                if not self._pause_owned_bot_for_exit():
+                if not self._pause_owned_bot_for_exit(latch):
                     raise RuntimeError("bot ownership not ready")
                 for pool in self._pools.values():
-                    if not pool.pause_for_exit():
+                    if not pool.pause_for_exit(latch):
                         raise RuntimeError("pool not available")
                     paused.append(pool)
                 self.timer.stop()
                 timer_stopped = True
                 return True
             except Exception:
+                if latch is not None:
+                    # No legacy partial reopening of an owned failed claim.
+                    self._service_exit_unknown = True
+                    return False
                 for pool in paused:
                     try:
                         if not pool.resume_after_exit_cancel():
@@ -630,7 +764,7 @@ class Service(QObject):
                 self._service_exit_paused = False
                 return False
 
-    def service_exit_admission_drained(self):
+    def service_exit_admission_drained(self, _owned_token=None):
         """Positive service evidence only; never authorizes process or DB exit.
 
         Parked jobs, even if inactive, may own a claimed remote command. A
@@ -641,6 +775,8 @@ class Service(QObject):
             return False
         with self._service_exit_lock:
             try:
+                if self._service_exit_owner is not None and self._service_exit_token is not _owned_token:
+                    return False
                 if (not self._service_exit_paused or self._service_exit_unknown
                         or self._service_exit_active or self._service_exit_pending
                         or self._service_exit_deferred or self.timer.isActive()
@@ -666,6 +802,8 @@ class Service(QObject):
         if QThread.currentThread() != self.thread():
             return False
         with self._service_exit_lock:
+            if self._service_exit_owner is not None:
+                return False
             if not self._service_exit_paused:
                 return not self._service_exit_unknown
             try:
@@ -698,6 +836,165 @@ class Service(QObject):
                         self._service_exit_deferred.extend(deferred[index+1:])
                     return False
             return bot_resumed
+        finally:
+            with self._service_exit_lock:
+                self._service_exit_active -= 1
+
+    def _matches_service_owner(self, owner, token):
+        return (owner is not None and owner is self._service_exit_owner
+                and token is not None and token is self._service_exit_token
+                and self._service_exit_latch is not None
+                and not self._service_exit_latch.is_set())
+
+    def claim_owned_service_exit(self, owner):
+        """Capture a service-only owner capability; no global exit authority."""
+        if owner is None or QThread.currentThread() != self.thread():
+            return None
+        with self._service_exit_lock:
+            if self._service_exit_owner is not None:
+                return self._service_exit_token if self._service_exit_owner is owner else None
+            if self._service_exit_paused or self._service_exit_unknown or self._service_exit_active:
+                return None
+            token = object()
+            self._service_exit_owner = owner
+            self._service_exit_token = token
+            self._service_exit_latch = threading.Event()
+            self._service_exit_phase = "claiming"
+            if self.begin_service_exit_admission(_owned_token=token):
+                self._service_exit_phase = "paused"
+            else:
+                self._service_exit_phase = "failed"
+            return token
+
+    def owned_service_exit_drained(self, owner, token):
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            return (self._matches_service_owner(owner, token)
+                    and self._service_exit_phase == "paused"
+                    and self.service_exit_admission_drained(_owned_token=token))
+
+    def prepare_owned_service_resume(self, owner, token):
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if (not self._matches_service_owner(owner, token) or self._service_exit_unknown
+                    or self._service_exit_active or self._service_exit_phase not in ("paused", "prepared", "staged")):
+                return False
+            latch = self._service_exit_latch
+            try:
+                with self._bot_lock:
+                    if self.bot is not self._service_exit_bot_snapshot or self._bot_pending_starts:
+                        return False
+                if not all(p.prepare_owned_resume(latch) for p in self._pools.values()):
+                    return False
+                self._service_exit_phase = "prepared"
+                return True
+            except Exception:
+                return False
+
+    def stage_owned_service_resume(self, owner, token):
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if not self.prepare_owned_service_resume(owner, token):
+                return False
+            latch = self._service_exit_latch
+            try:
+                for pool in self._pools.values():
+                    if not pool.stage_resume_admission(latch):
+                        return False
+                bot = self._service_exit_paused_bot
+                if bot is not None and bot.stage_resume_admission(latch) is not True:
+                    return False
+                # Timer may fire, but the service admission guard stays closed.
+                if self._service_exit_timer_active and not self.timer.isActive():
+                    self.timer.start()
+                if self.timer.isActive() is not self._service_exit_timer_active:
+                    return False
+                self._service_exit_phase = "staged"
+                return True
+            except Exception:
+                return False
+
+    def abort_owned_service_resume_stage(self, owner, token):
+        """Discard inert stage handles only, keep the same attempt paused."""
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if (not self._matches_service_owner(owner, token)
+                    or self._service_exit_phase not in ("prepared", "staged")):
+                return False
+            latch = self._service_exit_latch
+            try:
+                outcomes = [pool.abort_staged_resume(latch) for pool in self._pools.values()]
+                bot = self._service_exit_paused_bot
+                if bot is not None:
+                    outcomes.append(bot.abort_staged_resume(latch))
+                self.timer.stop()
+                if not all(outcomes):
+                    return False
+                self._service_exit_phase = "paused"
+                return True
+            except Exception:
+                return False
+
+    def release_owned_service_resume(self, owner, token):
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if (not self._matches_service_owner(owner, token) or self._service_exit_unknown
+                    or self._service_exit_active or self._service_exit_phase != "staged"):
+                return False
+            latch = self._service_exit_latch
+            bot = self._service_exit_paused_bot
+            try:
+                with self._bot_lock:
+                    if self.bot is not self._service_exit_bot_snapshot or self._bot_pending_starts:
+                        return False
+                    if bot is not None and bot.staged_resume_ready(latch) is not True:
+                        return False
+                if self.timer.isActive() is not self._service_exit_timer_active:
+                    return False
+                if not all(p.staged_resume_ready(latch) for p in self._pools.values()):
+                    return False
+            except Exception:
+                return False
+            # Single irreversible authorization. Inert workers and Bot can
+            # become eligible only now. No failure-prone thread/timer starts.
+            latch.set()
+            released = True
+            for pool in self._pools.values():
+                try:
+                    released = (pool.release_staged_resume(latch) is True) and released
+                except Exception:
+                    released = False
+            if bot is not None:
+                try:
+                    released = (bot.release_staged_resume(latch) is True) and released
+                except Exception:
+                    released = False
+            self._service_exit_owner = self._service_exit_token = self._service_exit_latch = None
+            self._service_exit_phase = None
+            self._service_exit_paused_bot = self._service_exit_bot_snapshot = None
+            self._service_exit_paused = False
+            if not released:
+                # A postcommit anomaly cannot be honestly undone; do not
+                # certify subsequent exits or lose deferred work.
+                self._service_exit_unknown = True
+                return False
+            deferred, self._service_exit_deferred = self._service_exit_deferred, []
+            self._service_exit_active += 1
+        try:
+            for index, (name, args, kwargs) in enumerate(deferred):
+                try:
+                    getattr(self, name)(*args, **kwargs)
+                except Exception:
+                    with self._service_exit_lock:
+                        self._service_exit_unknown = True
+                        self._service_exit_deferred.extend(deferred[index+1:])
+                    return False
+            return True
         finally:
             with self._service_exit_lock:
                 self._service_exit_active -= 1

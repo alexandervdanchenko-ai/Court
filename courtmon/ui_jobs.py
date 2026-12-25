@@ -82,6 +82,8 @@ class UiJobs:
         self._active = set()
         self._delivering = set()
         self._generation = None
+        self._owned_owner = None
+        self._owned_phase = None
         self._faults = 0
 
     def _on_owner(self):
@@ -99,24 +101,89 @@ class UiJobs:
         """Close admission; repeated begin returns the same opaque generation."""
         if not self._on_owner():
             raise AdmissionClosed("GUI owner unavailable")
+        if self._owned_owner is not None:
+            raise AdmissionClosed("GUI admission owned by another protocol")
         if self._generation is None:
             self._generation = object()
         return self._generation
 
     def drained(self, token):
         """True only for a current closed generation with known terminal work."""
-        return (self._on_owner() and token is not None
+        return (self._on_owner() and self._owned_owner is None and token is not None
                 and token is self._generation and not self.busy())
 
     def resume(self, token):
         """Reopen only the current generation; existing tickets are retained."""
-        if not self._on_owner() or token is None or token is not self._generation:
+        if (not self._on_owner() or self._owned_owner is not None
+                or token is None or token is not self._generation):
             return False
         self._generation = None
         # A completion failure remains unknown; resuming does not erase it.
         return True
 
     cancel = resume
+
+    def claim_owned(self, owner):
+        """Pause for an exact in-process owner/attempt capability.
+
+        Owner must be a private opaque object, not a string/PID or an external
+        identity. A duplicate by the same owner is idempotent; another owner
+        or the legacy protocol cannot acquire or release this generation.
+        """
+        if not self._on_owner() or type(owner) is not object or self._faults:
+            raise AdmissionClosed("GUI ownership unavailable")
+        if self._generation is not None:
+            if owner is self._owned_owner:
+                return self._generation
+            raise AdmissionClosed("GUI admission already owned")
+        self._generation = object()
+        self._owned_owner = owner
+        self._owned_phase = "paused"
+        return self._generation
+
+    def _matches_owned(self, owner, token):
+        return (self._on_owner() and type(owner) is object
+                and owner is self._owned_owner and token is not None
+                and token is self._generation)
+
+    def owned_drained(self, owner, token):
+        """Positive evidence only in the still-paused, non-cancelling phase."""
+        return (self._matches_owned(owner, token)
+                and self._owned_phase == "paused" and not self.busy())
+
+    def prepare_owned_resume(self, owner, token):
+        """Check/capture cancellation readiness without opening admission.
+
+        Cancellation is not drain: already admitted work may still finish.
+        A callback/startup fault is unknown and cannot authorize reopening.
+        """
+        if not self._matches_owned(owner, token) or self._faults:
+            return False
+        if self._owned_phase == "paused":
+            self._owned_phase = "ready"
+        return self._owned_phase in ("ready", "staged")
+
+    def stage_owned_resume(self, owner, token):
+        """Stage this authority's resumption while the outer gate stays closed."""
+        if (not self._matches_owned(owner, token) or self._faults
+                or self._owned_phase not in ("ready", "staged")):
+            return False
+        self._owned_phase = "staged"
+        return True
+
+    def release_owned_resume(self, owner, token):
+        """Explicit final release by the same owner after all readiness ACKs.
+
+        This registry covers only its own jobs. A future coordinator must
+        prove every other authority is staged before calling this release.
+        """
+        if (not self._matches_owned(owner, token) or self._faults
+                or self._owned_phase != "staged"):
+            return False
+        self._owned_phase = None
+        self._owned_owner = None
+        self._generation = None
+        return True
 
     def accepting(self):
         """Affirmative current GUI admission, for guarding follow-on actions."""

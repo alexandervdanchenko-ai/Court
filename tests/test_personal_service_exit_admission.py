@@ -28,6 +28,8 @@ class Harness:
         self._service_exit_unknown = False
         self._service_exit_timer_active = False
         self._service_exit_direct = []
+        self._service_exit_owner = self._service_exit_token = self._service_exit_latch = None
+        self._service_exit_phase = None
         self._pools = {"long": S.TaskPool("fake", 1, 4)}
         self.timer = Timer()
         self.calls = []
