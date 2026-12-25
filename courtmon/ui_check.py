@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (QWidget,
 
 from . import kartoteki as K
 from . import monitor, sudrf
+from .constants import ARB_CATEGORY
+from .courts_seed import search_court_available
 
 
 # ---------- капча ----------
@@ -171,9 +173,9 @@ class SearchDialog(QDialog):
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
-        self.setWindowTitle("Поиск дел по фамилии или наименованию")
+        self.setWindowTitle("Поиск судебных дел")
 
-        self.query = QLineEdit(); self.query.setPlaceholderText("Значение для поиска (например: Иванов, Ромашка, 7700000000)")
+        self.query = QLineEdit(); self.query.setPlaceholderText("Номер дела, фамилия, наименование, ИНН…")
         self.crit = QComboBox()
         for k, t in [("name", "Фамилия / наименование"), ("inn", "ИНН"), ("ogrn", "ОГРН"), ("ogrnip", "ОГРНИП"),
                      ("number", "Номер дела"), ("uid", "УИД"), ("number_i", "Номер дела в 1-й инстанции (апелляция)")]:
@@ -184,6 +186,7 @@ class SearchDialog(QDialog):
         for k, t in K.KINDS.items():
             if k != "offense":
                 self.kind.addItem(t, t)
+        self.kind.addItem(ARB_CATEGORY, ARB_CATEGORY)
         go = QPushButton("Искать"); go.clicked.connect(self.search)
         top = QVBoxLayout()
         r1 = QHBoxLayout(); r1.addWidget(QLabel("Вид дел:")); r1.addWidget(self.kind, 1)
@@ -195,7 +198,8 @@ class SearchDialog(QDialog):
 
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select",
-                                available=lambda c: (c["platform"] == "sudrf" and bool(c["url"])) or c["platform"] == "mos-gorsud")
+                                available=lambda c: search_court_available(
+                                    c, kad_search_available=callable(getattr(self, "_search_kad", None))))
         self.courts.setMinimumHeight(140)
         cb = QHBoxLayout()
         for text, slot in [("Отметить все", lambda: self.courts.set_all(True)), ("Снять все", lambda: self.courts.set_all(False)),
@@ -217,8 +221,9 @@ class SearchDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
-                             "Если сайт требует проверочный код, программа покажет его (у кассационных судов кода нет). "
-                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация."))
+                             "Для судов общей юрисдикции программа покажет проверочный код, если его запросит сайт. "
+                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация. "
+                             "Для арбитражных судов (КАД) используйте поиск по номеру дела."))
         from PySide6.QtWidgets import QSplitter
         split = QSplitter(Qt.Vertical)
         top_w = QWidget(); tl = QVBoxLayout(top_w); tl.setContentsMargins(0, 0, 0, 0); tl.addLayout(cb); tl.addWidget(self.courts)

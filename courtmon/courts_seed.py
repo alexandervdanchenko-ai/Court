@@ -152,3 +152,75 @@ REGION_CODES = {
 # вид суда по буквам кода суда (vnkod): RS — районный (городской), OS — суд субъекта, KJ — кассационный,
 # AJ — апелляционный суд общей юрисдикции, MS — мировой судья
 CODE_LEVEL = {"RS": "district", "MS": "district", "GV": "district", "OS": "regional", "AJ": "regional", "KJ": "cassation"}
+
+
+# Ограниченный первоначальный справочник: существующая карта kad.COURT_NAMES
+# (А40, А41, А56, А60), а две вышестоящие инстанции — по сохранённым образцам
+# tests/data/kad/card_a40_77343_2025.html и card_a40_366112_2025.html.
+# Это не полный список арбитражных судов; прочие суды добавляются пользователем
+# или из однозначно подтверждённой карточки, а не угадываются по номеру.
+KAD_COURTS = (
+    ("Арбитражный суд города Москвы", "first"),
+    ("Арбитражный суд Московской области", "first"),
+    ("Арбитражный суд города Санкт-Петербурга и Ленинградской области", "first"),
+    ("Арбитражный суд Свердловской области", "first"),
+    ("9 арбитражный апелляционный суд", "appeal"),
+    ("АС Московского округа", "cassation"),
+)
+KAD_GROUPS = (
+    ("first", "Арбитражные суды — первая инстанция"),
+    ("appeal", "Арбитражные суды — апелляция"),
+    ("cassation", "Арбитражные суды — кассация"),
+    ("unknown", "Арбитражные суды — инстанция не определена"),
+)
+
+
+def kad_court_group(name):
+    """Группа в дереве, не доказательство инстанции конкретного дела."""
+    key = " ".join((name or "").casefold().split())
+    known = {" ".join(c.casefold().split()): stage for c, stage in KAD_COURTS}
+    # КАД использует именно это краткое наименование в сохранённых карточках А40.
+    known["ас города москвы"] = "first"
+    if key in known:
+        return known[key]
+    if "апелляционн" in key:
+        return "appeal"
+    # «Автономного округа» может быть суд первой инстанции. Не считаем
+    # любое слово «округ» доказательством кассационной инстанции.
+    if "кассационн" in key:
+        return "cassation"
+    return "unknown"
+
+
+def search_court_available(c, *, kad_search_available=False):
+    """КАД не передаётся в поисковик СОЮ при отсутствии своего обработчика."""
+    platform = c["platform"]
+    if platform == "kad":
+        return kad_search_available
+    if c["level"] == "arbitrazh":
+        return False  # противоречивый справочник: не подменяем арбитраж поиском СОЮ
+    return (platform == "sudrf" and bool(c["url"])) or platform == "mos-gorsud"
+
+
+def court_groups(courts):
+    """Перечень судов без смешивания арбитража и судов общей юрисдикции."""
+    arbitration = [c for c in courts if c["platform"] == "kad" or c["level"] == "arbitrazh"]
+    courts = [c for c in courts if c["platform"] != "kad" and c["level"] != "arbitrazh"]
+    groups = [("Высшие суды", [c for c in courts if c["level"] in ("supreme", "constitutional")]),
+              ("Кассационные суды общей юрисдикции", sorted([c for c in courts if c["level"] == "cassation"],
+                                                         key=lambda c: c["url"] or c["name"])),
+              ("Суды субъектов РФ (апелляционная инстанция)", [c for c in courts if c["level"] == "regional"])]
+    regions = []
+    for c in courts:
+        if c["level"] == "district" and c["region"] not in regions:
+            regions.append(c["region"])
+    order = {"г. Москва": 0, "Московская область": 1}
+    for reg in sorted(regions, key=lambda r: (order.get(r, 2), r or "")):
+        title = {"г. Москва": "г. Москва — районные суды",
+                 "Московская область": "Московская область — городские и районные суды"}.get(reg, f"{reg or 'Прочие'} — суды")
+        groups.append((title, sorted([c for c in courts if c["level"] == "district" and c["region"] == reg],
+                                     key=lambda c: c["name"])))
+    arb_groups = [(title, sorted([c for c in arbitration if kad_court_group(c["name"]) == stage],
+                                key=lambda c: c["name"])) for stage, title in KAD_GROUPS]
+    return [(t, cs) for t, cs in arb_groups + groups if cs]
+

@@ -648,6 +648,22 @@ class Database:
         self.conn.execute("CREATE INDEX IF NOT EXISTS arb_acts_case ON arb_acts(case_id, subcase_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS arb_watch_inn ON arb_respondent_watch(inn)")
 
+    def _migrate_kad_courts(self):
+        """Дополняем справочник один раз, не трогаем существующие строки и дела."""
+        if self.get_setting("kad_court_seed_v1") == "1":
+            return
+        from .courts_seed import KAD_COURTS
+        # Новые суды не отмечаются автоматически в массовом поиске. Общего
+        # URL у каждого суда нет: КАД ищет карточки на едином портале.
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO courts(name, region, platform, url, enabled, level) "
+            "VALUES (?, ?, ?, ?, 0, ?)",
+            ((name, "Арбитраж", "kad", "", "arbitrazh") for name, _ in KAD_COURTS),
+        )
+        # Маркер и вставки остаются в одной транзакции миграции.
+        self.conn.execute("INSERT INTO settings(key, value) VALUES ('kad_court_seed_v1', '1') "
+                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+
     def _migrate_case_folders(self):
         """Несколько папок у одного дела (case_folders): для каждого дела с непустым folder - запись с is_primary=1,
         чтобы уже заведённые дела при обновлении программы не потеряли привязанную папку. Переносится один раз."""
@@ -699,6 +715,7 @@ class Database:
             self.conn.execute("ALTER TABLE courts ADD COLUMN level TEXT")
         if "vnkod" not in cols:
             self.conn.execute("ALTER TABLE courts ADD COLUMN vnkod TEXT")
+        self._migrate_kad_courts()
         self._migrate_case_folders()
         from .courts_seed import HIGH_COURTS
         for name, region, platform, url in HIGH_COURTS:
@@ -745,7 +762,7 @@ class Database:
     def add_court(self, name, region, platform, url):
         self.conn.execute(
             "INSERT INTO courts(name, region, platform, url, enabled, level) VALUES (?,?,?,?,1,?)",
-            (name, region, platform, url, court_level(name)),
+            (name, region, platform, url, "arbitrazh" if platform == "kad" else court_level(name)),
         )
         self.conn.commit()
 
