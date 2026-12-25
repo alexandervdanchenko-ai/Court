@@ -27,6 +27,7 @@ let busy = false;
 let profile = null;
 let pending = null;
 let candidate = null;
+let syntheticCandidate = null;
 let loaded = false;
 async function task(work) {
   if (busy) return;
@@ -42,8 +43,13 @@ function updateButtons() {
     for (const id of ["enter","register","reset"]) get(id).disabled = busy;
     return;
   }
-  get("pay").disabled = busy || !loaded || pending?.retry_available === false || (profile?.new_checkout_available === false && !pending);
-  get("reconcile").disabled = busy || !loaded || !pending || pending.retry_available === false;
+  const fixture = profile?.fixture_checkout_mode === true;
+  const fixtureCanOpen = pending ?
+    profile?.synthetic_local_preview_available === true && pending.retry_available !== false && !!pending.local_confirmation :
+    profile?.synthetic_checkout_available === true;
+  get("pay").disabled = busy || !loaded || (fixture ? !fixtureCanOpen :
+    pending?.retry_available === false || (profile?.new_checkout_available === false && !pending));
+  get("reconcile").disabled = busy || !loaded || !pending || pending.retry_available === false || fixture;
   get("save-method").disabled = busy || !loaded || !!pending || !!candidate || profile?.new_checkout_available === false;
   get("renew").disabled = busy || !loaded || !profile ||
     (!profile.auto_renew && (profile.new_checkout_available === false || !profile.saved_payment_method || !profile.active || profile.payment_review));
@@ -125,7 +131,8 @@ if (!csrf) {
     for (const order of history.orders) {
       const row = document.createElement("li");
       row.textContent = date(order.created_at) + " · " + order.amount + " ₽ · " +
-        (states[order.state] || "Неизвестный статус") + (order.mode === "renew" ? " · Автопродление" : "");
+        (order.local_confirmation?.kind === "synthetic-order" ? "Тестовый заказ (без оплаты)" :
+          (states[order.state] || "Неизвестный статус")) + (order.mode === "renew" ? " · Автопродление" : "");
       get("orders").append(row);
     }
     if (!history.orders.length) {
@@ -149,12 +156,69 @@ if (!csrf) {
     if (pending?.retry_available === false) get("payment-note").textContent = "Тестовый заказ: оплата и сверка у провайдера недоступны.";
     get("pay").textContent = pending?.retry_available === false ? "Тестовый заказ" : pending ? "Продолжить прежнюю оплату" :
       current.new_checkout_available === false ? "Новая оплата недоступна" : "Перейти к оплате";
+    if (current.fixture_checkout_mode === true) {
+      get("pay").textContent = pending ? "Просмотреть прежний заказ" :
+        current.synthetic_checkout_available === true ? "Создать тестовый заказ" : "Тестовый заказ недоступен";
+      if (pending?.local_confirmation) {
+        const ref = pending.local_confirmation;
+        get("payment-note").textContent = (ref.kind === "synthetic-order" ? "Тестовый заказ" : "Прежний заказ") +
+          ": " + pending.amount + " ₽ / " + pending.period_days + " дней. № " + ref.reference +
+          ". Реальная оплата и QR недоступны.";
+        if (ref.kind === "synthetic-order") get("pay").textContent = "Тестовый заказ создан";
+      } else {
+        get("payment-note").textContent = pending ? "Прежний заказ сохранён. QR недоступен в тестовом кабинете." :
+          "Только тест. Реальная оплата и QR недоступны.";
+      }
+      get("renew-status").textContent = "Тестовый кабинет: новые списания недоступны.";
+    }
     if (pending || candidate) get("save-method").checked = !!(pending || candidate).save_payment_method;
     loaded = true;
     updateButtons();
   }
   get("pay").addEventListener("click", () => task(async () => {
     await refresh();
+    if (profile.fixture_checkout_mode === true) {
+      if (pending) {
+        if (profile.synthetic_local_preview_available !== true || pending.retry_available === false || !pending.local_confirmation)
+          throw new Error("Прежний заказ сохранён; оплата недоступна.");
+        const ref = await api("tariff-preview/local-order", {order_id:pending.order_id});
+        if (ref.can_pay !== false || ref.confirmation_url !== null || ref.reference !== pending.order_id ||
+            ref.kind !== "historical-order" || ref.amount !== pending.amount ||
+            ref.currency !== pending.currency || ref.period_days !== pending.period_days)
+          throw new Error("Недопустимый тестовый ответ.");
+        notify("Прежний заказ: " + ref.amount + " ₽ / " + ref.period_days + " дней. № " +
+          ref.reference + ". QR и оплата недоступны.");
+        return;
+      }
+      if (profile.synthetic_checkout_available !== true) throw new Error("Тестовый заказ недоступен.");
+      const q = await api("tariff-preview/quote", {});
+      const asMoney = n => String(Math.floor(n / 100)) + "." + String(n % 100).padStart(2, "0");
+      if (q.can_pay !== false || q.state !== "synthetic-preview" || !safeOrder({order_id:q.quote_id}) ||
+          !Number.isSafeInteger(q.amount_minor) || q.amount_minor <= 0 ||
+          q.currency !== "RUB" || q.period_days !== 30 || !Number.isSafeInteger(q.version) ||
+          q.version !== profile.tariff_preview?.version || asMoney(q.amount_minor) !== profile.price_rub ||
+          q.effective_at !== profile.tariff_preview?.effective_at) {
+        await refresh();throw new Error("Тариф изменился. Проверьте обновлённые условия.");
+      }
+      if (!window.confirm("Создать только тестовый заказ? " + asMoney(q.amount_minor) + " ₽ / " +
+          q.period_days + " дней, версия " + q.version + ", действует с " + q.effective_at + " (UTC)" +
+          ". Реальной оплаты не будет.")) { notify("Тестовый заказ не создан."); return; }
+      if (!syntheticCandidate || syntheticCandidate.quote_id !== q.quote_id)
+        syntheticCandidate = {quote_id:q.quote_id,order_id:crypto.randomUUID()};
+      const ack = {quote_id:q.quote_id,version:q.version,amount_minor:q.amount_minor,currency:q.currency,
+        period_days:q.period_days,effective_at:q.effective_at};
+      const result = await api("tariff-preview/accept",{order_id:syntheticCandidate.order_id,acknowledgement:ack,confirmed:true});
+      const ref = result.local_confirmation;
+      if (result.can_pay !== false || result.amount !== asMoney(q.amount_minor) || result.currency !== q.currency ||
+          result.period_days !== q.period_days || !ref || ref.can_pay !== false || ref.confirmation_url !== null ||
+          ref.reference !== syntheticCandidate.order_id || ref.kind !== "synthetic-order" ||
+          ref.amount !== result.amount || ref.currency !== q.currency || ref.period_days !== q.period_days)
+        throw new Error("Недопустимый тестовый ответ.");
+      syntheticCandidate = null;
+      await refresh();
+      notify("Тестовый заказ создан. Реальная оплата не проводилась.");
+      return;
+    }
     // Refresh may discover a new effective price after the user clicked.
     if (pending?.retry_available === false || (profile.new_checkout_available === false && !pending))
       throw new Error("Новая оплата пока недоступна.");
@@ -184,7 +248,7 @@ if (!csrf) {
     }
   }));
   get("reconcile").addEventListener("click", () => task(async () => {
-    if (!pending || pending.retry_available === false) return;
+    if (!pending || pending.retry_available === false || profile?.fixture_checkout_mode === true) return;
     await api("checkout/" + pending.order_id + "/reconcile", {});
     await refresh();
     notify("Статус платежа проверен.");

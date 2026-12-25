@@ -618,7 +618,17 @@ def register_accounts(app, storage, mailer=None, clock=None):
         account = service.session(authenticated_token())
         if not account:
             return jsonify({"error": "Требуется вход."}), 401
-        return jsonify(service.profile(account))
+        result=service.profile(account)
+        from .synthetic_tariff_cabinet import fixture_mode, available
+        if fixture_mode(app):
+            result["fixture_checkout_mode"]=True
+            result["new_checkout_available"]=False
+            result["synthetic_local_preview_available"]=(available(app,account)
+                and "Authorization" not in request.headers
+                and browser_token()==authenticated_token())
+            result["synthetic_checkout_available"]=(result["synthetic_local_preview_available"]
+                and result.get("tariff_preview",{}).get("state")=="synthetic-preview")
+        return jsonify(result)
 
     @app.post("/api/account/autorenew")
     def account_autorenew():

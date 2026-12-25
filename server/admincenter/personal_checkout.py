@@ -31,6 +31,8 @@ def _https_url(value):
 
 
 def register_personal_checkout(app, service, payment_details):
+    from .synthetic_tariff_cabinet import register_synthetic_tariff_cabinet, fixture_mode, local_confirmation
+    register_synthetic_tariff_cabinet(app,service)
     def account():
         return service.session(authenticated_token())
 
@@ -148,6 +150,11 @@ def register_personal_checkout(app, service, payment_details):
         from .versioned_tariff import snapshot as tariff_snapshot
         if tariff_snapshot(service.st.conn,order["order_id"]) is not None:
             result["retry_available"] = False
+        if fixture_mode(app):
+            try:
+                result["local_confirmation"]=local_confirmation(service.st,order)
+            except ValueError:
+                pass
         return result
 
     @app.get("/api/account/orders")

@@ -1,0 +1,91 @@
+/* Actual client code, disposable DOM and local synthetic endpoint responses. */
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const code = fs.readFileSync(path.join(__dirname,"../admincenter/static/account_cabinet.js"),"utf8");
+const QID="12345678-1234-4234-8234-123456789abc", OID="11111111-1111-4111-8111-111111111111";
+const effective="2027-01-15T00:00:00Z";
+const base={email:"fixture@example.invalid",active:true,payment_review:false,
+  paid_until:"2027-02-01T00:00:00Z",trial_until:"2027-01-07T00:00:00Z",
+  auto_renew:false,saved_payment_method:false,price_rub:"2500.37",period_days:30,
+  tariff_preview:{state:"synthetic-preview",version:2,effective_at:effective},
+  new_checkout_available:false,fixture_checkout_mode:true,synthetic_checkout_available:true,synthetic_local_preview_available:true};
+const quote={quote_id:QID,version:2,amount_minor:250037,currency:"RUB",period_days:30,
+ effective_at:effective,state:"synthetic-preview",can_pay:false};
+function reference(kind, id, amount) {
+ return {kind,reference:id,amount,currency:"RUB",period_days:30,can_pay:false,confirmation_url:null};
+}
+function historical() {
+ return {order_id:QID,mode:"manual",state:"pending",amount:"2000.00",currency:"RUB",period_days:30,
+   created_at:"2027-01-01",local_confirmation:reference("historical-order",QID,"2000.00")};
+}
+function harness({profile={...base},orders=[],confirm=true,issue={...quote},failFirst=false,wrongRef=false}={}) {
+ const elements=new Map(),posts=[],confirms=[],locations=[];
+ function make(){return {textContent:"",disabled:false,checked:false,dataset:{},handlers:{},children:[],
+   addEventListener(name,fn){this.handlers[name]=fn;},replaceChildren(){this.children=[];},
+   append(row){this.children.push(row);},querySelector(){return make();}};}
+ function get(id){if(!elements.has(id))elements.set(id,make());return elements.get(id);}
+ function ok(data){return {ok:true,json:async()=>data};}
+ let failures=failFirst?1:0;
+ const ctx={document:{getElementById:get,querySelector:()=>({content:"synthetic-csrf"}),createElement:make},
+  fetch:async(url,init)=>{
+   assert.ok(url.startsWith("/api/account/"),"only fixture routes");
+   if(init.method==="POST"){
+    const body=JSON.parse(init.body);posts.push({url,body,csrf:init.headers["X-Court-CSRF"]});
+    if(url.endsWith("/tariff-preview/quote"))return ok(issue);
+    if(url.endsWith("/tariff-preview/local-order"))return ok(orders[0].local_confirmation);
+    if(url.endsWith("/tariff-preview/accept")){
+     if(failures-->0)throw new Error("synthetic transport loss before commit");
+     const ref=reference("synthetic-order",body.order_id,wrongRef?"999.00":"2500.37");
+     orders=[{order_id:body.order_id,mode:"manual",state:"pending",amount:"2500.37",currency:"RUB",period_days:30,
+      created_at:"2027-01-15",retry_available:false,local_confirmation:ref}];
+     return ok({state:"synthetic-order",can_pay:false,amount:"2500.37",currency:"RUB",period_days:30,local_confirmation:ref});
+    }
+    throw new Error("canonical payment POST prohibited");
+   }
+   const responses={"/api/account/me":profile,"/api/account/orders":{orders},"/api/account/support/reports":{reports:[]}};
+   assert.ok(Object.hasOwn(responses,url));return ok(responses[url]);
+  },
+  location:{assign:v=>locations.push(v),replace:v=>locations.push(v)},
+  window:{confirm:s=>{confirms.push(s);return confirm;}}, URL,Date,crypto:{randomUUID:()=>OID}};
+ vm.createContext(ctx);vm.runInContext(code,ctx);
+ return {get,posts,confirms,locations,settle:()=>new Promise(resolve=>setImmediate(resolve))};
+}
+(async()=>{
+ let h=harness();await h.settle();
+ assert.equal(h.get("pay").disabled,false);assert.equal(h.get("pay").textContent,"Создать тестовый заказ");
+ await h.get("pay").handlers.click();await h.settle();
+ assert.deepEqual(h.posts.map(x=>x.url),["/api/account/tariff-preview/quote","/api/account/tariff-preview/accept"]);
+ assert.equal(h.posts[1].csrf,"synthetic-csrf");assert.equal(h.posts[1].body.confirmed,true);
+ assert.deepEqual(h.posts[1].body.acknowledgement,{quote_id:QID,version:2,amount_minor:250037,currency:"RUB",period_days:30,effective_at:effective});
+ assert.match(h.confirms[0],/2500\.37 ₽ \/ 30 дней.*версия 2.*2027-01-15T00:00:00Z.*UTC/);
+ assert.equal(h.get("pay").disabled,true);assert.match(h.get("payment-note").textContent,/Реальная оплата и QR недоступны/);
+ assert.match(h.get("orders").children[0].textContent,/Тестовый заказ \(без оплаты\)/);
+ assert.deepEqual(h.locations,[]);
+
+ h=harness({confirm:false});await h.settle();await h.get("pay").handlers.click();
+ assert.equal(h.posts.length,1);assert.equal(h.posts[0].url,"/api/account/tariff-preview/quote");
+
+ h=harness({issue:{...quote,amount_minor:300001,version:3}});await h.settle();await h.get("pay").handlers.click();
+ assert.equal(h.posts.length,1);assert.equal(h.confirms.length,0);assert.match(h.get("message").textContent,/Тариф изменился/);
+
+ h=harness({orders:[historical()],profile:{...base,synthetic_checkout_available:false}});await h.settle();
+ assert.equal(h.get("pay").disabled,false);assert.equal(h.get("reconcile").disabled,true);
+ await h.get("pay").handlers.click();
+ assert.deepEqual(h.posts.map(x=>x.url),["/api/account/tariff-preview/local-order"]);
+ assert.match(h.get("message").textContent,/2000\.00.*QR и оплата недоступны/);assert.deepEqual(h.locations,[]);
+
+ h=harness({failFirst:true});await h.settle();await h.get("pay").handlers.click();await h.get("pay").handlers.click();await h.settle();
+ const accepts=h.posts.filter(x=>x.url.endsWith("/accept"));
+ assert.equal(accepts.length,2);assert.equal(accepts[0].body.order_id,accepts[1].body.order_id);
+
+ h=harness({wrongRef:true});await h.settle();await h.get("pay").handlers.click();
+ assert.match(h.get("message").textContent,/Недопустимый тестовый ответ/);assert.deepEqual(h.locations,[]);
+
+ h=harness({profile:{...base,synthetic_checkout_available:false,synthetic_local_preview_available:false}});
+ await h.settle();assert.equal(h.get("pay").disabled,true);await h.get("pay").handlers.click();
+ assert.equal(h.posts.length,0);
+ console.log("7 synthetic browser cabinet scenarios passed");
+})().catch(err=>{console.error(err);process.exitCode=1;});
