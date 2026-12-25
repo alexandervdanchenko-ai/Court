@@ -119,7 +119,10 @@ def _owner(accounts,token):
 def _utc(now):
     if type(now) is not int or now<0:
         raise ValueError("invalid server fixture time")
-    return datetime.fromtimestamp(now,timezone.utc).replace(tzinfo=None)
+    try:
+        return datetime.fromtimestamp(now,timezone.utc).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("invalid server fixture time") from None
 
 
 def _iso(now):
