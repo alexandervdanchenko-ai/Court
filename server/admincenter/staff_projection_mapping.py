@@ -85,10 +85,22 @@ def _canonical_identity(db,account_id):
     return aid,created,firm
 
 
+def require_main_only(db):
+    """No attached or TEMP schema, even if query_only is already enabled.
+
+    SQLite can resolve pre-existing TEMP tables before unqualified main tables.
+    Read-only mode is not protection against this source substitution.
+    A dedicated projection/writer connection must have only the main schema.
+    """
+    rows=[tuple(r) for r in db.execute("PRAGMA database_list")]
+    if len(rows)!=1 or rows[0][1]!="main":_deny()
+    return rows[0]
+
+
 def _db_path(db):
-    rows=[tuple(r) for r in db.execute("PRAGMA database_list") if r[1]!="temp"]
-    if len(rows)!=1 or rows[0][1]!="main" or type(rows[0][2]) is not str or not rows[0][2]:_deny()
-    p=Path(rows[0][2])
+    row=require_main_only(db)
+    if type(row[2]) is not str or not row[2]:_deny()
+    p=Path(row[2])
     if not p.is_absolute():_deny()
     return p
 
