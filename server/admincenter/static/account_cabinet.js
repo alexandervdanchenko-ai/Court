@@ -45,14 +45,16 @@ function updateButtons() {
   }
   const fixture = profile?.fixture_checkout_mode === true;
   const fixtureCanOpen = pending ?
-    profile?.synthetic_local_preview_available === true && pending.retry_available !== false && !!pending.local_confirmation :
+    profile?.synthetic_local_preview_available === true && !!pending.local_confirmation &&
+      (pending.local_confirmation.kind === "synthetic-order" || pending.retry_available !== false) :
     profile?.synthetic_checkout_available === true;
   get("pay").disabled = busy || !loaded || (fixture ? !fixtureCanOpen :
     pending?.retry_available === false || (profile?.new_checkout_available === false && !pending));
-  get("reconcile").disabled = busy || !loaded || !pending || pending.retry_available === false || fixture;
-  get("save-method").disabled = busy || !loaded || !!pending || !!candidate || profile?.new_checkout_available === false;
+  get("reconcile").disabled = busy || !loaded || !pending ||
+    (fixture ? pending.local_confirmation?.kind !== "synthetic-order" : pending.retry_available === false);
+  get("save-method").disabled = fixture || busy || !loaded || !!pending || !!candidate || profile?.new_checkout_available === false;
   get("renew").disabled = busy || !loaded || !profile ||
-    (!profile.auto_renew && (profile.new_checkout_available === false || !profile.saved_payment_method || !profile.active || profile.payment_review));
+    (!profile.auto_renew && (fixture || profile.new_checkout_available === false || !profile.saved_payment_method || !profile.active || profile.payment_review));
   get("logout").disabled = busy;
   get("support-refresh").disabled = busy;
 }
@@ -106,7 +108,10 @@ if (!csrf) {
   async function refresh() {
     loaded = false;
     updateButtons();
-    const [current, history] = await Promise.all([api("me"),api("orders")]);
+    // Read the order first; entitlement is always fetched independently from
+    // the authenticated server, never inferred from an order or return URL.
+    const history = await api("orders");
+    const current = await api("me");
     if (!Array.isArray(history.orders)) throw new Error("Не удалось загрузить историю.");
     profile = current;
     get("email").textContent = current.email;
@@ -157,31 +162,46 @@ if (!csrf) {
     get("pay").textContent = pending?.retry_available === false ? "Тестовый заказ" : pending ? "Продолжить прежнюю оплату" :
       current.new_checkout_available === false ? "Новая оплата недоступна" : "Перейти к оплате";
     if (current.fixture_checkout_mode === true) {
+      get("trial").textContent = "7 дней бесплатно, без карты и автосписаний. До: " + date(current.trial_until);
+      get("save-method").checked = false;
+      // Hide the legacy save-consent label only in this isolated workflow.
+      if (get("save-method").parentElement) get("save-method").parentElement.hidden = true;
       get("pay").textContent = pending ? "Просмотреть прежний заказ" :
         current.synthetic_checkout_available === true ? "Создать тестовый заказ" : "Тестовый заказ недоступен";
       if (pending?.local_confirmation) {
         const ref = pending.local_confirmation;
         get("payment-note").textContent = (ref.kind === "synthetic-order" ? "Тестовый заказ" : "Прежний заказ") +
           ": " + pending.amount + " ₽ / " + pending.period_days + " дней. № " + ref.reference +
-          ". Реальная оплата и QR недоступны.";
-        if (ref.kind === "synthetic-order") get("pay").textContent = "Тестовый заказ создан";
+          ". Реальная оплата и QR недоступны. Ожидается подтверждение: проверьте позже, не создавая новый заказ.";
+        if (ref.kind === "synthetic-order") get("pay").textContent = "Открыть тестовую страницу СБП";
       } else {
         get("payment-note").textContent = pending ? "Прежний заказ сохранён. QR недоступен в тестовом кабинете." :
           "Только тест. Реальная оплата и QR недоступны.";
       }
-      get("renew-status").textContent = "Тестовый кабинет: новые списания недоступны.";
+      get("renew-status").textContent = "Продление только вручную через СБП. Без карты, автосписаний и оплаты в приложениях Apple.";
+      if (!current.auto_renew) get("renew").hidden = true;
     }
-    if (pending || candidate) get("save-method").checked = !!(pending || candidate).save_payment_method;
+    if (current.fixture_checkout_mode !== true && (pending || candidate)) get("save-method").checked = !!(pending || candidate).save_payment_method;
     loaded = true;
     updateButtons();
+  }
+  function openSyntheticOrder(ref, expected) {
+    if (!safeOrder(expected) || !ref || ref.kind !== "synthetic-order" || ref.can_pay !== false ||
+        ref.confirmation_url !== null || ref.reference !== expected.order_id || ref.amount !== expected.amount ||
+        ref.currency !== "RUB" || expected.currency !== "RUB" || ref.period_days !== 30 || expected.period_days !== 30)
+      throw new Error("Недопустимый тестовый ответ.");
+    // This is a local read-only fixture route, not a provider link or QR.
+    location.assign("/account/tariff-preview/order/" + expected.order_id);
   }
   get("pay").addEventListener("click", () => task(async () => {
     await refresh();
     if (profile.fixture_checkout_mode === true) {
       if (pending) {
-        if (profile.synthetic_local_preview_available !== true || pending.retry_available === false || !pending.local_confirmation)
+        if (profile.synthetic_local_preview_available !== true || !pending.local_confirmation ||
+            (pending.local_confirmation.kind !== "synthetic-order" && pending.retry_available === false))
           throw new Error("Прежний заказ сохранён; оплата недоступна.");
         const ref = await api("tariff-preview/local-order", {order_id:pending.order_id});
+        if (pending.local_confirmation.kind === "synthetic-order") { openSyntheticOrder(ref,pending); return; }
         if (ref.can_pay !== false || ref.confirmation_url !== null || ref.reference !== pending.order_id ||
             ref.kind !== "historical-order" || ref.amount !== pending.amount ||
             ref.currency !== pending.currency || ref.period_days !== pending.period_days)
@@ -214,9 +234,13 @@ if (!csrf) {
           ref.reference !== syntheticCandidate.order_id || ref.kind !== "synthetic-order" ||
           ref.amount !== result.amount || ref.currency !== q.currency || ref.period_days !== q.period_days)
         throw new Error("Недопустимый тестовый ответ.");
+      const expected = {order_id:syntheticCandidate.order_id,amount:result.amount,currency:q.currency,period_days:q.period_days};
       syntheticCandidate = null;
       await refresh();
-      notify("Тестовый заказ создан. Реальная оплата не проводилась.");
+      if (!pending || pending.order_id !== expected.order_id || pending.amount !== expected.amount ||
+          pending.currency !== expected.currency || pending.period_days !== expected.period_days)
+        throw new Error("Не удалось подтвердить создание заказа. Обновите кабинет.");
+      openSyntheticOrder(ref,expected);
       return;
     }
     // Refresh may discover a new effective price after the user clicked.
@@ -248,14 +272,23 @@ if (!csrf) {
     }
   }));
   get("reconcile").addEventListener("click", () => task(async () => {
-    if (!pending || pending.retry_available === false || profile?.fixture_checkout_mode === true) return;
+    if (!pending) return;
+    if (profile?.fixture_checkout_mode === true) {
+      if (pending.local_confirmation?.kind !== "synthetic-order") return;
+      const id = pending.order_id;
+      await refresh();
+      notify(pending?.order_id === id ? "Тестовый заказ ожидает подтверждения. Реального платежа нет." :
+        "Статус обновлён по данным сервера. Возврат не подтверждает оплату.");
+      return;
+    }
+    if (pending.retry_available === false) return;
     await api("checkout/" + pending.order_id + "/reconcile", {});
     await refresh();
     notify("Статус платежа проверен.");
   }));
   get("renew").addEventListener("click", () => task(async () => {
     const enabled = !profile.auto_renew;
-    if (enabled && profile.new_checkout_available === false) throw new Error("Новые списания недоступны.");
+    if (enabled && (profile.fixture_checkout_mode === true || profile.new_checkout_available === false)) throw new Error("Новые списания недоступны.");
     if (enabled && !window.confirm("Включить автоматическое списание " + profile.price_rub +
         " ₽ каждые " + profile.period_days + " дней? Первое списание не ранее " + date(profile.paid_until) + "."))
       { notify("Автопродление не изменено."); return; }
