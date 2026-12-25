@@ -1,8 +1,10 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.0
 import PackageDescription
 
 // Dormant fixture-only library; not linked to any iOS app.
-// Pinned SwiftSoup native compatibility/dependency review remains required.
+// Pinned SwiftSoup manifest requires Swift tools 6.0. Preserve this
+// package's existing Swift 5 source language mode; dependency/native
+// compatibility review remains required.
 let package=Package(
     name:"CourtPublicMonitor",
     platforms:[.iOS(.v16),.macOS(.v13)],
@@ -19,5 +21,6 @@ let package=Package(
             .product(name:"SwiftSoup",package:"SwiftSoup")
         ]),
         .testTarget(name:"CourtPublicMonitorTests",dependencies:["CourtPublicMonitor"])
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )
