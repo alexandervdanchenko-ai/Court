@@ -1,5 +1,5 @@
 {
-  "status": "final-form product site; genuine Windows and personal Android demo captures; seven exact files, local Chrome 4/4 visual, panning and four original-image navigation acceptance",
+  "status": "private source-only review: genuine Windows and personal Android demo captures unchanged; prior Chrome visual/navigation acceptance applies to e0e8635 only; source contract checked, visual recheck pending",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,14 +8,14 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 21881,
-      "sha256": "d7886468ef88ca135bc3aa50ce3acbf90ffaceaaa0bcf1759a1b7acb8dd4f368",
-      "git_blob": "d36665b7448b5921d696fab979ce14cf47328739"
+      "bytes": 22497,
+      "sha256": "a0adeae3d7d45bd00263061b931833194c720dce52cce97703d0f705b7faeddb",
+      "git_blob": "f39da2e78ee7d3c21c6f4663e4bac703a689ecf9"
     },
     "styles.css": {
-      "bytes": 15359,
-      "sha256": "70bc9eb6fc0b005b6051371e8d28cd1977252d2b0915653980b54cc4bb4419ba",
-      "git_blob": "aeacb0c686389e873ca1d8b2a517b9069b478a71"
+      "bytes": 15372,
+      "sha256": "62e9c396e0664ff331cf75dcaa186dc07e2428c402c83cdd89e02fb997795488",
+      "git_blob": "6707330c8250375d2e59f52de5fdeaafbc81c399"
     },
     "assets/courtmonitor-win-registry.png": {
       "bytes": 141833,
