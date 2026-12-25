@@ -7,6 +7,9 @@ and operation, never an externally chosen account, case or idempotency key.
 import base64
 import hashlib
 import secrets
+from threading import Lock
+from time import monotonic
+from weakref import WeakValueDictionary
 
 from cryptography.exceptions import InvalidTag
 
@@ -136,11 +139,27 @@ def _history(db, owner, *, reading, visit=None):
     return head, urls
 
 
+# Lab only: one generation per owner and device role in a shared Storage
+# object. SQLite BEGIN IMMEDIATE orders issuance against transaction commit.
+# No strong references to keys, tokens or handlers from this index.
+_CHANNEL_SECONDS = 900
+_generation_lock = Lock()
+
+
+class _Generation:
+    pass
+
+
 class SharedLinks:
     def __init__(self, authority, *, enabled=False):
         if enabled is not True or not isinstance(authority, MobileAuthority):
             raise Unavailable("Shared links disabled")
         self._authority = authority
+        with _generation_lock:
+            store = authority.accounts.st
+            if not hasattr(store, "_link_generations"):
+                store._link_generations = WeakValueDictionary()
+            self._generations = store._link_generations
         with authority._transaction() as db:
             _verify_schema(db, initialize=True)
             if db.execute("PRAGMA main.foreign_key_check(shared_link_changes)").fetchone():
@@ -151,7 +170,8 @@ class SharedLinks:
         if type(token) is not str or type(device) is not str:
             raise Unavailable()
         if token.startswith("pm2_"):
-            return auth.authorize_locked(token, device).account_id
+            identity = auth.authorize_locked(token, device)
+            return identity.account_id, identity.access_until
         try:
             row = auth.accounts.desktop_payment_owner(token, device)
         except AuthError:
@@ -159,8 +179,8 @@ class SharedLinks:
         now = auth.accounts.now()
         if not row or min(row["lease_until"], row["expires_at"]) <= now:
             raise Unavailable()
-        auth._paid_until(row["firm_id"], now)
-        return row["account_id"]
+        paid = auth._paid_until(row["firm_id"], now)
+        return row["account_id"], min(paid, row["lease_until"], row["expires_at"])
 
     def _channel_handler(self):
         # A lab subclass may scope a read continuation to this exact channel.
@@ -168,13 +188,31 @@ class SharedLinks:
 
     def channel(self, token, device):
         """Lab-only trusted bootstrap. No keys or credentials written to disk."""
-        with self._authority._transaction() as db:
-            _verify_schema(db)
-            bound_owner = self._owner(token, device)
         key = secrets.token_bytes(32)
         handle = self._channel_handler()
+        generation = _Generation()
+        with self._authority._transaction() as db:
+            _verify_schema(db)
+            bound_owner, until = self._owner(token, device)
+            # The closure binds the exact session/device. Replacing a phone
+            # never retires the PC or vice versa, even with identical IDs.
+            slot = (bound_owner, token.startswith("pm2_"))
+            deadline = monotonic() + _CHANNEL_SECONDS
+            with _generation_lock:
+                # A failed issuance commit also retires the old handle.
+                self._generations[slot] = generation
 
-        def exchange(packet):
+        def current():
+            with _generation_lock:
+                return (self._generations.get(slot) is generation
+                        and monotonic() < deadline)
+
+        def check():
+            if not current() or self._authority.accounts.now() >= until:
+                raise Unavailable()
+
+        def exchange(packet, *, finish=None):
+            check()
             try:
                 if type(packet) is not str or not 1 <= len(packet) <= 8192:
                     raise ValueError()
@@ -186,7 +224,8 @@ class SharedLinks:
             # Reauthorize even reads and retries. Commit before returning.
             with self._authority._transaction() as db:
                 _verify_schema(db)
-                owner = self._owner(token, device)
+                check()
+                owner, _ = self._owner(token, device)
                 if owner != bound_owner:
                     raise Unavailable()
                 result = handle(db, owner, request)
@@ -197,10 +236,25 @@ class SharedLinks:
                 # Base64 of a 12-byte nonce, plaintext and 16-byte GCM tag.
                 if len(response) > 4 * ((MAX_REPLY_BYTES + 28 + 2) // 3):
                     raise ResponseTooLarge()
-                if self._owner(token, device) != owner:
+                # Only the trusted in-process adapter supplies finish. Sign
+                # before COMMIT so a failed/expired reply rolls back the edit.
+                if finish is not None:
+                    response = finish(response)
+                if self._owner(token, device)[0] != owner:
                     raise Unavailable()
+                check()
+            # Logout, transfer or replacement can win immediately after
+            # COMMIT. A denied delivery is not evidence that the edit failed.
+            with self._authority._transaction():
+                check()
+                if self._owner(token, device)[0] != bound_owner:
+                    raise Unavailable()
+            check()
             return response
 
+        exchange.current = current
+        exchange.check = check
+        check()
         return key, exchange
 
     @staticmethod

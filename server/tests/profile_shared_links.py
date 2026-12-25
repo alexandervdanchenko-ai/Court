@@ -84,7 +84,10 @@ def run(store):
             cursor = page["next"]
             if not cursor:
                 break
-        assert count == n and len(scans) == len(locks) == len(waits) == 9
+        assert count == n and len(scans) == 9
+        assert len(locks) == len(waits) == 2 * len(scans)
+        print("delivery_check_ms", median(locks[1::2])*1000)
+        locks = [a + b for a, b in zip(locks[::2], locks[1::2])]
         print(json.dumps(dict(total=sum(latencies), scan=median(scans), scan_sum=sum(scans),
                               lock=median(locks), lock_sum=sum(locks), begin_us=median(waits)*1e6,
                               rss_kib=samples, peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,

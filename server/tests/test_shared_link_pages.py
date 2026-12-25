@@ -36,6 +36,10 @@ def test_gate_and_empty_legacy(lab, clients):
     old = Peer(LinkHTTP(lab.service, lab.accounts.now, enabled=True), lab.raw, PHONE)
     old.call(OP, None, status=400)
     assert pc.call("read") == old.call("read") == {"links": [], "revision": 0}
+    # The legacy channel just superseded this same phone session.
+    with pytest.raises(Unavailable):
+        phone.body(OP, None)
+    phone = Peer(phone.http, lab.raw, PHONE)
     assert pages.read_complete(lambda c: phone.call(OP, c), "test").view.links == ()
     phone.call(OP, None, {"owner": 1}, status=400)
 

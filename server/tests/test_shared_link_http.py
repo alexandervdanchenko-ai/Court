@@ -26,7 +26,7 @@ class Peer:
         self.headers = {"Authorization": "Bearer " + token, DEVICE: device}
 
     def body(self, *args):
-        return canonical({"nonce": self.http.challenge(self.scope),
+        return canonical({"nonce": self.http.challenge(self.scope, self.private.public_key()),
                           "packet": sync.seal(self.key, list(args))})
 
     def post(self, body, headers=None, **options):
