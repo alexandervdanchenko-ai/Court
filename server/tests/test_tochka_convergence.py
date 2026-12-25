@@ -105,7 +105,12 @@ class ConvergenceTest(unittest.TestCase):
                 build.assert_not_called()
 
     def test_ca_invalid_never_falls_back(self):
-        for bad in ("", "not pem", self.leaf, self.ca+"junk", self.ca+"-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----", b"fixture", True):
+        # Generate disposable test-only key material in memory; no embedded
+        # private PEM marker, real credential, key file or scanner exception.
+        fixture_private = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()).decode("ascii")
+        for bad in ("", "not pem", self.leaf, self.ca+"junk", self.ca+fixture_private, b"fixture", True):
             with self.subTest(kind=type(bad)),patch.object(t,"build_opener") as build:
                 with self.assertRaises(t.TochkaError):
                     t.TochkaClient(token=TOKEN,ca_bundle_pem=bad)
