@@ -1552,51 +1552,142 @@ def _streams():
     return sys.stdin.buffer, sys.stdout.buffer
 
 
-def serve(fin, fout, db_factory=_db, parallel=False, srv=None):
-    """Чтение запросов и запись ответов. parallel — запросы tools/call выполняются одновременно (Claude Desktop может
-    прислать несколько вызовов сразу; заполнение формы на сайте не должно задерживать чтение реестра)."""
+def serve(fin, fout, db_factory=_db, parallel=False, srv=None, *,
+          admission=None, close_owned_db=False):
+    """Serve stdio. Actual main owns a DB per call; injected admission is dormant
+    until a trusted peer adapter supplies it. Direct fixture callers may retain
+    their existing externally owned database factory.
+    """
     _test_scope.deny_unverified_external_operation()
     import threading
     import time
-    lock = threading.Lock()
-    pool = None
+    srv=srv or COURT
+    if admission is not None:
+        from .personal_mcp_peer_runtime import McpPeerRuntime
+        if type(admission) is not McpPeerRuntime or close_owned_db is not True:
+            raise RuntimeError("Unknown MCP operation authority")
+        admission.register(srv.name)
+    lock=threading.Lock()
+    pool=None
     if parallel:
         from concurrent.futures import ThreadPoolExecutor
-        pool = ThreadPoolExecutor(max_workers=4)
+        pool=ThreadPoolExecutor(max_workers=4)
 
     def write(out):
-        if out is None:
-            return
+        if out is None:return
         with lock:
-            fout.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+            payload=(json.dumps(out,ensure_ascii=False)+"\n").encode("utf-8")
+            written=fout.write(payload)
+            if written!=len(payload):raise OSError("Incomplete MCP response")
             fout.flush()
 
-    def work(msg):
-        t0 = time.time()
-        out = handle(msg, db_factory, srv)
-        if msg.get("method") == "tools/call":
-            _log(f"{(msg.get('params') or {}).get('name')}: {time.time() - t0:.1f} с"
-                 + (" (ошибка)" if out and (out.get("error") or (out.get("result") or {}).get("isError")) else ""))
-        write(out)
+    def tool_request(msg):
+        return (type(msg) is dict and msg.get("id") is not None and
+                msg.get("method")=="tools/call")
 
-    for raw in iter(fin.readline, b""):
-        line = raw.strip()
-        if not line:
-            continue
+    def denied(msg):
+        return {"jsonrpc":"2.0","id":msg.get("id"),"error":{
+            "code":-32001,"message":"MCP operation admission unavailable"}}
+
+    def acquire(msg):
+        if admission is None or not tool_request(msg):return None,None
+        args=msg.get("params")
+        tool=args.get("name") if type(args) is dict else ""
+        try:return admission.admit(tool),None
+        except Exception:return None,denied(msg)
+
+    def execute(msg):
+        if type(msg) is not dict:
+            return {"jsonrpc":"2.0","id":None,"error":{"code":-32600,"message":"Invalid request"}},True
+        t0=time.time()
+        owned=[]
+        clean=True
+        def factory():
+            nonlocal clean
+            try:db=db_factory()
+            except BaseException:
+                # The factory may have opened a resource before raising;
+                # no positive cleanup proof is available.
+                if close_owned_db:clean=False
+                raise
+            if close_owned_db:owned.append(db)
+            return db
         try:
-            msg = json.loads(line.decode("utf-8"))
-        except ValueError:
-            write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "неверный JSON"}})
-            continue
-        if isinstance(msg, list):
-            outs = [x for x in (handle(m, db_factory, srv) for m in msg) if x is not None]
-            write(outs or None)
-        elif pool is not None and msg.get("method") == "tools/call":
-            pool.submit(work, msg)
+            out=handle(msg,factory,srv)
+            if tool_request(msg):
+                params=msg.get("params")
+                name=params.get("name") if type(params) is dict else ""
+                _log(f"{name}: {time.time()-t0:.1f} s"+
+                     (" (error)" if out and (out.get("error") or (out.get("result") or {}).get("isError")) else ""))
+        finally:
+            # SQLite handles are closed on their actual owning worker thread,
+            # including failed handlers. Do not retain idle thread-local DBs.
+            for db in owned:
+                try:db.conn.close()
+                except Exception:
+                    clean=False
+                    _log("MCP database cleanup not confirmed")
+        return out,clean
+
+    def finish(ticket,clean,flushed):
+        if ticket is not None:
+            admission.finish(ticket,db_closed=clean,response_flushed=flushed)
+
+    def work(msg,ticket):
+        try:
+            out,clean=execute(msg)
+            write(out)
+        except BaseException:
+            if ticket is not None:admission.fault(ticket)
+            raise
+        else:finish(ticket,clean,True)
+
+    def batch(msgs):
+        if not msgs:
+            write({"jsonrpc":"2.0","id":None,"error":{"code":-32600,"message":"Invalid request"}})
+            return
+        results=[];owned=[]
+        try:
+            for msg in msgs:
+                ticket,rejection=acquire(msg)
+                if rejection is not None:
+                    results.append(rejection)
+                    continue
+                if ticket is not None:owned.append((ticket,False))
+                out,clean=execute(msg)
+                if ticket is not None:owned[-1]=(ticket,clean)
+                if out is not None:results.append(out)
+            # Every admitted batch member remains owned until the whole batch
+            # response is flushed. A later denial cannot release earlier work.
+            write(results or None)
+        except BaseException:
+            for ticket,_ in owned:admission.fault(ticket)
+            raise
         else:
-            work(msg)
-    if pool is not None:
-        pool.shutdown(wait=True)
+            for ticket,clean in owned:finish(ticket,clean,True)
+
+    try:
+        for raw in iter(fin.readline,b""):
+            line=raw.strip()
+            if not line:continue
+            try:msg=json.loads(line.decode("utf-8"))
+            except ValueError:
+                write({"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":"Invalid JSON"}})
+                continue
+            if type(msg) is list:
+                batch(msg)
+                continue
+            ticket,rejection=acquire(msg)
+            if rejection is not None:
+                write(rejection)
+            elif pool is not None and tool_request(msg):
+                try:pool.submit(work,msg,ticket)
+                except BaseException:
+                    if ticket is not None:admission.fault(ticket)
+                    raise
+            else:work(msg,ticket)
+    finally:
+        if pool is not None:pool.shutdown(wait=True)
 
 
 def main(srv=None):
@@ -1619,15 +1710,8 @@ def main(srv=None):
     except Exception:  # noqa
         pass
     _log(f"сервер {srv.name} запущен{mode}")
-    import threading
-    local = threading.local()
-
-    def factory():                        # своё подключение к базе в каждом потоке
-        if getattr(local, "db", None) is None:
-            local.db = _db()
-        return local.db
     try:
-        serve(fin, fout, factory, parallel=True, srv=srv)
+        serve(fin, fout, _db, parallel=True, srv=srv, close_owned_db=True)
     except Exception:  # noqa
         _log(traceback.format_exc())
         return 1
