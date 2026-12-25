@@ -177,7 +177,8 @@ def _open_connection(path, existing_identity=None):
 
 def connect(path, existing_identity=None):
     from .provider_order_provenance import enabled as provider_journal_enabled
-    if existing_identity is not None and provider_journal_enabled():
+    from .versioned_checkout_consent import enabled as checkout_consent_enabled
+    if existing_identity is not None and (provider_journal_enabled() or checkout_consent_enabled()):
         raise RuntimeError("Synthetic provider journal cannot use production database")
     conn = _open_connection(path, existing_identity)
     conn.executescript(SCHEMA)
@@ -217,6 +218,8 @@ def connect(path, existing_identity=None):
         install_schema(conn)
         from .provider_order_provenance import install_schema as install_provider_journal
         install_provider_journal(conn)
+        from .versioned_checkout_consent import install_schema as install_checkout_consent
+        install_checkout_consent(conn)
     except BaseException:
         conn.rollback()
         conn.close()
@@ -747,7 +750,7 @@ class Storage:
 
     def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
                              mode="manual", save_method=False, method_fingerprint="", now=None,
-                             personal_limit=False, browser_single_pending=False, *, tariff_selection=None):
+                             personal_limit=False, browser_single_pending=False, *, tariff_selection=None, consent_binding=None):
         """Сохранить неизменяемые условия до запроса к платёжной системе."""
         try:
             price = Decimal(str(amount))
@@ -764,6 +767,13 @@ class Storage:
             moment = now or _utcnow()
             from .versioned_tariff import verify_existing_selection, bind_new_selection
             previous = self.payment_order(order_id)
+            from .versioned_checkout_consent import enabled as consent_enabled, _ConsentBinding
+            if consent_binding is not None:
+                if type(consent_binding) is not _ConsentBinding or tariff_selection is not None or not consent_enabled() or not personal_limit or not browser_single_pending:
+                    raise ValueError("Invalid synthetic checkout acknowledgement")
+                tariff_selection=consent_binding.prepare(self,order_id,fields,moment,previous)
+            elif consent_enabled() and tariff_selection is not None:
+                raise ValueError("Server-issued acknowledgement required for this fixture stage")
             from .provider_order_provenance import is_fixture_firm, is_bound
             if is_fixture_firm(self.conn, firm_id) or (previous and is_bound(self.conn, order_id)):
                 raise ValueError("Synthetic provider order is not a legacy checkout")
@@ -801,6 +811,8 @@ class Storage:
                 if not personal_limit or not browser_single_pending or not self.is_personal_firm(firm_id):
                     raise ValueError("Versioned fixture requires personal order limits")
                 bind_new_selection(self.conn, order, tariff_selection)
+            if consent_binding is not None:
+                consent_binding.record(self,order_id,tariff_selection)
             self.conn.commit()
             return order
         except BaseException:
@@ -874,6 +886,9 @@ class Storage:
             from .provider_order_provenance import is_bound
             if is_bound(self.conn, order_id):
                 raise ValueError("Synthetic provider order is not a canonical payment")
+            from .versioned_checkout_consent import is_consented
+            if is_consented(self.conn, order_id):
+                raise ValueError("Synthetic acknowledgement cannot settle payment")
             from .versioned_tariff import snapshot as tariff_snapshot, synthetic_versioned_enabled
             if tariff_snapshot(self.conn, order_id) is not None and (
                     not synthetic_versioned_enabled() or payment.get("test") is not True):
