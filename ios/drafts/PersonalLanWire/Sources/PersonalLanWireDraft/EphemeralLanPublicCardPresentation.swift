@@ -17,6 +17,9 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
     public let defendantsPlaceholder:String
     public let participantsNote:String
     public let scheduleNote:String
+    // Snapshot formation is not a court-source observation timestamp.
+    public let snapshotGeneratedUTC:String
+    public let sourceNote:String
     public let officialURL:URL?
     // Same typed civil date/time used by the local calendar projection.
     let civilDay:String?
@@ -24,7 +27,9 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
     public var description:String { "EphemeralLanPublicCardPresentation(redacted)" }
     public var debugDescription:String { description }
 
-    init(record:EphemeralLanCase,detailsAllowed:Bool) {
+    init(record:EphemeralLanCase,detailsAllowed:Bool,snapshotGenerated:Int64?=nil) {
+        snapshotGeneratedUTC=Self.snapshotTime(snapshotGenerated)
+        sourceNote="Снимок данных с компьютера. Дата проверки сайта суда не передана; время формирования снимка не подтверждает актуальность судебных сведений."
         number=Self.visible(record.number,missing:"Номер дела не указан")
         court=Self.visible(record.courtName,missing:"Суд не указан")
         instance=Self.visible(record.instance,missing:"Инстанция не указана")
@@ -92,6 +97,20 @@ public struct EphemeralLanPublicCardPresentation: CustomStringConvertible, Custo
             participantsNote="Подробные опубликованные сведения об участниках не переданы."
             scheduleNote="Дата и время по сводке; полные реквизиты не переданы, часовой пояс не указан."
         }
+    }
+
+    private static func snapshotTime(_ stamp:Int64?)->String {
+        // Display only authenticated snapshot metadata, never checkedAt (access
+        // check) or the local clock as a substitute for a court-source check.
+        guard let stamp=stamp,stamp>0,stamp<=253370764799 else {
+            return "Время формирования не передано"
+        }
+        let format=DateFormatter()
+        format.locale=Locale(identifier:"en_US_POSIX")
+        format.calendar=Calendar(identifier:.gregorian)
+        format.timeZone=TimeZone(secondsFromGMT:0)!
+        format.dateFormat="dd.MM.yyyy HH:mm:ss 'UTC'"
+        return format.string(from:Date(timeIntervalSince1970:TimeInterval(stamp)))
     }
 
     private static func visible(_ value:String,missing:String)->String {

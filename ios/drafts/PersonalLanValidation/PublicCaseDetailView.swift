@@ -55,6 +55,8 @@ private struct PublicCardFields {
     let defendantsPlaceholder:String
     let participantsNote:String
     let scheduleNote:String
+    let snapshotGeneratedUTC:String
+    let sourceNote:String
     let officialURL:String?
 }
 
@@ -65,6 +67,7 @@ private extension PublicCardFields {
                   room:card.room,plaintiffs:card.plaintiffs,defendants:card.defendants,
                   plaintiffsPlaceholder:card.plaintiffsPlaceholder,defendantsPlaceholder:card.defendantsPlaceholder,
                   participantsNote:card.participantsNote,scheduleNote:card.scheduleNote,
+                  snapshotGeneratedUTC:card.snapshotGeneratedUTC,sourceNote:card.sourceNote,
                   officialURL:card.officialURL?.absoluteString)
     }
 
@@ -75,6 +78,7 @@ private extension PublicCardFields {
         plaintiffsPlaceholder:"Не перечислены",defendantsPlaceholder:"Не перечислены",
         participantsNote:"Учебные данные: передано 2 истца и 1 ответчик.",
         scheduleNote:"Учебное время; часовой пояс не указан.",
+        snapshotGeneratedUTC:"15.01.2027 07:59:57 UTC",sourceNote:"Учебный снимок; не подтверждение проверки сайта суда.",
         officialURL:"https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000001"
     )
 }
@@ -104,6 +108,10 @@ private struct PublicCardContent: View {
                     Divider()
                     people("Ответчики",fields.defendants,placeholder:fields.defendantsPlaceholder)
                     note(fields.participantsNote)
+                }
+                section("Источник и актуальность",symbol:"clock") {
+                    field("Сформирован снимок",fields.snapshotGeneratedUTC)
+                    note(fields.sourceNote)
                 }
                 section("Официальная карточка",symbol:"doc.text.magnifyingglass") {
                     // Render verbatim, not a markdown/interactive hyperlink.

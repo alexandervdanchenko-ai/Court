@@ -260,7 +260,8 @@ public struct EphemeralLanSession: CustomStringConvertible, CustomDebugStringCon
         try requirePresentationLease(snapshot,now:now,uptime:uptime,foreground:foreground)
         guard snapshot.cases.indices.contains(index) else { throw EphemeralLanWireError.accessDenied }
         return EphemeralLanPublicCardPresentation(record:snapshot.cases[index],
-                                                  detailsAllowed:snapshot.version==5 && publicDetails)
+                                                  detailsAllowed:snapshot.version==5 && publicDetails,
+                                                  snapshotGenerated:snapshot.generated)
     }
 
     /// Current lease only, even when the snapshot has no dated rows.

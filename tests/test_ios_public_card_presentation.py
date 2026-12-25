@@ -33,3 +33,30 @@ def test_synthetic_fixture_contains_expected_scope_and_xctest_has_pending_native
     assert "testPresentationUsesOnlyScopedLatestForegroundSnapshot" in suite
     assert "testPurePresentationPartialNamesAndNoInventedMidnight" in suite
     assert "foreground:false" in suite and "s.revoke()" in suite
+
+def test_card_snapshot_generation_is_not_court_source_freshness():
+    wire=(BASE/"EphemeralLanWire.swift").read_text(encoding="utf-8")
+    view=(BASE/"EphemeralLanPublicCardPresentation.swift").read_text(encoding="utf-8")
+    ui=(DRAFT.parent/"PersonalLanValidation/PublicCaseDetailView.swift").read_text(encoding="utf-8")
+    method=wire[wire.index("public mutating func presentation"):wire.index("/// Current lease only")]
+    assert "try requirePresentationLease(snapshot" in method
+    assert "snapshotGenerated:snapshot.generated" in method
+    assert "snapshot.checkedAt" not in method
+    assert "public let snapshotGeneratedUTC:String" in view
+    assert "snapshotGenerated:Int64?=nil" in view
+    assert "Дата проверки сайта суда не передана" in view
+    assert "не подтверждает актуальность судебных сведений" in view
+    assert 'TimeZone(secondsFromGMT:0)' in view
+    assert "Date(timeIntervalSince1970:TimeInterval(stamp))" in view
+    assert "Время формирования не передано" in view
+    assert 'section("Источник и актуальность"' in ui
+    assert 'field("Сформирован снимок",fields.snapshotGeneratedUTC)' in ui
+    assert "note(fields.sourceNote)" in ui
+    fixture=json.loads((DRAFT/"Tests/PersonalLanWireTests/Fixtures/personal_lan_v5_synthetic.json").read_text(encoding="utf-8"))
+    from datetime import datetime, timezone
+    assert fixture["plaintext5"]["generated"] != fixture["now"]
+    assert datetime.fromtimestamp(fixture["plaintext5"]["generated"],timezone.utc).strftime("%d.%m.%Y %H:%M:%S UTC")=="15.01.2027 07:59:57 UTC"
+    suite=(DRAFT/"Tests/PersonalLanWireTests/PersonalLanWireTests.swift").read_text(encoding="utf-8")
+    assert "testCardSnapshotFormationIsNotCourtCheckAndRequiresCurrentLease" in suite
+    assert "XCTAssertNotEqual(snapshot.generated,snapshot.checkedAt)" in suite
+    assert 'XCTAssertEqual(card.snapshotGeneratedUTC,"15.01.2027 07:59:57 UTC")' in suite

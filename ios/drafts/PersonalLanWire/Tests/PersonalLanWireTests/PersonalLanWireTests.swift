@@ -256,6 +256,23 @@ final class PersonalLanWireTests:XCTestCase {
         }
     }
 
+    func testCardSnapshotFormationIsNotCourtCheckAndRequiresCurrentLease() throws {
+        let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
+        var flow=try pairedFlow(f)
+        let request=try flow.beginSnapshot(uptime:102,foreground:true)
+        let result=try flow.accept(evidence(request,body:body(f,"envelope5")),now:now,uptime:103,foreground:true)
+        guard case .snapshot(let snapshot)=result else { return XCTFail("Expected snapshot") }
+        XCTAssertEqual(snapshot.generated,1799999997)
+        XCTAssertNotEqual(snapshot.generated,snapshot.checkedAt)
+        let card=try flow.presentation(at:0,in:snapshot,now:now,uptime:104,foreground:true)
+        XCTAssertEqual(card.snapshotGeneratedUTC,"15.01.2027 07:59:57 UTC")
+        XCTAssertTrue(card.sourceNote.contains("Дата проверки сайта суда не передана"))
+        let unleased=EphemeralLanPublicCardPresentation(record:snapshot.cases[0],detailsAllowed:false)
+        XCTAssertEqual(unleased.snapshotGeneratedUTC,"Время формирования не передано")
+        XCTAssertTrue(unleased.sourceNote.contains("не подтверждает актуальность"))
+        XCTAssertThrowsError(try flow.presentation(at:0,in:snapshot,now:now,uptime:163,foreground:true))
+    }
+
     func testStaleGenerationAndElapsedLease() throws {
         let f=try fixture(),now=try XCTUnwrap((f["now"] as? NSNumber)?.int64Value)
         var flow=try pairedFlow(f)
