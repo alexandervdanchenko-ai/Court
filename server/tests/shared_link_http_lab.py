@@ -7,8 +7,10 @@ import json
 import re
 import secrets
 import sqlite3
+from collections import OrderedDict
 from hashlib import sha256
 from threading import Lock
+from time import monotonic
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -40,12 +42,12 @@ class LinkHTTP:
         self._clock = clock
         self._enabled = enabled is True
         self._permit = object()
-        self._channels = {}
+        self._channels = OrderedDict()
         self._pending = {}
         self._lock = Lock()
         self._sign = Ed25519PrivateKey.generate()
         self.public = self._sign.public_key()
-        self._rate = relay._RateLimiter()
+        self._rates = OrderedDict()
         app = Flask(__name__, static_folder=None)
         app.testing = True
         app.config["MAX_CONTENT_LENGTH"] = LIMIT
@@ -56,20 +58,44 @@ class LinkHTTP:
         self.client = app.test_client(use_cookies=False)
         self.client.environ_base["lab.permit"] = self._permit
 
+    def _sweep(self):
+        # Caller holds _lock. Rotate through at most 16 slots per access.
+        now = monotonic()
+        for _ in range(min(16, len(self._rates))):
+            device, (last, limiter) = self._rates.popitem(last=False)
+            if now - last < 60:
+                self._rates[device] = last, limiter
+        for _ in range(min(16, len(self._channels))):
+            scope, channel = self._channels.popitem(last=False)
+            pending = self._pending.get(scope)
+            if not channel[1].current():
+                self._pending.pop(scope, None)
+                continue
+            if pending and not 0 <= self._clock() - pending[1] < 60:
+                self._pending.pop(scope, None)
+            self._channels[scope] = channel
+
     def provision(self, token, device):
         if not self._enabled:
             raise Unavailable()
-        key, exchange = self._service.channel(token, device)
         private = Ed25519PrivateKey.generate()
+        key, exchange = self._service.channel(token, device)
         scope = binding(token, device)
         with self._lock:
+            self._sweep()
+            exchange.check()
             self._channels[scope] = private.public_key(), exchange
             self._pending.pop(scope, None)
         return key, private
 
-    def challenge(self, scope):
+    def challenge(self, scope, public):
+        # Trusted out-of-band lab bootstrap. An obsolete peer must not
+        # overwrite the replacement's pending nonce on the same session.
         with self._lock:
-            if scope not in self._channels:
+            self._sweep()
+            channel = self._channels.get(scope)
+            if (not channel or not channel[1].current()
+                    or channel[0].public_bytes_raw() != public.public_bytes_raw()):
                 raise Unavailable()
             nonce = secrets.token_hex(16)
             self._pending[scope] = (nonce, self._clock())
@@ -97,12 +123,19 @@ class LinkHTTP:
             return "", 401
         scope = binding(raw, device)
         with self._lock:
+            self._sweep()
             channel = self._channels.get(scope)
         if not channel:
             return "", 403
         public, exchange = channel
         try:
-            self._rate.check(device, request.content_length, relay.RATE_REQUESTS, relay.RATE_BYTES)
+            # Keep the device budget across session/channel replacement.
+            with self._lock:
+                budget = sha256(device.encode("ascii")).digest()
+                entry = self._rates.get(budget)
+                limiter = entry[1] if entry else relay._RateLimiter()
+                self._rates[budget] = monotonic(), limiter
+                limiter.check(budget, request.content_length, relay.RATE_REQUESTS, relay.RATE_BYTES)
             body = request.get_data(cache=False)
             proof = request.headers.get(PROOF, "")
             if not re.fullmatch("[0-9a-f]{128}", proof):
@@ -125,10 +158,21 @@ class LinkHTTP:
                     return "", 409
             # The existing closure verifies session, device and lease inside
             # the write transaction, including reads and idempotent retries.
-            packet = exchange(data["packet"])
-            reply = canonical({"request": sha256(signed).hexdigest(), "packet": packet})
-            return reply, 200, {"Content-Type": "application/json",
-                                PROOF: self._sign.sign(b"reply/1\0" + reply).hex()}
+            def finish(packet):
+                reply = canonical({"request": sha256(signed).hexdigest(), "packet": packet})
+                signature = self._sign.sign(b"reply/1\0" + reply).hex()
+                if not 0 <= self._clock() - pending[1] < 60:
+                    raise Conflict("Expired request")
+                return reply, 200, {"Content-Type": "application/json", PROOF: signature}
+
+            response = exchange(data["packet"], finish=finish)
+            with self._lock:
+                if self._channels.get(scope) is not channel:
+                    raise Unavailable()
+                exchange.check()
+                if not 0 <= self._clock() - pending[1] < 60:
+                    raise Conflict("Expired request")
+                return response
         except relay.RelayApiError as exc:
             return "", exc.status, {"Retry-After": str(exc.retry_after)}
         except ResponseTooLarge:
