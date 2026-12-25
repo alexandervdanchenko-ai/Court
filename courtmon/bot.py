@@ -162,17 +162,29 @@ class Bot:
     def _init_admission(self):
         self._admission = threading.Condition()
         self._admission_paused = False
+        self._admission_latch = None
+        self._resume_staged = False
         self._admitted = 0
         self._children = set()
         self._starting = False
         self._close_failed = False
         self._poll_db_idle = True
 
+    def _blocked_locked(self):
+        latch = self._admission_latch
+        if latch is None:
+            return self._admission_paused
+        # The Service owns the exact Event for one attempt. Merely staging an
+        # inner resume never authorizes fresh polling, dispatch or child work.
+        return not (self._resume_staged is True and latch.is_set() is True)
+
     def _enter(self, *, wait=False):
         with self._admission:
-            while wait and self._admission_paused and not self.stop_flag.is_set():
-                self._admission.wait()
-            if self._admission_paused or self.stop_flag.is_set() or self._close_failed:
+            while wait and self._blocked_locked() and not self.stop_flag.is_set() and not self._close_failed:
+                # The final outer Event is shared, not our Condition. Observe
+                # it even if a best-effort notification is delayed/lost.
+                self._admission.wait(0.25 if self._admission_latch is not None and self._resume_staged else None)
+            if self._blocked_locked() or self.stop_flag.is_set() or self._close_failed:
                 return False
             self._admitted += 1
             return True
@@ -182,21 +194,75 @@ class Bot:
             self._admitted -= 1
             self._admission.notify_all()
 
-    def pause_admission(self):
-        """Reversible: forbid new poll requests, dispatches and child work."""
+    def pause_admission(self, latch=None):
+        """Reversible pause, optionally owned by one exact Service Event."""
         with self._admission:
             if self.stop_flag.is_set() or self._close_failed:
                 return False
+            if latch is not None and (type(latch) is not threading.Event or latch.is_set() is not False):
+                return False
+            if self._admission_latch is not None:
+                return self._admission_latch is latch and self._admission_paused is True
+            if self._admission_paused and latch is not None:
+                return False  # never take ownership of an independent pause
+            self._admission_latch = latch
+            self._resume_staged = False
             self._admission_paused = True
             return True
 
+    def _resume_possible_locked(self):
+        return (not self.stop_flag.is_set() and not self._close_failed
+                and (self.thread is None or self.thread.is_alive()))
+
     def resume_admission(self):
-        """Resume this exact bot; a terminal stop/failed close cannot be undone."""
+        """Legacy standalone cancellation, never clear a Service-owned latch."""
         with self._admission:
-            if self.stop_flag.is_set() or self._close_failed:
+            if self._admission_latch is not None or not self._resume_possible_locked():
                 return False
-            if self.thread is not None and not self.thread.is_alive():
+            self._admission_paused = False
+            self._admission.notify_all()
+            return True
+
+    def _owned_closed_locked(self, latch):
+        return (type(latch) is threading.Event and self._admission_latch is latch
+                and self._admission_paused is True and latch.is_set() is False)
+
+    def stage_resume_admission(self, latch):
+        """Stage readiness under the closed outer latch, without resuming."""
+        with self._admission:
+            if not self._owned_closed_locked(latch) or not self._resume_possible_locked():
                 return False
+            self._resume_staged = True
+            self._admission.notify_all()
+            return True
+
+    def staged_resume_ready(self, latch):
+        with self._admission:
+            return (self._owned_closed_locked(latch) and self._resume_staged is True
+                    and self._resume_possible_locked())
+
+    def abort_staged_resume(self, latch):
+        """Leave the exact attempt parked; abort can never reopen the latch."""
+        with self._admission:
+            if not self._owned_closed_locked(latch):
+                return False
+            self._resume_staged = False
+            self._admission.notify_all()
+            return True
+
+    def release_staged_resume(self, latch):
+        """Post-commit notification only; the Service already opened the Event.
+
+        Never spawn a new poller, clear a foreign attempt or revoke a terminal
+        stop. Even if notification is delayed, the released Event is the
+        sole authorization for the staged inner resume.
+        """
+        with self._admission:
+            if (type(latch) is not threading.Event or self._admission_latch is not latch
+                    or self._resume_staged is not True or latch.is_set() is not True):
+                return False
+            self._admission_latch = None
+            self._resume_staged = False
             self._admission_paused = False
             self._admission.notify_all()
             return True
@@ -209,7 +275,7 @@ class Bot:
         """
         with self._admission:
             self._children = {t for t in self._children if t.is_alive()}
-            return ((self._admission_paused or self.stop_flag.is_set())
+            return ((self._blocked_locked() or self.stop_flag.is_set())
                     and not self._close_failed and self._poll_db_idle is True and self._admitted == 0
                     and not self._children and not self._starting)
 
