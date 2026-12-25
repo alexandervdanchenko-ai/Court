@@ -1,12 +1,13 @@
 """Фоновая служба внутри программы: Telegram-бот, расписание проверок, утренняя сводка, уведомления Windows."""
 import collections
+from functools import wraps
 import secrets
 import sys
 import threading
 import time
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from . import personal_test_scope as _test_scope
 from . import bot as botmod
@@ -382,6 +383,27 @@ class TaskPool:
             return any(t.key == key and t.hung for t in self._running)
 
 
+def _service_exit_admitted(refusal=False, defer=False):
+    """Fence only registered service producers, not all application writers."""
+    def decorate(fn):
+        @wraps(fn)
+        def run(self, *args, **kwargs):
+            _test_scope.deny_unverified_external_operation()
+            with self._service_exit_lock:
+                if self._service_exit_paused:
+                    if defer:
+                        self._service_exit_deferred.append((fn.__name__, args, kwargs))
+                    return refusal
+                self._service_exit_active += 1
+            try:
+                return fn(self, *args, **kwargs)
+            finally:
+                with self._service_exit_lock:
+                    self._service_exit_active -= 1
+        return run
+    return decorate
+
+
 class Service(QObject):
     update_available = Signal(dict)   # найдена новая версия программы
     status = Signal(str)          # состояние бота
@@ -419,6 +441,14 @@ class Service(QObject):
         super().__init__()
         self.db = db
         self.bot = None
+        self._service_exit_lock = threading.RLock()
+        self._service_exit_paused = False
+        self._service_exit_active = 0
+        self._service_exit_pending = 0
+        self._service_exit_deferred = []
+        self._service_exit_unknown = False
+        self._service_exit_timer_active = False
+        self._service_exit_direct = []
         self._flags = {}
         self._flags_lock = threading.Lock()
         self._incidents = collections.deque(maxlen=30)     # для сводки: задержки и зависания фоновых задач
@@ -456,13 +486,13 @@ class Service(QObject):
         self._sync_started = _t.time()
         self._bot_since = None
         self._next_sync = datetime.now() + timedelta(seconds=5)
-        self._sync_result.connect(self._on_sync)
+        self._sync_result.connect(self._deliver_sync_result)
         self._portals_chain = False
         self._portals_interactive = False
         self._portals_first_done = False
         self._started_at = datetime.now()
-        self.gas_done.connect(self._portals_gas_done)
-        self.mos_done.connect(self._portals_mos_done)
+        self.gas_done.connect(self._deliver_gas_done)
+        self.mos_done.connect(self._deliver_mos_done)
         try:
             from PySide6.QtCore import QCoreApplication
             app = QCoreApplication.instance()
@@ -476,8 +506,147 @@ class Service(QObject):
         self.web = webmod.WebServer(self)
         self.web_check.connect(lambda ids, source: self.run_check(ids, source=source))
         if db.get_setting("web_enabled", "0") == "1":
-            QTimer.singleShot(3000, self.web_apply)
+            QTimer.singleShot(3000, self._startup_web_apply)
 
+    @_service_exit_admitted(defer=True)
+    def _startup_web_apply(self):
+        return self.web_apply()
+
+    def begin_service_exit_admission(self):
+        """Reversible service-only freeze. GUI owner must coordinate other writers."""
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if self._service_exit_unknown or self._service_exit_active:
+                return False
+            if self._service_exit_paused:
+                return True
+            self._service_exit_paused = True
+            paused = []
+            timer_stopped = False
+            try:
+                self._service_exit_timer_active = self.timer.isActive()
+                for pool in self._pools.values():
+                    if not pool.pause_for_exit():
+                        raise RuntimeError("pool not available")
+                    paused.append(pool)
+                self.timer.stop()
+                timer_stopped = True
+                return True
+            except Exception:
+                for pool in paused:
+                    try:
+                        if not pool.resume_after_exit_cancel():
+                            self._service_exit_unknown = True
+                    except Exception:
+                        self._service_exit_unknown = True
+                if timer_stopped and self._service_exit_timer_active:
+                    try:
+                        self.timer.start()
+                    except Exception:
+                        self._service_exit_unknown = True
+                self._service_exit_paused = False
+                return False
+
+    def service_exit_admission_drained(self):
+        """Positive service evidence only; never authorizes process or DB exit.
+
+        Parked jobs, even if inactive, may own a claimed remote command. A
+        queued Qt completion can still mutate service state. Both remain
+        blockers, as do deferred continuations; cancel/resume then retry.
+        """
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            try:
+                if (not self._service_exit_paused or self._service_exit_unknown
+                        or self._service_exit_active or self._service_exit_pending
+                        or self._service_exit_deferred or self.timer.isActive()
+                        or any(t.is_alive() for t in self._service_exit_direct)):
+                    return False
+                with self._flags_lock:
+                    if self._flags:
+                        return False
+                with self._post_lock:
+                    if self._post_busy or self._post_again:
+                        return False
+                if self._portals_chain or self._connecting:
+                    return False
+                return all(pool.exit_workers_drained() and not pool.stats()["queued"]
+                           for pool in self._pools.values())
+            except Exception:
+                return False
+
+    def cancel_service_exit_admission(self):
+        """Resume the same pools/timer and deliver deferred existing callbacks."""
+        if QThread.currentThread() != self.thread():
+            return False
+        with self._service_exit_lock:
+            if not self._service_exit_paused:
+                return not self._service_exit_unknown
+            try:
+                if not all([pool.resume_after_exit_cancel() for pool in self._pools.values()]):
+                    raise RuntimeError("pool resume refused")
+                self._service_exit_paused = False
+                if self._service_exit_timer_active:
+                    self.timer.start()
+                deferred, self._service_exit_deferred = self._service_exit_deferred, []
+                # A nested exit request during a replay is not admitted.
+                self._service_exit_active += 1
+            except Exception:
+                self._service_exit_unknown = True
+                return False
+        try:
+            for index, (name, args, kwargs) in enumerate(deferred):
+                try:
+                    getattr(self, name)(*args, **kwargs)
+                except Exception:
+                    # No duplicate retry of a partly executed callback. Retain
+                    # remaining callbacks and block further exit until reviewed.
+                    with self._service_exit_lock:
+                        self._service_exit_unknown = True
+                        self._service_exit_deferred.extend(deferred[index+1:])
+                    return False
+            return True
+        finally:
+            with self._service_exit_lock:
+                self._service_exit_active -= 1
+
+    def _emit_service_completion(self, signal, *args):
+        with self._service_exit_lock:
+            self._service_exit_pending += 1
+        try:
+            signal.emit(*args)
+        except Exception:
+            with self._service_exit_lock:
+                self._service_exit_unknown = True
+            raise
+
+    def _deliver_service_completion(self, callback, *args):
+        try:
+            callback(*args)
+        except Exception:
+            with self._service_exit_lock:
+                self._service_exit_unknown = True
+            raise
+        finally:
+            with self._service_exit_lock:
+                if self._service_exit_pending:
+                    self._service_exit_pending -= 1
+                else:
+                    # Unexpected external emission: do not certify the barrier.
+                    self._service_exit_unknown = True
+
+    def _deliver_sync_result(self, res):
+        self._deliver_service_completion(self._on_sync, res)
+
+    def _deliver_gas_done(self):
+        self._deliver_service_completion(self._portals_gas_done)
+
+    def _deliver_mos_done(self):
+        self._deliver_service_completion(self._portals_mos_done)
+
+    @_service_exit_admitted()
     def web_apply(self):
         _test_scope.deny_unverified_external_operation()
         if lic.is_blocked(self.db):   # нет действующей подписки: веб-версия не поднимается
@@ -497,6 +666,7 @@ class Service(QObject):
             pass
 
     # ---------- фоновые задачи ----------
+    @_service_exit_admitted(refusal=None)
     def _begin(self, kind):
         """Метка запуска задачи вида kind или None, если такая задача уже выполняется."""
         with self._flags_lock:
@@ -510,6 +680,7 @@ class Service(QObject):
             if self._flags.get(kind) is tok:
                 del self._flags[kind]
 
+    @_service_exit_admitted()
     def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
         _test_scope.deny_unverified_external_operation()
@@ -536,6 +707,7 @@ class Service(QObject):
             self._incidents.clear()
             self._incidents.extend(keep)
 
+    @_service_exit_admitted(refusal=None)
     def _watch(self):
         for pool in self._pools.values():
             pool.watchdog()
@@ -578,6 +750,7 @@ class Service(QObject):
         db = db or self.db
         return TgApi(db.get_setting("tg_token", ""), db.get_setting("tg_proxy", ""), db.get_setting("tg_api_base", ""))
 
+    @_service_exit_admitted()
     def start_bot(self):
         """Запуск в фоне: окно программы не «замирает», пока идёт подключение к Telegram.
         При отсутствии связи программа сама повторяет попытку каждые 5 минут.
@@ -695,6 +868,7 @@ class Service(QObject):
             return False, str(ex)
 
     # ---------- проверки и уведомления ----------
+    @_service_exit_admitted()
     def run_check(self, ids, source="программа"):
         if lic.is_blocked(self.db):   # нет действующей подписки: мониторинг не выполняется (просмотр/выгрузка - остаются)
             return False
@@ -792,6 +966,7 @@ class Service(QObject):
             self.toast.emit(f"Изменения по делам: {n}", f"{first[0]}: {first[2]}"[:240])
         self.checked.emit(res)
 
+    @_service_exit_admitted(refusal=True, defer=True)
     def _queue_post_check(self):
         """Поставить обработку после проверки; если она уже идёт - выполнить ещё раз по её окончании (не пропускать)."""
         with self._post_lock:
@@ -1104,6 +1279,7 @@ class Service(QObject):
                 self.toast.emit("Календарь не обновлён", str(ex)[:200])
             return None
 
+    @_service_exit_admitted()
     def gas_refresh(self, manual=False, archive_years=None, launch=False):
         """ГАС «Правосудие»: поиск в разделе «Обращения» в окне браузера (в фоне) — за последние шесть месяцев,
         а при первом обновлении и по кнопке «Загрузить архив» — за несколько лет по шестимесячным периодам.
@@ -1175,12 +1351,13 @@ class Service(QObject):
                 self.gas_status.emit(f"Ошибка при чтении обращений: {ex}")
             finally:
                 self._end("gas", tok)
-                self.gas_done.emit()
+                self._emit_service_completion(self.gas_done)
         if not self._submit("gas", work, "ГАС «Правосудие»"):
             self._end("gas", tok)
             return False
         return True
 
+    @_service_exit_admitted()
     def portals_daily(self, interactive=False):
         """Ежедневное обновление: вход в ГАС «Правосудие» (окно браузера открывается, если закрыто), чтение обращений,
         затем личный кабинет mos-gorsud.ru в том же окне. Повторно в этот день не выполняется."""
@@ -1194,6 +1371,7 @@ class Service(QObject):
             return False
         return True
 
+    @_service_exit_admitted(refusal=None, defer=True)
     def _portals_gas_done(self):
         if not self._portals_chain:
             return
@@ -1206,11 +1384,13 @@ class Service(QObject):
             self._portals_chain = False
             self._close_browser_if_ours()
 
+    @_service_exit_admitted(refusal=None, defer=True)
     def _portals_mos_done(self):
         if self._portals_chain == "mos":
             self._portals_chain = False
             self._close_browser_if_ours()
 
+    @_service_exit_admitted(refusal=None, defer=True)
     def _close_browser_if_ours(self):
         """Экономный режим: окно браузера, которое программа сама открыла для ежедневного чтения ГАС и личного кабинета,
         закрывается, если чтение прошло без проблем (вход не требуется). Окно, открытое пользователем, не трогается."""
@@ -1229,8 +1409,18 @@ class Service(QObject):
                 botmod.log("Окно браузера программы закрыто после ежедневного чтения (экономный режим)")
             except Exception as ex:  # noqa
                 botmod.log(f"Закрытие окна браузера: {ex}")
-        threading.Thread(target=work, daemon=True, name="Закрытие браузера").start()
+        worker = threading.Thread(target=work, daemon=True, name="Закрытие браузера")
+        with self._service_exit_lock:
+            self._service_exit_direct = [t for t in self._service_exit_direct if t.is_alive()]
+            self._service_exit_direct.append(worker)
+            try:
+                worker.start()
+            except BaseException:
+                self._service_exit_direct.remove(worker)
+                self._service_exit_unknown = True
+                raise
 
+    @_service_exit_admitted()
     def phonebook_refresh(self, courts=None, manual=False):
         """Телефонный справочник судов: чтение сайтов судов в окне браузера программы (в фоне).
         courts — [(id, наименование, адрес сайта)] или None (суды, которым пора обновиться; вручную — все суды с делами).
@@ -1264,6 +1454,7 @@ class Service(QObject):
             return False
         return True
 
+    @_service_exit_admitted()
     def mos_refresh(self, manual=False):
         """Личный кабинет mos-gorsud.ru: чтение «Мои документы» и «Мои ходатайства» в окне браузера программы (в фоне).
         Об изменениях — в Telegram и уведомлением Windows; о необходимости войти — не чаще раза в день."""
@@ -1317,12 +1508,13 @@ class Service(QObject):
                 self.mos_status.emit(f"Ошибка при чтении личного кабинета: {ex}")
             finally:
                 self._end("mos", tok)
-                self.mos_done.emit()
+                self._emit_service_completion(self.mos_done)
         if not self._submit("mos", work, "Личный кабинет mos-gorsud.ru"):
             self._end("mos", tok)
             return False
         return True
 
+    @_service_exit_admitted()
     def actualize_sites(self, region):
         """Актуализация адресов сайтов судов субъекта РФ через окно браузера программы (в фоне)."""
         tok = self._begin("sites")
@@ -1364,6 +1556,7 @@ class Service(QObject):
         except Exception:  # noqa
             return False
 
+    @_service_exit_admitted()
     def sync_now(self):
         """Цикл синхронизации в фоне: выгрузка своих изменений, применение чужих, отметка компьютера."""
         _test_scope.deny_unverified_external_operation()
@@ -1410,12 +1603,13 @@ class Service(QObject):
                 botmod.log(f"Синхронизация: {ex}")
             finally:
                 self._end("sync", tok)
-            self._sync_result.emit(res)
+            self._emit_service_completion(self._sync_result, res)
         if not self._submit("sync", work, "Синхронизация"):
             self._end("sync", tok)
             return False
         return True
 
+    @_service_exit_admitted(refusal=None, defer=True)
     def _on_sync(self, res):
         """В основном потоке: кто ведёт Telegram-бота; обновление окна при изменениях с других компьютеров."""
         if res.get("error"):
@@ -1436,6 +1630,7 @@ class Service(QObject):
                 self.status.emit("Бот работает на другом компьютере (совместная работа)")
         self.synced.emit(res)
 
+    @_service_exit_admitted(refusal=None)
     def _run_remote_commands(self):
         """Команды с телефона (проверить дело, добавить дело): выполняет один из компьютеров."""
         from . import mobile
@@ -1487,6 +1682,7 @@ class Service(QObject):
             botmod.log(f"Совместная работа, заявка {slot}: {ex}")
             return "won"
 
+    @_service_exit_admitted(refusal=None)
     def tick(self):
         """Каждые 30 секунд: плановые проверки и утренняя сводка (время московское);
         повторная попытка запуска бота, если он не смог подключиться; резервная копия раз в сутки."""

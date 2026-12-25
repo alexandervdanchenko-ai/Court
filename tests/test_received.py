@@ -148,6 +148,8 @@ def test_bot_conflict_backoff(tmp_path, monkeypatch):
     b = B.Bot.__new__(B.Bot)
     import threading
     b.stop_flag = threading.Event()
+    b.thread = None
+    b._init_admission()
     b.on_status = status.append
     b.status_text = lambda: "ok"
 
