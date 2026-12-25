@@ -1,5 +1,5 @@
 {
-  "status": "source-only prelaunch marketing candidate; FAQ removed; local Chrome 4/4 visual/interaction acceptance; public publication approval pending",
+  "status": "source-only prelaunch; real synthetic Windows registry/calendar captures; local Chrome 4/4 visual/interaction acceptance; public publication approval pending",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,14 +8,24 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 20653,
-      "sha256": "4de00b525c2346ed1f33294e0543433804e85b38ca0afe1a3629e1c2ad9313e6",
-      "git_blob": "28730144f9bfe1562c9d7c80fab190c0e38fa908"
+      "bytes": 20701,
+      "sha256": "f1100879e01c8234e94709bc26e9c8b4b69a93601742319d6ac68bb07dda0e77",
+      "git_blob": "503028b42faa596e08481ed9026db787900403f7"
     },
     "styles.css": {
-      "bytes": 15180,
-      "sha256": "15b07e919183a85e68511830ae3c44cc243065abb560246d5ff812cdd34b37c4",
-      "git_blob": "4a47cb1f89623907400ac03bd466a7613245c397"
+      "bytes": 13027,
+      "sha256": "2dd3e2568e64d5502cec7165915693ffa3bb337d68cb303d7f8898257d690dd3",
+      "git_blob": "17d1a1cde64f0f08ad6d33ce1d49c73a9d227f3f"
+    },
+    "assets/courtmonitor-win-registry.png": {
+      "bytes": 141833,
+      "sha256": "b4836c40e3e34b73c2878701f97166be9d79c3a949b5764baed1327d417740c3",
+      "git_blob": "fe04480c738c53edf204786969ed07be71b10f6b"
+    },
+    "assets/courtmonitor-win-calendar.png": {
+      "bytes": 96680,
+      "sha256": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3",
+      "git_blob": "9927d7d027053a0bb51e67eac7dd1b08caa83013"
     }
   }
 }

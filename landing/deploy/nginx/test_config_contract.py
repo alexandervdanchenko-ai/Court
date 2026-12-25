@@ -10,10 +10,14 @@ ROOT=Path(__file__).resolve().parent
 LANDING=ROOT.parents[1]
 DOM="courtmonitor.ru"
 ACME="/.well-known/acme-challenge/"
-SITE="/opt/courtmonitor-www-preview"
-EXPECTED={"index.html":"9e43e97ab2e234286b3108360476de53e151264fa4ffe2b0ece8c3c018b8ae3f",
-          "styles.css":"abcc91e393b7a7654347b4a273402efe89770ba7f608cd27b01eafda950e5b68",
-          "assets/courtmonitor.png":"ddd21e17e36b6445e526c3077b8bf659b96c002eb951da0cd8b33a62f8b4d5f7"}
+SITE="/opt/courtmonitor-www-genuine-pc"
+EXPECTED={
+          "assets/courtmonitor.png": "ddd21e17e36b6445e526c3077b8bf659b96c002eb951da0cd8b33a62f8b4d5f7",
+          "index.html": "f1100879e01c8234e94709bc26e9c8b4b69a93601742319d6ac68bb07dda0e77",
+          "styles.css": "2dd3e2568e64d5502cec7165915693ffa3bb337d68cb303d7f8898257d690dd3",
+          "assets/courtmonitor-win-registry.png": "b4836c40e3e34b73c2878701f97166be9d79c3a949b5764baed1327d417740c3",
+          "assets/courtmonitor-win-calendar.png": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3"
+}
 
 def parse(source):
     lexer=shlex.shlex(source,posix=True,punctuation_chars="{};")
@@ -130,8 +134,8 @@ def test_https():
     directive(tls,"ssl_protocols",["TLSv1.2","TLSv1.3"])
     directive(tls,"disable_symlinks",["on","from=$document_root"])
     loc=locations(tls)
-    assert set(loc)=={("=","/"),("=","/index.html"),("=","/styles.css"),("=","/assets/courtmonitor.png"),("/",)}
-    for path in ("/","/index.html","/styles.css","/assets/courtmonitor.png"):
+    assert set(loc)=={("=","/"),("=","/index.html"),("=","/styles.css"),("=","/assets/courtmonitor.png"),("=","/assets/courtmonitor-win-registry.png"),("=","/assets/courtmonitor-win-calendar.png"),("/",)}
+    for path in ("/","/index.html","/styles.css","/assets/courtmonitor.png","/assets/courtmonitor-win-registry.png","/assets/courtmonitor-win-calendar.png"):
         directive(loc[("=",path)],"try_files",["/index.html" if path=="/" else path,"=404"])
         assert not selects(loc[("=",path)],"add_header")
     directive(loc[("/",)],"return",["404"])
@@ -147,7 +151,7 @@ def test_https():
     assert args==("map","$status:$uri","$courtmonitor_static_cache")
     mapping={a[0]:a[1] for a,b in mapbody if b is None}
     assert mapping=={"default":"no-store",**{f"{code}:/{asset}":"public, max-age=600"
-        for code in (200,206,304) for asset in ("styles.css","assets/courtmonitor.png")}}
+        for code in (200,206,304) for asset in ("styles.css","assets/courtmonitor.png","assets/courtmonitor-win-registry.png","assets/courtmonitor-win-calendar.png")}}
 
 def test_manifest_and_hook():
     manifest=json.loads((LANDING/"MANIFEST.json").read_text(encoding="utf-8"))
