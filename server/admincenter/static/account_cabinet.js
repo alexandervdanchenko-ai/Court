@@ -49,12 +49,10 @@ function updateButtons() {
       (pending.local_confirmation.kind === "synthetic-order" || pending.retry_available !== false) :
     profile?.synthetic_checkout_available === true;
   get("pay").disabled = busy || !loaded || (fixture ? !fixtureCanOpen :
-    pending?.retry_available === false || (profile?.new_checkout_available === false && !pending));
+    pending?.retry_available === false || !!pending?.save_payment_method || profile?.auto_renew === true || (profile?.new_checkout_available === false && !pending));
   get("reconcile").disabled = busy || !loaded || !pending ||
     (fixture ? pending.local_confirmation?.kind !== "synthetic-order" : pending.retry_available === false);
-  get("save-method").disabled = fixture || busy || !loaded || !!pending || !!candidate || profile?.new_checkout_available === false;
-  get("renew").disabled = busy || !loaded || !profile ||
-    (!profile.auto_renew && (fixture || profile.new_checkout_available === false || !profile.saved_payment_method || !profile.active || profile.payment_review));
+  get("renew").disabled = busy || !loaded || profile?.auto_renew !== true;
   get("logout").disabled = busy;
   get("support-refresh").disabled = busy;
 }
@@ -123,21 +121,16 @@ if (!csrf) {
       current.price_rub + " ₽ / " + current.period_days + " дней (тестовый тариф, не для оплаты)" :
       current.new_checkout_available === false ? "Новый тариф пока недоступен" :
       current.price_rub + " ₽ / " + current.period_days + " дней";
-    get("renew-status").textContent = current.auto_renew ?
-      "Включено. Следующее списание: " + date(current.next_charge_at) :
-      "Выключено. " + (current.saved_payment_method ? "Способ оплаты сохранён." : "Сохранённого способа оплаты нет.");
-    if (current.new_checkout_available === false) {
-      get("renew-status").textContent = current.auto_renew ?
-        "Прежнее согласие сохранено, новые списания недоступны. Можно отключить." :
-        "Новые списания недоступны.";
-    }
-    get("renew").textContent = current.auto_renew ? "Отключить автопродление" : "Включить автопродление";
+    get("previous-renewal").hidden = current.auto_renew !== true;
+    get("renew").hidden = current.auto_renew !== true;
+    get("renew-status").textContent = current.auto_renew === true ?
+      "Сервис сообщает о ранее сохранённом согласии. Его можно отключить. Новое автоматическое продление не предлагается." : "";
     get("orders").replaceChildren();
     for (const order of history.orders) {
       const row = document.createElement("li");
       row.textContent = date(order.created_at) + " · " + order.amount + " ₽ · " +
         (order.local_confirmation?.kind === "synthetic-order" ? "Тестовый заказ (без оплаты)" :
-          (states[order.state] || "Неизвестный статус")) + (order.mode === "renew" ? " · Автопродление" : "");
+          (states[order.state] || "Неизвестный статус")) + (order.mode === "renew" ? " · Прежнее автопродление" : "");
       get("orders").append(row);
     }
     if (!history.orders.length) {
@@ -163,9 +156,6 @@ if (!csrf) {
       current.new_checkout_available === false ? "Новая оплата недоступна" : "Перейти к оплате";
     if (current.fixture_checkout_mode === true) {
       get("trial").textContent = "7 дней бесплатно, без карты и автосписаний. До: " + date(current.trial_until);
-      get("save-method").checked = false;
-      // Hide the legacy save-consent label only in this isolated workflow.
-      if (get("save-method").parentElement) get("save-method").parentElement.hidden = true;
       get("pay").textContent = pending ? "Просмотреть прежний заказ" :
         current.synthetic_checkout_available === true ? "Создать тестовый заказ" : "Тестовый заказ недоступен";
       if (pending?.local_confirmation) {
@@ -178,10 +168,14 @@ if (!csrf) {
         get("payment-note").textContent = pending ? "Прежний заказ сохранён. QR недоступен в тестовом кабинете." :
           "Только тест. Реальная оплата и QR недоступны.";
       }
-      get("renew-status").textContent = "Продление только вручную через СБП. Без карты, автосписаний и оплаты в приложениях Apple.";
-      if (!current.auto_renew) get("renew").hidden = true;
     }
-    if (current.fixture_checkout_mode !== true && (pending || candidate)) get("save-method").checked = !!(pending || candidate).save_payment_method;
+    if (current.fixture_checkout_mode !== true && pending?.save_payment_method) {
+      get("payment-note").textContent = "Прежний заказ сохранён: " + pending.amount + " ₽. Для него запрошено сохранение способа оплаты; не повторяйте заказ, сначала проверьте его или обратитесь в поддержку.";
+      get("pay").textContent = "Прежний заказ требует проверки";
+    } else if (current.fixture_checkout_mode !== true && current.auto_renew === true) {
+      get("payment-note").textContent = "Сначала отключите прежнее согласие. Новое продление проводится вручную.";
+      get("pay").textContent = "Продление пока недоступно";
+    }
     loaded = true;
     updateButtons();
   }
@@ -246,13 +240,15 @@ if (!csrf) {
     // Refresh may discover a new effective price after the user clicked.
     if (pending?.retry_available === false || (profile.new_checkout_available === false && !pending))
       throw new Error("Новая оплата пока недоступна.");
+    if (profile.auto_renew === true || pending?.save_payment_method)
+      throw new Error("Сначала проверьте прежний заказ или отключите прежнее согласие.");
     const order = pending || candidate || {
-      order_id:crypto.randomUUID(), save_payment_method:get("save-method").checked
+      order_id:crypto.randomUUID(), save_payment_method:false
     };
     candidate = order;
     let data;
     try {
-      data = await api("checkout", {order_id:order.order_id, save_payment_method:!!order.save_payment_method});
+      data = await api("checkout", {order_id:order.order_id, save_payment_method:false});
     } catch (error) {
       // Recover a server-created order after a lost response or competing tab.
       // Keep the candidate if the refresh also fails.
@@ -287,15 +283,11 @@ if (!csrf) {
     notify("Статус платежа проверен.");
   }));
   get("renew").addEventListener("click", () => task(async () => {
-    const enabled = !profile.auto_renew;
-    if (enabled && (profile.fixture_checkout_mode === true || profile.new_checkout_available === false)) throw new Error("Новые списания недоступны.");
-    if (enabled && !window.confirm("Включить автоматическое списание " + profile.price_rub +
-        " ₽ каждые " + profile.period_days + " дней? Первое списание не ранее " + date(profile.paid_until) + "."))
-      { notify("Автопродление не изменено."); return; }
-    await api("autorenew", enabled ? {enabled, amount:profile.price_rub, period_days:profile.period_days,
-        paid_until:profile.paid_until} : {enabled});
     await refresh();
-    notify("Автопродление обновлено.");
+    if (profile?.auto_renew !== true) { notify("Прежнего согласия нет."); return; }
+    await api("autorenew", {enabled:false});
+    await refresh();
+    notify(profile?.auto_renew === false ? "Прежнее согласие отключено." : "Статус прежнего согласия требует проверки.");
   }));
   get("logout").addEventListener("click", () => task(async () => {
     await api("logout", {});
