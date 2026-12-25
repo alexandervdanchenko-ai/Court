@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import threading
 from unittest.mock import patch
 
-import pytest
+from unittest import TestCase
 
 from courtmon import personal_lan as L
 
@@ -96,8 +96,8 @@ def test_late_start_qr_and_dispatch_never_touch_guard():
     def forbidden(*args,**kwargs):raise AssertionError("real operation entered")
     s.guard=forbidden
     p=claim(s)
-    with pytest.raises(L.LanError):s.start()
-    with pytest.raises(L.LanError):s.issue_qr()
+    with TestCase().assertRaises(L.LanError):s.start()
+    with TestCase().assertRaises(L.LanError):s.issue_qr()
     sent=[]
     s._dispatch("GET","/any","not-a-token","",lambda st,b:sent.append((st,b)))
     assert sent==[(503,b'{}')]
@@ -133,10 +133,12 @@ def test_security_stop_legacy_cleanup_does_not_certify_exit():
     s._http=FakeHttp()
     s._devices["synthetic"]=object()
     p=claim(s)
-    s.stop()
+    before=s._http
+    with TestCase().assertRaises(L.LanError):s.stop()
     assert s._stop.is_set() and not s._devices
-    assert not s.exit_local_quiescent(*p)
-    assert not s.prepare_exit_resume(*p)
+    assert s._http is before and s.exit_local_quiescent(*p)
+    resume(s,p)
+    assert s._stop.is_set() and not s._devices and s._http is before
 
 
 def test_transport_ticket_lasts_through_fake_response_and_cleanup():
@@ -173,7 +175,7 @@ def test_late_transport_rejected_before_thread_tls_or_guard():
 def test_unknown_launch_is_sticky_and_never_certifies_drained():
     s=owner_server();t=transport(s);req=FakeSocket()
     with patch.object(L.ThreadingHTTPServer,"process_request",side_effect=RuntimeError("unknown startup")):
-        with pytest.raises(RuntimeError):t.process_request(req,("192.168.10.12",0))
+        with TestCase().assertRaises(RuntimeError):t.process_request(req,("192.168.10.12",0))
     p=claim(s)
     assert not s.exit_local_quiescent(*p)
     # Even if the worker later appears and finishes, don't guess away uncertainty.
@@ -187,7 +189,7 @@ def test_cleanup_failure_keeps_ticket_and_unknown():
         t.process_request(req,("192.168.10.12",0))
     p=claim(s)
     t.shutdown_request=lambda *_:(_ for _ in ()).throw(OSError("fixture cleanup failed"))
-    with pytest.raises(OSError):t.process_request_thread(req,("192.168.10.12",0))
+    with TestCase().assertRaises(OSError):t.process_request_thread(req,("192.168.10.12",0))
     assert req in t.request_tickets and not s.exit_local_quiescent(*p)
     assert not s.prepare_exit_resume(*p)
 
@@ -205,5 +207,5 @@ def test_observed_premature_outer_open_never_recovers_by_clearing_event():
 def test_late_refusal_cleanup_failure_is_sticky():
     s=owner_server();t=transport(s);p=claim(s)
     t.shutdown_request=lambda *_:(_ for _ in ()).throw(OSError("fixture"))
-    with pytest.raises(OSError):t.process_request(FakeSocket(),("192.168.10.12",0))
+    with TestCase().assertRaises(OSError):t.process_request(FakeSocket(),("192.168.10.12",0))
     assert not s.exit_local_quiescent(*p)

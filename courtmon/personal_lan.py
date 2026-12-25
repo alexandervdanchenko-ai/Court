@@ -152,8 +152,13 @@ class PersonalLanServer:
         self._exit_owner=self._exit_token=self._exit_outer=None
         self._exit_stage="open"
         self._exit_seen=weakref.WeakSet()
+        self._exit_owner_thread=None
+        self._exit_terminal=None
+        self._exit_terminal_refs=None
         self._http=None
         self._thread=None
+        self._serve_entered=self._serve_finished=None
+        self._legacy_stop_lock=threading.Lock()
         self._binding=None
         self._devices={}
         self._node=""
@@ -176,6 +181,7 @@ class PersonalLanServer:
                 return None
             self._exit_seen.add(outer)
             self._exit_owner,self._exit_token,self._exit_outer=owner,object(),outer
+            self._exit_owner_thread=threading.get_ident()
             self._exit_stage="paused"
             return self._exit_token
 
@@ -188,7 +194,8 @@ class PersonalLanServer:
                 # security operation invalidates prior staged readiness.
                 if self._exit_outer.is_set():
                     self._exit_unknown=True
-                self._exit_stage="paused"
+                if self._exit_terminal is None:
+                    self._exit_stage="paused"
             ticket=object()
             self._exit_active.add(ticket)
             return ticket
@@ -269,8 +276,151 @@ class PersonalLanServer:
                     self._exit_unknown=True
                 return False
             self._exit_owner=self._exit_token=self._exit_outer=None
+            self._exit_owner_thread=None
             self._exit_stage="open"
             return True
+
+    def _terminal_match(self,owner,token,outer,terminal):
+        return (self._exit_match(owner,token,outer) and terminal is not None
+                and terminal is self._exit_terminal)
+
+    def _invalidate_access(self,*,blocking=True):
+        # Revocation is immediate even while an admitted handler holds the
+        # snapshot lock. A frozen UI stop must not wait on that handler.
+        self._stop.set()
+        if not self._lock.acquire(blocking=blocking):
+            return False
+        try:
+            self._devices.clear()
+            self._binding=None;self._node="";self._pin="";self._origin=""
+            return True
+        finally:
+            self._lock.release()
+
+    def begin_exit_terminal(self,owner,token,outer):
+        """Irreversible local seal after reversible drain, on claiming thread.
+
+        This does not wait, close sockets, or assert global exit readiness.
+        Existing exact refs stay attached until a separate worker proves close.
+        """
+        with self._exit_lock:
+            if (not self._exit_match(owner,token,outer)
+                    or threading.get_ident()!=self._exit_owner_thread
+                    or self._exit_terminal is not None):
+                return None
+            if not self.exit_local_quiescent(owner,token,outer):
+                return None
+            terminal=object()
+            self._exit_terminal=terminal
+            self._exit_stage="terminal_preparing"
+        try:
+            self._invalidate_access()
+            # Admission remains sealed; only permitted security revocations may occur.
+            with self._lock:
+                refs=(self._http,self._thread,self._serve_entered,self._serve_finished)
+        except BaseException:
+            self._terminal_failure()
+            return terminal
+        with self._exit_lock:
+            self._exit_terminal_refs=refs
+            if self._exit_unknown or outer.is_set():
+                self._exit_unknown=True
+                self._exit_stage="terminal_unknown"
+            else:self._exit_stage="terminal_claimed"
+            return terminal
+
+    def observe_exit_terminal_timeout(self,owner,token,outer,terminal):
+        """An owner observed no timely proof; preserve refs, forbid retry/late success."""
+        with self._exit_lock:
+            if (not self._terminal_match(owner,token,outer,terminal)
+                    or threading.get_ident()!=self._exit_owner_thread
+                    or self._exit_stage not in ("terminal_claimed","terminal_running")):
+                return False
+            self._exit_unknown=True
+            self._exit_stage="terminal_unknown"
+            return True
+
+    def _terminal_failure(self):
+        with self._exit_lock:
+            self._exit_unknown=True
+            self._exit_stage="terminal_unknown"
+        return False
+
+    def complete_exit_terminal(self,owner,token,outer,terminal):
+        """One caller-owned worker; no actual GUI shutdown or force close.
+
+        A blocking listener shutdown may outlive the caller's deadline. The
+        owner can record timeout without waiting; late results cannot clear refs.
+        """
+        with self._exit_lock:
+            if (not self._terminal_match(owner,token,outer,terminal)
+                    or threading.get_ident()==self._exit_owner_thread
+                    or self._exit_stage!="terminal_claimed"):
+                return False
+            if self._exit_unknown or outer.is_set():
+                return self._terminal_failure()
+            if self._exit_active:
+                return False  # no worker has started; only security actions can be active
+            self._exit_stage="terminal_running"
+            refs=self._exit_terminal_refs
+        try:
+            server,thread,entered,finished=refs
+            if server is None:
+                if any(x is not None for x in refs):
+                    return self._terminal_failure()
+            else:
+                if (type(thread) is not threading.Thread or thread is threading.current_thread()
+                        or type(entered) is not threading.Event or type(finished) is not threading.Event
+                        or not entered.is_set()):
+                    return self._terminal_failure()
+                # No new accepted request can reach TLS while sealed. Already
+                # tracked requests were drained before the seal; never abort them.
+                with server.client_lock:
+                    if server.clients or server.request_tickets:
+                        return self._terminal_failure()
+                if thread.is_alive() is True:
+                    server.shutdown()
+                elif thread.is_alive() is not False:
+                    return self._terminal_failure()
+                thread.join(timeout=2)
+                if thread.is_alive() is not False or not finished.is_set():
+                    return self._terminal_failure()
+                with self._exit_lock:
+                    if self._exit_unknown or outer.is_set() or self._exit_stage!="terminal_running":
+                        return self._terminal_failure()
+                server.server_close()
+                if server.socket.fileno()!=-1:
+                    return self._terminal_failure()
+                with server.client_lock:
+                    if server.clients or server.request_tickets:
+                        return self._terminal_failure()
+            # Do not publish readiness or lose ownership after timeout, unknown
+            # cleanup, changed refs, or external generation change.
+            with self._lock:
+                with self._exit_lock:
+                    current=(self._http,self._thread,self._serve_entered,self._serve_finished)
+                    if (not self._terminal_match(owner,token,outer,terminal)
+                            or self._exit_stage!="terminal_running" or self._exit_unknown
+                            or outer.is_set() or self._exit_active
+                            or not all(a is b for a,b in zip(current,refs))):
+                        return self._terminal_failure()
+                    self._http=self._thread=self._serve_entered=self._serve_finished=None
+                    self._exit_terminal_refs=None
+                    self._exit_stage="terminal_complete"
+                    return True
+        except BaseException:
+            return self._terminal_failure()
+
+    def exit_terminal_ready(self,owner,token,outer,terminal):
+        """Positive local listener/worker close proof only; not global readiness."""
+        with self._exit_lock:
+            if not self._terminal_match(owner,token,outer,terminal):
+                return False
+            if outer.is_set():
+                self._exit_unknown=True
+            return (self._exit_stage=="terminal_complete" and not self._exit_unknown
+                    and not self._exit_active and not outer.is_set()
+                    and self._exit_terminal_refs is None)
 
     def _checked(self,claim):
         try:
@@ -304,8 +454,10 @@ class PersonalLanServer:
                 self._origin=f"https://{self.host}:{server.server_port}"
                 self._stop.clear()
                 self._http=server
-                self._thread=threading.Thread(target=server.serve_forever,
-                    kwargs={"poll_interval":0.2},daemon=True,name="CourtMonitor-personal-lan")
+                self._serve_entered=threading.Event()
+                self._serve_finished=threading.Event()
+                self._thread=threading.Thread(target=self._serve_owned,
+                    args=(server,self._serve_entered,self._serve_finished),daemon=True,name="CourtMonitor-personal-lan")
                 try:
                     self._thread.start()
                 except BaseException:
@@ -314,14 +466,29 @@ class PersonalLanServer:
             except Exception:
                 self._binding=None
                 self._stop.set()
-                if self._http is not None:
-                    try:self._http.server_close()
-                    except BaseException:
-                        self._unknown_exit_operation()
-                        raise
-                self._http=None;self._thread=None
+                # On uncertain worker startup, preserve ownership; do not
+                # close the listener from an uncertain owner or allow a second.
+                with self._exit_lock:
+                    known=not self._exit_unknown
+                if known:
+                    if self._http is not None:
+                        try:self._http.server_close()
+                        except BaseException:
+                            self._unknown_exit_operation()
+                            raise
+                    self._http=self._thread=self._serve_entered=self._serve_finished=None
                 raise LanError("Не удалось открыть выбранный локальный адрес.") from None
         return self.status()
+
+    def _serve_owned(self,server,entered,finished):
+        entered.set()
+        try:
+            server.serve_forever(poll_interval=0.2)
+        except BaseException:
+            self._unknown_exit_operation()
+            raise
+        finally:
+            finished.set()
 
     def _purge(self):
         now=int(self.now())
@@ -369,31 +536,55 @@ class PersonalLanServer:
 
     def stop(self):
         with self._exit_operation(security=True):
-            # The legacy stop clears references before a timed join. While a
-            # freeze attempt exists, do not misrepresent that as terminal proof.
             with self._exit_lock:
-                if self._exit_token is not None:
-                    self._exit_unknown=True
+                frozen=self._exit_token is not None or self._exit_unknown
+            if frozen:
+                # UI existing failure path retains this server; credentials
+                # become invalid immediately but no second cleanup is started.
+                self._invalidate_access(blocking=False)
+                raise LanError("Доступ отозван, завершение локального сервера ещё не подтверждено.")
+            if not self._legacy_stop_lock.acquire(blocking=False):
+                self._invalidate_access(blocking=False)
+                raise LanError("Завершение локального сервера уже выполняется.")
             try:
                 return self._legacy_stop()
             except BaseException:
                 self._unknown_exit_operation()
                 raise
+            finally:
+                self._legacy_stop_lock.release()
 
     def _legacy_stop(self):
-        # Invalidate first; no subsequent request sees a usable token.
+        # Normal explicit stop still revokes and closes clients immediately.
+        # Keep actual listener/thread refs until their close is confirmed.
         self._stop.set()
         server=self._http
-        if server is not None:server.close_clients()
-        with self._lock:
-            self._devices.clear()
-            self._binding=None;self._node="";self._pin="";self._origin=""
-            self._http=None;thread=self._thread;self._thread=None
+        # Preserve the old ordering: close admitted clients before waiting for
+        # the snapshot lock. This is the explicit legacy stop, not the seal.
         if server is not None:
-            server.shutdown();server.server_close()
-        if thread is not None and thread is not threading.current_thread():
+            server.close_clients()
+        self._invalidate_access()
+        with self._lock:
+            if self._http is not server:
+                raise LanError("Владелец локального сервера изменился.")
+            thread=self._thread
+        if thread is threading.current_thread():
+            raise LanError("Остановка собственного потока не подтверждена.")
+        if server is not None:
+            if thread is not None and thread.is_alive():
+                server.shutdown()
+            server.server_close()
+            sock=getattr(server,"socket",None)
+            if sock is not None and sock.fileno()!=-1:
+                raise LanError("Закрытие локального сокета не подтверждено.")
+        if thread is not None:
             thread.join(timeout=2)
-            if thread.is_alive():self._unknown_exit_operation()
+            if thread.is_alive():
+                raise LanError("Поток локального сервера ещё не завершён.")
+        with self._lock:
+            if self._http is not server or self._thread is not thread:
+                raise LanError("Владелец локального сервера изменился.")
+            self._http=self._thread=self._serve_entered=self._serve_finished=None
 
     def _snapshot(self,node,upload):
         # A standalone bridge must never instantiate Database() against the
