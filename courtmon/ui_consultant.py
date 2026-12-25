@@ -1,6 +1,5 @@
 """Окно «Поиск в КонсультантПлюс»: быстрый поиск по API, фрагменты текста с найденными словами, ссылки и цитаты."""
 import html
-import threading
 
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
@@ -10,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import consultant as C
+from .ui_jobs import AdmissionClosed, application_jobs
 
 COLS = ["№", "Вид", "Документ", "Источник / редакция", "Отметка"]
 SECTIONS = [("all", "Все разделы"), ("law", "Законодательство"), ("court", "Судебная практика"),
@@ -19,6 +19,9 @@ SOURCES = [("", "Источник: по настройке"), ("local", "Фле�
 SOURCE_TEXT = {"local": "флешка, без интернета", "online": "онлайн через ego", "api": "API"}
 
 
+# Tickets below cover the worker and terminal GUI delivery, not lifetime of
+# independent EGO/CONS windows. A global exit coordinator still needs exact
+# external ownership/terminal evidence; this migration never closes them.
 class _Bridge(QObject):
     done = Signal(object, str)        # список документов, ошибка
     opened = Signal(object, str)      # документ с флешки (словарь), ошибка
@@ -106,26 +109,46 @@ class ConsultantWindow(QWidget):
         q = self.query.text().strip()
         if not q or not self.btn.isEnabled():
             return
-        self.btn.setEnabled(False)
-        self.state.setText(f"Ищу «{q}» в КонсультантПлюс…")
         limit, section, source = self.limit.value(), self.section.currentData(), self.source.currentData() or None
         db_path = getattr(self.db, "path", None)
+        if self.db is not None and db_path is None:
+            self.state.setText("Поиск недоступен: не определён путь к базе.")
+            return
+        self.btn.setEnabled(False)
+        self.state.setText(f"Ищу «{q}» в КонсультантПлюс…")
+        bridge = self.bridge
 
         def work():
+            worker_db = None
             try:
-                db = self.db
-                if db_path is not None:                 # своё подключение к базе в фоновом потоке
+                if db_path is not None:
                     from .db import Database
-                    db = Database(db_path)
-                docs, src = C.search_any(db, q, section=section, limit=limit, source=source)
+                    worker_db = Database(db_path)
+                # Retain the configured source order inside an admitted job;
+                # a denied/unknown admission never calls search_any at all.
+                docs, src = C.search_any(worker_db, q, section=section, limit=limit, source=source)
                 for d in docs:
                     d.raw = dict(d.raw or {}, _source=src)
-                self.bridge.done.emit(docs, "")
-            except C.ConsultantError as ex:
-                self.bridge.done.emit([], str(ex))
-            except Exception as ex:  # noqa — сбой сообщается в окне, программа продолжает работу
-                self.bridge.done.emit([], f"{type(ex).__name__}: {ex}")
-        threading.Thread(target=work, daemon=True).start()
+                return docs
+            finally:
+                if worker_db is not None:
+                    worker_db.conn.close()
+
+        def done(result, error):
+            if error is None:
+                bridge.done.emit(result, "")
+            else:
+                message = str(error) if isinstance(error, C.ConsultantError) else f"{type(error).__name__}: {error}"
+                bridge.done.emit([], message)
+
+        try:
+            application_jobs().start(work, on_done=done, name="consultant-search")
+        except AdmissionClosed:
+            self.btn.setEnabled(True)
+            self.state.setText("Новый поиск сейчас недоступен. Повторите позже.")
+        except RuntimeError:
+            self.btn.setEnabled(True)
+            self.state.setText("Запуск поиска не подтверждён. Повтор автоматически не выполнен.")
 
     def _done(self, docs, err):
         self.btn.setEnabled(True)
@@ -179,39 +202,63 @@ class ConsultantWindow(QWidget):
         d = self.current()
         if d is None:
             return
+        try:
+            jobs = application_jobs()
+            if not jobs.accepting():
+                raise AdmissionClosed("GUI admission closed")
+        except AdmissionClosed:
+            self.state.setText("Новое открытие документа сейчас недоступно.")
+            return
+        bridge = self.bridge
+
+        def done(result, error):
+            if error is None:
+                bridge.opened.emit(result, "")
+            else:
+                message = str(error) if isinstance(error, C.ConsultantError) else f"{type(error).__name__}: {error}"
+                bridge.opened.emit(None, message)
+
+        def start(work):
+            try:
+                jobs.start(work, on_done=done, name="consultant-open")
+            except AdmissionClosed:
+                self.state.setText("Новое открытие документа сейчас недоступно.")
+            except RuntimeError:
+                self.state.setText("Запуск открытия не подтверждён. Повтор автоматически не выполнен.")
+
         if d.origin == "online":
             self.state.setText("Загружаю документ из КонсультантПлюс онлайн…")
             bank, num, label, name = d.bank, d.num, d.label, d.name
 
             def work_online():
-                try:
-                    from .kplus_online import Online
-                    doc = Online().document(bank, num, label)
-                    self.bridge.opened.emit({"title": name, "text": doc["text"],
-                                             "warning": "загружено начало большого документа" if doc.get("truncated")
-                                             else ""}, "")
-                except Exception as ex:  # noqa
-                    self.bridge.opened.emit(None, f"{type(ex).__name__}: {ex}")
-            threading.Thread(target=work_online, daemon=True).start()
+                from .kplus_online import Online
+                doc = Online().document(bank, num, label)
+                return {"title": name, "text": doc["text"],
+                        "warning": "загружено начало большого документа" if doc.get("truncated") else ""}
+
+            start(work_online)
             return
         if d.origin != "local":
             if d.link:
                 QDesktopServices.openUrl(QUrl(d.link))
             return
-        self.state.setText(f"Открываю документ № {d.index} в КонсультантПлюс на флешке…")
         db_path, idx, name = getattr(self.db, "path", None), d.index, d.name
+        if self.db is not None and db_path is None:
+            self.state.setText("Открытие недоступно: не определён путь к базе.")
+            return
+        self.state.setText(f"Открываю документ № {idx} в КонсультантПлюс на флешке…")
 
         def work():
+            from .kplus_local import KPlus
+            from .db import Database
+            worker_db = Database(db_path) if db_path is not None else None
             try:
-                from .kplus_local import KPlus
-                from .db import Database
-                db = Database(db_path) if db_path is not None else None
-                self.bridge.opened.emit(KPlus(db).open_result(idx, expect=name), "")
-            except C.ConsultantError as ex:
-                self.bridge.opened.emit(None, str(ex))
-            except Exception as ex:  # noqa
-                self.bridge.opened.emit(None, f"{type(ex).__name__}: {ex}")
-        threading.Thread(target=work, daemon=True).start()
+                return KPlus(worker_db).open_result(idx, expect=name)
+            finally:
+                if worker_db is not None:
+                    worker_db.conn.close()
+
+        start(work)
 
     def _opened(self, doc, err):
         if err:
