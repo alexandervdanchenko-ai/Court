@@ -6,12 +6,15 @@ synthetic Storage and approved policy reference are caller preconditions.
 Not installed or invoked at application startup.
 """
 from contextlib import contextmanager
+from dataclasses import dataclass
+import os
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import sqlite3
 
 from .fiscal_contract import (ReceiptExpectation, ReceiptObservation,
-    ReceiptPurpose, ReceiptStatus, new_payment_creation_allowed)
+    ReceiptPurpose, ReceiptStatus, new_payment_creation_allowed,
+    receipt_confirmed, _identifier)
 
 
 SCHEMA = """
@@ -100,6 +103,38 @@ def _record(row):
                               row["provider_receipt_id"])
 
 
+@dataclass(frozen=True)
+class SyntheticPaymentEvidence:
+    """Trusted, normalized *synthetic* observation, never raw callback input.
+
+    Manual order rows retain neither authenticated method nor test/live
+    provenance. A synthetic adapter fixture must supply both explicitly;
+    absence or an old order alone is never proof. No provider I/O here.
+    """
+    provider: str
+    merchant_id: str
+    order_id: str
+    payment_id: str
+    amount_minor: int
+    currency: str
+    method: str
+    test: bool
+    status: str
+    paid: bool
+    refunded_minor: int
+
+    def __post_init__(self):
+        if not all(_identifier(v) for v in (self.provider, self.merchant_id,
+                    self.order_id, self.payment_id, self.currency, self.method,
+                    self.status)):
+            raise ValueError("Invalid synthetic payment evidence")
+        if (type(self.amount_minor) is not int or not 0 < self.amount_minor <= 10**12
+                or type(self.refunded_minor) is not int
+                or not 0 <= self.refunded_minor <= self.amount_minor
+                or type(self.test) is not bool or type(self.paid) is not bool):
+            raise ValueError("Invalid synthetic payment evidence")
+
+
 class FiscalLedger:
     def __init__(self, store, *, synthetic_storage):
         # Explicit test harness consent; not evidence that an arbitrary DB is
@@ -154,6 +189,67 @@ class FiscalLedger:
             except sqlite3.IntegrityError:
                 raise ValueError("Conflicting fiscal expectation") from None
             return self.get(expected.order_id)
+
+    def manual_sbp_sale_proven(self, expected, payment):
+        """Read-only combined full-sale fixture evidence, NOT license authority.
+
+        A legally approved fiscal policy can require advance, settlement or
+        refund receipts rather than one full-sale receipt. This predicate does
+        not decide such policy, grant entitlements, create receipts or accept
+        a provider callback. It only confirms both independent synthetic
+        observations for one exact unrefunded personal manual monthly sale.
+        """
+        # Stricter than ordinary dev defaults: no proof when the caller
+        # omitted the explicitly synthetic development environment.
+        if os.environ.get("COURTMON_LICENSE_MODE") != "development":
+            raise ValueError("Explicit synthetic development environment required")
+        if type(expected) is not ReceiptExpectation or type(payment) is not SyntheticPaymentEvidence:
+            return False
+        from .accounts import PRICE_RUB, PERIOD_DAYS
+        if (expected.test is not True or expected.purpose is not ReceiptPurpose.SALE
+                or expected.operation_id != expected.payment_id
+                or not expected.policy_id.startswith("synthetic-")
+                or expected.amount_minor != _amount_minor(PRICE_RUB)
+                or payment.test is not True or payment.paid is not True
+                or payment.status != "succeeded" or payment.method != "SBP"
+                or payment.refunded_minor != 0
+                or (payment.provider, payment.merchant_id, payment.order_id,
+                    payment.payment_id, payment.amount_minor, payment.currency)
+                != (expected.provider, expected.merchant_id, expected.order_id,
+                    expected.payment_id, expected.amount_minor, expected.currency)):
+            return False
+
+        conn = self.store.conn
+        if conn.in_transaction:
+            raise RuntimeError("Fiscal proof requires its own read snapshot")
+        conn.execute("BEGIN")
+        try:
+            # One consistent read transaction. No provider/event, order,
+            # receipt, license or review mutation and no caller commit.
+            row = conn.execute("""
+                SELECT 1 FROM payment_orders o
+                JOIN personal_accounts a ON a.firm_id=o.firm_id
+                JOIN payments p ON p.provider=o.provider
+                    AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
+                WHERE o.order_id=? AND o.provider=? AND o.shop_id=?
+                  AND o.provider_payment_id=? AND o.currency=?
+                  AND o.amount=? AND p.amount=o.amount
+                  AND o.period_days=? AND p.period_days=o.period_days
+                  AND o.mode='manual' AND o.save_method=0
+                  AND o.method_fingerprint=''
+                  AND o.provider_status='succeeded' AND o.refunded_amount='0.00'
+                  AND o.credited_until IS NOT NULL AND p.new_paid_until=o.credited_until
+                  AND strftime('%Y-%m-%d %H:%M:%S',p.received_at)=p.received_at
+                  AND NOT EXISTS(SELECT 1 FROM payment_review_holds h
+                                 WHERE h.order_id=o.order_id
+                                    OR (h.firm_id=o.firm_id AND h.resolved_at IS NULL))
+            """, (expected.order_id, expected.provider, expected.merchant_id,
+                  expected.payment_id, expected.currency, PRICE_RUB, PERIOD_DAYS)).fetchone()
+            return row is not None and receipt_confirmed(expected, self.get(expected.order_id))
+        except (sqlite3.Error, ValueError, TypeError):
+            return False
+        finally:
+            conn.rollback()
 
     def reconcile(self, observed):
         """Reconcile only future trusted, authenticated provider observations.
