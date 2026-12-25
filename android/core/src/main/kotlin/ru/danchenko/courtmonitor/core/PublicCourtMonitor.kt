@@ -35,7 +35,8 @@ data class PublicCourtEvent(
 @Serializable
 data class PublicCourtObservation(
     val caseRef:String,val publicUrl:String,val uid:String?,val status:String,val result:String,
-    val nextHearing:String?,val checkedAt:Long,val events:List<PublicCourtEvent>
+    val nextHearing:String?,val checkedAt:Long,val events:List<PublicCourtEvent>,
+    val mgsParties:MgsPublicParties?=null
 ) { override fun toString()="PublicCourtObservation(redacted)" }
 data class PublicCourtResult(
     val status:PublicCourtStatus,val observation:PublicCourtObservation?,val changed:Boolean=false
@@ -215,7 +216,7 @@ object PublicCourtMonitor {
         try {
             if(now !in 1..4_102_444_800L || (old!=null && now<old.checkedAt))fail(PublicCourtStatus.PARTIAL)
             val html=readMgs(url,transport)
-            val fresh=parse(case,url,html,now)
+            var fresh=parse(case,url,html,now)
             if(old!=null) {
                 // A partial response cannot erase known fields or a still
                 // relevant hearing; compare row identity, not mutable results.
@@ -236,7 +237,11 @@ object PublicCourtMonitor {
                     it.date==known.first.toString() && it.time==known.second?.toString() && (it.result.isNotBlank() || fresh.nextHearing==it.date+(it.time?.let{t->" "+t} ?: ""))
                 }) fail(PublicCourtStatus.PARTIAL)
             }
-            val changed=old!=null && old.copy(checkedAt=fresh.checkedAt)!=fresh
+            // A missing/unrecognized parties block is not evidence that parties
+            // disappeared. Keep the separately dated last confirmed public roles.
+            if(fresh.mgsParties==null && old?.mgsParties!=null)fresh=fresh.copy(mgsParties=old.mgsParties)
+            val changed=old!=null && old.copy(checkedAt=fresh.checkedAt,
+                mgsParties=old.mgsParties?.let{prior->fresh.mgsParties?.let{prior.copy(checkedAt=it.checkedAt)} ?:prior})!=fresh
             return PublicCourtResult(if(old==null || changed)PublicCourtStatus.VERIFIED else PublicCourtStatus.UNCHANGED,fresh,changed)
         }catch(e:PublicFailure){return PublicCourtResult(e.status,old)}
         catch(_:Exception){return PublicCourtResult(PublicCourtStatus.UNAVAILABLE,old)}
@@ -414,6 +419,7 @@ object PublicCourtMonitor {
         // Keep the user-selected locator identity unchanged; a newly seen UID
         // is not an implicit authorization to bind or replace it.
         return PublicCourtObservation(case.caseRef!!,case.publicUrl!!,case.uid,status,result,hearing,now,
-            events.distinct().sortedWith(compareBy({it.date},{it.time ?: ""},{it.name},{it.result},{it.place})))
+            events.distinct().sortedWith(compareBy({it.date},{it.time ?: ""},{it.name},{it.result},{it.place})),
+            MgsPublicPartyParser.parse(doc,now))
     }
 }

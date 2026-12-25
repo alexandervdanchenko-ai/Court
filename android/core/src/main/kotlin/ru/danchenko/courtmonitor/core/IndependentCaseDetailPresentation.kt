@@ -28,9 +28,19 @@ object IndependentCaseDetailPresentation {
         if(obs.status.isNotBlank())out.add(PersonalDetailRow("Состояние",obs.status))
         if(obs.result.isNotBlank())out.add(PersonalDetailRow("Результат",obs.result))
         val hearing=IndependentCalendarProjection.confirmedHearing(candidate,obs)?.case
-        // The independent adapter currently confirms hearing data, not party roles.
+        // Public MGS roles are separate from imported PC names and from the
+        // hearing timestamp. A later partial/missing block never erases them.
+        val parties=obs.mgsParties?.takeIf{PublicCourtMonitor.canonicalUrl(obs.publicUrl)!=null}
+        if(parties!=null){
+            out.add(PersonalDetailRow("Стороны на сайте суда — подтверждено",stamp(parties.checkedAt)))
+            if(parties.checkedAt!=obs.checkedAt || entry.lastError!=null || entry.lastAttempt>obs.checkedAt)
+                out.add(PersonalDetailRow("Стороны", "Показаны последние подтверждённые имена; новая проверка их не подтвердила."))
+        }
+        val details=if(parties==null)hearing?.details else
+            (hearing?.details ?:PersonalCaseDetails("unknown",null,null,"",emptyList(),emptyList(),false))
+                .copy(plaintiffs=parties.plaintiffs,defendants=parties.defendants,participantsComplete=false)
         val detail=PersonalCaseDetailPresentation.fields(candidate.number,candidate.courtName,candidate.instance,
-            "",hearing?.details,obs.publicUrl)
+            "",details,obs.publicUrl)
         out.addAll(detail)
         return out
     }

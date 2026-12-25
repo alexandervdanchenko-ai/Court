@@ -110,6 +110,10 @@ data class LocalMonitorState(
                 require(matches(entry.case,obs) && obs.checkedAt in 1..entry.lastAttempt)
                 require(safe(obs.status,256) && safe(obs.result,256) &&
                     (obs.nextHearing==null || safe(obs.nextHearing,64)))
+                obs.mgsParties?.let{parties->
+                    require(PublicCourtMonitor.canonicalUrl(obs.publicUrl)!=null && parties.checkedAt<=obs.checkedAt)
+                    parties.validated()
+                }
                 require(obs.events.size<=128)
                 for(event in obs.events){
                     require(safe(event.date,10) && (event.time==null || safe(event.time,5)) &&
