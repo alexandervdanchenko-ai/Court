@@ -155,3 +155,57 @@ def test_incomplete_or_wrong_batch_identity_is_not_silently_empty():
             collect_internal(Extra(db),today=TODAY)
     finally:
         db.conn.close()
+
+
+def test_inherited_adapter_honors_overridden_scalar_event_rows():
+    db=fixture_database(2)
+    try:
+        class Override(Database):
+            def events(self, cid):
+                self.reads.append(cid)
+                source=next(r for r in super().events(cid) if r["event_date"]=="02.01.2027" and r["event_time"]=="10:30")
+                row=dict(source)
+                row.pop("id")
+                return [row,row.copy()]
+
+        adapter=Override.__new__(Override)
+        adapter.conn=db.conn
+        adapter.reads=[]
+        baseline=collect_internal(ScalarAdapter(adapter),today=TODAY)
+        assert adapter.reads==[1,2]
+        adapter.reads.clear()
+        actual,queries,_=measured(adapter,db)
+        assert actual==baseline and adapter.reads==[1,2]
+        assert len(queries)==2 and all("case_id IN (" not in q for q in queries)
+        for cid in ("1","2"):
+            rows=[r for r in actual if r.get("case_ref")==cid and r.get("source_identity")=="snapshot_only"]
+            assert len(rows)==2 and len({r["uid"] for r in rows})==2
+        # An instance-level override also must not be bypassed.
+        from unittest.mock import patch
+        row=dict(next(r for r in db.events(1) if r["event_date"]=="02.01.2027" and r["event_time"]=="10:30"))
+        row.pop("id")
+        with patch.object(db,"events",return_value=[row,row.copy()]) as overridden:
+            actual=collect_internal(db,today=TODAY)
+            assert overridden.call_count==2
+            assert len([r for r in actual if r.get("case_ref")=="1" and r.get("source_identity")=="snapshot_only"])==2
+    finally:
+        db.conn.close()
+
+
+def test_same_case_ids_in_different_database_are_never_shared():
+    first=fixture_database(2)
+    second=fixture_database(2)
+    try:
+        before=collect_internal(first,today=TODAY)
+        second.conn.execute("PRAGMA query_only=OFF")
+        second.conn.execute("UPDATE events SET place='Synthetic second profile room' WHERE case_id=1")
+        second.conn.commit()
+        second.conn.execute("PRAGMA query_only=ON")
+        other=collect_internal(second,today=TODAY)
+        assert before!=other
+        assert collect_internal(first,today=TODAY)==before
+        assert not any("second profile room" in e["location"] for e in before)
+        assert any("second profile room" in e["location"] for e in other)
+    finally:
+        first.conn.close()
+        second.conn.close()

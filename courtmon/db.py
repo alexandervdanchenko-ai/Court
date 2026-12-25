@@ -1164,6 +1164,12 @@ class Database:
         ids = tuple(case_ids)
         if any(type(cid) is not int or not 0 < cid < 2**63 for cid in ids) or len(set(ids)) != len(ids):
             raise ValueError("Invalid calendar case identities")
+        # A compatibility adapter may override scalar row sourcing (including
+        # synthetic rows). Do not bypass that contract by reaching its SQL.
+        if getattr(self.events, "__func__", None) is not Database.events:
+            for cid in ids:
+                yield cid, self.events(cid)
+            return
         for offset in range(0, len(ids), 100):
             batch = ids[offset:offset+100]
             grouped = {cid: [] for cid in batch}
