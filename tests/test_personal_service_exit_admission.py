@@ -25,6 +25,9 @@ class Harness:
         self._service_exit_paused = False
         self._service_exit_active = 0
         self._service_exit_pending = 0
+        self._service_web_pending = None
+        self._service_web_last_ticket = None
+        self._service_web_scheduling = False
         self._service_exit_deferred = []
         self._service_exit_unknown = False
         self._service_exit_timer_active = False

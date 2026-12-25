@@ -8,7 +8,7 @@ import weakref
 import time
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot, Qt
 
 from . import personal_test_scope as _test_scope
 from . import bot as botmod
@@ -546,6 +546,7 @@ class Service(QObject):
     synced = Signal(dict)         # совместная работа: применены изменения с других компьютеров
     _sync_result = Signal(dict)   # внутреннее: результат цикла синхронизации (из фонового потока)
     web_check = Signal(list, str)  # веб-версия: запустить проверку дел (из потока веб-сервера)
+    _web_check_ticket = Signal(object)
 
     # признаки «задача выполняется»: метка запуска, а не True/False - завершение зависшей задачи, после которой уже
     # разрешён следующий запуск, не снимает признак нового запуска
@@ -569,6 +570,9 @@ class Service(QObject):
         self._service_exit_paused = False
         self._service_exit_active = 0
         self._service_exit_pending = 0
+        self._service_web_pending = None
+        self._service_web_last_ticket = None
+        self._service_web_scheduling = False
         self._service_exit_deferred = []
         self._service_exit_unknown = False
         self._service_exit_timer_active = False
@@ -641,7 +645,8 @@ class Service(QObject):
         # веб-версия (телефон): запуск по настройкам через несколько секунд после старта программы
         from . import web as webmod
         self.web = webmod.WebServer(self)
-        self.web_check.connect(lambda ids, source: self.run_check(ids, source=source))
+        self.web_check.connect(self._deliver_legacy_web_check, Qt.QueuedConnection)
+        self._web_check_ticket.connect(self._deliver_web_check_ticket, Qt.QueuedConnection)
         if db.get_setting("web_enabled", "0") == "1":
             QTimer.singleShot(3000, self._startup_web_apply)
 
@@ -784,7 +789,9 @@ class Service(QObject):
                     return False
                 if (not self._service_exit_paused or self._service_exit_unknown
                         or self._service_exit_active or self._service_exit_pending
-                        or self._service_exit_deferred or self.timer.isActive()
+                        or self._service_exit_deferred or self._service_web_pending is not None
+                        or self._service_web_scheduling
+                        or self.timer.isActive()
                         or any(t.is_alive() for t in self._service_exit_direct)):
                     return False
                 with self._flags_lock:
@@ -1059,6 +1066,131 @@ class Service(QObject):
         finally:
             with self._service_exit_lock:
                 self._service_exit_active -= 1
+
+    def _exact_web_transfer_owner(self, web, ticket):
+        """Read the exact source's existing ownership table, never acquire Service lock here."""
+        if web is not self.web or web.svc is not self or type(ticket) is not object:
+            return False
+        admission = web._admission
+        with admission._lock:
+            return admission._owners.get(ticket) == "service-check-transfer"
+
+    def queue_web_check(self, ticket, ids, source):
+        """In-process ownership ACK, not an assurance the check has started.
+
+        Only the exact Web instance's own opaque ticket is eligible. No
+        Web lock is held while reserving or scheduling on the Service side.
+        False is a known refusal before reservation. Duplicate or uncertain
+        transfer is never reported as a fresh retryable refusal.
+        """
+        _test_scope.deny_unverified_external_operation()
+        with self._service_exit_lock:
+            pending = self._service_web_pending
+            if (pending is not None and pending["ticket"] is ticket
+                    or self._service_web_last_ticket is ticket):
+                return None
+        if (type(ticket) is not object or type(ids) is not tuple or not ids
+                or any(type(i) is not int or i <= 0 for i in ids)
+                or type(source) is not str or not source):
+            return False
+        web = self.web
+        if not self._exact_web_transfer_owner(web, ticket):
+            return False
+        with self._service_exit_lock:
+            pending = self._service_web_pending
+            if (pending is not None and pending["ticket"] is ticket
+                    or self._service_web_last_ticket is ticket):
+                return None
+            if (self._service_exit_paused or self._service_exit_unknown
+                    or pending is not None or self._service_web_scheduling or web is not self.web):
+                return False
+            record = {"ticket": ticket, "web": web, "ids": ids,
+                      "source": source, "state": "queued"}
+            self._service_web_pending = record
+            self._service_web_scheduling = True
+        try:
+            # Recheck source identity after reservation, without nested locks.
+            if not self._exact_web_transfer_owner(web, ticket):
+                raise RuntimeError("Web transfer ownership changed")
+            self._schedule_web_check_ticket(ticket)
+        except BaseException:
+            with self._service_exit_lock:
+                self._service_exit_unknown = True
+                record["state"] = "unknown"
+                # Even if delivery could already have completed, keep its
+                # unresolved ownership evidence and refuse automatic replay.
+                if self._service_web_pending is None:
+                    self._service_web_pending = record
+            raise
+        finally:
+            with self._service_exit_lock:
+                self._service_web_scheduling = False
+        # The source may now retire its ticket. Service owns queued/parked
+        # dispatch or the exact terminal outcome already delivered by Qt.
+        return ticket
+
+    def _schedule_web_check_ticket(self, ticket):
+        self._web_check_ticket.emit(ticket)
+
+    def _report_web_check_refusal(self):
+        message = "Веб-проверка передана, но не принята службой. Повторите после завершения текущей работы."
+        self.status.emit(message)
+        self._task_report(message, "web_refused")
+
+    @Slot(object)
+    def _deliver_web_check_ticket(self, ticket):
+        if QThread.currentThread() != self.thread():
+            with self._service_exit_lock:
+                self._service_exit_unknown = True
+            return
+        with self._service_exit_lock:
+            record = self._service_web_pending
+            if (record is None or record["ticket"] is not ticket
+                    or record["state"] not in ("queued", "parked")):
+                return
+            if self._service_exit_unknown:
+                record["state"] = "unknown"
+                return
+            if self._service_exit_paused:
+                if record["state"] == "queued":
+                    record["state"] = "parked"
+                    self._service_exit_deferred.append(("_deliver_web_check_ticket", (ticket,), {}))
+                return
+            replay = record["state"] == "parked"
+            record["state"] = "dispatching"
+            self._service_exit_active += 1
+        completed = False
+        try:
+            result = self.run_check(list(record["ids"]), source=record["source"])
+            if result is False:
+                self._report_web_check_refusal()
+            elif result is not True:
+                raise RuntimeError("Ambiguous service check admission")
+            completed = True
+        except BaseException as ex:
+            with self._service_exit_lock:
+                self._service_exit_unknown = True
+                record["state"] = "unknown"
+            # No retry of a partial dispatch; user gets a generic status.
+            try:
+                self.status.emit("Передача веб-проверки не подтверждена. Проверьте журнал, не повторяйте автоматически.")
+            except Exception:
+                pass
+            if replay or not isinstance(ex, Exception):
+                raise
+            return
+        finally:
+            with self._service_exit_lock:
+                self._service_exit_active -= 1
+                if completed and self._service_web_pending is record and record["state"] == "dispatching":
+                    self._service_web_last_ticket = ticket
+                    self._service_web_pending = None
+
+    @Slot(list, str)
+    @_service_exit_admitted(refusal=False)
+    def _deliver_legacy_web_check(self, ids, source):
+        # No ACK contract for legacy signal; never dispatch while paused.
+        return self.run_check(ids, source=source)
 
     def _emit_service_completion(self, signal, *args):
         with self._service_exit_lock:
