@@ -308,6 +308,16 @@ def test_hung_post_check_does_not_block_checks(svc, monkeypatch):
 def test_missed_scheduled_check_runs_after_sleep(svc, monkeypatch):
     """После сна компьютера пропущенная плановая проверка выполняется на ближайшем шаге tick."""
     from courtmon import archive_rules as AR
+    from courtmon import resources
+    resource_calls = []
+    # The uninitialized load timer admits an unrelated job on the very first
+    # tick in both baseline and candidate. Exercise admission with an inert
+    # synchronous fixture body; never inspect actual host processes here.
+    monkeypatch.setattr(resources, "log_snapshot",
+                        lambda *args, **kwargs: resource_calls.append(True))
+    for attr in ("_next_feed", "_next_pb", "_next_sync", "_next_idle_close",
+                 "_next_gas", "_next_mos"):
+        monkeypatch.setattr(svc, attr, datetime.max, raising=False)
     now = {"t": datetime(2026, 12, 7, 6, 0)}
     monkeypatch.setattr(S, "msk_now", lambda: now["t"])
     monkeypatch.setattr(AR, "scheduled_ids", lambda db, first: [1, 2])
@@ -319,6 +329,7 @@ def test_missed_scheduled_check_runs_after_sleep(svc, monkeypatch):
     monkeypatch.setattr(svc, "run_check", lambda ids, source="": started.append((ids, source)) or True)
     svc.tick()
     assert started == []
+    assert _wait(lambda: resource_calls == [True])
     now["t"] = datetime(2026, 12, 7, 9, 40)            # компьютер «спал» с 6:00 до 9:40
     clock.t += 3 * 3600 + 40 * 60
     svc.tick()
