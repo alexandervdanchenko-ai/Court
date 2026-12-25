@@ -16,6 +16,8 @@ import ssl
 import threading
 import time
 import uuid
+import weakref
+from contextlib import contextmanager
 from datetime import date
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -143,6 +145,13 @@ class PersonalLanServer:
         self._allow_public_details=allow_public_details
         self._lock=threading.RLock()
         self._stop=threading.Event()
+        # Independent lock: claiming admission never waits for a snapshot or TLS worker.
+        self._exit_lock=threading.RLock()
+        self._exit_active=set()
+        self._exit_unknown=False
+        self._exit_owner=self._exit_token=self._exit_outer=None
+        self._exit_stage="open"
+        self._exit_seen=weakref.WeakSet()
         self._http=None
         self._thread=None
         self._binding=None
@@ -150,6 +159,118 @@ class PersonalLanServer:
         self._node=""
         self._pin=""
         self._origin=""
+
+    def _exit_match(self,owner,token,outer):
+        return (type(owner) is object and owner is self._exit_owner
+                and token is not None and token is self._exit_token
+                and outer is self._exit_outer)
+
+    def claim_exit_admission(self,owner,outer):
+        """Reversible local admission only, not listener termination."""
+        with self._exit_lock:
+            if type(owner) is not object or type(outer) is not threading.Event or outer.is_set():
+                return None
+            if self._exit_token is not None:
+                return self._exit_token if owner is self._exit_owner and outer is self._exit_outer else None
+            if outer in self._exit_seen:
+                return None
+            self._exit_seen.add(outer)
+            self._exit_owner,self._exit_token,self._exit_outer=owner,object(),outer
+            self._exit_stage="paused"
+            return self._exit_token
+
+    def _admit_exit_operation(self,*,security=False):
+        with self._exit_lock:
+            if self._exit_token is not None:
+                if not security:
+                    return None
+                # Revocation/expiry/stop remain possible, but any intervening
+                # security operation invalidates prior staged readiness.
+                if self._exit_outer.is_set():
+                    self._exit_unknown=True
+                self._exit_stage="paused"
+            ticket=object()
+            self._exit_active.add(ticket)
+            return ticket
+
+    def _finish_exit_operation(self,ticket):
+        with self._exit_lock:
+            if ticket not in self._exit_active:
+                self._exit_unknown=True
+                return
+            self._exit_active.remove(ticket)
+
+    def _unknown_exit_operation(self):
+        with self._exit_lock:
+            self._exit_unknown=True
+
+    @contextmanager
+    def _exit_operation(self,*,security=False):
+        ticket=self._admit_exit_operation(security=security)
+        if ticket is None:
+            raise LanError("Локальная синхронизация ожидает завершения работы.")
+        try:
+            yield
+        finally:
+            self._finish_exit_operation(ticket)
+
+    def exit_local_quiescent(self,owner,token,outer):
+        """Tracked operations complete; listener/thread ownership is NOT sealed."""
+        with self._exit_lock:
+            if not self._exit_match(owner,token,outer):
+                return False
+            if outer.is_set():
+                self._exit_unknown=True
+            return (not self._exit_unknown and not self._exit_active and not outer.is_set()
+                    and self._exit_stage=="paused")
+
+    def prepare_exit_resume(self,owner,token,outer):
+        with self._exit_lock:
+            if not self._exit_match(owner,token,outer):
+                return False
+            if outer.is_set():
+                self._exit_unknown=True
+            if self._exit_unknown or self._exit_active or outer.is_set():
+                return False
+            if self._exit_stage not in ("paused","prepared","staged","ready"):
+                return False
+            self._exit_stage="prepared"
+            return True
+
+    def stage_exit_resume(self,owner,token,outer):
+        with self._exit_lock:
+            if not self._exit_match(owner,token,outer):
+                return False
+            if outer.is_set():
+                self._exit_unknown=True
+            if self._exit_unknown or self._exit_active or outer.is_set() or self._exit_stage!="prepared":
+                return False
+            self._exit_stage="staged"
+            return True
+
+    def staged_exit_resume_ready(self,owner,token,outer):
+        with self._exit_lock:
+            if not self._exit_match(owner,token,outer):
+                return False
+            if outer.is_set():
+                self._exit_unknown=True
+            if self._exit_unknown or self._exit_active or outer.is_set() or self._exit_stage not in ("staged","ready"):
+                return False
+            self._exit_stage="ready"
+            return True
+
+    def release_exit_resume(self,owner,token,outer):
+        """Only the external owner may set the master Event, after all ready."""
+        with self._exit_lock:
+            if not self._exit_match(owner,token,outer):
+                return False
+            if self._exit_unknown or self._exit_active or not outer.is_set() or self._exit_stage!="ready":
+                if outer.is_set():
+                    self._exit_unknown=True
+                return False
+            self._exit_owner=self._exit_token=self._exit_outer=None
+            self._exit_stage="open"
+            return True
 
     def _checked(self,claim):
         try:
@@ -165,6 +286,10 @@ class PersonalLanServer:
             raise LanError("Доступ личного аккаунта не подтверждён.") from None
 
     def start(self):
+        with self._exit_operation():
+            return self._start()
+
+    def _start(self):
         # TLS private key is temporary and independent of legacy Wi-Fi.
         with self._lock:
             if self._http is not None:
@@ -181,11 +306,19 @@ class PersonalLanServer:
                 self._http=server
                 self._thread=threading.Thread(target=server.serve_forever,
                     kwargs={"poll_interval":0.2},daemon=True,name="CourtMonitor-personal-lan")
-                self._thread.start()
+                try:
+                    self._thread.start()
+                except BaseException:
+                    self._unknown_exit_operation()
+                    raise
             except Exception:
                 self._binding=None
                 self._stop.set()
-                if self._http is not None:self._http.server_close()
+                if self._http is not None:
+                    try:self._http.server_close()
+                    except BaseException:
+                        self._unknown_exit_operation()
+                        raise
                 self._http=None;self._thread=None
                 raise LanError("Не удалось открыть выбранный локальный адрес.") from None
         return self.status()
@@ -197,6 +330,10 @@ class PersonalLanServer:
                 del self._devices[device]
 
     def issue_qr(self):
+        with self._exit_operation():
+            return self._issue_qr()
+
+    def _issue_qr(self):
         with self._lock:
             if self._stop.is_set() or self._http is None:
                 raise LanError("Сначала запустите локальное подключение.")
@@ -221,12 +358,29 @@ class PersonalLanServer:
                     "invites":len(self._devices)-devices}
 
     def revoke(self,device=None):
+        with self._exit_operation(security=True):
+            return self._revoke(device)
+
+    def _revoke(self,device=None):
         with self._lock:
             if device is None:
                 count=len(self._devices);self._devices.clear();return count
             return int(self._devices.pop(device,None) is not None)
 
     def stop(self):
+        with self._exit_operation(security=True):
+            # The legacy stop clears references before a timed join. While a
+            # freeze attempt exists, do not misrepresent that as terminal proof.
+            with self._exit_lock:
+                if self._exit_token is not None:
+                    self._exit_unknown=True
+            try:
+                return self._legacy_stop()
+            except BaseException:
+                self._unknown_exit_operation()
+                raise
+
+    def _legacy_stop(self):
         # Invalidate first; no subsequent request sees a usable token.
         self._stop.set()
         server=self._http
@@ -239,6 +393,7 @@ class PersonalLanServer:
             server.shutdown();server.server_close()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
+            if thread.is_alive():self._unknown_exit_operation()
 
     def _snapshot(self,node,upload):
         # A standalone bridge must never instantiate Database() against the
@@ -260,6 +415,17 @@ class PersonalLanServer:
             conn.close()
 
     def _dispatch(self,method,path,device,authorization,send,schema=3):
+        """Refuse newly entered routing while paused, even if TLS was admitted."""
+        ticket=self._admit_exit_operation()
+        if ticket is None:
+            send(503,b'{}')
+            return
+        try:
+            return self._dispatch_admitted(method,path,device,authorization,send,schema)
+        finally:
+            self._finish_exit_operation(ticket)
+
+    def _dispatch_admitted(self,method,path,device,authorization,send,schema=3):
         """Transport boundary. send(status,bytes) executes while guard is held."""
         # No private/account data is touched before a scoped token match.
         if (not DEVICE.fullmatch(device or "") or not isinstance(authorization,str)
@@ -374,19 +540,44 @@ class _Server(ThreadingHTTPServer):
         self.owner=owner;self.context=context
         self.slots=threading.BoundedSemaphore(MAX_ACTIVE_REQUESTS)
         self.clients=set();self.client_lock=threading.Lock()
+        self.request_tickets={}
         super().__init__(address,handler)
 
     def process_request(self,request,address):
+        ticket=self.owner._admit_exit_operation()
+        if ticket is None:
+            # No TLS, guard, database or response is started for late work.
+            try:self.shutdown_request(request)
+            except BaseException:
+                self.owner._unknown_exit_operation()
+                raise
+            return
         if not private_ipv4(address[0]) or not self.slots.acquire(blocking=False):
-            self.shutdown_request(request);return
-        with self.client_lock:self.clients.add(request)
+            try:self.shutdown_request(request)
+            except BaseException:
+                self.owner._unknown_exit_operation()
+                raise
+            else:self.owner._finish_exit_operation(ticket)
+            return
+        with self.client_lock:
+            self.clients.add(request)
+            self.request_tickets[request]=ticket
         try:super().process_request(request,address)
         except BaseException:
-            with self.client_lock:self.clients.discard(request)
-            self.slots.release();raise
+            # Thread.start may have failed after ownership changed. Keep
+            # unknown sticky; do not release capacity/ticket on guesswork.
+            self.owner._unknown_exit_operation()
+            raise
 
     def process_request_thread(self,request,address):
         wrapped=None
+        with self.client_lock:
+            ticket=self.request_tickets.get(request)
+        if ticket is None:
+            self.owner._unknown_exit_operation()
+            try:self.shutdown_request(request)
+            except BaseException:self.owner._unknown_exit_operation()
+            return
         try:
             request.settimeout(4)
             # Handshake occurs in a bounded worker, not in the accepting thread.
@@ -400,10 +591,17 @@ class _Server(ThreadingHTTPServer):
         except Exception:
             pass
         finally:
-            with self.client_lock:
-                self.clients.discard(request);self.clients.discard(wrapped)
-            self.shutdown_request(wrapped or request)
-            self.slots.release()
+            try:
+                # The ticket outlives the reply AND actual socket cleanup.
+                self.shutdown_request(wrapped or request)
+                with self.client_lock:
+                    self.clients.discard(request);self.clients.discard(wrapped)
+                    self.request_tickets.pop(request,None)
+                self.slots.release()
+            except BaseException:
+                self.owner._unknown_exit_operation()
+                raise
+            else:self.owner._finish_exit_operation(ticket)
 
     def close_clients(self):
         with self.client_lock:
