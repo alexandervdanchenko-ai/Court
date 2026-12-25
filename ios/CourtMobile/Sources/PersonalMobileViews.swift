@@ -58,6 +58,7 @@ struct PersonalCaseList: View {
         switch value {
         case .today: return "Сегодня (МСК)"
         case .nextSevenDays: return "7 дней (МСК)"
+        case .thisMonth: return "Этот месяц (МСК)"
         case .upcoming: return "Все будущие"
         }
     }
@@ -81,7 +82,10 @@ struct PersonalCaseList: View {
                 let past=PersonalAgenda.calendar.startOfDay(for:d)<PersonalAgenda.calendar.startOfDay(for:Date())
                 let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · пояс не указан" : " · время не указано")
                 if agenda {
-                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · пояс не указан" : "Время не указано",emphasis:known)
+                    let timeLabel=known ? PersonalAgenda.timeText(d)+" · пояс не указан" : "Время не указано"
+                    CourtStatusLabel(icon:past ? "clock.arrow.circlepath" : "clock",
+                                     title:(past ? "Прошедшая дата в снимке · " : "")+timeLabel,
+                                     emphasis:known && !past)
                 } else {
                     CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
                 }

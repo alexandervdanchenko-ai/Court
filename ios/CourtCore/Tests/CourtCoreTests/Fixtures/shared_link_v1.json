@@ -1,0 +1,21 @@
+{
+  "pages": [
+    {
+      "cursor": null,
+      "requestDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "body": "{\"reply_to\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"result\":{\"complete\":false,\"links\":[\"https://www.mos-gorsud.ru/rs/synthetic/services/cases/civil/details/00000000-0000-4000-8000-000000000001\",\"https://kad.arbitr.ru/Card/00000000-0000-4000-8000-000000000002\"],\"next\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"offset\":0,\"revision\":9,\"snapshot\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"total\":4}}"
+    },
+    {
+      "cursor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "requestDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "body": "{\"reply_to\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"result\":{\"complete\":true,\"links\":[\"https://www.vsrf.ru/lk/practice/claims/123\",\"https://synthetic.mo.sudrf.ru/modules.php?case_id=17&name=sud_delo&name_op=case&srv_num=1\"],\"next\":null,\"offset\":2,\"revision\":9,\"snapshot\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"total\":4}}"
+    }
+  ],
+  "expectedLinks": [
+    "https://kad.arbitr.ru/Card/00000000-0000-4000-8000-000000000002",
+    "https://synthetic.mo.sudrf.ru/modules.php?case_id=17&name=sud_delo&name_op=case&srv_num=1",
+    "https://www.mos-gorsud.ru/rs/synthetic/services/cases/civil/details/00000000-0000-4000-8000-000000000001",
+    "https://www.vsrf.ru/lk/practice/claims/123"
+  ],
+  "revision": 9
+}
