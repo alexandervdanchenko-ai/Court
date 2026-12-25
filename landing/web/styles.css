@@ -202,13 +202,13 @@ details p { color:var(--muted); font-size:15px; line-height:1.65; padding:0 20px
   .app-calendar-section { padding-top:22px; }
 }
 
-/* Genuine desktop captures: on phones show a native-size pannable image, not a squeezed table. */
+/* Genuine desktop captures: phones and small landscape/tablet viewports keep a native-size pannable image. */
 .screenshot-hint { display:none; color:var(--muted); font-size:13px; line-height:1.55; margin:0 0 8px; }
 .screenshot-hint a { text-decoration:underline; text-underline-offset:3px; font-weight:650; }
 .screenshot-scroll { min-width:0; max-width:100%; }
 .screenshot-scroll:focus-visible { outline:3px solid var(--accent); outline-offset:3px; border-radius:6px; }
 .platform-list .platform { grid-template-columns:40px minmax(0,1fr); }
-@media (max-width:760px) {
+@media (max-width:1000px) {
   .screenshot-hint { display:block; }
   .screenshot-scroll { overflow:auto; max-height:340px; border:1px solid var(--line); border-radius:6px; background:var(--white); scrollbar-color:var(--muted) var(--soft); }
   .screenshot-scroll .screenshot-link { display:block; width:1480px; max-width:none; border-radius:0; }
