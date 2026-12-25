@@ -16,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
+from .staff_projection_mapping import require_mapping, MappingUnavailable
 
 MAX_REQUEST=4096
 MAX_RESPONSE=65536
@@ -211,17 +212,18 @@ _SQL="""SELECT CASE WHEN length(CAST(m.account_ref AS BLOB))=48 THEN m.account_r
                EXISTS(SELECT 1 FROM payment_review_holds h
                       WHERE h.firm_id=f.id AND h.resolved_at IS NULL)
         FROM staff_projection_refs m
-        JOIN personal_accounts a ON a.id=m.account_id
-        JOIN firms f ON f.id=a.firm_id
+        LEFT JOIN personal_accounts a ON a.id=m.account_id
+             AND a.created_at=m.account_created_at AND a.firm_id=m.firm_id
+        LEFT JOIN firms f ON f.id=a.firm_id
         WHERE m.revoked_at IS NULL AND """
 
 
 class LicensingReadProjection:
     """Trusted licensing-side instance, one dedicated connection/worker.
 
-    Mapping rows must be provisioned by a separate reviewed licensing migration:
-    account_ref TEXT PRIMARY KEY NOT NULL, account_id INTEGER UNIQUE NOT NULL,
-    revoked_at INTEGER nullable. No automatic mapping creation/ID fallback.
+    Mapping rows must be provisioned by the explicitly admitted licensing-only
+    authority, binding account ID, creation timestamp and firm ID. No automatic
+    mapping creation/ID fallback. Older 3-column unsupported prototypes refuse.
     """
     def __init__(self,conn,*,peers,clock=time.time):
         if type(conn) is not sqlite3.Connection or type(peers) is not dict or not peers: _deny()
@@ -244,20 +246,8 @@ class LicensingReadProjection:
     def _checked_mapping(self):
         # Caller holds the adapter's own read transaction; inspect the same
         # snapshot as the rows, never a separate stale schema admission.
-        table=self._db.execute(
-            "SELECT type FROM sqlite_master WHERE name='staff_projection_refs'").fetchall()
-        if [tuple(r) for r in table]!=[("table",)]: _deny()
-        cols={r[1]:(r[2].upper(),r[3],r[5]) for r in self._db.execute(
-            "PRAGMA table_info(staff_projection_refs)")}
-        if cols!={"account_ref":("TEXT",1,1),"account_id":("INTEGER",1,0),
-                  "revoked_at":("INTEGER",0,0)}: _deny()
-        unique=False
-        for row in self._db.execute("PRAGMA index_list(staff_projection_refs)"):
-            # Only exact non-partial unique index, verified bound table-valued PRAGMA.
-            if row[2]==1 and row[4]==0:
-                columns=[r[0] for r in self._db.execute("SELECT name FROM pragma_index_info(?) ORDER BY seqno",(row[1],))]
-                if columns==["account_id"]:unique=True
-        if not unique: _deny()
+        try:require_mapping(self._db)
+        except MappingUnavailable:_deny()
 
     def _project(self,identity,raw):
         """Private trusted method; public transport only derives identity from kernel."""

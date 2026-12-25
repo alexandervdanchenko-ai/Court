@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from admincenter import staff_read_projection as P
+from admincenter.staff_projection_mapping import DDL
 
 NOW=1_800_000_000
 SUPPORT=(10001,10010)
@@ -37,7 +38,7 @@ def db():
     conn=sqlite3.connect(":memory:",timeout=.2)
     conn.executescript(schema(root/"admincenter/storage.py","SCHEMA"))
     conn.executescript(schema(root/"admincenter/accounts.py","ACCOUNT_SCHEMA"))
-    conn.execute("CREATE TABLE staff_projection_refs(account_ref TEXT PRIMARY KEY NOT NULL, account_id INTEGER UNIQUE NOT NULL, revoked_at INTEGER)")
+    conn.execute(DDL)
     for i,(status,paid,trial,price) in enumerate([
         ("active",NOW+3600,NOW+3600,"2000.00"),
         ("active",NOW+86400,NOW-1,"1870.10"),
@@ -50,7 +51,7 @@ def db():
                      (i,"synthetic-private-firm",tariff,stamp(paid),status,"synthetic-private-pay-token","synthetic-private-method",stamp(NOW-86400)))
         conn.execute("INSERT INTO personal_accounts(id,email,password_hash,firm_id,created_at,trial_until) VALUES(?,?,?,?,?,?)",
                      (i,f"private-{i}@example.invalid","synthetic-private-password-hash",i,NOW-86400,trial))
-        conn.execute("INSERT INTO staff_projection_refs VALUES(?,?,NULL)",(REFS[i-1],i))
+        conn.execute("INSERT INTO staff_projection_refs VALUES(?,?,?,?,NULL)",(REFS[i-1],i,NOW-86400,i))
     conn.execute("INSERT INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,period_days,mode,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                  ("synthetic-private-order",5,"synthetic-provider","synthetic-private-merchant","2000.00","RUB",30,"manual",stamp(NOW-10)))
     conn.execute("INSERT INTO payment_review_holds(order_id,firm_id,refunded_amount,created_at,updated_at,resolution_note) VALUES(?,?,?,?,?,?)",
@@ -174,7 +175,7 @@ def test_malformed_commands_role_and_nonce(db,fake):
     assert exchange(s,SUPPORT,good) is None and trace==[]
 
 
-@pytest.mark.parametrize("condition",["missing","nonunique","revoked","malformed","writable","transaction","busy_timeout"])
+@pytest.mark.parametrize("condition",["missing","nonunique","revoked","malformed","writable","transaction","busy_timeout","identity_changed"])
 def test_mapping_or_source_refusal(db,fake,condition):
     db.execute("PRAGMA query_only=OFF")
     if condition=="missing":db.execute("DROP TABLE staff_projection_refs")
@@ -182,6 +183,7 @@ def test_mapping_or_source_refusal(db,fake,condition):
         db.execute("DROP TABLE staff_projection_refs")
         db.execute("CREATE TABLE staff_projection_refs(account_ref TEXT PRIMARY KEY NOT NULL,account_id INTEGER NOT NULL,revoked_at INTEGER)")
     elif condition=="revoked":db.execute("UPDATE staff_projection_refs SET revoked_at=1 WHERE account_id=1")
+    elif condition=="identity_changed":db.execute("UPDATE personal_accounts SET created_at=created_at+1 WHERE id=1")
     elif condition=="malformed":db.execute("UPDATE firms SET tariff=? WHERE id=1",('{"price":"2000.00","price":"1.00","period_days":30}',))
     db.commit()
     if condition!="writable":db.execute("PRAGMA query_only=ON")
