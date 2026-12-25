@@ -118,6 +118,10 @@ class UiJobs:
 
     cancel = resume
 
+    def accepting(self):
+        """Affirmative current GUI admission, for guarding follow-on actions."""
+        return self._on_owner() and self._generation is None and not self._faults
+
     def start(self, target, *, on_done, name=None):
         """Admit once on GUI owner, execute off-thread, deliver a terminal callback.
 
@@ -125,7 +129,7 @@ class UiJobs:
         ownership is unknown. A callback receives either result or error.
         Return the thread only for diagnostics; never wait on it on the GUI.
         """
-        if not self._on_owner() or self._generation is not None or self._faults:
+        if not self.accepting():
             raise AdmissionClosed("GUI worker admission closed")
         if not callable(target) or not callable(on_done):
             raise TypeError("target and on_done must be callable")

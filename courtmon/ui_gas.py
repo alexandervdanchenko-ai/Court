@@ -1,6 +1,5 @@
 """Вкладка «ГАС «Правосудие»»: обращения, поданные в электронном виде, и подготовка обращений граждан (59-ФЗ)."""
 import json
-import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -13,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from . import gas
 from .ui_windows import show_window
+from .ui_jobs import AdmissionClosed, application_jobs
 
 COLS = ["Дата", "Номер обращения", "Суд", "Дело (в обращении)", "Вид", "Статус", "Изменено",
         "Дело в реестре (актуальный номер)"]
@@ -30,17 +30,32 @@ class _Text(QObject):
     text = Signal(str)
 
 
-def _run(fn, cb):
-    """Выполнение fn в фоне; cb(результат, ошибка) — в основном потоке."""
+def _can_admit():
+    """Only a live GUI registry may allow a new or follow-on GAS action."""
+    try:
+        return application_jobs().accepting()
+    except AdmissionClosed:
+        return False
+
+
+def _run(fn, cb, *, rejected):
+    """Own background work and terminal GUI callback; refusal is not failure.
+
+    rejected(True) proves no worker was admitted; rejected(False) means
+    startup outcome is unknown. Ordinary failure still uses cb(result, err).
+    """
     sig = _Sig()
     sig.done.connect(cb)
 
-    def work():
-        try:
-            sig.done.emit(fn(), "")
-        except Exception as ex:  # noqa
-            sig.done.emit(None, str(ex))
-    threading.Thread(target=work, daemon=True).start()
+    def done(result, error):
+        sig.done.emit(result if error is None else None,
+                      "" if error is None else str(error) or type(error).__name__)
+    try:
+        application_jobs().start(fn, on_done=done, name="gas-ui-action")
+    except AdmissionClosed:
+        rejected(True)
+    except RuntimeError:
+        rejected(False)
     return sig
 
 
@@ -105,7 +120,16 @@ class GasTab(QWidget):
             self.open_btn.setEnabled(True)
             self._status(f"Не удалось открыть окно: {err}" if err else (msg or "Окно ГАС «Правосудие» открыто."))
             if not err and msg and "выполнен" in msg:
-                self.refresh_site()
+                if _can_admit():
+                    self.refresh_site()
+                else:
+                    self._status("Окно ГАС открыто. Обновление отложено.")
+        def rejected(not_started):
+            self.open_btn.setEnabled(True)
+            self._status("Открытие окна сейчас недоступно." if not_started else "Запуск открытия окна не подтверждён.")
+        if not _can_admit():
+            rejected(True)
+            return
         port = gas.port_of(self.db)          # база читается здесь, в основном потоке
         cfg = gas.login_config(self.db)
         if cfg["method"] == "password" and not cfg["password"]:
@@ -116,7 +140,7 @@ class GasTab(QWidget):
         self.open_btn.setEnabled(False)
         self._status("Открываю окно ГАС «Правосудие»…")
         status = self.svc.gas_status.emit          # сигнал — передача текста из фоновой задачи в окно
-        self._sigs.append(_run(lambda: gas.open_site(port, cfg, status), done))
+        self._sigs.append(_run(lambda: gas.open_site(port, cfg, status), done, rejected=rejected))
 
     def load_archive(self):
         from PySide6.QtWidgets import QInputDialog
@@ -300,10 +324,15 @@ class GasTab(QWidget):
         if u.startswith(gas.EJ):
             def done(_r, err):
                 if err:
-                    from .browser import open_url
-                    open_url(u, self.db)
+                    if _can_admit():
+                        from .browser import open_url
+                        open_url(u, self.db)
+                    else:
+                        self._status("Открытие ссылки отложено.")
+            def rejected(not_started):
+                self._status("Открытие ссылки сейчас недоступно." if not_started else "Запуск открытия ссылки не подтверждён.")
             port = gas.port_of(self.db)
-            self._sigs.append(_run(lambda: _open_in_gas(port, u), done))
+            self._sigs.append(_run(lambda: _open_in_gas(port, u), done, rejected=rejected))
         else:
             from .browser import open_link
             open_link(url, self.db)
@@ -397,6 +426,9 @@ class LetterDialog(QDialog):
         if todo:
             self.result.setText(self.result.text() + "<br>Автоматическая отправка не выполнена: не всё заполнено.")
             return
+        if not _can_admit():
+            self.result.setText(self.result.text() + "<br>Отправка не начата: новая операция сейчас недоступна.")
+            return
         files = [Path(f).name for f in data.get("files") or []]
         msg = (f"Получатель: {data['court']}\nТема: {data['subject']}\nТекст: {gas.letter_length(data['text'])} знаков\n"
                f"Файлы ({len(files)}): " + (", ".join(files) if files else "нет") + "\n"
@@ -418,7 +450,10 @@ class LetterDialog(QDialog):
                                         + "<br>Номер и движение появятся на вкладке после обновления раздела «Обращения».")
             except RuntimeError:
                 pass                         # окно закрыто
-        self._sigs.append(_run(lambda: gas.send_letter(port), sent))
+        def rejected(not_started):
+            self.result.setText("Отправка не начата: новая операция сейчас недоступна." if not_started else
+                                "Запуск отправки не подтверждён. Проверьте раздел «Обращения», не отправляйте повторно.")
+        self._sigs.append(_run(lambda: gas.send_letter(port), sent, rejected=rejected))
 
     def _court_changed(self, *_):
         cid = self.court.currentData()
@@ -473,15 +508,17 @@ class LetterDialog(QDialog):
         self.count.setStyleSheet("color:#B42318; font-weight:bold" if over else "color:#667085")
 
     def fill(self):
+        if not _can_admit():
+            self.result.setText("Заполнение сейчас недоступно. Форма и файлы не отправлены.")
+            return
         self._auto_subject()
         court = self.court.currentText().strip()
         if not court or not self.subject.text().strip() or not self.text.toPlainText().strip():
             QMessageBox.information(self, "Проверьте данные", "Укажите суд, тему и содержание обращения."); return
-        self.db.set_setting("letter_address", "addressActual" if self.addr_actual.isChecked() else "addressRegistration")
-        self.db.set_setting("letter_auto_send", "1" if self.auto_send.isChecked() else "0")
         text = self.text.toPlainText().strip()
         files = [self.files.item(i).text() for i in range(self.files.count())]
         n = gas.letter_length(text)
+        long_name = None
         if n > gas.LETTER_MAX:
             from datetime import datetime
             name = f"Текст обращения {datetime.now():%d.%m.%Y}.docx"
@@ -492,16 +529,18 @@ class LetterDialog(QDialog):
                     "поставить краткий текст со ссылкой на приложенный файл?\n\n«Нет» — вернуться и сократить текст.")\
                     != QMessageBox.Yes:
                 return
-            path = gas.letter_docx(text, gas.files_dir() / "Обращения" / name)
-            files = [str(path)] + [f for f in files if f != str(path)]
-            text = gas.letter_short_text(text, self.subject.text().strip(), name)
+            long_name = name
         data = {"region": self.region.currentText(), "court": court, "subject": self.subject.text().strip(),
                 "text": text, "response": "email" if self.r_email.isChecked() else "post", "files": files,
                 "address": "addressActual" if self.addr_actual.isChecked() else "addressRegistration"}
+        # No settings or document writes before this job is admitted. Even
+        # after a nested confirmation dialog, _run rechecks the fresh gate.
+        db_path = self.db.path
+        auto_send = self.auto_send.isChecked()
         self.go.setEnabled(False)
         self.result.setText("Заполняю форму в окне ГАС «Правосудие»…")
 
-        def done(report, err):
+        def done(outcome, err):
             try:
                 self.go.setEnabled(True)
             except RuntimeError:
@@ -509,6 +548,10 @@ class LetterDialog(QDialog):
             if err:
                 from . import theme as _t
                 self.result.setText(f"<span style='color:{_t.tint('#B00000')}'>{_h(err)}</span>"); return
+            report, prepared = outcome
+            if not isinstance(report, (list, tuple)) or not all(isinstance(x, str) for x in report):
+                self.result.setText("Результат заполнения не подтверждён. Проверьте форму; отправка не начата.")
+                return
             ok = [x for x in report if not x.startswith("!")]
             todo = [x[1:] for x in report if x.startswith("!")]
             self.result.setText("Заполнено: " + ", ".join(_h(x) for x in ok) + "."
@@ -516,10 +559,33 @@ class LetterDialog(QDialog):
                                 + "<br><b>Проверьте форму в окне браузера и нажмите «Отправить».</b> После отправки обращение "
                                   "появится на вкладке при следующем обновлении.")
             if self.auto_send.isChecked():
-                self._confirm_send(data, todo)
+                self._confirm_send(prepared, todo)
         port = gas.port_of(self.db)
         cfg = gas.login_config(self.db)
         cfg["interactive"] = True
         progress = _Text(); progress.text.connect(self.result.setText)
         self._sigs.append(progress)
-        self._sigs.append(_run(lambda: gas.fill_letter(port, data, cfg, progress.text.emit), done))
+        def work():
+            # The worker owns these formerly synchronous writes from start
+            # through result delivery. Use its own connection to the same DB.
+            from .db import Database
+            local = Database(db_path)
+            try:
+                local.set_setting("letter_address", data["address"])
+                local.set_setting("letter_auto_send", "1" if auto_send else "0")
+            finally:
+                local.conn.close()
+            prepared = dict(data)
+            if long_name is not None:
+                path = gas.letter_docx(prepared["text"], gas.files_dir() / "Обращения" / long_name)
+                prepared["files"] = [str(path)] + [f for f in prepared["files"] if f != str(path)]
+                prepared["text"] = gas.letter_short_text(prepared["text"], prepared["subject"], long_name)
+            report = gas.fill_letter(port, prepared, cfg, progress.text.emit)
+            return report, prepared
+
+        def rejected(not_started):
+            self.go.setEnabled(True)
+            self.result.setText("Заполнение не начато: новая операция сейчас недоступна." if not_started else
+                                "Запуск заполнения не подтверждён. Проверьте форму и подготовленные файлы.")
+
+        self._sigs.append(_run(work, done, rejected=rejected))
