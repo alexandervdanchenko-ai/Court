@@ -56,6 +56,7 @@ def register_synthetic_tariff_cabinet(app,service):
         return
     if (not _invalid_origin(app.config["PUBLIC_BASE_URL"]) or service.st._existing_identity is not None
             or any(os.environ.get(k) for k in ("YOOKASSA_SECRET_KEY","YOOKASSA_SHOP_ID","WEBHOOK_SECRET"))
+            or any(v for k, v in os.environ.items() if k.startswith("TOCHKA_"))
             or app.config.get("WEBHOOK_SECRET")):
         raise RuntimeError("Synthetic cabinet requires isolated invalid origin and no provider credentials")
     app.config[FLAG]=True

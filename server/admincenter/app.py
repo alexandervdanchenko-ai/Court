@@ -484,6 +484,10 @@ def create_app(db_path=None, webhook_secret=None, yookassa_fetch=None,
         data = request.get_json(silent=True) or {}
         if not isinstance(data, dict) or str(data.get("provider", "")).strip().lower() == "yookassa":
             return jsonify({"error": "Для ЮKassa необходим подтверждённый локальный заказ."}), 400
+        # Tochka must never be treated as a legacy HMAC payment. Its financial
+        # operation and separately verified receipt require the dedicated flow.
+        if str(data.get("provider", "")).strip().lower() == "tochka":
+            return jsonify({"error": "Для Точки необходим подтверждённый локальный заказ."}), 400
         st = store()
         firm = _payment_firm(st, data)
         if not firm or st.is_personal_firm(firm["id"]):

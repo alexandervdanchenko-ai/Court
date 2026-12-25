@@ -1,5 +1,11 @@
 """Cross-component gates in one source tree; no actual payment or provider."""
 import unittest
+import hashlib,hmac,json,os,tempfile
+from pathlib import Path
+from unittest.mock import patch
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from admincenter import keys
+from admincenter.app import create_app
 import test_tochka_inbox_settlement_worker as worker_tests
 import test_synthetic_tariff_cabinet as buyer_tests
 import test_tochka_retailer_fiscal_admission as retailer_tests
@@ -56,5 +62,43 @@ class CompositionBoundaryTests(unittest.TestCase):
             self.assertFalse(any("tochka" in r or "fiscal-queue" in r for r in rules))
             self.assertEqual(buyer.c.post("/_fixture/tochka/webhook",base_url=buyer_tests.ORIGIN,data=b"not-a-payment").status_code,404)
             self.assertEqual(buyer.st.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0],0)
+            buyer.tearDown()
+        finally:buyer.doCleanups()
+
+    def test_p0_full_app_blocks_signed_legacy_tochka_before_ledger(self):
+        secret="synthetic-only-hmac-key"
+        with tempfile.TemporaryDirectory() as d, \
+             patch.dict(os.environ,{"COURTMON_LICENSE_MODE":"development"},clear=True), \
+             patch.object(keys,"load_private",return_value=Ed25519PrivateKey.generate()):
+            app=create_app(Path(d)/"legacy-test.db",webhook_secret=secret,
+                           public_base_url="https://license.example.invalid")
+            st=app.config["STORE"]
+            try:
+                firm=st.create_firm("synthetic-fixture",days=0,price="2000.00")
+                prior=st.firm(firm)["paid_until"]
+                for provider in ("tochka","Tochka"," TOCHKA "):
+                    body=json.dumps({"provider":provider,"firm_id":firm,"amount":"2000.00",
+                                     "ext_id":"synthetic-order"}).encode()
+                    sig=hmac.new(secret.encode(),body,hashlib.sha256).hexdigest()
+                    r=app.test_client().post("/api/webhook/payment",data=body,
+                           headers={"X-Signature":sig,"Content-Type":"application/json"})
+                    self.assertEqual(r.status_code,400)
+                self.assertEqual(st.firm(firm)["paid_until"],prior)
+                self.assertEqual(st.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0],0)
+            finally:st.close_current()
+
+    def test_p0_full_buyer_startup_rejects_tochka_credential_before_registration(self):
+        buyer=buyer_tests.BridgeTests()
+        try:
+            buyer.setUp()
+            buyer.publish()
+            accepted=buyer.accept(buyer.quote())
+            self.assertEqual(accepted.status_code,200)
+            self.assertFalse(accepted.json["local_confirmation"]["can_pay"])
+            for index,name in enumerate(("TOCHKA_API_TOKEN","TOCHKA_ROTATED_TOKEN","TOCHKA_CA_BUNDLE")):
+                with patch.dict(os.environ,{name:"synthetic-marker-not-a-credential"}):
+                    with self.assertRaises(RuntimeError) as err:
+                        create_app(Path(buyer.tmp.name)/f"gate-{index}.db",public_base_url=buyer_tests.ORIGIN)
+                    self.assertNotIn("synthetic-marker-not-a-credential",str(err.exception))
             buyer.tearDown()
         finally:buyer.doCleanups()
