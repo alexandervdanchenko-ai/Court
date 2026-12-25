@@ -31,23 +31,27 @@ class PairTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def make(self, build, version, *, signing_key=None, public_key=None, origin="https://updates.example.invalid", expires=None):
+    def make(self, build, version, *, signing_key=None, public_key=None, origin="https://updates.example.invalid", expires=None, package_only=False):
         package = self.root / f"{build}.zip"
         exe = self.root / f"{build}.exe"
         package.write_bytes((f"archive fixture {build}".encode() * signed.MIN_ASSET)[:signed.MIN_ASSET])
-        exe.write_bytes((f"executable bytes fixture {build}".encode() * signed.MIN_ASSET)[:signed.MIN_ASSET])
+        if not package_only:
+            exe.write_bytes((f"executable bytes fixture {build}".encode() * signed.MIN_ASSET)[:signed.MIN_ASSET])
         def asset(path):
             return {"url": origin + "/" + path.name, "size": path.stat().st_size,
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
         expires = expires or self.now + timedelta(hours=2)
-        payload = {"format": signed.FORMAT, "channel": signed.CHANNEL, "version": version, "build": build,
+        payload = {"format": signed.PACKAGE_ONLY_FORMAT if package_only else signed.FORMAT,
+                   "channel": signed.CHANNEL, "version": version, "build": build,
                    "issued_at": (self.now-timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                    "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                   "assets": {"exe": asset(exe), "package": asset(package)}}
+                   "assets": {"package": asset(package)}}
+        if not package_only:
+            payload["assets"]["exe"] = asset(exe)
         key = signing_key or self.update
         raw = json.dumps({"payload": payload, "signature": base64.b64encode(key.sign(signed.canonical(payload))).decode()}).encode()
         return SyntheticBundle(build, version, public(self.lic), public_key or public(self.update), SYNTHETIC_ISSUER,
-                               SYNTHETIC_UPDATE, raw, package, exe)
+                               SYNTHETIC_UPDATE, raw, package, None if package_only else exe)
 
     def test_matched_ephemeral_public_keys_and_distinct_bytes(self):
         result = validate_pair(self.base, self.next, now=self.now)
@@ -56,6 +60,28 @@ class PairTests(unittest.TestCase):
         self.assertFalse(result["installed_or_launched"])
         self.assertFalse(result["native_install_acceptance"])
         self.assertEqual(len(result["manifest_sha256"]), 2)
+        self.assertEqual(result["manifest_format"], signed.FORMAT)
+
+    def test_package_only_pair_without_loose_exes(self):
+        base = self.make(65183, "0.69.3", package_only=True)
+        successor = self.make(65184, "0.69.3", package_only=True)
+        self.assertIsNone(base.exe)
+        self.assertFalse((self.root / "65183.exe").exists())
+        result = validate_pair(base, successor, now=self.now)
+        self.assertEqual(result["manifest_format"], signed.PACKAGE_ONLY_FORMAT)
+        self.assertFalse(result["native_install_acceptance"])
+        successor.package.write_bytes(b"x" * signed.MIN_ASSET)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            validate_pair(base, successor, now=self.now)
+
+    def test_mixed_format_and_unnecessary_exe_rejected(self):
+        successor = self.make(65184, "0.69.3", package_only=True)
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            validate_pair(self.base, successor, now=self.now)
+        with self.assertRaisesRegex(ValueError, "separate EXE"):
+            validate_pair(self.base, replace(successor, exe=self.next.exe), now=self.now)
+        with self.assertRaisesRegex(ValueError, "EXE evidence"):
+            validate_pair(replace(self.base, exe=None), self.next, now=self.now)
 
     def test_key_rotation_not_a_paired_build(self):
         another = Ed25519PrivateKey.generate()

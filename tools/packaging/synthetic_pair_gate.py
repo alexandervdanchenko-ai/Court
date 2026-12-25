@@ -27,7 +27,7 @@ class SyntheticBundle:
     update_manifest_url: str
     manifest: bytes
     package: Path
-    exe: Path
+    exe: Path | None = None
 
 
 def _canonical_public(data):
@@ -73,17 +73,26 @@ def validate_pair(base: SyntheticBundle, successor: SyntheticBundle, *, now):
         payload = signed.verify_manifest(bundle.manifest, base.update_public, SYNTHETIC_UPDATE, current, now=now)
         if payload["build"] != bundle.build or payload["version"] != bundle.version:
             raise ValueError("Signed synthetic pair version/build differs from evidence")
-        for kind, path in (("exe", bundle.exe), ("package", bundle.package)):
-            _asset(path, payload["assets"][kind])
+        _asset(bundle.package, payload["assets"]["package"])
+        if payload["format"] == signed.FORMAT:
+            if bundle.exe is None:
+                raise ValueError("Legacy synthetic pair requires EXE evidence")
+            _asset(bundle.exe, payload["assets"]["exe"])
+        elif bundle.exe is not None:
+            raise ValueError("ZIP-only pair must not require a separate EXE")
         payloads.append(payload)
+    if payloads[0]["format"] != payloads[1]["format"]:
+        raise ValueError("Mixed synthetic manifest formats require separate parser compatibility evidence")
     if payloads[0]["assets"]["package"]["sha256"] == payloads[1]["assets"]["package"]["sha256"]:
         raise ValueError("Synthetic pair archives must be genuinely distinct")
-    if payloads[0]["assets"]["exe"]["sha256"] == payloads[1]["assets"]["exe"]["sha256"]:
+    if (payloads[0]["format"] == signed.FORMAT and
+            payloads[0]["assets"]["exe"]["sha256"] == payloads[1]["assets"]["exe"]["sha256"]):
         raise ValueError("Synthetic pair EXEs must be genuinely distinct")
     return {
         "base": f"{base.version}-b{base.build}",
         "successor": f"{successor.version}-b{successor.build}",
         "manifest_sha256": [hashlib.sha256(b.manifest).hexdigest() for b in (base, successor)],
+        "manifest_format": payloads[0]["format"],
         "update_public_sha256": hashlib.sha256(base.update_public).hexdigest(),
         "synthetic_only": True,
         "installed_or_launched": False,
