@@ -1,8 +1,6 @@
 """Окно «ИИ-помощник»: разговор с Claude (или другой моделью из настроек) о делах и о программе.
 Помощник сам получает сведения программы, вносит изменения в карточки дел по просьбе пользователя, сохраняет
 документы в папку дела и заполняет формы на сайтах (без отправки)."""
-import threading
-
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -10,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import ai, assistant as A, ai_policy as P
+from .ui_jobs import AdmissionClosed, application_jobs
 
 TOOL_TITLES = {
     "list_cases": "смотрю реестр дел", "get_case": "открываю карточку дела", "upcoming": "смотрю заседания и сроки",
@@ -116,36 +115,57 @@ class AssistantWindow(QDialog):
         if not P.destination(cfg)[1] and QMessageBox.question(self, "Передача данных", notice,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        if getattr(self, "_provider_grant", None) != grant:
-            self.conv = None
-        self._provider_grant = grant
-        self.input.clear()
-        self._append(f"**Вы:** {text}")
-        self.busy = True; self.send.setEnabled(False); self.state.setText("Помощник работает…")
+        # Consent has already been checked above. Keep the existing conversation
+        # and input intact until the GUI owner actually admits the new worker.
+        displayed = text
+        conv = self.conv if getattr(self, "_provider_grant", None) == grant else None
         current = self._current_case()
-        if self.conv is None:
-            self.tool_list = A.tools(self.session)
-            self.conv = ai.Conversation(cfg, A.system_prompt(self.db, current), self.tool_list)
-        elif current is not None:
-            text = f"(В реестре выбрано дело case_id={current['id']}, {current['number'] or ''}.)\n{text}"
-        conv, tools, session = self.conv, self.tool_list, self.session
+        if conv is None:
+            tools = A.tools(self.session)
+            conv = ai.Conversation(cfg, A.system_prompt(self.db, current), tools)
+        else:
+            tools = self.tool_list
+            if current is not None:
+                text = f"(В реестре выбрано дело case_id={current['id']}, {current['number'] or ''}.)\n{text}"
+        worker = self.worker
 
         def work():
             from .db import Database
             from .paths import db_path
+            tdb = Database(db_path())
             try:
-                tdb = Database(db_path())
-                try:
-                    with P.operation(tdb, cfg, grant):
-                        ans = A.run_turn(conv, tools, tdb, text,
-                                         lambda kind, data: self.worker.event.emit(
-                                             f"_→ {TOOL_TITLES.get(data[0], data[0])}_" if kind == "tool" else data))
-                finally:
-                    tdb.conn.close()
-                self.worker.done.emit(ans, "")
-            except Exception as ex:  # noqa
-                self.worker.done.emit("", str(ex))
-        threading.Thread(target=work, daemon=True).start()
+                # The exact existing grant is revalidated against current
+                # settings inside the worker, before any external request.
+                with P.operation(tdb, cfg, grant):
+                    return A.run_turn(conv, tools, tdb, text,
+                                      lambda kind, data: worker.event.emit(
+                                          f"_→ {TOOL_TITLES.get(data[0], data[0])}_" if kind == "tool" else data))
+            finally:
+                tdb.conn.close()
+
+        def done(result, error):
+            # Terminal callback remains owned while the existing GUI handler
+            # updates the conversation, undo controls and the case registry.
+            if error is not None:
+                worker.done.emit("", str(error) or type(error).__name__)
+            else:
+                worker.done.emit(result, "")
+
+        try:
+            application_jobs().start(work, on_done=done, name="assistant-turn")
+        except AdmissionClosed:
+            self.state.setText("Новый запрос сейчас недоступен. Текст сохранён; повторите позже.")
+            return
+        except RuntimeError:
+            self.state.setText("Запуск запроса не подтверждён. Текст сохранён.")
+            return
+
+        self.conv, self.tool_list = conv, tools
+        self._provider_grant = grant
+        self.busy = True; self.send.setEnabled(False); self.state.setText("Помощник работает…")
+        self._update_undo()
+        self.input.clear()
+        self._append(f"**Вы:** {displayed}")
 
     def _event(self, md):
         self._append(md)
@@ -177,6 +197,8 @@ class AssistantWindow(QDialog):
         self.undo.setText(f"Отменить изменения ({n})" if n else "Отменить изменения")
 
     def revert(self):
+        if self.busy:
+            return
         n = len(self.session.undo)
         if not n or QMessageBox.question(self, "Отменить изменения",
                                          f"Отменить изменения, внесённые помощником в этом разговоре ({n})?") != QMessageBox.Yes:
