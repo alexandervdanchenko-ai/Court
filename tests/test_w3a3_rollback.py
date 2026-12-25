@@ -90,22 +90,26 @@ def test_appctl_rollback_without_layout(tmp_path, monkeypatch):
     assert not r["ok"] and "временно недоступны" in r["message"]
 
 def test_rejected_release_not_installed_again(two, monkeypatch):
-    L.add_rejected(two, "1.0-b2")
+    L.add_rejected(two, "1.0.0-b2")
+    def release(build):
+        tag = f"v1.0.0-build{build}"
+        return {"tag_name": tag, "body": "", "id": build, "draft": False, "prerelease": False,
+                "author": {"login": U.PUBLISHER}, "assets": [{
+                    "name": "CourtMonitor.exe", "id": 100+build, "state": "uploaded", "size": 2_000_000,
+                    "url": f"https://api.github.com/repos/{U.REPO}/releases/assets/{100+build}",
+                    "browser_download_url": f"https://github.com/{U.REPO}/releases/download/{tag}/CourtMonitor.exe",
+                    "uploader": {"login": U.PUBLISHER}, "digest": "sha256:" + "0" * 64}]}
 
     class R:
         status_code = 200
 
         @staticmethod
         def json():
-            return {"tag_name": "v1.0-build2", "body": "", "assets": [
-                {"name": "CourtMonitor.exe", "url": "u", "browser_download_url": "d", "size": 2_000_000,
-                 "uploader": {"login": U.PUBLISHER}, "digest": "sha256:" + "0" * 64}]}
+            return release(2)
     monkeypatch.setattr(U.requests, "get", lambda *a, **k: R())
     with pytest.raises(U.UpdateError, match="отменена"):
         U.latest()
-    R.json = staticmethod(lambda: {"tag_name": "v1.0-build3", "body": "", "assets": [
-        {"name": "CourtMonitor.exe", "url": "u", "browser_download_url": "d", "size": 2_000_000,
-         "uploader": {"login": U.PUBLISHER}, "digest": "sha256:" + "0" * 64}]})
+    R.json = staticmethod(lambda: release(3))
     assert U.latest()["build"] == 3                    # следующий выпуск ставится как обычно
 
 

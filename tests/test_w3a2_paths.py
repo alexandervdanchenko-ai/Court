@@ -172,17 +172,27 @@ class _Resp:
 def test_latest_reports_package(monkeypatch):
     from courtmon import updater as U
     bot = {"login": U.PUBLISHER}
-    rel = {"tag_name": "v0.69.0-build412", "body": "", "assets": [
-        {"name": "CourtMonitor.exe", "url": "u1", "browser_download_url": "d1", "size": 5, "uploader": bot,
-         "digest": "sha256:" + "a" * 64},
-        {"name": "CourtMonitor-win64.zip", "url": "u2", "browser_download_url": "d2", "size": 7, "uploader": bot,
-         "digest": "sha256:" + "b" * 64}]}
+    tag = "v0.69.0-build412"
+    def a(name, aid, size, sha):
+        return {"name": name, "id": aid, "state": "uploaded", "size": size, "uploader": bot,
+                "url": f"https://api.github.com/repos/{U.REPO}/releases/assets/{aid}",
+                "browser_download_url": f"https://github.com/{U.REPO}/releases/download/{tag}/{name}",
+                "digest": "sha256:" + sha}
+    rel = {"tag_name": tag, "body": "", "id": 412, "draft": False, "prerelease": False,
+           "author": bot, "assets": [a("CourtMonitor.exe", 1, 5, "a"*64),
+                                    a("CourtMonitor-win64.zip", 2, 7, "b"*64)]}
     monkeypatch.setattr(U.requests, "get", lambda *a, **k: types.SimpleNamespace(status_code=200, json=lambda: rel))
+    monkeypatch.setattr(U, "_refuse_rejected", lambda *a: None)
     info = U.latest()
-    assert info["asset_url"] == "u1" and info["package"] == {"asset_url": "u2", "download_url": "d2", "size": 7,
-                                                             "sha256": "b" * 64}
-    rel["assets"][1]["uploader"] = {"login": "someone"}          # пакет, загруженный не сборкой, не принимается
-    assert U.latest()["package"] is None
+    assert info["asset_url"] == rel["assets"][0]["url"] and info["package"] == {
+        "asset_url": rel["assets"][1]["url"], "download_url": rel["assets"][1]["browser_download_url"],
+        "size": 7, "sha256": "b" * 64}
+    rel["assets"][1]["uploader"] = {"login": "someone"}
+    # A present invalid package rejects the release, never downgrades to EXE.
+    with pytest.raises(U.UpdateError, match="не сборкой"):
+        U.latest()
+    rel["assets"].pop()
+    assert U.latest()["package"] is None  # genuine old onefile-only release
 
 
 def test_download_package_in_versioned_mode(versioned, monkeypatch, tmp_path):

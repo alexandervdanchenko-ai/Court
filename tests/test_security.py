@@ -188,9 +188,15 @@ def test_update_digest_checked(tmp_path, monkeypatch):
 
 
 def test_update_rejects_manual_upload(monkeypatch):
-    rel = {"tag_name": "v1-build99", "assets": [{"name": "CourtMonitor.exe", "url": "a", "size": 5,
-                                                 "uploader": {"login": "someone"}, "digest": "sha256:" + "ab" * 32}]}
+    tag = "v0.69.3-build99"
+    rel = {"tag_name": tag, "id": 99, "draft": False, "prerelease": False,
+           "author": {"login": U.PUBLISHER}, "assets": [{
+               "name": "CourtMonitor.exe", "id": 199, "state": "uploaded", "size": 5,
+               "url": f"https://api.github.com/repos/{U.REPO}/releases/assets/199",
+               "browser_download_url": f"https://github.com/{U.REPO}/releases/download/{tag}/CourtMonitor.exe",
+               "uploader": {"login": "someone"}, "digest": "sha256:" + "ab" * 32}]}
     monkeypatch.setattr(U.requests, "get", lambda *a, **k: _Resp(rel))
+    monkeypatch.setattr(U, "_refuse_rejected", lambda *a: None)
     with pytest.raises(U.UpdateError, match="не сборкой"):
         U.latest()
     rel["assets"][0]["uploader"]["login"] = "github-actions[bot]"

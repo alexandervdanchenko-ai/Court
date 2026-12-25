@@ -92,6 +92,72 @@ def _headers(token, binary=False):
     return h
 
 
+_PERSONAL_TAG = re.compile(r"v((?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5}))-build([1-9][0-9]{0,9})\Z", re.ASCII)
+_PERSONAL_ASSETS = frozenset((ASSET, PACKAGE_ASSET, "CourtMonitorSetup.exe"))
+_ASSET_API = f"https://api.github.com/repos/{REPO}/releases/assets/"
+_ASSET_WEB = f"https://github.com/{REPO}/releases/download/"
+
+
+def _positive_id(value):
+    return type(value) is int and 0 < value <= 2**63 - 1
+
+
+def _admit_personal_release(raw):
+    """Only stable, Actions-proven personal releases on the legacy endpoint.
+
+    Old onefile releases may lack installer/ZIP; a present invalid optional
+    asset is never treated as absent or a license to fall back. This is GitHub
+    provenance and SHA256 metadata validation, not a local signature check.
+    """
+    if not isinstance(raw, dict):
+        raise UpdateError("Некорректные сведения о выпуске.")
+    tag = raw.get("tag_name")
+    m = _PERSONAL_TAG.fullmatch(tag) if isinstance(tag, str) else None
+    if m is None or int(m.group(2)) > 2**31 - 1:
+        raise UpdateError("Выпуск не относится к личному каналу обновлений.")
+    if (raw.get("draft") is not False or raw.get("prerelease") is not False
+            or not _positive_id(raw.get("id"))):
+        raise UpdateError("Не подтверждён опубликованный стабильный личный выпуск.")
+    author = raw.get("author")
+    if not isinstance(author, dict) or author.get("login") != PUBLISHER:
+        raise UpdateError("Личный выпуск опубликован не сборкой GitHub Actions.")
+    version, build = m.group(1), int(m.group(2))
+    assets = raw.get("assets")
+    if not isinstance(assets, list) or not 1 <= len(assets) <= len(_PERSONAL_ASSETS):
+        raise UpdateError("Некорректный состав файлов личного выпуска.")
+    proven = {}
+    seen_ids = set()
+    for asset in assets:
+        if not isinstance(asset, dict):
+            raise UpdateError("Некорректный файл личного выпуска.")
+        name, aid, size = asset.get("name"), asset.get("id"), asset.get("size")
+        if (not isinstance(name, str) or name not in _PERSONAL_ASSETS or name in proven
+                or not _positive_id(aid) or aid in seen_ids
+                or type(size) is not int or size <= 0 or asset.get("state") != "uploaded"):
+            raise UpdateError("Неоднозначный или посторонний файл личного выпуска.")
+        uploader = asset.get("uploader")
+        if not isinstance(uploader, dict) or uploader.get("login") != PUBLISHER:
+            raise UpdateError("Файл личного выпуска загружен не сборкой GitHub Actions.")
+        digest = asset.get("digest")
+        if not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) is None:
+            raise UpdateError("GitHub не сообщил корректную контрольную сумму файла личного выпуска.")
+        # Bind the authenticated API URL and the unauthenticated browser URL
+        # to the exact repository/asset/tag. Reject foreign hosts/query/paths.
+        if (asset.get("url") != _ASSET_API + str(aid)
+                or asset.get("browser_download_url") != _ASSET_WEB + tag + "/" + name):
+            raise UpdateError("Файл личного выпуска размещён вне ожидаемого канала.")
+        proven[name] = {"asset_url": asset["url"], "download_url": asset["browser_download_url"],
+                        "size": size, "sha256": digest[7:].lower()}
+        seen_ids.add(aid)
+    if ASSET not in proven:
+        raise UpdateError("В личном выпуске нет файла программы.")
+    notes = raw.get("body")
+    if notes is not None and not isinstance(notes, str):
+        raise UpdateError("Некорректное описание личного выпуска.")
+    return {"tag": tag, "build": build, "version": version, "notes": notes or "",
+            "package": proven.get(PACKAGE_ASSET), **proven[ASSET]}
+
+
 def latest(token=""):
     """Сведения о последнем выпуске: {'tag', 'build', 'version', 'notes', 'asset_url', 'download_url', 'size'}."""
     _deny_personal_test_update()
@@ -100,7 +166,7 @@ def latest(token=""):
     r = None
     for attempt in range(3):               # связь с GitHub бывает неустойчивой: три попытки с паузой
         try:
-            r = requests.get(API, headers=_headers(token), timeout=(15, 30))
+            r = requests.get(API, headers=_headers(token), timeout=(15, 30), allow_redirects=False)
             break
         except requests.RequestException as e:
             if attempt == 2:
@@ -115,31 +181,13 @@ def latest(token=""):
         raise UpdateError("GitHub не принял токен для обновлений (истёк срок или токен отозван).")
     if r.status_code != 200:
         raise UpdateError(f"GitHub ответил кодом {r.status_code}.")
-    d = r.json()
-    tag = d.get("tag_name", "")
-    m = re.search(r"build(\d+)", tag)
-    asset = next((a for a in d.get("assets", []) if a.get("name") == ASSET), None)
-    if not asset:
-        raise UpdateError("В последнем выпуске нет файла программы.")
-    uploader = (asset.get("uploader") or {}).get("login")
-    if uploader != PUBLISHER:
-        raise UpdateError(f"Файл программы в выпуске {tag} загружен не сборкой GitHub Actions ({uploader}) — "
-                          "обновление не устанавливается. Проверьте выпуски репозитория.")
-    digest = asset.get("digest") or ""
-    if not digest.lower().startswith("sha256:"):
-        raise UpdateError("GitHub не сообщил контрольную сумму файла программы — обновление не устанавливается; "
-                          "повторите позже.")
-    package = None
-    pkg = next((a for a in d.get("assets", []) if a.get("name") == PACKAGE_ASSET), None)
-    if pkg and (pkg.get("uploader") or {}).get("login") == PUBLISHER and \
-            (pkg.get("digest") or "").lower().startswith("sha256:"):
-        package = {"asset_url": pkg["url"], "download_url": pkg.get("browser_download_url"),
-                   "size": pkg.get("size", 0), "sha256": pkg["digest"].split(":", 1)[1].lower()}
-    _refuse_rejected(re.sub(r"^v|-build\d+$", "", tag), int(m.group(1)) if m else 0)
-    return {"tag": tag, "build": int(m.group(1)) if m else 0, "package": package,
-            "sha256": digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else "",
-            "version": re.sub(r"^v|-build\d+$", "", tag), "notes": d.get("body") or "",
-            "asset_url": asset["url"], "download_url": asset.get("browser_download_url"), "size": asset.get("size", 0)}
+    try:
+        raw = r.json()
+    except (ValueError, UnicodeError, RecursionError):
+        raise UpdateError("Некорректные сведения о выпуске.") from None
+    info = _admit_personal_release(raw)
+    _refuse_rejected(info["version"], info["build"])
+    return info
 
 
 def _refuse_rejected(version, build):
