@@ -376,6 +376,11 @@ class CaseDialog(QDialog):
             self.instance.setCurrentText("Верховный Суд РФ" if r["platform"] == "vsrf" else "Конституционный Суд РФ")
             self.hint.setText("Распознано: " + ", ".join(parts) + ".")
             return self.fetch()
+        if r["number"] and r["platform"] == "kad":
+            self.number.setText(r["number"])
+            self.category.setCurrentText("Арбитражное дело (АПК РФ)")
+            self.hint.setText("Номер дела КАД распознан. Нажмите «Найти в КАД» или «Заполнить с сайта суда».")
+            return
         if r["number"]:
             self.number.setText(r["number"]); parts.append("номер дела")
             n = r["number"].lower()
@@ -401,6 +406,7 @@ class CaseDialog(QDialog):
         if ticket is None:
             self.hint.setText("Укажите номер арбитражного дела, например А50-5568/2008.")
             return
+        self._kad_url_ticket = (ticket, self.url.text())
         self.kad_search_btn.setEnabled(False)
         self.hint.setText("Ищу в публичной картотеке КАД в отдельном пространстве EGO…")
         try:
@@ -417,18 +423,25 @@ class CaseDialog(QDialog):
     def _kad_done(self,ticket,result):
         review=self.kad_controller.complete(ticket,result,self.number.text())
         self.kad_search_btn.setEnabled(True)
+        before = getattr(self, "_kad_url_ticket", (None, None))
+        if review.status=="confirm" and before != (ticket, self.url.text()):
+            self.kad_controller.reject(ticket)
+            self.hint.setText("Результат устарел: ссылка изменена. Повторите поиск.")
+            return
         if review.status=="confirm":
             match=review.match
             answer=QMessageBox.question(self,"Карточка найдена в КАД",
                 f"Номер: {match.number}\n{match.url}\n\n"
                 "Вставить этот номер и ссылку в форму? Суд и вид дела проверьте отдельно.",
                 QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
-            if answer==QMessageBox.Yes:
+            if answer==QMessageBox.Yes and before == (ticket, self.url.text()):
                 fields=self.kad_controller.confirm(ticket,self.number.text())
                 if fields:
                     self.number.setText(fields["number"])
                     self.url.setText(fields["url"])
-                    self.hint.setText("Номер и ссылка заполнены. Проверьте остальные поля. Дело не сохранено.")
+                    self._kad_expected_number = (fields["url"], fields["number"])
+                    self.hint.setText("Номер и ссылка подтверждены. Загружаю сведения карточки КАД…")
+                    self.fetch()
                     return
             self.kad_controller.reject(ticket)
             self.hint.setText("Привязка не выполнена.")
@@ -447,6 +460,9 @@ class CaseDialog(QDialog):
         court_id = self.court.currentData()
         court = self.db.court(court_id) if court_id else None
         uid = K.normalize_uid(self.uid.text())
+        from .kad_search import parse_query
+        if not url and parse_query(self.number.text()) is not None:
+            return self._kad_find()
         if not url and not (uid and court):
             self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд.")
             return
