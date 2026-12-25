@@ -292,6 +292,77 @@ class Staff:
             "FROM payment_orders WHERE firm_id=? ORDER BY created_at DESC LIMIT 50",(row["firm_id"],)).fetchall()]
         return view
 
+
+    def dashboard_summary(self, user, month=None):
+        """Owner-only point-in-time counters, not a financial statement.
+
+        Month is the UTC verified ledger receipt month. The monetary counter
+        includes only exact personal 2000 RUB/30-day credited orders with
+        matching ledger rows and no recorded refund (including partial).
+        Historic payment method is not persisted; fees/tax/net receipts are
+        not represented. Active non-trial entitlement need not be paid.
+        All counters use a single read snapshot and expose no identifiers.
+        """
+        if not user or user["role"] != "owner":
+            raise PermissionError()
+        now = self.now()
+        moment = datetime.fromtimestamp(now, timezone.utc)
+        if month is None:
+            month = moment.strftime("%Y-%m")
+        if not isinstance(month, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+            raise ValueError("Invalid UTC month")
+        try:
+            start = datetime.strptime(month + "-01", "%Y-%m-%d")
+            end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+        except (ValueError, OverflowError):
+            raise ValueError("Invalid UTC month") from None
+        row = self.db.execute("""
+            WITH classified AS (
+                SELECT CASE
+                    WHEN f.status != 'active' THEN 'blocked'
+                    WHEN EXISTS(SELECT 1 FROM payment_review_holds h
+                                WHERE h.firm_id=f.id AND h.resolved_at IS NULL) THEN 'review'
+                    WHEN f.paid_until IS NULL OR strftime('%s',f.paid_until) IS NULL
+                         OR CAST(strftime('%s',f.paid_until) AS INTEGER)<=:now THEN 'expired'
+                    WHEN a.trial_until>:now
+                         AND CAST(strftime('%s',f.paid_until) AS INTEGER)<=a.trial_until THEN 'trial'
+                    ELSE 'active_subscription' END AS state
+                FROM personal_accounts a JOIN firms f ON f.id=a.firm_id
+            ), confirmed AS (
+                SELECT COUNT(*) AS n FROM payments p
+                JOIN payment_orders o ON o.provider=p.provider
+                    AND o.provider_payment_id=p.ext_id AND o.firm_id=p.firm_id
+                JOIN personal_accounts a ON a.firm_id=p.firm_id
+                WHERE p.provider='yookassa' AND o.mode IN ('manual','renew')
+                  AND o.provider_status='succeeded' AND o.currency='RUB'
+                  AND o.amount='2000.00' AND p.amount=o.amount
+                  AND o.period_days=30 AND p.period_days=o.period_days
+                  AND o.refunded_amount='0.00'
+                  AND o.credited_until IS NOT NULL AND p.new_paid_until=o.credited_until
+                  AND strftime('%Y-%m-%d %H:%M:%S',p.received_at)=p.received_at
+                  AND p.received_at>=:start AND p.received_at<:end
+                  AND p.received_at<=:checked
+                  AND NOT EXISTS(SELECT 1 FROM payment_review_holds h
+                                 WHERE h.order_id=o.order_id)
+            )
+            SELECT COUNT(*) AS total_accounts,
+                   COUNT(CASE WHEN state='active_subscription' THEN 1 END) AS active_subscription,
+                   COUNT(CASE WHEN state='trial' THEN 1 END) AS trial,
+                   COUNT(CASE WHEN state='expired' THEN 1 END) AS expired,
+                   COUNT(CASE WHEN state='blocked' THEN 1 END) AS blocked,
+                   COUNT(CASE WHEN state='review' THEN 1 END) AS review,
+                   (SELECT COUNT(*) FROM support_reports r
+                    JOIN personal_accounts a ON a.id=r.account_id
+                    WHERE r.status IN ('new','reviewing')) AS open_reports,
+                   (SELECT n FROM confirmed) AS confirmed_unrefunded_payments
+            FROM classified
+        """, {"now": now, "start": _iso(start), "end": _iso(end),
+               "checked": _iso(moment)}).fetchone()
+        result = dict(row)
+        result["confirmed_unrefunded_rub"] = result["confirmed_unrefunded_payments"] * 2000
+        result.update(month=month, checked_at=now)
+        return result
+
     def payment_events(self,user,before_at,before_seq,limit):
         """Owner-only recent personal payment orders, with stable event-time keyset pagination.
 

@@ -30,8 +30,9 @@ def test_staff_login_keeps_mfa_and_no_private_view(tmp_path):
     assert page.headers["Cache-Control"]=="no-store"
 
 
-def test_owner_without_summary_neutral_and_all_existing_actions(tmp_path):
+def test_owner_without_summary_neutral_and_all_existing_actions(tmp_path,monkeypatch):
     app,c,staff,_,_=setup(tmp_path)
+    monkeypatch.setattr(staff,"dashboard_summary",None,raising=False)
     assert login(c,OWNER).status_code==200
     page=c.get("/staff",base_url=BASE)
     assert page.status_code==200
@@ -104,3 +105,36 @@ def test_staff_static_assets_and_responsive_contract(tmp_path):
     assert "https://" not in css.text and "@import" not in css.text
     assert 'get("summary-apply")?.addEventListener' in js.text
     assert "На странице: " in js.text and "Учётная запись открыта" in js.text
+
+
+def test_integrated_owner_summary_uses_real_ledger_and_support_is_private(tmp_path):
+    """Requires the exact dashboard_summary backend, with no mock aggregates."""
+    from test_staff_dashboard_summary import moment, payment, current_user
+
+    app,c,staff,_,_=setup(tmp_path)
+    app.config["TEST_STAFF_TIME"][0]=moment("2027-02-01 12:00:00")
+    store=app.config["STORE"]
+    firm=staff.db.execute("SELECT firm_id FROM personal_accounts").fetchone()[0]
+    payment(store,firm,"jan-confirmed","2027-01-15 12:00:00")
+    payment(store,firm,"jan-partial-refund","2027-01-16 12:00:00",refund="100.00")
+    payment(store,firm,"feb-confirmed","2027-02-01 00:00:00")
+    payment(store,firm,"jan-other-tariff","2027-01-17 12:00:00",amount="999.00")
+    assert login(c,OWNER).status_code==200
+    actor=current_user(c,staff)
+    summary=staff.dashboard_summary(actor,"2027-01")
+    assert summary["total_accounts"]==1 and summary["open_reports"]==1
+    assert summary["confirmed_unrefunded_payments"]==1
+    assert summary["confirmed_unrefunded_rub"]==2000
+    page=c.get("/staff?month=2027-01",base_url=BASE)
+    assert page.status_code==200
+    soup=dom(page)
+    values=[n.get_text(strip=True) for n in soup.select(".metric-value")]
+    assert values==["1",str(summary["active_subscription"]),str(summary["expired"]),"2 000 ₽","1"]
+    assert soup.find(id="summary-month")["value"]=="2027-01"
+    assert not soup.select(".metric-missing")
+    assert c.get("/staff?month=2027-00",base_url=BASE).status_code==400
+    assert login(c,SUPPORT).status_code==200
+    support=c.get("/staff?month=2027-01",base_url=BASE)
+    assert support.status_code==200
+    assert not dom(support).select(".staff-metrics")
+    assert "2 000 ₽" not in support.text and "jan-confirmed" not in support.text
