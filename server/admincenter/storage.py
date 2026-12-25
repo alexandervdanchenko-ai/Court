@@ -148,16 +148,35 @@ def _new_pay_token(conn):
             return token
 
 
-def _open_connection(path):
-    conn = sqlite3.connect(str(path), timeout=30)
+def _open_connection(path, existing_identity=None):
+    if existing_identity is None:
+        conn = sqlite3.connect(str(path), timeout=30)
+    else:
+        # SQLite mode=rw is mandatory on every production connection: a DB
+        # lost between startup or requests must never be silently recreated.
+        def verify():
+            try:
+                m = path.lstat()
+                if (path.resolve(strict=True) != path or
+                        (m.st_dev, m.st_ino, m.st_nlink) != existing_identity):
+                    raise ValueError()
+            except (OSError, ValueError):
+                raise RuntimeError("PRODUCTION_DATABASE_CHANGED") from None
+        verify()
+        conn = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=30)
+        try:
+            verify()
+        except BaseException:
+            conn.close()
+            raise
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
-def connect(path):
-    conn = _open_connection(path)
+def connect(path, existing_identity=None):
+    conn = _open_connection(path, existing_identity)
     conn.executescript(SCHEMA)
     # Serialize read/check/ALTER across startup workers.
     conn.execute("BEGIN IMMEDIATE")
@@ -221,10 +240,11 @@ class CheckoutPending(ValueError):
 
 
 class Storage:
-    def __init__(self, path):
+    def __init__(self, path, *, existing_identity=None):
         self.path = Path(path).absolute() if str(path) != ":memory:" else Path(path)
+        self._existing_identity = existing_identity
         self._local = threading.local()
-        self._local.conn = connect(self.path)
+        self._local.conn = connect(self.path, existing_identity)
         self._local.pid = os.getpid()
         self._memory_owner = threading.get_ident() if str(path) == ":memory:" else None
 
@@ -239,7 +259,7 @@ class Storage:
             raise RuntimeError("In-memory database is confined to its creating thread/process.")
         if old is not None:
             old.close()
-        self._local.conn = _open_connection(self.path)
+        self._local.conn = _open_connection(self.path, self._existing_identity)
         self._local.pid = os.getpid()
         return self._local.conn
 

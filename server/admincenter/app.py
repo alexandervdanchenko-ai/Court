@@ -289,11 +289,23 @@ def _sanitize(text, limit):
     return t[:limit]
 
 
-def create_app(db_path="admincenter.db", webhook_secret=None, yookassa_fetch=None,
+def create_app(db_path=None, webhook_secret=None, yookassa_fetch=None,
                yookassa_create=None, public_base_url=None, account_mailer=None, account_clock=None):
+    if db_path is None:
+        raise RuntimeError("EXPLICIT_DATABASE_REQUIRED")
     KEYS.validate_startup()
+    identity = None
+    if KEYS.production_mode():
+        if __package__ == "admincenter":
+            from deploy_readiness import existing_database_identity
+        else:
+            from ..deploy_readiness import existing_database_identity
+        identity = existing_database_identity(db_path)
+        if identity is None:
+            raise RuntimeError("PRODUCTION_DATABASE_NOT_READY")
     app = Flask(__name__)
-    app.config["STORE"] = Storage(db_path)
+    app.config["STORE"] = (Storage(db_path) if identity is None else
+                           Storage(db_path, existing_identity=identity))
     app.config["WEBHOOK_SECRET"] = (webhook_secret if webhook_secret is not None
                                     else os.environ.get("WEBHOOK_SECRET", "")).encode("utf-8")
     app.config["YOOKASSA_FETCH"] = (yookassa_fetch if yookassa_fetch is not None

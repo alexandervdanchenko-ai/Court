@@ -47,6 +47,10 @@ class LocalReadinessTests(unittest.TestCase):
         def no_external(*args, **kwargs):
             raise AssertionError("Synthetic readiness must not call a payment provider")
 
+        # Explicit offline bootstrap, then production opens existing schema.
+        with patch.dict(os.environ, {"COURTMON_LICENSE_MODE": "development"}):
+            bootstrap = create_app(self.db, public_base_url="https://license.synthetic-courtmonitor.ru")
+            bootstrap.config["STORE"].close_current()
         self.app = create_app(self.db, webhook_secret="", yookassa_fetch=no_external,
                               yookassa_create=no_external,
                               public_base_url="https://license.synthetic-courtmonitor.ru")

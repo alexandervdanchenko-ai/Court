@@ -316,73 +316,18 @@ python tools/packaging/generate_build_config.py --commercial \
 
 ## Развёртывание на VPS в России (когда сервер появится)
 
-Сервис разворачивается за gunicorn и nginx с TLS. Импорт `run:app` по умолчанию использует production: обязательный явно заданный закрытый ключ Ed25519, запрет dev-ключа, права файла не шире 0600. Ошибка ключа останавливает запуск; fallback на известный dev-ключ запрещён. `python run.py` допускается только для локальной разработки. Для прямого вызова factory `create_app` в production обязательно задайте `COURTMON_LICENSE_MODE=production`.
+Only the reviewed licensing-only pilot entrypoint `run:app` is supported.
+See `deploy/courtlic-pilot.service.example`, `deploy_preflight.py`, and
+`deploy_readiness.py`. The latter runs both from ExecStartPre and on WSGI
+import, requiring the fixed private DB/key paths, unprivileged courtlic
+account, explicit HTTPS origin and pinned public key. An absent, empty, wrong
+or replaced DB is a stop, never an automatic new entitlement store. Bootstrap
+and restore are separate offline approved operations; never enable a new
+service based on this example alone. Payments, SMTP and staff remain disabled
+in this pilot. The injected environment is validated without reading the
+root-owned env file. Direct factory calls are internal and require an
+explicit DB path; production additionally requires initialized existing DB.
 
-1. Подготовка:
-
-```
-adduser --system --group courtlic
-mkdir -p /opt/courtlic && cd /opt/courtlic
-python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-# скопировать сюда папки admincenter/, keys/ (с боевым закрытым ключом), run.py, admin_tool.py
-openssl genpkey -algorithm ed25519 -out keys/ed25519_private.pem && chmod 600 keys/ed25519_private.pem
-```
-
-2. systemd - `/etc/systemd/system/courtlic.service`:
-
-```
-[Unit]
-Description=CourtMonitor license admin center
-After=network.target
-
-[Service]
-User=courtlic
-Group=courtlic
-WorkingDirectory=/opt/courtlic
-Environment=ADMINCENTER_DB=/opt/courtlic/admincenter.db
-Environment=WEBHOOK_SECRET=<общий секрет с платёжным сервисом>
-Environment=YOOKASSA_SHOP_ID=<идентификатор магазина ЮKassa>
-Environment=YOOKASSA_SECRET_KEY=<секретный ключ API ЮKassa>
-Environment=PUBLIC_BASE_URL=https://license.example.ru
-Environment=COURTMON_LICENSE_MODE=production
-Environment=LICENSE_PRIVATE_KEY=/opt/courtlic/keys/ed25519_private.pem
-ExecStart=/opt/courtlic/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 run:app
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```
-systemctl daemon-reload && systemctl enable --now courtlic
-```
-
-3. nginx с TLS (сертификат - certbot/Let's Encrypt или российский УЦ) - `/etc/nginx/sites-available/courtlic`:
-
-```
-server {
-    listen 443 ssl;
-    server_name license.example.ru;
-    ssl_certificate     /etc/letsencrypt/live/license.example.ru/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/license.example.ru/privkey.pem;
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-server {
-    listen 80;
-    server_name license.example.ru;
-    return 301 https://$host$request_uri;
-}
-```
-
-```
-ln -s /etc/nginx/sites-available/courtlic /etc/nginx/sites-enabled/
-nginx -t && systemctl reload nginx
-```
 
 4. В клиенте задать адрес сервера (настройка `license_server`, напр. `https://license.example.ru`) и включить
    лицензирование (`license_enabled = 1`) - только после того, как сервер развёрнут и проверен.

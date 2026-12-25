@@ -2,7 +2,7 @@
 
 Для разработки: python run.py (встроенный сервер Flask на 127.0.0.1:8000).
 Для боя: не использовать этот запуск напрямую - поднимать через gunicorn за nginx с TLS (см. README.md),
-точка входа для gunicorn: admincenter:create_app() через фабрику wsgi ниже.
+точка входа для gunicorn: run:app через фабрику wsgi ниже.
 """
 import os
 
@@ -21,6 +21,17 @@ if __name__ == "__main__":
             raise ValueError()
     except (TypeError, ValueError):
         raise SystemExit("Некорректный порт локального сервера.") from None
+
+# WSGI is the only supported deployment entrypoint. Recheck the same
+# admission inside the importing process, even if systemd ExecStartPre
+# previously succeeded or Gunicorn was started manually.
+if __name__ != "__main__":
+    if __package__:
+        from .deploy_readiness import pilot_is_ready
+    else:
+        from deploy_readiness import pilot_is_ready
+    if not pilot_is_ready():
+        raise RuntimeError("WSGI_PILOT_NOT_READY")
 
 from admincenter import create_app
 from admincenter.mailer import mailer_from_env

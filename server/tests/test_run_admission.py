@@ -63,10 +63,12 @@ def test_wsgi_factory_contract_unchanged_without_local_listener():
     app = Mock()
     mail = Mock()
     with patch.dict(os.environ, {"ADMINCENTER_DB":"synthetic-not-opened.sqlite"}, clear=True), \
+            patch("deploy_readiness.pilot_is_ready", return_value=True) as ready, \
             patch("admincenter.create_app", return_value=app) as factory, \
             patch("admincenter.mailer.mailer_from_env", return_value=mail):
         result = runpy.run_path(str(RUN), run_name="synthetic_wsgi")
         assert os.environ["COURTMON_LICENSE_MODE"] == "production"
+        ready.assert_called_once_with()
         factory.assert_called_once_with("synthetic-not-opened.sqlite", account_mailer=mail)
         assert result["app"] is app
         app.run.assert_not_called()
