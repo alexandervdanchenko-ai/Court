@@ -1,6 +1,7 @@
 """Проверка дел, окно капчи, поиск дел по фамилии или наименованию, просмотр движения дела."""
 from dataclasses import replace
 from threading import Event
+from weakref import ref
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QPixmap
@@ -76,8 +77,29 @@ def run_search(parent, session, court, kart, **criteria):
 
 
 class _KadResult(QObject):
-    # The worker must never retain or signal a possibly deleted widget.
+    # The worker retains only this relay, never the owner widget. The marker
+    # remains until result delivery even if the cancelled dialog is destroyed.
     ready = Signal(object, str)
+
+    def __init__(self, owner):
+        super().__init__(QApplication.instance())
+        self._owner_ref = ref(owner)
+
+    @Slot(object, str)
+    def _release_owner(self, *_):
+        try:
+            owner = self._owner_ref()
+            if owner is not None and getattr(owner, "_kad_read_inflight", None) is self:
+                owner._kad_read_inflight = None
+        except RuntimeError:
+            # A destroyed Qt wrapper cannot be revived by completion.
+            pass
+        finally:
+            self.deleteLater()
+
+
+def _kad_read_pending(owner):
+    return getattr(owner, "_kad_read_inflight", None) is not None
 
 
 class _KadRead(QDialog):
@@ -118,15 +140,17 @@ class _KadRead(QDialog):
 def _start_kad_read(parent, db, case, callback):
     from . import kad, kad_navigation as KN, ui_jobs
     from .gas import port_of
-    if not _kad_allowed(db) or any(d.isVisible() for d in parent.findChildren(_KadRead)):
+    if (not _kad_allowed(db) or _kad_read_pending(parent)
+            or any(d.isVisible() for d in parent.findChildren(_KadRead))):
         return
     port = port_of(db)
     snapshot = {k: case[k] for k in ("number", "url")}
     dialog = _KadRead(parent, callback)
     cancel = dialog.cancel
-    relay = _KadResult(QApplication.instance())
+    relay = _KadResult(parent)
+    parent._kad_read_inflight = relay
     relay.ready.connect(dialog._deliver, Qt.QueuedConnection)
-    relay.ready.connect(relay.deleteLater, Qt.QueuedConnection)
+    relay.ready.connect(relay._release_owner, Qt.QueuedConnection)
 
     def search(ticket):
         result = KN.run_owned_search(replace(ticket, cancel=cancel))
@@ -155,8 +179,8 @@ def _start_kad_read(parent, db, case, callback):
         else:
             emit(result, "")
 
-    dialog.open()
     try:
+        dialog.open()
         ui_jobs.start(work, paid=True, denied=emit, name="КАД: чтение карточки")
     except Exception:
         emit(None, "Не удалось запустить чтение КАД.")
@@ -176,12 +200,18 @@ def _find_kad_card(parent, db, case_id, case, on_bound):
 
 
 def _bind_kad_card(parent, db, case_id, case, match):
+    def unchanged():
+        current = db.case(case_id)
+        return current is not None and all(current[k] == case[k] for k in ("number", "url", "court_id", "category"))
+
+    if not unchanged():
+        QMessageBox.information(parent, "КАД", "Реквизиты дела изменились. Повторите поиск.")
+        return False
     if QMessageBox.question(parent, "Карточка найдена в КАД",
                             f"Номер: {match.number}\n{match.url}\n\nПривязать эту карточку к делу?",
                             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
         return False
-    current = db.case(case_id)
-    if current is None or any(current[k] != case[k] for k in ("number", "url", "court_id", "category")):
+    if not unchanged():
         QMessageBox.information(parent, "КАД", "Реквизиты дела изменились. Повторите поиск.")
         return False
     try:
@@ -431,6 +461,9 @@ class SearchDialog(QDialog):
         self.rows = []
 
     def search(self):
+        if _kad_read_pending(self):
+            self.status.setText("Предыдущее чтение КАД ещё завершается.")
+            return
         q = self.query.text().strip()
         if len(q) < 3:
             QMessageBox.information(self, "Поиск", "Введите не менее трёх символов."); return

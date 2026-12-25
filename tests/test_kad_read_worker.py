@@ -141,6 +141,55 @@ def test_no_late_binding(lab, reason):
     assert not any(d.isVisible() for d in lab.parent.findChildren(UI._KadRead))
 
 
+def test_cancel_then_restart_waits_for_drain(lab):
+    UI.find_card_interactive(lab.parent, lab.db, 4)
+    assert lab.started.wait(2) and ui_jobs.busy()
+    lab.parent.findChild(UI._KadRead).reject()
+    lab.app.processEvents()
+    assert UI._kad_read_pending(lab.parent)
+    UI.find_card_interactive(lab.parent, lab.db, 4)
+    assert len(lab.calls) == 1 and not any(d.isVisible() for d in lab.parent.findChildren(UI._KadRead))
+    lab.stop.set()
+    drain(lab.app)
+    assert not UI._kad_read_pending(lab.parent) and not lab.writes
+    lab.stop.clear()
+    lab.started.clear()
+    UI.find_card_interactive(lab.parent, lab.db, 4)
+    assert lab.started.wait(2) and len(lab.calls) == 2
+    lab.stop.set()
+    drain(lab.app)
+    assert not UI._kad_read_pending(lab.parent)
+    assert lab.writes == [(4, dict(number=NUMBER, url=URL))]
+
+
+def test_start_failure_releases_marker(lab, monkeypatch):
+    original = ui_jobs.start
+    def fail(*args, **kwargs):
+        raise RuntimeError("fixture start failed")
+    monkeypatch.setattr(ui_jobs, "start", fail)
+    UI.find_card_interactive(lab.parent, lab.db, 4)
+    assert UI._kad_read_pending(lab.parent)
+    lab.app.processEvents()
+    assert not UI._kad_read_pending(lab.parent) and not lab.calls and not lab.writes
+    monkeypatch.setattr(ui_jobs, "start", original)
+    UI.find_card_interactive(lab.parent, lab.db, 4)
+    assert lab.started.wait(2)
+    lab.stop.set()
+    drain(lab.app)
+    assert not UI._kad_read_pending(lab.parent) and len(lab.writes) == 1
+
+
+def test_stale_case_never_opens_confirmation(lab, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: prompts.append(a) or QMessageBox.Yes)
+    UI.find_card_interactive(lab.parent, lab.db, 4)
+    assert lab.started.wait(2)
+    lab.row["number"] = "changed"
+    lab.stop.set()
+    drain(lab.app)
+    assert not prompts and not lab.writes and not UI._kad_read_pending(lab.parent)
+
+
 def test_instances_on_gui(lab, monkeypatch):
     shown = []
     monkeypatch.setattr(UI, "_display_kad_instances",
