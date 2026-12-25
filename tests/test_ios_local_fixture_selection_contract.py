@@ -78,7 +78,7 @@ class LocalFixtureSelection(unittest.TestCase):
             self.assertNotIn('LocalRegistryState',source)
             self.assertNotIn('PublicManualMonitor',source)
         reader=(CORE/'PersonalReader.swift').read_text()
-        self.assertIn('case today, nextSevenDays, thisMonth, upcoming',reader)
+        self.assertIn('case today, calendarWeek, nextSevenDays, thisMonth, upcoming',reader)
         self.assertIn('url.path="/api/sync/snapshot"',reader)
         self.assertIn('PersonalReaderPair',reader)
         self.assertIn('enum SharedLinkPageReceiver', (CORE/'SharedLinkPageReceiver.swift').read_text())

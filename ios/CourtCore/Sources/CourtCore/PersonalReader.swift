@@ -140,7 +140,17 @@ public struct PersonalHearingDate {
 /// A read-only local agenda over the four-field snapshot. No court calls,
 /// stored tasks or additional refresh schedules are introduced here.
 public enum PersonalAgendaPeriod: String, CaseIterable, Hashable {
-    case today, nextSevenDays, thisMonth, upcoming
+    case today, calendarWeek, nextSevenDays, thisMonth, upcoming
+}
+/// Half-open civil date range [start,end), not known court time instants.
+public struct PersonalAgendaWindow: Equatable {
+    public let start:Date
+    public let end:Date
+    public var title:String {
+        let last=PersonalAgenda.calendar.date(byAdding:.day,value:-1,to:end) ?? start
+        let firstText=PersonalAgenda.dateText(start)
+        return last==start ? firstText : firstText+" – "+PersonalAgenda.dateText(last)
+    }
 }
 public struct PersonalAgendaDay {
     public let day:Date
@@ -212,24 +222,73 @@ public struct PersonalAgenda {
         return dated.map { $0.record } + undated.map { $0.record }
     }
 
+    /// A selected civil day, Monday-based week or calendar month.
+    /// Rolling 7 days and upcoming remain relative to now, not a movable anchor.
+    public static func window(period:PersonalAgendaPeriod,anchor:Date) -> PersonalAgendaWindow? {
+        let calendar=Self.calendar
+        // The parser supports this bounded Gregorian year range. Do not
+        // normalize a navigation anchor into a different era, or create
+        // an unbounded interval from a failed calendar operation.
+        guard anchor.timeIntervalSinceReferenceDate.isFinite,
+              abs(anchor.timeIntervalSinceReferenceDate)<320_000_000_000 else { return nil }
+        let parts=calendar.dateComponents([.era,.year],from:anchor)
+        guard parts.era==1,let year=parts.year,(1...9999).contains(year) else { return nil }
+        let day=calendar.startOfDay(for:anchor)
+        let start:Date
+        let end:Date?
+        switch period {
+        case .today:
+            start=day
+            end=calendar.date(byAdding:.day,value:1,to:day)
+        case .calendarWeek:
+            // Gregorian weekday: Sunday=1, Monday=2. No locale-dependent week.
+            let sinceMonday=(calendar.component(.weekday,from:day)+5)%7
+            guard let monday=calendar.date(byAdding:.day,value:-sinceMonday,to:day) else { return nil }
+            start=monday
+            end=calendar.date(byAdding:.day,value:7,to:monday)
+        case .thisMonth:
+            guard let month=calendar.dateInterval(of:.month,for:day) else { return nil }
+            start=month.start
+            end=month.end
+        case .nextSevenDays,.upcoming:
+            return nil
+        }
+        guard let end=end,start<end,let last=calendar.date(byAdding:.day,value:-1,to:end) else { return nil }
+        for boundary in [start,last] {
+            let b=calendar.dateComponents([.era,.year],from:boundary)
+            guard b.era==1,let y=b.year,(1...9999).contains(y) else { return nil }
+        }
+        return PersonalAgendaWindow(start:start,end:end)
+    }
+
+    /// Move to the adjacent selected period, not an arbitrary number of
+    /// seconds or changing the date within a shorter month.
+    public static func adjacentAnchor(period:PersonalAgendaPeriod,anchor:Date,direction:Int) -> Date? {
+        guard direction == -1 || direction == 1,
+              let range=window(period:period,anchor:anchor) else { return nil }
+        let calendar=Self.calendar
+        // Start (next) or the day just before start (previous) is inside
+        // the adjacent period. For a month this avoids Jan 31 -> Feb overflow.
+        let candidate:Date?=direction==1 ? range.end : calendar.date(byAdding:.day,value:-1,to:range.start)
+        guard let candidate=candidate,let next=window(period:period,anchor:candidate) else { return nil }
+        return next.start
+    }
+
     public static func build(cases:[PersonalReaderCase],period:PersonalAgendaPeriod,
-                             now:Date=Date()) -> PersonalAgenda {
+                             now:Date=Date(),anchor:Date?=nil) -> PersonalAgenda {
         let calendar=Self.calendar
         let today=calendar.startOfDay(for:now)
         var start=today
         let end:Date?
         switch period {
-        case .today: end=calendar.date(byAdding:.day,value:1,to:today)
-        case .nextSevenDays: end=calendar.date(byAdding:.day,value:7,to:today)
-        case .thisMonth:
-            // Current calendar month, not a rolling 30-day window. Past
-            // dates remain snapshot facts (not proof a hearing occurred).
-            if let month=calendar.dateInterval(of:.month,for:today) {
-                start=month.start
-                end=month.end
+        case .today,.calendarWeek,.thisMonth:
+            if let range=window(period:period,anchor:anchor ?? today) {
+                start=range.start
+                end=range.end
             } else {
-                end=today // no fabricated month boundary
+                end=today // no fabricated boundary or unbounded fallback
             }
+        case .nextSevenDays: end=calendar.date(byAdding:.day,value:7,to:today) ?? today
         case .upcoming: end=nil
         }
         var entries=[Entry]()

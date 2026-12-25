@@ -45,6 +45,7 @@ struct PersonalCaseList: View {
     let hearingsOnly:Bool
     @State private var query=""
     @State private var period:PersonalAgendaPeriod = .upcoming
+    @State private var anchor:Date?=nil
     @Environment(\.scenePhase) private var phase
 
     private var matching:[PersonalReaderCase] {
@@ -56,9 +57,10 @@ struct PersonalCaseList: View {
 
     private func periodTitle(_ value:PersonalAgendaPeriod) -> String {
         switch value {
-        case .today: return "Сегодня (МСК)"
+        case .today: return "День (МСК)"
+        case .calendarWeek: return "Неделя (пн–вс, МСК)"
         case .nextSevenDays: return "7 дней (МСК)"
-        case .thisMonth: return "Этот месяц (МСК)"
+        case .thisMonth: return "Месяц (МСК)"
         case .upcoming: return "Все будущие"
         }
     }
@@ -100,7 +102,9 @@ struct PersonalCaseList: View {
 
     @ViewBuilder
     private func agenda(_ cases:[PersonalReaderCase]) -> some View {
-        let result=PersonalAgenda.build(cases:cases,period:period)
+        let now=Date()
+        let selected=anchor ?? now
+        let result=PersonalAgenda.build(cases:cases,period:period,now:now,anchor:anchor)
         HStack {
             Text("Период").foregroundStyle(CourtDesign.text)
             Spacer()
@@ -110,7 +114,27 @@ struct PersonalCaseList: View {
                 }
             }
             .pickerStyle(.menu)
+            .onChange(of:period) { _ in anchor=nil }
         }.padding(16).background(CourtDesign.surface)
+        if let range=PersonalAgenda.window(period:period,anchor:selected) {
+            let previous=PersonalAgenda.adjacentAnchor(period:period,anchor:selected,direction:-1)
+            let next=PersonalAgenda.adjacentAnchor(period:period,anchor:selected,direction:1)
+            VStack(spacing:8) {
+                Text(range.title).font(.headline).foregroundStyle(CourtDesign.text)
+                    .accessibilityLabel(Text("Выбранный период: "+range.title))
+                HStack {
+                    Button { if let previous=previous { anchor=previous } } label: {
+                        Image(systemName:"chevron.left").frame(minWidth:44,minHeight:44)
+                    }.disabled(previous==nil).accessibilityLabel("Предыдущий период")
+                    Spacer()
+                    Button("Сегодня") { anchor=nil }
+                    Spacer()
+                    Button { if let next=next { anchor=next } } label: {
+                        Image(systemName:"chevron.right").frame(minWidth:44,minHeight:44)
+                    }.disabled(next==nil).accessibilityLabel("Следующий период")
+                }
+            }.padding(.horizontal,16).padding(.bottom,8).background(CourtDesign.surface)
+        }
         CourtSectionHeading(title:"Назначения в снимке",detail:String(result.count))
         Text("Периоды считаются по дате Москвы. Время по данным суда; часовой пояс не указан.")
             .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)
@@ -178,8 +202,8 @@ struct PersonalCaseList: View {
             }.background(CourtDesign.canvas)
                 .navigationTitle(hearingsOnly ? "Заседания" : "Дела")
                 .searchable(text:$query,prompt:"Номер дела или суд")
-                .onChange(of:phase) { value in if value != .active { query="" } }
-                .onChange(of:reader.paired) { value in if !value { query="" } }
+                .onChange(of:phase) { value in if value != .active { query=""; anchor=nil } }
+                .onChange(of:reader.paired) { value in if !value { query=""; anchor=nil } }
                 .refreshable { await reader.refreshAndWait() }
                 .toolbar { Button { reader.refresh() } label: { Label("Обновить",systemImage:"arrow.clockwise") } }
         }
