@@ -1,0 +1,21 @@
+{
+  "status": "source-only; local HTTP/static acceptance passed; browser render pending",
+  "web_root": "web",
+  "files": {
+    "assets/courtmonitor.png": {
+      "bytes": 16191,
+      "sha256": "ddd21e17e36b6445e526c3077b8bf659b96c002eb951da0cd8b33a62f8b4d5f7",
+      "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
+    },
+    "index.html": {
+      "bytes": 15268,
+      "sha256": "9e43e97ab2e234286b3108360476de53e151264fa4ffe2b0ece8c3c018b8ae3f",
+      "git_blob": "b8c39155b94a95bfbf8e408819bdc57bb0ccaf13"
+    },
+    "styles.css": {
+      "bytes": 14654,
+      "sha256": "abcc91e393b7a7654347b4a273402efe89770ba7f608cd27b01eafda950e5b68",
+      "git_blob": "11deb47c9aec730b802043ad969b5be1e3ae9c40"
+    }
+  }
+}
