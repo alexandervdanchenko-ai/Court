@@ -64,4 +64,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core.ktx)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    // Test APK only: exact public interoperability fixture acceptance.
+    androidTestImplementation(libs.kotlinx.serialization.json)
+    androidTestImplementation(libs.bouncycastle)
 }
