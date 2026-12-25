@@ -6,6 +6,8 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QWidget, QScrollArea, QFrame, QFormLayout, QStatusBar,
 )
 
+from .courts_seed import court_groups
+
 
 class FlowLayout(QLayout):
     """Строка элементов, переносящаяся на следующую строку, если не помещается по ширине окна
@@ -164,7 +166,7 @@ def wrap_rows(root, min_width=460):
             wd.layout().invalidate()
             wd.layout().activate()
 
-PLATFORM_TITLE = {"mos-gorsud": "mos-gorsud.ru", "sudrf": "sudrf.ru"}
+PLATFORM_TITLE = {"mos-gorsud": "mos-gorsud.ru", "sudrf": "sudrf.ru", "kad": "kad.arbitr.ru"}
 
 
 class _InfoScroll(QScrollArea):
@@ -240,25 +242,6 @@ def fit_to_screen(w, width=1100, height=720, frac_w=0.92, frac_h=0.88):
     w.move(g.x() + max(0, (g.width() - w.width()) // 2), g.y() + max(0, (g.height() - w.height()) // 2))
 
 
-def court_groups(courts):
-    """Группы судов: кассационные, суды субъектов (апелляция), затем районные/городские по регионам."""
-    groups = [("Высшие суды", [c for c in courts if c["level"] in ("supreme", "constitutional")]),
-              ("Кассационные суды общей юрисдикции", sorted([c for c in courts if c["level"] == "cassation"],
-                                                         key=lambda c: c["url"] or c["name"])),
-              ("Суды субъектов РФ (апелляционная инстанция)", [c for c in courts if c["level"] == "regional"])]
-    regions = []
-    for c in courts:
-        if c["level"] == "district" and c["region"] not in regions:
-            regions.append(c["region"])
-    order = {"г. Москва": 0, "Московская область": 1}
-    for reg in sorted(regions, key=lambda r: (order.get(r, 2), r or "")):
-        title = {"г. Москва": "г. Москва — районные суды",
-                 "Московская область": "Московская область — городские и районные суды"}.get(reg, f"{reg or 'Прочие'} — суды")
-        groups.append((title, sorted([c for c in courts if c["level"] == "district" and c["region"] == reg],
-                                     key=lambda c: c["name"])))
-    return [(t, cs) for t, cs in groups if cs]
-
-
 class CourtTree(QTreeWidget):
     """Перечень судов по группам с галочками (у группы — «выбрать все в группе»).
     mode="select" — выбор судов для поиска; mode="edit" — справочник (галочки и правка сохраняются в базе)."""
@@ -284,7 +267,7 @@ class CourtTree(QTreeWidget):
             f = g.font(0); f.setBold(True); g.setFont(0, f)
             for c in courts:
                 ok = self.available(c)
-                label = c["name"] + ("" if ok or self.mode == "edit" else "  — недоступен для поиска (нет адреса сайта или сайт не sudrf.ru)")
+                label = c["name"] + ("" if ok or self.mode == "edit" else "  — недоступен для поиска")
                 vals = [label, PLATFORM_TITLE.get(c["platform"], c["platform"] or ""), c["url"] or ""] if self.mode == "edit" else [label]
                 it = QTreeWidgetItem(g, vals)
                 it.setData(0, Qt.UserRole, c["id"])
@@ -295,7 +278,7 @@ class CourtTree(QTreeWidget):
                     flags |= Qt.ItemIsEditable
                 it.setFlags(flags)
                 it.setCheckState(0, Qt.Checked if (c["enabled"] and ok) else Qt.Unchecked)
-            g.setExpanded(title.startswith(("Кассац", "Суды субъектов")))
+            g.setExpanded(title.startswith(("Кассац", "Суды субъектов", "Арбитражные суды")))
         self._loading = False
 
     def court_items(self):

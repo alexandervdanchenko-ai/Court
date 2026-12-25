@@ -5,6 +5,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const code = fs.readFileSync(path.join(__dirname,"../admincenter/static/account_cabinet.js"),"utf8");
+const template = fs.readFileSync(path.join(__dirname,"../admincenter/account_pages.py"),"utf8");
+assert.doesNotMatch(template,/id="save-method"|Включить автопродление|href="#section-auto"/);
+assert.match(template,/id="previous-renewal" hidden/);
+assert.match(template,/без сохранения способа оплаты и автоматических списаний/);
 const QID="12345678-1234-4234-8234-123456789abc", OID="11111111-1111-4111-8111-111111111111";
 const effective="2027-01-15T00:00:00Z";
 const base={email:"fixture@example.invalid",active:true,payment_review:false,
@@ -21,12 +25,12 @@ function historical() {
  return {order_id:QID,mode:"manual",state:"pending",amount:"2000.00",currency:"RUB",period_days:30,
    created_at:"2027-01-01",local_confirmation:reference("historical-order",QID,"2000.00")};
 }
-function harness({profile={...base},orders=[],confirm=true,issue={...quote},failFirst=false,wrongRef=false,loseAfterCommit=false,actual=null}={}) {
+function harness({profile={...base},orders=[],confirm=true,issue={...quote},failFirst=false,wrongRef=false,loseAfterCommit=false,actual=null,manualFixture=false}={}) {
  const elements=new Map(),posts=[],confirms=[],locations=[];
  function make(){return {textContent:"",disabled:false,checked:false,dataset:{},handlers:{},children:[],
    addEventListener(name,fn){this.handlers[name]=fn;},replaceChildren(){this.children=[];},
    append(row){this.children.push(row);},querySelector(){return make();}};}
- function get(id){if(!elements.has(id))elements.set(id,make());return elements.get(id);}
+ function get(id){if(id==="save-method")return null;if(!elements.has(id))elements.set(id,make());return elements.get(id);}
  function ok(data){return {ok:true,json:async()=>data};}
  let failures=failFirst?1:0, lost=loseAfterCommit?1:0;
  const ctx={document:{getElementById:get,querySelector:()=>({content:"synthetic-csrf"}),createElement:make},
@@ -49,6 +53,14 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
      if(lost-->0)throw new Error("synthetic transport loss after canonical commit");
      return ok({state:"synthetic-order",can_pay:false,amount:"2500.37",currency:"RUB",period_days:30,local_confirmation:ref});
     }
+    if(manualFixture && url.endsWith("/autorenew")) {
+     assert.deepEqual(body,{enabled:false});profile={...profile,auto_renew:false};
+     if(Object.hasOwn(profile,"legacy_auto_renew_consent"))profile.legacy_auto_renew_consent=false;
+     return ok({});
+    }
+    if(manualFixture && url.endsWith("/checkout")) {
+     assert.deepEqual(body,{order_id:OID,save_payment_method:false});return ok({state:"canceled"});
+    }
     throw new Error("canonical payment POST prohibited");
    }
    const responses={"/api/account/me":profile,"/api/account/orders":{orders},"/api/account/support/reports":{reports:[]}};
@@ -69,7 +81,7 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  assert.match(h.confirms[0],/2500\.37 ₽ \/ 30 дней.*версия 2.*2027-01-15T00:00:00Z.*UTC/);
  assert.equal(h.get("pay").disabled,false);assert.match(h.get("payment-note").textContent,/Реальная оплата и QR недоступны/);
  assert.match(h.get("trial").textContent,/7 дней бесплатно, без карты и автосписаний/);
- assert.equal(h.get("save-method").disabled,true);assert.equal(h.get("renew").hidden,true);
+ assert.equal(h.get("previous-renewal").hidden,true);assert.equal(h.get("renew").hidden,true);
  assert.match(h.get("orders").children[0].textContent,/Тестовый заказ \(без оплаты\)/);
  assert.deepEqual(h.locations,["/account/tariff-preview/order/"+OID]);
 
@@ -121,6 +133,39 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  await h.get("reconcile").handlers.click();assert.equal(h.get("status").textContent,"Активна");
  assert.equal(h.posts.length,0);assert.deepEqual(h.locations,[]);
  console.log("12 synthetic browser cabinet scenarios passed");
+ // Non-fixture screen shape is simulated, never a bank or actual route.
+ const manual={...base,fixture_checkout_mode:false,new_checkout_available:true,saved_payment_method:true,tariff_preview:null};
+ h=harness({profile:manual,manualFixture:true});await h.settle();
+ assert.equal(h.get("save-method"),null);assert.equal(h.get("previous-renewal").hidden,true);
+ assert.equal(h.get("renew").disabled,true);await h.get("renew").handlers.click();assert.equal(h.posts.length,0);
+ await h.get("pay").handlers.click();assert.deepEqual(h.posts.map(x=>x.body),[{order_id:OID,save_payment_method:false}]);
+ assert.deepEqual(h.locations,[]);assert.equal(h.confirms.length,0);
+ h=harness({profile:{...manual,auto_renew:true},manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,false);assert.equal(h.get("renew").disabled,false);assert.equal(h.get("pay").disabled,true);
+ await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ await h.get("renew").handlers.click();assert.deepEqual(h.posts.map(x=>x.body),[{enabled:false}]);
+ assert.equal(h.get("previous-renewal").hidden,true);assert.match(h.get("message").textContent,/согласие отключено/);
+ h=harness({profile:manual,orders:[{...historical(),save_payment_method:true}],manualFixture:true});await h.settle();
+ assert.equal(h.get("pay").disabled,true);assert.match(h.get("payment-note").textContent,/2000\.00.*не повторяйте заказ/);
+ await h.get("pay").handlers.click();assert.equal(h.posts.length,0);assert.deepEqual(h.locations,[]);
+ h=harness({profile:{...manual,new_checkout_available:false},manualFixture:true});await h.settle();
+ assert.equal(h.get("pay").disabled,true);await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ h=harness({profile:{...manual,auto_renew:true},manualFixture:true});await h.settle();
+ h.update({...manual,auto_renew:false},[]);await h.get("renew").handlers.click();assert.equal(h.posts.length,0);
+ assert.equal(h.get("previous-renewal").hidden,true);
+ console.log("5 manual-renewal DOM regression scenarios passed");
+ const explicitPolicy={...manual,auto_renew:false,auto_renew_allowed:false,next_charge_at:null,legacy_auto_renew_consent:true};
+ h=harness({profile:explicitPolicy,manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,false);assert.equal(h.get("renew").disabled,false);
+ assert.equal(h.get("pay").disabled,true);await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ await h.get("renew").handlers.click();assert.deepEqual(h.posts.map(x=>x.body),[{enabled:false}]);
+ assert.equal(h.get("previous-renewal").hidden,true);assert.match(h.get("message").textContent,/согласие отключено/);
+ h=harness({profile:{...explicitPolicy,legacy_auto_renew_consent:false},manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,true);await h.get("renew").handlers.click();assert.equal(h.posts.length,0);
+ h=harness({profile:{...explicitPolicy,auto_renew:true,legacy_auto_renew_consent:false},manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,false);assert.equal(h.get("renew").hidden,true);assert.equal(h.get("pay").disabled,true);
+ await h.get("renew").handlers.click();await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ console.log("3 explicit historical-consent marker scenarios passed");
  if(process.argv.includes("--api-fixture")){
    // Exact JSON responses from actual Flask test client and SQLite (not
    // hand-authored response shapes); no HTTP socket or provider transport.

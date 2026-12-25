@@ -9,6 +9,16 @@ from PySide6.QtWidgets import (QWidget,
 
 from . import kartoteki as K
 from . import monitor, sudrf
+from .constants import ARB_CATEGORY
+from .courts_seed import search_court_available
+from . import license as LIC, maintenance
+
+
+def _kad_allowed(db):
+    try:
+        return not LIC.COMMERCIAL_BUILD or (LIC.background_allowed(db) and not maintenance.pending(db))
+    except Exception:
+        return False
 
 
 # ---------- капча ----------
@@ -62,10 +72,49 @@ def run_search(parent, session, court, kart, **criteria):
     return None
 
 
+def _find_kad_card(parent, db, case_id, case):
+    from . import kad, kad_navigation as KN
+    from .gas import port_of
+    session = sudrf.Session()
+    session.browser_port = port_of(db)
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        with LIC.paid_operation(db):
+            match, card = KN.read_case(session, case, session.browser_port)
+    except LIC.LicenseDenied:
+        return False
+    except kad.KadError as ex:
+        QMessageBox.warning(parent, "КАД", str(ex))
+        return False
+    finally:
+        QApplication.restoreOverrideCursor()
+    if not _kad_allowed(db):
+        return False
+    if QMessageBox.question(parent, "Карточка найдена в КАД",
+                            f"Номер: {match.number}\n{match.url}\n\nПривязать эту карточку к делу?",
+                            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        return False
+    current = db.case(case_id)
+    if current is None or any(current[k] != case[k] for k in ("number", "url", "court_id", "category")):
+        QMessageBox.information(parent, "КАД", "Реквизиты дела изменились. Повторите поиск.")
+        return False
+    try:
+        with LIC.paid_operation(db):
+            if not _kad_allowed(db):
+                return False
+            db.update_case_fields(case_id, number=match.number, url=match.url)
+    except LIC.LicenseDenied:
+        return False
+    return True
+
+
 def find_card_interactive(parent, db, case_id):
     """Разовый поиск карточки дела по номеру или УИД через форму поиска (с капчей)."""
     c = db.case(case_id)
     court = db.court(c["court_id"]) if c["court_id"] else None
+    from . import kad_navigation as KN
+    if KN.is_kad_case(c, court):
+        return _find_kad_card(parent, db, case_id, c)
     if not court or not court["url"]:
         QMessageBox.information(parent, "Нет адреса сайта",
                                 f"Для суда «{c['court_name']}» не указан адрес сайта. Укажите его на вкладке «Суды» "
@@ -146,6 +195,46 @@ def find_card_interactive(parent, db, case_id):
     return True
 
 
+def show_kad_instances(parent, db, case):
+    """Show explicit KAD proceedings in the existing case, not duplicate rows."""
+    from . import kad, kad_navigation as KN
+    from .gas import port_of
+    session = sudrf.Session()
+    session.browser_port = port_of(db)
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        with LIC.paid_operation(db):
+            match, card = KN.read_case(session, case, session.browser_port)
+        rows = KN.published_proceedings(card)
+    except LIC.LicenseDenied:
+        return
+    except kad.KadError as ex:
+        QMessageBox.warning(parent, "Поиск в других инстанциях КАД", str(ex))
+        return
+    finally:
+        QApplication.restoreOverrideCursor()
+    if not _kad_allowed(db):
+        return
+    box = QMessageBox(parent)
+    box.setTextFormat(Qt.PlainText)
+    box.setWindowTitle("Производства по делу КАД")
+    complete = not card.partial and len(rows) == len(card.instances)
+    box.setIcon(QMessageBox.Information if rows and complete else QMessageBox.Warning)
+    box.setText(f"{match.number}: подтверждённых производств — {len(rows)}.")
+    lines = [f"• {p['court']} — {p['instance']}" +
+             (f"; дата итога: {p['date']}" if p["date"] else "") +
+             (f"; следующее заседание: {p['next']}" if p["next"] else "")
+             for p in rows]
+    if not complete or not rows:
+        lines.append("Сведения получены не полностью; отсутствие других инстанций не подтверждено.")
+    lines.append("Все показанные производства относятся к одной карточке КАД. "
+                 "Повторно добавлять то же дело в реестр не требуется.")
+    box.setDetailedText("\n".join(lines))
+    box.setInformativeText("\n".join(lines[:6]))
+    box.setStandardButtons(QMessageBox.Ok)
+    box.exec()
+
+
 # ---------- движение дела ----------
 class EventsDialog(QDialog):
     def __init__(self, db, case_id, parent=None):
@@ -196,6 +285,7 @@ class SearchDialog(QDialog):
         for k, t in K.KINDS.items():
             if k != "offense":
                 self.kind.addItem(t, t)
+        self.kind.addItem(ARB_CATEGORY, ARB_CATEGORY)
         for combo in (self.kind, self.crit):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(12)
@@ -213,7 +303,7 @@ class SearchDialog(QDialog):
 
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select",
-                                available=lambda c: (c["platform"] == "sudrf" and bool(c["url"])) or c["platform"] == "mos-gorsud")
+                                available=lambda c: search_court_available(c, kad_search_available=callable(getattr(self, "_search_kad", None))))
         self.courts.setMinimumHeight(60)
         cb = QHBoxLayout()
         for text, slot in [("Отметить все", lambda: self.courts.set_all(True)), ("Снять все", lambda: self.courts.set_all(False)),
@@ -244,7 +334,7 @@ class SearchDialog(QDialog):
         lay.addLayout(top)
         lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
                              "Если сайт требует проверочный код, программа покажет его (у кассационных судов кода нет). "
-                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация."))
+                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация. Для КАД используйте номер дела."))
         from PySide6.QtWidgets import QSplitter
         split = QSplitter(Qt.Vertical)
         top_w = QWidget(); tl = QVBoxLayout(top_w); tl.setContentsMargins(0, 0, 0, 0); tl.addLayout(cb); tl.addWidget(self.courts)
@@ -266,8 +356,22 @@ class SearchDialog(QDialog):
                     "entry_from": self.date_from.text().strip(), "entry_to": self.date_to.text().strip()}
         session = sudrf.Session()
         self.rows = []; self.table.setRowCount(0)
+        self._kad_prefills = {}
         errors = []
         ids = self.courts.checked_ids()
+        from . import kad_navigation as KN
+        chosen = [self.db.court(i) for i in ids]
+        kad_courts = [c for c in chosen if c is not None and c["platform"] == "kad"]
+        numeric_kad = key in ("number", "number_i") and KN.KS.parse_query(q) is not None
+        kad_only = numeric_kad or self.kind.currentData() == KN.CATEGORY
+        if kad_courts:
+            errors += self._search_kad(session, key, q, kad_courts)
+        elif kad_only:
+            errors.append("КАД: отметьте арбитражные суды для поиска.")
+        if kad_only:
+            self.status.setText(f"Найдено дел: {len(self.rows)}." + (" Ошибки: " + "; ".join(errors) if errors else ""))
+            return
+        ids = [c["id"] for c in chosen if c is not None and c["platform"] in ("sudrf", "mos-gorsud")]
         mos = [i for i in ids if (self.db.court(i)["platform"] or "") == "mos-gorsud"]
         if mos:
             errors += self._search_mos(session, key, q, set(mos))
@@ -319,6 +423,60 @@ class SearchDialog(QDialog):
             cell = QTableWidgetItem(v); cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(n, col, cell)
 
+    def _search_kad(self, session, key, q, courts):
+        from . import kad, kad_navigation as KN
+        from .gas import port_of
+        if key not in ("number", "number_i"):
+            return ["КАД: адресный поиск поддерживает только номер дела, не фамилию/ИНН/УИД."]
+        if self.date_from.text().strip() or self.date_to.text().strip():
+            return ["КАД: адресный поиск по номеру не поддерживает фильтр даты. Очистите даты."]
+        if not _kad_allowed(self.db):
+            return ["КАД: поиск сейчас недоступен."]
+        form = (self.query.text(), self.crit.currentData(), tuple(self.courts.checked_ids()), self.kind.currentData(), self.date_from.text(), self.date_to.text())
+        self.status.setText("Поиск по номеру в КАД…")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with LIC.paid_operation(self.db):
+                match, status = KN.resolve_number(q)
+                if match is None:
+                    return ["КАД: " + KN.search_message(status)]
+                card = KN.verified_card(session, match, port_of(self.db))
+        except LIC.LicenseDenied:
+            return ["КАД: доступ отозван."]
+        except kad.KadError as ex:
+            return ["КАД: " + str(ex)]
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not _kad_allowed(self.db) or form != (self.query.text(), self.crit.currentData(), tuple(self.courts.checked_ids()), self.kind.currentData(), self.date_from.text(), self.date_to.text()):
+            return ["КАД: реквизиты поиска изменились или доступ отозван."]
+        matched = KN.selected_proceedings(card, courts, higher_only=key == "number_i")
+        if not matched:
+            return ["КАД: карточка найдена, но принадлежность к отмеченным инстанциям не подтверждена; это не доказывает отсутствие дела."]
+        # One public card is one registry record even if several selected
+        # courts occur in its proceedings. Preserve explicitly printed levels.
+        context = dict(matched[0][0])
+        context["name"] = " / ".join(dict.fromkeys(c["name"] for c, _ in matched))
+        scope = "; ".join(dict.fromkeys(f"{p['court']}, {p['instance']}" for _, p in matched))
+        parties = "; ".join(f"{r}: {n}" for r, n, _inn in card.parties)
+        choices = {}
+        for court, p in matched:
+            label = KN.instance_display(p["instance"])
+            if label:
+                choices[(court["id"], label)] = (f"{court['name']} — {label}", {
+                    "court_id": court["id"], "url": match.url, "number": match.number,
+                    "category": KN.CATEGORY, "instance": label, "parties": parties,
+                })
+        if not choices:
+            return ["КАД: карточка найдена, но вид опубликованного производства неизвестен. Уточните его на сайте."]
+        row = sudrf.SearchRow(match.number, match.url, card.entry_date or "",
+                              "\n".join(x for x in (scope, parties) if x), card.judge or "", "", "", [])
+        # Every verified court/instance context remains available to choose.
+        # The same public UUID occupies exactly one search result row.
+        self._kad_prefills[len(self.rows)] = tuple(choices.values())
+        self._add_row(context, row)
+        self.table.resizeRowsToContents()
+        return ["КАД: хронология получена не полностью; возможны другие производства."] if card.partial else []
+
     def _search_mos(self, session, key, q, ids):
         """Суды г. Москвы: один запрос к поиску портала mos-gorsud.ru (капчи нет), результаты — по отмеченным судам."""
         from . import mosgorsud as MG
@@ -347,9 +505,25 @@ class SearchDialog(QDialog):
 
     def add_selected(self):
         r = self.table.currentRow()
-        if r < 0:
+        if not 0 <= r < len(self.rows):
             return
         court, row = self.rows[r]
+        if court["platform"] == "kad":
+            if not _kad_allowed(self.db):
+                return
+            choices = getattr(self, "_kad_prefills", {}).get(r, ())
+            if len(choices) == 1:
+                self.add_requested.emit(dict(choices[0][1]))
+            elif len(choices) > 1:
+                from PySide6.QtWidgets import QInputDialog
+                labels = [str(n) + ". " + label for n, (label, _) in enumerate(choices, 1)]
+                value, ok = QInputDialog.getItem(self, "Производства КАД",
+                                                "Выберите суд и опубликованную инстанцию одного дела", labels, 0, False)
+                if (ok and value in labels and _kad_allowed(self.db) and self.table.currentRow() == r
+                        and r < len(self.rows) and self.rows[r][1] is row
+                        and getattr(self, "_kad_prefills", {}).get(r) is choices):
+                    self.add_requested.emit(dict(choices[labels.index(value)][1]))
+            return
         self.add_requested.emit({
             "court_id": court["id"], "url": row.url, "number": row.number,
             "category": self.kind.currentData(),

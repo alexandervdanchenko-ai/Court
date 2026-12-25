@@ -133,6 +133,21 @@ def card_id_from_url(url: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+def _verified_card_id(url):
+    from .kad_search import official_card_url
+    target = official_card_url(url)
+    return target.rsplit("/", 1)[-1] if target else ""
+
+
+def _source_id(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value))
+
+
+def _check_tab_identity(tab, requested):
+    if _verified_card_id(tab.eval("location.href")) != _verified_card_id(requested):
+        raise KadError("КАД открыл другой адрес карточки. Данные не применены.")
+
+
 def card_url(card_id: str) -> str:
     return f"{BASE}/Card/{card_id}"
 
@@ -228,7 +243,7 @@ def looks_bankruptcy(number: str, title: str = "", category: str = "") -> bool:
 
 
 # ---------------------------------------------------------------- доступ к сайту (через окно браузера)
-def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expected_number=""):
+def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expected_number="", strict_identity=False):
     """Страница КАД через окно браузера программы.
 
     Без адаптера сохраняется прежнее ожидание человека в видимой вкладке. С
@@ -262,7 +277,12 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
             state = CAPTCHA
         if state == CARD:
             if ok:
-                return _with_chrono(tab, html)
+                if strict_identity:
+                    _check_tab_identity(tab, url)
+                result = _with_chrono(tab, html)
+                if strict_identity:
+                    _check_tab_identity(tab, url)
+                return result
             raise KadError("КАД показал содержимое карточки, но страница не достигла состояния готовности")
         if state == UNEXPECTED_CARD:
             raise KadError("КАД вернул карточку другого дела; сведения не применены")
@@ -282,7 +302,12 @@ def _browser_html(port, url, timeout=45, visible_wait=180, on_manual=None, expec
             visible_html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
             from .kad_captcha import CARD, classify_html
             if classify_html(visible_html, expected_number) == CARD:
-                return _with_chrono(t, visible_html)
+                if strict_identity:
+                    _check_tab_identity(t, url)
+                result = _with_chrono(t, visible_html)
+                if strict_identity:
+                    _check_tab_identity(t, url)
+                return result
         if t.eval(CAPTCHA_JS):
             handoff(t, "ручная проверка КАД")
     raise KadError("kad.arbitr.ru запросил проверку браузера - пройдите её в окне браузера программы и повторите")
@@ -300,21 +325,23 @@ def _with_chrono(tab, html):
     return html.replace("</body>", block + "</body>") if "</body>" in html else html + block
 
 
-def fetch(session, url, port=None, on_manual=None, expected_number=""):
+def fetch(session, url, port=None, on_manual=None, expected_number="", strict_identity=False):
     """HTML страницы КАД. Требует окна браузера программы (прямые запросы сайт блокирует)."""
-    if not is_card_url(url):
+    if not is_card_url(url) or (strict_identity and not _verified_card_id(url)):
         raise KadError("Недопустимый адрес карточки КАД.")
     if not port:
         raise KadError("Для картотеки КАД нужно окно браузера программы (прямые запросы kad.arbitr.ru блокирует). "
                        "Откройте окно браузера программы и повторите.")
-    html = _browser_html(port, url, on_manual=on_manual, expected_number=expected_number)
+    strict = {"strict_identity": True} if strict_identity else {}
+    html = _browser_html(port, url, on_manual=on_manual, expected_number=expected_number, **strict)
     if not html:
         raise KadError("Не удалось прочитать страницу kad.arbitr.ru через окно браузера.")
     return html
 
 
-def fetch_card(session, url, port=None, on_manual=None, expected_number="") -> ArbCard:
-    return parse_card(fetch(session, url, port, on_manual=on_manual, expected_number=expected_number), url)
+def fetch_card(session, url, port=None, on_manual=None, expected_number="", strict_identity=False) -> ArbCard:
+    strict = {"strict_identity": True} if strict_identity else {}
+    return parse_card(fetch(session, url, port, on_manual=on_manual, expected_number=expected_number, **strict), url)
 
 
 # ---------------------------------------------------------------- разбор карточки (сверено на страницах КАД)
@@ -495,7 +522,7 @@ def parse_card(html: str, url: str) -> ArbCard:
     htext = header.get_text(" ", strip=True) if header else ""
     # В карточке может быть несколько номеров (например, номер апелляции 09АП-.../ГГГГ и номер дела
     # первой инстанции А40-.../ГГГГ). Берём именно арбитражный номер дела (А..-../....).
-    cands = [e.get_text(strip=True) for e in soup.select(".js-case-header-case_num")]
+    cands = [e.get_text(strip=True) for e in (header.select(".js-case-header-case_num") if header else [])]
     for v in cands:
         if v and v not in card.numbers:
             card.numbers.append(v)

@@ -51,7 +51,7 @@ _CABINET = """<!doctype html>
 <title>Личный кабинет | CourtMonitor</title><link rel="stylesheet" href="/static/account.css"></head>
 <body class="account-view"><main class="shell account-shell"><header class="account-header"><div><div class="brand">CourtMonitor</div><h1>Личный кабинет</h1><p class="subtitle">Подписка, учётная запись и поддержка</p></div>{% if csrf %}<div class="account-header-actions"><details class="section-menu" id="sections-menu"><summary>Разделы</summary>
 <nav aria-label="Разделы личного кабинета"><a href="#section-subscription">Подписка и доступ</a>
-<a href="#section-renewal">Продление подписки</a><a href="#section-auto">Автопродление</a>
+<a href="#section-renewal">Продление подписки</a>
 <a href="#section-history">История платежей</a><a href="#section-support">Поддержка</a>
 <a href="#section-devices">Устройства и сеансы</a></nav></details>
 <button type="button" class="secondary" id="logout">Выйти</button></div>{% endif %}</header>
@@ -65,12 +65,12 @@ _CABINET = """<!doctype html>
 <dt>Стоимость продления</dt><dd id="price"></dd>
 <dt>Количество дел</dt><dd>Без ограничений</dd></dl></div>
 <div class="card renewal-card"><h2 id="section-renewal" tabindex="-1">Продление подписки</h2>
-<label class="check"><input id="save-method" type="checkbox"> Разрешить провайдеру сохранить счёт СБП для будущего автопродления (доступно в поддерживающих банках)</label>
+<p>7 дней бесплатно без банковской карты. Далее продление вручную через СБП, без сохранения способа оплаты и автоматических списаний. Новая цена действует только для будущего периода после вашего подтверждения; уже оплаченный период не пересчитывается.</p>
 <p id="payment-note"></p>
 <div class="actions"><button type="button" id="pay" disabled>Оплатить по СБП</button>
 <button type="button" class="secondary" id="reconcile" disabled>Проверить оплату</button></div></div>
-<div class="card auto-card"><h2 id="section-auto" tabindex="-1">Автопродление</h2><p id="renew-status"></p>
-<button type="button" class="secondary" id="renew" disabled>Изменить автопродление</button></div>
+<div class="card auto-card" id="previous-renewal" hidden><h2>Прежнее согласие</h2><p id="renew-status"></p>
+<button type="button" class="secondary" id="renew" disabled>Отключить прежнее автопродление</button></div>
 <div class="card history-card"><h2 id="section-history" tabindex="-1">История платежей</h2><ul id="orders" aria-label="Заказы"></ul></div>
 <div class="card support-card"><h2 id="section-support" tabindex="-1">Обращения в поддержку</h2><ul id="support-reports" aria-label="Обращения"></ul>
 <p id="support-note"></p><button type="button" class="secondary" id="support-refresh">Обновить обращения</button></div>
