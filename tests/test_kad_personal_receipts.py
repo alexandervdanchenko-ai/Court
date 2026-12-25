@@ -3,6 +3,7 @@ import ast
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -31,6 +32,31 @@ class Receipts(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.path = self.root / "act.pdf"
+
+    def test_windows_cross_source_ctime_discrepancy_keeps_file_identity(self):
+        base = dict(st_dev=123, st_ino=456, st_size=27, st_mtime_ns=789, st_ctime_ns=101,
+                    st_mode=0o100666, st_birthtime_ns=999, st_file_attributes=32)
+        path_stat = types.SimpleNamespace(**base)
+        fd_stat = types.SimpleNamespace(**{**base, "st_ctime_ns": 102})
+        self.assertNotEqual(R._snapshot(path_stat), R._snapshot(fd_stat))
+        self.assertEqual(R._cross_snapshot(path_stat, windows=True), R._cross_snapshot(fd_stat, windows=True))
+        self.assertNotEqual(R._cross_snapshot(path_stat, windows=False), R._cross_snapshot(fd_stat, windows=False))
+        for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_birthtime_ns", "st_file_attributes", "st_mode"):
+            altered = types.SimpleNamespace(**{**base, key: base[key] + 1})
+            self.assertNotEqual(R._cross_snapshot(path_stat, windows=True), R._cross_snapshot(altered, windows=True))
+        for key in ("st_dev", "st_ino", "st_birthtime_ns"):
+            missing = types.SimpleNamespace(**{**base, key: 0})
+            with self.assertRaises(OSError):
+                R._cross_snapshot(missing, windows=True)
+
+    @unittest.skipUnless(os.name == "nt", "native Windows stat/fstat regression")
+    def test_windows_repeated_receipts_use_native_file_identity(self):
+        # The lstat/fstat ctime discrepancy can be timing-dependent. Do not
+        # require it to occur; every newly transferred PDF must verify.
+        for i in range(32):
+            path = self.root / ("native-%d.pdf" % i)
+            write(path)
+            self.assertTrue(R.verified(path, KEY, max_size=kad.ACT_MAX))
 
     def test_unproved_complete_pdf_not_reused_preserved(self):
         self.path.write_bytes(FOREIGN)

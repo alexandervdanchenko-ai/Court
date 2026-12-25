@@ -24,7 +24,25 @@ def _ordinary(st):
 
 
 def _snapshot(st):
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+            st.st_mode, getattr(st, "st_file_attributes", None),
+            getattr(st, "st_birthtime_ns", None))
+
+
+def _cross_snapshot(st, *, windows):
+    """Compare path and opened handle using the same native identity.
+
+    CPython 3.12 on Windows exposes st_ctime_ns inconsistently across
+    lstat/fstat. Compare birthtime and the actual volume/file identifiers
+    across sources; retain ctime in each same-source stability check.
+    """
+    if not windows:
+        return _snapshot(st)
+    birth = getattr(st, "st_birthtime_ns", None)
+    if not st.st_dev or not st.st_ino or not isinstance(birth, int) or birth <= 0:
+        raise OSError("Не подтверждена идентичность локального файла")
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, birth,
+            st.st_mode, getattr(st, "st_file_attributes", None))
 
 
 def _read_file(path, limit, consume):
@@ -37,11 +55,17 @@ def _read_file(path, limit, consume):
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not _ordinary(opened) or _snapshot(opened) != _snapshot(before):
+        windows = os.name == "nt"
+        if (not _ordinary(opened) or
+                _cross_snapshot(opened, windows=windows) != _cross_snapshot(before, windows=windows)):
             raise OSError("Локальный файл изменился")
         value = consume(stream)
-        if (_snapshot(os.fstat(stream.fileno())) != _snapshot(opened)
-                or _snapshot(path.lstat()) != _snapshot(opened)):
+        fd_after = os.fstat(stream.fileno())
+        path_after = path.lstat()
+        if (not _ordinary(fd_after) or not _ordinary(path_after)
+                or _snapshot(fd_after) != _snapshot(opened)
+                or _snapshot(path_after) != _snapshot(before)
+                or _cross_snapshot(path_after, windows=windows) != _cross_snapshot(fd_after, windows=windows)):
             raise OSError("Локальный файл изменился")
         return value
 
