@@ -1177,15 +1177,44 @@ class Database:
         )
         self.conn.commit()
 
+    @staticmethod
+    def _event_order_key(r):
+        d = (r["event_date"] or "").split(".")
+        iso = f"{d[2]}-{d[1]}-{d[0]}" if len(d) == 3 else ""
+        return (iso, r["event_time"] or "", r["id"])
+
     def events(self, case_id):
         """События в хронологическом порядке (даты на сайтах судов — в формате ДД.ММ.ГГГГ)."""
         rows = self.conn.execute("SELECT * FROM events WHERE case_id = ? AND COALESCE(removed, 0) = 0", (case_id,)).fetchall()
+        return sorted(rows, key=self._event_order_key)
 
-        def key(r):
-            d = (r["event_date"] or "").split(".")
-            iso = f"{d[2]}-{d[1]}-{d[0]}" if len(d) == 3 else ""
-            return (iso, r["event_time"] or "", r["id"])
-        return sorted(rows, key=key)
+    def iter_calendar_events(self, case_ids):
+        """Read active event rows in bounded batches, in the requested case order.
+
+        Identical per-case filtering/sorting to events(). Empty cases yield an
+        empty list. No retained cache or row limit; only 100 case histories are
+        fetched at once, not the entire registry.
+        """
+        ids = tuple(case_ids)
+        if any(type(cid) is not int or not 0 < cid < 2**63 for cid in ids) or len(set(ids)) != len(ids):
+            raise ValueError("Invalid calendar case identities")
+        # A compatibility adapter may override scalar row sourcing (including
+        # synthetic rows). Do not bypass that contract by reaching its SQL.
+        if getattr(self.events, "__func__", None) is not Database.events:
+            for cid in ids:
+                yield cid, self.events(cid)
+            return
+        for offset in range(0, len(ids), 100):
+            batch = ids[offset:offset+100]
+            grouped = {cid: [] for cid in batch}
+            placeholders = ",".join("?" for _ in batch)
+            for row in self.conn.execute(
+                f"SELECT * FROM events WHERE case_id IN ({placeholders}) AND COALESCE(removed, 0) = 0",
+                batch,
+            ):
+                grouped[row["case_id"]].append(row)
+            for cid in batch:
+                yield cid, sorted(grouped.pop(cid), key=self._event_order_key)
 
     # --- Telegram: пользователи, группы, приглашения ---
     def tg_users(self):

@@ -168,7 +168,17 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
     day = today.date()
     cutoff = type(day).fromordinal(max(day.toordinal()-past_days,1))
     out = []
-    for c in db.cases():
+    cases = db.cases()
+    batches = None
+    # Only the internal local calendar uses the bounded event read. Existing
+    # ICS/CalDAV/Gist projection and legacy fake adapters retain their path.
+    batch_method = getattr(db, "iter_calendar_events", None) if internal else None
+    if callable(batch_method):
+        cases = list(cases)
+        ids = (c["id"] for c in cases if (c["state"] or "") != "Архив"
+               and not kad.is_card_url(c["url"] or ""))
+        batches = iter(batch_method(ids))
+    for c in cases:
         if (c["state"] or "") == "Архив":
             continue
         num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
@@ -186,7 +196,17 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         if structured is not None:
             out.extend(kad_calendar.project(c, structured, html.unescape(who), cutoff,
                                             internal=internal, public_feed=public_feed))
-        rows = () if is_kad else db.events(c["id"])
+        if is_kad:
+            rows = ()
+        elif batches is None:
+            rows = db.events(c["id"])
+        else:
+            try:
+                case_id, rows = next(batches)
+            except StopIteration as exc:
+                raise ValueError("Incomplete calendar event batch") from exc
+            if type(case_id) is not int or case_id != c["id"]:
+                raise ValueError("Calendar event batch identity mismatch")
         for index, ev in enumerate(rows):
             if not HEARING_RE.search(ev["name"] or "") or (internal and re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I)):
                 continue
@@ -311,6 +331,13 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             else:
                 item.update(start=dt,end=dt+timedelta(hours=1))
             out.append(item)
+    if batches is not None:
+        try:
+            next(batches)
+        except StopIteration:
+            pass
+        else:
+            raise ValueError("Unexpected calendar event batch")
     if public_feed:
         return out
     for r in DL.open_deadlines(db):
