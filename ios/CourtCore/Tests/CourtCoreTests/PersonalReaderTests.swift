@@ -113,6 +113,45 @@ final class PersonalReaderTests: XCTestCase {
         XCTAssertEqual(upcoming.days.last?.cases.first?.number,"day-eight")
         XCTAssertTrue(PersonalAgenda.build(cases:[],period:.today,now:now).days.isEmpty)
     }
+    func testPersonalAgendaCurrentMonthMoscowYearBoundary() throws {
+        // UTC still December, Moscow is already January. Month includes
+        // earlier snapshot dates in the selected month, never next month.
+        let now=try XCTUnwrap(ISO8601DateFormatter().date(from:"2026-12-31T22:30:00Z"))
+        func row(_ number:String,_ hearing:String) -> PersonalReaderCase {
+            PersonalReaderCase(number:number,court_name:"Synthetic court",instance:"test",next_hearing:hearing)
+        }
+        let cases=[row("previous","2026-12-31 23:59"),row("first","2027-01-01"),
+                   row("middle","2027-01-15 09:00"),row("last-date-only","2027-01-31"),
+                   row("last-timed","2027-01-31 23:59"),row("next","2027-02-01 00:00"),
+                   row("unknown",""),row("invalid","2027-01-32")]
+        let month=PersonalAgenda.build(cases:cases,period:.thisMonth,now:now)
+        XCTAssertEqual(month.days.map { PersonalAgenda.dateText($0.day) },["01.01.2027","15.01.2027","31.01.2027"])
+        XCTAssertEqual(month.count,4)
+        XCTAssertEqual(month.days.last?.cases.map { $0.number },["last-timed","last-date-only"])
+        XCTAssertEqual(month.withoutDate,2)
+        XCTAssertEqual(month.pastDate,1)
+        let midMonth=try XCTUnwrap(ISO8601DateFormatter().date(from:"2027-01-20T09:00:00Z"))
+        let later=PersonalAgenda.build(cases:cases,period:.thisMonth,now:midMonth)
+        XCTAssertEqual(later.count,4)
+        XCTAssertEqual(later.pastDate,3)
+        XCTAssertEqual(PersonalAgenda.build(cases:cases,period:.upcoming,now:midMonth).count,3)
+    }
+
+    func testPersonalAgendaLeapFebruaryMonth() throws {
+        let now=try XCTUnwrap(ISO8601DateFormatter().date(from:"2028-02-14T09:00:00Z"))
+        func row(_ number:String,_ hearing:String) -> PersonalReaderCase {
+            PersonalReaderCase(number:number,court_name:"Synthetic court",instance:"test",next_hearing:hearing)
+        }
+        let cases=[row("prior","2028-01-31"),row("first","2028-02-01"),
+                   row("last","2028-02-29 23:59"),row("next","2028-03-01"),
+                   row("invalid","2028-02-30")]
+        let month=PersonalAgenda.build(cases:cases,period:.thisMonth,now:now)
+        XCTAssertEqual(month.days.map { PersonalAgenda.dateText($0.day) },["01.02.2028","29.02.2028"])
+        XCTAssertEqual(month.count,2)
+        XCTAssertEqual(month.withoutDate,1)
+        XCTAssertEqual(month.pastDate,2)
+    }
+
     func testPersonalHearingStrictCourtWallClockDates() throws {
         let local=try XCTUnwrap(PersonalHearingDate.parse("2026-12-23 00:00"))
         // This is the sortable representation only, not the actual court instant.
