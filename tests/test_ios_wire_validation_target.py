@@ -12,13 +12,13 @@ def test_isolated_target_exact_source_and_package_graph():
     spec=json.loads((TARGET/"project.json").read_text())
     assert set(spec)=={"name","options","packages","targets","schemes"}
     assert spec["name"]==NAME and set(spec["targets"])=={NAME}
-    assert spec["packages"]=={"PersonalLanWireDraft":{"path":"../PersonalLanWire"}}
+    assert spec["packages"]=={"PersonalLanWireDraft":{"path":"../PersonalLanWire"},"CourtPublicCore":{"path":"../../CourtPublicCore"}}
     target=spec["targets"][NAME]
     assert set(target)=={"type","platform","sources","dependencies","settings"}
     assert target["type"]=="application" and target["platform"]=="iOS"
-    assert target["sources"]==[{"path":"ValidationApp.swift"},{"path":"PublicCaseDetailView.swift"}]
-    assert target["dependencies"]==[{"package":"PersonalLanWireDraft","product":"PersonalLanWireDraft"}]
-    assert {p.name for p in TARGET.glob("*.swift")}=={"ValidationApp.swift","PublicCaseDetailView.swift"}
+    assert target["sources"]==[{"path":"ValidationApp.swift"},{"path":"PublicCaseDetailView.swift"},{"path":"LocalManualLinksView.swift"}]
+    assert target["dependencies"]==[{"package":"PersonalLanWireDraft","product":"PersonalLanWireDraft"},{"package":"CourtPublicCore","product":"CourtPublicCore"}]
+    assert {p.name for p in TARGET.glob("*.swift")}=={"ValidationApp.swift","PublicCaseDetailView.swift","LocalManualLinksView.swift"}
     draft=(TARGET/"../PersonalLanWire/Package.swift").read_text()
     shared=(IOS/"CourtPublicCore/Package.swift").read_text()
     assert '.package(path: "../../CourtPublicCore")' in draft
@@ -78,3 +78,28 @@ def test_case_detail_only_sanitized_typed_card_and_passive_presentation():
     app=(TARGET/"ValidationApp.swift").read_text(encoding="utf-8")
     assert "SyntheticPublicCardPreview()" in app
     assert "PublicCaseDetailView(" not in app
+
+def test_local_manual_links_view_only_explicit_local_flow_and_no_activation():
+    source=(TARGET/"LocalManualLinksView.swift").read_text(encoding="utf-8")
+    app=(TARGET/"ValidationApp.swift").read_text(encoding="utf-8")
+    core=(IOS/"CourtPublicCore/Sources/CourtPublicCore/PublicCaseLink.swift").read_text(encoding="utf-8")
+    suite=(IOS/"CourtPublicCore/Tests/CourtPublicCoreTests/PublicHelpersTests.swift").read_text(encoding="utf-8")
+    assert {line for line in source.splitlines() if line.startswith("import ")}=={"import SwiftUI","import CourtPublicCore"}
+    assert "LocalManualLinksView(" not in app
+    assert "LocalManualLinkListFlow()" in source and "TextEditor(text:$input)" in source
+    assert "flow.prepare(input)\n                                input=\"\"" in source
+    assert "_=flow.confirm()" in source and ".disabled(preview.additions.isEmpty)" in source
+    assert "flow.cancel()" in source and ".onDisappear { clearDraft() }" in source
+    assert "if next != .active { clearDraft() }" in source and "if phase == .active" in source
+    assert "preview.report.added" in source and "preview.report.duplicates" in source and "preview.report.rejected" in source
+    assert "Text(verbatim:link)" in source and "ForEach(flow.links,id:" in source
+    assert "Сайт суда не проверялся, синхронизации с компьютером нет." in source
+    flow=core.split("public struct LocalManualLinkListFlow:",1)[1]
+    assert "private var registry=PublicCaseLinkRegistry()" in flow
+    assert "pending=registry.previewManualImport(pasted)" in flow
+    assert "pending=nil\n        return registry.commitManualImport(preview,confirmed:true)" in flow
+    assert "public mutating func cancel()" in flow
+    assert "testLocalManualLinkListFlowPreviewCancelAndExplicitConfirm" in suite
+    assert "XCTAssertNil(flow.confirm())" in suite and "XCTAssertEqual(preview.report.rejected,1)" in suite
+    for forbidden in ("URLSession","URLRequest","openURL(","Link(destination:","NavigationLink","UIPasteboard","UserDefaults","FileManager","Keychain","StoreKit","EphemeralLan","Task {","print("):
+        assert forbidden not in source and forbidden not in flow

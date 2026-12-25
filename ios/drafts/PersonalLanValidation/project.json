@@ -8,6 +8,9 @@
   "packages": {
     "PersonalLanWireDraft": {
       "path": "../PersonalLanWire"
+    },
+    "CourtPublicCore": {
+      "path": "../../CourtPublicCore"
     }
   },
   "targets": {
@@ -20,12 +23,19 @@
         },
         {
           "path": "PublicCaseDetailView.swift"
+        },
+        {
+          "path": "LocalManualLinksView.swift"
         }
       ],
       "dependencies": [
         {
           "package": "PersonalLanWireDraft",
           "product": "PersonalLanWireDraft"
+        },
+        {
+          "package": "CourtPublicCore",
+          "product": "CourtPublicCore"
         }
       ],
       "settings": {

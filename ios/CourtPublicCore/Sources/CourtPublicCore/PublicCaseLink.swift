@@ -246,3 +246,29 @@ public struct PublicCaseLinkRegistry: CustomStringConvertible, CustomDebugString
         return bytes
     }
 }
+
+/// Local-only owner for the manual link list UI. It has no PC snapshot input,
+/// account, observation, storage or transport. Only canonical preview data
+/// survives a prepare call; a cancel or confirmation consumes that decision.
+public struct LocalManualLinkListFlow: CustomStringConvertible, CustomDebugStringConvertible {
+    private var registry=PublicCaseLinkRegistry()
+    public private(set) var pending:PublicCaseLinkRegistry.ManualImportPreview?
+    public var links:[String] { registry.links }
+    public init() {}
+    public var description:String { "LocalManualLinkListFlow(redacted)" }
+    public var debugDescription:String { description }
+
+    public mutating func prepare(_ pasted:String) {
+        pending=registry.previewManualImport(pasted)
+    }
+
+    public mutating func cancel() {
+        pending=nil
+    }
+
+    public mutating func confirm() -> PublicCaseLinkRegistry.ImportResult? {
+        guard let preview=pending else { return nil }
+        pending=nil
+        return registry.commitManualImport(preview,confirmed:true)
+    }
+}

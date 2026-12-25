@@ -123,4 +123,37 @@ final class PublicHelpersTests:XCTestCase {
         XCTAssertEqual(registry.commitManualImport(preview,confirmed:true)?.added,1)
         XCTAssertEqual(registry.links,[first,second])
     }
+
+    func testLocalManualLinkListFlowPreviewCancelAndExplicitConfirm() throws {
+        let first="https://mos-gorsud.ru/mgs/services/cases/appeal-civil/details/00000000-0000-0000-0000-000000000001"
+        let second="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000002"
+        var flow=LocalManualLinkListFlow()
+        flow.prepare(first+"?participant=SYNTHETIC_PRIVATE\n"+first+"\nhttps://evil.invalid/")
+        let preview=try XCTUnwrap(flow.pending)
+        XCTAssertEqual(preview.additions,[first])
+        XCTAssertEqual(preview.report.added,1)
+        XCTAssertEqual(preview.report.duplicates,1)
+        XCTAssertEqual(preview.report.rejected,1)
+        XCTAssertTrue(flow.links.isEmpty)
+        XCTAssertFalse(String(reflecting:flow).contains("SYNTHETIC_PRIVATE"))
+        flow.cancel()
+        XCTAssertNil(flow.pending)
+        XCTAssertNil(flow.confirm())
+        XCTAssertTrue(flow.links.isEmpty)
+        flow.prepare(first)
+        flow.prepare(second) // replacement cannot confirm a superseded preview
+        XCTAssertEqual(flow.pending?.additions,[second])
+        XCTAssertEqual(flow.confirm()?.added,1)
+        XCTAssertNil(flow.pending)
+        XCTAssertEqual(flow.links,[second])
+        XCTAssertNil(flow.confirm())
+        flow.prepare(second+"\n"+first)
+        XCTAssertEqual(flow.pending?.report.duplicates,1)
+        XCTAssertEqual(flow.confirm()?.added,1)
+        XCTAssertEqual(flow.links,[second,first])
+        flow.prepare(String(repeating:"x",count:4*1024*1024+1))
+        XCTAssertEqual(flow.pending?.report.tooLarge,true)
+        XCTAssertNil(flow.confirm())
+        XCTAssertEqual(flow.links,[second,first])
+    }
 }
