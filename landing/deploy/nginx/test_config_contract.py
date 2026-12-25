@@ -10,11 +10,11 @@ ROOT=Path(__file__).resolve().parent
 LANDING=ROOT.parents[1]
 DOM="courtmonitor.ru"
 ACME="/.well-known/acme-challenge/"
-SITE="/opt/courtmonitor-www-genuine-pc"
+SITE="/opt/courtmonitor-www-final-pc"
 EXPECTED={
           "assets/courtmonitor.png": "ddd21e17e36b6445e526c3077b8bf659b96c002eb951da0cd8b33a62f8b4d5f7",
-          "index.html": "f1100879e01c8234e94709bc26e9c8b4b69a93601742319d6ac68bb07dda0e77",
-          "styles.css": "2dd3e2568e64d5502cec7165915693ffa3bb337d68cb303d7f8898257d690dd3",
+          "index.html": "e4e9f632b71d92935af6268a0cf9fe3b674b467bf1717d097c5c89620fee1a0d",
+          "styles.css": "a4dc05f0c591a9cfc7d789d0b5bf13b29a6bc68310b656ac4217bb2a1652c00b",
           "assets/courtmonitor-win-registry.png": "b4836c40e3e34b73c2878701f97166be9d79c3a949b5764baed1327d417740c3",
           "assets/courtmonitor-win-calendar.png": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3"
 }

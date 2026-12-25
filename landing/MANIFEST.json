@@ -1,5 +1,5 @@
 {
-  "status": "source-only prelaunch; real synthetic Windows registry/calendar captures; local Chrome 4/4 visual/interaction acceptance; public publication approval pending",
+  "status": "final-form product copy; native-size bounded mobile screenshot viewers; local Chrome 4/4 visual, panning, full-image navigation acceptance",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,14 +8,14 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 20701,
-      "sha256": "f1100879e01c8234e94709bc26e9c8b4b69a93601742319d6ac68bb07dda0e77",
-      "git_blob": "503028b42faa596e08481ed9026db787900403f7"
+      "bytes": 18469,
+      "sha256": "e4e9f632b71d92935af6268a0cf9fe3b674b467bf1717d097c5c89620fee1a0d",
+      "git_blob": "e5fcd9e9163799759713822cf8e0d1c5cbc781c4"
     },
     "styles.css": {
-      "bytes": 13027,
-      "sha256": "2dd3e2568e64d5502cec7165915693ffa3bb337d68cb303d7f8898257d690dd3",
-      "git_blob": "17d1a1cde64f0f08ad6d33ce1d49c73a9d227f3f"
+      "bytes": 14194,
+      "sha256": "a4dc05f0c591a9cfc7d789d0b5bf13b29a6bc68310b656ac4217bb2a1652c00b",
+      "git_blob": "cdc09f62d99f432cb82df0425c1c8ada545998eb"
     },
     "assets/courtmonitor-win-registry.png": {
       "bytes": 141833,
