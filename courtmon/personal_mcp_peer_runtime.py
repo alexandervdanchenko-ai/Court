@@ -93,11 +93,9 @@ class McpPeerRuntime:
                 self._faulted=True
                 return False
             try:
-                if self._resource_cleanup(self._peer,ticket) is not True:
-                    self._faulted=True
-                    return False
+                cleanup=self._resource_cleanup(self._peer,ticket)
                 with self._gate_scope() as gate:
-                    self._gate(gate).finish(self._peer,ticket.operation,cleanup_complete=True)
+                    self._gate(gate).finish(self._peer,ticket.operation,cleanup=cleanup)
             except BaseException:
                 self._faulted=True
                 return False
@@ -110,10 +108,11 @@ class McpPeerRuntime:
             if not self._registered or self._faulted or self._owned:
                 return False
             try:
-                if self._resource_cleanup(self._peer,None) is not True:
-                    return False
+                # Adapter must return fresh evidence for this exact pause,
+                # not an old positive Boolean or an operation-level proof.
+                cleanup=self._resource_cleanup(self._peer,pause)
                 with self._gate_scope() as gate:
-                    self._gate(gate).acknowledge(self._peer,pause,cleanup_complete=True)
+                    self._gate(gate).acknowledge(self._peer,pause,cleanup=cleanup)
                 return True
             except BaseException:
                 return False

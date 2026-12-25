@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import re
 import sqlite3
 
-_PROTOCOL = "personal-mcp-exit-fixture/1"
+_PROTOCOL = "personal-mcp-exit-fixture/2"
 _SCHEMA = (
     "CREATE TABLE mcp_gate(id INTEGER PRIMARY KEY CHECK(id=1), protocol TEXT NOT NULL, "
     "scope TEXT NOT NULL, generation TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0), "
@@ -22,8 +22,13 @@ _SCHEMA = (
     "birth INTEGER NOT NULL CHECK(birth>0), ack INTEGER, UNIQUE(pid)) WITHOUT ROWID",
     "CREATE TABLE mcp_tickets(instance TEXT NOT NULL REFERENCES mcp_peers(instance), "
     "operation TEXT NOT NULL, PRIMARY KEY(instance,operation)) WITHOUT ROWID",
+    "CREATE TABLE mcp_completed(instance TEXT NOT NULL REFERENCES mcp_peers(instance), "
+    "operation TEXT NOT NULL, PRIMARY KEY(instance,operation)) WITHOUT ROWID",
 )
-_NAMES = ("mcp_gate","mcp_peers","mcp_tickets")
+_NAMES = ("mcp_gate","mcp_peers","mcp_tickets","mcp_completed")
+# Synthetic fixture limits, not production capacity or retention decisions.
+_MAX_PEERS = 64
+_MAX_OPERATIONS = 4096
 
 
 class GateError(RuntimeError):
@@ -59,9 +64,39 @@ class Pause:
 
 @dataclass(frozen=True)
 class InventoryEvidence:
-    """Injected trusted-adapter fixture; complete=False/unknown cannot drain."""
+    """Trusted fixture inventory bound to one exact persisted pause epoch.
+
+    A future native adapter must independently prove completeness; this value
+    is not authentication or proof merely because it was constructed.
+    """
     peers: tuple[PeerEvidence,...]
     complete: bool
+    pause: Pause
+
+
+@dataclass(frozen=True)
+class CleanupEvidence:
+    """Exact peer + one operation OR current pause; no remaining owned resource.
+
+    The caller is a trusted injected fixture adapter. A future native adapter
+    must observe all owned resources, not infer cleanup from a Boolean.
+    """
+    peer: PeerEvidence
+    operation: str | None
+    pause: Pause | None
+    complete: bool
+    remaining: tuple
+
+    def matches(self, peer, *, operation=None, pause=None):
+        return (type(self.peer) is PeerEvidence and self.peer.valid()
+                and self.peer==peer and self.complete is True
+                and type(self.remaining) is tuple and len(self.remaining)==0
+                and ((operation is not None and _hex(operation,32)
+                      and _hex(self.operation,32) and self.operation==operation and self.pause is None and pause is None)
+                     or (operation is None and self.operation is None
+                         and type(pause) is Pause and type(self.pause) is Pause
+                         and _hex(self.pause.scope,64) and _hex(self.pause.generation,32)
+                         and type(self.pause.epoch) is int and self.pause==pause)))
 
 
 @contextmanager
@@ -127,11 +162,20 @@ class FixtureGate:
             raise GateError("Unknown MCP generation/state")
         # Do not silently bless corrupt/ambiguous peer or ticket records.
         peers=self._peers()
-        for instance,operation in self.conn.execute("SELECT instance,operation FROM mcp_tickets"):
+        active=set()
+        for instance,operation in self.conn.execute("SELECT instance,operation FROM mcp_tickets LIMIT ?",(_MAX_OPERATIONS+1,)):
             if instance not in peers or not _hex(operation,32):
                 raise GateError("Invalid MCP operation ticket")
             if peers[instance][1] is not None:
                 raise GateError("Acknowledged MCP peer has unfinished operation")
+            active.add((instance,operation))
+        total=len(active)
+        for instance,operation in self.conn.execute("SELECT instance,operation FROM mcp_completed LIMIT ?",(_MAX_OPERATIONS+1,)):
+            if instance not in peers or not _hex(operation,32) or (instance,operation) in active:
+                raise GateError("Invalid or replayed completed MCP operation")
+            total+=1
+            if total>_MAX_OPERATIONS:raise GateError("MCP fixture operation capacity exceeded")
+        if total>_MAX_OPERATIONS:raise GateError("MCP fixture operation capacity exceeded")
         for _,ack in peers.values():
             if ack is not None and (type(ack) is not int or ack!=epoch or mode=="open"):
                 raise GateError("Invalid MCP acknowledgement")
@@ -141,7 +185,8 @@ class FixtureGate:
 
     def _peers(self):
         out={}
-        for instance,role,pid,birth,ack in self.conn.execute("SELECT instance,role,pid,birth,ack FROM mcp_peers"):
+        for instance,role,pid,birth,ack in self.conn.execute("SELECT instance,role,pid,birth,ack FROM mcp_peers LIMIT ?",(_MAX_PEERS+1,)):
+            if len(out)>=_MAX_PEERS:raise GateError("MCP fixture peer capacity exceeded")
             x=PeerEvidence(self.scope,self.generation,instance,role,pid,birth)
             if not x.valid() or instance in out:
                 raise GateError("Invalid MCP identity")
@@ -166,6 +211,7 @@ class FixtureGate:
                 if row[0]!=peer:
                     raise GateError("MCP instance identity changed")
                 return
+            if len(self._peers())>=_MAX_PEERS:raise GateError("MCP fixture peer capacity reached")
             try:
                 self.conn.execute("INSERT INTO mcp_peers VALUES(?,?,?,?,NULL)",
                                   (peer.instance,peer.role,peer.pid,peer.birth))
@@ -178,20 +224,29 @@ class FixtureGate:
             self._peer(peer)
             if mode!="open" or not _hex(operation,32):
                 raise GateError("MCP operation not admitted")
+            if self.conn.execute("SELECT 1 FROM mcp_completed WHERE instance=? AND operation=?",
+                                 (peer.instance,operation)).fetchone():
+                raise GateError("Completed MCP operation cannot be reused")
+            total=self.conn.execute("SELECT (SELECT COUNT(*) FROM mcp_tickets)+(SELECT COUNT(*) FROM mcp_completed)").fetchone()[0]
+            if total>=_MAX_OPERATIONS:raise GateError("MCP fixture operation capacity reached")
             try:
                 self.conn.execute("INSERT INTO mcp_tickets VALUES(?,?)",(peer.instance,operation))
             except sqlite3.IntegrityError:
                 raise GateError("MCP operation already admitted") from None
 
-    def finish(self, peer, operation, *, cleanup_complete):
+    def finish(self, peer, operation, *, cleanup):
         with _write(self.conn):
             self._state()
             self._peer(peer)
-            if cleanup_complete is not True or not _hex(operation,32):
+            if (type(cleanup) is not CleanupEvidence or
+                    not cleanup.matches(peer,operation=operation)):
                 raise GateError("MCP cleanup is not proved")
             if self.conn.execute("DELETE FROM mcp_tickets WHERE instance=? AND operation=?",
                                  (peer.instance,operation)).rowcount!=1:
                 raise GateError("Unknown MCP ticket")
+            # Tombstone is generation-scoped and retained in this fixture.
+            # Do not GC/reuse operation IDs without a future proved policy.
+            self.conn.execute("INSERT INTO mcp_completed VALUES(?,?)",(peer.instance,operation))
 
     def pause(self):
         with _write(self.conn):
@@ -209,18 +264,22 @@ class FixtureGate:
             raise GateError("Stale or unknown MCP pause")
         return epoch
 
-    def acknowledge(self, peer, pause, *, cleanup_complete):
+    def acknowledge(self, peer, pause, *, cleanup):
         with _write(self.conn):
             epoch=self._pause(pause)
             self._peer(peer)
-            if cleanup_complete is not True or self.conn.execute(
-                    "SELECT 1 FROM mcp_tickets WHERE instance=? LIMIT 1",(peer.instance,)).fetchone():
+            if (type(cleanup) is not CleanupEvidence or not cleanup.matches(peer,pause=pause)
+                    or self.conn.execute(
+                    "SELECT 1 FROM mcp_tickets WHERE instance=? LIMIT 1",(peer.instance,)).fetchone()):
                 raise GateError("MCP peer still has owned work")
             self.conn.execute("UPDATE mcp_peers SET ack=? WHERE instance=?",(epoch,peer.instance))
 
     def _drained(self,pause,inventory):
         epoch=self._pause(pause)
-        if type(inventory) is not InventoryEvidence or inventory.complete is not True or type(inventory.peers) is not tuple:
+        if (type(inventory) is not InventoryEvidence or inventory.complete is not True
+                or type(inventory.peers) is not tuple or type(inventory.pause) is not Pause
+                or not _hex(inventory.pause.scope,64) or not _hex(inventory.pause.generation,32)
+                or type(inventory.pause.epoch) is not int or inventory.pause!=pause):
             return False
         peers=self._peers()
         seen={}

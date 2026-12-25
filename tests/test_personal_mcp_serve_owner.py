@@ -9,7 +9,7 @@ import pytest
 
 from courtmon import mcp_server as M
 from courtmon.personal_mcp_admission_fixture import (
-    FixtureGate,GateError,InventoryEvidence,PeerEvidence,initialize_fixture,
+    FixtureGate,GateError,InventoryEvidence,PeerEvidence,CleanupEvidence,Pause,initialize_fixture,
 )
 from courtmon.personal_mcp_peer_runtime import McpPeerRuntime
 
@@ -60,12 +60,15 @@ def env(tmp_path,monkeypatch):
     def peer(role):
         i=list(NAMES).index(role)+1
         return PeerEvidence(SCOPE,GEN,str(i)*32,role,100+i,1000+i)
-    def runtime(role="court",proof=lambda p,t:True):
+    def exact_cleanup(peer,token):
+        if type(token) is Pause:return CleanupEvidence(peer,None,token,True,())
+        return CleanupEvidence(peer,token.operation,None,True,())
+    def runtime(role="court",proof=exact_cleanup):
         return McpPeerRuntime(peer(role),scope,proof)
     def count():
         with scope() as g:return g.conn.execute("SELECT COUNT(*) FROM mcp_tickets").fetchone()[0]
     monkeypatch.setattr(M,"_log",lambda *a:None)
-    return SimpleNamespace(scope=scope,runtime=runtime,peer=peer,count=count)
+    return SimpleNamespace(scope=scope,runtime=runtime,peer=peer,count=count,cleanup=exact_cleanup)
 
 
 @pytest.mark.parametrize("role",list(NAMES))
@@ -84,7 +87,7 @@ def test_entry_registration_and_owner_db_scope(env,role):
     with env.scope() as g:
         p=g.pause()
         assert runtime.acknowledge(p) is True
-        assert g.drained(p,InventoryEvidence((env.peer(role),),True)) is True
+        assert g.drained(p,InventoryEvidence((env.peer(role),),True,p)) is True
 
 
 def test_before_enqueue_pause_refuses_second_and_first_remains_owned(env):
@@ -104,7 +107,7 @@ def test_before_enqueue_pause_refuses_second_and_first_remains_owned(env):
                 with env.scope() as g:
                     p=g.pause();state["pause"]=p
                     assert env.count()==1 and runtime.acknowledge(p) is False
-                    assert not g.drained(p,InventoryEvidence((env.peer("court"),),True))
+                    assert not g.drained(p,InventoryEvidence((env.peer("court"),),True,p))
                 return (json.dumps(req(2))+"\n").encode()
             release.set()
             return b""
@@ -148,7 +151,7 @@ def test_batch_after_pause_rejects_later_member(env):
 
 @pytest.mark.parametrize("failure",["resource","db-close","flush"])
 def test_failed_cleanup_or_response_retains_ticket_and_refuses_ack(env,failure):
-    closed=[];runtime=env.runtime(proof=lambda p,t:failure!="resource")
+    closed=[];runtime=env.runtime(proof=lambda p,t:False if failure=="resource" else env.cleanup(p,t))
     class Output(io.BytesIO):
         def flush(self):
             if failure=="flush":raise OSError("fixture closed wire")
@@ -162,7 +165,7 @@ def test_failed_cleanup_or_response_retains_ticket_and_refuses_ack(env,failure):
     with env.scope() as g:
         pause=g.pause()
         assert runtime.acknowledge(pause) is False
-        assert not g.drained(pause,InventoryEvidence((env.peer("court"),),True))
+        assert not g.drained(pause,InventoryEvidence((env.peer("court"),),True,pause))
 
 
 def test_wrong_role_refused_before_any_owned_db(env):
@@ -223,5 +226,36 @@ def test_factory_failure_never_attests_cleanup(env):
     M.serve(lines(req(1)),out,factory,srv=server("court",lambda d,a:None),
             admission=runtime,close_owned_db=True)
     assert json.loads(out.getvalue())["result"]["isError"] is True
+    assert env.count()==1
+    with env.scope() as g:assert runtime.acknowledge(g.pause()) is False
+
+
+def test_runtime_ack_requires_fresh_epoch_not_previous_positive(env):
+    closed=[];saved={}
+    def proof(peer,token):
+        if type(token) is Pause:
+            if "old" not in saved:saved["old"]=env.cleanup(peer,token)
+            return saved["old"]
+        return env.cleanup(peer,token)
+    runtime=env.runtime(proof=proof)
+    M.serve(lines(req(1)),io.BytesIO(),lambda:OwnedDb(closed),
+            srv=server("court",lambda d,a:{"ok":True}),admission=runtime,close_owned_db=True)
+    with env.scope() as g:
+        p1=g.pause()
+        assert runtime.acknowledge(p1) is True
+        g.cancel(p1);p2=g.pause()
+        assert runtime.acknowledge(p2) is False
+        assert not g.drained(p2,InventoryEvidence((env.peer("court"),),True,p2))
+
+
+@pytest.mark.parametrize("kind",["bool","wrong-operation","remaining"])
+def test_runtime_resource_adapter_cannot_release_ticket_with_inexact_proof(env,kind):
+    def proof(peer,token):
+        if kind=="bool":return True
+        if kind=="wrong-operation":return CleanupEvidence(peer,"0"*32,None,True,())
+        return CleanupEvidence(peer,token.operation,None,True,("owned-fixture",))
+    runtime=env.runtime(proof=proof)
+    M.serve(lines(req(1)),io.BytesIO(),lambda:OwnedDb([]),
+            srv=server("court",lambda d,a:{"ok":True}),admission=runtime,close_owned_db=True)
     assert env.count()==1
     with env.scope() as g:assert runtime.acknowledge(g.pause()) is False
