@@ -95,6 +95,8 @@ def collect(db, today=None):
     """Список событий календаря: [{uid, kind, summary, start, end|all_day, location, description, alarms}]."""
     from .bot_views import defn
     from .display import court_short, initials
+    from .calendar_projection import _arbitration
+    from . import kad_calendar
     import html
     today = today or datetime.now(MSK).replace(tzinfo=None)
     if today.utcoffset() is not None:
@@ -108,8 +110,16 @@ def collect(db, today=None):
         who = re.sub(r"<[^>]+>", "", defn(c))
         seen = set()
         cands = []
-        for ev in db.events(c["id"]):
-            if not HEARING_RE.search(ev["name"] or ""):
+        # KAD movement rows are acts/publication dates, not appointments.
+        # The legacy export retains its scalar UID format; the local typed
+        # calendar is the source of the full multi-proceeding hearing list.
+        is_arb = _arbitration(c)
+        rows = () if is_arb else db.events(c["id"])
+        for ev in rows:
+            name = ev["name"] or ""
+            if not HEARING_RE.search(name) or re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", name, re.I):
+                # A determination about a hearing does not assert that the
+                # chronological row date is the appointment date.
                 continue
             try:
                 dt = datetime.strptime(ev["event_date"], "%d.%m.%Y")
@@ -136,6 +146,14 @@ def collect(db, today=None):
                 # A scalar midnight is only confirmed by an exact timed row.
                 unknown = dt.hour == dt.minute == 0 and not any(
                     other == dt and not missing for other, missing, *_ in cands)
+                # For KAD, only matching identity-bound typed appointment
+                # evidence can corroborate an actual midnight. A movement
+                # row or previously unconfirmed slot cannot do this.
+                if unknown and is_arb and "check_status" in c.keys() and c["check_status"] == "ok":
+                    appointments = kad_calendar.rows_for_case(c) or ()
+                    unknown = not any(r["date"] == dt.date().isoformat()
+                                      and r["time"] == "00:00" and r["status"] == "open"
+                                      for r in appointments)
                 cands.append((dt, unknown, "Судебное заседание", "", ""))
             except ValueError:
                 try:

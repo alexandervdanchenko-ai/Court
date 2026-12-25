@@ -84,6 +84,63 @@ class DateOnlyExportTests(unittest.TestCase):
         self.assertEqual([e["all_day"] for e in events],[date(2026,12,20),date(2027,1,3)])
         self.assertEqual(CAL.PAST_DAYS,14)
 
+    def test_kad_movement_publication_is_not_an_ics_appointment(self):
+        official=case(1,"2027-01-05 11:00")
+        official.update(number="А40-1/2027",url="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000001")
+        named=case(2,"2027-01-06")
+        named["court_name"]="Арбитражный суд (учебный)"
+        ordinary=case(3)
+        ordinary_event=row("04.01.2027","09:30","7")
+        order=row("03.01.2027","10:30","9")
+        order["name"]="Вынесено определение о назначении судебного заседания"
+        class NoMovementRead(DB):
+            def events(self, cid):
+                assert cid==3, "KAD/arb movement must never be treated as appointment"
+                return super().events(cid)
+        db=NoMovementRead([official,named,ordinary],{1:[row("03.01.2027","10:30")],
+            2:[row("03.01.2027","10:30")],3:[order,ordinary_event]})
+        events,_=self.collect(db)
+        assert [e["uid"] for e in events]==[
+            "hearing-1-202701051100@courtmonitor","hearing-2-20270106-date@courtmonitor",
+            "hearing-3-202701040930@courtmonitor"]
+        assert events[0]["start"]==datetime(2027,1,5,11)
+        assert events[1]["all_day"]==date(2027,1,6)
+        assert events[2]["start"]==datetime(2027,1,4,9,30)
+        assert "зал 7" in events[2]["location"]
+        ics=CAL.calendar_text(events)
+        assert "DTSTART:20270103T073000Z" not in ics
+        assert "DTSTART;VALUE=DATE:20270106" in ics
+
+    def test_kad_midnight_only_identity_bound_confirmed_typed_slot(self):
+        from courtmon import kad, kad_calendar
+        cid="00000000-0000-0000-0000-000000000001"
+        url="https://kad.arbitr.ru/Card/"+cid
+        for status,wrong_identity,expect_clock in (("ok",False,True),("partial",False,False),("ok",True,False)):
+            c=case(1,"2027-01-04 00:00")
+            c.update(number="А40-1/2027",url=url,check_status=status,site_snapshot="")
+            card=kad.ArbCard(url=url,card_id=cid,number=c["number"],partial=False,
+                             calendar=[kad.ArbHearing(date="04.01.2027",time="00:00",place="3")])
+            c["site_snapshot"]=kad_calendar.snapshot(card,c,{})
+            assert c["site_snapshot"]
+            if wrong_identity:
+                c["url"]="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000002"
+            db=DB([c],{1:[row("04.01.2027","00:00","4")]})
+            events,_=self.collect(db)
+            assert len(events)==1
+            if expect_clock:
+                assert events[0]["start"]==datetime(2027,1,4)
+                assert events[0]["uid"]=="hearing-1-202701040000@courtmonitor"
+                assert "DTSTART:20270103T210000Z" in CAL.calendar_text(events)
+            else:
+                assert events[0]["all_day"]==date(2027,1,4)
+                assert events[0]["uid"]=="hearing-1-20270104-date@courtmonitor"
+                assert "DTSTART;VALUE=DATE:20270104" in CAL.calendar_text(events)
+
+    def test_kad_without_scalar_does_not_export_movement_date(self):
+        c=case(1)
+        c.update(number="А40-1/2027",url="https://kad.arbitr.ru/Card/00000000-0000-0000-0000-000000000001")
+        events,_=self.collect(DB([c],{1:[row("03.01.2027","09:30")]}))
+        assert not events
 
 if __name__=="__main__":
     unittest.main()
