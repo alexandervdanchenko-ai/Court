@@ -204,7 +204,11 @@ def test_kad_missing_registered_pdf_is_restored_once(db, monkeypatch, tmp_path):
     def download(session, act, folder, port):
         calls.append(act.ext_id)
         path = kad.act_destination(folder, act)
-        path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        data = b"%PDF-1.4\n%%EOF\n"
+        path.write_bytes(data)
+        import hashlib
+        from courtmon.kad_receipts import write_verified
+        write_verified(path, kad._act_identity(act.url), len(data), hashlib.sha256(data).hexdigest(), max_size=kad.ACT_MAX)
         return path
     monkeypatch.setattr(kad, "download_act", download)
     first = arb.apply_arb_card(db, c, card, session=None)
