@@ -140,7 +140,7 @@ public struct PersonalHearingDate {
 /// A read-only local agenda over the four-field snapshot. No court calls,
 /// stored tasks or additional refresh schedules are introduced here.
 public enum PersonalAgendaPeriod: String, CaseIterable, Hashable {
-    case today, nextSevenDays, upcoming
+    case today, nextSevenDays, thisMonth, upcoming
 }
 public struct PersonalAgendaDay {
     public let day:Date
@@ -182,10 +182,20 @@ public struct PersonalAgenda {
                              now:Date=Date()) -> PersonalAgenda {
         let calendar=Self.calendar
         let today=calendar.startOfDay(for:now)
+        var start=today
         let end:Date?
         switch period {
         case .today: end=calendar.date(byAdding:.day,value:1,to:today)
         case .nextSevenDays: end=calendar.date(byAdding:.day,value:7,to:today)
+        case .thisMonth:
+            // Current calendar month, not a rolling 30-day window. Past
+            // dates remain snapshot facts (not proof a hearing occurred).
+            if let month=calendar.dateInterval(of:.month,for:today) {
+                start=month.start
+                end=month.end
+            } else {
+                end=today // no fabricated month boundary
+            }
         case .upcoming: end=nil
         }
         var entries=[Entry]()
@@ -194,7 +204,8 @@ public struct PersonalAgenda {
             guard let hearing=PersonalHearingDate.parse(record.next_hearing) else { withoutDate+=1; continue }
             let date=hearing.date
             let day=calendar.startOfDay(for:date)
-            guard day>=today else { pastDate+=1; continue }
+            if day<today { pastDate+=1 }
+            guard day>=start else { continue }
             guard end.map({day<$0}) ?? true else { continue }
             entries.append(Entry(index:index,record:record,date:date,
                                  knownTime:hearing.hasKnownTime))
