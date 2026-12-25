@@ -22,4 +22,21 @@
     <string name="pair_code_required">Вставьте код подключения.</string>
     <string name="operation_failed">Операция не выполнена. Прежнее защищённое состояние сохранено.</string>
     <string name="pairing_read_failed">Защищённое подключение не прочитано. Повреждённые данные не будут перезаписаны.</string>
+    <string name="commercial_reader_title">Экспериментальный реестр — только просмотр</string>
+    <string name="commercial_reader_intro">Вставьте код v3, выданный вашим аккаунтом на компьютере. Подключение только по защищённому адресу из сборки. Дела не сохраняются на телефоне; просмотр скрывается при сворачивании или утрате доступа.</string>
+    <string name="commercial_reader_code_hint">Код просмотра из QR на ПК</string>
+    <string name="commercial_reader_review">Подтвердить и показать снимок</string>
+    <string name="commercial_reader_refresh">Обновить снимок</string>
+    <string name="commercial_reader_disconnect">Закрыть доступ и очистить</string>
+    <string name="commercial_reader_hidden">Данные скрыты. Для просмотра введите действующий код.</string>
+    <string name="commercial_reader_bad_code">Код не принят. Нужен отдельный код просмотра v3 от вашего аккаунта.</string>
+    <string name="commercial_reader_loading">Проверяем разрешение и получаем снимок…</string>
+    <string name="commercial_reader_expired">Подтверждённый доступ истёк. Данные и код очищены; повторите подключение.</string>
+    <string name="commercial_reader_denied">Доступ не подтверждён сервером. Данные и код очищены.</string>
+    <string name="commercial_reader_failed">Не удалось подтвердить снимок. Данные и код очищены; повторите попытку.</string>
+    <string name="commercial_reader_no_snapshot">Разрешение подтверждено, но снимок ещё не опубликован на ПК.</string>
+    <string name="commercial_reader_count">Дел в последнем подтверждённом снимке: %1$d. Это не самостоятельный мониторинг.</string>
+    <string name="commercial_reader_stale">Устаревший снимок, не актуальный мониторинг. Дел: %1$d. Обновите на ПК.</string>
+    <string name="commercial_reader_unknown">Не указано</string>
+    <string name="commercial_reader_case_row">Дело: %1$s\nСуд: %2$s\nИнстанция: %3$s\nСледующее заседание: %4$s</string>
 </resources>

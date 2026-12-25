@@ -2,6 +2,7 @@ package ru.danchenko.courtmonitor
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import ru.danchenko.courtmonitor.core.ChannelException
 import ru.danchenko.courtmonitor.core.CoreException
+import ru.danchenko.courtmonitor.core.CommercialReaderGrant
 import ru.danchenko.courtmonitor.core.LicenseLockMode
 import ru.danchenko.courtmonitor.core.PairInfo
 import ru.danchenko.courtmonitor.core.PairingState
@@ -114,6 +116,16 @@ class MainActivity : Activity() {
         resetButton = button(R.id.reset_button, R.string.new_pairing, ::confirmReset)
         pairedGroup.addView(resetButton, matchWrap(top = 8))
         content.addView(pairedGroup, matchWrap())
+
+        // Separate account-scoped grant; never reuses or depends on old firm PairInfo.
+        if (CommercialReaderGrant.available(BuildConfig.COMMERCIAL_READER_EXPERIMENTAL,
+                BuildConfig.COMMERCIAL_READER_ORIGIN)) {
+            content.addView(button(R.id.commercial_reader_button, R.string.commercial_reader_title) {
+                if (CommercialReaderGrant.available(BuildConfig.COMMERCIAL_READER_EXPERIMENTAL,
+                        BuildConfig.COMMERCIAL_READER_ORIGIN))
+                    startActivity(Intent(this, CommercialReaderActivity::class.java))
+            }, matchWrap(top = 16))
+        }
 
         progress = ProgressBar(this).apply {
             id = R.id.operation_progress
