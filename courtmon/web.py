@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from functools import wraps
 from datetime import datetime, timedelta
 from http.cookies import SimpleCookie
@@ -118,20 +119,37 @@ class _WebAdmission:
         self._owners = {}
         self._unknown = set()
         self._serving_listeners = {}
+        self._owned_owner = self._owned_outer = None
+        self._owned_stage = None
+        self._owned_listener = None
+        self._owned_seen = weakref.WeakSet()
 
     def reserve(self, kind, inherit=False, unique=False):
         with self._lock:
             if unique and kind in self._owners.values():
                 return None
             parent = getattr(self._local, "owner", None)
-            if self._epoch is not None and not (inherit and parent in self._owners):
-                return None
+            if self._epoch is not None:
+                if self._owned_owner is not None:
+                    # During staged cancellation no newly inherited callbacks
+                    # may enter, even from the proven idle listener. Outer
+                    # release alone cannot reopen admission.
+                    if self._owned_outer.is_set():
+                        if self._owned_stage != "ready":
+                            self._unknown.add("owned-early-open")
+                        return None
+                    if self._owned_stage != "paused":
+                        return None
+                if not (inherit and parent in self._owners):
+                    return None
             ticket = object()
             self._owners[ticket] = kind
             return ticket
 
     def _release(self, ticket):
         with self._lock:
+            if self._owned_owner is not None and ticket not in self._owners:
+                self._unknown.add("owned-release-unknown")
             self._owners.pop(ticket, None)
             self._serving_listeners.pop(ticket, None)
 
@@ -201,24 +219,116 @@ class _WebAdmission:
             return (epoch is not None and self._epoch is epoch
                     and not self._owners and not self._unknown)
 
+    def _local_proof_locked(self, server):
+        if self._unknown:
+            return None
+        if server is None:
+            return (None, None) if not self._owners and not self._serving_listeners else None
+        if len(self._owners) != 1 or len(self._serving_listeners) != 1:
+            return None
+        ticket, kind = next(iter(self._owners.items()))
+        return (server, ticket) if kind == "listener" and self._serving_listeners.get(ticket) is server else None
+
     def local_quiescent(self, epoch, server):
         """Frozen, no active Web work except one proven serving local listener."""
         with self._lock:
-            if epoch is None or self._epoch is not epoch or self._unknown:
-                return False
-            if server is None:
-                return not self._owners and not self._serving_listeners
-            if len(self._owners) != 1 or len(self._serving_listeners) != 1:
-                return False
-            ticket, kind = next(iter(self._owners.items()))
-            return kind == "listener" and self._serving_listeners.get(ticket) is server
+            return (epoch is not None and self._epoch is epoch
+                    and self._local_proof_locked(server) is not None)
 
     def cancel(self, epoch):
         with self._lock:
-            if epoch is None or self._epoch is not epoch:
+            if epoch is None or self._epoch is not epoch or self._owned_owner is not None:
                 return False
             self._epoch = None
             return True
+
+    def _matches_owned(self, owner, epoch, outer):
+        return (type(owner) is object and owner is self._owned_owner
+                and epoch is not None and epoch is self._epoch
+                and outer is self._owned_outer)
+
+    def claim_owned(self, owner, outer):
+        """Optional reversible ownership bound to a single external Event."""
+        with self._lock:
+            if type(owner) is not object or type(outer) is not threading.Event or outer.is_set():
+                return None
+            if self._epoch is not None:
+                return self._epoch if self._matches_owned(owner,self._epoch,outer) else None
+            if outer in self._owned_seen:
+                return None
+            self._owned_seen.add(outer)
+            self._epoch = object()
+            self._owned_owner,self._owned_outer=owner,outer
+            self._owned_stage="paused"
+            self._owned_listener=None
+            return self._epoch
+
+    def _owned_closed_locked(self, owner, epoch, outer):
+        if not self._matches_owned(owner,epoch,outer):
+            return False
+        if outer.is_set():
+            self._unknown.add("owned-early-open")
+            return False
+        return not self._unknown
+
+    def owned_local_quiescent(self, owner, epoch, outer, server):
+        with self._lock:
+            return (self._owned_closed_locked(owner,epoch,outer)
+                    and self._owned_stage=="paused"
+                    and self._local_proof_locked(server) is not None)
+
+    def prepare_owned_resume(self, owner, epoch, outer, server):
+        with self._lock:
+            if (not self._owned_closed_locked(owner,epoch,outer)
+                    or self._owned_stage not in ("paused","prepared","staged","ready")):
+                return False
+            proof=self._local_proof_locked(server)
+            if proof is None:
+                return False
+            self._owned_listener=proof
+            self._owned_stage="prepared"
+            return True
+
+    def _same_owned_listener_locked(self, server):
+        proof=self._local_proof_locked(server)
+        return (proof is not None and self._owned_listener is not None
+                and all(a is b for a,b in zip(proof,self._owned_listener)))
+
+    def stage_owned_resume(self, owner, epoch, outer, server):
+        with self._lock:
+            if (not self._owned_closed_locked(owner,epoch,outer)
+                    or self._owned_stage!="prepared" or not self._same_owned_listener_locked(server)):
+                return False
+            self._owned_stage="staged"
+            return True
+
+    def staged_owned_resume_ready(self, owner, epoch, outer, server):
+        with self._lock:
+            if (not self._owned_closed_locked(owner,epoch,outer)
+                    or self._owned_stage not in ("staged","ready") or not self._same_owned_listener_locked(server)):
+                return False
+            self._owned_stage="ready"
+            return True
+
+    def release_owned_resume(self, owner, epoch, outer, server):
+        """Only explicit exact post-open release may admit new work."""
+        with self._lock:
+            if not self._matches_owned(owner,epoch,outer):
+                return False
+            if not outer.is_set():
+                return False
+            if (self._owned_stage!="ready" or self._unknown
+                    or not self._same_owned_listener_locked(server)):
+                self._unknown.add("owned-release-unknown")
+                return False
+            self._epoch=self._owned_owner=self._owned_outer=None
+            self._owned_stage=self._owned_listener=None
+            return True
+
+    def owned_context_unknown_after_open(self, owner, epoch, outer):
+        with self._lock:
+            if self._matches_owned(owner,epoch,outer) and outer.is_set():
+                self._unknown.add("owned-context-unknown")
 
     def closing(self):
         with self._lock:
@@ -665,6 +775,41 @@ class WebServer:
 
     def cancel_web_exit_admission(self, epoch):
         return self._admission.cancel(epoch)
+
+    def _owned_web_tunnel_absent(self):
+        return (self.tunnel.proc is None and not self.tunnel.pid
+                and self.tunnel._thread is None and self.tunnel._watch is None)
+
+    def claim_owned_web_exit(self, owner, outer):
+        """No owned Web attempt over an active or unresolved tunnel."""
+        with self._lock:
+            if not self._owned_web_tunnel_absent():
+                return None
+            return self._admission.claim_owned(owner,outer)
+
+    def _owned_web_phase(self, method, owner, epoch, outer):
+        # The gate's actual listener/owner proof is checked under its own
+        # lock. No independent tunnel detachment or terminal claim is made.
+        with self._lock:
+            if not self._owned_web_tunnel_absent():
+                self._admission.owned_context_unknown_after_open(owner,epoch,outer)
+                return False
+            return method(owner,epoch,outer,self.httpd)
+
+    def owned_web_exit_local_quiescent(self, owner, epoch, outer):
+        return self._owned_web_phase(self._admission.owned_local_quiescent,owner,epoch,outer)
+
+    def prepare_owned_web_resume(self, owner, epoch, outer):
+        return self._owned_web_phase(self._admission.prepare_owned_resume,owner,epoch,outer)
+
+    def stage_owned_web_resume(self, owner, epoch, outer):
+        return self._owned_web_phase(self._admission.stage_owned_resume,owner,epoch,outer)
+
+    def staged_owned_web_resume_ready(self, owner, epoch, outer):
+        return self._owned_web_phase(self._admission.staged_owned_resume_ready,owner,epoch,outer)
+
+    def release_owned_web_resume(self, owner, epoch, outer):
+        return self._owned_web_phase(self._admission.release_owned_resume,owner,epoch,outer)
 
     @_web_control(lambda self: self._admission)
     def status(self):

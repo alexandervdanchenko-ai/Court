@@ -1,9 +1,10 @@
 """Local GUI/Service admission attempt, not a process-exit authorization.
 
-Only the actual registered GUI and Service owners, and an explicitly supplied
-LAN owner, participate. No runtime caller supplies LAN today. Web listener and
-tunnel, MCP, global LAN ownership inventory, unregistered GUI actions,
-updater/launcher handover and DB closure are not proven. Nothing calls app quit.
+Only actual GUI/Service owners, and explicitly supplied LAN and local Web
+owners, participate. No runtime caller supplies either optional owner today.
+Web terminal listener/tunnel, MCP, global LAN ownership inventory, unregistered
+GUI actions, updater/launcher handover and DB closure are not proven. Nothing
+calls app quit.
 """
 import threading
 from PySide6.QtCore import QThread
@@ -14,18 +15,23 @@ from .ui_jobs import UiJobs, AdmissionClosed
 class LocalExitAttempt:
     """One GUI-thread-owned reversible attempt; optional local LAN seal."""
 
-    def __init__(self, jobs, service, *, lan=None):
+    def __init__(self, jobs, service, *, lan=None, web=None):
         if not isinstance(jobs, UiJobs) or not isinstance(service, Service):
             raise TypeError("Actual GUI and Service authorities required")
         if lan is not None:
             from .personal_lan import PersonalLanServer
             if type(lan) is not PersonalLanServer:
                 raise TypeError("An exact LAN owner is required")
+        if web is not None:
+            from .web import WebServer
+            if type(web) is not WebServer or getattr(service,"web",None) is not web:
+                raise TypeError("The exact Service Web owner is required")
         self._jobs = jobs
         self._service = service
         self._lan = lan
+        self._web = web
         self._owner = self._token = self._outer = None
-        self._gui_token = self._service_token = self._lan_token = None
+        self._gui_token = self._service_token = self._lan_token = self._web_token = None
         self._lan_terminal = None
         self._state = "new"
 
@@ -88,6 +94,18 @@ class LocalExitAttempt:
                 if type(self._lan_token) is not object:
                     self._state = "claim_unknown"
                     return self._token
+            if self._web is not None:
+                try:
+                    self._web_token = self._web.claim_owned_web_exit(owner,self._outer)
+                except Exception:
+                    self._state = "claim_unknown"
+                    return self._token
+                if self._web_token is None:
+                    self._state = "partial"
+                    return self._token
+                if type(self._web_token) is not object:
+                    self._state = "claim_unknown"
+                    return self._token
             self._state = "paused"
         else:
             self._state = "claim_unknown"
@@ -99,8 +117,8 @@ class LocalExitAttempt:
                 or self._outer.is_set()):
             return False
         try:
-            return (self._gui_service_drained(owner) and
-                    (self._lan is None or self._lan.exit_local_quiescent(
+            return (self._gui_service_drained(owner) and self._web_local_quiescent(owner)
+                    and (self._lan is None or self._lan.exit_local_quiescent(
                         owner, self._lan_token, self._outer) is True))
         except Exception:
             return False
@@ -109,6 +127,10 @@ class LocalExitAttempt:
         return (self._jobs.owned_drained(owner, self._gui_token, self._outer) is True
                 and self._service.owned_service_exit_drained(
                     owner, self._service_token, self._outer) is True)
+
+    def _web_local_quiescent(self, owner):
+        return (self._web is None or (self._web is getattr(self._service,"web",None)
+                and self._web.owned_web_exit_local_quiescent(owner,self._web_token,self._outer) is True))
 
     def begin_lan_terminal(self, owner, token):
         """One irreversible *local* LAN seal; return worker-only exact operation.
@@ -168,7 +190,7 @@ class LocalExitAttempt:
                 or self._outer.is_set()):
             return False
         try:
-            if (self._gui_service_drained(owner)
+            if (self._gui_service_drained(owner) and self._web_local_quiescent(owner)
                     and self._lan.exit_terminal_ready(owner, self._lan_token,
                                                       self._outer, self._lan_terminal) is True):
                 self._state = "lan_terminal_complete"
@@ -194,8 +216,11 @@ class LocalExitAttempt:
             return False
         self._state = "cancelling"
         outer = self._outer
-        g, s, l = self._gui_token, self._service_token, self._lan_token
+        g, s, l, w = self._gui_token, self._service_token, self._lan_token, self._web_token
         try:
+            if w is not None and self._web is not getattr(self._service,"web",None):
+                self._state = "claim_unknown"
+                return False
             if self._jobs.prepare_owned_resume(owner, g, outer) is not True:
                 self._state = "cancel_pending"
                 return False
@@ -203,6 +228,9 @@ class LocalExitAttempt:
                 self._state = "cancel_pending"
                 return False
             if l is not None and self._lan.prepare_exit_resume(owner, l, outer) is not True:
+                self._state = "cancel_pending"
+                return False
+            if w is not None and self._web.prepare_owned_web_resume(owner,w,outer) is not True:
                 self._state = "cancel_pending"
                 return False
             if self._jobs.stage_owned_resume(owner, g, outer) is not True:
@@ -214,6 +242,9 @@ class LocalExitAttempt:
             if l is not None and self._lan.stage_exit_resume(owner, l, outer) is not True:
                 self._state = "cancel_pending"
                 return False
+            if w is not None and self._web.stage_owned_web_resume(owner,w,outer) is not True:
+                self._state = "cancel_pending"
+                return False
             if self._jobs.staged_owned_resume_ready(owner, g, outer) is not True:
                 self._state = "cancel_pending"
                 return False
@@ -221,6 +252,9 @@ class LocalExitAttempt:
                 self._state = "cancel_pending"
                 return False
             if l is not None and self._lan.staged_exit_resume_ready(owner, l, outer) is not True:
+                self._state = "cancel_pending"
+                return False
+            if w is not None and self._web.staged_owned_web_resume_ready(owner,w,outer) is not True:
                 self._state = "cancel_pending"
                 return False
             if outer.is_set():
@@ -240,6 +274,10 @@ class LocalExitAttempt:
                 return False
             # LAN resumes before Service deferred callbacks; no later retry after partial release.
             if l is not None and self._lan.release_exit_resume(owner, l, outer) is not True:
+                self._state = "postcommit_unknown"
+                return False
+            if w is not None and (self._web is not getattr(self._service,"web",None)
+                    or self._web.release_owned_web_resume(owner,w,outer) is not True):
                 self._state = "postcommit_unknown"
                 return False
             if s is not None and self._service.release_owned_service_resume(owner, s, outer) is not True:
