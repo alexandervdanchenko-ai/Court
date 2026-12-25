@@ -155,11 +155,23 @@ class PhonePageBridge:
     handshake fixture. This is not a remote PoP authorizer or a production
     cryptographic grant factory. A fresh read attempt must begin at cursor None.
     """
-    def __init__(self, *, expected, current, now, key, challenge, exchange):
-        if type(key) is not bytes or len(key) != 32:
+    def __init__(self, *, expected, current, now, challenge, exchange,
+                 key=None, request_key=None, response_key=None):
+        # The older explicit single-key fixture remains a separate test mode.
+        # Newer encrypted PoP lab derives separate directional keys; never
+        # silently fall back or permit an ambiguous/mixed mode.
+        if key is not None:
+            if request_key is not None or response_key is not None:
+                _deny()
+            request_key = response_key = key
+        elif (type(request_key) is not bytes or type(response_key) is not bytes
+              or request_key == response_key):
+            _deny()
+        if any(type(k) is not bytes or len(k) != 32 for k in (request_key, response_key)):
             _deny()
         self._expected, self._current, self._now = expected, current, now
-        self._key, self._challenge, self._exchange = key, challenge, exchange
+        self._request_key, self._response_key = request_key, response_key
+        self._challenge, self._exchange = challenge, exchange
         self._time = -1
         self._started = False
         self._next = None
@@ -197,11 +209,11 @@ class PhonePageBridge:
             self._seen_nonces.add(nonce)
             if cursor is not None:
                 self._seen_cursors.add(cursor)
-            packet = sync.seal(self._key, [nonce, ["page/1", cursor]])
+            packet = sync.seal(self._request_key, [nonce, ["page/1", cursor]])
             digest = hashlib.sha256(packet.encode("ascii")).hexdigest()
             response = self._exchange(packet)  # exactly one call; no retry
             self._gate()
-            obj = _open_response(self._key, response)
+            obj = _open_response(self._response_key, response)
             body = _page_body(obj, digest)
             self._gate()
             self._started = True
