@@ -1,5 +1,6 @@
 """Offline fixture for Service daily backup success admission, no real profile."""
 import unittest
+import threading
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -19,6 +20,7 @@ class FakeService:
     backup_now=service.Service.backup_now
     def __init__(self):
         self.db=FakeDB();self.status=Signal();self.pending=None;self.calls=0;self.reject=False
+        self._service_exit_lock=threading.RLock();self._service_exit_paused=False;self._service_exit_active=0
     def _submit(self,key,fn,name):
         assert key=="backup"
         self.calls+=1
