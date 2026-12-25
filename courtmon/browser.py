@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 CHOICES = {"ego": "ego lite", "chrome": "Google Chrome", "edge": "Microsoft Edge", "firefox": "Mozilla Firefox",
-           "yandex": "Яндекс Браузер", "system": "Браузер Windows по умолчанию", "custom": "Другой (указать путь)"}
+           "yandex": "Яндекс Браузер", "system": ("Браузер macOS по умолчанию" if sys.platform == "darwin" else "Браузер Windows по умолчанию"), "custom": "Другой (указать путь)"}
 
 
 def _env(name):
@@ -48,8 +48,39 @@ def _from_registry(exe):
     return None
 
 
+# Standard system bundles only; no PATH search or speculative names on macOS.
+_DARWIN_BUNDLES = {
+    "chrome": ("Google Chrome.app", "Google Chrome"),
+    "edge": ("Microsoft Edge.app", "Microsoft Edge"),
+    "firefox": ("Firefox.app", "firefox"),
+}
+
+
+def _find_darwin(kind, applications=Path("/Applications")):
+    """Discover an executable at a known path, not validate its publisher.
+
+    Keep nonstandard locations and aliases out of automatic discovery. This
+    check neither opens a bundle nor proves code-signing or runtime support.
+    """
+    info = _DARWIN_BUNDLES.get(kind)
+    if info is None:
+        return None
+    bundle, executable = info
+    candidate = applications / bundle / "Contents" / "MacOS" / executable
+    try:
+        # Refuse symlinks in the path, including a substituted bundle root.
+        if (candidate.resolve(strict=True) == candidate.absolute()
+                and candidate.is_file() and os.access(candidate, os.X_OK)):
+            return str(candidate)
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def find(kind):
     """Путь к исполняемому файлу браузера или None."""
+    if sys.platform == "darwin":
+        return _find_darwin(kind)
     exe = {"ego": "ego.exe", "chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe", "yandex": "browser.exe"}.get(kind)
     if not exe:
         return None
