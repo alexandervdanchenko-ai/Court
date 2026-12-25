@@ -54,6 +54,13 @@ def _rubles(minor):
     return f"{minor // 100}.{minor % 100:02d}"
 
 
+def _rub_echo(value):
+    # The published acquiring GET has no currency echo. Do not require an
+    # undocumented field, but contradictory present extensions are not RUB proof.
+    return all(type(value[k]) is str and value[k] == "RUB"
+               for k in ("currency", "currencyCode") if k in value)
+
+
 @dataclass(frozen=True)
 class SyntheticReceiptLink:
     customer_code: str
@@ -187,6 +194,7 @@ def read_operation(expected, operation_id, response, *, synthetic=False):
             or row.get("merchantId") != expected.merchant_id
             or row.get("operationId") != operation_id
             or row.get("paymentLinkId") != expected.order_id
+            or not _rub_echo(row)
             or _minor(row.get("amount")) != expected.amount_minor
             or row.get("purpose") != expected.purpose
             or row.get("taxSystemCode") != expected.tax_system
@@ -200,7 +208,7 @@ def read_operation(expected, operation_id, response, *, synthetic=False):
         raise FiscalWireError("Receipt instructions missing or changed")
     item = items[0]
     quantity = item.get("quantity")
-    if (item.get("name") != expected.item_name
+    if (not _rub_echo(item) or item.get("name") != expected.item_name
             or _minor(item.get("amount")) != expected.amount_minor
             or type(quantity) not in (int, Decimal) or quantity != 1
             or item.get("vatType") != expected.vat_type
@@ -226,7 +234,7 @@ def read_operation(expected, operation_id, response, *, synthetic=False):
     approval_id = None
     refunds = []
     for entry in operations:
-        if type(entry) is not dict:
+        if type(entry) is not dict or not _rub_echo(entry):
             raise FiscalWireError("Invalid operation journal")
         oid = entry.get("orderId")
         if not _match(oid, _ID) or oid in seen:

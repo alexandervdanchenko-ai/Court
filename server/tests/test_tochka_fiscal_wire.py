@@ -118,6 +118,29 @@ class FiscalWireTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(FiscalWireError):
                 self.observe(r)
 
+    def test_optional_currency_echo_never_overrides_rubles(self):
+        def targets(response):
+            row = response["Data"]["Operation"][0]
+            return (row, row["Items"][0], row["Order"][0], row["Order"][1])
+
+        original = self.operation("REFUNDED_PARTIALLY", ("500.00",))
+        self.assertEqual(self.observe(original).receipt_status, "unknown")
+        explicit = self.operation("REFUNDED_PARTIALLY", ("500.00",))
+        for target in targets(explicit):
+            target.update(currency="RUB", currencyCode="RUB")
+        self.assertEqual(self.observe(explicit), self.observe(original))
+        for index in range(4):
+            for key in ("currency", "currencyCode"):
+                for invalid in ("USD", "EUR", "rub", None, 643):
+                    row = self.operation("REFUNDED_PARTIALLY", ("500.00",))
+                    targets(row)[index][key] = invalid
+                    with self.subTest(index=index, key=key, invalid=invalid), self.assertRaises(FiscalWireError):
+                        self.observe(row)
+            row = self.operation("REFUNDED_PARTIALLY", ("500.00",))
+            targets(row)[index].update(currency="RUB", currencyCode="USD")
+            with self.subTest(index=index, conflicting=True), self.assertRaises(FiscalWireError):
+                self.observe(row)
+
     def test_partial_and_full_refunds_financial_only(self):
         partial = self.observe(self.operation("REFUNDED_PARTIALLY", ("500.00",)))
         full = self.observe(self.operation("REFUNDED", (Decimal("500.00"), 1500)))
