@@ -13,14 +13,23 @@ from cryptography.exceptions import InvalidTag
 from courtmon import sync
 from courtmon.shared_link_view import canonical_link
 from .accounts import AuthError
-from .mobile_authority import MobileAuthority, Unavailable
+from .keys import canonical
+from .mobile_authority import MobileAuthority, Unavailable, _normalize_sql
 
 
 class Conflict(ValueError):
     """Refresh the complete view before issuing a new change."""
 
 
-_SCHEMA = """CREATE TABLE IF NOT EXISTS shared_link_changes(
+class ResponseTooLarge(Unavailable):
+    """The full snapshot cannot be represented within the transport budget."""
+
+
+# Same plaintext budget as the personal snapshot. No limit on row count.
+MAX_REPLY_BYTES = 4 * 1024 * 1024
+_INDEX = ("CREATE UNIQUE INDEX shared_link_live "
+          "ON shared_link_changes(owner,link_id) WHERE url IS NOT NULL")
+_SCHEMA = """CREATE TABLE shared_link_changes(
     owner INTEGER NOT NULL REFERENCES personal_accounts(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL CHECK(revision>0),
     link_id BLOB NOT NULL CHECK(length(link_id)=32),
@@ -31,6 +40,26 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS shared_link_changes(
 ) WITHOUT ROWID"""
 
 
+def _verify_schema(db, *, initialize=False):
+    # SQLite strips IF NOT EXISTS in sqlite_master, including on the original DB.
+    if (db.execute("PRAGMA ignore_check_constraints").fetchone()[0]
+            or db.execute("SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE "
+                          "IN ('shared_link_changes','shared_link_live')").fetchone()):
+        raise Unavailable()
+    rows = db.execute(
+        "SELECT type,name,sql FROM main.sqlite_master WHERE name COLLATE NOCASE "
+        "IN ('shared_link_changes','shared_link_live') OR tbl_name='shared_link_changes' COLLATE NOCASE"
+    ).fetchall()
+    if not rows and initialize:
+        db.execute(_SCHEMA)
+        db.execute(_INDEX)
+        return _verify_schema(db)
+    actual = {(kind, name): _normalize_sql(sql) for kind, name, sql in rows}
+    if actual != {("table", "shared_link_changes"): _normalize_sql(_SCHEMA),
+                  ("index", "shared_link_live"): _normalize_sql(_INDEX)}:
+        raise Unavailable("Shared link schema unverified")
+
+
 def _link(owner, url):
     # Never silently discard a query or accept private extensions on input.
     if canonical_link(url) != url:
@@ -39,15 +68,54 @@ def _link(owner, url):
     return hashlib.sha256(f"shared-link/1:{owner}:{url}".encode("utf-8")).digest()
 
 
+def _history(db, owner, *, reading):
+    # The per-owner sequence is contiguous. Each identifier alternates add /
+    # remove, and only its last, still-live add may retain an address.
+    head, urls, size = 0, [], 0
+    rows = db.execute("""
+        SELECT revision, link_id, removed, url,
+               lag(removed,1,1) OVER history, lead(revision) OVER history
+        FROM shared_link_changes NOT INDEXED WHERE owner=?
+        WINDOW history AS (PARTITION BY link_id ORDER BY revision)
+        ORDER BY revision
+    """, (owner,))
+    for rev, digest, removed, url, previous, following in rows:
+        if (type(rev) is not int or rev != head + 1
+                or type(digest) is not bytes or len(digest) != 32
+                or removed not in (0, 1) or previous == removed
+                or (url is not None) != (removed == 0 and following is None)):
+            raise Unavailable()
+        head = rev
+        if url is not None:
+            try:
+                if _link(owner, url) != digest:
+                    raise Unavailable()
+            except ValueError:
+                raise Unavailable() from None
+            if reading:
+                size += len(canonical(url)) + bool(urls)
+                if size > MAX_REPLY_BYTES:
+                    raise ResponseTooLarge()
+                urls.append(url)
+    if reading:
+        # Exact UTF-8 size of sync.seal's JSON, including reply_to, array
+        # delimiters and revision digits. Never return a truncated view.
+        empty = {"reply_to": "0"*64, "result": {"revision": head, "links": []}}
+        if size + len(canonical(empty)) > MAX_REPLY_BYTES:
+            raise ResponseTooLarge()
+        urls.sort()
+    return head, urls
+
+
 class SharedLinks:
     def __init__(self, authority, *, enabled=False):
         if enabled is not True or not isinstance(authority, MobileAuthority):
             raise Unavailable("Shared links disabled")
         self._authority = authority
         with authority._transaction() as db:
-            db.execute(_SCHEMA)
-            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS shared_link_live "
-                       "ON shared_link_changes(owner,link_id) WHERE url IS NOT NULL")
+            _verify_schema(db, initialize=True)
+            if db.execute("PRAGMA main.foreign_key_check(shared_link_changes)").fetchone():
+                raise Unavailable()
 
     def _owner(self, token, device):
         auth = self._authority
@@ -67,7 +135,8 @@ class SharedLinks:
 
     def channel(self, token, device):
         """Lab-only trusted bootstrap. No keys or credentials written to disk."""
-        with self._authority._transaction():
+        with self._authority._transaction() as db:
+            _verify_schema(db)
             bound_owner = self._owner(token, device)
         key = secrets.token_bytes(32)
 
@@ -82,6 +151,7 @@ class SharedLinks:
                 raise Unavailable() from None
             # Reauthorize even reads and retries. Commit before returning.
             with self._authority._transaction() as db:
+                _verify_schema(db)
                 owner = self._owner(token, device)
                 if owner != bound_owner:
                     raise Unavailable()
@@ -90,6 +160,9 @@ class SharedLinks:
                     "reply_to": hashlib.sha256(packet.encode("ascii")).hexdigest(),
                     "result": result,
                 })
+                # Base64 of a 12-byte nonce, plaintext and 16-byte GCM tag.
+                if len(response) > 4 * ((MAX_REPLY_BYTES + 28 + 2) // 3):
+                    raise ResponseTooLarge()
                 if self._owner(token, device) != owner:
                     raise Unavailable()
             return response
@@ -101,15 +174,8 @@ class SharedLinks:
         # Fixed arrays only. No object fields, duplicate keys or opaque metadata.
         if type(request) is not list:
             raise ValueError("Invalid request")
-        head = db.execute("SELECT COALESCE(MAX(revision),0) FROM shared_link_changes "
-                          "WHERE owner=?", (owner,)).fetchone()[0]
         if request == ["read"]:
-            links = []
-            for row in db.execute("SELECT url,link_id FROM shared_link_changes "
-                                  "WHERE owner=? AND url IS NOT NULL ORDER BY url", (owner,)):
-                if _link(owner, row["url"]) != row["link_id"]:
-                    raise Unavailable()
-                links.append(row["url"])
+            head, links = _history(db, owner, reading=True)
             return {"revision": head, "links": links}
 
         if len(request) != 3:
@@ -119,6 +185,7 @@ class SharedLinks:
             raise ValueError("Invalid change")
         link_id = _link(owner, url)
         removed = op == "remove"
+        head, _ = _history(db, owner, reading=False)
         revision = base + 1
         if revision != head + 1:
             prior = db.execute("SELECT link_id,removed FROM shared_link_changes "
@@ -131,10 +198,14 @@ class SharedLinks:
                           "AND link_id=? AND url IS NOT NULL", (owner, link_id)).fetchone()
         if bool(live) != removed:
             raise Conflict("Incompatible membership")
+        before = db.total_changes
         if removed:
             # Drop the old URL. Keep only the receipt and deletion marker.
             db.execute("UPDATE shared_link_changes SET url=NULL WHERE owner=? AND revision=?",
                        (owner, live["revision"]))
         db.execute("INSERT INTO shared_link_changes(owner,revision,link_id,removed,url) "
                    "VALUES(?,?,?,?,?)", (owner, revision, link_id, removed, None if removed else url))
+        # A trigger can silently ignore a write without raising IntegrityError.
+        if db.total_changes - before != 1 + int(removed):
+            raise Unavailable()
         return {"accepted": revision}

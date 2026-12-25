@@ -18,7 +18,7 @@ from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from admincenter import relay, web_auth
 from admincenter.keys import canonical
 from admincenter.mobile_authority import Unavailable, _MOBILE
-from admincenter.shared_link_sync import Conflict
+from admincenter.shared_link_sync import Conflict, ResponseTooLarge
 
 PATH = "/_lab/v1/shared-links"
 DEVICE = "X-CourtMon-Install-Id"
@@ -131,6 +131,8 @@ class LinkHTTP:
                                 PROOF: self._sign.sign(b"reply/1\0" + reply).hex()}
         except relay.RelayApiError as exc:
             return "", exc.status, {"Retry-After": str(exc.retry_after)}
+        except ResponseTooLarge:
+            return "", 503
         except (InvalidSignature, Unavailable):
             return "", 403
         except Conflict:
