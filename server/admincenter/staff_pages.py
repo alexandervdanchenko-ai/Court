@@ -30,7 +30,10 @@ _TEMPLATE = """<!doctype html>
 {% if owner %}
 {% macro metric(key, label, note, tone='neutral', money=false) %}
 <div class="staff-metric" data-tone="{{ tone }}"><span class="metric-label">{{ label }}</span>
-{% if summary is mapping and summary.get(key) is integer and summary.get(key) >= 0 %}
+{% if money and summary is mapping and summary.get('confirmed_unrefunded_minor') is integer and summary.get('confirmed_unrefunded_minor') >= 0 %}
+{% set minor = summary.get('confirmed_unrefunded_minor') %}
+<strong class="metric-value">{{ '{:,}'.format(minor // 100).replace(',', ' ') }}{% if minor % 100 %},{{ '%02d'|format(minor % 100) }}{% endif %} ₽</strong>
+{% elif summary is mapping and summary.get(key) is integer and summary.get(key) >= 0 %}
 <strong class="metric-value">{{ '{:,}'.format(summary.get(key)).replace(',', ' ') }}{% if money %} ₽{% endif %}</strong>
 {% else %}<strong class="metric-missing">Нет сводки</strong>{% endif %}
 <span class="metric-note">{{ note }}</span></div>

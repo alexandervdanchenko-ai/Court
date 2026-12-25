@@ -15,6 +15,8 @@ import sqlite3
 from .fiscal_contract import (ReceiptExpectation, ReceiptObservation,
     ReceiptPurpose, ReceiptStatus, new_payment_creation_allowed,
     receipt_confirmed, _identifier)
+from .versioned_tariff import (snapshot as tariff_snapshot, synthetic_versioned_enabled,
+                               LEGACY_AMOUNT, LEGACY_MINOR, PERIOD_DAYS, amount_text)
 
 
 SCHEMA = """
@@ -164,6 +166,12 @@ class FiscalLedger:
                 or order["currency"] != expected.currency
                 or _amount_minor(order["amount"]) != expected.amount_minor):
             raise ValueError("Fiscal expectation does not match the existing payment order")
+        tariff = tariff_snapshot(self.store.conn, expected.order_id)
+        if tariff is not None and (not synthetic_versioned_enabled()
+                or tariff["policy_id"] != expected.policy_id
+                or tariff["amount_minor"] != expected.amount_minor
+                or tariff["currency"] != expected.currency):
+            raise ValueError("Fiscal expectation does not match the immutable tariff policy")
 
     def stage(self, expected):
         """Store immutable expectation once; exact duplicates are idempotent.
@@ -205,11 +213,9 @@ class FiscalLedger:
             raise ValueError("Explicit synthetic development environment required")
         if type(expected) is not ReceiptExpectation or type(payment) is not SyntheticPaymentEvidence:
             return False
-        from .accounts import PRICE_RUB, PERIOD_DAYS
         if (expected.test is not True or expected.purpose is not ReceiptPurpose.SALE
                 or expected.operation_id != expected.payment_id
                 or not expected.policy_id.startswith("synthetic-")
-                or expected.amount_minor != _amount_minor(PRICE_RUB)
                 or payment.test is not True or payment.paid is not True
                 or payment.status != "succeeded" or payment.method != "SBP"
                 or payment.refunded_minor != 0
@@ -224,6 +230,21 @@ class FiscalLedger:
             raise RuntimeError("Fiscal proof requires its own read snapshot")
         conn.execute("BEGIN")
         try:
+            # Historical exact 2000 legacy orders remain supported; a
+            # versioned order must carry a valid, immutable price/policy
+            # snapshot. Invalid/present snapshots never fall back to legacy.
+            tariff = tariff_snapshot(conn, expected.order_id)
+            if tariff is None:
+                if expected.amount_minor != LEGACY_MINOR:
+                    return False
+                price, period = LEGACY_AMOUNT, PERIOD_DAYS
+            else:
+                if (not synthetic_versioned_enabled()
+                        or tariff["policy_id"] != expected.policy_id
+                        or tariff["amount_minor"] != expected.amount_minor
+                        or tariff["currency"] != expected.currency):
+                    return False
+                price, period = amount_text(tariff["amount_minor"]), tariff["period_days"]
             # One consistent read transaction. No provider/event, order,
             # receipt, license or review mutation and no caller commit.
             row = conn.execute("""
@@ -244,7 +265,7 @@ class FiscalLedger:
                                  WHERE h.order_id=o.order_id
                                     OR (h.firm_id=o.firm_id AND h.resolved_at IS NULL))
             """, (expected.order_id, expected.provider, expected.merchant_id,
-                  expected.payment_id, expected.currency, PRICE_RUB, PERIOD_DAYS)).fetchone()
+                  expected.payment_id, expected.currency, price, period)).fetchone()
             return row is not None and receipt_confirmed(expected, self.get(expected.order_id))
         except (sqlite3.Error, ValueError, TypeError):
             return False

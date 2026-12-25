@@ -209,6 +209,13 @@ def connect(path, existing_identity=None):
     for row in conn.execute("SELECT id FROM firms WHERE pay_token IS NULL OR pay_token = ''").fetchall():
         conn.execute("UPDATE firms SET pay_token = ? WHERE id = ?", (_new_pay_token(conn), row[0]))
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_firms_pay_token ON firms(pay_token)")
+    from .versioned_tariff import install_schema
+    try:
+        install_schema(conn)
+    except BaseException:
+        conn.rollback()
+        conn.close()
+        raise
     conn.commit()
     return conn
 
@@ -729,7 +736,7 @@ class Storage:
 
     def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
                              mode="manual", save_method=False, method_fingerprint="", now=None,
-                             personal_limit=False, browser_single_pending=False):
+                             personal_limit=False, browser_single_pending=False, *, tariff_selection=None):
         """Сохранить неизменяемые условия до запроса к платёжной системе."""
         try:
             price = Decimal(str(amount))
@@ -744,7 +751,11 @@ class Storage:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             moment = now or _utcnow()
-            if personal_limit and not self.payment_order(order_id):
+            from .versioned_tariff import verify_existing_selection, bind_new_selection
+            previous = self.payment_order(order_id)
+            if previous:
+                verify_existing_selection(self.conn, order_id, tariff_selection)
+            if personal_limit and not previous:
                 if mode != "manual" or not self.is_personal_firm(firm_id):
                     raise ValueError("Личный заказ недоступен.")
                 if browser_single_pending and self.conn.execute(
@@ -759,14 +770,19 @@ class Storage:
                     (firm_id, _iso(moment - timedelta(hours=1)))).fetchone()[0]
                 if count >= 5:
                     raise CheckoutRateLimit("Слишком много новых заказов.")
-            self.conn.execute(
-                "INSERT OR IGNORE INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,"
-                "period_days,mode,save_method,method_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (order_id, *fields, _iso(moment)))
+            if not previous:
+                self.conn.execute(
+                    "INSERT INTO payment_orders(order_id,firm_id,provider,shop_id,amount,currency,"
+                    "period_days,mode,save_method,method_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (order_id, *fields, _iso(moment)))
             order = self.payment_order(order_id)
             if not order or tuple(order[k] for k in ("firm_id","provider","shop_id","amount","currency",
                                                       "period_days","mode","save_method","method_fingerprint")) != fields:
                 raise ValueError("Условия заказа уже зафиксированы.")
+            if not previous and tariff_selection is not None:
+                if not personal_limit or not browser_single_pending or not self.is_personal_firm(firm_id):
+                    raise ValueError("Versioned fixture requires personal order limits")
+                bind_new_selection(self.conn, order, tariff_selection)
             self.conn.commit()
             return order
         except BaseException:
@@ -837,6 +853,10 @@ class Storage:
                 raise ValueError("Заказ ЮKassa не найден в данном магазине.")
             if not isinstance(payment, dict):
                 raise ValueError("Некорректный ответ платёжного сервиса.")
+            from .versioned_tariff import snapshot as tariff_snapshot, synthetic_versioned_enabled
+            if tariff_snapshot(self.conn, order_id) is not None and (
+                    not synthetic_versioned_enabled() or payment.get("test") is not True):
+                raise ValueError("Versioned payment observation is synthetic-only")
             pid = payment.get("id")
             metadata, recipient, amount = (payment.get(k) for k in ("metadata", "recipient", "amount"))
             if (not isinstance(pid, str) or not pid or len(pid) > 256

@@ -14,6 +14,7 @@ from .accounts import AuthError, normalize_email, _password
 from .web_auth import trusted_origin
 from .storage import _iso
 from .staff_mfa import cipher_from_env,new_seed,matching_step
+from .versioned_tariff import synthetic_versioned_enabled, LEGACY_MINOR
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS staff_users (
@@ -297,8 +298,10 @@ class Staff:
         """Owner-only point-in-time counters, not a financial statement.
 
         Month is the UTC verified ledger receipt month. The monetary counter
-        includes only exact personal 2000 RUB/30-day credited orders with
-        matching ledger rows and no recorded refund (including partial).
+        includes exact historical personal 2000 RUB/30-day credited orders
+        and, only in the explicitly enabled synthetic versioned fixture,
+        immutable known-price snapshots. Matching ledger rows and no
+        recorded refund (including partial) remain mandatory.
         Historic payment method is not persisted; fees/tax/net receipts are
         not represented. Active non-trial entitlement need not be paid.
         All counters use a single read snapshot and expose no identifiers.
@@ -329,13 +332,19 @@ class Staff:
                     ELSE 'active_subscription' END AS state
                 FROM personal_accounts a JOIN firms f ON f.id=a.firm_id
             ), confirmed AS (
-                SELECT COUNT(*) AS n FROM payments p
+                SELECT COUNT(*) AS n, COALESCE(SUM(
+                    CASE WHEN ss.order_id IS NULL THEN :legacy_minor ELSE v.amount_minor END),0) AS minor
+                FROM payments p
                 JOIN payment_orders o ON o.provider=p.provider
                     AND o.provider_payment_id=p.ext_id AND o.firm_id=p.firm_id
                 JOIN personal_accounts a ON a.firm_id=p.firm_id
+                LEFT JOIN payment_order_tariff_snapshots ss ON ss.order_id=o.order_id
+                LEFT JOIN valid_versioned_order_tariffs v ON v.order_id=o.order_id
                 WHERE p.provider='yookassa' AND o.mode IN ('manual','renew')
                   AND o.provider_status='succeeded' AND o.currency='RUB'
-                  AND o.amount='2000.00' AND p.amount=o.amount
+                  AND ((ss.order_id IS NULL AND o.amount='2000.00')
+                       OR (:versioned_enabled=1 AND v.order_id IS NOT NULL))
+                  AND p.amount=o.amount
                   AND o.period_days=30 AND p.period_days=o.period_days
                   AND o.refunded_amount='0.00'
                   AND o.credited_until IS NOT NULL AND p.new_paid_until=o.credited_until
@@ -354,12 +363,19 @@ class Staff:
                    (SELECT COUNT(*) FROM support_reports r
                     JOIN personal_accounts a ON a.id=r.account_id
                     WHERE r.status IN ('new','reviewing')) AS open_reports,
-                   (SELECT n FROM confirmed) AS confirmed_unrefunded_payments
+                   (SELECT n FROM confirmed) AS confirmed_unrefunded_payments,
+                   (SELECT minor FROM confirmed) AS confirmed_unrefunded_minor
             FROM classified
         """, {"now": now, "start": _iso(start), "end": _iso(end),
-               "checked": _iso(moment)}).fetchone()
+               "checked": _iso(moment), "legacy_minor": LEGACY_MINOR,
+               "versioned_enabled": int(synthetic_versioned_enabled())}).fetchone()
         result = dict(row)
-        result["confirmed_unrefunded_rub"] = result["confirmed_unrefunded_payments"] * 2000
+        minor = result.pop("confirmed_unrefunded_minor")
+        if synthetic_versioned_enabled():
+            result["confirmed_unrefunded_minor"] = minor
+        # Integer arithmetic throughout. Keep historical whole-ruble API
+        # type, and expose exact decimal text for sums with kopecks.
+        result["confirmed_unrefunded_rub"] = minor//100 if minor%100==0 else f"{minor//100}.{minor%100:02d}"
         result.update(month=month, checked_at=now)
         return result
 
