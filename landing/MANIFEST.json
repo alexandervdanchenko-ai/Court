@@ -1,5 +1,5 @@
 {
-  "status": "source-only seller amendment; static HTTP acceptance only; public/visual/legal approval pending",
+  "status": "source-only prelaunch marketing candidate; local Chrome 4/4 visual/interaction acceptance; public publication approval pending",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,14 +8,14 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 16613,
-      "sha256": "f5a898f1bc649384e47c3a2a23a0b5039b4d7032558a5472b574b9fe9f5718e7",
-      "git_blob": "adac3a8956238ed8e564f7ef28913307bf97acb1"
+      "bytes": 21039,
+      "sha256": "e0f0375d7c1e1b24e592a2dfa08d2b902c74d30fc3bdba07d3f4dd1f203c3b31",
+      "git_blob": "09c7f5856bfa85e3603d3d0d2126bfecf60f81e9"
     },
     "styles.css": {
-      "bytes": 14654,
-      "sha256": "abcc91e393b7a7654347b4a273402efe89770ba7f608cd27b01eafda950e5b68",
-      "git_blob": "11deb47c9aec730b802043ad969b5be1e3ae9c40"
+      "bytes": 15180,
+      "sha256": "15b07e919183a85e68511830ae3c44cc243065abb560246d5ff812cdd34b37c4",
+      "git_blob": "4a47cb1f89623907400ac03bd466a7613245c397"
     }
   }
 }
