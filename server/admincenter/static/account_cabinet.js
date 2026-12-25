@@ -48,6 +48,11 @@ function priorRenewalConsent(current) {
       typeof current.legacy_auto_renew_consent !== "boolean" || current.next_charge_at !== null) return null;
   return current.legacy_auto_renew_consent;
 }
+// Display/admission hint only: the API still owns quote/payment authority.
+function newManualCheckoutAvailable(current) {
+  return current?.fixture_checkout_mode !== true && current?.new_checkout_available === true &&
+    !["synthetic-preview","unavailable"].includes(current?.tariff_preview?.state);
+}
 function updateButtons() {
   if (!csrf) {
     for (const id of ["enter","register","reset"]) get(id).disabled = busy;
@@ -59,7 +64,7 @@ function updateButtons() {
       (pending.local_confirmation.kind === "synthetic-order" || pending.retry_available !== false) :
     profile?.synthetic_checkout_available === true;
   get("pay").disabled = busy || !loaded || (fixture ? !fixtureCanOpen :
-    pending?.retry_available === false || !!pending?.save_payment_method || priorRenewalConsent(profile) !== false || (profile?.new_checkout_available === false && !pending));
+    pending?.retry_available === false || !!pending?.save_payment_method || priorRenewalConsent(profile) !== false || (!newManualCheckoutAvailable(profile) && !pending));
   get("reconcile").disabled = busy || !loaded || !pending ||
     (fixture ? pending.local_confirmation?.kind !== "synthetic-order" : pending.retry_available === false);
   get("renew").disabled = busy || !loaded || priorRenewalConsent(profile) !== true;
@@ -129,7 +134,7 @@ if (!csrf) {
     get("trial").textContent = date(current.trial_until);
     get("price").textContent = current.tariff_preview?.state === "synthetic-preview" ?
       current.price_rub + " ₽ / " + current.period_days + " дней (тестовый тариф, не для оплаты)" :
-      current.new_checkout_available === false ? "Новый тариф пока недоступен" :
+      !newManualCheckoutAvailable(current) ? "Новый тариф пока недоступен" :
       current.price_rub + " ₽ / " + current.period_days + " дней";
     const priorConsent = priorRenewalConsent(current);
     get("previous-renewal").hidden = priorConsent === false;
@@ -158,14 +163,14 @@ if (!csrf) {
     get("payment-note").textContent = pending ?
       "Имеется незавершённый платёж. Сначала проверьте его или вернитесь к той же оплате." :
       "Оплата проходит на защищённой странице платёжного сервиса.";
-    if (current.new_checkout_available === false) {
+    if (!newManualCheckoutAvailable(current)) {
       get("payment-note").textContent = pending ?
         "Прежний заказ сохраняет свою цену: " + pending.amount + " ₽. Новый заказ пока недоступен." :
         "Новые платежи недоступны до отдельного подтверждения условий. Оплаченный период не изменяется.";
     }
     if (pending?.retry_available === false) get("payment-note").textContent = "Тестовый заказ: оплата и сверка у провайдера недоступны.";
     get("pay").textContent = pending?.retry_available === false ? "Тестовый заказ" : pending ? "Продолжить прежнюю оплату" :
-      current.new_checkout_available === false ? "Новая оплата недоступна" : "Перейти к оплате";
+      !newManualCheckoutAvailable(current) ? "Новая оплата недоступна" : "Перейти к оплате";
     if (current.fixture_checkout_mode === true) {
       get("trial").textContent = "7 дней бесплатно, без карты и автосписаний. До: " + date(current.trial_until);
       get("pay").textContent = pending ? "Просмотреть прежний заказ" :
@@ -251,7 +256,7 @@ if (!csrf) {
       return;
     }
     // Refresh may discover a new effective price after the user clicked.
-    if (pending?.retry_available === false || (profile.new_checkout_available === false && !pending))
+    if (pending?.retry_available === false || (!newManualCheckoutAvailable(profile) && !pending))
       throw new Error("Новая оплата пока недоступна.");
     if (priorRenewalConsent(profile) !== false || pending?.save_payment_method)
       throw new Error("Сначала проверьте прежний заказ или отключите прежнее согласие.");

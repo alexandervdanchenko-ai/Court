@@ -166,6 +166,28 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  assert.equal(h.get("previous-renewal").hidden,false);assert.equal(h.get("renew").hidden,true);assert.equal(h.get("pay").disabled,true);
  await h.get("renew").handlers.click();await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
  console.log("3 explicit historical-consent marker scenarios passed");
+ const unknown={...manual,price_rub:"2000.00"};delete unknown.new_checkout_available;
+ for(const claim of [undefined,null,false,"true",1]) {
+   const state={...unknown};if(claim!==undefined)state.new_checkout_available=claim;
+   h=harness({profile:state,manualFixture:true});await h.settle();
+   assert.equal(h.get("pay").disabled,true);assert.match(h.get("price").textContent,/Новый тариф пока недоступен/);
+   assert.doesNotMatch(h.get("price").textContent,/2000/);
+   await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ }
+ for(const state of ["synthetic-preview","unavailable"]){
+   h=harness({profile:{...manual,new_checkout_available:true,tariff_preview:{state}},manualFixture:true});await h.settle();
+   assert.equal(h.get("pay").disabled,true);assert.match(h.get("price").textContent,state==="synthetic-preview"?/тестовый тариф, не для оплаты/:/недоступен/);
+   await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ }
+ h=harness({profile:unknown,orders:[historical()],manualFixture:true});await h.settle();
+ assert.match(h.get("price").textContent,/Новый тариф пока недоступен/);
+ assert.match(h.get("payment-note").textContent,/Прежний заказ сохраняет свою цену: 2000\.00/);
+ assert.equal(h.get("pay").disabled,false);assert.equal(h.get("reconcile").disabled,false);
+ assert.match(h.get("pay").textContent,/Продолжить прежнюю оплату/);
+ h=harness({profile:manual,manualFixture:true});await h.settle();assert.equal(h.get("pay").disabled,false);
+ h.update(unknown,[]);await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ assert.equal(h.get("pay").disabled,true);assert.match(h.get("message").textContent,/Новая оплата пока недоступна/);
+ console.log("9 explicit checkout availability and historical-price scenarios passed");
  if(process.argv.includes("--api-fixture")){
    // Exact JSON responses from actual Flask test client and SQLite (not
    // hand-authored response shapes); no HTTP socket or provider transport.
