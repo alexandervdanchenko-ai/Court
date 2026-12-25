@@ -117,6 +117,7 @@ class _WebAdmission:
         self._epoch = None
         self._owners = {}
         self._unknown = set()
+        self._serving_listeners = {}
 
     def reserve(self, kind, inherit=False, unique=False):
         with self._lock:
@@ -132,10 +133,34 @@ class _WebAdmission:
     def _release(self, ticket):
         with self._lock:
             self._owners.pop(ticket, None)
+            self._serving_listeners.pop(ticket, None)
 
     def unknown(self, reason):
         with self._lock:
             self._unknown.add(reason)
+
+    def current_listener_ticket(self):
+        with self._lock:
+            ticket = getattr(self._local, "owner", None)
+            return ticket if self._owners.get(ticket) == "listener" else None
+
+    def listener_heartbeat(self, ticket, server):
+        # Called from the listener's actual serve loop, not from bind/start.
+        with self._lock:
+            if (self._owners.get(ticket) != "listener"
+                    or getattr(self._local, "owner", None) is not ticket):
+                self._unknown.add("listener-identity")
+                return
+            old = self._serving_listeners.get(ticket)
+            if old is not None and old is not server:
+                self._unknown.add("listener-identity")
+                return
+            self._serving_listeners[ticket] = server
+
+    def listener_left_loop(self, ticket, server):
+        with self._lock:
+            if self._serving_listeners.get(ticket) is server:
+                self._serving_listeners.pop(ticket, None)
 
     def _run(self, ticket, work):
         previous = getattr(self._local, "owner", None)
@@ -176,6 +201,18 @@ class _WebAdmission:
             return (epoch is not None and self._epoch is epoch
                     and not self._owners and not self._unknown)
 
+    def local_quiescent(self, epoch, server):
+        """Frozen, no active Web work except one proven serving local listener."""
+        with self._lock:
+            if epoch is None or self._epoch is not epoch or self._unknown:
+                return False
+            if server is None:
+                return not self._owners and not self._serving_listeners
+            if len(self._owners) != 1 or len(self._serving_listeners) != 1:
+                return False
+            ticket, kind = next(iter(self._owners.items()))
+            return kind == "listener" and self._serving_listeners.get(ticket) is server
+
     def cancel(self, epoch):
         with self._lock:
             if epoch is None or self._epoch is not epoch:
@@ -211,9 +248,27 @@ def _web_control(admission, refusal=None):
 
 class _OwnedHTTPServer(ThreadingHTTPServer):
     """Own the whole connection, before any request-body/auth/DB handling."""
-    def __init__(self, address, handler, admission):
+    def __init__(self, address, handler, admission, listener_ticket):
         self._admission = admission
+        self._listener_ticket = listener_ticket
+        self._serve_loop_active = False
         super().__init__(address, handler)
+
+    def service_actions(self):
+        # BaseServer only calls this from a running serve_forever loop. A
+        # listener that merely bound a socket or is retrying cannot qualify.
+        super().service_actions()
+        if self._serve_loop_active:
+            self._admission.listener_heartbeat(self._listener_ticket, self)
+
+    def serve_forever(self, poll_interval=0.5):
+        self._serve_loop_active = True
+        try:
+            return super().serve_forever(poll_interval=poll_interval)
+        finally:
+            # Exemption ends before WebServer's outer server_close().
+            self._serve_loop_active = False
+            self._admission.listener_left_loop(self._listener_ticket, self)
 
     def process_request(self, request, client_address):
         # The listener itself is an owner, not authority to admit fresh clients
@@ -421,6 +476,7 @@ class Tunnel:
         except Exception:  # noqa
             return False
 
+    @_web_control(lambda self: self.server._admission, refusal=False)
     def restart(self, reason=""):
         """Закрыть текущий cloudflared: цикл _run запустит новый и получит новый адрес (постоянный адрес и Telegram
         обновятся сами)."""
@@ -453,9 +509,13 @@ class Tunnel:
                     fails += 1
                     log(f"адрес туннеля не отвечает ({fails}/{WATCH_FAILS}): {url}")
                     if fails >= WATCH_FAILS:
-                        fails = 0
-                        self.restart("адрес не открывается из интернета")
-                        self.error = "адрес не отвечал — туннель перезапущен, получаю новый адрес…"
+                        if self.restart("адрес не открывается из интернета") is not False:
+                            fails = 0
+                            self.error = "адрес не отвечал — туннель перезапущен, получаю новый адрес…"
+                        else:
+                            # Freeze is temporary; don't retire a pending
+                            # watchdog decision as if restart had occurred.
+                            fails = WATCH_FAILS
             if self._stop.wait(WATCH_EVERY):
                 return
 
@@ -589,6 +649,20 @@ class WebServer:
             return False
         return self._admission.drained(epoch)
 
+    def web_exit_local_quiescent(self, epoch):
+        """Read-only local readiness, NOT terminal stop/permission to exit.
+
+        A proven serving local listener can remain open while the admission
+        gate refuses new connections. The tunnel's independent lifetime still
+        requires real ownership/termination or handover evidence elsewhere.
+        """
+        if (self.tunnel.proc is not None or self.tunnel.pid
+                or self.tunnel._thread is not None or self.tunnel._watch is not None):
+            return False
+        with self._lock:
+            server = self.httpd
+        return self._admission.local_quiescent(epoch, server)
+
     def cancel_web_exit_admission(self, epoch):
         return self._admission.cancel(epoch)
 
@@ -632,11 +706,16 @@ class WebServer:
         host = "0.0.0.0" if (c["lan"] or not c["tunnel"]) else "127.0.0.1"
 
         def work():
+            listener_ticket = self._admission.current_listener_ticket()
+            if listener_ticket is None:
+                self._admission.unknown("listener-identity")
+                return
             for attempt in range(120):
                 if gen != self._gen:
                     return
                 try:
-                    httpd = _OwnedHTTPServer((host, self.port), _handler(self), self._admission)
+                    httpd = _OwnedHTTPServer((host, self.port), _handler(self),
+                                             self._admission, listener_ticket)
                     httpd.daemon_threads = True
                 except OSError as ex:
                     self.error = f"порт {self.port} занят ({ex.strerror or ex}); повтор через 5 с"

@@ -109,6 +109,7 @@ def test_pending_listener_blocks_before_any_bind_and_frozen_start_denied(deferre
     assert srv.httpd is None
     epoch = srv.begin_web_exit_admission()
     assert not srv.web_exit_admission_drained(epoch)
+    assert not srv.web_exit_local_quiescent(epoch)
     original_gen = srv._gen
     with pytest.raises(RuntimeError):
         srv.start(c)
@@ -191,6 +192,7 @@ def test_legacy_tunnel_unknown_fails_closed_even_after_worker_references_clear(d
     deferred.run_next()
     srv.tunnel._thread = srv.tunnel._watch = None
     assert not srv.web_exit_admission_drained(epoch)
+    assert not srv.web_exit_local_quiescent(epoch)
     assert srv.cancel_web_exit_admission(epoch)
 
 
@@ -308,3 +310,169 @@ def test_pre_dispatch_refusal_http_message_does_not_query_service_db(deferred):
     with pytest.raises(ValueError, match="не принята службой"):
         web.a_check(srv, db, {})
     legacy_reason.assert_not_called()
+
+
+def _fake_listener(srv):
+    # No constructor, socket, bind, close or actual serve loop.
+    listener = object.__new__(web._OwnedHTTPServer)
+    listener._admission = srv._admission
+    listener._listener_ticket = srv._admission.current_listener_ticket()
+    listener._serve_loop_active = False
+    assert listener._listener_ticket is not None
+    listener.shutdown_request = Mock()
+    listener.process_request_thread = Mock()
+    srv.httpd = listener
+    return listener
+
+
+def test_local_ready_only_after_owned_serve_heartbeat_and_not_terminal(deferred, monkeypatch):
+    srv = web.WebServer()
+    observed = {}
+
+    def fake_super_serve(listener, poll_interval):
+        assert poll_interval == 0.5
+        epoch = srv.begin_web_exit_admission()
+        observed["epoch"] = epoch
+        # A bound/published pointer alone does not establish a serving loop.
+        assert not srv.web_exit_local_quiescent(epoch)
+        listener.service_actions()
+        assert srv.web_exit_local_quiescent(epoch)
+        assert not srv.web_exit_admission_drained(epoch)
+        assert not srv.web_exit_local_quiescent(object())
+        listener.process_request(object(), ("synthetic", 0))
+        listener.shutdown_request.assert_called_once()
+        listener.process_request_thread.assert_not_called()
+        assert srv.web_exit_local_quiescent(epoch)
+
+    monkeypatch.setattr(web.ThreadingHTTPServer, "serve_forever", fake_super_serve)
+    def listener_work():
+        listener = _fake_listener(srv)
+        listener.service_actions()  # outside serve_forever, not proof
+        listener.serve_forever()
+        # Real wrapper clears heartbeat exemption before any outer close.
+        assert not srv.web_exit_local_quiescent(observed["epoch"])
+    assert srv._admission.start_thread("listener", listener_work, "fake listener")
+    deferred.run_next()
+    epoch = observed["epoch"]
+    assert not srv.web_exit_local_quiescent(epoch)  # stale HTTP pointer
+    assert not srv.web_exit_admission_drained(epoch)
+    assert srv.cancel_web_exit_admission(epoch)
+
+
+def test_stable_listener_does_not_exempt_already_admitted_connection_or_child(deferred, monkeypatch):
+    srv = web.WebServer()
+    def fake_super_serve(listener, poll_interval):
+        listener.service_actions()
+        def admitted(request, address):
+            assert srv._admission.start_thread("child", lambda: None, "fake child")
+        listener.process_request_thread = admitted
+        listener.process_request(object(), ("synthetic", 0))
+        epoch = srv.begin_web_exit_admission()
+        assert not srv.web_exit_local_quiescent(epoch)
+        deferred.run_next()  # admitted connection delegates to owned child
+        assert not srv.web_exit_local_quiescent(epoch)
+        deferred.run_next()
+        assert srv.web_exit_local_quiescent(epoch)
+        assert not srv.web_exit_admission_drained(epoch)
+        assert srv.cancel_web_exit_admission(epoch)
+        # Reopening the exact same gate allows admission, no reopen of socket.
+        listener.process_request_thread = Mock()
+        listener.process_request(object(), ("synthetic", 0))
+        deferred.run_next()
+        listener.process_request_thread.assert_called_once()
+        listener.shutdown_request.assert_not_called()
+    monkeypatch.setattr(web.ThreadingHTTPServer, "serve_forever", fake_super_serve)
+    assert srv._admission.start_thread("listener", lambda: _fake_listener(srv).serve_forever(), "fake listener")
+    deferred.run_next()
+
+
+def test_listener_heartbeat_wrong_ticket_or_wrong_server_never_exempts(deferred, monkeypatch):
+    srv = web.WebServer()
+    def fake_super_serve(listener, poll_interval):
+        listener.service_actions()
+        epoch = srv.begin_web_exit_admission()
+        assert srv.web_exit_local_quiescent(epoch)
+        srv.httpd = object()
+        assert not srv.web_exit_local_quiescent(epoch)
+        srv.httpd = listener
+        assert srv.web_exit_local_quiescent(epoch)
+        # A second object cannot claim the same ticket.
+        srv._admission.listener_heartbeat(listener._listener_ticket, object())
+        assert not srv.web_exit_local_quiescent(epoch)
+        assert srv.cancel_web_exit_admission(epoch)
+    monkeypatch.setattr(web.ThreadingHTTPServer, "serve_forever", fake_super_serve)
+    assert srv._admission.start_thread("listener", lambda: _fake_listener(srv).serve_forever(), "fake listener")
+    deferred.run_next()
+    # A heartbeat from a detached context cannot register a vanished owner.
+    srv.httpd.service_actions()
+    assert not srv.web_exit_local_quiescent(srv.begin_web_exit_admission())
+
+
+def test_multiple_listener_owners_block_even_if_current_server_is_serving(deferred, monkeypatch):
+    srv = web.WebServer()
+    def fake_super_serve(listener, poll_interval):
+        listener.service_actions()
+        assert srv._admission.start_thread("listener", lambda: None, "pending retry")
+        epoch = srv.begin_web_exit_admission()
+        assert not srv.web_exit_local_quiescent(epoch)
+        deferred.run_next()
+        assert srv.web_exit_local_quiescent(epoch)
+        assert srv.cancel_web_exit_admission(epoch)
+    monkeypatch.setattr(web.ThreadingHTTPServer, "serve_forever", fake_super_serve)
+    assert srv._admission.start_thread("listener", lambda: _fake_listener(srv).serve_forever(), "first")
+    deferred.run_next()
+
+
+def test_unresolved_service_transfer_blocks_proven_listener(deferred, monkeypatch):
+    svc = SimpleNamespace(queue_web_check=Mock(return_value=True), busy=lambda: False)
+    srv = web.WebServer(svc)
+    def fake_super_serve(listener, poll_interval):
+        listener.service_actions()
+        with pytest.raises(ValueError, match="Не повторяйте"):
+            srv.run_check([1])
+        epoch = srv.begin_web_exit_admission()
+        assert not srv.web_exit_local_quiescent(epoch)
+        assert srv.cancel_web_exit_admission(epoch)
+    monkeypatch.setattr(web.ThreadingHTTPServer, "serve_forever", fake_super_serve)
+    assert srv._admission.start_thread("listener", lambda: _fake_listener(srv).serve_forever(), "fake listener")
+    deferred.run_next()
+    svc.queue_web_check.assert_called_once()
+
+
+def test_frozen_explicit_tunnel_restart_and_retarget_refused_before_effect(deferred, monkeypatch):
+    srv = web.WebServer()
+    terminate = Mock(side_effect=AssertionError("process"))
+    logger = Mock(side_effect=AssertionError("log"))
+    monkeypatch.setattr(srv.tunnel, "_terminate", terminate)
+    monkeypatch.setattr(web, "log", logger)
+    epoch = srv.begin_web_exit_admission()
+    assert srv.web_exit_local_quiescent(epoch)
+    assert srv.tunnel.restart("synthetic") is False
+    with pytest.raises(RuntimeError):
+        srv.retarget()
+    terminate.assert_not_called()
+    logger.assert_not_called()
+    web._db.assert_not_called()
+    assert srv.web_exit_local_quiescent(epoch)
+    assert srv.cancel_web_exit_admission(epoch)
+
+
+def test_watchdog_refused_restart_does_not_claim_process_restarted(deferred, monkeypatch):
+    srv = web.WebServer()
+    tunnel = srv.tunnel
+    tunnel.url = "https://synthetic.invalid"
+    tunnel.error = "unchanged"
+    tunnel._stop = SimpleNamespace(wait=Mock(side_effect=[False, False, True]),
+                                   is_set=lambda: False)
+    monkeypatch.setattr(web, "WATCH_FAILS", 1)
+    monkeypatch.setattr(web, "log", Mock())
+    monkeypatch.setattr(tunnel, "_probe", lambda _: False)
+    monkeypatch.setattr(tunnel, "_internet", lambda: True)
+    calls = []
+    def restart(reason):
+        assert tunnel.error == "unchanged"
+        calls.append(reason)
+        return False if len(calls) == 1 else None
+    monkeypatch.setattr(tunnel, "restart", restart)
+    tunnel._watchdog()
+    assert len(calls) == 2 and tunnel.error != "unchanged"
