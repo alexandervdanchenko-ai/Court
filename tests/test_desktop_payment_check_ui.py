@@ -71,14 +71,22 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
     form.on_unlocked = lambda: unlocked.append(True)
     try:
         assert form.b_refresh.text() == "Проверить оплату и лицензию"
+        monkeypatch.setattr(lic, "server_url", lambda _: "https://license.example.invalid@evil.invalid")
         form.open_cabinet()
+        assert not opened and "Недопустимый адрес" in form.result.text()
+        monkeypatch.setattr(lic, "server_url", lambda _: "https://license.example.invalid")
+        form.open_cabinet()
+        form.open_cabinet()  # duplicate click does not open a second tab
         assert opened == ["https://license.example.invalid/account"]
+        assert "прежний заказ" in form.result.text()
         assert not workers
         # The return is only a focus event: the server is the sole authority.
         form._application_state_changed(Qt.ApplicationInactive)
         assert not workers
         form._application_state_changed(Qt.ApplicationActive)
-        assert len(workers) == 1 and not form.b_refresh.isEnabled()
+        assert len(workers) == 1 and not form.b_refresh.isEnabled() and not form.b_cabinet.isEnabled()
+        form.open_cabinet()
+        assert len(opened) == 1
         form._application_state_changed(Qt.ApplicationActive)
         form.refresh()
         assert len(workers) == 1  # while in flight, no duplicate attempt
@@ -88,7 +96,7 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
         assert locked == [True]
         assert checks == [True] and closed == [True]
         assert "ещё не подтверждён" in form.result.text() and not unlocked
-        assert form.b_refresh.isEnabled()
+        assert form.b_refresh.isEnabled() and form.b_cabinet.isEnabled()
         form._application_state_changed(Qt.ApplicationActive)
         assert len(workers) == 1  # no recurring focus polling
         blocked[0] = False

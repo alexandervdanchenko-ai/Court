@@ -1,7 +1,35 @@
 """Native personal cabinet: truthful local signed-state summary, no network."""
 from dataclasses import dataclass
+import re
+from urllib.parse import urlsplit
 
 from . import license as LIC
+
+
+def trusted_cabinet_url(configured_origin):
+    """Construct only the build's fixed HTTPS /account; never a bank URL.
+
+    This checks syntax and the configured destination, not a certificate or
+    a provider settlement. The OS browser performs TLS validation on open.
+    Caller must supply the trusted commercial build origin, not user input.
+    """
+    if (not isinstance(configured_origin, str) or not configured_origin.startswith("https://")
+            or any(ord(ch) < 33 or ord(ch) > 126 or ch == "\\" for ch in configured_origin)):
+        raise ValueError("Invalid cabinet origin")
+    try:
+        p = urlsplit(configured_origin)
+        host = p.hostname or ""
+        if (p.scheme != "https" or p.port not in (None, 443) or p.username is not None
+                or p.password is not None or p.path not in ("", "/") or p.query or p.fragment
+                or "?" in configured_origin or "#" in configured_origin
+                or p.netloc.lower() not in (host, host + ":443") or len(host) > 253
+                or len(host.split(".")) < 2 or not host.split(".")[-1][0:1].isalpha()
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in host.split("."))):
+            raise ValueError("Invalid cabinet origin")
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("Invalid cabinet origin") from None
+    return "https://" + host + "/account"
 
 
 _REASONS = {
