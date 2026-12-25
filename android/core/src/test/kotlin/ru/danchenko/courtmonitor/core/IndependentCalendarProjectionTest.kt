@@ -18,7 +18,7 @@ class IndependentCalendarProjectionTest {
     }
     @Test fun trueSourceDateTimeTypeAndRoomWithoutInventedParties(){
         val r=registry()
-        val obs=result(r,"2027-01-15 00:00",listOf(PublicCourtEvent("2027-01-15","00:00","Предварительное судебное заседание","","зал 101")))
+        val obs=result(r,"2027-01-15 00:00",listOf(PublicCourtEvent("2027-01-15","00:00","Предварительное судебное заседание","","зал 101","preliminary")))
         val entry=IndependentCalendarProjection.project(r,obs).single()
         assertEquals(now,entry.checkedAt);assertEquals("2027-01-15 00:00",entry.case.nextHearing)
         val d=entry.case.details!!
@@ -35,8 +35,8 @@ class IndependentCalendarProjectionTest {
         val r=registry()
         assertTrue(IndependentCalendarProjection.project(r,result(r,null,emptyList())).isEmpty())
         val entry=IndependentCalendarProjection.project(r,result(r,"2027-01-16",listOf(
-            PublicCourtEvent("2027-01-16",null,"Беседа","","зал A"),
-            PublicCourtEvent("2027-01-16",null,"Судебное заседание","","зал B")))).single()
+            PublicCourtEvent("2027-01-16",null,"Беседа","","зал A","conversation"),
+            PublicCourtEvent("2027-01-16",null,"Судебное заседание","","зал B","hearing")))).single()
         assertNull(entry.case.details!!.hearingTime);assertEquals("unknown",entry.case.details!!.hearingType)
         assertEquals("",entry.case.details!!.room)
         assertTrue(IndependentCalendarProjection.samePublicCase(entry.case,entry.case.copy(publicUrl=url.replace("www.",""))))
@@ -46,7 +46,7 @@ class IndependentCalendarProjectionTest {
     @Test fun onlyExactKnownCaseAndHearingFactsSuppressCrossSourceDuplicate(){
         val r=registry()
         val entry=IndependentCalendarProjection.project(r,result(r,"2027-01-15 09:30",listOf(
-            PublicCourtEvent("2027-01-15","09:30","Предварительное судебное заседание","","Зал 101")))).single().case
+            PublicCourtEvent("2027-01-15","09:30","Предварительное судебное заседание","","Зал 101","preliminary")))).single().case
         val details=entry.details!!
         val pc=entry.copy(caseRef="b".repeat(64),details=details.copy(plaintiffs=listOf("SYN_P"),defendants=listOf("SYN_D")))
         assertTrue(IndependentCalendarProjection.sameConfirmedHearing(pc,entry))
@@ -64,7 +64,7 @@ class IndependentCalendarProjectionTest {
 
     @Test fun failedNewAttemptPreservesLastKnownButRevokesCalendarHandoff(){
         val r=registry()
-        val good=result(r,"2027-01-15 09:30",listOf(PublicCourtEvent("2027-01-15","09:30","Судебное заседание","","Зал 101")))
+        val good=result(r,"2027-01-15 09:30",listOf(PublicCourtEvent("2027-01-15","09:30","Судебное заседание","","Зал 101","hearing")))
         val before=IndependentCalendarProjection.project(r,good).single()
         assertTrue(before.latestAttemptVerified)
         val candidate=r.monitorCandidate(r.active().single().id)!!
@@ -82,7 +82,7 @@ class IndependentCalendarProjectionTest {
 
     @Test fun pendingAndAbandonedLeaseNeverAuthorizeOlderCalendarHandoff(){
         val r=registry()
-        val good=result(r,"2027-01-15 09:30",listOf(PublicCourtEvent("2027-01-15","09:30","Судебное заседание","","Зал 101")))
+        val good=result(r,"2027-01-15 09:30",listOf(PublicCourtEvent("2027-01-15","09:30","Судебное заседание","","Зал 101","hearing")))
         val before=IndependentCalendarProjection.project(r,good).single()
         val candidate=r.monitorCandidate(r.active().single().id)!!
         val t=now+1000

@@ -118,6 +118,10 @@ data class LocalMonitorState(
                 for(event in obs.events){
                     require(safe(event.date,10) && (event.time==null || safe(event.time,5)) &&
                         safe(event.name,256) && safe(event.result,256) && safe(event.place,128))
+                    event.hearingType?.let{type->
+                        require(PublicCourtMonitor.canonicalUrl(obs.publicUrl)!=null &&
+                            type in setOf("hearing","preliminary","conversation","interview","preparation","unknown"))
+                    }
                 }
             }
         }

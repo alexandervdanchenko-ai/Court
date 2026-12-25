@@ -26,7 +26,7 @@ object IndependentCalendarProjection {
         return x.hearingDate!=null && x.hearingDate==y.hearingDate && x.hearingTime!=null && x.hearingTime==y.hearingTime &&
             x.hearingType!="unknown" && x.hearingType==y.hearingType && x.room.isNotBlank() && x.room==y.room
     }
-    private fun kind(name:String):String=when(name.trim().lowercase(Locale.ROOT)){
+    internal fun kind(name:String):String=when(name.trim().lowercase(Locale.ROOT)){
         "судебное заседание","заседание"->"hearing"
         "предварительное судебное заседание","предварительное заседание"->"preliminary"
         "беседа"->"conversation"
@@ -55,9 +55,19 @@ object IndependentCalendarProjection {
         val day=try{LocalDate.parse(match.groupValues[1]).takeIf{it.year in 1900..9998}}catch(_:Exception){null} ?:return null
         val clock=match.groupValues[2].takeIf{it.isNotBlank()}
         if(clock!=null && runCatching{LocalTime.parse(clock)}.isFailure)return null
-        val event=observation.events.filter{it.date==day.toString()&&it.time==clock&&kind(it.name)!="unknown"}.distinct().singleOrNull()
+        val sameTime=observation.events.filter{it.date==day.toString()&&it.time==clock}
+        val mgs=PublicCourtMonitor.canonicalUrl(case.publicUrl)!=null
+        val event=if(mgs){
+            // New MGS rows explicitly identify a hearing even when kind is
+            // unknown. A legacy cache may contain the old fabricated name; it
+            // cannot prove kind but a unique real room can still be displayed.
+            val marked=sameTime.filter{it.hearingType!=null}
+            if(marked.isNotEmpty())marked.distinct().singleOrNull()
+            else sameTime.filter{it.place.isNotBlank() || kind(it.name)!="unknown"}.distinct().singleOrNull()
+        }else sameTime.filter{kind(it.name)!="unknown"}.distinct().singleOrNull()
         val room=event?.place?.trim().orEmpty().takeIf{it.length<=512&&it.none{c->c.code<32||c.code==127||c.code in 0x202a..0x202e||c.code in 0x2066..0x2069}}.orEmpty()
-        val details=PersonalCaseDetails(event?.let{kind(it.name)} ?: "unknown",day.toString(),clock,room,
+        val type=if(mgs)event?.hearingType ?:"unknown" else event?.let{kind(it.name)} ?:"unknown"
+        val details=PersonalCaseDetails(type,day.toString(),clock,room,
             emptyList(),emptyList(),false)
         return IndependentCalendarEntry(case.copy(nextHearing=raw,details=details),observation.checkedAt)
     }

@@ -30,7 +30,8 @@ enum class PublicCourtStatus {
 }
 @Serializable
 data class PublicCourtEvent(
-    val date:String, val time:String?, val name:String, val result:String, val place:String
+    val date:String, val time:String?, val name:String, val result:String, val place:String,
+    val hearingType:String?=null // explicit MGS hearing-table provenance, not state rows or legacy cache
 ) { override fun toString()="PublicCourtEvent(redacted)" }
 @Serializable
 data class PublicCourtObservation(
@@ -225,7 +226,18 @@ object PublicCourtMonitor {
                     fail(PublicCourtStatus.PARTIAL)
                 val floor=Instant.ofEpochSecond(now).atOffset(ZoneOffset.ofHours(3)).toLocalDate().minusDays(30)
                 val keys=fresh.events.map{Triple(it.date,it.time,it.name)}.toSet()
-                if(old.events.any{LocalDate.parse(it.date)>=floor && Triple(it.date,it.time,it.name) !in keys})
+                fun retained(prior:PublicCourtEvent):Boolean {
+                    if(Triple(prior.date,prior.time,prior.name) in keys)return true
+                    // The same unique hearing row may gain/lose an explicit stage.
+                    // A legacy generic label may have been the old parser's default;
+                    // never require that invented name, or infer a missing old row.
+                    val literal=prior.date+(prior.time?.let{" "+it} ?: "")
+                    val oldAt=old.events.count{it.date==prior.date&&it.time==prior.time}
+                    val oldHearing=prior.hearingType!=null || prior.place.isNotBlank() ||
+                        (old.nextHearing==literal && oldAt==1 && IndependentCalendarProjection.kind(prior.name)!="unknown")
+                    return oldHearing && fresh.events.count{it.date==prior.date&&it.time==prior.time&&it.hearingType!=null}==1
+                }
+                if(old.events.any{LocalDate.parse(it.date)>=floor && !retained(it)})
                     fail(PublicCourtStatus.PARTIAL)
             }
             // Imported future appointment must not disappear on the first direct
@@ -387,12 +399,16 @@ object PublicCourtMonitor {
                         states+=dt.first to state
                         if(dt.first>=floor)events+=PublicCourtEvent(dt.first.toString(),dt.second?.toString(),state,"","")
                     } else {
-                        val stage=col(keys,cells,"стадия").ifBlank{"Судебное заседание"}
+                        val stage=col(keys,cells,"стадия")
+                        // The saved MGS type column describes access (e.g. "open"),
+                        // not hearing kind. Only the exact stage label proves kind.
+                        val hearingKind=IndependentCalendarProjection.kind(stage)
+                        val displayStage=stage.ifBlank{"Судебное событие — вид не указан"}
                         val result=col(keys,cells,"результат")
                         val hall=col(keys,cells,"зал")
                         if(stage.length>256 || result.length>256 || hall.length>124)fail(PublicCourtStatus.PARTIAL)
-                        if(dt.first>=floor)events+=PublicCourtEvent(dt.first.toString(),dt.second?.toString(),stage,result,
-                            if(hall.isBlank())"" else "зал "+hall)
+                        if(dt.first>=floor)events+=PublicCourtEvent(dt.first.toString(),dt.second?.toString(),displayStage,result,
+                            if(hall.isBlank())"" else "зал "+hall,hearingKind)
                         val future=dt.first>nowLocal.toLocalDate() || (dt.first==nowLocal.toLocalDate() &&
                             (dt.second==null || dt.second!!>=nowLocal.toLocalTime()))
                         if(future && (result.isBlank()||result.startsWith("назнач",true))) {

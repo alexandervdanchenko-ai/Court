@@ -9,7 +9,7 @@ class IndependentCaseDetailPresentationTest {
     private val candidate=PersonalReaderCase("33-111/2027","Московский городской суд","Апелляция","2027-01-20 11:30","a".repeat(64),url,
         details=PersonalCaseDetails("hearing","2027-01-20","11:30","PC_ROOM",listOf("PC_PARTY"),emptyList(),false))
     private val obs=PublicCourtObservation(candidate.caseRef!!,url,null,"SYN_STATUS","", "2027-01-15 00:00",now,
-        listOf(PublicCourtEvent("2027-01-15","00:00","Предварительное судебное заседание","","Зал 101")))
+        listOf(PublicCourtEvent("2027-01-15","00:00","Предварительное судебное заседание","","Зал 101","preliminary")))
     private val entry=LocalMonitorEntry(candidate.copy(details=null),now,obs,now+1,"PARTIAL")
     private fun rows(c:PersonalReaderCase?=candidate,e:LocalMonitorEntry?=entry)=IndependentCaseDetailPresentation.rows(c,e)
     @Test fun independentHearingIsDatedAndDoesNotMixImportedPcFacts(){
@@ -29,7 +29,7 @@ class IndependentCaseDetailPresentationTest {
         assertEquals("Не указано",noHearing.single{it.label=="Дата"}.value)
         assertEquals("Не указано",noHearing.single{it.label=="Время"}.value)
         val ambiguous=rows(e=entry.copy(observation=obs.copy(nextHearing="2027-01-15",events=listOf(
-            PublicCourtEvent("2027-01-15",null,"Беседа","","A"),PublicCourtEvent("2027-01-15",null,"Судебное заседание","","B")))))
+            PublicCourtEvent("2027-01-15",null,"Беседа","","A","conversation"),PublicCourtEvent("2027-01-15",null,"Судебное заседание","","B","hearing")))))
         assertEquals("15.01.2027",ambiguous.single{it.label=="Дата"}.value)
         assertEquals("Не указано",ambiguous.single{it.label=="Время"}.value)
         assertEquals("Не указано",ambiguous.single{it.label=="Вид заседания"}.value)
