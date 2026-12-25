@@ -54,7 +54,9 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
      return ok({state:"synthetic-order",can_pay:false,amount:"2500.37",currency:"RUB",period_days:30,local_confirmation:ref});
     }
     if(manualFixture && url.endsWith("/autorenew")) {
-     assert.deepEqual(body,{enabled:false});profile={...profile,auto_renew:false};return ok({});
+     assert.deepEqual(body,{enabled:false});profile={...profile,auto_renew:false};
+     if(Object.hasOwn(profile,"legacy_auto_renew_consent"))profile.legacy_auto_renew_consent=false;
+     return ok({});
     }
     if(manualFixture && url.endsWith("/checkout")) {
      assert.deepEqual(body,{order_id:OID,save_payment_method:false});return ok({state:"canceled"});
@@ -152,6 +154,18 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  h.update({...manual,auto_renew:false},[]);await h.get("renew").handlers.click();assert.equal(h.posts.length,0);
  assert.equal(h.get("previous-renewal").hidden,true);
  console.log("5 manual-renewal DOM regression scenarios passed");
+ const explicitPolicy={...manual,auto_renew:false,auto_renew_allowed:false,next_charge_at:null,legacy_auto_renew_consent:true};
+ h=harness({profile:explicitPolicy,manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,false);assert.equal(h.get("renew").disabled,false);
+ assert.equal(h.get("pay").disabled,true);await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ await h.get("renew").handlers.click();assert.deepEqual(h.posts.map(x=>x.body),[{enabled:false}]);
+ assert.equal(h.get("previous-renewal").hidden,true);assert.match(h.get("message").textContent,/согласие отключено/);
+ h=harness({profile:{...explicitPolicy,legacy_auto_renew_consent:false},manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,true);await h.get("renew").handlers.click();assert.equal(h.posts.length,0);
+ h=harness({profile:{...explicitPolicy,auto_renew:true,legacy_auto_renew_consent:false},manualFixture:true});await h.settle();
+ assert.equal(h.get("previous-renewal").hidden,false);assert.equal(h.get("renew").hidden,true);assert.equal(h.get("pay").disabled,true);
+ await h.get("renew").handlers.click();await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ console.log("3 explicit historical-consent marker scenarios passed");
  if(process.argv.includes("--api-fixture")){
    // Exact JSON responses from actual Flask test client and SQLite (not
    // hand-authored response shapes); no HTTP socket or provider transport.
