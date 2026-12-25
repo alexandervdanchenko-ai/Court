@@ -51,9 +51,9 @@ if(!csrf){
   });
 }else{
   const time=value=>{
-    if(!value)return "—";
+    if(!value)return "-";
     const parsed=new Date(typeof value==="number"?value*1000:value.includes("T")?value:value.replace(" ","T")+"Z");
-    return Number.isNaN(parsed.valueOf())?"—":parsed.toLocaleString("ru-RU");
+    return Number.isNaN(parsed.valueOf())?"-":parsed.toLocaleString("ru-RU");
   };
   function row(list,text){
     const node=document.createElement("li");node.textContent=text;list.append(node);
@@ -73,11 +73,22 @@ if(!csrf){
     const list=get("accounts");list.replaceChildren();
     for(const item of data){
       const li=document.createElement("li"),button=document.createElement("button");
-      button.type="button";button.textContent=item.email+" · № "+item.id+" · "+item.open_reports+" обращ.";
+      button.type="button";
+      const title=document.createElement("span"),meta=document.createElement("span"),state=document.createElement("span");
+      title.className="account-row-main";title.textContent=item.email;
+      meta.className="account-row-meta";
+      const detailLabel=document.createElement("span");
+      detailLabel.textContent="№ "+item.id+" · "+item.open_reports+" обращ.";
+      state.className="account-state";
+      const known=item.status==="active"||item.status==="blocked"?item.status:"unknown";
+      state.dataset.state=known;
+      state.textContent=known==="active"?"Учётная запись открыта":known==="blocked"?"Заблокирована":"Статус не подтверждён";
+      meta.append(detailLabel,state);button.append(title,meta);
       button.dataset.account=String(item.id);button.setAttribute("aria-current",String(selected?.id===item.id));
       button.addEventListener("click",()=>task(()=>detail(item.id)));li.append(button);list.append(li);
     }
     if(!data.length)row(list,"Пользователи не найдены.");
+    get("accounts-count").textContent="На странице: "+data.length;
     cursor=data.length?data.at(-1).id:after;get("next").disabled=data.length<50;
   }
   async function detail(id){
@@ -85,7 +96,7 @@ if(!csrf){
     get("placeholder").hidden=true;get("detail").hidden=false;
     get("selected-email").textContent=data.email+" · № "+data.id;
     get("license").replaceChildren();
-    field("Статус",data.status==="active"?"Активна":"Заблокирована");
+    field("Учётная запись",data.status==="active"?"Открыта":data.status==="blocked"?"Заблокирована":"Не подтверждена");
     field("Оплачено до",time(data.paid_until));field("Пробный срок",time(data.trial_until));
     field("Автопродление",data.auto_renew?"Включено":"Выключено");
     field("Сверка возврата",data.payment_review?"Требуется":"Нет");
@@ -147,7 +158,7 @@ if(!csrf){
   async function audit(){
     if(role!=="owner")return;
     const {audit:data}=await api("audit");
-    displayList("audit",data,a=>time(a.created_at)+" · "+a.email+" · "+a.action+" · "+a.target+" · "+a.reason+" · "+(a.before_value||"—")+" → "+(a.after_value||"—"));
+    displayList("audit",data,a=>time(a.created_at)+" · "+a.email+" · "+a.action+" · "+a.target+" · "+a.reason+" · "+(a.before_value||"-")+" → "+(a.after_value||"-"));
   }
   get("mail-import").addEventListener("submit",e=>{
     e.preventDefault();task(async()=>{
@@ -168,6 +179,10 @@ if(!csrf){
         await detail(result.account_id);await accounts();await audit();
       }finally{input.value="";}
     });
+  });
+  get("summary-apply")?.addEventListener("click",()=>{
+    const month=get("summary-month").value;
+    if(/^\d{4}-\d{2}$/.test(month))location.assign("/staff?month="+encodeURIComponent(month));
   });
   get("search").addEventListener("submit",e=>{e.preventDefault();emailFilter=get("email-search").value;task(()=>accounts());});
   get("reset-search").addEventListener("click",()=>{emailFilter="";get("email-search").value="";task(()=>accounts());});
