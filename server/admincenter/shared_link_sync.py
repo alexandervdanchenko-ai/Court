@@ -10,7 +10,7 @@ import secrets
 
 from cryptography.exceptions import InvalidTag
 
-from courtmon import sync
+from courtmon import mosgorsud, shared_link_view, sync
 from courtmon.shared_link_view import canonical_link
 from .accounts import AuthError
 from .keys import canonical
@@ -60,35 +60,62 @@ def _verify_schema(db, *, initialize=False):
         raise Unavailable("Shared link schema unverified")
 
 
-def _link(owner, url):
+def _canonical_moscow(url):
+    # A strict subset of canonical_link: exact HTTPS origin, entire ASCII
+    # path accepted by BOTH existing guards, no trailing slash. The path
+    # grammar starts with "/" and excludes controls, queries and fragments.
+    if type(url) is not str or len(url) > 4096 or not url.startswith(mosgorsud.BASE):
+        return False
+    path = url[len(mosgorsud.BASE):]
+    return (not path.endswith("/") and shared_link_view._MOS.fullmatch(path) is not None
+            and mosgorsud._CARD_PATH.fullmatch(path) is not None)
+
+
+def _link(owner, url, *, stored=False):
     # Never silently discard a query or accept private extensions on input.
-    if canonical_link(url) != url:
+    if not (stored and _canonical_moscow(url)) and canonical_link(url) != url:
         raise ValueError("Noncanonical link")
     # Owner-local sync identifier only, never a court-issued case identity.
     return hashlib.sha256(f"shared-link/1:{owner}:{url}".encode("utf-8")).digest()
 
 
 def _history(db, owner, *, reading, visit=None):
-    # The per-owner sequence is contiguous. Each identifier alternates add /
-    # remove, and only its last, still-live add may retain an address.
-    head, urls, size = 0, [], 0
-    rows = db.execute("""
-        SELECT revision, link_id, removed, url,
-               lag(removed,1,1) OVER history, lead(revision) OVER history
+    # Both scans use the same locked transaction. Sort only the small
+    # membership fields, never URLs. Within each ID the grammar is
+    # (cleared add, removal)* followed by at most one live add.
+    if not db.in_transaction:
+        raise Unavailable()
+    last = None
+    pending = live = False
+    for digest, removed, present in db.execute("""
+        SELECT link_id, removed, url IS NOT NULL
         FROM shared_link_changes NOT INDEXED WHERE owner=?
-        WINDOW history AS (PARTITION BY link_id ORDER BY revision)
-        ORDER BY revision
-    """, (owner,))
-    for rev, digest, removed, url, previous, following in rows:
+        ORDER BY link_id, revision
+    """, (owner,)):
+        if digest != last:
+            if pending:
+                raise Unavailable()
+            last, live = digest, False
+        if live or removed != pending or (removed and present):
+            raise Unavailable()
+        pending = not removed and not present
+        live = present
+    if pending:
+        raise Unavailable()
+
+    # Scan the primary key in revision order; retain no per-ID map.
+    head, urls, size = 0, [], 0
+    for rev, digest, url in db.execute("""
+        SELECT revision, link_id, url FROM shared_link_changes NOT INDEXED
+        WHERE owner=? ORDER BY revision
+    """, (owner,)):
         if (type(rev) is not int or rev != head + 1
-                or type(digest) is not bytes or len(digest) != 32
-                or removed not in (0, 1) or previous == removed
-                or (url is not None) != (removed == 0 and following is None)):
+                or type(digest) is not bytes or len(digest) != 32):
             raise Unavailable()
         head = rev
         if url is not None:
             try:
-                if _link(owner, url) != digest:
+                if _link(owner, url, stored=True) != digest:
                     raise Unavailable()
             except ValueError:
                 raise Unavailable() from None
