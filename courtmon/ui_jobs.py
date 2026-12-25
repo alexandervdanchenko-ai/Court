@@ -157,3 +157,21 @@ class UiJobs:
             ticket.deleteLater()
             raise
         return thread
+
+
+def application_jobs():
+    """Shared registry for explicitly migrated GUI workers only.
+
+    The application lifetime owns the registry. Creating it does not pause
+    anything or enable an exit coordinator. Unmigrated workers stay outside.
+    """
+    app = QCoreApplication.instance()
+    if app is None or QThread.currentThread() != app.thread():
+        raise AdmissionClosed("GUI owner unavailable")
+    registry = getattr(app, "_courtmon_ui_jobs", None)
+    if registry is None:
+        registry = UiJobs()
+        app._courtmon_ui_jobs = registry
+    if not isinstance(registry, UiJobs) or not registry._on_owner():
+        raise AdmissionClosed("GUI registry unavailable")
+    return registry

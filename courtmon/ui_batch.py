@@ -11,23 +11,47 @@ from . import batch
 from .constants import STATUSES
 from .db import Database
 from .paths import db_path
+from .ui_jobs import AdmissionClosed, application_jobs
 
 
 class _Worker(QObject):
     progress = Signal(int, int, str)
     finished = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self._stop = threading.Event()
+        self._active = False
 
     def start(self, items, defaults):
-        self._stop = False
+        if self._active:
+            raise AdmissionClosed("Обработка уже выполняется.")
+        self._stop.clear()
+        self._active = True
 
         def work():
             db = Database(db_path())
-            res = batch.add_many(db, items, defaults, progress=self.progress.emit, stop=lambda: self._stop)
-            self.finished.emit(res)
-        threading.Thread(target=work, daemon=True).start()
+            try:
+                return batch.add_many(db, items, defaults, progress=self.progress.emit, stop=self._stop.is_set)
+            finally:
+                db.conn.close()
+
+        def done(result, error):
+            self._active = False
+            if error is not None:
+                self.failed.emit(str(error) or type(error).__name__)
+            else:
+                self.finished.emit(result)
+
+        try:
+            return application_jobs().start(work, on_done=done, name="batch-add")
+        except BaseException:
+            self._active = False
+            raise
 
     def stop(self):
-        self._stop = True
+        self._stop.set()
 
 
 class BatchDialog(QDialog):
@@ -83,6 +107,7 @@ class BatchDialog(QDialog):
         self.worker = _Worker()
         self.worker.progress.connect(self._progress)
         self.worker.finished.connect(self._done)
+        self.worker.failed.connect(self._failed)
         from .ui_common import fit_to_screen
         fit_to_screen(self, 1000, 760)
 
@@ -102,6 +127,8 @@ class BatchDialog(QDialog):
         self.text.setPlainText((cur + "\n" if cur else "") + text)
 
     def run(self):
+        if self.worker._active:
+            return
         items = batch.parse_lines(self.text.toPlainText())
         if not items:
             QMessageBox.information(self, "Нет ссылок", "В тексте не найдено ни одной ссылки.")
@@ -111,7 +138,24 @@ class BatchDialog(QDialog):
         self.go.setEnabled(False); self.stop_btn.setEnabled(True); self.close_btn.setEnabled(False)
         self.bar.setVisible(True); self.bar.setRange(0, len(items)); self.bar.setValue(0)
         self.state.setText(f"Обработка ссылок: {len(items)}. Между обращениями к одному сайту — пауза 3 секунды.")
-        self.worker.start(items, defaults)
+        try:
+            self.worker.start(items, defaults)
+        except AdmissionClosed:
+            self._not_started()
+        except RuntimeError as error:
+            self._failed(str(error))
+
+    def _restore_controls(self):
+        self.go.setEnabled(True); self.stop_btn.setEnabled(False); self.close_btn.setEnabled(True)
+
+    def _not_started(self):
+        self._restore_controls()
+        self.bar.setVisible(False)
+        self.state.setText("Новая обработка сейчас недоступна. Ссылки не отправлены; повторите позже.")
+
+    def _failed(self, error):
+        self._restore_controls()
+        self.state.setText(f"Ошибка обработки: {error}. Часть дел могла быть добавлена; проверьте реестр.")
 
     def _progress(self, i, n, url):
         self.bar.setValue(i - 1)

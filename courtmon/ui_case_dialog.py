@@ -3,7 +3,6 @@
 Достаточно вставить ссылку на карточку дела (или УИД и выбрать суд): программа загрузит карточку с сайта
 и заполнит суд, номер, УИД, вид дела, инстанцию, стороны, судью, ближайшее заседание и состояние.
 Все поля остаются доступными для правки; доверитель, процессуальный статус и примечания — Ваши."""
-import threading
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -20,6 +19,8 @@ from .constants import CASE_STATES, CATEGORIES, INSTANCES, STATUSES
 from .parsing_input import detect
 from .kad_search_controller import ManualKadSearchController
 from .kad_search_session import run_owned_search
+from .ui_jobs import AdmissionClosed, application_jobs
+from shiboken6 import isValid
 
 DT_FMT = "yyyy-MM-dd HH:mm"
 NO_COURT = "— суд будет определён по ссылке или выберите из списка —"
@@ -56,8 +57,11 @@ class _Fetcher(QObject):
                     from .db import Database
                     from .paths import db_path
                     tdb = Database(db_path())
-                    fake = {"uid": uid, "number": number, "court_id": court["id"]}
-                    found = monitor.find_mos_card(s, tdb, _Row(fake))
+                    try:
+                        fake = {"uid": uid, "number": number, "court_id": court["id"]}
+                        found = monitor.find_mos_card(s, tdb, _Row(fake))
+                    finally:
+                        tdb.conn.close()
                     card = MG.fetch_card(s, found, port)
                 elif uid and court and court["url"]:
                     kart = K.for_case_any(court, category)
@@ -68,10 +72,15 @@ class _Fetcher(QObject):
                     card.url = found[0][0]
                 else:
                     raise sudrf.SudrfError("Нужна ссылка на карточку дела либо УИД и суд с адресом сайта.")
-                self.done.emit(card, "")
+                return card, ""
             except Exception as ex:  # noqa
-                self.done.emit(None, str(ex))
-        threading.Thread(target=work, daemon=True).start()
+                return None, str(ex)
+
+        def done(result, error):
+            if isValid(self):
+                self.done.emit(*(result if error is None else (None, str(error) or type(error).__name__)))
+
+        return application_jobs().start(work, on_done=done, name="case-card-fetch")
 
 
 class _KadSearchWorker(QObject):
@@ -84,11 +93,16 @@ class _KadSearchWorker(QObject):
                 result=run_owned_search(ticket)
             except Exception:
                 result=CaseSearchResult("unavailable")
-            try:
+            return result
+
+        def done(result, error):
+            if isValid(self):
+                if error is not None:
+                    from .kad_search import CaseSearchResult
+                    result=CaseSearchResult("unavailable")
                 self.done.emit(ticket,result)
-            except RuntimeError:
-                pass  # dialog destroyed
-        threading.Thread(target=work,daemon=True).start()
+
+        return application_jobs().start(work, on_done=done, name="kad-manual-search")
 
 
 class CaseDialog(QDialog):
@@ -389,7 +403,16 @@ class CaseDialog(QDialog):
             return
         self.kad_search_btn.setEnabled(False)
         self.hint.setText("Ищу в публичной картотеке КАД в отдельном пространстве EGO…")
-        self.kad_worker.run(ticket)
+        try:
+            self.kad_worker.run(ticket)
+        except AdmissionClosed:
+            self.kad_controller.cancel()
+            self.kad_search_btn.setEnabled(True)
+            self.hint.setText("Новый поиск сейчас недоступен. Повторите позже.")
+        except RuntimeError:
+            self.kad_controller.cancel()
+            self.kad_search_btn.setEnabled(True)
+            self.hint.setText("Не удалось запустить поиск. Результат не подтверждён.")
 
     def _kad_done(self,ticket,result):
         review=self.kad_controller.complete(ticket,result,self.number.text())
@@ -430,7 +453,14 @@ class CaseDialog(QDialog):
         self.fetch_btn.setEnabled(False)
         self.hint.setText("Загружаю карточку дела с сайта суда…")
         from .gas import port_of
-        self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip(), port_of(self.db))
+        try:
+            self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip(), port_of(self.db))
+        except AdmissionClosed:
+            self.fetch_btn.setEnabled(True)
+            self.hint.setText("Новая загрузка сейчас недоступна. Повторите позже или заполните поля вручную.")
+        except RuntimeError:
+            self.fetch_btn.setEnabled(True)
+            self.hint.setText("Не удалось запустить загрузку. Результат не подтверждён.")
 
     def _fetched(self, card, err):
         self.fetch_btn.setEnabled(True)
