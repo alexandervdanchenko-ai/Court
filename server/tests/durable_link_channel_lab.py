@@ -3,6 +3,7 @@ import base64
 import hashlib
 import re
 import secrets
+import sqlite3
 from time import monotonic
 
 from cryptography.exceptions import InvalidTag
@@ -65,6 +66,10 @@ class DurableLinkLab(SharedLinks):
         super().__init__(authority, enabled=enabled)
         with authority._transaction() as db:
             _schema(db, initialize=True)
+
+    def _admit_operation(self, role, request):
+        # Lab extension point; existing generic operation policy is unchanged.
+        pass
 
     def channel(self, token, device):
         # Random authority marker, stored only by digest. Never persist AES key.
@@ -146,6 +151,7 @@ class DurableLinkLab(SharedLinks):
                 now, _ = admit(db)
                 if not 0 <= now-row[6] < _NONCE_SECONDS:
                     raise Conflict("Expired request")
+                self._admit_operation(role, request)
                 result = handle(db, owner, request)
                 response = sync.seal(key, {"reply_to": hashlib.sha256(packet.encode("ascii")).hexdigest(), "result": result})
                 if len(response) > 4*((MAX_REPLY_BYTES+28+2)//3):
@@ -163,4 +169,20 @@ class DurableLinkLab(SharedLinks):
                     raise Conflict("Expired request")
             return response
 
+        # Compatibility evidence for the PoP lab: never approximate current
+        # from a local handle or token prefix. Read the same durable row and
+        # actual authority in its own admission transaction.
+        def check():
+            with authority._transaction() as db:
+                admit(db)
+
+        def current():
+            try:
+                check()
+                return True
+            except (Unavailable, sqlite3.Error, OSError):
+                return False
+
+        exchange.check = check
+        exchange.current = current
         return key, challenge, exchange
