@@ -1,0 +1,313 @@
+"""Tochka public-contract *synthetic* lab: no HTTP, credentials or entitlement.
+
+Only tests import this module. Provider receipt evidence, current merchant
+settlement account, real event schema and actual bank transport are unresolved.
+Do not install or wire this module into the runtime.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+import base64
+import hashlib
+import json
+import re
+from uuid import UUID
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+_AMOUNT = Decimal("2000.00")
+_CUSTOMER = "000000000"
+_MERCHANT = "000000000000000"
+_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
+_ORDER = re.compile(r"synthetic-[A-Za-z0-9_-]{1,35}\Z", re.ASCII)
+_B64 = re.compile(r"[A-Za-z0-9_-]+\Z", re.ASCII)
+_MONEY = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,2})?\Z", re.ASCII)
+_NAME = "CourtMonitor synthetic 30 days"
+
+
+class LabError(ValueError):
+    """Fixed code only. Never include a response, contact, token or identifier."""
+
+
+def _fail():
+    return LabError("SYNTHETIC_TOCHKA_CONTRACT_REJECTED")
+
+
+def _pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise _fail()
+        out[key] = value
+    return out
+
+
+def _json(raw):
+    value = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_pairs,
+                       parse_float=Decimal, parse_constant=lambda _: (_ for _ in ()).throw(_fail()))
+    if type(value) is not dict:
+        raise _fail()
+    return value
+
+
+def _b64(value, limit):
+    if not isinstance(value, str) or not _B64.fullmatch(value) or len(value) > limit:
+        raise _fail()
+    raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    if base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != value:
+        raise _fail()
+    return raw
+
+
+def _money(value):
+    # JSON decimals are decoded with Decimal, not binary floating point.
+    if type(value) not in (str, int, Decimal) or not _MONEY.fullmatch(str(value)):
+        raise _fail()
+    return Decimal(str(value))
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise _fail()
+    return value
+
+
+def _uuid(value):
+    value = _identifier(value)
+    if str(UUID(value)) != value:
+        raise _fail()
+    return value
+
+
+def _utc(value):
+    if not isinstance(value, str) or len(value) > 40:
+        raise _fail()
+    out = datetime.fromisoformat(value)
+    if out.tzinfo is None or out.utcoffset() is None:
+        raise _fail()
+    return out.astimezone(timezone.utc)
+
+
+def signature_hint(raw, *, public_jwk, synthetic=False, now):
+    """Verify raw RS256 compact JWS with a separately provisioned synthetic key.
+
+    Returns only a digest, not a decoded financial event. The bank's precise
+    acquiring event claim schema must be accepted before making webhook routing
+    decisions. Signature validity alone is never credit/receipt authorization.
+    """
+    if synthetic is not True:
+        raise _fail()
+    try:
+        if type(raw) is not bytes or not 1 <= len(raw) <= 16384:
+            raise _fail()
+        parts = raw.decode("ascii").split(".")
+        if len(parts) != 3:
+            raise _fail()
+        h, p, sig = parts
+        header = _json(_b64(h, 512))
+        if (header.get("alg") != "RS256"
+                or set(header) - {"alg", "typ", "kid"}
+                or ("typ" in header and header["typ"] != "JWT")
+                or type(public_jwk) is not dict or public_jwk.get("kty") != "RSA"
+                or set(public_jwk) - {"kty", "n", "e", "kid"}
+                or ("kid" in header and header["kid"] != public_jwk.get("kid"))
+                or ("kid" in public_jwk and header.get("kid") != public_jwk["kid"])):
+            raise _fail()
+        n = int.from_bytes(_b64(public_jwk["n"], 1024), "big")
+        e = int.from_bytes(_b64(public_jwk["e"], 16), "big")
+        if not 2048 <= n.bit_length() <= 4096 or e != 65537:
+            raise _fail()
+        public = rsa.RSAPublicNumbers(e, n).public_key()
+        signature = _b64(sig, 1024)
+        if len(signature) != (public.key_size + 7) // 8:
+            raise _fail()
+        public.verify(signature, (h+"."+p).encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+        body = _json(_b64(p, 14000))
+        if type(now) is not int:
+            raise _fail()
+        for claim in ("iat", "nbf", "exp"):
+            if claim in body and type(body[claim]) is not int:
+                raise _fail()
+        if (body.get("iat", now) > now or body.get("nbf", now) > now
+                or ("exp" in body and body["exp"] <= now)):
+            raise _fail()
+        return hashlib.sha256(raw).hexdigest()
+    except Exception:
+        raise _fail() from None
+
+
+@dataclass(frozen=True)
+class SyntheticOrder:
+    # IDs generated by the application before request, not by bank/webhook.
+    account: str
+    link: str
+    expected_created_at: datetime
+    customer: str = _CUSTOMER
+    merchant: str = _MERCHANT
+    amount: Decimal = _AMOUNT
+    currency: str = "RUB"
+    period_days: int = 30
+    trial_days: int = 7
+
+
+def _order(order):
+    if (type(order) is not SyntheticOrder or not isinstance(order.account, str)
+            or not _ORDER.fullmatch(order.account) or not isinstance(order.link, str)
+            or not _ORDER.fullmatch(order.link) or type(order.amount) is not Decimal or order.amount != _AMOUNT
+            or order.customer != _CUSTOMER or order.merchant != _MERCHANT
+            or order.currency != "RUB" or order.period_days != 30 or order.trial_days != 7
+            or type(order.expected_created_at) is not datetime
+            or order.expected_created_at.tzinfo is None):
+        raise _fail()
+    return order
+
+
+def synthetic_creation_payload(order, *, synthetic=False):
+    """Published wire field names; dummy tax/receipt classification only.
+
+    These are *not* tax advice, real fiscal settings, or a request function.
+    No token, endpoint or actual customer address is accepted.
+    """
+    if synthetic is not True:
+        raise _fail()
+    o = _order(order)
+    return {"Data": {
+        "customerCode": o.customer, "merchantId": o.merchant,
+        "amount": "2000.00", "purpose": _NAME, "paymentMode": ["sbp"],
+        "saveCard": False, "preAuthorization": False, "paymentLinkId": o.link,
+        "taxSystemCode": "usn_income",  # fixture only, not seller's regime
+        "Client": {"email": "synthetic-customer@example.invalid"},
+        "Items": [{"name": _NAME, "amount": "2000.00", "quantity": 1,
+                   "paymentMethod": "full_payment", "paymentObject": "service",
+                   "vatType": "none"}],
+    }}
+
+
+@dataclass(frozen=True)
+class Evidence:
+    state: str
+    # Deliberately never become true in this lab. APPROVED and Items cannot
+    # demonstrate settlement destination/currency or an actually issued receipt.
+    receipt_proven: bool = False
+    entitlement_allowed: bool = False
+
+
+_BLOCK = Evidence("unavailable_or_mismatch")
+_APPROVED = Evidence("approved_awaiting_settlement_and_receipt")
+_REFUND = Evidence("refund_review_required")
+_PENDING = Evidence("payment_not_confirmed")
+
+
+class SyntheticTochkaLab:
+    """In-memory replay/binding fixture, NOT durable transaction/ledger layer."""
+    def __init__(self, *, synthetic=False):
+        if synthetic is not True:
+            raise _fail()
+        self._orders = {}
+        self._operations = {}
+        self._payments = {}
+        self._transactions = {}
+        self._hints = set()
+        self._refund_holds = set()
+
+    def register(self, order):
+        o = _order(order)
+        previous = self._orders.get(o.link)
+        if previous is not None and previous != o:
+            raise _fail()
+        self._orders[o.link] = o
+
+    def notification_hint(self, raw, *, public_jwk, now):
+        digest = signature_hint(raw, public_jwk=public_jwk, synthetic=True, now=now)
+        is_new = digest not in self._hints
+        self._hints.add(digest)
+        return is_new  # replays never credit, and hint does not select an account
+
+    def bind_create_response(self, link, raw):
+        """One stored operation from exact CREATED reply; retry cannot overwrite.
+
+        An uncertain POST is not retried automatically: bank documentation says
+        duplicate paymentLinkId is rejected, not guaranteed idempotent success.
+        """
+        try:
+            o = self._orders[link]
+            if type(raw) is not bytes or len(raw)>65536:
+                raise _fail()
+            data = _json(raw)["Data"]
+            if (data["status"] != "CREATED" or data["customerCode"] != o.customer
+                    or data["merchantId"] != o.merchant or data["paymentLinkId"] != o.link
+                    or data["paymentMode"] != ["sbp"] or data["preAuthorization"] is not False
+                    or _money(data["amount"]) != o.amount):
+                raise _fail()
+            op = _uuid(data["operationId"])
+            if ((op in self._operations and self._operations[op]!=link)
+                    or any(v==link and k!=op for k,v in self._operations.items())):
+                raise _fail()
+            self._operations[op] = link
+            return op
+        except Exception:
+            raise _fail() from None
+
+    def observe_info(self, requested_operation, raw, *, now):
+        """Interpret an isolated GET info fixture, not a network response verifier.
+
+        Unknown, mismatched, partial, aged, ambiguous or refunded state cannot
+        grant entitlement. Same operation/payment/transaction can be reconciled
+        repeatedly, but another order cannot borrow them. Full durable ledger
+        admission and receipt evidence remain separate future gates.
+        """
+        try:
+            op = _uuid(requested_operation)
+            link = self._operations[op]
+            o = self._orders[link]
+            if type(raw) is not bytes or not 0 < len(raw) <= 65536 or type(now) is not datetime or now.tzinfo is None:
+                return _BLOCK
+            root = _json(raw)
+            rows = root["Data"]["Operation"]
+            if (type(rows) is not list or len(rows) != 1 or type(root["Meta"]["totalPages"]) is not int
+                    or root["Meta"]["totalPages"] != 1):
+                return _BLOCK
+            data = rows[0]
+            if (data["operationId"] != op or data["paymentLinkId"] != link
+                    or data["customerCode"] != o.customer or data["merchantId"] != o.merchant
+                    or _money(data["amount"]) != o.amount):
+                return _BLOCK
+            if data["status"] in ("ON-REFUND", "REFUNDED", "REFUNDED_PARTIALLY"):
+                self._refund_holds.add(link)
+                return _REFUND
+            orders = data["Order"]
+            if type(orders) is not list:
+                return _BLOCK
+            if any(type(r) is dict and r.get("type") == "refund" for r in orders):
+                self._refund_holds.add(link)
+                return _REFUND
+            if link in self._refund_holds:
+                return _REFUND  # stale APPROVED cannot undo observed refund
+            if data["status"] in ("CREATED", "AUTHORIZED", "WAIT_FULL_PAYMENT", "EXPIRED"):
+                return _PENDING
+            if (data["status"] != "APPROVED" or data["paymentType"] != "sbp"
+                    or data["paymentMode"] != ["sbp"] or data["preAuthorization"] is not False
+                    or len(orders) != 1 or orders[0]["type"] != "approval"
+                    or _money(orders[0]["amount"]) != o.amount):
+                return _BLOCK
+            if "currency" in data and data["currency"] != "RUB":
+                return _BLOCK
+            if "CofToken" in data and data["CofToken"]: # no card/token payments
+                return _BLOCK
+            payment, txn = _identifier(data["paymentId"]), _uuid(data["transactionId"])
+            _identifier(orders[0]["orderId"]) # not assumed identical to paymentId
+            created, paid, event_time = map(_utc, (data["createdAt"], data["paidAt"], orders[0]["time"]))
+            if not (o.expected_created_at <= created <= paid <= now and created <= event_time <= now):
+                return _BLOCK
+            if (self._payments.get(payment, link) != link or self._transactions.get(txn, link) != link
+                    or any(v==link and k!=payment for k,v in self._payments.items())
+                    or any(v==link and k!=txn for k,v in self._transactions.items())):
+                return _BLOCK
+            self._payments[payment] = link
+            self._transactions[txn] = link
+            # This is only an authenticated-readback test *candidate*, no
+            # merchant settlement/receipt attestation, no license, no posts.
+            return _APPROVED
+        except Exception:
+            return _BLOCK
