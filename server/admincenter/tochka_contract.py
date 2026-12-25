@@ -4,6 +4,8 @@
 песочнице с фиксированным тестовым токеном; её ответы не являются оплатой.
 """
 from dataclasses import dataclass
+from datetime import datetime
+import hashlib
 from decimal import Decimal, InvalidOperation
 import base64
 import json
@@ -105,48 +107,178 @@ class ExpectedOrder:
 
 
 def _matches(value, expected):
-    return (value.get("customerCode") == expected.customer_code
+    # The documented acquiring GET has RUB amounts and no currency field.
+    # Require the local paymentLinkId even though the bank marks it optional;
+    # our link creation always supplies it. Unknown/missing identity is review.
+    return (type(expected) is ExpectedOrder
+            and value.get("customerCode") == expected.customer_code
             and value.get("merchantId") == expected.merchant_id
             and value.get("operationId") == expected.operation_id
-            and ("paymentLinkId" not in value or value["paymentLinkId"] == expected.order_id)
+            and value.get("paymentLinkId") == expected.order_id
+            and all(value[k] == "RUB" for k in ("currency", "currencyCode") if k in value)
             and _minor(value.get("amount")) == expected.amount_minor)
 
 
-def normalize_status(response, expected):
-    """Проверка отдельного авторизованного GET. Не вызывается на теле webhook.
+def _utc_time(value):
+    """Require an explicit timezone; do not infer timestamps or the local zone."""
+    if (not isinstance(value, str) or len(value) > 40
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", value, re.ASCII)):
+        raise ValueError()
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-    Результат — кандидат на сверку, не разрешение продлить лицензию.
+
+def _identity_digest(values):
+    return hashlib.sha256(json.dumps(values, ensure_ascii=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class TochkaGetCandidate:
+    """Normalized evidence, not authentication, fiscal proof or credit authority.
+
+    Construct only from the actual authenticated GET by operationId. The
+    caller must fetch against the saved immutable order, never a request
+    body, browser response, sandbox response or webhook supplied as readback.
     """
+    expected: ExpectedOrder
+    payment_id: str
+    transaction_id: str
+    approval_id: str
+    created_at: str
+    paid_at: str
+    approval_at: str
+    currency: str = "RUB"
+    method: str = "sbp"
+
+    def payment_identity(self):
+        # Persist atomic UNIQUE indexes on provider+merchant+individual IDs;
+        # this aggregate key alone is not sufficient for collision detection.
+        return ("tochka", self.expected.customer_code, self.expected.merchant_id,
+                self.expected.order_id, self.expected.operation_id,
+                self.payment_id, self.transaction_id, self.approval_id)
+
+    def receipt_binding(self):
+        return _identity_digest((*self.payment_identity(), self.expected.amount_minor,
+                                 self.currency, self.method, self.created_at, self.paid_at,
+                                 self.approval_at))
+
+
+def _operation_value(response, expected):
     operations = _data(response).get("Operation")
     if not isinstance(operations, list) or len(operations) != 1 or not isinstance(operations[0], dict):
         raise TochkaError("Неоднозначная операция")
     value = operations[0]
     if not _matches(value, expected):
         raise TochkaError("Не совпадают реквизиты заказа")
+    return value
+
+
+def _approved_candidate(value, expected):
+    # Actual paymentType is not the offered paymentMode. Our checkout creates
+    # a single SBP link, not an authorization or multi-payment operation.
+    if (value.get("status") != "APPROVED" or value.get("paymentType") != "sbp"
+            or value.get("paymentMode") != ["sbp"]
+            or value.get("preAuthorization", False) is not False):
+        return None
+    payment, transaction = value.get("paymentId"), value.get("transactionId")
+    if not all(isinstance(x, str) and _ID.fullmatch(x) for x in (payment, transaction)):
+        return None
+    rows = value.get("Order")
+    # Require one full approval; refund, partial or contradictory/multiple
+    # events cannot justify automatic access, even if status says APPROVED.
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    approval = rows[0]
+    approval_id = approval.get("orderId")
+    try:
+        if (approval.get("type") != "approval"
+                or not isinstance(approval_id, str) or not _ID.fullmatch(approval_id)
+                or _minor(approval.get("amount")) != expected.amount_minor
+                or _utc_time(value.get("paidAt")) < _utc_time(value.get("createdAt"))
+                or _utc_time(approval.get("time")) < _utc_time(value.get("createdAt"))):
+            return None
+    except (ValueError, OverflowError):
+        return None
+    # Bound timestamps are deliberately kept exact; mismatch at any
+    # subsequent readback requires review, not a second credit.
+    return TochkaGetCandidate(expected, payment, transaction, approval_id, value["createdAt"],
+                              value["paidAt"], approval["time"])
+
+
+def normalize_status(response, expected):
+    """Status is a reconciliation candidate only; never authorizes a license."""
+    value = _operation_value(response, expected)
     status = value.get("status")
     if status != "APPROVED":
         return "pending" if status in ("CREATED", "AUTHORIZED", "WAIT_FULL_PAYMENT") else "review"
-    if value.get("paymentType") != "sbp":
-        return "review"  # в том числе digitalRuble, card, неизвестный метод
-    transaction = value.get("transactionId")
-    if not isinstance(transaction, str) or not _ID.fullmatch(transaction):
-        return "review"
-    return "sbp_approved_candidate"
+    return "sbp_approved_candidate" if _approved_candidate(value, expected) else "review"
+
+
+def get_payment_candidate(response, expected):
+    """Pure evidence parser. Actual authenticated GET and journal are external."""
+    candidate = _approved_candidate(_operation_value(response, expected), expected)
+    if candidate is None:
+        raise TochkaError("Нет однозначного подтверждения оплаты")
+    return candidate
+
+
+@dataclass(frozen=True)
+class SyntheticReceiptBinding:
+    """Fixture schema only; a real fiscal receipt is NOT proved by these fields."""
+    evidence_digest: str
+    receipt_id: str
+    amount_minor: int
+    currency: str = "RUB"
+    method: str = "sbp"
+    test: bool = True
+
+
+def match_synthetic_receipt(candidate, receipt):
+    # Explicit fixture-only guard; this cannot mark an actual receipt verified,
+    # write a payment, or issue/revoke a license. Do not feed real bank IDs.
+    if (type(candidate) is not TochkaGetCandidate or type(receipt) is not SyntheticReceiptBinding
+            or receipt.test is not True
+            or type(candidate.expected) is not ExpectedOrder
+            or candidate.expected.customer_code != "1234567ab"
+            or candidate.expected.merchant_id != "200000000001097"
+            or candidate.currency != "RUB" or candidate.method != "sbp"
+            or not all(isinstance(x, str) and x.startswith("synthetic-") and _ID.fullmatch(x)
+                       for x in (candidate.expected.order_id, candidate.expected.operation_id,
+                                 candidate.payment_id, candidate.transaction_id, candidate.approval_id,
+                                 receipt.receipt_id))
+            or type(receipt.amount_minor) is not int
+            or receipt.amount_minor != candidate.expected.amount_minor
+            or receipt.currency != candidate.currency or receipt.method != candidate.method
+            or receipt.evidence_digest != candidate.receipt_binding()):
+        raise TochkaError("Не совпадает тестовое подтверждение чека")
+    return "synthetic_receipt_matches_no_credit"
 
 
 def _unb64(value):
     if not isinstance(value, bytes) or not _B64.fullmatch(value):
         raise TochkaError("Некорректный JWT")
     try:
-        return base64.b64decode(value + b"=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        decoded = base64.b64decode(value + b"=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        if base64.urlsafe_b64encode(decoded).rstrip(b"=") != value:
+            raise ValueError()
+        return decoded
     except ValueError:
         raise TochkaError("Некорректный JWT") from None
 
 
-def verify_notice(raw, jwk, expected):
-    """RS256; jwk должен быть получен из закреплённого публичного URL банка.
+@dataclass(frozen=True)
+class TochkaNoticeHint:
+    decision: str
+    # For in-flight work coalescing only. Never permanently discard later GETs
+    # or refunds on this key; no event is credited just because JWT verifies.
+    coalescing_key: str
 
-    Только сигнал для GET/сверки. Не возвращает исходное тело или персональные поля.
+
+def verify_notice_hint(raw, jwk, expected):
+    """Verify raw RS256 notice with trusted fixed-URL JWK, produce GET hint only.
+
+    JWK is supplied by the separate pinned bank-key loader. Do not trust
+    caller/header key references or use the bank's API bearer token as a key.
     """
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_JWT:
         raise TochkaError("Некорректный JWT")
@@ -154,13 +286,28 @@ def verify_notice(raw, jwk, expected):
     if len(parts) != 3:
         raise TochkaError("Некорректный JWT")
     header = _parse_json(_unb64(parts[0]))
-    if header.get("alg") != "RS256" or any(k in header for k in ("jku", "jwk", "x5u", "crit", "b64")):
+    if (header.get("alg") != "RS256"
+            or header.get("typ", "JWT") != "JWT"
+            or set(header) - {"alg", "typ", "kid"}):
         raise TochkaError("Недопустимый заголовок JWT")
-    if not isinstance(jwk, dict) or jwk.get("kty") != "RSA":
+    if (not isinstance(jwk, dict) or jwk.get("kty") != "RSA"
+            or set(jwk) - {"kty", "n", "e", "alg", "use", "key_ops", "kid"}
+            or jwk.get("alg", "RS256") != "RS256"
+            or jwk.get("use", "sig") != "sig"
+            or jwk.get("key_ops", ["verify"]) != ["verify"]):
         raise TochkaError("Некорректный публичный ключ")
+    if ("kid" in jwk and (not isinstance(jwk["kid"], str) or not _ID.fullmatch(jwk["kid"]))
+            or "kid" in header and ("kid" not in jwk or header["kid"] != jwk["kid"])):
+        raise TochkaError("Неизвестный идентификатор публичного ключа")
     try:
-        n = int.from_bytes(_unb64(jwk["n"].encode("ascii")), "big")
-        e = int.from_bytes(_unb64(jwk["e"].encode("ascii")), "big")
+        if (not isinstance(jwk.get("n"), str) or not 0 < len(jwk["n"]) <= 1400
+                or not isinstance(jwk.get("e"), str) or len(jwk["e"]) > 8):
+            raise ValueError()
+        n_raw = _unb64(jwk["n"].encode("ascii"))
+        e_raw = _unb64(jwk["e"].encode("ascii"))
+        if not n_raw or not e_raw or n_raw[0] == 0 or e_raw[0] == 0:
+            raise ValueError()
+        n, e = int.from_bytes(n_raw, "big"), int.from_bytes(e_raw, "big")
         if not 2048 <= n.bit_length() <= 8192 or e != 65537:
             raise ValueError()
         key = rsa.RSAPublicNumbers(e, n).public_key()
@@ -168,12 +315,18 @@ def verify_notice(raw, jwk, expected):
     except (InvalidSignature, ValueError, UnicodeError, KeyError, TypeError, AttributeError):
         raise TochkaError("Не удалось подтвердить подпись банка") from None
     data = _parse_json(_unb64(parts[1]))
-    if (data.get("webhookType") != "acquiringInternetPayment" or not _matches(data, expected)
-            or data.get("paymentLinkId") != expected.order_id):
+    if data.get("webhookType") != "acquiringInternetPayment" or not _matches(data, expected):
         raise TochkaError("Уведомление не относится к заказу")
-    if data.get("paymentType") != "sbp" or data.get("status") != "APPROVED":
-        return "review"
-    return "reconcile_required"
+    decision = ("reconcile_required" if data.get("paymentType") == "sbp"
+                and data.get("status") == "APPROVED" else "review")
+    return TochkaNoticeHint(decision, _identity_digest((
+        "tochka", expected.customer_code, expected.merchant_id,
+        expected.order_id, expected.operation_id, expected.amount_minor, "RUB")))
+
+
+def verify_notice(raw, jwk, expected):
+    """Compatibility wrapper: this value can never grant a license."""
+    return verify_notice_hint(raw, jwk, expected).decision
 
 
 def fetch_public_key():
