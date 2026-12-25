@@ -26,8 +26,8 @@ def initial(tmp_path,key,monkeypatch):
     return root,vid
 
 
-def staged(tmp_path,key,build):
-    path,raw,vid=make(tmp_path,key,build=build)
+def staged(tmp_path,key,build,*,package_only=False):
+    path,raw,vid=make(tmp_path,key,build=build,package_only=package_only)
     target=signed.staging_dir()/(vid+".zip")
     shutil.copyfile(path,target)
     signed._sidecar(target).write_bytes(raw)
@@ -220,3 +220,68 @@ def test_rollback_pointer_failure_restores_metadata(tmp_path,key,initial,monkeyp
     assert layout.read_pointer(root,layout.PREVIOUS)==v42
     assert v43 not in layout.read_rejected(root)
     assert install.verify_active_history(root)==v43
+
+
+@pytest.mark.parametrize("operation,package_only,damaged",[
+    (op,v2,file) for op in ("activate","rollback") for v2 in (False,True)
+    for file in ("manifest.json","package.zip")
+])
+def test_interrupted_history_before_commit(tmp_path,key,initial,operation,package_only,damaged):
+    root,old=initial
+    first,v42=staged(tmp_path,key,42,package_only=package_only)
+    second,v43=staged(tmp_path,key,43,package_only=package_only)
+    install.activate(first,root,old,41,[ok])
+    if operation=="rollback":
+        install.activate(second,root,v42,42,[ok])
+    current,target=(v43,v42) if operation=="rollback" else (v42,v43)
+    from courtmon import backup
+    from courtmon.db import Database
+    data=tmp_path/"synthetic.db"
+    db=Database(data)
+    db.conn.close()
+    original=data.read_bytes()
+    copies=[]
+
+    def snapshot():
+        return {name:(root/name).read_bytes() if (root/name).exists() else None
+                for name in (layout.POINTER,layout.PREVIOUS,layout.REJECTED,layout.LAUNCHER_NAME)}
+
+    before=snapshot()
+    record=root/install.HISTORY/target/damaged
+    def truncate_during_backup(*_):
+        copies.append(backup.make_backup(tmp_path/"copies",source=data))
+        # The in-memory envelope and installed files remain valid.
+        with record.open("r+b") as f:
+            f.truncate(7)
+
+    with pytest.raises((install.InstallError,package.PackageError,signed.SignedUpdateError)):
+        if operation=="rollback":
+            install.rollback(root,[truncate_during_backup],expected=(v43,v42))
+        else:
+            install.activate(second,root,v42,42,[truncate_during_backup])
+    assert record.stat().st_size==7
+    assert snapshot()==before
+    assert install.verify_active_history(root)==current
+    assert data.read_bytes()==original
+    assert len(copies)==1 and backup.check_backup(copies[0])==""
+    assert (root.parent/"CourtMonitor"/"sentinel").read_text()=="unchanged"
+
+
+def test_envelope_flush_failure_does_not_publish_history(tmp_path,key,initial,monkeypatch):
+    root,old=initial
+    staged_zip,vid=staged(tmp_path,key,42,package_only=True)
+    real=install.os.fsync
+    def fail_envelope(fd):
+        if install.os.fstat(fd).st_size==signed._sidecar(staged_zip).stat().st_size:
+            raise OSError("synthetic envelope flush failure")
+        real(fd)
+    monkeypatch.setattr(install.os,"fsync",fail_envelope)
+    with pytest.raises(OSError,match="synthetic envelope flush failure"):
+        install.activate(staged_zip,root,old,41,[ok])
+    assert layout.read_pointer(root)==old
+    assert not (root/install.HISTORY/vid).exists()
+    assert not (root/layout.VERSIONS/vid).exists()
+    assert not (root/install.LOCK).exists()
+    monkeypatch.setattr(install.os,"fsync",real)
+    assert install.activate(staged_zip,root,old,41,[ok])==vid
+    assert install.verify_active_history(root)==vid
