@@ -72,10 +72,15 @@ def register_personal_checkout(app, service, payment_details):
             return fail("Оплата временно недоступна.", 503)
         try:
             order = st.payment_order(order_id)
+            from .versioned_tariff import current_effective_version, snapshot as tariff_snapshot
+            moment = datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None)
             if order:
                 if (order["provider"] != "yookassa" or order["firm_id"] != owner["firm_id"]
                         or order["shop_id"] != shop_id or order["mode"] != "manual"):
                     return fail("Заказ недоступен.", 409)
+                # A fixture versioned order must never dispatch a provider POST.
+                if tariff_snapshot(st.conn,order_id) is not None:
+                    return fail("Новый тариф требует отдельного подтверждения.", 409)
                 if bool(order["save_method"]) != save_method:
                     return fail("Условия заказа уже зафиксированы.", 409)
                 if order["refunded_amount"] != "0.00" or order["provider_status"] == "canceled":
@@ -85,6 +90,8 @@ def register_personal_checkout(app, service, payment_details):
                 if datetime.now(timezone.utc).replace(tzinfo=None) - Storage._parse(order["created_at"]) >= timedelta(hours=23):
                     return fail("Требуется сверка прежнего платежа.", 409)
             else:
+                if current_effective_version(st.conn,moment.strftime("%Y-%m-%d %H:%M:%S")) is not None:
+                    return fail("Новый тариф требует отдельного подтверждения. Новая оплата пока недоступна.", 409)
                 details = payment_details(firm)
                 if not details["payment_available"]:
                     return fail("Оплата временно недоступна.", 503)
@@ -134,10 +141,14 @@ def register_personal_checkout(app, service, payment_details):
         state = ("refunded" if order["refunded_amount"] != "0.00" else
                  "credited" if order["credited_until"] else
                  "canceled" if order["provider_status"] == "canceled" else "pending")
-        return {"order_id": order["order_id"], "state": state, "amount": order["amount"],
+        result = {"order_id": order["order_id"], "state": state, "amount": order["amount"],
                 "created_at": order["created_at"], "save_payment_method": bool(order["save_method"]), "mode": order["mode"],
                 "currency": order["currency"], "period_days": order["period_days"],
                 "refunded_amount": order["refunded_amount"]}
+        from .versioned_tariff import snapshot as tariff_snapshot
+        if tariff_snapshot(service.st.conn,order["order_id"]) is not None:
+            result["retry_available"] = False
+        return result
 
     @app.get("/api/account/orders")
     def orders():

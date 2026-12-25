@@ -27,6 +27,7 @@ from admincenter.versioned_tariff import (SyntheticTariffSelection, publish_synt
                                         synthetic_versioned_enabled, amount_text, _SCHEMA)
 
 NOW=datetime(2027,1,20,12)
+LEGACY_BEFORE_CATALOG=datetime(2026,12,31,12)
 FIRST=datetime(2027,1,10,12)
 SECOND=datetime(2027,1,16,12)
 
@@ -169,15 +170,17 @@ class VersionedTariffMigrationTests(unittest.TestCase):
         self.assertEqual(self.st.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0],0)
 
     def test_legacy_orders_no_backfill_or_claim_new_version(self):
-        legacy=self.order("legacy",None)
+        legacy=self.order("legacy",None,when=LEGACY_BEFORE_CATALOG)
         self.assertIsNone(snapshot(self.st.conn,"legacy"))
         with self.assertRaises(ValueError):self.order("legacy",selection(1,200000),when=FIRST)
         self.assertEqual(self.st.payment_order("legacy"),legacy)
         self.assertIsNone(snapshot(self.st.conn,"legacy"))
         # Non-2000 legacy orders remain representable but cannot be proven as versioned.
-        unknown=self.order("unknown",None,amount="999.00")
+        unknown=self.order("unknown",None,when=LEGACY_BEFORE_CATALOG,amount="999.00")
         self.assertEqual(unknown["amount"],"999.00")
         self.assertIsNone(snapshot(self.st.conn,"unknown"))
+        with self.assertRaises(ValueError):self.order("new-legacy",None,when=SECOND)
+        self.assertIsNone(self.st.payment_order("new-legacy"))
 
     def test_synthetic_versioned_full_sale_fiscal_proof_and_refund(self):
         sel=selection();self.order("versioned",sel);self.observed("versioned",status="pending")
@@ -244,14 +247,14 @@ class VersionedTariffMigrationTests(unittest.TestCase):
         self.assertEqual(self.order("next",selection(),when=SECOND)["amount"],"2500.37")
 
     def test_mixed_owner_summary_minor_precision_legacy_unknown_pending_refund_and_scope(self):
-        self.order("legacy",None);self.observed("legacy")
+        self.order("legacy",None,when=LEGACY_BEFORE_CATALOG);self.observed("legacy")
         for oid,sel,amount,refund,status in (
             ("new",selection(tag="new"),None,None,"succeeded"),
             ("unknown",None,"999.99",None,"succeeded"),
             ("pending",selection(tag="pending"),None,None,"pending"),
             ("refund",selection(tag="refund"),None,"0.01","succeeded"),
             ("old",selection(1,200000,"old"),None,None,"succeeded")):
-            firm=self.account(oid);self.order(oid,sel,firm=firm,when=FIRST if oid=="old" else SECOND,amount=amount)
+            firm=self.account(oid);self.order(oid,sel,firm=firm,when=LEGACY_BEFORE_CATALOG if sel is None else FIRST if oid=="old" else SECOND,amount=amount)
             self.observed(oid,status=status)
             if refund:self.observed(oid,refund=refund)
         summary=self.staff.dashboard_summary(self.actor,"2027-01")

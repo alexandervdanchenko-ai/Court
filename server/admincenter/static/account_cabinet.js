@@ -42,11 +42,11 @@ function updateButtons() {
     for (const id of ["enter","register","reset"]) get(id).disabled = busy;
     return;
   }
-  get("pay").disabled = busy || !loaded;
-  get("reconcile").disabled = busy || !loaded || !pending;
-  get("save-method").disabled = busy || !loaded || !!pending || !!candidate;
+  get("pay").disabled = busy || !loaded || pending?.retry_available === false || (profile?.new_checkout_available === false && !pending);
+  get("reconcile").disabled = busy || !loaded || !pending || pending.retry_available === false;
+  get("save-method").disabled = busy || !loaded || !!pending || !!candidate || profile?.new_checkout_available === false;
   get("renew").disabled = busy || !loaded || !profile ||
-    (!profile.auto_renew && (!profile.saved_payment_method || !profile.active || profile.payment_review));
+    (!profile.auto_renew && (profile.new_checkout_available === false || !profile.saved_payment_method || !profile.active || profile.payment_review));
   get("logout").disabled = busy;
   get("support-refresh").disabled = busy;
 }
@@ -108,10 +108,18 @@ if (!csrf) {
     get("status").dataset.state = current.payment_review || !current.active ? "attention" : "active";
     get("until").textContent = date(current.paid_until);
     get("trial").textContent = date(current.trial_until);
-    get("price").textContent = current.price_rub + " ₽ / " + current.period_days + " дней";
+    get("price").textContent = current.tariff_preview?.state === "synthetic-preview" ?
+      current.price_rub + " ₽ / " + current.period_days + " дней (тестовый тариф, не для оплаты)" :
+      current.new_checkout_available === false ? "Новый тариф пока недоступен" :
+      current.price_rub + " ₽ / " + current.period_days + " дней";
     get("renew-status").textContent = current.auto_renew ?
       "Включено. Следующее списание: " + date(current.next_charge_at) :
       "Выключено. " + (current.saved_payment_method ? "Способ оплаты сохранён." : "Сохранённого способа оплаты нет.");
+    if (current.new_checkout_available === false) {
+      get("renew-status").textContent = current.auto_renew ?
+        "Прежнее согласие сохранено, новые списания недоступны. Можно отключить." :
+        "Новые списания недоступны.";
+    }
     get("renew").textContent = current.auto_renew ? "Отключить автопродление" : "Включить автопродление";
     get("orders").replaceChildren();
     for (const order of history.orders) {
@@ -133,13 +141,23 @@ if (!csrf) {
     get("payment-note").textContent = pending ?
       "Имеется незавершённый платёж. Сначала проверьте его или вернитесь к той же оплате." :
       "Оплата проходит на защищённой странице платёжного сервиса.";
-    get("pay").textContent = pending ? "Продолжить прежнюю оплату" : "Перейти к оплате";
+    if (current.new_checkout_available === false) {
+      get("payment-note").textContent = pending ?
+        "Прежний заказ сохраняет свою цену: " + pending.amount + " ₽. Новый заказ пока недоступен." :
+        "Новые платежи недоступны до отдельного подтверждения условий. Оплаченный период не изменяется.";
+    }
+    if (pending?.retry_available === false) get("payment-note").textContent = "Тестовый заказ: оплата и сверка у провайдера недоступны.";
+    get("pay").textContent = pending?.retry_available === false ? "Тестовый заказ" : pending ? "Продолжить прежнюю оплату" :
+      current.new_checkout_available === false ? "Новая оплата недоступна" : "Перейти к оплате";
     if (pending || candidate) get("save-method").checked = !!(pending || candidate).save_payment_method;
     loaded = true;
     updateButtons();
   }
   get("pay").addEventListener("click", () => task(async () => {
     await refresh();
+    // Refresh may discover a new effective price after the user clicked.
+    if (pending?.retry_available === false || (profile.new_checkout_available === false && !pending))
+      throw new Error("Новая оплата пока недоступна.");
     const order = pending || candidate || {
       order_id:crypto.randomUUID(), save_payment_method:get("save-method").checked
     };
@@ -166,13 +184,14 @@ if (!csrf) {
     }
   }));
   get("reconcile").addEventListener("click", () => task(async () => {
-    if (!pending) return;
+    if (!pending || pending.retry_available === false) return;
     await api("checkout/" + pending.order_id + "/reconcile", {});
     await refresh();
     notify("Статус платежа проверен.");
   }));
   get("renew").addEventListener("click", () => task(async () => {
     const enabled = !profile.auto_renew;
+    if (enabled && profile.new_checkout_available === false) throw new Error("Новые списания недоступны.");
     if (enabled && !window.confirm("Включить автоматическое списание " + profile.price_rub +
         " ₽ каждые " + profile.period_days + " дней? Первое списание не ранее " + date(profile.paid_until) + "."))
       { notify("Автопродление не изменено."); return; }

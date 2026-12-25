@@ -399,6 +399,9 @@ class Storage:
             if not firm or not self.is_personal_firm(firm_id):
                 raise ValueError("Личный аккаунт не найден.")
             if enabled:
+                from .versioned_tariff import current_effective_version
+                if current_effective_version(self.conn,_iso(moment)) is not None:
+                    raise ValueError("New tariff requires separate manual consent")
                 terms = self._renew_terms(firm)
                 paid = self._parse(firm["paid_until"])
                 if (firm["status"] != "active" or self.payment_review_pending(firm_id)
@@ -478,6 +481,9 @@ class Storage:
         except (ValueError, TypeError, InvalidOperation):
             return False
         if self.is_personal_firm(firm_id):
+            from .versioned_tariff import current_effective_version
+            if current_effective_version(self.conn,_iso(now)) is not None:
+                return False
             paid = self._parse(period_end)
             if not (paid and paid <= now and self.personal_renew_authorized(firm,amount,period_days,fingerprint)):
                 return False
@@ -763,6 +769,10 @@ class Storage:
                 raise ValueError("Synthetic provider order is not a legacy checkout")
             if previous:
                 verify_existing_selection(self.conn, order_id, tariff_selection)
+            if not previous and tariff_selection is None and self.is_personal_firm(firm_id):
+                from .versioned_tariff import current_effective_version
+                if current_effective_version(self.conn,_iso(moment)) is not None:
+                    raise ValueError("New tariff requires separate manual consent")
             if personal_limit and not previous:
                 if mode != "manual" or not self.is_personal_firm(firm_id):
                     raise ValueError("Личный заказ недоступен.")

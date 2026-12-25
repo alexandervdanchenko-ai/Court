@@ -460,12 +460,19 @@ class Accounts:
             auto = self.st.personal_renew_authorized(firm, *terms)
         except (ValueError, TypeError, ArithmeticError):
             auto = False
-        return {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
+        result = {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
                 "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
                 "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
                 "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True,
                 "auto_renew": auto, "saved_payment_method": bool(self.st.valid_payment_method_id(firm["saved_payment_method_id"]) and firm.get("saved_payment_method_type")=="sbp"),
                 "next_charge_at": paid.replace(tzinfo=timezone.utc).isoformat() if paid and auto else None}
+        from .versioned_tariff import cabinet_tariff_preview
+        preview=cabinet_tariff_preview(self.db,datetime.fromtimestamp(self.now(),timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+        if preview is not None:
+            result.update(price_rub=preview["price_rub"],period_days=preview["period_days"],
+                          tariff_preview=preview, new_checkout_available=False,
+                          next_charge_at=None)
+        return result
 
 
 

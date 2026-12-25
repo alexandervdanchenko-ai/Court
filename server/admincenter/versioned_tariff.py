@@ -210,6 +210,38 @@ def publish_synthetic_version(conn, *, version, amount_minor, policy_id, publish
         raise
 
 
+def current_effective_version(conn, now):
+    """Server UTC quote catalog, not an entitlement or checkout authorization.
+
+    A persisted effective catalog blocks legacy price creation even if the
+    synthetic preview flag is subsequently disabled. No inference from a
+    historical signup tariff or a future not-yet-effective version.
+    """
+    when=_time(now)
+    row=conn.execute("SELECT * FROM tariff_price_versions WHERE effective_at<=? ORDER BY version DESC LIMIT 1",(when,)).fetchone()
+    if row is None:
+        return None
+    if (type(row["version"]) is not int or row["version"]<=0
+            or row["currency"]!="RUB" or row["period_days"]!=PERIOD_DAYS
+            or not isinstance(row["policy_id"],str) or not _POLICY.fullmatch(row["policy_id"])
+            or _time(row["published_at"])>_time(row["effective_at"]) or row["effective_at"]>when):
+        raise ValueError("Malformed effective tariff")
+    _minor(row["amount_minor"])
+    return row
+
+
+def cabinet_tariff_preview(conn, now):
+    """Only explicit synthetic mode may project the test catalog's price."""
+    row=current_effective_version(conn,now)
+    if row is None:
+        return None
+    if not synthetic_versioned_enabled():
+        return {"state":"unavailable","price_rub":None,"period_days":None}
+    return {"state":"synthetic-preview","price_rub":amount_text(row["amount_minor"]),
+            "period_days":row["period_days"],"version":row["version"],
+            "effective_at":row["effective_at"].replace(" ","T")+"Z"}
+
+
 def snapshot(conn, order_id):
     """Return exact immutable snapshot, None for genuinely unversioned legacy.
 
