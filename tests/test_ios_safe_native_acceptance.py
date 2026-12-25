@@ -16,9 +16,9 @@ spec.loader.exec_module(checker)
 
 def test_locked_source_staging_and_no_unreviewed_files(tmp_path):
     expected=checker.load(MANIFEST)
-    assert expected["source_commit"]=="0a94d4b3fac437debd3a58938b40fd57d3b5be82"
-    assert expected["source_tree"]=="d92f08b956f0b80344ccce64821dfe3a616c9d44"
-    assert len(expected["files"])==23
+    assert expected["source_commit"]=="243eae38adc470c96e8ba3aa75f78b9eab78792c"
+    assert expected["source_tree"]=="6b51ac6f9ef1bef9aabffd5e213b6f3af20313fa"
+    assert len(expected["files"])==24
     stage=tmp_path/"stage"
     checker.prepare(ROOT,MANIFEST,stage)
     assert {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}==set(expected["files"])
@@ -51,6 +51,18 @@ def test_graph_and_compiler_membership_fail_closed(tmp_path):
     listing.write_text(str(stage/sources[0]))
     with pytest.raises(ValueError,match="compiler membership"):
         checker.check_compiled(MANIFEST,stage,derived,"editor")
+
+    validation=tmp_path/"validation-derived";validation.mkdir()
+    listing=validation/"Validation.SwiftFileList"
+    sources=manifest["compile"]["validation"]["sources"]
+    local="ios/drafts/PersonalLanValidation/LocalManualLinksView.swift"
+    assert local in sources and len(sources)==8
+    listing.write_text("\n".join(str(stage/p) for p in sources))
+    (validation/"Validation.LinkFileList").write_text("synthetic reviewed object list")
+    checker.check_compiled(MANIFEST,stage,validation,"validation")
+    listing.write_text("\n".join(str(stage/p) for p in sources if p!=local))
+    with pytest.raises(ValueError,match="compiler membership"):
+        checker.check_compiled(MANIFEST,stage,validation,"validation")
 
 
 def test_plist_and_settings_gate_rejects_broad_access(tmp_path):
