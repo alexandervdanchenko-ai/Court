@@ -107,20 +107,36 @@ def collect_internal(db, today=None, *, past_days=PAST_COURT_DAYS):
     day = _local_day(today)
     cutoff = date.fromordinal(max(1, day.toordinal()-past_days))
     out = []
+    cases = []
     for c in db.cases():
         ref = _case_ref(c)
-        if ref is None or (_get(c, "state") or "") == "Архив":
-            continue
+        if ref is not None and (_get(c, "state") or "") != "Архив":
+            cases.append((c, ref, _arbitration(c)))
+    # One ordered, bounded read for each 100 ordinary case histories. No cache
+    # crosses refreshes; legacy/fake adapters without the batch API still work.
+    batch_method = getattr(db, "iter_calendar_events", None)
+    batches = iter(batch_method(c["id"] for c, _, is_arb in cases if not is_arb)) if callable(batch_method) else None
+    for c, ref, is_arb in cases:
         num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
         who = html.unescape(re.sub(r"<[^>]+>", "", defn(c)))
         cands = []
-        if _arbitration(c):
+        if is_arb:
             from . import kad_calendar
             kad_rows = kad_calendar.rows_for_case(c)
             if kad_rows is not None:
                 out.extend(kad_calendar.project(c,kad_rows,ref,who,cutoff))
                 continue
-        rows = () if _arbitration(c) else db.events(c["id"])
+        if is_arb:
+            rows = ()
+        elif batches is None:
+            rows = db.events(c["id"])
+        else:
+            try:
+                case_id, rows = next(batches)
+            except StopIteration as exc:
+                raise ValueError("Incomplete calendar event batch") from exc
+            if type(case_id) is not int or case_id != c["id"]:
+                raise ValueError("Calendar event batch identity mismatch")
         for index, ev in enumerate(rows):
             name = ev["name"] or ""
             if not HEARING_RE.search(name) or re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", name, re.I):
@@ -218,6 +234,13 @@ def collect_internal(db, today=None, *, past_days=PAST_COURT_DAYS):
                 item.update(start=dt,end=dt+timedelta(hours=1))
             out.append(item)
 
+    if batches is not None:
+        try:
+            next(batches)
+        except StopIteration:
+            pass
+        else:
+            raise ValueError("Unexpected calendar event batch")
     for r in DL.open_deadlines(db):
         due = DL.parse_date(r["due_date"])
         if not due:
