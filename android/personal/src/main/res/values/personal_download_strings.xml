@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="personal_windows_download_title">Программа для Windows</string>
+    <string name="personal_windows_download_notice">Официальная ссылка появится здесь после публикации установщика.</string>
+    <string name="personal_windows_download_unavailable">Скачать для Windows — скоро</string>
+</resources>

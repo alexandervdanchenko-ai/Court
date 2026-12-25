@@ -3,22 +3,32 @@ package ru.danchenko.courtmonitor.core
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Proxy
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 import javax.net.ssl.HttpsURLConnection
 
+/** Classify by exception TYPE only; exception messages and causes may carry secrets. */
+internal fun classifyPersonalLanFailure(error:Exception):PersonalLanTransportFailure = when(error) {
+    is SocketTimeoutException -> PersonalLanTransportFailure.TIMEOUT
+    is SSLException -> PersonalLanTransportFailure.TLS
+    else -> PersonalLanTransportFailure.CONNECTIVITY
+}
+
 /** HTTPS без внешних HTTP-зависимостей. Redirect, cache, implicit gzip и неограниченное чтение запрещены. */
-class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?) : HttpTransport {
+class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?, private val direct:Boolean=false) : HttpTransport {
     override fun execute(request: HttpRequest, maxResponseBytes: Int): HttpResponse {
         if (maxResponseBytes < 0 || request.url.scheme != "https" || request.url.host.isNullOrEmpty() ||
             request.url.userInfo != null || request.url.fragment != null || request.method !in setOf("GET", "POST")
         ) throw ChannelException(ChannelErrorKind.NETWORK)
 
         val connection = try {
-            request.url.toURL().openConnection() as? HttpsURLConnection
+            (if(direct)request.url.toURL().openConnection(Proxy.NO_PROXY) else request.url.toURL().openConnection()) as? HttpsURLConnection
                 ?: throw ChannelException(ChannelErrorKind.NETWORK)
         } catch (error: ChannelException) {
             throw error
-        } catch (_: Exception) {
-            throw ChannelException(ChannelErrorKind.NETWORK)
+        } catch (error: Exception) {
+            throw networkFailure(error)
         }
 
         try {
@@ -71,13 +81,17 @@ class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?
             return HttpResponse(status, headers, responseBody)
         } catch (error: ChannelException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // TLS/HTTP-стек не попадает в сообщение: там могут быть URL, сертификаты или локальные адреса.
-            throw ChannelException(ChannelErrorKind.NETWORK)
+            throw networkFailure(error)
         } finally {
             connection.disconnect()
         }
     }
+
+    private fun networkFailure(error:Exception,status:Int?=null)=ChannelException(
+        ChannelErrorKind.NETWORK,status,if(direct)classifyPersonalLanFailure(error) else null
+    )
 
     private fun responseHeaders(connection: HttpsURLConnection): Map<String, List<String>> = try {
         connection.headerFields.entries.filter { !it.key.isNullOrBlank() }
@@ -96,8 +110,8 @@ class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?
         while (true) {
             val count = try {
                 stream.read(buffer)
-            } catch (_: IOException) {
-                throw ChannelException(ChannelErrorKind.NETWORK, status)
+            } catch (error: IOException) {
+                throw networkFailure(error,status)
             }
             if (count < 0) break
             if (count == 0) continue
@@ -114,5 +128,7 @@ class HttpsTransport private constructor(private val pinnedTls: PinnedSslConfig?
         fun relay(): HttpsTransport = HttpsTransport(null)
 
         fun wifi(pinnedSpki: String): HttpsTransport = HttpsTransport(PinnedWifiTls.config(pinnedSpki))
+
+        fun personalLan(pinnedSpki: String): HttpsTransport = HttpsTransport(PinnedWifiTls.config(pinnedSpki),direct=true)
     }
 }

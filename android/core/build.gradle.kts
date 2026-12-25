@@ -19,6 +19,7 @@ kotlin {
 dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.bouncycastle)
+    implementation("org.jsoup:jsoup:1.24.1") // deterministic bounded HTML parsing; official release
     testImplementation(libs.junit)
 }
 
