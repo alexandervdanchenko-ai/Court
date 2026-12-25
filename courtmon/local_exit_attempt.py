@@ -1,8 +1,9 @@
 """Local GUI/Service admission attempt, not a process-exit authorization.
 
-Only the actual registered GUI and Service owners participate. Web listener
-and tunnel, MCP, LAN, unregistered GUI actions, updater/launcher handover
-and DB closure are not proven by this component. Nothing calls app quit.
+Only the actual registered GUI and Service owners, and an explicitly supplied
+LAN owner, participate. No runtime caller supplies LAN today. Web listener and
+tunnel, MCP, global LAN ownership inventory, unregistered GUI actions,
+updater/launcher handover and DB closure are not proven. Nothing calls app quit.
 """
 import threading
 from PySide6.QtCore import QThread
@@ -11,15 +12,21 @@ from .ui_jobs import UiJobs, AdmissionClosed
 
 
 class LocalExitAttempt:
-    """One explicit, GUI-thread-owned reversible admission attempt."""
+    """One GUI-thread-owned reversible attempt; optional local LAN seal."""
 
-    def __init__(self, jobs, service):
+    def __init__(self, jobs, service, *, lan=None):
         if not isinstance(jobs, UiJobs) or not isinstance(service, Service):
             raise TypeError("Actual GUI and Service authorities required")
+        if lan is not None:
+            from .personal_lan import PersonalLanServer
+            if type(lan) is not PersonalLanServer:
+                raise TypeError("An exact LAN owner is required")
         self._jobs = jobs
         self._service = service
+        self._lan = lan
         self._owner = self._token = self._outer = None
-        self._gui_token = self._service_token = None
+        self._gui_token = self._service_token = self._lan_token = None
+        self._lan_terminal = None
         self._state = "new"
 
     def _on_owner(self):
@@ -38,7 +45,7 @@ class LocalExitAttempt:
         return self._state if self._on_owner() else "unknown"
 
     def claim(self, owner):
-        """Claim both actual authorities, or retain an explicit partial owner."""
+        """Claim covered actual authorities, or retain an explicit partial owner."""
         if not self._on_owner() or type(owner) is not object:
             return None
         if self._state in ("paused", "partial", "cancel_pending"):
@@ -69,22 +76,106 @@ class LocalExitAttempt:
             # explicit local cancellation; never reopen implicitly.
             self._state = "partial"
         elif type(self._service_token) is object:
+            if self._lan is not None:
+                try:
+                    self._lan_token = self._lan.claim_exit_admission(owner, self._outer)
+                except Exception:
+                    self._state = "claim_unknown"
+                    return self._token
+                if self._lan_token is None:
+                    self._state = "partial"
+                    return self._token
+                if type(self._lan_token) is not object:
+                    self._state = "claim_unknown"
+                    return self._token
             self._state = "paused"
         else:
             self._state = "claim_unknown"
         return self._token
 
     def local_drained(self, owner, token):
-        """Positive evidence only for both covered, still-paused authorities."""
+        """Positive evidence only for covered, still-paused authorities."""
         if (not self._matches(owner, token) or self._state != "paused"
                 or self._outer.is_set()):
             return False
         try:
-            return (self._jobs.owned_drained(owner, self._gui_token, self._outer) is True
-                    and self._service.owned_service_exit_drained(
-                        owner, self._service_token, self._outer) is True)
+            return (self._gui_service_drained(owner) and
+                    (self._lan is None or self._lan.exit_local_quiescent(
+                        owner, self._lan_token, self._outer) is True))
         except Exception:
             return False
+
+    def _gui_service_drained(self, owner):
+        return (self._jobs.owned_drained(owner, self._gui_token, self._outer) is True
+                and self._service.owned_service_exit_drained(
+                    owner, self._service_token, self._outer) is True)
+
+    def begin_lan_terminal(self, owner, token):
+        """One irreversible *local* LAN seal; return worker-only exact operation.
+
+        No thread is created here. A wrong-thread invocation does not consume
+        the operation. Only the LAN owner can certify terminal closure; the
+        return value of the worker is never a global exit permission.
+        """
+        if self._lan is None or not self.local_drained(owner, token):
+            return None
+        self._state = "lan_terminal_preparing"
+        try:
+            terminal = self._lan.begin_exit_terminal(owner, self._lan_token, self._outer)
+        except Exception:
+            self._state = "lan_terminal_unknown"
+            return None
+        if type(terminal) is not object:
+            self._state = "lan_terminal_unknown"
+            return None
+        self._lan_terminal = terminal
+        self._state = "lan_terminal_pending"
+        lan, ltoken, outer = self._lan, self._lan_token, self._outer
+        owner_thread = threading.get_ident()
+        once = threading.Lock()
+        started = False
+
+        def work():
+            nonlocal started
+            if threading.get_ident() == owner_thread:
+                return False
+            with once:
+                if started:
+                    return False
+                started = True
+            return lan.complete_exit_terminal(owner, ltoken, outer, terminal)
+        return work
+
+    def observe_lan_terminal_timeout(self, owner, token):
+        """Keep all owners frozen and refs retained when terminal proof times out."""
+        if (not self._matches(owner, token) or self._lan is None
+                or self._state != "lan_terminal_pending"):
+            return False
+        try:
+            if self._lan.observe_exit_terminal_timeout(
+                    owner, self._lan_token, self._outer, self._lan_terminal) is not True:
+                return False
+        except Exception:
+            self._state = "lan_terminal_unknown"
+            return False
+        self._state = "lan_terminal_unknown"
+        return True
+
+    def lan_terminal_ready(self, owner, token):
+        """Only local LAN closure and still-frozen GUI/Service, never global proof."""
+        if (not self._matches(owner, token) or self._lan is None
+                or self._state not in ("lan_terminal_pending", "lan_terminal_complete")
+                or self._outer.is_set()):
+            return False
+        try:
+            if (self._gui_service_drained(owner)
+                    and self._lan.exit_terminal_ready(owner, self._lan_token,
+                                                      self._outer, self._lan_terminal) is True):
+                self._state = "lan_terminal_complete"
+                return True
+        except Exception:
+            self._state = "lan_terminal_unknown"
+        return False
 
     def global_exit_ready(self, owner, token):
         """Intentionally never true; the remaining authorities are not covered."""
@@ -103,12 +194,15 @@ class LocalExitAttempt:
             return False
         self._state = "cancelling"
         outer = self._outer
-        g, s = self._gui_token, self._service_token
+        g, s, l = self._gui_token, self._service_token, self._lan_token
         try:
             if self._jobs.prepare_owned_resume(owner, g, outer) is not True:
                 self._state = "cancel_pending"
                 return False
             if s is not None and self._service.prepare_owned_service_resume(owner, s, outer) is not True:
+                self._state = "cancel_pending"
+                return False
+            if l is not None and self._lan.prepare_exit_resume(owner, l, outer) is not True:
                 self._state = "cancel_pending"
                 return False
             if self._jobs.stage_owned_resume(owner, g, outer) is not True:
@@ -117,10 +211,16 @@ class LocalExitAttempt:
             if s is not None and self._service.stage_owned_service_resume(owner, s, outer) is not True:
                 self._state = "cancel_pending"
                 return False
+            if l is not None and self._lan.stage_exit_resume(owner, l, outer) is not True:
+                self._state = "cancel_pending"
+                return False
             if self._jobs.staged_owned_resume_ready(owner, g, outer) is not True:
                 self._state = "cancel_pending"
                 return False
             if s is not None and self._service.staged_owned_service_resume_ready(owner, s, outer) is not True:
+                self._state = "cancel_pending"
+                return False
+            if l is not None and self._lan.staged_exit_resume_ready(owner, l, outer) is not True:
                 self._state = "cancel_pending"
                 return False
             if outer.is_set():
@@ -134,8 +234,12 @@ class LocalExitAttempt:
         try:
             outer.set()
             # GUI first: subsequent Service deferred callbacks may depend
-            # on GUI admission. Both affirmed readiness while master closed.
+            # on GUI admission. All covered owners affirmed readiness while master closed.
             if self._jobs.release_owned_resume(owner, g, outer) is not True:
+                self._state = "postcommit_unknown"
+                return False
+            # LAN resumes before Service deferred callbacks; no later retry after partial release.
+            if l is not None and self._lan.release_exit_resume(owner, l, outer) is not True:
                 self._state = "postcommit_unknown"
                 return False
             if s is not None and self._service.release_owned_service_resume(owner, s, outer) is not True:
