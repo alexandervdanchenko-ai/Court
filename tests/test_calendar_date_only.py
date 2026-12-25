@@ -142,5 +142,65 @@ class DateOnlyExportTests(unittest.TestCase):
         events,_=self.collect(DB([c],{1:[row("03.01.2027","09:30")]}))
         assert not events
 
+    def test_ics_uri_property_omits_raw_controls_without_rewriting_valid_url(self):
+        event={"uid":"hearing-synthetic@courtmonitor","summary":"Synthetic",
+               "all_day":date(2027,1,4)}
+        legitimate="https://synthetic.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=17"
+        for url in (legitimate,legitimate+"%0D%0A"):
+            with self.subTest(valid=url):
+                lines=CAL.vevent({**event,"url":url},"20270101T000000Z")
+                assert f"URL:{url}" in lines
+        for bad in ("\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:INJECTED","\nX-TEST:INJECTED",
+                    "\x00","\x1f","\x7f","\x85","\u2028","\u2029","\u202e"," "):
+            with self.subTest(invalid=repr(bad)):
+                text=CAL.calendar_text([{**event,"url":legitimate+bad}])
+                assert text.count("BEGIN:VEVENT")==text.count("END:VEVENT")==1
+                assert not any(line.startswith("URL:") for line in text.split("\r\n"))
+                assert "INJECTED" not in text
+                assert "UID:hearing-synthetic@courtmonitor" in text
+
+    def test_collector_omits_unsafe_url_from_hearing_and_deadline_text(self):
+        c=case(1,"2027-01-05 11:00")
+        c["url"]="https://synthetic.sudrf.ru/card\r\nUID:INJECTED\x00"
+        db=DB([c],{})
+        due={"id":7,"case_id":1,"due_date":"2027-01-06","title":"Synthetic due",
+             "court_name":"Synthetic court","basis":"","note":""}
+        with patch("courtmon.bot_views.defn",return_value=""), \
+             patch.object(CAL.DL,"open_deadlines",return_value=[due]):
+            events=CAL.collect(db,datetime(2027,1,3))
+        assert [e["uid"] for e in events]==[
+            "hearing-1-202701051100@courtmonitor","deadline-7@courtmonitor"]
+        assert all(e["url"]=="" and "INJECTED" not in e["description"] and "\x00" not in e["description"] for e in events)
+        text=CAL.calendar_text(events)
+        assert "INJECTED" not in text and "\x00" not in text
+        assert text.count("BEGIN:VEVENT")==2
+
+    def test_ics_aware_instant_and_naive_moscow_day_boundary(self):
+        from zoneinfo import ZoneInfo
+        event={"uid":"hearing-synthetic@courtmonitor","summary":"Synthetic"}
+        zone=ZoneInfo("America/New_York")
+        start=datetime(2026,11,1,1,30,tzinfo=zone,fold=0)
+        end=datetime(2026,11,1,1,30,tzinfo=zone,fold=1)
+        lines=CAL.vevent({**event,"start":start,"end":end},"20270101T000000Z")
+        assert "DTSTART:20261101T053000Z" in lines and "DTEND:20261101T063000Z" in lines
+        start=datetime(2027,1,4,0,0)
+        lines=CAL.vevent({**event,"start":start,"end":start+timedelta(hours=1)},"20270101T000000Z")
+        assert "DTSTART:20270103T210000Z" in lines and "DTEND:20270103T220000Z" in lines
+        start=datetime(2027,1,4,23,59,tzinfo=timezone(timedelta(hours=5)))
+        lines=CAL.vevent({**event,"start":start,"end":start+timedelta(minutes=1)},"20270101T000000Z")
+        assert "DTSTART:20270104T185900Z" in lines and "DTEND:20270104T190000Z" in lines
+        assert "UID:hearing-synthetic@courtmonitor" in lines
+
+    def test_ics_text_escapes_all_newline_styles_and_folds_utf8(self):
+        event={"uid":"hearing-synthetic@courtmonitor","all_day":date(2027,1,4),
+               "summary":"Строка\r\nВторая\rТретья\nЧетвёртая; запятая, слеш\\ "+"Юрист"*50}
+        expected=r"SUMMARY:Строка\nВторая\nТретья\nЧетвёртая\; запятая\, слеш\\ "+"Юрист"*50
+        lines=CAL.vevent(event,"20270101T000000Z")
+        assert expected in lines
+        text=CAL.calendar_text([event])
+        assert all(len(line.encode("utf-8"))<=75 for line in text.split("\r\n"))
+        assert expected in text.replace("\r\n ","").split("\r\n")
+        assert "DTSTART;VALUE=DATE:20270104" in text and "DTEND;VALUE=DATE:20270105" in text
+
 if __name__=="__main__":
     unittest.main()

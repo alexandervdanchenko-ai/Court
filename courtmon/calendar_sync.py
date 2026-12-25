@@ -9,6 +9,7 @@
 import json
 import re
 import uuid
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 
@@ -24,8 +25,18 @@ PAST_DAYS = 14          # прошедшие заседания остаются
 
 # ---------- события ----------
 def _esc(s):
-    return (str(s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "")
-            .replace("\n", "\\n"))
+    text = str(s or "").replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+def _ics_url(value):
+    """URI property: preserve valid address bytes, omit raw line/control chars."""
+    if not isinstance(value, str) or not value:
+        return ""
+    if any(ch.isspace() or unicodedata.category(ch) in {"Cc", "Cf", "Cs"} for ch in value):
+        return ""
+    # Do not apply TEXT escaping or percent-decode a URI.
+    return value
 
 
 def _fold(line):
@@ -44,7 +55,11 @@ def _fold(line):
 
 
 def _utc(dt):
-    return dt.replace(tzinfo=MSK).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # The court collector emits naive Moscow civil time; aware instants
+    # already carry their intended offset or IANA-zone fold.
+    if dt.utcoffset() is None:
+        dt = dt.replace(tzinfo=MSK)
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 TALK_RE = re.compile(r"беседа|собеседовани|подготовка дела|подготовка к судебному разбирательству", re.I)
@@ -108,6 +123,7 @@ def collect(db, today=None):
             continue
         num = (c["number"] or c["uid"] or "дело").split("~")[0].strip()
         who = re.sub(r"<[^>]+>", "", defn(c))
+        url = _ics_url(c["url"])
         seen = set()
         cands = []
         # KAD movement rows are acts/publication dates, not appointments.
@@ -179,8 +195,8 @@ def collect(db, today=None):
             if result and result.split(";")[0].strip() not in (h or "") and (
                     dt.date() < today.date() or not unknown and dt < today):
                 desc.append(f"Результат: {result}")
-            if c["url"]:
-                desc.append(c["url"])
+            if url:
+                desc.append(url)
             side = html.unescape(who).split(": ", 1)[-1].strip()
             stage = instance_label(c)
             # «Заседание: Ромашка — 2-1234/2026», «Апелляция: Ромашка — 33-1234/2026», «ВС РФ: …»
@@ -195,7 +211,7 @@ def collect(db, today=None):
                 "summary": summary + (" (время не указано)" if unknown else ""), "stage": stage,
                 "location": court_short(c["court_name"] or "") + (f", {h}" if h else ""),
                 "description": "\n".join(x for x in desc if x),
-                "alarms": ["-PT15H"] if unknown else ["-P1D", "-PT2H"], "url": c["url"] or "",
+                "alarms": ["-PT15H"] if unknown else ["-P1D", "-PT2H"], "url": url,
             }
             if unknown:
                 event["all_day"] = dt.date()
@@ -209,6 +225,7 @@ def collect(db, today=None):
         c = db.case(r["case_id"])
         num = ((c["number"] if c else "") or "дело").split("~")[0].strip()
         who = re.sub(r"<[^>]+>", "", defn(c)) if c else ""
+        url = _ics_url(c["url"] if c else "")
         out.append({
             "_minimal_location": court_short(r["court_name"] or ""),
             "uid": f"deadline-{r['id']}@courtmonitor",
@@ -216,9 +233,9 @@ def collect(db, today=None):
             "all_day": due,
             "location": court_short(r["court_name"] or ""),
             "description": "\n".join(x for x in (html.unescape(who), f"Основание: {r['basis']}" if r["basis"] else "",
-                                                 r["note"] or "", c["url"] if c and c["url"] else "") if x),
+                                                 r["note"] or "", url) if x),
             # за 3 дня и накануне, в 9:00
-            "alarms": ["-P2DT15H", "-PT15H"], "url": (c["url"] if c else "") or "",
+            "alarms": ["-P2DT15H", "-PT15H"], "url": url,
         })
     return out
 
@@ -236,8 +253,9 @@ def vevent(e, stamp=None):
         lines.append(f"LOCATION:{_esc(e['location'])}")
     if e.get("description"):
         lines.append(f"DESCRIPTION:{_esc(e['description'])}")
-    if e.get("url"):
-        lines.append(f"URL:{e['url']}")
+    url = _ics_url(e.get("url"))
+    if url:
+        lines.append(f"URL:{url}")
     for trig in e.get("alarms", []):
         lines += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_esc(e['summary'])}", f"TRIGGER:{trig}", "END:VALARM"]
     lines.append("END:VEVENT")
