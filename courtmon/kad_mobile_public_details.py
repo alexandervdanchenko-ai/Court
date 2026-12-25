@@ -96,6 +96,22 @@ def _hearing(row):
             "incoming_id": incoming, "source_event_ids": ids}
 
 
+_OBSERVATION_STATE = "kad_mobile_observation"
+
+def _observation_state(data):
+    """Local check-generation marker; never part of a mobile response."""
+    if not isinstance(data, dict):
+        return None
+    state = data.get(_OBSERVATION_STATE)
+    if (type(state) is not dict or set(state) != {"version", "observation_id", "checked_at", "result"}
+            or type(state["version"]) is not int or state["version"] != 1
+            or not _safe_id(state["observation_id"])
+            or _stamp(state["checked_at"]) is None
+            or state["result"] not in ("complete", "unavailable")):
+        return None
+    return state
+
+
 def project_kad_public_details(*, source_url, case_number, check_status, last_checked,
                                last_ok, snapshot_raw, capability, explicit_details_grant,
                                now, max_age_minutes):
@@ -125,6 +141,13 @@ def project_kad_public_details(*, source_url, case_number, check_status, last_ch
         return None
     obj = raw.get("kad_mobile_public") if isinstance(raw, dict) else None
     if not isinstance(obj, dict) or type(obj.get("version")) is not int or obj["version"] != 1:
+        return None
+    # Minute timestamps alone are not one observation. A later desktop-only
+    # success in that same minute must not freshen an older mobile envelope.
+    state = _observation_state(raw)
+    if (state is None or state["result"] != "complete"
+            or state["observation_id"] != obj.get("observation_id")
+            or state["checked_at"] != last_checked):
         return None
     if (_identity(obj.get("source_url"), obj.get("number")) != identity
             or obj.get("source_url") != source_url

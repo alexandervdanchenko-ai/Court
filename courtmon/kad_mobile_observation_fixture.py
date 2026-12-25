@@ -103,6 +103,28 @@ def _ordinary_source_evidence(raw_rows, projected_rows, card_id):
     return [{"hearing_index": i, "rows": rows} for i, rows in enumerate(evidence)]
 
 
+def _prior_generation(data):
+    """Check internal marker/envelope coherence before replacing the scope."""
+    prior = data.get("kad_mobile_public")
+    state = D._observation_state(data)
+    if prior is not None and (type(prior) is not dict or type(prior.get("version")) is not int
+            or prior["version"] != 1 or not D._safe_id(prior.get("observation_id"))
+            or D._stamp(prior.get("checked_at")) is None):
+        return None
+    if D._OBSERVATION_STATE not in data:
+        return prior, None  # old unmarked envelope is not projectable
+    if state is None:
+        return None
+    if state["result"] == "complete":
+        if (prior is None or prior["observation_id"] != state["observation_id"]
+                or prior["checked_at"] != state["checked_at"]):
+            return None
+    elif prior is not None and (prior["observation_id"] == state["observation_id"]
+            or D._stamp(prior["checked_at"]) > D._stamp(state["checked_at"])):
+        return None
+    return prior, state
+
+
 def _new_envelope(before, observation):
     if not isinstance(before, CaseBefore) or not isinstance(observation, dict):
         return None
@@ -129,9 +151,15 @@ def _new_envelope(before, observation):
         return None
     if not isinstance(data, dict):
         return None
-    prior = data.get("kad_mobile_public")
-    if prior is not None and (not isinstance(prior, dict) or prior.get("observation_id") == generation):
+    previous = _prior_generation(data)
+    if previous is None:
+        return None
+    prior, state = previous
+    if (state is not None and state["observation_id"] == generation
+            or prior is not None and prior["observation_id"] == generation):
         return None  # generation is local check identity, never an official event ID
+    current_state = {"version": 1, "observation_id": generation,
+                     "checked_at": stamp, "result": "complete"}
     candidate = {
         "version": 1, "source_url": before.url, "number": identity[1],
         "card_id": identity[0], "checked_at": stamp, "observation_id": generation,
@@ -144,7 +172,7 @@ def _new_envelope(before, observation):
     # Reuse the draft's conservative identity, text and role validation. The
     # caller's evidence flags do not substitute for validating each field.
     try:
-        raw = json.dumps({"kad_mobile_public": candidate}, ensure_ascii=False)
+        raw = json.dumps({"kad_mobile_public": candidate, D._OBSERVATION_STATE: current_state}, ensure_ascii=False)
     except (TypeError, ValueError, RecursionError):
         return None
     projected = D.project_kad_public_details(
@@ -170,6 +198,7 @@ def _new_envelope(before, observation):
         # check generation. The mobile projection does not expose it.
         candidate["ordinary_source_evidence"] = evidence
     data["kad_mobile_public"] = candidate
+    data[D._OBSERVATION_STATE] = current_state
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")), stamp
 
 
@@ -222,3 +251,38 @@ def commit_failure_fixture(conn, before, *, checked_at, status):
     return _atomic(conn, before,
         "UPDATE cases SET last_checked=?,check_status=?,check_error=? WHERE id=?",
         (checked_at, status, "Fixture source verification incomplete"))
+
+
+def commit_desktop_only_ok_fixture(conn, before, *, checked_at, observation_id):
+    """Model desktop OK with mobile coverage unavailable, even same minute.
+
+    Preserve the old mobile envelope and unrelated local fields, but atomically
+    revoke its current-generation eligibility. No application caller.
+    """
+    _memory_only(conn)
+    if not isinstance(before, CaseBefore) or D._identity(before.url, before.number) is None:
+        return "rejected"
+    checked, old = D._stamp(checked_at), D._stamp(before.last_checked)
+    generation = D._safe_id(observation_id)
+    if (not generation or checked is None or (before.last_checked and old is None)
+            or (old and checked < old)):
+        return "rejected"
+    try:
+        data = json.loads(before.site_snapshot) if before.site_snapshot else {}
+    except (TypeError, ValueError, RecursionError):
+        return "rejected"
+    if not isinstance(data, dict):
+        return "rejected"
+    previous = _prior_generation(data)
+    if previous is None:
+        return "rejected"
+    prior, state = previous
+    if (state is not None and state["observation_id"] == generation
+            or prior is not None and prior["observation_id"] == generation):
+        return "rejected"
+    data[D._OBSERVATION_STATE] = {"version": 1, "observation_id": generation,
+                                 "checked_at": checked_at, "result": "unavailable"}
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return _atomic(conn, before,
+        "UPDATE cases SET site_snapshot=?,last_checked=?,last_ok=?,check_status='ok',check_error=NULL WHERE id=?",
+        (raw, checked_at, checked_at))

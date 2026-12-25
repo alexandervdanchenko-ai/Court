@@ -24,7 +24,7 @@ def slot(eid="event-a", proceeding="instance-a", incoming="", **kw):
 
 
 def envelope(**kw):
-    obj = {"version":1,"source_url": URL,"card_id":CID,"number":NUM,"checked_at":STAMP,
+    obj = {"version":1,"source_url": URL,"card_id":CID,"number":NUM,"checked_at":STAMP,"observation_id":"check-run-1",
            "participants":[{"role":"Кредитор (заявитель)","name":"ООО Публичное",
                             "inn":"1234567890","client":True,"note":"PRIVATE"},
                            {"role":"Должник","name":"ООО Должник"},
@@ -34,7 +34,8 @@ def envelope(**kw):
            "hearings":[slot(),slot("event-b","instance-b",hearing_time=None)],
            "notes":"PRIVATE","file_path":"PRIVATE","token":"PRIVATE"}
     obj.update(kw)
-    return {"kad_mobile_public":obj}
+    return {"kad_mobile_public":obj, "kad_mobile_observation":{"version":1,"observation_id":"check-run-1",
+        "checked_at":STAMP,"result":"complete"}}
 
 
 def project(data=None, **kw):
@@ -163,3 +164,15 @@ def test_malformed_snapshot_fails_closed():
     assert project(snapshot_raw=None) is None
     assert project(envelope(version=True)) is None
     assert project(envelope(participants={})) is None
+
+
+def test_generation_marker_required_and_never_exported():
+    data=envelope()
+    assert "kad_mobile_observation" not in project(data)
+    assert "observation_id" not in project(data)
+    without=copy.deepcopy(data);without.pop("kad_mobile_observation")
+    assert project(without) is None
+    for changes in ({"observation_id":"another"}, {"checked_at":"2026-12-24 13:16"},
+                    {"result":"unavailable"}, {"version":True}, {"extra":"PRIVATE"}):
+        altered=copy.deepcopy(data);altered["kad_mobile_observation"].update(changes)
+        assert project(altered) is None

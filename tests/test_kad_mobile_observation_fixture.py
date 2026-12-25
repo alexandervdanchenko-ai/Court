@@ -291,3 +291,52 @@ def test_mixed_missing_evidence_and_transaction_failure_preserve_previous(db):
     with pytest.raises(W.ObservationError):
         W.commit_verified_fixture(db,before,source(hearings=[h]))
     assert W.capture_before(db,1) == before and not db.in_transaction
+
+
+def test_desktop_ok_mobile_incomplete_same_minute_never_freshens_old_payload(db):
+    first=W.capture_before(db,1)
+    assert W.commit_verified_fixture(db,first,source())=="committed"
+    good=W.capture_before(db,1)
+    previous=json.loads(good.site_snapshot)
+    assert projection(db) is not None
+    assert W.commit_desktop_only_ok_fixture(db,good,checked_at=STAMP,observation_id="check-run-2")=="committed"
+    missing=W.capture_before(db,1)
+    assert missing.last_ok==missing.last_checked==STAMP and missing.check_status=="ok"
+    raw=json.loads(missing.site_snapshot)
+    assert raw["kad_mobile_public"]==previous["kad_mobile_public"] and raw["unrelated"]=="LOCAL"
+    assert raw["kad_mobile_observation"]=={"version":1,"checked_at":STAMP,
+        "observation_id":"check-run-2","result":"unavailable"}
+    assert projection(db) is None
+    assert W.commit_verified_fixture(db,good,source(observation_id="late"))=="conflict"
+    assert W.commit_verified_fixture(db,missing,source(observation_id="check-run-1"))=="rejected"
+    assert W.commit_verified_fixture(db,missing,source(observation_id="check-run-2"))=="rejected"
+    assert W.commit_verified_fixture(db,missing,source(observation_id="check-run-3"))=="committed"
+    assert projection(db) is not None
+    assert "observation_id" not in projection(db)
+
+
+def test_desktop_only_generation_write_failure_rolls_back_old_freshness_and_payload(db):
+    first=W.capture_before(db,1)
+    assert W.commit_verified_fixture(db,first,source())=="committed"
+    good=W.capture_before(db,1)
+    db.execute("""CREATE TRIGGER reject_generation BEFORE UPDATE ON cases
+                  BEGIN SELECT RAISE(ABORT,'PRIVATE_VALUE'); END""")
+    with pytest.raises(W.ObservationError) as err:
+        W.commit_desktop_only_ok_fixture(db,good,checked_at=STAMP,observation_id="check-run-2")
+    assert "PRIVATE_VALUE" not in str(err.value)
+    assert W.capture_before(db,1)==good and not db.in_transaction
+    assert projection(db) is not None
+
+
+def test_unknown_local_generation_state_not_overwritten(db):
+    first=W.capture_before(db,1)
+    assert W.commit_verified_fixture(db,first,source())=="committed"
+    good=W.capture_before(db,1)
+    data=json.loads(good.site_snapshot)
+    data["kad_mobile_observation"]["unexpected"]="PRIVATE"
+    db.execute("UPDATE cases SET site_snapshot=? WHERE id=1",(json.dumps(data),));db.commit()
+    corrupted=W.capture_before(db,1)
+    assert projection(db) is None
+    assert W.commit_verified_fixture(db,corrupted,source(observation_id="check-run-2"))=="rejected"
+    assert W.commit_desktop_only_ok_fixture(db,corrupted,checked_at=STAMP,observation_id="check-run-2")=="rejected"
+    assert W.capture_before(db,1)==corrupted
