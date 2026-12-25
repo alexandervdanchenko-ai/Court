@@ -10,8 +10,11 @@ import json
 import os
 import re
 import ssl
+from http.client import HTTPException
+from time import monotonic
+from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, Request
+from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -23,6 +26,10 @@ PUBLIC_KEY = "https://enter.tochka.com/doc/openapi/static/keys/public"
 TEST_TOKEN = "sandbox.jwt.token"
 MAX_JSON = 1024 * 1024
 MAX_JWT = 32 * 1024
+REQUEST_TIMEOUT = 10
+_SANDBOX_CUSTOMER = "1234567ab"
+_SANDBOX_MERCHANT = "200000000001097"
+_SANDBOX_PURPOSE = "CourtMonitor: тестовый заказ"
 CUSTOMERS = "/open-banking/v1.0/customers"
 RETAILERS = "/acquiring/v1.0/retailers"
 PAYMENTS = "/acquiring/v1.0/payments"
@@ -176,20 +183,210 @@ def verify_notice(raw, jwk, expected):
     return "reconcile_required"
 
 
+def _direct_opener():
+    # Match the existing YooKassa trust_env=False boundary: no ambient proxy.
+    # Construct SSLContext explicitly; create_default_context also honours
+    # SSLKEYLOGFILE, which could persist TLS session secrets.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_default_certs()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return build_opener(ProxyHandler({}), HTTPSHandler(context=context), _RejectRedirect())
+
+
+def _bank_url(url):
+    try:
+        if not isinstance(url, str) or not url.startswith("https://enter.tochka.com/") or any(
+                ord(ch) < 33 or ord(ch) > 126 for ch in url):
+            return False
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.netloc == "enter.tochka.com"
+                and not parts.query and not parts.fragment
+                and (url == PUBLIC_KEY or parts.path.startswith(("/uapi/", "/sandbox/v2/"))))
+    except (TypeError, ValueError):
+        return False
+
+
+def _open_json(request):
+    """Fixed-origin JSON, no redirects, bounded bytes, no retries.
+
+    The timeout bounds individual socket I/O. The monotonic budget is also
+    checked before and after each chunk; it is not an OS-level cancellation.
+    """
+    if not _bank_url(request.full_url):
+        raise TochkaError("Недопустимый адрес API")
+    deadline = monotonic() + REQUEST_TIMEOUT
+    try:
+        with _direct_opener().open(request, timeout=REQUEST_TIMEOUT) as response:
+            if response.status != 200 or response.geturl() != request.full_url:
+                raise TochkaError("Неожиданный ответ API")
+            media = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+            if media != "application/json" or encoding not in ("", "identity"):
+                raise TochkaError("Неожиданный тип ответа")
+            length = response.headers.get("Content-Length")
+            if length is not None:
+                if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAX_JSON:
+                    raise TochkaError("Некорректный размер ответа")
+            chunks = bytearray()
+            while True:
+                if monotonic() >= deadline:
+                    raise TochkaError("Истёк срок запроса API Точки")
+                chunk = response.read1(min(65536, MAX_JSON + 1 - len(chunks)))
+                if monotonic() >= deadline:
+                    raise TochkaError("Истёк срок запроса API Точки")
+                if not isinstance(chunk, bytes):
+                    raise TochkaError("Некорректный ответ API")
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+                if len(chunks) > MAX_JSON:
+                    raise TochkaError("Некорректный размер ответа")
+            if length is not None and len(chunks) != int(length):
+                raise TochkaError("Некорректный размер ответа")
+            return _parse_json(bytes(chunks))
+    except HTTPError as exc:
+        # Never include the complete exception, URL, body or request headers.
+        code = exc.code
+        try:
+            exc.close()
+        except (OSError, AttributeError):
+            pass
+        raise TochkaError(f"API Точки: HTTP {code}" if type(code) is int and 100 <= code <= 599
+                          else "Ошибка HTTP API Точки") from None
+    except (URLError, TimeoutError, OSError, HTTPException, UnicodeError):
+        raise TochkaError("Не удалось получить ответ от API Точки") from None
+
+
 def fetch_public_key():
     """Публичный JWK Точки; никакой банковский JWT не передаётся."""
-    request = Request(PUBLIC_KEY, headers={"Accept": "application/json"}, method="GET")
-    try:
-        opener = build_opener(HTTPSHandler(context=ssl.create_default_context()), _RejectRedirect())
-        with opener.open(request, timeout=10) as response:
-            if response.status != 200:
-                raise TochkaError("Неожиданный статус публичного ключа")
-            value = _parse_json(response.read(MAX_JSON+1))
-    except (HTTPError, URLError, TimeoutError, OSError):
-        raise TochkaError("Не удалось получить публичный ключ Точки") from None
+    request = Request(PUBLIC_KEY, headers={"Accept": "application/json",
+                                               "Accept-Encoding": "identity"}, method="GET")
+    value = _open_json(request)
     if value.get("kty") != "RSA" or not all(isinstance(value.get(k), str) for k in ("n", "e")):
         raise TochkaError("Некорректный публичный ключ")
     return value
+
+
+def _sandbox_body(order_id, amount_minor, ttl):
+    if (not isinstance(order_id, str) or not _ORDER.fullmatch(order_id)
+            or type(amount_minor) is not int or not 0 < amount_minor <= 10**12
+            or type(ttl) is not int or not 1 <= ttl <= 44640):
+        raise TochkaError("Некорректный тестовый заказ")
+    # The official generated request example uses a decimal string in rubles.
+    # Keep exact cents without float. No client data, autosave/card or redirects.
+    rubles = f"{amount_minor//100}.{amount_minor%100:02d}"
+    return {"Data": {
+        "customerCode": _SANDBOX_CUSTOMER, "merchantId": _SANDBOX_MERCHANT,
+        "amount": rubles, "purpose": _SANDBOX_PURPOSE,
+        "paymentMode": ["sbp"], "paymentLinkId": order_id,
+        "preAuthorization": False, "ttl": ttl}}
+
+
+def _validate_sandbox_body(body):
+    if type(body) is not dict or set(body) != {"Data"} or type(body["Data"]) is not dict:
+        raise TochkaError("Недопустимое тело запроса")
+    value = body["Data"]
+    amount = value.get("amount")
+    if type(amount) is not str or not re.fullmatch(r"(?:0|[1-9][0-9]{0,10})\.[0-9]{2}", amount):
+        raise TochkaError("Некорректная сумма")
+    canonical = _sandbox_body(value.get("paymentLinkId"), _minor(amount), value.get("ttl"))
+    if value.get("preAuthorization") is not False or body != canonical:
+        raise TochkaError("Недопустимое тело тестового заказа")
+    return canonical
+
+
+def _payment_link_shape(value):
+    # A paymentLink is returned *data*, not a bank API endpoint. The bank's
+    # published example uses a merchant URL. Never follow or return it from
+    # this sandbox-only adapter. A live allowlist is a separate release gate.
+    if not isinstance(value, str) or not 1 <= len(value) <= 2083 or any(
+            x.isspace() or ord(x) < 33 or ord(x) == 127 for x in value):
+        return False
+    try:
+        p = urlsplit(value)
+        return bool(p.scheme == "https" and p.hostname and not p.username and not p.password
+                    and p.port in (None, 443) and not p.fragment
+                    and re.fullmatch(r"[A-Za-z0-9.-]+", p.hostname))
+    except (TypeError, ValueError):
+        return False
+
+
+@dataclass(frozen=True)
+class SandboxCreated:
+    """Only proof of a matching sandbox response, never payment/QR/redirect."""
+    order_id: str
+    operation_id: str
+    amount_minor: int
+
+
+def _sandbox_created(response, body):
+    value = _data(response)
+    expected = body["Data"]
+    operation = value.get("operationId")
+    if (value.get("status") != "CREATED"
+            or value.get("purpose") != expected["purpose"]
+            or value.get("merchantId") != expected["merchantId"]
+            or value.get("paymentLinkId") != expected["paymentLinkId"]
+            or value.get("paymentMode") != ["sbp"]
+            or ("preAuthorization" in value and value["preAuthorization"] is not False)
+            or ("ttl" in value and (type(value["ttl"]) is not int or value["ttl"] != expected["ttl"]))
+            or _minor(value.get("amount")) != _minor(expected["amount"])
+            or not isinstance(operation, str) or not _ID.fullmatch(operation)
+            or not _payment_link_shape(value.get("paymentLink"))):
+        raise TochkaError("Ответ песочницы не подтверждает параметры тестового заказа")
+    return SandboxCreated(expected["paymentLinkId"], operation, _minor(expected["amount"]))
+
+
+# Only the data relevant to independent reconciliation may leave the
+# operation-info adapter. Do not retain buyer names/emails, card token,
+# paymentLink, fiscal items or links returned in the raw response.
+_INFO_FIELDS = ("customerCode", "merchantId", "operationId", "paymentLinkId", "amount",
+                "status", "paymentType", "transactionId", "paymentId", "preAuthorization",
+                "paymentMode", "paidAt", "createdAt")
+
+
+def _project_info(response, operation_id):
+    values = _data(response).get("Operation")
+    if (not isinstance(values, list) or len(values) != 1 or type(values[0]) is not dict
+            or values[0].get("operationId") != operation_id):
+        raise TochkaError("Ответ не подтверждает запрошенную операцию")
+    value = values[0]
+    result = {}
+    for key in _INFO_FIELDS:
+        if key not in value:
+            continue
+        item = value[key]
+        if item is None and key not in ("operationId", "customerCode", "amount", "status", "createdAt"):
+            continue  # optional unavailable fields are not payment evidence
+        if key == "amount":
+            valid = type(item) in (str, int, Decimal) and len(str(item)) <= 32
+        elif key == "preAuthorization":
+            valid = type(item) is bool
+        elif key == "paymentMode":
+            valid = isinstance(item, list) and all(type(x) is str and len(x) <= 64 for x in item)
+        else:
+            valid = type(item) is str and len(item) <= 512
+        if not valid:
+            raise TochkaError("Некорректное поле операции")
+        result[key] = item
+    # Preserve the current API's mandatory nested operation history for the
+    # separate reconciliation authority. This adapter does not decide
+    # amount/refund arithmetic, status or entitlement.
+    rows = value.get("Order")
+    order_fields = ("orderId", "type", "amount", "time")
+    if not isinstance(rows, list):
+        raise TochkaError("Некорректная история операции")
+    projected = []
+    for row in rows:
+        if (type(row) is not dict or not all(k in row for k in order_fields)
+                or not all(type(row[k]) is str and len(row[k]) <= 512 for k in ("orderId", "type", "time"))
+                or type(row["amount"]) not in (str, int, Decimal) or len(str(row["amount"])) > 32):
+            raise TochkaError("Некорректная история операции")
+        projected.append({k: row[k] for k in order_fields})
+    result["Order"] = projected
+    return {"Data": {"Operation": [result]}}
 
 
 class TochkaClient:
@@ -197,38 +394,41 @@ class TochkaClient:
     def __init__(self, *, sandbox=False, token=None):
         if type(sandbox) is not bool:
             raise TochkaError("Недопустимая среда")
+        # Credentials are injected explicitly even for the publicly documented
+        # test token. This library never reads an ambient live token.
         if sandbox:
-            if token not in (None, TEST_TOKEN):
-                raise TochkaError("Песочница принимает только тестовый токен")
-            token = TEST_TOKEN
+            if type(token) is not str or token != TEST_TOKEN:
+                raise TochkaError("Песочница принимает только явно переданный тестовый токен")
         else:
-            token = token if token is not None else os.environ.get("TOCHKA_API_TOKEN")
-            if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token) or token == TEST_TOKEN or len(token) > 16384:
-                raise TochkaError("Нужен JWT из защищённой конфигурации")
+            if type(token) is not str or not 1 <= len(token) <= 16384 or token == TEST_TOKEN or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token):
+                raise TochkaError("Нужен явно переданный JWT из защищённой конфигурации")
         self._sandbox = sandbox
         self._token = token
 
     def _request(self, method, path, body=None):
-        if path not in (CUSTOMERS, RETAILERS, PAYMENTS) and not re.fullmatch(re.escape(PAYMENTS)+r"/[A-Za-z0-9_-]{1,128}", path):
+        if type(path) is not str or type(method) is not str:
             raise TochkaError("Недопустимый путь API")
-        if method != "GET" and not (self._sandbox and method == "POST" and path == PAYMENTS):
+        info_path = bool(re.fullmatch(re.escape(PAYMENTS)+r"/[A-Za-z0-9_-]{1,128}", path))
+        if method == "GET":
+            # Never enumerate all payment history or send a GET request body.
+            if body is not None or not (path in (CUSTOMERS, RETAILERS) or info_path):
+                raise TochkaError("Недопустимый запрос чтения API")
+        elif self._sandbox and method == "POST" and path == PAYMENTS:
+            body = _validate_sandbox_body(body)
+        else:
             raise TochkaError("Боевые изменения запрещены")
-        headers = {"Authorization": "Bearer " + self._token, "Accept": "application/json"}
+        headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
         payload = None
         if body is not None:
             headers["Content-Type"] = "application/json"
             payload = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         request = Request((SANDBOX if self._sandbox else LIVE)+path, data=payload, headers=headers, method=method)
-        try:
-            opener = build_opener(HTTPSHandler(context=ssl.create_default_context()), _RejectRedirect())
-            with opener.open(request, timeout=10) as response:
-                if response.status != 200:
-                    raise TochkaError("Неожиданный статус API")
-                return _parse_json(response.read(MAX_JSON+1))
-        except HTTPError as exc:
-            raise TochkaError(f"API Точки: HTTP {exc.code}") from None
-        except (URLError, TimeoutError, OSError):
-            raise TochkaError("Не удалось установить соединение с API Точки") from None
+        if not _bank_url(request.full_url):
+            raise TochkaError("Недопустимый адрес API")
+        request.add_unredirected_header("Authorization", "Bearer " + self._token)
+        response = _open_json(request)
+        _data(response)
+        return response
 
     def customers(self):
         return self._request("GET", CUSTOMERS)
@@ -239,22 +439,13 @@ class TochkaClient:
     def operation(self, operation_id):
         if not isinstance(operation_id, str) or not _ID.fullmatch(operation_id):
             raise TochkaError("Некорректный идентификатор операции")
-        return self._request("GET", PAYMENTS+"/"+operation_id)
+        return _project_info(self._request("GET", PAYMENTS+"/"+operation_id), operation_id)
 
     def sandbox_create(self, order_id, amount_minor, *, ttl=30):
         if not self._sandbox:
             raise TochkaError("Создание боевых платежей запрещено")
-        if (not isinstance(order_id, str) or not _ORDER.fullmatch(order_id)
-                or type(amount_minor) is not int or not 0 < amount_minor <= 10**12
-                or type(ttl) is not int or not 1 <= ttl <= 44640):
-            raise TochkaError("Некорректный тестовый заказ")
-        # В запросе сумма в рублях. Не используем float.
-        rubles = f"{amount_minor//100}.{amount_minor%100:02d}"
-        return self._request("POST", PAYMENTS, {"Data": {
-            "customerCode": "1234567ab", "merchantId": "200000000001097",
-            "amount": rubles, "purpose": "CourtMonitor: тестовый заказ",
-            "paymentMode": ["sbp"], "paymentLinkId": order_id,
-            "preAuthorization": False, "ttl": ttl}})
+        body = _sandbox_body(order_id, amount_minor, ttl)
+        return _sandbox_created(self._request("POST", PAYMENTS, body), body)
 
 
 def probe_cli():

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from admincenter.tochka_contract import (ExpectedOrder, TochkaClient, TochkaError,
     LIVE, SANDBOX, TEST_TOKEN, CUSTOMERS, RETAILERS, PAYMENTS, _parse_json, _minor,
-    normalize_status, verify_notice, fetch_public_key, PUBLIC_KEY, _RejectRedirect)
+    normalize_status, verify_notice, fetch_public_key, PUBLIC_KEY, _RejectRedirect, SandboxCreated)
 
 
 def b64(raw):
@@ -26,6 +26,25 @@ def enc(obj):
 
 def number(n):
     return b64(n.to_bytes((n.bit_length()+7)//8,"big")).decode()
+
+
+def response_for(build, url, payload):
+    raw = json.dumps(payload).encode()
+    response = build.return_value.open.return_value.__enter__.return_value
+    response.status = 200
+    response.geturl.return_value = url
+    response.headers = {"Content-Type": "application/json", "Content-Length": str(len(raw))}
+    response.read1.side_effect = [raw, b""]
+    return response
+
+
+def created(body):
+    data = body["Data"]
+    return {"Data": {
+        "purpose": data["purpose"], "status": "CREATED", "amount": data["amount"],
+        "operationId": "synthetic-operation", "paymentLink": "https://merchant.example.invalid/order",
+        "merchantId": data["merchantId"], "preAuthorization": False, "ttl": data["ttl"],
+        "paymentLinkId": data["paymentLinkId"], "paymentMode": ["sbp"]}}
 
 
 class TochkaContractTest(unittest.TestCase):
@@ -131,8 +150,8 @@ class TochkaContractTest(unittest.TestCase):
             TochkaClient(token=TEST_TOKEN)
 
     def test_sandbox_payload_no_card_no_float(self):
-        client = TochkaClient(sandbox=True)
-        with patch.object(client,"_request",return_value={"Data":{}}) as send:
+        client = TochkaClient(sandbox=True,token=TEST_TOKEN)
+        with patch.object(client,"_request",side_effect=lambda _m, _p, body: created(body)) as send:
             client.sandbox_create("synthetic-order",99901)
             method,path,body=send.call_args.args
             self.assertEqual((method,path),("POST",PAYMENTS))
@@ -142,7 +161,7 @@ class TochkaContractTest(unittest.TestCase):
             self.assertEqual(body["Data"]["paymentLinkId"],"synthetic-order")
 
     def test_operation_path_injection_rejected(self):
-        client=TochkaClient(sandbox=True)
+        client=TochkaClient(sandbox=True,token=TEST_TOKEN)
         with patch("admincenter.tochka_contract.build_opener") as opener:
             for path in ("../customers", "https://evil.invalid", "id?amount=1", "id#fragment", "a/b"):
                 with self.assertRaises(TochkaError):
@@ -156,10 +175,9 @@ class TochkaContractTest(unittest.TestCase):
     def test_get_live_fixed_host_no_write(self):
         client=TochkaClient(token="synthetic.header.signature")
         with patch("admincenter.tochka_contract.build_opener") as build:
-            response=build.return_value.open.return_value.__enter__.return_value
-            response.status=200
-            response.read.return_value=b'{"Data":{}}'
             for path,fn in ((CUSTOMERS,client.customers),(RETAILERS,client.retailers),(PAYMENTS+"/synthetic-operation",lambda:client.operation("synthetic-operation"))):
+                payload = {"Data":{"Operation":[{"operationId":"synthetic-operation","Order":[]}]}} if path.startswith(PAYMENTS+"/") else {"Data":{}}
+                response_for(build,LIVE+path,payload)
                 fn()
                 req=build.return_value.open.call_args.args[0]
                 self.assertEqual(req.full_url,LIVE+path)
@@ -168,21 +186,20 @@ class TochkaContractTest(unittest.TestCase):
 
     def test_public_key_request_has_no_authorization(self):
         with patch("admincenter.tochka_contract.build_opener") as build:
-            r=build.return_value.open.return_value.__enter__.return_value
-            r.status=200
-            r.read.return_value=json.dumps(self.jwk).encode()
+            response_for(build,PUBLIC_KEY,self.jwk)
             self.assertEqual(fetch_public_key(),self.jwk)
             req=build.return_value.open.call_args.args[0]
             self.assertEqual(req.full_url,PUBLIC_KEY)
             self.assertIsNone(req.get_header("Authorization"))
 
     def test_sandbox_isolated_http_post(self):
-        client=TochkaClient(sandbox=True)
+        client=TochkaClient(sandbox=True,token=TEST_TOKEN)
         with patch("admincenter.tochka_contract.build_opener") as build:
-            response=build.return_value.open.return_value.__enter__.return_value
-            response.status=200
-            response.read.return_value=b'{"Data":{}}'
-            client.sandbox_create("synthetic-order",99900)
+            payload = created({"Data": {"purpose": "CourtMonitor: тестовый заказ", "amount": "999.00",
+                                       "merchantId": "200000000001097", "ttl":30, "paymentLinkId":"synthetic-order"}})
+            response_for(build,SANDBOX+PAYMENTS,payload)
+            self.assertEqual(client.sandbox_create("synthetic-order",99900),
+                             SandboxCreated("synthetic-order","synthetic-operation",99900))
             req=build.return_value.open.call_args.args[0]
             self.assertEqual(req.full_url,SANDBOX+PAYMENTS)
             self.assertEqual(req.method,"POST")
