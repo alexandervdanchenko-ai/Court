@@ -24,8 +24,23 @@ android {
         buildConfigField("String", "COMMERCIAL_READER_ORIGIN", "\"\"")
     }
 
+    // Isolated debug-derived variant, never the default debug or release artifact.
+    buildTypes {
+        create("agendaPreview") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".agendapreview"
+            versionNameSuffix = "-agenda-preview"
+            isDebuggable = true
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "COMMERCIAL_READER_EXPERIMENTAL", "false")
+            buildConfigField("String", "COMMERCIAL_READER_ORIGIN", "\"\"")
+        }
+    }
+
     buildFeatures { buildConfig = true }
     sourceSets {
+        // Reuse the already compiled debug-only fixture renderer. No release source mapping.
+        getByName("agendaPreview").java.srcDir("src/debug/java")
         getByName("androidTest").assets.srcDir(rootDir.parentFile.resolve("tests/fixtures/signed_access"))
     }
 
