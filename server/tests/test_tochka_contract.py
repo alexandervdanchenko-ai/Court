@@ -1,6 +1,7 @@
 """Изолированные тесты: без сети, реальных реквизитов и БД."""
 import base64
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 import sys
@@ -13,7 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from admincenter.tochka_contract import (ExpectedOrder, TochkaClient, TochkaError,
     LIVE, SANDBOX, TEST_TOKEN, CUSTOMERS, RETAILERS, PAYMENTS, _parse_json, _minor,
-    normalize_status, verify_notice, fetch_public_key, PUBLIC_KEY, _RejectRedirect, SandboxCreated)
+    normalize_status, verify_notice, verify_notice_hint, get_payment_candidate,
+    SyntheticReceiptBinding, match_synthetic_receipt, fetch_public_key, PUBLIC_KEY, _RejectRedirect, SandboxCreated)
 
 
 def b64(raw):
@@ -59,7 +61,12 @@ class TochkaContractTest(unittest.TestCase):
         self.observed = {"customerCode": self.expected.customer_code, "merchantId": self.expected.merchant_id,
                          "operationId": self.expected.operation_id, "paymentLinkId": self.expected.order_id,
                          "amount": "999.00", "status": "APPROVED", "paymentType": "sbp",
-                         "transactionId": "synthetic-transaction", "webhookType": "acquiringInternetPayment"}
+                         "transactionId": "synthetic-transaction", "paymentId": "synthetic-payment",
+                         "createdAt": "2026-12-25T12:00:00+00:00", "paidAt": "2026-12-25T12:01:00Z",
+                         "paymentMode": ["sbp"], "preAuthorization": False,
+                         "Order": [{"orderId":"synthetic-approval", "type":"approval", "amount":"999.00",
+                                    "time":"2026-12-25T12:01:00+00:00"}],
+                         "webhookType": "acquiringInternetPayment"}
 
     def token(self, value=None, header=None):
         base = enc(header if header is not None else {"alg":"RS256","typ":"JWT"}) + b"." + enc(value if value is not None else self.observed)
@@ -131,6 +138,121 @@ class TochkaContractTest(unittest.TestCase):
     def test_signed_notice_nonsbp_and_authorized_review(self):
         for payload in ({**self.observed,"paymentType":"digitalRuble"}, {**self.observed,"status":"AUTHORIZED"}):
             self.assertEqual(verify_notice(self.token(payload),self.jwk,self.expected),"review")
+
+    def test_missing_local_order_and_currency_conflicts_rejected(self):
+        for value in ({k:v for k,v in self.observed.items() if k != "paymentLinkId"},
+                      {**self.observed, "currency":"USD"},
+                      {**self.observed, "currencyCode":"EUR"}):
+            with self.subTest(value=value), self.assertRaises(TochkaError):
+                self.status(value)
+            with self.assertRaises(TochkaError):
+                verify_notice(self.token(value),self.jwk,self.expected)
+        self.assertEqual(self.status({**self.observed,"currency":"RUB"}),"sbp_approved_candidate")
+        # No currency field in documented fixed RUB amount acquiring response.
+        self.assertNotIn("currency",self.observed)
+
+    def test_approval_needs_actual_payment_and_full_unambiguous_history(self):
+        row=self.observed["Order"][0]
+        for patch_fields in (
+            {"paymentId":None}, {"paymentId":"bad/id"}, {"paymentMode":["card"]},
+            {"paymentMode":["sbp","card"]}, {"paymentMode":None},
+            {"preAuthorization":True}, {"preAuthorization":"false"},
+            {"paidAt":"2026-12-25T12:01:00"}, {"paidAt":"2026-12-25T11:00:00Z"},
+            {"createdAt":None}, {"paidAt":None}, {"createdAt":"2026-12-25"},
+            {"Order":[]}, {"Order":None}, {"Order":[row,row]},
+            {"Order":[{**row,"amount":"998.99"}]},
+            {"Order":[{**row,"type":"authorized"}]},
+            {"Order":[{**row,"type":"refund"}]},
+            {"Order":[row,{**row,"type":"refund","amount":"0.01"}]},
+            {"Order":[{**row,"orderId":None}]},
+            {"Order":[{**row,"time":"2026-12-25T11:00:00Z"}]},
+        ):
+            value={**self.observed,**patch_fields}
+            with self.subTest(fields=patch_fields):
+                self.assertEqual(self.status(value),"review")
+                with self.assertRaises(TochkaError):
+                    get_payment_candidate({"Data":{"Operation":[value]}},self.expected)
+
+    def test_actual_get_identity_and_synthetic_receipt_binding(self):
+        record=get_payment_candidate({"Data":{"Operation":[self.observed]}},self.expected)
+        self.assertEqual(record.payment_identity(),("tochka", self.expected.customer_code,
+            self.expected.merchant_id, self.expected.order_id, self.expected.operation_id,
+            "synthetic-payment","synthetic-transaction","synthetic-approval"))
+        self.assertEqual(record.currency,"RUB")
+        self.assertEqual(record.method,"sbp")
+        receipt=SyntheticReceiptBinding(record.receipt_binding(),"synthetic-receipt",99900)
+        self.assertEqual(match_synthetic_receipt(record,receipt),"synthetic_receipt_matches_no_credit")
+        for fields in ({"evidence_digest":"different"},{"receipt_id":"real-receipt"},
+                       {"amount_minor":99899},{"currency":"USD"},{"method":"card"},
+                       {"test":False},{"test":1}):
+            with self.subTest(fields=fields),self.assertRaises(TochkaError):
+                match_synthetic_receipt(record,replace(receipt,**fields))
+        changed=replace(record,transaction_id="synthetic-other")
+        with self.assertRaises(TochkaError):
+            match_synthetic_receipt(changed,receipt)
+        # Exact identity repeat is stable, no mutation or credit is produced.
+        repeat=get_payment_candidate({"Data":{"Operation":[self.observed]}},self.expected)
+        self.assertEqual(repeat.receipt_binding(),record.receipt_binding())
+        # Changed paidAt cannot authorize another credit for the same payment.
+        changed_time=replace(record,paid_at="2026-12-25T12:02:00Z")
+        self.assertEqual(changed_time.payment_identity(),record.payment_identity())
+        self.assertNotEqual(changed_time.receipt_binding(),record.receipt_binding())
+        for fields in ({"approval_at":"2026-12-25T12:02:00Z"},{"created_at":"2026-12-25T11:59:00Z"}):
+            altered=replace(record,**fields)
+            self.assertEqual(altered.payment_identity(),record.payment_identity())
+            self.assertNotEqual(altered.receipt_binding(),record.receipt_binding())
+
+    def test_receipt_matching_denies_nonsynthetic_bank_ids(self):
+        actual=replace(self.expected,order_id="not-fixture")
+        value={**self.observed,"paymentLinkId":"not-fixture"}
+        candidate=get_payment_candidate({"Data":{"Operation":[value]}},actual)
+        receipt=SyntheticReceiptBinding(candidate.receipt_binding(),"synthetic-receipt",99900)
+        with self.assertRaises(TochkaError):
+            match_synthetic_receipt(candidate,receipt)
+        changed_merchant=replace(self.expected,merchant_id="123456789012345")
+        candidate=get_payment_candidate({"Data":{"Operation":[{**self.observed,"merchantId":"123456789012345"}]}},changed_merchant)
+        with self.assertRaises(TochkaError):
+            match_synthetic_receipt(candidate,SyntheticReceiptBinding(candidate.receipt_binding(),"synthetic-receipt",99900))
+
+    def test_notice_only_hint_cannot_be_authoritative_readback(self):
+        # Even a valid signature grants no GET or fiscal evidence. Identical
+        # and re-encoded signed notices coalesce to the same in-flight job.
+        hint=verify_notice_hint(self.token(),self.jwk,self.expected)
+        repeat=verify_notice_hint(self.token({**self.observed,"extra":"synthetic"}),self.jwk,self.expected)
+        self.assertEqual(hint,repeat)
+        self.assertEqual(hint.decision,"reconcile_required")
+        self.assertNotIn("synthetic-order",repr(hint))
+        self.assertNotIn("synthetic-operation",repr(hint))
+        with self.assertRaises(TochkaError):
+            get_payment_candidate(self.observed,self.expected)
+        with self.assertRaises(TochkaError):
+            match_synthetic_receipt(hint,None)
+
+    def test_pinned_key_kid_and_metadata_guard(self):
+        key={**self.jwk,"kid":"synthetic-key","alg":"RS256","use":"sig","key_ops":["verify"]}
+        self.assertEqual(verify_notice(self.token(header={"alg":"RS256","kid":"synthetic-key"}),key,self.expected),
+                         "reconcile_required")
+        for header in ({"alg":"RS256","kid":"other-key"},{"alg":"RS256","typ":"JWS"},
+                       {"alg":"RS256","x5c":["fake"]},{"alg":"RS256","crit":["something"]}):
+            with self.subTest(header=header),self.assertRaises(TochkaError):
+                verify_notice(self.token(header=header),key,self.expected)
+        for key_extra in ({"d":"synthetic-private"}, {"use":"enc"},{"alg":"RS512"},
+                          {"key_ops":["sign"]},{"kid":None},{"e":"AAEAAQ"}):
+            with self.subTest(key=key_extra),self.assertRaises(TochkaError):
+                verify_notice(self.token(),{**self.jwk,**key_extra},self.expected)
+
+    def test_noncanonical_base64_signature_rejected(self):
+        parts=self.token().split(b".")
+        alphabet=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        self.assertEqual(len(parts[2]) % 4,2) # 2048-bit RSA signature
+        # Change only unused low bits: decoded bytes would be identical in a
+        # permissive decoder, but canonical JWT input must fail closed.
+        i=alphabet.index(parts[2][-1])
+        self.assertEqual(i % 16,0)
+        altered=parts[2][:-1]+alphabet[i+1:i+2]
+        self.assertEqual(base64.urlsafe_b64decode(altered+b"=="),base64.urlsafe_b64decode(parts[2]+b"=="))
+        with self.assertRaises(TochkaError):
+            verify_notice(b".".join(parts[:2]+[altered]),self.jwk,self.expected)
 
     def test_live_cannot_post_even_if_sandbox_method_called(self):
         client = TochkaClient(token="synthetic.header.signature")
