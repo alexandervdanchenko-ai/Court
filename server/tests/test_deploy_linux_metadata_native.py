@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from deploy_preflight import assess, STATE_DIR, DB_PATH, KEY_DIR, KEY_PATH
+from deploy_preflight import assess, STATE_DIR, DB_PATH, KEY_DIR, KEY_PATH, ENV_PATH
 from deploy_backup_fixture import SOURCE, BackupFixtureError, snapshot_fixture
 
 
@@ -45,6 +45,8 @@ class PosixFixtureMetadata(unittest.TestCase):
         # Deliberately fake file: preflight only checks metadata, not content.
         self.path(KEY_PATH).write_bytes(b"synthetic-not-an-Ed25519-private-key")
         self.path(KEY_PATH).chmod(0o600)
+        self.path(ENV_PATH).write_bytes(b"synthetic-env-file-not-read")
+        self.path(ENV_PATH).chmod(0o600)
 
     def path(self, logical):
         return self.root / logical.lstrip("/")
@@ -55,7 +57,7 @@ class PosixFixtureMetadata(unittest.TestCase):
         # root-owned ancestors. Simulate ONLY owner UID for those five
         # directory roles; permission/type/link/device/size are real lstat.
         return SimpleNamespace(
-            st_uid=0 if logical in self.root_owned_roles else m.st_uid,
+            st_uid=0 if logical in self.root_owned_roles or logical == ENV_PATH else m.st_uid,
             st_mode=m.st_mode, st_nlink=m.st_nlink, st_size=m.st_size, st_dev=m.st_dev,
         )
 
@@ -72,6 +74,7 @@ class PosixFixtureMetadata(unittest.TestCase):
         for logical, mode, expected in (
             (DB_PATH, 0o644, "MISSING_OR_UNSAFE_DB"),
             (KEY_PATH, 0o640, "MISSING_OR_UNSAFE_KEY"),
+            (ENV_PATH, 0o644, "MISSING_OR_UNSAFE_ENV_FILE"),
             (STATE_DIR, 0o755, "UNSAFE_STATE_DIR"),
             (KEY_DIR, 0o770, "UNSAFE_KEY_DIR"),
             ("/var/lib", 0o775, "UNSAFE_SYSTEM_ANCESTOR"),
@@ -94,6 +97,17 @@ class PosixFixtureMetadata(unittest.TestCase):
         db.rename(alias)
         db.symlink_to(alias)
         self.assertIn("MISSING_OR_UNSAFE_DB", self.result().errors)
+
+    def test_real_linux_environment_file_links_and_missing_fail(self):
+        env_file = self.path(ENV_PATH)
+        alias = env_file.with_name("synthetic-env-alias")
+        os.link(env_file, alias)
+        self.assertIn("MISSING_OR_UNSAFE_ENV_FILE", self.result().errors)
+        alias.unlink()
+        env_file.rename(alias)
+        self.assertIn("MISSING_OR_UNSAFE_ENV_FILE", self.result().errors)
+        env_file.symlink_to(alias)
+        self.assertIn("MISSING_OR_UNSAFE_ENV_FILE", self.result().errors)
 
     def test_real_posix_backup_scope_rejects_nonprivate_source_and_root(self):
         temp = tempfile.TemporaryDirectory(prefix="synthetic-vps-backup-")

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from deploy_preflight import assess, main, STATE_DIR, DB_PATH, KEY_DIR, KEY_PATH
+from deploy_preflight import assess, main, STATE_DIR, DB_PATH, KEY_DIR, KEY_PATH, ENV_PATH
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,7 @@ class DeploymentChecks(unittest.TestCase):
             KEY_DIR: Meta(stat.S_IFDIR | 0o750, 0),
             DB_PATH: Meta(stat.S_IFREG | 0o600, self.uid),
             KEY_PATH: Meta(stat.S_IFREG | 0o600, self.uid, st_size=120),
+            ENV_PATH: Meta(stat.S_IFREG | 0o600, 0, st_size=200),
         }
         self.probes = []
 
@@ -54,7 +55,7 @@ class DeploymentChecks(unittest.TestCase):
     def test_exact_pilot_and_private_path_shape(self):
         result = self.assess()
         self.assertTrue(result.ready)
-        self.assertEqual(self.probes, ["/", "/var", "/var/lib", "/etc", STATE_DIR, KEY_DIR, DB_PATH, KEY_PATH])
+        self.assertEqual(self.probes, ["/", "/var", "/var/lib", "/etc", STATE_DIR, KEY_DIR, ENV_PATH, DB_PATH, KEY_PATH])
 
     def test_nonlinux_root_wrong_user_are_rejected_without_path_probe(self):
         for attrs in ({"platform": "win32"}, {"uid": 0}, {"uid": None}, {"service_user": "root"}):
@@ -143,6 +144,57 @@ class DeploymentChecks(unittest.TestCase):
                     self.paths[KEY_PATH] = replacement
                 self.assertIn("MISSING_OR_UNSAFE_KEY", self.assess().errors)
                 self.paths[KEY_PATH] = original
+
+    def test_runtime_overrides_reject_before_any_path_or_secret_read(self):
+        for name in ("GUNICORN_CMD_ARGS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+                     "PYTHONINSPECT", "PYTHONUSERBASE", "LD_PRELOAD", "LD_LIBRARY_PATH"):
+            with self.subTest(name=name):
+                self.assertEqual(self.assess(env={**self.env, name:"SYNTHETIC-HIDDEN-VALUE"}).errors,
+                                 ("RUNTIME_OVERRIDE_FORBIDDEN",))
+        self.assertEqual(self.probes, [])
+        self.assertTrue(self.assess(env={**self.env, "GUNICORN_CMD_ARGS":""}).ready)
+
+    def test_environment_file_must_be_root_private_regular_single_link(self):
+        original = self.paths[ENV_PATH]
+        for replacement in (None, replace(original, st_size=0), replace(original, st_nlink=2),
+                            replace(original, st_uid=self.uid), replace(original, st_dev=8),
+                            replace(original, st_mode=stat.S_IFLNK | 0o777),
+                            replace(original, st_mode=stat.S_IFREG | 0o644),
+                            replace(original, st_mode=stat.S_IFREG | 0o640)):
+            with self.subTest(replacement=replacement):
+                self.probes.clear()
+                if replacement is None:
+                    self.paths.pop(ENV_PATH)
+                else:
+                    self.paths[ENV_PATH] = replacement
+                self.assertEqual(self.assess().errors, ("MISSING_OR_UNSAFE_ENV_FILE",))
+                # Reject before any DB/signing key metadata or artifact read.
+                self.assertNotIn(DB_PATH, self.probes)
+                self.assertNotIn(KEY_PATH, self.probes)
+                self.paths[ENV_PATH] = original
+
+    def test_actual_readiness_entrypoint_blocks_untrusted_env_without_artifact_read(self):
+        from types import SimpleNamespace
+        import deploy_readiness as readiness
+        fake_pwd = SimpleNamespace(getpwuid=lambda uid: SimpleNamespace(pw_name="courtlic"))
+        # The real assess implementation runs on synthetic metadata; only
+        # service identity/path probe is replaced, not admission logic.
+        def checked(env, **kw):
+            return assess(env, probe=self.probe, **kw)
+
+        self.paths[ENV_PATH] = replace(self.paths[ENV_PATH], st_mode=stat.S_IFREG | 0o644)
+        with patch.dict(sys.modules, {"pwd":fake_pwd}), \
+                patch("deploy_readiness.sys.platform", "linux"), \
+                patch("deploy_readiness.os.geteuid", return_value=self.uid, create=True), \
+                patch.dict(os.environ, self.env, clear=True), \
+                patch("deploy_readiness.assess", side_effect=checked), \
+                patch("deploy_readiness._check_artifacts", side_effect=AssertionError("artifact read")) as artifact, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(readiness.main(), 2)
+            self.assertEqual(stdout.getvalue(), '{"ready":false}\n')
+            artifact.assert_not_called()
+        self.assertNotIn(DB_PATH, self.probes)
+        self.assertNotIn(KEY_PATH, self.probes)
 
     def test_unit_template_keeps_pilot_local_and_preflight_first(self):
         import configparser
