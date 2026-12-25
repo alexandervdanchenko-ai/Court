@@ -10,13 +10,15 @@ ROOT=Path(__file__).resolve().parent
 LANDING=ROOT.parents[1]
 DOM="courtmonitor.ru"
 ACME="/.well-known/acme-challenge/"
-SITE="/opt/courtmonitor-www-final-pc"
+SITE="/opt/courtmonitor-www-final-media"
 EXPECTED={
           "assets/courtmonitor.png": "ddd21e17e36b6445e526c3077b8bf659b96c002eb951da0cd8b33a62f8b4d5f7",
-          "index.html": "e4e9f632b71d92935af6268a0cf9fe3b674b467bf1717d097c5c89620fee1a0d",
-          "styles.css": "a4dc05f0c591a9cfc7d789d0b5bf13b29a6bc68310b656ac4217bb2a1652c00b",
+          "index.html": "d7886468ef88ca135bc3aa50ce3acbf90ffaceaaa0bcf1759a1b7acb8dd4f368",
+          "styles.css": "70bc9eb6fc0b005b6051371e8d28cd1977252d2b0915653980b54cc4bb4419ba",
           "assets/courtmonitor-win-registry.png": "b4836c40e3e34b73c2878701f97166be9d79c3a949b5764baed1327d417740c3",
-          "assets/courtmonitor-win-calendar.png": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3"
+          "assets/courtmonitor-win-calendar.png": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3",
+          "assets/courtmonitor-android-registry.png": "83306d7afb0083e9d851c001238ac5388f75db131191b88f4a3179db7dc1c906",
+          "assets/courtmonitor-android-calendar.png": "336d7f4d2ead372af8d34f60c20655c0fe4ce0bcf78080317b01869c201546f8"
 }
 
 def parse(source):
@@ -134,8 +136,8 @@ def test_https():
     directive(tls,"ssl_protocols",["TLSv1.2","TLSv1.3"])
     directive(tls,"disable_symlinks",["on","from=$document_root"])
     loc=locations(tls)
-    assert set(loc)=={("=","/"),("=","/index.html"),("=","/styles.css"),("=","/assets/courtmonitor.png"),("=","/assets/courtmonitor-win-registry.png"),("=","/assets/courtmonitor-win-calendar.png"),("/",)}
-    for path in ("/","/index.html","/styles.css","/assets/courtmonitor.png","/assets/courtmonitor-win-registry.png","/assets/courtmonitor-win-calendar.png"):
+    assert set(loc)=={("=","/"),("=","/index.html"),("=","/styles.css"),("=","/assets/courtmonitor.png"),("=","/assets/courtmonitor-win-registry.png"),("=","/assets/courtmonitor-win-calendar.png"),("=","/assets/courtmonitor-android-registry.png"),("=","/assets/courtmonitor-android-calendar.png"),("/",)}
+    for path in ("/","/index.html","/styles.css","/assets/courtmonitor.png","/assets/courtmonitor-win-registry.png","/assets/courtmonitor-win-calendar.png","/assets/courtmonitor-android-registry.png","/assets/courtmonitor-android-calendar.png"):
         directive(loc[("=",path)],"try_files",["/index.html" if path=="/" else path,"=404"])
         assert not selects(loc[("=",path)],"add_header")
     directive(loc[("/",)],"return",["404"])
@@ -151,7 +153,7 @@ def test_https():
     assert args==("map","$status:$uri","$courtmonitor_static_cache")
     mapping={a[0]:a[1] for a,b in mapbody if b is None}
     assert mapping=={"default":"no-store",**{f"{code}:/{asset}":"public, max-age=600"
-        for code in (200,206,304) for asset in ("styles.css","assets/courtmonitor.png","assets/courtmonitor-win-registry.png","assets/courtmonitor-win-calendar.png")}}
+        for code in (200,206,304) for asset in ("styles.css","assets/courtmonitor.png","assets/courtmonitor-win-registry.png","assets/courtmonitor-win-calendar.png","assets/courtmonitor-android-registry.png","assets/courtmonitor-android-calendar.png")}}
 
 def test_manifest_and_hook():
     manifest=json.loads((LANDING/"MANIFEST.json").read_text(encoding="utf-8"))

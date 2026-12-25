@@ -1,5 +1,5 @@
 {
-  "status": "final-form product copy; native-size bounded mobile screenshot viewers; local Chrome 4/4 visual, panning, full-image navigation acceptance",
+  "status": "final-form product site; genuine Windows and personal Android demo captures; seven exact files, local Chrome 4/4 visual, panning and four original-image navigation acceptance",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,14 +8,14 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 18469,
-      "sha256": "e4e9f632b71d92935af6268a0cf9fe3b674b467bf1717d097c5c89620fee1a0d",
-      "git_blob": "e5fcd9e9163799759713822cf8e0d1c5cbc781c4"
+      "bytes": 21881,
+      "sha256": "d7886468ef88ca135bc3aa50ce3acbf90ffaceaaa0bcf1759a1b7acb8dd4f368",
+      "git_blob": "d36665b7448b5921d696fab979ce14cf47328739"
     },
     "styles.css": {
-      "bytes": 14194,
-      "sha256": "a4dc05f0c591a9cfc7d789d0b5bf13b29a6bc68310b656ac4217bb2a1652c00b",
-      "git_blob": "cdc09f62d99f432cb82df0425c1c8ada545998eb"
+      "bytes": 15359,
+      "sha256": "70bc9eb6fc0b005b6051371e8d28cd1977252d2b0915653980b54cc4bb4419ba",
+      "git_blob": "aeacb0c686389e873ca1d8b2a517b9069b478a71"
     },
     "assets/courtmonitor-win-registry.png": {
       "bytes": 141833,
@@ -26,6 +26,16 @@
       "bytes": 96680,
       "sha256": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3",
       "git_blob": "9927d7d027053a0bb51e67eac7dd1b08caa83013"
+    },
+    "assets/courtmonitor-android-registry.png": {
+      "bytes": 140720,
+      "sha256": "83306d7afb0083e9d851c001238ac5388f75db131191b88f4a3179db7dc1c906",
+      "git_blob": "36d7ab76f6d48320ff757971e90e5c204878640f"
+    },
+    "assets/courtmonitor-android-calendar.png": {
+      "bytes": 153836,
+      "sha256": "336d7f4d2ead372af8d34f60c20655c0fe4ce0bcf78080317b01869c201546f8",
+      "git_blob": "3bde70b94b9c4c9b9ffe322075d99ce68e405f89"
     }
   }
 }
