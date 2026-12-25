@@ -109,6 +109,161 @@ class BackupRehearsalTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), b"synthetic competing publication")
         self.assertFalse(self.scratch_files())
 
+    def test_standalone_destinations_reject_all_orphan_sidecars(self):
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix, operation="backup"):
+                sidecar = Path(str(self.backup) + suffix)
+                sidecar.write_bytes(b"foreign fixture sidecar")
+                with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                    snapshot_fixture(self.root)
+                self.assertFalse(self.backup.exists())
+                self.assertEqual(sidecar.read_bytes(), b"foreign fixture sidecar")
+                sidecar.unlink()
+        info = snapshot_fixture(self.root)
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix, operation="restore"):
+                sidecar = Path(str(self.restored) + suffix)
+                sidecar.write_bytes(b"foreign fixture sidecar")
+                with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                    rehearse_restore(self.root, info)
+                self.assertFalse(self.restored.exists())
+                self.assertEqual(sidecar.read_bytes(), b"foreign fixture sidecar")
+                sidecar.unlink()
+        self.assertFalse(self.scratch_files())
+
+    def test_restore_refuses_unverified_source_sidecars_even_with_matching_main(self):
+        info = snapshot_fixture(self.root)
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                sidecar = Path(str(self.backup) + suffix)
+                sidecar.write_bytes(b"foreign fixture sidecar")
+                self.assertEqual(self.hash(self.backup), info.sha256)
+                with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                    rehearse_restore(self.root, info)
+                self.assertEqual(sidecar.read_bytes(), b"foreign fixture sidecar")
+                self.assertFalse(self.restored.exists())
+                sidecar.unlink()
+        self.assertFalse(self.scratch_files())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX dangling link fixture")
+    def test_dangling_sidecar_links_fail_without_removing_link(self):
+        info = snapshot_fixture(self.root)
+        for path in (self.backup, self.restored):
+            sidecar = Path(str(path) + "-wal")
+            sidecar.symlink_to(self.root / "not-present.sqlite")
+            with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                rehearse_restore(self.root, info)
+            self.assertTrue(sidecar.is_symlink())
+            self.assertFalse(sidecar.exists())
+            self.assertFalse(self.restored.exists())
+            sidecar.unlink()
+        self.assertFalse(self.scratch_files())
+
+    def test_sidecar_racing_exclusive_publication_rolls_back_own_target(self):
+        real_link = os.link
+        sidecar = Path(str(self.backup) + "-journal")
+        def race(src, target):
+            sidecar.write_bytes(b"foreign race")
+            return real_link(src, target)
+        with patch("deploy_backup_fixture.os.link", side_effect=race):
+            with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                snapshot_fixture(self.root)
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(sidecar.read_bytes(), b"foreign race")
+        self.assertFalse(self.scratch_files())
+
+    def test_competing_target_replacement_is_never_deleted(self):
+        real_link = os.link
+        def race(src, target):
+            real_link(src, target)
+            target = Path(target)
+            target.unlink()
+            target.write_bytes(b"foreign replacement")
+        with patch("deploy_backup_fixture.os.link", side_effect=race):
+            with self.assertRaises(BackupFixtureError):
+                snapshot_fixture(self.root)
+        self.assertEqual(self.backup.read_bytes(), b"foreign replacement")
+        self.assertFalse(self.scratch_files())
+
+    def test_target_replaced_during_final_input_check_is_not_accepted(self):
+        from deploy_backup_fixture import _assert_same
+        replaced = []
+        def race(path, meta):
+            _assert_same(path, meta)
+            if (path == self.src and self.backup.exists()
+                    and self.backup.stat().st_nlink == 1 and not replaced):
+                self.backup.unlink()
+                self.backup.write_bytes(b"foreign late replacement")
+                replaced.append(True)
+        with patch("deploy_backup_fixture._assert_same", side_effect=race):
+            with self.assertRaises(BackupFixtureError):
+                snapshot_fixture(self.root)
+        self.assertEqual(replaced, [True])
+        self.assertEqual(self.backup.read_bytes(), b"foreign late replacement")
+        self.assertFalse(self.scratch_files())
+
+    def test_restore_uses_verified_staged_copy_and_refuses_raced_sidecar(self):
+        info = snapshot_fixture(self.root)
+        real_connect = sqlite3.connect
+        sidecar = Path(str(self.backup) + "-wal")
+        seen = []
+        def race(database, *args, **kwargs):
+            if isinstance(database, str) and "immutable=1" in database:
+                self.assertNotEqual(database.split("?")[0], self.backup.as_uri())
+                self.assertIn(".synthetic-vps-input-", database)
+                seen.append(True)
+                sidecar.write_bytes(b"foreign late sidecar")
+            return real_connect(database, *args, **kwargs)
+        with patch("deploy_backup_fixture.sqlite3.connect", side_effect=race):
+            with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                rehearse_restore(self.root, info)
+        self.assertEqual(seen, [True])
+        self.assertEqual(sidecar.read_bytes(), b"foreign late sidecar")
+        self.assertEqual(self.hash(self.backup), info.sha256)
+        self.assertFalse(self.restored.exists())
+        self.assertFalse(self.scratch_files())
+
+    def test_restore_sidecar_racing_final_link_rolls_back_own_target(self):
+        info = snapshot_fixture(self.root)
+        real_link = os.link
+        sidecar = Path(str(self.backup) + "-shm")
+        def race(src, target):
+            sidecar.write_bytes(b"foreign late sidecar")
+            return real_link(src, target)
+        with patch("deploy_backup_fixture.os.link", side_effect=race):
+            with self.assertRaisesRegex(BackupFixtureError, "^Standalone fixture sidecar present$"):
+                rehearse_restore(self.root, info)
+        self.assertFalse(self.restored.exists())
+        self.assertEqual(sidecar.read_bytes(), b"foreign late sidecar")
+        self.assertEqual(self.hash(self.backup), info.sha256)
+        self.assertFalse(self.scratch_files())
+
+    def test_restore_rejects_main_change_after_staging(self):
+        info = snapshot_fixture(self.root)
+        real_connect = sqlite3.connect
+        def race(database, *args, **kwargs):
+            if isinstance(database, str) and "immutable=1" in database:
+                with self.backup.open("rb+") as f:
+                    f.seek(-1, os.SEEK_END)
+                    last = f.read(1)
+                    f.seek(-1, os.SEEK_END)
+                    f.write(bytes([last[0] ^ 1]))
+            return real_connect(database, *args, **kwargs)
+        with patch("deploy_backup_fixture.sqlite3.connect", side_effect=race):
+            with self.assertRaisesRegex(BackupFixtureError, "^Fixture backup digest mismatch$"):
+                rehearse_restore(self.root, info)
+        self.assertNotEqual(self.hash(self.backup), info.sha256)
+        self.assertFalse(self.restored.exists())
+        self.assertFalse(self.scratch_files())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory fsync")
+    def test_publication_sync_failure_removes_only_own_target(self):
+        with patch("deploy_backup_fixture._sync_directory", side_effect=OSError("synthetic fsync failure")):
+            with self.assertRaises(BackupFixtureError):
+                snapshot_fixture(self.root)
+        self.assertFalse(self.backup.exists())
+        self.assertFalse(self.scratch_files())
+
     def test_mutated_backup_refuses_restore(self):
         info = snapshot_fixture(self.root)
         with closing(sqlite3.connect(self.backup)) as conn, conn:

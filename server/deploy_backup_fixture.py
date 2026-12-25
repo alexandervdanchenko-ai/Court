@@ -124,33 +124,153 @@ def _absent(target):
     raise BackupFixtureError("Fixture destination already exists")
 
 
-def _publish(source, target):
-    # Hard-link publication is atomic and exclusive, unlike os.replace.
-    # No fallback to overwrite/copy if filesystem does not support it.
-    os.link(source, target)
-    source.unlink()
+def _no_sidecars(p):
+    # A standalone artifact never includes an auxiliary SQLite file, even
+    # a dangling link. Do not remove any pre-existing source/target sidecar.
+    for suffix in ("-journal", "-wal", "-shm"):
+        try:
+            Path(str(p) + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        raise BackupFixtureError("Standalone fixture sidecar present")
+
+
+def _same_inode(p, m):
+    current = p.lstat()
+    return (stat.S_ISREG(current.st_mode)
+            and (current.st_dev, current.st_ino) == (m.st_dev, m.st_ino))
+
+
+def _sync_directory(root):
     if os.name == "posix":
-        # Persist the directory entry before reporting success.
-        fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
 
 
+def _publish(source, target, expected, validate_input):
+    # Hard-link publication is atomic and exclusive, unlike os.replace.
+    # No fallback to overwrite/copy if filesystem does not support it.
+    validate_input()
+    _absent(target)
+    _no_sidecars(target)
+    _no_sidecars(source)
+    source_meta = _regular(source)
+    linked = False
+    anchor = None
+    try:
+        if os.name == "posix":
+            # Keep the original inode alive after unlinking its scratch name.
+            # Otherwise a competing replacement can immediately reuse its
+            # inode number and be mistaken for our publication during cleanup.
+            anchor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+            if _identity(os.fstat(anchor)) != _identity(source_meta):
+                raise BackupFixtureError("Fixture source changed identity")
+        os.link(source, target)
+        linked = True
+        if not _same_inode(target, source_meta):
+            raise BackupFixtureError("Fixture publication verification failed")
+        _no_sidecars(target)
+        validate_input()
+        if not _same_inode(target, source_meta):
+            raise BackupFixtureError("Fixture publication verification failed")
+        _no_sidecars(target)
+        source.unlink()
+        _sync_directory(target.parent)
+        _no_sidecars(target)
+        if not _same_inode(target, source_meta) or _fingerprint(target) != expected:
+            raise BackupFixtureError("Fixture publication verification failed")
+        _no_sidecars(target)
+        validate_input()
+        if not _same_inode(target, source_meta) or _fingerprint(target) != expected:
+            raise BackupFixtureError("Fixture publication verification failed")
+        _no_sidecars(target)
+    except BaseException:
+        if linked:
+            # Remove only the link we just published, never a competing
+            # target or any sidecar. Scratch directory is private.
+            try:
+                if _same_inode(target, source_meta):
+                    # While the scratch name still links our inode it also
+                    # anchors identity. Without retained identity after
+                    # unlink, refuse cleanup rather than guessing ownership.
+                    owned = anchor is not None
+                    if not owned:
+                        with suppress(FileNotFoundError):
+                            owned = _same_inode(source, source_meta)
+                    if not owned:
+                        raise BackupFixtureError("Fixture publication rollback ownership unknown")
+                    target.unlink()
+                    with suppress(OSError):
+                        _sync_directory(target.parent)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                raise BackupFixtureError("Fixture publication rollback failed") from None
+        raise
+    finally:
+        if anchor is not None:
+            os.close(anchor)
+
+
+def _stage_restore_input(root, source, source_meta, expected):
+    """Private verified byte-copy; only this copy may be opened immutable."""
+    _no_sidecars(source)
+    fd, name = tempfile.mkstemp(prefix=".synthetic-vps-input-", suffix=".sqlite", dir=root)
+    staged = Path(name)
+    stage_meta = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "wb") as target, source.open("rb") as src:
+            if _identity(os.fstat(src.fileno())) != _identity(source_meta):
+                raise BackupFixtureError("Fixture source changed identity")
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                target.write(chunk)
+        _assert_same(source, source_meta)
+        _no_sidecars(source)
+        if _fingerprint(staged) != expected or _fingerprint(source) != expected:
+            raise BackupFixtureError("Fixture backup digest mismatch")
+        _no_sidecars(staged)
+        return staged
+    except BaseException:
+        with suppress(FileNotFoundError):
+            if _same_inode(staged, stage_meta):
+                staged.unlink()
+        raise
+
+
 def _copy(root, source_name, target_name, expected=None):
     source, target = root / source_name, root / target_name
     tmp = None
+    staged = None
+    staged_meta = None
     try:
         _absent(target)
+        _no_sidecars(target)
         source_meta = _regular(source)
-        if expected is not None and _fingerprint(source) != expected:
-            raise BackupFixtureError("Fixture backup digest mismatch")
+        if expected is not None:
+            _no_sidecars(source)
+            if _fingerprint(source) != expected:
+                raise BackupFixtureError("Fixture backup digest mismatch")
+            staged = _stage_restore_input(root, source, source_meta, expected)
+            staged_meta = _regular(staged)
+
+        def validate_input():
+            _assert_same(source, source_meta)
+            if expected is not None:
+                _assert_same(staged, staged_meta)
+                _no_sidecars(source)
+                _no_sidecars(staged)
+                if _fingerprint(source) != expected or _fingerprint(staged) != expected:
+                    raise BackupFixtureError("Fixture backup digest mismatch")
 
         fd, scratch = tempfile.mkstemp(prefix=".synthetic-vps-", suffix=".sqlite", dir=root)
         tmp = Path(scratch)
         os.close(fd)
-        # Read-only URI preserves WAL visibility (immutable=1 would be wrong).
+        # Live snapshots use read-only URI preserving committed WAL visibility.
+        # Restore uses only an independent byte-exact private staged copy;
+        # immutable mode cannot consume auxiliary files on the original.
         # Target is an exclusive new file; no production app/storage import.
         deadline = time.monotonic() + 15.0
 
@@ -158,10 +278,16 @@ def _copy(root, source_name, target_name, expected=None):
             if time.monotonic() > deadline:
                 raise BackupFixtureError("Fixture snapshot timed out")
 
-        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=1)) as src:
+        read_from = staged if staged is not None else source
+        uri = read_from.as_uri() + "?mode=ro" + ("&immutable=1" if staged is not None else "")
+        validate_input()
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as src:
             src.execute("PRAGMA query_only=ON")
+            src.execute("PRAGMA trusted_schema=OFF")
             _require_marker(src)
             _assert_same(source, source_meta)
+            if staged is not None:
+                _assert_same(staged, staged_meta)
             with closing(sqlite3.connect(tmp, timeout=1)) as dst:
                 src.backup(dst, pages=64, progress=progress, sleep=0.02)
                 dst.commit()
@@ -171,22 +297,24 @@ def _copy(root, source_name, target_name, expected=None):
                     raise BackupFixtureError("Fixture snapshot journal mode failed")
                 _check_destination(dst)
 
-        _assert_same(source, source_meta)
-        if expected is not None and _fingerprint(source) != expected:
-            raise BackupFixtureError("Fixture backup digest mismatch")
+        validate_input()
         with tmp.open("rb+") as f:
             os.fsync(f.fileno())
         result = _fingerprint(tmp)
-        _publish(tmp, target)
+        _publish(tmp, target, result, validate_input)
         tmp = None
-        if _fingerprint(target) != result:
-            raise BackupFixtureError("Fixture publication verification failed")
         return result
     except BackupFixtureError:
         raise
     except (OSError, sqlite3.Error, ValueError):
         raise BackupFixtureError("Fixture snapshot or restore failed") from None
     finally:
+        if staged is not None:
+            # Immutable access creates no sidecars. Do not remove an
+            # unexpected foreign file; discard only our verified byte-copy.
+            with suppress(FileNotFoundError, PermissionError):
+                if staged_meta is not None and _same_inode(staged, staged_meta):
+                    staged.unlink()
         if tmp is not None:
             # Delete only the uniquely created scratch and its SQLite-owned
             # sidecars. No recursive cleanup or path enumeration.
