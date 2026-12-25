@@ -37,12 +37,19 @@ class Field:
         return self.value
     def setText(self, value):
         self.value = value
+    def currentText(self):
+        return self.value
     def setCurrentText(self, value):
         self.value = value
     def setEnabled(self, value):
         pass
     def currentData(self):
         return None
+
+
+class AdmissionClosed(RuntimeError):
+    # Match the production exception type's inheritance without importing Qt.
+    pass
 
 
 class Message:
@@ -63,7 +70,7 @@ class PersonalConvergence(unittest.TestCase):
             kad_controller=ManualKadSearchController(), _kad_find=Mock())
         p = "courtmon/ui_case_dialog.py"
         self.recognize = function(p, "CaseDialog", "_recognize")
-        self.fetch = function(p, "CaseDialog", "fetch")
+        self.fetch = function(p, "CaseDialog", "fetch", AdmissionClosed=AdmissionClosed)
         self.done = function(p, "CaseDialog", "_kad_done", QMessageBox=Message)
         self.w.fetch = lambda: self.fetch(self.w)
 
