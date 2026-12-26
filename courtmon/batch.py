@@ -18,6 +18,11 @@ def case_key(url):
     p = urlparse(url)
     q = parse_qs(p.query)
     host = p.netloc.lower().replace("--", ".").removeprefix("www.")
+    if host == "kad.arbitr.ru":
+        from . import kad_autofill as KA
+        canonical = KA.canonical_url(url)
+        if canonical:
+            return f"kad.arbitr.ru|{urlparse(canonical).path}"
     if host in ("mos-gorsud.ru", "m.mos-gorsud.ru"):
         from . import mosgorsud as MG
         if MG.is_card_url(url):
@@ -109,24 +114,30 @@ def _add_one(db, session, it, url, defaults):
 def _add_kad_one(db, session, it, url, defaults):
     """Добавление арбитражного дела из картотеки КАД по ссылке на карточку (kad.arbitr.ru/Card/<id>).
     Карточку читает окно браузера программы (прямые запросы КАД блокирует, нужна проверка браузера/капча)."""
-    from . import kad as KAD, arb
+    from . import kad as KAD, kad_autofill as KA, arb
     port = getattr(session, "browser_port", None)
     try:
-        card = KAD.fetch_card(session, url, port)
+        card = KA.fetch_card(session, url, port)
+        fields = KA.form_fields(url, card)
     except KAD.KadError as ex:
         return (url, f"ошибка: {ex}", "", "", None)
     except Exception as ex:  # noqa
         return (url, f"ошибка чтения карточки КАД: {ex}", "", "", None)
-    if not card.number:
-        return (url, "не удалось прочитать номер дела из карточки КАД", "", "", None)
-    court = db.ensure_arb_court(card.court or KAD.court_name(card.number))
+    # Use exactly the verified proceeding that single-case autofill selects.
+    # Batch mode cannot ask which of several published proceedings is intended.
+    if not fields.court or not fields.instance:
+        return (url, "КАД не подтвердил суд и инстанцию однозначно: добавьте эту карточку отдельно и уточните производство.",
+                "", fields.number, None)
+    court = db.ensure_arb_court(fields.court)
+    if not court:
+        return (url, "КАД: не удалось подтвердить суд в справочнике. Добавьте карточку отдельно.", "", fields.number, None)
     cid = db.save_case({
-        "category": "Арбитражное дело (АПК РФ)", "court_id": court["id"] if court else None,
-        "number": card.number, "uid": None, "url": card.url or url,
+        "category": KA.CATEGORY, "court_id": court["id"],
+        "number": fields.number, "uid": None, "url": fields.url,
         "client": it.get("client") or defaults.get("client", ""),
         "status": it.get("status") or defaults.get("status", ""),
-        "instance": "Первая инстанция", "state": "В производстве",
-        "parties": "; ".join(f"{r}: {n}" for r, n, _inn in card.parties),
+        "instance": fields.instance, "state": "В производстве",
+        "parties": fields.parties,
         "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
     })
     try:
@@ -187,6 +198,14 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
     groups, seen = {}, set()
     for i, it in enumerate(items):
         url = sudrf.https(it["url"].strip())
+        from . import kad_autofill as KA
+        if KA.is_kad_input(url):
+            canonical = KA.canonical_url(url)
+            if not canonical:
+                results[i] = (url, "это не официальный адрес карточки дела КАД (нужен адрес kad.arbitr.ru/Card/…)",
+                              "", "", None)
+                continue
+            url = canonical
         key = case_key(url)
         if key in seen:
             results[i] = (url, "повтор в списке — пропущено", "", "", None); continue
