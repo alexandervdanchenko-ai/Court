@@ -628,7 +628,8 @@ def parse_card(html: str, url: str) -> ArbCard:
         pub = it.select_one(".b-case-publish_info")
         pub_m = re.search(r"\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}:\d{2})?", _txt(pub))
         roll = _txt(it.select_one(".js-judges-rolloverHtml"))
-        key = (iid, date, kind, text, who, hd, ht)
+        # Preserve contradictory explicit rooms until the calendar can mark the slot uncertain.
+        key = (iid, date, kind, text, who, hd, ht, hp)
         if key in seen_ev or not (date or text):
             continue
         seen_ev.add(key)
