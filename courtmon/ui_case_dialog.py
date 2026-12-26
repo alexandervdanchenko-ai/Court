@@ -466,6 +466,10 @@ class CaseDialog(QDialog):
         self._kad_prefill_state = None
         if queued and queued == self._kad_form():
             self.fetch()
+        queued = getattr(self, "_remote_prefill_state", None)
+        self._remote_prefill_state = None
+        if queued and queued == self._kad_form():
+            self.fetch()
 
     def hideEvent(self,event):
         # A hard licence lock hides owned modeless windows before draining.
@@ -474,6 +478,7 @@ class CaseDialog(QDialog):
             self.kad_controller.cancel()
             self._kad_timer.stop()
         self._kad_fetch_state = None
+        self._remote_fetch_state = None
         super().hideEvent(event)
 
     def _kad_find(self):
@@ -566,7 +571,10 @@ class CaseDialog(QDialog):
             return self._kad_find()
         self._kad_numeric_intent = None
         self._kad_fetch_state = None
-        if KA.is_kad_input(url):
+        self._remote_fetch_state = None
+        from . import license as LIC
+        is_kad = KA.is_kad_input(url)
+        if is_kad:
             if not self._kad_allowed() or not self.isVisible():
                 self.hint.setText("Загрузка КАД сейчас недоступна.")
                 return
@@ -579,23 +587,35 @@ class CaseDialog(QDialog):
             self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд. "
                               "Для ВС РФ и КС РФ можно указать точный номер.")
             return
+        if not is_kad and LIC.COMMERCIAL_BUILD:
+            if not self._kad_allowed() or not self.isVisible():
+                self.hint.setText("Загрузка карточки сейчас недоступна.")
+                return
+            self._remote_fetch_state = self._kad_form()
         from .gas import port_of
         port = port_of(self.db)
         # Recheck at dispatch; the worker independently admits its paid operation.
-        if KA.is_kad_input(url) and (not self._kad_allowed() or not self.isVisible()
-                                    or self._kad_fetch_state != self._kad_form()):
+        if is_kad and (not self._kad_allowed() or not self.isVisible()
+                       or self._kad_fetch_state != self._kad_form()):
             self._kad_fetch_state = None
             self.hint.setText("Загрузка КАД сейчас недоступна.")
+            return
+        if not is_kad and LIC.COMMERCIAL_BUILD and (not self._kad_allowed() or not self.isVisible()
+                                                    or self._remote_fetch_state != self._kad_form()):
+            self._remote_fetch_state = None
+            self.hint.setText("Загрузка карточки сейчас недоступна.")
             return
         self.fetch_btn.setEnabled(False)
         self.hint.setText("Загружаю карточку дела с сайта суда…")
         self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip(), port)
 
-    def _fetched(self, card, err):
+    def _fetched(self, card, err, prefilled=False):
         self.fetch_btn.setEnabled(True)
         from . import kad, kad_autofill as KA
         pending = getattr(self, "_kad_fetch_state", None)
         self._kad_fetch_state = None
+        remote_pending = getattr(self, "_remote_fetch_state", None)
+        self._remote_fetch_state = None
         if isinstance(card, kad.ArbCard):
             if not pending or pending != self._kad_form() or not self._kad_allowed() or not self.isVisible():
                 self.hint.setText("Результат КАД устарел или доступ отозван.")
@@ -607,9 +627,38 @@ class CaseDialog(QDialog):
         if card is None:
             self.hint.setText(f"Не удалось загрузить с сайта: {err} Поля можно заполнить вручную.")
             return
+        from . import license as LIC
+        if not LIC.COMMERCIAL_BUILD:
+            return self._apply_remote_fields(card)
+        request_form = self._kad_form()
+        if (not self._kad_allowed() or
+                (not prefilled and (not remote_pending or remote_pending != request_form or not self.isVisible()))):
+            self.hint.setText("Результат загрузки устарел или доступ отозван.")
+            return
+        # Resolve the known court read-only, before admitting any form/catalogue
+        # mutation. A verified high-court prefill is intentionally applied before show.
+        import sqlite3
+        try:
+            known_court = self.db.court_by_host(urlparse(card.url).netloc)
+            with LIC.paid_operation(self.db):
+                if request_form != self._kad_form() or (not prefilled and not self.isVisible()):
+                    self.hint.setText("Результат загрузки устарел или доступ отозван.")
+                    return
+                self._remote_autofilled = True
+                self._apply_remote_fields(card, lookup_done=True, known_court=known_court)
+        except (LIC.LicenseDenied, sqlite3.Error):
+            self.hint.setText("Результат загрузки устарел или доступ отозван.")
+
+    def _apply_remote_fields(self, card, *, lookup_done=False, known_court=None):
         from .monitor import HEARING_RE
         self.url.setText(card.url)
-        if not self._set_court_by_host(card.url):
+        if lookup_done:
+            matched = bool(known_court)
+            if matched:
+                self.court.setCurrentIndex(self.court.findData(known_court["id"]))
+        else:
+            matched = self._set_court_by_host(card.url)
+        if not matched:
             court = self.db.ensure_court(card.url, card)
             if court:
                 self.court.addItem(court["name"], court["id"])
@@ -859,7 +908,8 @@ class CaseDialog(QDialog):
         if verified is not None:
             # Карточка уже загружена и подтверждена в отдельном диалоге; повторно сеть не вызываем.
             self._verified_highcourt = (p["court_id"], verified.number, verified.url)
-            self._fetched(verified, "")
+            self._remote_prefilled_from_search = True
+            self._fetched(verified, "", prefilled=True)
         elif p.get("url"):
             from . import kad_autofill as KA
             if KA.is_kad_input(p["url"]):
@@ -873,7 +923,16 @@ class CaseDialog(QDialog):
                 else:
                     self.fetch()
             else:
-                self.fetch()
+                self._remote_prefilled_from_search = True
+                from . import license as LIC
+                if LIC.COMMERCIAL_BUILD and not self.isVisible():
+                    self._remote_prefill_state = self._kad_form()
+                else:
+                    self.fetch()
+        else:
+            # This constructor prefill is supplied by the search-result callback;
+            # a manual/local case is constructed without prefill.
+            self._remote_prefilled_from_search = True
 
     def _load(self, c):
         self.category.setCurrentText(c["category"] or CATEGORIES[0])
@@ -935,21 +994,25 @@ class CaseDialog(QDialog):
         from contextlib import nullcontext
         from . import license as LIC
         import sqlite3
-        # A normal local edit or manually entered case is not a paid KAD operation.
+        # A normal local edit or manually entered case is not a paid remote operation.
         remote_kad = LIC.COMMERCIAL_BUILD and bool(getattr(self, "_kad_autofill_url", "")
                                                   or getattr(self, "_kad_expected_number", None)
                                                   or getattr(self, "_kad_prefilled_from_search", False))
+        remote_paid = remote_kad or (LIC.COMMERCIAL_BUILD and bool(
+            getattr(self, "_remote_autofilled", False) or getattr(self, "_remote_prefilled_from_search", False)))
+        denied_message = ("Сохранение результата КАД недоступно: проверьте лицензию." if remote_kad else
+                          "Сохранение загруженной карточки недоступно: проверьте лицензию.")
         def admission():
-            return LIC.paid_operation(self.db) if remote_kad else nullcontext()
-        if remote_kad and not self._kad_allowed():
-            self.hint.setText("Сохранение результата КАД недоступно: проверьте лицензию.")
+            return LIC.paid_operation(self.db) if remote_paid else nullcontext()
+        if remote_paid and not self._kad_allowed():
+            self.hint.setText(denied_message)
             return
         try:
             self._accept_fields(admission)
         except (LIC.LicenseDenied, sqlite3.Error):
-            if not remote_kad:
+            if not remote_paid:
                 raise
-            self.hint.setText("Сохранение результата КАД недоступно: проверьте лицензию.")
+            self.hint.setText(denied_message)
 
     def _accept_fields(self, admission):
         url = self.url.text().strip()
