@@ -128,30 +128,37 @@ class Session:
 
     def _get(self, url, encoding, exact=False) -> str:
         import requests
+        batch_check = getattr(self, "_batch_request_check", None)
+
+        def request_check():
+            checkpoint()
+            if batch_check:
+                batch_check()
+
         host = urlparse(url).netloc
-        checkpoint()
+        request_check()
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:
             time.sleep(wait)
         options = {"allow_redirects": False} if exact else {}
-        if monitor_guard.get() is not None and not exact:
+        if (batch_check or monitor_guard.get() is not None) and not exact:
             def before_redirect(response, **kwargs):
                 if response.is_redirect:
                     try:
-                        checkpoint()
+                        request_check()
                     except Exception:
                         response.close()
                         raise
             options["hooks"] = {"response": before_redirect}
         for attempt in range(3):
-            checkpoint()
+            request_check()
             try:
                 r = self.s.get(url, timeout=TIMEOUT, **options)
             except requests.RequestException as e:
                 raise SudrfError(f"Сайт {host} не отвечает: {e}")
             finally:
                 self._last[host] = time.time()
-            checkpoint()
+            request_check()
             if r.status_code not in (429, 503) or attempt == 2:
                 break
             # сайт ограничил частоту обращений («слишком много запросов») — пауза и повтор
