@@ -74,6 +74,11 @@ def test_owner_enrollment_display_only(tmp_path, mail, availability, enabled):
                             headers={"X-Court-Registration":"enabled"}).get_data(as_text=True)
             assert '<meta name="court-registration" content="%s">' % ("enabled" if enabled else "disabled") in html
             assert ('id="register" disabled' in html) is (not enabled)
+            assert ('id="registration-hint"' in html) is enabled
+            assert ('aria-describedby="registration-hint"' in html) is enabled
+            assert ("Введите только электронную почту".lower() in html.lower()) is enabled
+            assert ("дождитесь сообщения на этой странице" in html) is enabled
+            assert ("Пароль зададите по ссылке из письма." in html) is enabled
             assert ('id="reset" disabled' in html) is (not mail)
             assert ("Регистрация доступна только по приглашению." in html) is enabled
             assert ("Регистрация новых пользователей пока недоступна." in html) is (not enabled)
@@ -85,6 +90,7 @@ def test_owner_enrollment_display_only(tmp_path, mail, availability, enabled):
             closed=client.get("/account",base_url=ORIGIN).get_data(as_text=True)
             assert '<meta name="court-registration" content="disabled">' in closed
             assert 'id="register" disabled' in closed
+            assert 'id="registration-hint"' not in closed
             assert "private-fixture-detail" not in closed
         finally:
             app.config["STORE"].close_current()

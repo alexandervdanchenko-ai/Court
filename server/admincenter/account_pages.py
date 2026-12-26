@@ -98,8 +98,9 @@ _CABINET = """<!doctype html>
 <label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" maxlength="128" required>
 <button type="submit" id="enter">Войти</button>
 </form>
-<div class="actions"><button type="button" class="secondary" id="register"{% if stage_read_only and not stage_registration %} disabled{% endif %}>Регистрация</button>
-<button type="button" class="secondary" id="reset"{% if stage_read_only and not stage_mail %} disabled{% endif %}>Забыли пароль?</button></div></section>
+<div class="actions"><button type="button" class="secondary" id="register"{% if stage_read_only and not stage_registration %} disabled{% else %} aria-describedby="registration-hint"{% endif %}>Регистрация</button>
+<button type="button" class="secondary" id="reset"{% if stage_read_only and not stage_mail %} disabled{% endif %}>Забыли пароль?</button></div>{% if not stage_read_only or stage_registration %}
+<p id="registration-hint">Для регистрации введите только электронную почту, нажмите «Регистрация» и дождитесь сообщения на этой странице. Пароль зададите по ссылке из письма.</p>{% endif %}</section>
 {% endif %}
 <noscript>Для личного кабинета необходим JavaScript.</noscript>
 </main><script src="/static/account_cabinet.js" defer></script></body></html>"""
