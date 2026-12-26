@@ -9,6 +9,7 @@ _TEMPLATE = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CourtMonitor | Поддержка</title>
 {% if csrf %}<meta name="court-staff-csrf" content="{{ csrf }}">{% endif %}
+{% if read_only %}<meta name="court-staff-stage" content="read-only">{% endif %}
 <link rel="stylesheet" href="/static/account.css"><link rel="stylesheet" href="/static/staff.css"></head>
 <body class="staff-view"><main class="staff-shell {% if not csrf %}staff-login{% endif %}">
 <header class="staff-header"><div class="staff-brand"><div class="brand">CourtMonitor</div><h1>{% if csrf and owner %}Панель управления{% else %}Панель поддержки{% endif %}</h1></div>
@@ -59,13 +60,13 @@ _TEMPLATE = """<!doctype html>
 <section class="card staff-detail" id="staff-detail-panel" aria-labelledby="detail-title"><p class="eyebrow">Детали</p><h2 id="detail-title">Карточка пользователя</h2>
 <p id="placeholder" class="staff-empty">Выберите пользователя в реестре, чтобы увидеть подписку, платежи и обращения.</p>
 <div id="detail" hidden><h3 id="selected-email"></h3><dl id="license"></dl>
-<div id="owner-tools" hidden><h3>Управление лицензией</h3><label for="reason">Основание</label>
+{% if not read_only %}<div id="owner-tools" hidden><h3>Управление лицензией</h3><label for="reason">Основание</label>
 <select id="reason"><option value="courtesy_extension">Компенсационное продление</option>
 <option value="manual_payment_verified">Ручная проверка оплаты</option><option value="pilot_extension">Пилот</option>
 <option value="technical_issue">Технический сбой</option><option value="security_review">Проверка безопасности</option>
 <option value="nonpayment">Неоплата</option><option value="owner_decision">Решение владельца</option></select>
 <label for="days">Количество дней (1-365)</label><input id="days" type="number" min="1" max="365" value="30">
-<div class="actions"><button id="extend" type="button">Продлить</button><button id="block" class="secondary" type="button">Изменить статус</button></div></div>
+<div class="actions"><button id="extend" type="button">Продлить</button><button id="block" class="secondary" type="button">Изменить статус</button></div></div>{% endif %}
 <h3>Устройства и доступ</h3>
 <div class="staff-device-grid" aria-label="Типы устройств">
   <section class="staff-device-card" aria-labelledby="device-desktop-title">
@@ -95,11 +96,13 @@ _TEMPLATE = """<!doctype html>
 <button type="button" id="next-payments" class="secondary" disabled>Следующая страница</button>
 </section>
 {% endif %}
-<section class="card staff-section" id="support-panel" aria-labelledby="support-title"><p class="eyebrow">Поддержка</p><h2 id="support-title">Импорт отчёта из письма</h2>
+<section class="card staff-section" id="support-panel" aria-labelledby="support-title"><p class="eyebrow">Поддержка</p>
+{% if read_only %}<h2 id="support-title">Просмотр обращений</h2><p>Панель работает только для просмотра. Импорт отчётов и изменение их статуса пока недоступны.</p>
+{% else %}<h2 id="support-title">Импорт отчёта из письма</h2>
 <p>Выберите только JSON, который пользователь сформировал в CourtMonitor. Аккаунт определяется сервером по одноразовому номеру, не по адресу отправителя. Не загружайте письма целиком, документы или журналы.</p>
 <form id="mail-import"><label for="mail-file">JSON-отчёт</label><input id="mail-file" type="file" accept=".json,application/json" required>
 <button type="submit">Проверить и импортировать</button></form>
-<p id="mail-result" role="status" aria-live="polite"></p></section>
+<p id="mail-result" role="status" aria-live="polite"></p>{% endif %}</section>
 <section class="card staff-section" id="audit-panel" hidden><p class="eyebrow">Контроль доступа</p><h2>Журнал действий владельца и поддержки</h2><ul id="audit"></ul>
 <button id="refresh-audit" class="secondary" type="button">Обновить журнал</button></section>
 </div></div>
@@ -153,7 +156,8 @@ def register_staff_pages(app):
                     except (ValueError, PermissionError):
                         status=400
         response=make_response(render_template_string(_TEMPLATE,csrf=csrf,owner=owner,
-                                                       summary=summary,summary_error=status==400),status)
+                                                       summary=summary,summary_error=status==400,
+                                                       read_only=app.config.get("COURTMON_STAFF_STAGE")=="read-only"),status)
         response.headers.update({
             "Cache-Control":"no-store","Referrer-Policy":"no-referrer",
             "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",

@@ -10,9 +10,11 @@ CORE = frozenset(("health", "pubkey", "account_login", "browser_login",
 # Mail availability authorizes reset only; registration remains closed.
 MAIL = frozenset(("account_reset", "account_reset_complete", "reset_page"))
 OWNER_REGISTRATION = frozenset(("account_register", "account_verify", "verify_page"))
-STAFF = frozenset(("staff_login", "staff_logout", "staff_me", "staff_accounts",
-    "staff_payments", "staff_account", "staff_import_email",
-    "staff_report", "staff_license", "staff_audit", "staff_page"))
+# This commercial stage is read-only for business records. Authentication
+# itself may create/revoke a staff session; existing origin/MFA/role checks stay.
+STAFF_READ = frozenset(("staff_me", "staff_accounts", "staff_payments",
+    "staff_account", "staff_audit", "staff_page"))
+STAFF_SESSION = frozenset(("staff_login", "staff_logout"))
 
 def _owner_enrollment_pending(service):
     """Read-only availability; Accounts still authenticates the exact pending email."""
@@ -52,16 +54,20 @@ def restrict_account_stage(app, *, mail, staff, owner_enrollment_key=None):
     app.config["COURTMON_ACCOUNT_STAGE"] = "read-only"
     app.config["COURTMON_ACCOUNT_STAGE_MAIL"] = mail is True
     app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"] = enrollment_available
+    app.config["COURTMON_STAFF_STAGE"] = "read-only" if staff is True else "disabled"
     # Compare endpoint and method; no authority added to existing handlers.
     @app.before_request
     def commercial_stage_gate():
         endpoint = request.endpoint
-        allowed = (endpoint in CORE or (mail and endpoint in MAIL) or (staff and endpoint in STAFF)
+        allowed = (endpoint in CORE or (mail and endpoint in MAIL)
                    or (endpoint in OWNER_REGISTRATION and enrollment_available()))
+        if staff is True:
+            allowed = allowed or (endpoint in STAFF_READ and request.method in ("GET","HEAD")) or (
+                endpoint in STAFF_SESSION and request.method == "POST")
         if endpoint == "static":
             name = (request.view_args or {}).get("filename")
             allowed = name in ("account.css", "account_cabinet.js") or (mail and name == "account_challenge.js") or (
-                staff and name in ("staff.css", "staff.js"))
+                staff is True and request.method in ("GET","HEAD") and name in ("staff.css", "staff.js"))
         if not allowed:
             return jsonify({"error": "Функция недоступна на данном этапе."}), 404, {"Cache-Control":"no-store"}
     return app
