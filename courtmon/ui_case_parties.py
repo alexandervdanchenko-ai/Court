@@ -33,7 +33,9 @@ class PartiesWindow(QDialog):
                       "в личном кабинете mos-gorsud.ru и в ГАС «Правосудие». Опубликованные сведения отдельно; "
                       "доверителя всегда выбирает пользователь.")
         head.setWordWrap(True)
-        head.setProperty("boundedInfo", True)
+        head.setToolTip(head.text())
+        head.setAccessibleDescription(head.text())
+        head.setText(f"<b>Дело № {escape(num)}</b> · {escape((self.c['court_name'] or '') if self.c else '')}")
 
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self._select)
@@ -45,7 +47,6 @@ class PartiesWindow(QDialog):
         self.local_status = QLabel("")
         self.local_status.setTextFormat(Qt.PlainText)
         self.local_status.setWordWrap(True)
-        self.local_status.setProperty("boundedInfo", True)
         self._rows = []
         b_add = QPushButton("Добавить ▾")
         menu = QMenu(b_add)
@@ -60,6 +61,9 @@ class PartiesWindow(QDialog):
         ll.addLayout(filters); ll.addWidget(self.list, 1); ll.addWidget(self.local_status); ll.addLayout(lb)
         self.site = SiteParticipantsWidget()
         left = QTabWidget(); left.addTab(local, "Локальные реквизиты"); left.addTab(self.site, "Сведения суда")
+        self._participants_tabs = left
+        left.tabBar().setExpanding(False)
+        left.tabBar().setElideMode(Qt.ElideNone)
         self.role_filter.currentIndexChanged.connect(self._filter_changed)
         self.search.textChanged.connect(self._filter_changed)
 
@@ -74,13 +78,22 @@ class PartiesWindow(QDialog):
         self.form.addRow("Процессуальное положение:", self.role)
         self.form.addRow("Вид лица:", self.kind)
         self.form.addRow("", self.client)
+        compact_labels = {"passport_issued": "Паспорт: выдача и код",
+                          "driver_license": "Вод. удостоверение: серия и №",
+                          "vehicle_cert": "СТС: серия и номер"}
         for key, label, _kinds in P.FIELDS:
             e = QLineEdit()
             if key == "birth_date":
                 e.setPlaceholderText("ДД.ММ.ГГГГ")
             e.textEdited.connect(self._changed)
             self.edits[key] = e
-            self.form.addRow(label + ":", e)
+            self.form.addRow(compact_labels.get(key, label) + ":", e)
+            if key in compact_labels:
+                field_label = self.form.labelForField(e)
+                field_label.setToolTip(label)
+                field_label.setAccessibleDescription(label)
+                e.setToolTip(label)
+                e.setAccessibleName(label)
         self.role.currentTextChanged.connect(self._changed)
         self.kind.currentIndexChanged.connect(self._kind_changed)
         self.client.toggled.connect(self._client_changed)
@@ -88,9 +101,24 @@ class PartiesWindow(QDialog):
         self.check = QLabel(); self.check.setWordWrap(True); self.check.setTextFormat(Qt.RichText)
         self.check.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(scroll, 3); rl.addWidget(self.check, 1)
+        check_scroll = QScrollArea(); check_scroll.setWidgetResizable(True); check_scroll.setWidget(self.check)
+        check_scroll.setFrameShape(QScrollArea.NoFrame)
+        check_scroll.setMinimumHeight(60); check_scroll.setMaximumHeight(140)
+        self.check.setProperty("_courtInfoBounded", True)
+        self.check.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._validation_scroll = check_scroll
+        self._form_scroll = scroll
+        rl.addWidget(scroll, 3); rl.addWidget(check_scroll, 1)
 
-        split = QSplitter(Qt.Horizontal); split.addWidget(left); split.addWidget(right); split.setSizes([300, 700])
+        self._parts_left, self._parts_right = left, right
+        self._parts_split = QSplitter(Qt.Horizontal)
+        self._parts_split.addWidget(left); self._parts_split.addWidget(right)
+        self._parts_split.setSizes([450, 650])
+        self._compact_tabs = QTabWidget(); self._compact_tabs.hide()
+        self._compact_tabs.tabBar().setExpanding(False)
+        self._compact_tabs.tabBar().setElideMode(Qt.ElideNone)
+        self._compact_mode = False
+        self._pane_index = 0
 
         b_save = QPushButton("Сохранить"); b_save.clicked.connect(self.save)
         b_copy = QPushButton("Копировать для формы"); b_copy.clicked.connect(self.copy_one)
@@ -103,15 +131,43 @@ class PartiesWindow(QDialog):
             bl.addWidget(b)
         bl.addStretch(); bl.addWidget(b_close)
         lay = QVBoxLayout(self)
-        lay.addWidget(head); lay.addWidget(split, 1); lay.addLayout(bl)
+        lay.addWidget(head); lay.addWidget(self._parts_split, 1); lay.addWidget(self._compact_tabs, 1); lay.addLayout(bl)
         from .ui_common import wrap_rows, fit_to_screen
         wrap_rows(self, min_width=300)
         fit_to_screen(self, 1100, 720)
+        self._update_parties_layout()
         self._loading = False
         self.reload()
         if self.list.count() == 0 and self.c is not None and (self.c["parties"] or "").strip():
             if P.import_from_case(self.db, self.c):
                 self.reload()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_compact_tabs"):
+            self._update_parties_layout()
+
+    def _update_parties_layout(self):
+        compact = self.width() < 1040 or self.height() < 550
+        if compact == self._compact_mode:
+            return
+        self._compact_mode = compact
+        if compact:
+            self._parts_split.hide()
+            self._compact_tabs.addTab(self._parts_left, "Участники")
+            self._compact_tabs.addTab(self._parts_right, "Реквизиты и проверка")
+            self._compact_tabs.setCurrentIndex(self._pane_index)
+            self._compact_tabs.show()
+        else:
+            self._pane_index = self._compact_tabs.currentIndex()
+            while self._compact_tabs.count():
+                self._compact_tabs.removeTab(0)
+            self._compact_tabs.hide()
+            self._parts_split.addWidget(self._parts_left)
+            self._parts_split.addWidget(self._parts_right)
+            self._parts_split.setSizes([450, 650])
+            self._parts_split.show()
+            self._parts_left.show(); self._parts_right.show()
 
     # ---------- список ----------
     def reload(self, select=None):
