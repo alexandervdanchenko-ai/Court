@@ -1,5 +1,6 @@
 """Вкладка «Настройки»: Telegram-бот, расписание, уведомления, автозапуск."""
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -134,7 +135,12 @@ class SettingsTab(QWidget):
         # --- Windows: поведение окна и оформление (вкладка «Внешний вид») ---
         g3 = QGroupBox("Windows"); v3 = QVBoxLayout(g3)
         self.to_tray = QCheckBox("При закрытии окна сворачивать в трей (программа продолжает работать)"); self.to_tray.setChecked(setting(db, "close_to_tray") == "1")
-        self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)"); self.autostart.setChecked(autostart_enabled())
+        self.autostart = QCheckBox("Запускать вместе с Windows (свёрнутой в трей)")
+        if sys.platform == "win32":
+            self.autostart.setChecked(autostart_enabled())
+        else:
+            self.autostart.setText("Автозапуск недоступен на этой платформе")
+            self.autostart.setEnabled(False)
         for w in (self.to_tray, self.autostart):
             v3.addWidget(w)
         th = QHBoxLayout()
@@ -320,8 +326,12 @@ class SettingsTab(QWidget):
         b_sync_off = QPushButton("Отключить"); b_sync_off.clicked.connect(self.sync_disable)
         b_phone = QPushButton("Подключить iPhone…"); b_phone.clicked.connect(self.sync_phone)
         b_ipa = QPushButton("Установить на iPhone…"); b_ipa.clicked.connect(self.install_iphone)
-        b_ipa.setToolTip("Скачать свежую сборку приложения «Мониторинг дел» и установить её на iPhone по кабелю "
-                         "через xtool (без Mac и Sideloadly). Повторять раз в 7 дней.")
+        if sys.platform == "win32":
+            b_ipa.setToolTip("Скачать свежую сборку приложения «Мониторинг дел» и установить её на iPhone по кабелю "
+                             "через xtool (без Mac и Sideloadly). Повторять раз в 7 дней.")
+        else:
+            b_ipa.setEnabled(False)
+            b_ipa.setToolTip("Установщик через WSL/xtool доступен только в Windows.")
         sb.addWidget(self.b_sync_on); sb.addWidget(b_sync_now); sb.addWidget(b_sync_off); sb.addWidget(b_phone)
         sb.addWidget(b_ipa); sb.addStretch()
         f11.addRow("", sb)
@@ -670,6 +680,10 @@ class SettingsTab(QWidget):
         fk.addRow("Флешка:", self.kplus_state)
         kb3 = QHBoxLayout()
         b_kp = QPushButton("Проверить КонсультантПлюс на флешке"); b_kp.clicked.connect(self.kplus_test)
+        if sys.platform != "win32":
+            self.kplus_dir.setEnabled(False)
+            b_kp.setEnabled(False)
+            b_kp.setToolTip("Локальная версия КонсультантПлюс поддерживается только в Windows.")
         kb3.addWidget(b_kp); kb3.addStretch()
         fk.addRow("", kb3)
         fk.addRow("", QLabel("КонсультантПлюс на флешке работает без интернета: программа сама вводит запрос в окно "
@@ -1082,6 +1096,9 @@ class SettingsTab(QWidget):
 
     def install_iphone(self):
         """Установка приложения для iPhone через xtool: свежая сборка из выпусков ios-buildN и установщик."""
+        if sys.platform != "win32":
+            QMessageBox.information(self, "Приложение для iPhone", "Установщик через WSL/xtool доступен только в Windows.")
+            return
         from .ui_iphone import install_on_iphone
         token = self.gh_token.text().strip() if hasattr(self, "gh_token") else ""
         install_on_iphone(self, token or self.db.get_setting("gh_token", ""))
@@ -1393,8 +1410,14 @@ class SettingsTab(QWidget):
             self.browser_info.setText("")
             return
         p = browser.find(k)
+        if sys.platform == "darwin" and not p and k == "ego":
+            p = browser.find("chrome")
+            if p:
+                self.browser_info.setText(f"ego lite не найден — будет использован Google Chrome: {p}")
+                return
+        platform = "macOS" if sys.platform == "darwin" else "Windows"
         self.browser_info.setText(f"Найден: {p}" if p else
-                                  f"{browser.CHOICES[k]} на компьютере не найден — ссылки будут открываться браузером Windows по умолчанию.")
+                                  f"{browser.CHOICES[k]} на компьютере не найден — ссылки будут открываться браузером {platform} по умолчанию.")
 
     def _engine_info(self):
         from . import ego
@@ -1422,7 +1445,13 @@ class SettingsTab(QWidget):
 
     def browse_browser(self):
         from PySide6.QtWidgets import QFileDialog
-        f, _ = QFileDialog.getOpenFileName(self, "Браузер", "", "Программы (*.exe)")
+        if sys.platform == "darwin":
+            # Explicit custom path: select the file inside Contents/MacOS,
+            # not the .app directory. Use a file dialog that can browse bundles.
+            f, _ = QFileDialog.getOpenFileName(self, "Исполняемый файл браузера", "", "Все файлы (*)",
+                                               options=QFileDialog.DontUseNativeDialog)
+        else:
+            f, _ = QFileDialog.getOpenFileName(self, "Браузер", "", "Программы (*.exe)")
         if f:
             self.browser_path.setText(f)
             self.browser.setCurrentIndex(self.browser.findData("custom"))
@@ -1452,6 +1481,9 @@ class SettingsTab(QWidget):
         from . import consultant as CONS
         d = CONS.settings(self.db).proto_dir
         self.cons_proto.setText(f"{CONS.proto_state(d)}\nПапка: {d}")
+        if sys.platform != "win32":
+            self.kplus_state.setText("Локальная версия КонсультантПлюс доступна только в Windows.")
+            return
         try:
             from . import kplus_local as KL
             st = KL.status(self.db)
@@ -1463,6 +1495,8 @@ class SettingsTab(QWidget):
             self.kplus_state.setText(f"не определено: {ex}")
 
     def kplus_test(self):
+        if sys.platform != "win32":
+            return
         import time
         from PySide6.QtWidgets import QApplication
         from . import consultant as CONS
@@ -1793,10 +1827,11 @@ class SettingsTab(QWidget):
         from .bot_views import set_notify_pref
         for kind, (cb, combo) in getattr(self, "notify_rows", {}).items():
             set_notify_pref(self.db, kind, cb.isChecked(), combo.currentData() or "instant")
-        try:
-            set_autostart(self.autostart.isChecked())
-        except OSError as ex:
-            QMessageBox.warning(self, "Автозапуск", f"Не удалось изменить автозапуск: {ex}")
+        if sys.platform == "win32":
+            try:
+                set_autostart(self.autostart.isChecked())
+            except OSError as ex:
+                QMessageBox.warning(self, "Автозапуск", f"Не удалось изменить автозапуск: {ex}")
         from . import theme as _theme
         if self.theme.currentData() != _theme.current():
             win = self.window()
