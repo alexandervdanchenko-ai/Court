@@ -2,7 +2,7 @@ import CourtCore
 import SwiftUI
 import UIKit
 
-// The light palette is the desktop CourtMonitor "burgundy" theme.
+// Light palette: owner-approved CourtMonitor concept 02 (neutral canvas, plum accent).
 // Dark values are separate semantic colours, not an inverted screenshot.
 enum CourtDesign {
     static func rgb(_ value: UInt32) -> UIColor {
@@ -14,16 +14,18 @@ enum CourtDesign {
         Color(uiColor: UIColor { traits in CourtDesign.rgb(traits.userInterfaceStyle == .dark ? dark : light) })
     }
 
-    static let graphite = Color(uiColor: rgb(0x39404B))
-    static let burgundy = adaptive(0x910029, 0xF5A5B9)
-    static let brandRule = Color(uiColor: rgb(0x910029))
-    static let canvas = adaptive(0xECF4F7, 0x181D24)
+    static let graphite = Color(uiColor: rgb(0x43434A))
+    // Compatibility name for existing views; the light semantic accent is plum.
+    static let burgundy = adaptive(0x5B3980, 0xF5A5B9)
+    static let brandRule = adaptive(0x5B3980, 0xF5A5B9)
+    static let canvas = adaptive(0xF5F5F7, 0x181D24)
     static let surface = adaptive(0xFFFFFF, 0x252B34)
-    static let raised = adaptive(0xF5F9FB, 0x303743)
-    static let line = adaptive(0xCBD6DC, 0x48515E)
-    static let text = adaptive(0x2A3039, 0xF4F6F8)
-    static let muted = adaptive(0x5E6774, 0xC0C9D4)
-    static let selected = adaptive(0xD6E2E8, 0x3D4856)
+    static let header = adaptive(0xFFFFFF, 0x39404B)
+    static let raised = adaptive(0xF4F4F6, 0x303743)
+    static let line = adaptive(0xE4E4E8, 0x48515E)
+    static let text = adaptive(0x1E1E20, 0xF4F6F8)
+    static let muted = adaptive(0x606169, 0xC0C9D4)
+    static let selected = adaptive(0xEEE9F4, 0x3D4856)
 
     static var moscowCalendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -61,21 +63,21 @@ struct CourtBrandHeader: View {
                 Text("CourtMonitor").fontWeight(.semibold)
             }
             .font(.footnote)
-            .foregroundStyle(Color.white.opacity(0.9))
+            .foregroundStyle(CourtDesign.muted)
             Text(title)
                 .font(.title2.weight(.bold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(CourtDesign.text)
                 .accessibilityAddTraits(.isHeader)
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.subheadline)
-                    .foregroundStyle(Color.white.opacity(0.88))
+                    .foregroundStyle(CourtDesign.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CourtDesign.graphite)
+        .background(CourtDesign.header)
         .overlay(alignment: .bottom) {
             Rectangle().fill(CourtDesign.brandRule).frame(height: 3)
         }
