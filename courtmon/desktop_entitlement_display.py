@@ -11,6 +11,7 @@ import threading
 import time
 
 _UNKNOWN = "Уточнить в веб-кабинете"
+COMPLIMENTARY_LABEL = "Бессрочный доступ владельца"
 _MAX_AGE = 300
 _lock = threading.Lock()
 _record = None
@@ -63,7 +64,7 @@ def remember(token, install_id, state, projection, payload, now, monotonic=None)
         if not isinstance(projection, dict) or set(projection) != _KEYS:
             return
         phase = projection["phase"]
-        if not isinstance(phase, str) or phase not in ("trial", "paid", "inactive"):
+        if not isinstance(phase, str) or phase not in ("trial", "paid", "inactive", "complimentary"):
             return
         observed = _dt(projection["observed_at"])
         trial = _optional(projection["trial_until"])
@@ -73,15 +74,23 @@ def remember(token, install_id, state, projection, payload, now, monotonic=None)
         fingerprint = None
         deadline = observed + timedelta(seconds=_MAX_AGE)
         if state == "active":
-            if (phase not in ("trial", "paid") or not isinstance(payload, dict)
+            if (phase not in ("trial", "paid", "complimentary") or not isinstance(payload, dict)
                     or payload.get("session_tag") != identity[0] or payload.get("install_id") != identity[1]
-                    or _signed_dt(payload, "issued_at") != observed
-                    or effective != _signed_dt(payload, "paid_until")
-                    or effective <= observed
+                    or _signed_dt(payload, "issued_at") != observed):
+                return
+            paid = _signed_dt(payload, "paid_until")
+            lease = _signed_dt(payload, "lease_until")
+            if phase == "complimentary":
+                # Subscription has no billing end. This observation is still
+                # bound to the finite, already verified operational permit.
+                if (effective is not None or trial is None or observed < trial - timedelta(days=7)
+                        or paid != lease or not observed < paid <= observed + timedelta(hours=72)):
+                    return
+            elif (effective != paid or effective <= observed
                     or (phase == "trial" and (trial is None or effective > trial))):
                 return
             fingerprint = _fingerprint(payload)
-            deadline = min(deadline, effective, _signed_dt(payload, "lease_until"))
+            deadline = min(deadline, paid, lease)
         elif state != "subscription_inactive" or phase != "inactive" or payload is not None:
             return
         tick = time.monotonic() if monotonic is None else monotonic
@@ -116,6 +125,8 @@ def current(token, install_id, blocked, reason, payload, now, monotonic=None):
             label = "Пробный, до " + effective.strftime("%d.%m.%Y %H:%M UTC")
         elif phase == "paid":
             label = "Оплаченный период"
+        elif phase == "complimentary":
+            label = COMPLIMENTARY_LABEL
         else:
             label = "Неактивен"
         valid_ms = int(min(_MAX_AGE - age, (deadline - now).total_seconds()) * 1000)

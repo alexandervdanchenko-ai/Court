@@ -192,6 +192,7 @@ class CabinetOverview(QWidget):
         facts.setRowWrapPolicy(QFormLayout.WrapLongRows)
         facts.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.facts = {}
+        self._facts_layout = facts
         for key, title in (
             ("email", "Почта профиля"),
             ("paid", "Доступ до"),
@@ -232,6 +233,10 @@ class CabinetOverview(QWidget):
         self.state.style().unpolish(self.state)
         self.state.style().polish(self.state)
         self.state.update()
+        for key in ("paid", "term", "price"):
+            field = self.facts[key]
+            self._facts_layout.labelForField(field).setVisible(not snapshot.complimentary)
+            field.setVisible(not snapshot.complimentary)
         for key, value in {
             "email": snapshot.email or "Не указана",
             "paid": snapshot.paid or "Нет подтверждённых данных",

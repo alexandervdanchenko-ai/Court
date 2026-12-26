@@ -4,6 +4,7 @@ import re
 from urllib.parse import urlsplit
 
 from . import license as LIC
+from .desktop_entitlement_display import COMPLIMENTARY_LABEL
 
 
 def trusted_cabinet_url(configured_origin):
@@ -63,18 +64,30 @@ class CabinetSnapshot:
     phase: str = "Уточнить в веб-кабинете"
     phase_ttl_ms: int = 0
 
+    @property
+    def complimentary(self):
+        return not self.blocked and self.phase_ttl_ms > 0 and self.phase == COMPLIMENTARY_LABEL
+
     def text(self):
         email, state, paid, lease = self.email, self.state, self.paid, self.lease
         lines = [
             "Почта локального профиля (последний вход): " + (email or "Не указана"),
             "Состояние: " + state,
-            "Срок доступа по подписанному разрешению: " + (paid or "Нет подтверждённых данных"),
+        ]
+        if not self.complimentary:
+            lines.append("Срок доступа по подписанному разрешению: " + (paid or "Нет подтверждённых данных"))
+        lines.extend([
             "Офлайн-разрешение до: " + (lease or "Нет подтверждённых данных"),
             "Период доступа (последняя проверка): " + self.phase,
+        ])
+        if self.complimentary:
+            lines.append("Для актуального состояния нажмите «Проверить оплату и лицензию».")
+            return "\n".join(lines)
+        lines.extend([
             "Базовый тариф: 30 дней, количество дел не ограничено. Актуальная цена — в личном кабинете.",
             ("7 дней бесплатно после регистрации. По желанию можно оплатить сразу: после подтверждения начинается оплаченный период 30 дней вместо остатка пробного. Подробные персональные условия — только в веб-кабинете. "
              "Для актуального состояния нажмите «Проверить оплату и лицензию»."),
-        ]
+        ])
         return "\n".join(lines)
 
 
