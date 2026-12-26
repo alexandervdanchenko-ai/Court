@@ -140,7 +140,7 @@ class NativeCabinetLayout(unittest.TestCase):
         self.addCleanup(other.close)
         self.assertEqual(other.styleSheet(), "")
         self.assertEqual(self.app.styleSheet(), before)
-        self.assertIn("#5B3980", panel.styleSheet())
+        self.assertIn("#910029", panel.styleSheet())
         with patch.object(LIC, "COMMERCIAL_BUILD", False), \
                 patch.object(LIC, "status_text", return_value="Личная лицензия"), \
                 patch.object(LIC, "block_details", return_value={"lock_mode":"soft"}), \

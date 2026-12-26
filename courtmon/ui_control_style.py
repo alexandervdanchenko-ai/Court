@@ -141,3 +141,53 @@ FLUENT_LIGHT = dict(
     },
     extra=FLUENT_LIGHT_QSS,
 )
+
+
+# CourtMonitor website color identity (landing/web/styles.css, 578fa8ac).
+# Keep the desktop's established compact control geometry; a visual brand is
+# not a reason to enlarge form fields or replace an explicitly selected theme.
+SITE_TOKENS = {
+    "canvas": "#F7FAFB", "white": "#FFFFFF", "graphite": "#39404B",
+    "ink": "#26313B", "muted": "#526371", "accent": "#910029",
+    "accent_deep": "#710020", "line": "#CBD9DF", "soft": "#ECF4F7",
+    "court": "#E2EDF2", "task": "#F4E3E8",
+}
+SITE_FONT_FAMILIES = ("Inter", "Segoe UI", "Noto Sans", "Arial")
+
+
+def site_font_family():
+    """Choose the first locally available site font with Cyrillic coverage."""
+    from PySide6.QtGui import QFontDatabase
+    families = set(QFontDatabase.families())
+    for name in SITE_FONT_FAMILIES:
+        if (name in families and
+                QFontDatabase.WritingSystem.Cyrillic in QFontDatabase.writingSystems(name)):
+            return name
+    # Qt uses its platform fallback if the preferred platform family is absent.
+    return "Segoe UI"
+
+
+# The neutral input border is darker than the website's decorative divider
+# for a visible 3:1 control boundary. Keep explicit warning/error colors and
+# filled primary versus outlined destructive controls for separate semantics.
+SITE_LIGHT = dict(
+    FLUENT_LIGHT,
+    title="CourtMonitor (светлая)",
+    font='"Inter", "Segoe UI", "Noto Sans", "Arial", sans-serif',
+    pal=dict(
+        FLUENT_LIGHT["pal"],
+        accent=SITE_TOKENS["accent"], accentHover=SITE_TOKENS["accent_deep"],
+        accentPress=SITE_TOKENS["accent_deep"], accentText=SITE_TOKENS["accent"],
+        accentTint=SITE_TOKENS["task"], onAccent=SITE_TOKENS["white"],
+        canvas=SITE_TOKENS["canvas"], surface=SITE_TOKENS["white"],
+        raised=SITE_TOKENS["soft"], pane=SITE_TOKENS["soft"],
+        paneHover=SITE_TOKENS["court"], text=SITE_TOKENS["ink"],
+        text2=SITE_TOKENS["graphite"], muted=SITE_TOKENS["muted"],
+        line=SITE_TOKENS["line"], line2=SITE_TOKENS["line"],
+        inputBorder="#778691", focus=SITE_TOKENS["accent"],
+        icon=SITE_TOKENS["graphite"], sel=SITE_TOKENS["task"],
+        selText=SITE_TOKENS["ink"], gold=SITE_TOKENS["accent"],
+        onGold=SITE_TOKENS["white"], tooltipBg=SITE_TOKENS["ink"],
+        tooltipText=SITE_TOKENS["white"],
+    ),
+)

@@ -18,7 +18,7 @@ class ThemeStartupTests(unittest.TestCase):
     def test_fresh_commercial(self):
         db = Settings()
         initialize_startup_theme(db, commercial_profile=True, new_profile=True)
-        self.assertEqual(db.values["theme"], "fluent_light")
+        self.assertEqual(db.values["theme"], "courtmonitor_light")
         self.assertEqual(db.values["theme_burgundy_switched"], "1")
 
     def test_native_sqlite_fresh_and_existing_profile(self):
@@ -31,7 +31,7 @@ class ThemeStartupTests(unittest.TestCase):
             db = Database(path)
             try:
                 initialize_startup_theme(db, commercial_profile=True, new_profile=fresh)
-                self.assertEqual(db.get_setting("theme", ""), "fluent_light")
+                self.assertEqual(db.get_setting("theme", ""), "courtmonitor_light")
                 db.set_setting("theme", "navy")
             finally:
                 db.conn.close()
@@ -50,7 +50,7 @@ class ThemeStartupTests(unittest.TestCase):
         self.assertNotIn("theme", db.values)
 
     def test_explicit_old_or_imported_choice_preserved(self):
-        for theme in ("brand", "navy", "burgundy", "standard", "fluent_light"):
+        for theme in ("brand", "navy", "burgundy", "standard", "fluent_light", "courtmonitor_light"):
             for fresh in (False, True):
                 with self.subTest(theme=theme, fresh=fresh):
                     db = Settings(theme=theme)

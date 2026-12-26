@@ -1,23 +1,24 @@
 """Light, scoped layout helpers for the commercial personal cabinet.
 
-Fluent 2-inspired control rhythm and hierarchy; never changes global theme.
+CourtMonitor website palette with existing compact control rhythm; never changes global theme.
 Only layout/rendering. The existing licence authority supplies every state.
 """
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QFormLayout, QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .ui_common import FlowLayout
 
 
 def cabinet_font():
-    families = set(QFontDatabase.families())
-    for name in ("Golos Text", "Inter", "Segoe UI"):
-        if (name in families and
-                QFontDatabase.WritingSystem.Cyrillic in QFontDatabase.writingSystems(name)):
-            return name
-    # Windows provides Segoe UI; Qt uses the OS fallback elsewhere.
-    return "Segoe UI"
+    # The scoped pane uses the same bundled fonts as the website theme even
+    # when the user has selected an unrelated global theme.
+    from . import theme
+    from .ui_control_style import SITE_LIGHT, site_font_family
+    try:
+        theme._load_fonts(SITE_LIGHT["fonts"])
+    except Exception:
+        pass
+    return site_font_family()
 
 
 def apply_cabinet_style(root, name):
@@ -27,47 +28,47 @@ def apply_cabinet_style(root, name):
     scope = "QWidget#" + name
     font = cabinet_font()
     root.setStyleSheet(f"""
-        {scope} {{ background: #F6F7FA; color: #252A34; font-family: "{font}"; font-size: 10pt; }}
-        {scope} QLabel, {scope} QCheckBox {{ color: #252A34; background: transparent; font-family: "{font}"; font-size: 10pt; }}
-        {scope} QFrame[cabinetSection="true"] {{ background: #FFFFFF; border: 1px solid #D7D9E1; border-radius: 6px; }}
+        {scope} {{ background: #F7FAFB; color: #26313B; font-family: "{font}"; font-size: 10pt; }}
+        {scope} QLabel, {scope} QCheckBox {{ color: #26313B; background: transparent; font-family: "{font}"; font-size: 10pt; }}
+        {scope} QFrame[cabinetSection="true"] {{ background: #FFFFFF; border: 1px solid #CBD9DF; border-radius: 6px; }}
         {scope} QLabel[cabinetTitle="true"] {{ font-size: 12pt; font-weight: 600; }}
-        {scope} QLabel[cabinetHint="true"] {{ color: #535967; font-size: 9pt; }}
+        {scope} QLabel[cabinetHint="true"] {{ color: #526371; font-size: 9pt; }}
         {scope} QLabel[cabinetStatus="true"] {{
-            font-weight: 600; color: #5B3980; background: #F6F7FA; padding: 6px 8px; border-radius: 4px;
+            font-weight: 600; color: #910029; background: #F7FAFB; padding: 6px 8px; border-radius: 4px;
         }}
         {scope} QLabel[cabinetStatus="true"][cabinetAttention="true"] {{
             color: #7A4900; background: #FFF3D6;
         }}
         {scope} QLineEdit, {scope} QComboBox {{
-            background: #FFFFFF; color: #252A34; border: 1px solid #89909D; border-radius: 5px;
-            padding: 4px 8px; min-height: 23px; selection-background-color: #5B3980;
+            background: #FFFFFF; color: #26313B; border: 1px solid #778691; border-radius: 5px;
+            padding: 4px 8px; min-height: 23px; selection-background-color: #910029;
             selection-color: #FFFFFF; font-family: "{font}"; font-size: 10pt;
         }}
         {scope} QLineEdit:focus, {scope} QComboBox:focus {{
-            border: 2px solid #5B3980; padding: 3px 7px;
+            border: 2px solid #910029; padding: 3px 7px;
         }}
         {scope} QLineEdit:read-only, {scope} QComboBox:disabled {{
-            background: #F6F7FA; color: #535967; border-color: #D7D9E1;
+            background: #F7FAFB; color: #526371; border-color: #CBD9DF;
         }}
         {scope} QComboBox::drop-down {{ border: none; width: 22px; subcontrol-position: top right; }}
         {scope} QComboBox QAbstractItemView {{
-            background: #FFFFFF; color: #252A34; selection-background-color: #5B3980;
+            background: #FFFFFF; color: #26313B; selection-background-color: #910029;
             selection-color: #FFFFFF;
         }}
         {scope} QPushButton {{
-            background: #FFFFFF; color: #252A34; border: 1px solid #89909D; border-radius: 5px;
+            background: #FFFFFF; color: #26313B; border: 1px solid #778691; border-radius: 5px;
             padding: 5px 10px; min-height: 24px; font-family: "{font}"; font-size: 10pt; font-weight: 500;
         }}
-        {scope} QPushButton:hover {{ background: #F6F7FA; border-color: #5B3980; }}
-        {scope} QPushButton:pressed {{ background: #E8E9EF; }}
-        {scope} QPushButton:checked {{ background: #F6F7FA; border-color: #5B3980; }}
-        {scope} QPushButton:focus {{ border: 2px solid #5B3980; padding: 4px 9px; }}
-        {scope} QPushButton[cabinetPrimary="true"] {{ background: #5B3980; color: #FFFFFF; border-color: #5B3980; }}
-        {scope} QPushButton[cabinetPrimary="true"]:hover {{ background: #69478E; }}
-        {scope} QPushButton[cabinetPrimary="true"]:pressed {{ background: #4B2D6D; }}
-        {scope} QPushButton[cabinetPrimary="true"]:focus {{ border-color: #252A34; }}
+        {scope} QPushButton:hover {{ background: #F7FAFB; border-color: #910029; }}
+        {scope} QPushButton:pressed {{ background: #E2EDF2; }}
+        {scope} QPushButton:checked {{ background: #F7FAFB; border-color: #910029; }}
+        {scope} QPushButton:focus {{ border: 2px solid #910029; padding: 4px 9px; }}
+        {scope} QPushButton[cabinetPrimary="true"] {{ background: #910029; color: #FFFFFF; border-color: #910029; }}
+        {scope} QPushButton[cabinetPrimary="true"]:hover {{ background: #710020; }}
+        {scope} QPushButton[cabinetPrimary="true"]:pressed {{ background: #710020; }}
+        {scope} QPushButton[cabinetPrimary="true"]:focus {{ border-color: #FFFFFF; }}
         {scope} QPushButton:disabled {{
-            color: #535967; background: #F6F7FA; border-color: #D7D9E1;
+            color: #526371; background: #F7FAFB; border-color: #CBD9DF;
         }}
     """)
 
