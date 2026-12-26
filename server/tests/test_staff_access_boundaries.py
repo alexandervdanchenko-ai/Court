@@ -30,7 +30,7 @@ def test_all_sensitive_reads_reject_retained_revoked_cookie(tmp_path,reason):
         assert response.headers["Cache-Control"]=="no-store"
     assert "recent-payments-panel" in c.get("/staff",base_url=BASE).text
     if reason=="logout":
-        assert c.post("/api/staff/logout",base_url=BASE,headers={"X-Court-Staff-CSRF":csrf_for(raw)}).status_code==200
+        assert c.post("/api/staff/logout",base_url=BASE,headers={"Origin":BASE,"X-Court-Staff-CSRF":csrf_for(raw)}).status_code==200
     elif reason=="password":
         staff.reset_staff_password(OWNER,PASSWORD+"-new")
     elif reason=="mfa":
@@ -72,7 +72,7 @@ def test_report_write_rechecks_session_after_admission(tmp_path,monkeypatch,reas
         return original(*args,**kwargs)
     monkeypatch.setattr(staff,"change_report",interposed)
     response=c.post("/api/staff/reports/"+rid+"/status",base_url=BASE,
-                    headers={"X-Court-Staff-CSRF":csrf_for(raw)},json={"status":"resolved"})
+                    headers={"Origin":BASE,"X-Court-Staff-CSRF":csrf_for(raw)},json={"status":"resolved"})
     assert response.status_code==403
     assert staff.db.execute("SELECT status FROM support_reports WHERE id=?",(rid,)).fetchone()[0]==snapshot
     assert staff.db.execute("SELECT COUNT(*) FROM staff_audit").fetchone()[0]==count

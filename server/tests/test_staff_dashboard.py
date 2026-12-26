@@ -37,7 +37,7 @@ def csrf(c):
 
 
 def post(c,path,body):
-    return c.post(path,base_url=BASE,json=body,headers={"X-Court-Staff-CSRF":csrf(c)})
+    return c.post(path,base_url=BASE,json=body,headers={"Origin":BASE,"X-Court-Staff-CSRF":csrf(c)})
 
 
 def setup(tmp_path):
