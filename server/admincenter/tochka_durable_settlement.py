@@ -243,11 +243,19 @@ class DurableSettlement:
             raise ValueError("Canonical binding mismatch")
         return m,o,v
 
+    def _reject_bridge_create(self):
+        # A bridge fixture has a separate durable dispatch authority. Never
+        # infer noncreation from the mock provider registry on that fixture.
+        if self.c.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='durable_create_attempt'").fetchone():
+            raise ValueError("Bridge fixture requires durable create authority")
+
     def ensure_operation(self, token, oid, *, fault=None):
         # Create is a mocked independent commit keyed by immutable business_ref.
         # A retry looks up the prior operation before creating, even after expiry.
         with self._tx():
             m,o,v=self._bound(token,oid)
+            self._reject_bridge_create()
             p=self.c.execute("SELECT * FROM durable_mock_create WHERE business_ref=?",(oid,)).fetchone()
             if p is None:
                 self.st.require_trial_payment_available(m["firm_id"], datetime.fromtimestamp(self.ac.now(), timezone.utc).replace(tzinfo=None))
@@ -274,6 +282,7 @@ class DurableSettlement:
         """Release only an expired order for which fixture create never committed."""
         with self._tx():
             m,o,v=self._bound(token,oid)
+            self._reject_bridge_create()
             if (self.ac.now()<m["expires_at"] or m["operation_id"] or o["provider_payment_id"]
                 or o["provider_status"] not in (None,"expired")
                 or self.c.execute("SELECT 1 FROM durable_mock_create WHERE business_ref=?",(oid,)).fetchone()):
