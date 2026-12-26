@@ -81,3 +81,47 @@ def test_trial_label_respects_shorter_effective_signed_deadline():
     D.remember(TOKEN,INSTALL,"active",v,p,NOW,10)
     text,ttl=D.current(TOKEN,INSTALL,False,"",p,NOW,10)
     assert text=="Пробный, до 03.01.2027 12:00 UTC" and ttl==300000
+
+
+def complimentary_fixture():
+    p,v=fixture("paid")
+    end=NOW+timedelta(hours=72)
+    p.update(paid_until=signed_dt(end),lease_until=signed_dt(end))
+    v.update(phase="complimentary",effective_until=None)
+    return p,v
+
+
+def test_complimentary_is_fresh_display_only():
+    p,v=complimentary_fixture()
+    D.remember(TOKEN,INSTALL,"active",v,p,NOW,10)
+    assert D.current(TOKEN,INSTALL,False,"",p,NOW,10)==(D.COMPLIMENTARY_LABEL,300000)
+    for args in [
+        ("b"*43,INSTALL,False,"",p,NOW,10),
+        (TOKEN,"fixture-install-b",False,"",p,NOW,10),
+        (TOKEN,INSTALL,False,"",{**p,"nonce":"other"},NOW,10),
+        (TOKEN,INSTALL,True,"expired",p,NOW,10),
+        (TOKEN,INSTALL,False,"",p,NOW,310),
+        (TOKEN,INSTALL,False,"",p,NOW+timedelta(minutes=5),10),
+    ]:
+        assert D.current(*args)==(D._UNKNOWN,0)
+    D.discard(TOKEN,INSTALL)
+    assert D.current(TOKEN,INSTALL,False,"",p,NOW,11)==(D._UNKNOWN,0)
+
+
+@pytest.mark.parametrize("projection_change,payload_change",[
+    ({"effective_until":utc(NOW+timedelta(days=3))},{}),
+    ({"trial_until":None},{}),
+    ({"trial_until":utc(NOW+timedelta(days=8))},{}),
+    ({},{"lease_until":signed_dt(NOW+timedelta(hours=71))}),
+    ({},{"lease_until":signed_dt(NOW+timedelta(hours=73)),
+         "paid_until":signed_dt(NOW+timedelta(hours=73))}),
+    ({},{"lease_until":signed_dt(NOW),"paid_until":signed_dt(NOW)}),
+    ({},{"session_tag":"wrong"}),
+    ({},{"install_id":"wrong"}),
+])
+def test_complimentary_requires_exact_finite_permit(projection_change,payload_change):
+    p,v=complimentary_fixture()
+    p.update(payload_change)
+    v.update(projection_change)
+    D.remember(TOKEN,INSTALL,"active",v,p,NOW,10)
+    assert D.current(TOKEN,INSTALL,False,"",p,NOW,10)==(D._UNKNOWN,0)
