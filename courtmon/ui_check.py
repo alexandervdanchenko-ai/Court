@@ -405,14 +405,24 @@ class SearchDialog(QDialog):
         go = QPushButton("Искать"); go.clicked.connect(self.search)
         high = QPushButton("ВС РФ и КС РФ…"); high.clicked.connect(self.search_highcourts)
         high.setToolTip("Поиск по ФИО заявителя или номеру высшего суда с ручным выбором карточки")
+        from PySide6.QtWidgets import QFormLayout, QSizePolicy
         top = QVBoxLayout()
-        r1 = QHBoxLayout(); r1.addWidget(QLabel("Вид дел:")); r1.addWidget(self.kind, 1)
-        r1.addWidget(QLabel("Искать по:")); r1.addWidget(self.crit, 1)
-        r2 = QHBoxLayout(); r2.addWidget(self.query, 3); r2.addWidget(QLabel("Поступило:"))
+        # A form keeps the value fields expandable at ordinary widths, while
+        # WrapLongRows (prepare_window_content) stacks labels on narrow screens.
+        filters = QFormLayout()
+        filters.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        for combo in (self.kind, self.crit):
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        filters.addRow("Вид дел:", self.kind)
+        filters.addRow("Искать по:", self.crit)
+        filters.addRow("Значение:", self.query)
+        r2 = QHBoxLayout(); r2.addWidget(QLabel("Поступило:"))
         r2.addWidget(self.date_from, 1); r2.addWidget(self.date_to, 1); r2.addWidget(go)
         high_row = QHBoxLayout(); high_row.addWidget(high); high_row.addStretch()
         self.date_from.setPlaceholderText("с ДД.ММ.ГГГГ"); self.date_to.setPlaceholderText("по ДД.ММ.ГГГГ")
-        top.addLayout(r1); top.addLayout(r2); top.addLayout(high_row)
+        top.addLayout(filters); top.addLayout(r2); top.addLayout(high_row)
 
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select",
@@ -445,9 +455,13 @@ class SearchDialog(QDialog):
         scroll.setWidgetResizable(True); scroll.setWidget(body)
         outer.addWidget(scroll, 1)
         lay.addLayout(top)
-        lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
+        intro = QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
                              "Если сайт требует проверочный код, программа покажет его (у кассационных судов кода нет). "
-                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация. Для КАД используйте номер дела."))
+                             "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация. Для КАД используйте номер дела.")
+        intro.setWordWrap(True)
+        intro.setProperty("_courtInfoBounded", True)
+        intro.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        lay.addWidget(intro)
         from PySide6.QtWidgets import QSplitter
         split = QSplitter(Qt.Vertical)
         top_w = QWidget(); tl = QVBoxLayout(top_w); tl.setContentsMargins(0, 0, 0, 0); tl.addLayout(cb); tl.addWidget(self.courts)
@@ -457,6 +471,12 @@ class SearchDialog(QDialog):
         outer.addWidget(add)
         from .ui_common import wrap_rows, fit_to_screen
         wrap_rows(self, min_width=300)
+        # Keep the status readable via its own vertical viewport, without
+        # reserving 112px for an empty message at startup.
+        status_viewport = self.status.parentWidget()
+        status_scroll = status_viewport.parentWidget() if status_viewport else None
+        if isinstance(status_scroll, QScrollArea):
+            status_scroll.setMaximumHeight(48)
         fit_to_screen(self, 1150, 720)
         self.rows = []
 
