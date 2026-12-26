@@ -1571,13 +1571,39 @@ TOOLS = [
              applicant_type=S, last_name=S, first_name=S, middle_name=S, doc_type=S, main=S, attachments=FILES,
              receipt=S, free={"type": "boolean"})), t_prepare_mos_document, False),
 ]
+
+# New opt-in commercial page tools: old personal and legacy tool behavior stays.
+from . import mcp_read_pages as Pages
+_PAGE_CURSOR = {"type":"string","description":"Непрозрачный курсор из предыдущей страницы"}
+_PAGE_LIMIT = {"type":"integer","minimum":1,"maximum":Pages.MAX_PAGE}
+_PAGE_CASE = {"type":"integer","minimum":1}
+def _page_schema(properties, required=()):
+    return {**_s(properties,required),"additionalProperties":False}
+_PAGED_TOOLS = [
+    ("list_cases_page","Весь разрешённый реестр, включая архив. Читайте next_cursor до null.",
+     _page_schema({"cursor":_PAGE_CURSOR,"limit":_PAGE_LIMIT}),Pages.t_list_cases_page,True),
+    ("case_records_page","История выбранного дела по виду записей, без приватных реквизитов и технических журналов. "
+     "Повторяйте запрос с next_cursor до null; ID из list_cases_page.",
+     _page_schema({"case_id":_PAGE_CASE,"kind":{"type":"string","enum":list(Pages.RECORD_KINDS)},
+                   "cursor":_PAGE_CURSOR,"limit":_PAGE_LIMIT},("case_id","kind")),Pages.t_case_records_page,True),
+    ("case_documents_page","Разрешённые локальные документы выбранного дела. Возвращает временные document_id без путей. "
+     "Продолжайте пока next_cursor не null; status=incomplete означает неполный обход.",
+     _page_schema({"case_id":_PAGE_CASE,"cursor":_PAGE_CURSOR,"limit":_PAGE_LIMIT},("case_id",)),Pages.t_case_documents_page,True),
+    ("read_case_document_page","Текст выбранного документа по временному document_id из case_documents_page. "
+     "Для следующей части передайте next_offset; после изменения файла заново получите перечень.",
+     _page_schema({"case_id":_PAGE_CASE,"document_id":{"type":"string"},"offset":{"type":"integer","minimum":0},
+                   "max_chars":{"type":"integer","minimum":1,"maximum":Pages.MAX_TEXT_CHARS}},
+                  ("case_id","document_id")),Pages.t_read_case_document_page,True),
+]
+_PAGED_NAMES = frozenset(t[0] for t in _PAGED_TOOLS)
+TOOLS += _PAGED_TOOLS
 HANDLERS = {name: fn for name, _d, _s2, fn, _ro in TOOLS}
 
 
 def _visible_tools(tools):
     from . import license as LIC
     if not LIC.COMMERCIAL_BUILD:
-        return tools
+        return [t for t in tools if t[0] not in _PAGED_NAMES]
     from .mcp_policy import CATALOG
     return [t for t in tools if t[0] in CATALOG]
 
@@ -1655,7 +1681,10 @@ def handle(msg, db_factory=_db, srv=None):
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": srv.name, "title": srv.title, "version": __version__},
                 "instructions": ("Коммерческий MCP: только разрешённое пользователем чтение. "
-                                 "Изменения, произвольные API-вызовы и заполнение форм недоступны."
+                                 "Изменения, произвольные API-вызовы и заполнение форм недоступны. "
+                                 "Для полного чтения используйте list_cases_page и case_records_page; "
+                                 "для материалов при отдельном разрешении — case_documents_page и read_case_document_page. "
+                                 "Следуйте next_cursor/next_offset, учитывайте status."
                                  if _commercial() else srv.instructions)}}
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
@@ -1666,7 +1695,7 @@ def handle(msg, db_factory=_db, srv=None):
         if method == "tools/call":
             name = params.get("name")
             fn = srv.handlers.get(name) if isinstance(name,str) else None
-            if fn is None:
+            if fn is None or (name in _PAGED_NAMES and not _commercial()):
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message":
                         "неизвестный инструмент" if _commercial() else f"неизвестный инструмент {name}"}}
             try:
@@ -1692,6 +1721,8 @@ def handle(msg, db_factory=_db, srv=None):
                                 return _denied(mid,"Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.")
                             with policy.readonly(db):
                                 result=fn(db,args)
+                                if name in _PAGED_NAMES and (not policy.allowed(db,name,args) or not LIC.background_allowed(db)):
+                                    return _denied(mid,"Доступ MCP не разрешён. Проверьте лицензию и разрешение чтения.")
                         else:
                             result = fn(db, args or {})
                 except LIC.LicenseDenied:

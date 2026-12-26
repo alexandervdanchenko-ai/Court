@@ -8,8 +8,9 @@ from . import license as LIC
 
 SETTING="commercial_mcp_policy"
 METADATA=frozenset(("list_cases","get_case","upcoming","list_changes","writs","hearing_plan","get_sums",
-                    "find_court","list_gas_appeals","list_mos_lk"))
-DOCUMENTS=frozenset(("read_act","case_files","read_file","read_document","document_outline","read_section","case_parties"))
+                    "find_court","list_gas_appeals","list_mos_lk","list_cases_page","case_records_page"))
+DOCUMENTS=frozenset(("read_act","case_files","read_file","read_document","document_outline","read_section","case_parties",
+                     "case_documents_page","read_case_document_page"))
 CONSULTANT=frozenset(("consultant_search","consultant_open","consultant_article","consultant_contents","consultant_status"))
 CATALOG=METADATA|DOCUMENTS|CONSULTANT
 

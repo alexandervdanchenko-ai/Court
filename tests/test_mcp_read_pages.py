@@ -1,0 +1,272 @@
+"""Offline commercial MCP pagination: generated records/files only, no real profile."""
+import io
+import json
+import os
+from pathlib import Path
+from contextlib import contextmanager
+import pytest
+from courtmon import license as LIC, build_config, paths, mcp_policy as P, mcp_server as M, mcp_read_pages as R
+from courtmon.db import Database
+
+def call(db,name,args=None):
+    msg={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args or {}}}
+    result=M.handle(msg,lambda:db)
+    if "error" in result or result["result"]["isError"]:
+        return None,result
+    return json.loads(result["result"]["content"][0]["text"]),result
+
+def page(db,name,args=None):
+    out,raw=call(db,name,args)
+    assert out is not None,raw
+    return out
+
+@pytest.fixture
+def fixture(tmp_path,monkeypatch):
+    home=tmp_path/"app";home.mkdir()
+    folder=home/"Дела"/"fixture";folder.mkdir(parents=True)
+    monkeypatch.setattr(paths,"app_dir",lambda:home)
+    monkeypatch.setattr(paths,"cases_root",lambda:home/"Дела")
+    monkeypatch.setattr(paths,"documents_dir",lambda:tmp_path/"docs")
+    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path/"local"))
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",True)
+    monkeypatch.setattr(build_config,"COMMERCIAL_BUILD",True)
+    token=["fixture-session"]
+    monkeypatch.setattr(LIC,"_secure_account_token",lambda _:token[0])
+    monkeypatch.setattr(LIC,"background_allowed",lambda _:True)
+    @contextmanager
+    def paid(_):yield
+    monkeypatch.setattr(LIC,"paid_operation",paid)
+    monkeypatch.setattr(M,"_log",lambda _:None)
+    monkeypatch.setattr(R,"_CURSORS",R._Store(256))
+    monkeypatch.setattr(R,"_DOCUMENTS",R._Store(4096))
+    db=Database(home/"fixture.db")
+    P.set_policy(db,"documents",False)
+    yield db,folder,token
+    db.conn.close()
+
+def cases(db,n,folder=None):
+    for i in range(n):
+        db.conn.execute("INSERT INTO cases(category,number,client,state,folder,monitored) VALUES (?,?,?,?,?,1)",
+                        ("Civil",f"FIXTURE-{i:04d}","Synthetic","Архив" if i%7==0 else "В производстве",
+                         str(folder) if i==0 and folder else None))
+    db.conn.commit()
+
+def traverse(db,name,key,args):
+    out=[];cursor=None
+    for _ in range(300):
+        request=dict(args)
+        if cursor is not None:request["cursor"]=cursor
+        result=page(db,name,request)
+        assert result["status"]=="ok",result
+        out.extend(result[key])
+        cursor=result["next_cursor"]
+        if cursor is None:return out
+    pytest.fail("Pagination did not terminate")
+
+def test_empty_mixed_registry_and_stable_high_water(fixture):
+    db,_,_=fixture
+    empty=page(db,"list_cases_page")
+    # Seed only our fixture's own registry.
+    assert empty["cases"]==[] and empty["next_cursor"] is None
+    cases(db,207)
+    first=page(db,"list_cases_page",{"limit":100})
+    assert len(first["cases"])==100 and first["next_cursor"]
+    assert any(c["state"]=="Архив" for c in first["cases"])
+    # New rows after high-water never silently enter a continuation.
+    db.conn.execute("INSERT INTO cases(category,number,state) VALUES ('Civil','NEW','Архив')")
+    db.conn.commit()
+    second=page(db,"list_cases_page",{"limit":100,"cursor":first["next_cursor"]})
+    again=page(db,"list_cases_page",{"limit":100,"cursor":first["next_cursor"]})
+    assert second["cases"]==again["cases"]
+    last=page(db,"list_cases_page",{"limit":100,"cursor":second["next_cursor"]})
+    combined=first["cases"]+second["cases"]+last["cases"]
+    assert len(combined)==207 and last["next_cursor"] is None
+    assert [r["case_id"] for r in combined]==sorted({r["case_id"] for r in combined})
+    assert len(traverse(db,"list_cases_page","cases",{"limit":99}))==208
+    # Legacy default preserved (active, capped).
+    legacy=page(db,"list_cases",{"state":"all"})
+    assert len(legacy["cases"])==200 and legacy["total"]==208
+
+def test_case_history_pages_and_redaction(fixture):
+    db,folder,_=fixture;cases(db,2,folder)
+    for i in range(107):
+        db.conn.execute("INSERT INTO events(case_id,event_date,event_time,name,result,fingerprint,removed) VALUES (1,'01.01.2030','10:00','Fixture event','Result',?,?)",
+                        (f"event-{i}",1 if i==106 else 0))
+        db.conn.execute("INSERT INTO changes(case_id,detected_at,kind,description) VALUES (1,'2030-01-01','fixture','PRIVATE-DESCRIPTION')")
+        db.conn.execute("INSERT INTO acts(case_id,name,url,saved_path) VALUES (1,'Fixture Act',?,?)",
+                        (f"https://court.example.invalid/?token=SYNTHETIC-{i}",str(folder/"not-opened.txt")))
+    db.conn.execute("INSERT INTO deadlines(case_id,title,due_date,basis,note) VALUES (1,'Deadline','2030-01-01','PRIVATE-BASIS','PRIVATE-NOTE')")
+    db.conn.execute("INSERT INTO hearing_plan(case_id,kind,text,due,source) VALUES (1,'fixture','PRIVATE-TEXT','2030-01-01','PRIVATE-SOURCE')")
+    db.conn.execute("INSERT INTO arb_acts(case_id,ext_id,name,act_date,saved_path) VALUES (1,'fixture','Arbitration','01.01.2030',?)",(str(folder/"do-not-return.txt"),))
+    db.conn.execute("INSERT INTO gas_appeals(case_id,number,kind,status,history,process_id) VALUES (1,'fixture','appeal','ok','PRIVATE-HISTORY','PRIVATE-ID')")
+    db.conn.execute("INSERT INTO mos_lk(case_id,kind,ext_id,number,status,url,comment) VALUES (1,'doc','fixture','fixture','ok','PRIVATE-URL','PRIVATE-COMMENT')")
+    db.conn.execute("INSERT INTO writs(case_id,kind,requested,issued,note) VALUES (1,'main','2030-01-01','2030-01-02','PRIVATE-WRIT')")
+    from courtmon.bot_views import SERVICE_KINDS
+    if SERVICE_KINDS:
+        db.conn.execute("INSERT INTO changes(case_id,kind,description) VALUES (1,?,'PRIVATE-TECH')",(next(iter(SERVICE_KINDS)),))
+    db.conn.commit()
+    for kind,count in (("events",106),("changes",107),("acts",107),("deadlines",1),("hearing_plan",1),
+                       ("arbitration_acts",1),("gas_appeals",1),("mos_lk",1),("writs",1)):
+        rows=traverse(db,"case_records_page","records",{"case_id":1,"kind":kind,"limit":35})
+        assert len(rows)==count,kind
+        text=json.dumps(rows,ensure_ascii=False)
+        assert "PRIVATE-" not in text and "SYNTHETIC-" not in text and str(folder) not in text
+    legacy=page(db,"get_case",{"case_id":1,"events":100})
+    assert len(legacy["events"])==100
+
+def test_cursor_validation_case_deleted_and_revoke_restart(fixture,monkeypatch):
+    db,_,token=fixture;cases(db,3)
+    for i in range(4):
+        db.conn.execute("INSERT INTO events(case_id,event_date,name,fingerprint) VALUES (1,'01.01.2030','fixture',?)",(str(i),))
+    db.conn.commit()
+    a=page(db,"case_records_page",{"case_id":1,"kind":"events","limit":1})
+    c=a["next_cursor"];assert c
+    for args in ({"case_id":2,"kind":"events","cursor":c},{"case_id":1,"kind":"acts","cursor":c},
+                 {"case_id":1,"kind":"events","cursor":"malformed"}):
+        assert page(db,"case_records_page",args)["status"]=="invalid_cursor"
+    args={"case_id":1,"kind":"events","cursor":c}
+    P.set_policy(db,"off",False);assert call(db,"case_records_page",args)[0] is None
+    P.set_policy(db,"metadata",False);assert page(db,"case_records_page",args)["status"]=="ok"
+    monkeypatch.setattr(LIC,"background_allowed",lambda _:False)
+    assert call(db,"case_records_page",args)[0] is None
+    monkeypatch.setattr(LIC,"background_allowed",lambda _:True)
+    token[0]="changed-fixture-session";P.set_policy(db,"metadata",False)
+    assert page(db,"case_records_page",args)["status"]=="invalid_cursor"
+    fresh=page(db,"case_records_page",{"case_id":1,"kind":"events","limit":1})
+    c=fresh["next_cursor"]
+    monkeypatch.setattr(R,"_CURSORS",R._Store(256))
+    assert page(db,"case_records_page",{"case_id":1,"kind":"events","cursor":c})["status"]=="invalid_cursor"
+    again=page(db,"case_records_page",{"case_id":1,"kind":"events","limit":1})
+    db.conn.execute("DELETE FROM cases WHERE id=1");db.conn.commit()
+    assert page(db,"case_records_page",{"case_id":1,"kind":"events","cursor":again["next_cursor"]})["status"]=="case_unavailable"
+
+def test_expiring_cursor_and_invalid_limit(fixture,monkeypatch):
+    db,_,_=fixture;cases(db,3)
+    clock=[100.]
+    monkeypatch.setattr(R.time,"monotonic",lambda:clock[0])
+    a=page(db,"list_cases_page",{"limit":1});clock[0]+=R.TTL_SECONDS+1
+    assert page(db,"list_cases_page",{"cursor":a["next_cursor"]})["status"]=="invalid_cursor"
+    for bad in (0,-1,101,True,"100"):
+        assert call(db,"list_cases_page",{"limit":bad})[0] is None
+
+def test_case_document_binding_paged_text_and_revocation(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,2,folder)
+    good=folder/"fixture.txt";good.write_text("synthetic-body-"*5000,encoding="utf-8")
+    (folder/"credentials.txt").write_text("PRIVATE-FIXTURE",encoding="utf-8")
+    (folder/"private.pem").write_text("PRIVATE-FIXTURE",encoding="utf-8")
+    (folder/"other.bin").write_bytes(b"fixture")
+    nested=folder/"sub";nested.mkdir();(nested/"nested.md").write_text("nested fictional text",encoding="utf-8")
+    private=folder/".ssh";private.mkdir();(private/"hidden.txt").write_text("PRIVATE-FIXTURE",encoding="utf-8")
+    out=traverse(db,"case_documents_page","documents",{"case_id":1,"limit":1})
+    assert {d["name"] for d in out}=={"fixture.txt","nested.md"}
+    assert str(folder) not in json.dumps(out)
+    ref=next(x["document_id"] for x in out if x["name"]=="fixture.txt")
+    args={"case_id":1,"document_id":ref,"max_chars":1000}
+    first=page(db,"read_case_document_page",args)
+    assert first["next_offset"]==1000 and first["text"]==good.read_text()[:1000]
+    second=page(db,"read_case_document_page",{**args,"offset":1000})
+    assert second["text_sha256"]==first["text_sha256"] and second["text"]==good.read_text()[1000:2000]
+    end=page(db,"read_case_document_page",{**args,"offset":first["total_chars"]-1})
+    assert end["next_offset"] is None and len(end["text"])==1
+    assert page(db,"read_case_document_page",{**args,"case_id":2})["status"]=="document_unavailable"
+    assert call(db,"read_case_document_page",{**args,"path":str(good)})[0] is None
+    P.set_policy(db,"metadata",False);assert call(db,"read_case_document_page",args)[0] is None
+    P.set_policy(db,"documents",False)
+    good.write_text("updated fictional text",encoding="utf-8")
+    assert page(db,"read_case_document_page",args)["status"]=="document_unavailable"
+    monkeypatch.setattr(R,"_DOCUMENTS",R._Store(4096))
+    assert page(db,"read_case_document_page",args)["status"]=="document_unavailable"
+
+def test_document_scan_budget_explicit_partial_and_continuation(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    for n in ("a.pem","b.bin","c.txt","d.txt"):
+        (folder/n).write_text("fixture",encoding="utf-8")
+    monkeypatch.setattr(R,"MAX_EXAMINED",2)
+    first=page(db,"case_documents_page",{"case_id":1})
+    assert first["documents"]==[] and first["next_cursor"] and first["excluded"]==2
+    second=page(db,"case_documents_page",{"case_id":1,"cursor":first["next_cursor"]})
+    assert {x["name"] for x in second["documents"]}=={"c.txt","d.txt"} and second["next_cursor"] is None
+    monkeypatch.setattr(R,"MAX_DIRECTORY_ENTRIES",2)
+    result=page(db,"case_documents_page",{"case_id":1})
+    assert result["status"]=="incomplete" and result["incomplete_reason"]=="directory_entry_limit"
+
+def test_document_handles_expire_missing_and_hardlink(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    p=folder/"one.txt";p.write_text("fictional",encoding="utf-8")
+    ref=page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]
+    args={"case_id":1,"document_id":ref}
+    p.unlink();assert page(db,"read_case_document_page",args)["status"]=="document_unavailable"
+    p.write_text("fictional",encoding="utf-8")
+    try:
+        os.link(p,folder/"another.txt")
+    except OSError:
+        pass
+    else:
+        assert page(db,"case_documents_page",{"case_id":1})["documents"]==[]
+        (folder/"another.txt").unlink()
+    clock=[100.]
+    monkeypatch.setattr(R.time,"monotonic",lambda:clock[0])
+    ref=page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]
+    clock[0]+=R.TTL_SECONDS+1
+    assert page(db,"read_case_document_page",{"case_id":1,"document_id":ref})["status"]=="document_unavailable"
+
+def test_large_document_listing_keyset_without_real_files(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    # 5105 invented directory entries. Real small-file scope tested above;
+    # large fixture verifies iteration/order without disk churn or real files.
+    class Entry:
+        def __init__(self,n):self.name=n
+        def is_dir(self,follow_symlinks=False):return False
+    class Scandir:
+        def __enter__(self):return iter([Entry(f"doc-{i:05d}.txt") for i in reversed(range(5105))])
+        def __exit__(self,*_):pass
+    monkeypatch.setattr(R.os,"scandir",lambda p:Scandir())
+    monkeypatch.setattr(M,"_local_path",lambda p:Path(p))
+    monkeypatch.setattr(M,"_document_roots",lambda *_:[folder])
+    monkeypatch.setattr(M,"_inside_case_folders",lambda *_:True)
+    monkeypatch.setattr(R,"_identity",lambda p:(1,int(p.stem.split("-")[1]),10,1))
+    records=traverse(db,"case_documents_page","documents",{"case_id":1,"limit":100})
+    assert len(records)==5105 and [x["name"] for x in records]==[f"doc-{i:05d}.txt" for i in range(5105)]
+
+def test_real_stdio_discovery_legacy_personal_and_metadata_scope(fixture,monkeypatch):
+    db,_,_=fixture;cases(db,2)
+    P.set_policy(db,"metadata",False)
+    payload=[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}},
+             {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}},
+             {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_cases_page","arguments":{"limit":1}}},
+             {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"case_documents_page","arguments":{"case_id":1}}}]
+    inp=io.BytesIO(("\n".join(json.dumps(x) for x in payload)+"\n").encode())
+    out=io.BytesIO();M.serve(inp,out,db_factory=lambda:db,srv=M.COURT)
+    r=[json.loads(line) for line in out.getvalue().splitlines()]
+    names={x["name"] for x in r[1]["result"]["tools"]}
+    assert {"list_cases_page","case_records_page","case_documents_page","read_case_document_page","list_cases"}<=names
+    assert not r[2]["result"]["isError"] and r[3]["result"]["isError"]
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",False)
+    assert "list_cases_page" not in {x["name"] for x in M.COURT.tools_list()}
+    assert call(db,"list_cases_page")[0] is None
+
+def test_descriptor_mismatch_does_not_read_other_fixture(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    p=folder/"one.txt";p.write_text("fixture original",encoding="utf-8")
+    other=folder.parent/"other.txt";other.write_text("UNRELATED_FIXTURE",encoding="utf-8")
+    ref=page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]
+    real_open=os.open
+    def changed(path,flags,*a,**kw):
+        return real_open(other if Path(path)==p else path,flags,*a,**kw)
+    monkeypatch.setattr(R.os,"open",changed)
+    monkeypatch.setattr(R,"_extract",lambda *_:pytest.fail("Unexpected parser call"))
+    result=page(db,"read_case_document_page",{"case_id":1,"document_id":ref})
+    assert result["status"]=="document_unavailable" and "UNRELATED_FIXTURE" not in repr(result)
+
+def test_recheck_permission_and_file_limits(fixture,monkeypatch):
+    import stat
+    from types import SimpleNamespace
+    db,folder,_=fixture;cases(db,1,folder)
+    attrs=dict(st_mode=stat.S_IFREG,st_dev=1,st_ino=1,st_nlink=1,st_size=41*1024*1024,st_mtime_ns=1)
+    assert R._stat_identity(SimpleNamespace(**attrs)) is None
+    attrs.update(st_size=1,st_ino=0)
+    assert R._stat_identity(SimpleNamespace(**attrs)) is None
+    verdict=iter((True,False))
+    monkeypatch.setattr(P,"allowed",lambda *_:next(verdict))
+    out,raw=call(db,"list_cases_page")
+    assert out is None and "FIXTURE-0000" not in repr(raw)
