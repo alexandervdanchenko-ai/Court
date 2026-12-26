@@ -1,17 +1,15 @@
 """Canonical 30-day settlement transaction rehearsal: FICTIONAL FIXTURE ONLY.
 
-Models separate authenticated bank and fiscal evidence, but neither caller
-object authenticates a real service or proves a real receipt. No provider
-transport, production migration, route, credentials, refund, or actual
-entitlement authority. The hard fixture gate forbids an actual merchant or
-production database; real fiscal semantics and authority require review.
+A bound, independently authenticated financial GET analogue is the sole
+settlement evidence. The immutable accepted create-with-receipt policy and
+reservation remain mandatory; the bank handles issuance and this module
+does not observe or claim a registered receipt. Neither caller object nor
+fixture is real service authentication. No production transport, migration,
+route, credentials, refund or entitlement authority.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import hashlib
-import json
-import re
 import sqlite3
 
 from . import tochka_contract as TC
@@ -19,12 +17,10 @@ from . import tochka_provider_contract as P
 from . import tochka_purchase_reservation as R
 from .versioned_tariff import amount_text
 
-EVIDENCE = "tochka_settlement_rehearsal_evidence"
+EVIDENCE = "tochka_financial_settlement_rehearsal_evidence"
 _FIXTURE_CUSTOMER = "Fict00001"
 _FIXTURE_MERCHANT = "200000000009991"
 _BANK_SOURCE = "fictional-independent-bank-get"
-_FISCAL_SOURCE = "fictional-independent-fiscal-registry"
-_RECEIPT = re.compile(r"fixture-receipt-[A-Za-z0-9_-]{1,100}", re.ASCII)
 
 
 class SettlementError(ValueError):
@@ -41,20 +37,18 @@ CREATE TABLE IF NOT EXISTS {EVIDENCE}(
  payment_id TEXT NOT NULL UNIQUE,
  transaction_id TEXT NOT NULL UNIQUE,
  approval_id TEXT NOT NULL UNIQUE,
- receipt_reference TEXT NOT NULL UNIQUE,
  financial_binding TEXT NOT NULL UNIQUE,
- fiscal_digest TEXT NOT NULL UNIQUE,
  ledger_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
  credited_until TEXT NOT NULL,
  settled_at INTEGER NOT NULL CHECK(typeof(settled_at)='integer' AND settled_at>=0),
- CHECK(length(request_digest)=64 AND length(financial_binding)=64 AND length(fiscal_digest)=64)
+ CHECK(length(request_digest)=64 AND length(financial_binding)=64)
 )""",
-"tochka_settlement_rehearsal_insert": f"""
-CREATE TRIGGER IF NOT EXISTS tochka_settlement_rehearsal_insert BEFORE INSERT ON {EVIDENCE}
+"tochka_financial_settlement_rehearsal_insert": f"""
+CREATE TRIGGER IF NOT EXISTS tochka_financial_settlement_rehearsal_insert BEFORE INSERT ON {EVIDENCE}
 WHEN EXISTS(SELECT 1 FROM {EVIDENCE} WHERE order_id=NEW.order_id
  OR operation_id=NEW.operation_id OR payment_id=NEW.payment_id
  OR transaction_id=NEW.transaction_id OR approval_id=NEW.approval_id
- OR receipt_reference=NEW.receipt_reference OR ledger_id=NEW.ledger_id)
+ OR ledger_id=NEW.ledger_id)
  OR NOT EXISTS(SELECT 1 FROM {R.ATTEMPT} a JOIN payment_orders o ON o.order_id=a.order_id
  JOIN payments p ON p.id=NEW.ledger_id WHERE a.order_id=NEW.order_id
  AND a.request_digest=NEW.request_digest AND a.phase='operation_bound'
@@ -64,11 +58,11 @@ WHEN EXISTS(SELECT 1 FROM {EVIDENCE} WHERE order_id=NEW.order_id
  AND p.provider='tochka' AND p.ext_id=NEW.payment_id AND p.firm_id=o.firm_id
  AND p.amount=o.amount AND p.period_days=30 AND p.new_paid_until=o.credited_until)
 BEGIN SELECT RAISE(ABORT,'invalid fixture settlement'); END""",
-"tochka_settlement_rehearsal_no_update": f"""
-CREATE TRIGGER IF NOT EXISTS tochka_settlement_rehearsal_no_update BEFORE UPDATE ON {EVIDENCE}
+"tochka_financial_settlement_rehearsal_no_update": f"""
+CREATE TRIGGER IF NOT EXISTS tochka_financial_settlement_rehearsal_no_update BEFORE UPDATE ON {EVIDENCE}
 BEGIN SELECT RAISE(ABORT,'immutable fixture settlement'); END""",
-"tochka_settlement_rehearsal_no_delete": f"""
-CREATE TRIGGER IF NOT EXISTS tochka_settlement_rehearsal_no_delete BEFORE DELETE ON {EVIDENCE}
+"tochka_financial_settlement_rehearsal_no_delete": f"""
+CREATE TRIGGER IF NOT EXISTS tochka_financial_settlement_rehearsal_no_delete BEFORE DELETE ON {EVIDENCE}
 BEGIN SELECT RAISE(ABORT,'immutable fixture settlement'); END""",
 }
 
@@ -82,28 +76,10 @@ class FixtureFinancial:
 
 
 @dataclass(frozen=True)
-class FixtureFiscal:
-    """Independent fictional receipt registry analogue, not bank wire schema."""
-    receipt_reference: str
-    payment_binding: str
-    amount_minor: int
-    policy_id: str
-    policy_evidence_digest: str
-    tax_system: str
-    vat_type: str
-    payment_object: str
-    payment_method: str
-    observed_at: int
-    currency: str = "RUB"
-    method: str = "sbp"
-    result: str = "fixture_registered"
-    source: str = _FISCAL_SOURCE
-
-
-@dataclass(frozen=True)
 class FixtureOutcome:
     state: str
     credited_until: str = ""
+    receipt_status: str = "not_observed"
 
 
 def _gate(c, fixture):
@@ -156,13 +132,6 @@ def _stamp(value):
         raise SettlementError("invalid_fixture_payment_time") from None
 
 
-def _fiscal_digest(f):
-    fields=(f.receipt_reference,f.payment_binding,f.amount_minor,f.policy_id,
-            f.policy_evidence_digest,f.tax_system,f.vat_type,f.payment_object,
-            f.payment_method,f.currency,f.method,f.result,f.source)
-    return hashlib.sha256(json.dumps(fields,ensure_ascii=True,separators=(",",":")).encode("ascii")).hexdigest()
-
-
 class SettlementRehearsal:
     """Exercises exact canonical rows in isolated SQLite, not actual settlement."""
     def __init__(self,c,*,fixture=False):
@@ -202,23 +171,7 @@ class SettlementRehearsal:
             raise SettlementError("invalid_fixture_payment_time")
         return b,max(paid,approved)
 
-    def _fiscal(self,b,paid,prepared,f,now):
-        p=prepared.policy
-        if (type(f) is not FixtureFiscal or f.source!=_FISCAL_SOURCE
-                or f.result!="fixture_registered" or not isinstance(f.receipt_reference,str)
-                or not _RECEIPT.fullmatch(f.receipt_reference)
-                or f.receipt_reference in (b.payment_id,b.transaction_id,b.approval_id,b.expected.operation_id)
-                or f.payment_binding!=b.receipt_binding()
-                or type(f.amount_minor) is not int or f.amount_minor!=prepared.order.amount_minor
-                or (f.currency,f.method)!=("RUB","sbp")
-                or (f.policy_id,f.policy_evidence_digest,f.tax_system,f.vat_type,
-                    f.payment_object,f.payment_method)!=(p.policy_id,p.evidence_digest,p.tax_system,p.vat_type,
-                                                        p.payment_object,p.payment_method)
-                or type(f.observed_at) is not int or not paid<=f.observed_at<=now):
-            raise SettlementError("fixture_fiscal_unconfirmed")
-        return _fiscal_digest(f)
-
-    def reconcile_fixture(self, prepared, financial, fiscal, now):
+    def reconcile_fixture(self, prepared, financial, now):
         """One synthetic canonical payment+order+entitlement commit; no refund."""
         moment=_moment(now)
         with self.r._tx():
@@ -226,14 +179,13 @@ class SettlementRehearsal:
             R._assert_schema(self.c,_SCHEMA)
             a,o,attempt=self._bind(prepared)
             b,paid=self._financial(a,attempt,prepared,financial,now)
-            fiscal_hash=self._fiscal(b,paid,prepared,fiscal,now)
             binding=b.receipt_binding()
             prior=self.c.execute(f"SELECT * FROM {EVIDENCE} WHERE order_id=?",(a["order_id"],)).fetchone()
             evid=(a["firm_id"],a["request_digest"],b.expected.operation_id,b.payment_id,
-                  b.transaction_id,b.approval_id,fiscal.receipt_reference,binding,fiscal_hash)
+                  b.transaction_id,b.approval_id,binding)
             if prior is not None:
                 saved=tuple(prior[k] for k in ("firm_id","request_digest","operation_id","payment_id",
-                           "transaction_id","approval_id","receipt_reference","financial_binding","fiscal_digest"))
+                           "transaction_id","approval_id","financial_binding"))
                 ledger=self.c.execute("SELECT * FROM payments WHERE id=?",(prior["ledger_id"],)).fetchone()
                 if (saved!=evid or ledger is None
                         or (ledger["firm_id"],ledger["provider"],ledger["ext_id"],ledger["amount"],ledger["period_days"],
@@ -250,8 +202,8 @@ class SettlementRehearsal:
                                       (a["firm_id"],)).fetchone()):
                 raise SettlementError("fixture_order_not_settleable")
             if self.c.execute(f"""SELECT 1 FROM {EVIDENCE} WHERE operation_id=? OR payment_id=? OR transaction_id=?
-                OR approval_id=? OR receipt_reference=? OR financial_binding=? OR fiscal_digest=?""",
-                (b.expected.operation_id,b.payment_id,b.transaction_id,b.approval_id,fiscal.receipt_reference,binding,fiscal_hash)).fetchone():
+                OR approval_id=? OR financial_binding=?""",
+                (b.expected.operation_id,b.payment_id,b.transaction_id,b.approval_id,binding)).fetchone():
                 raise SettlementError("fixture_evidence_collision")
             if self.c.execute("SELECT 1 FROM payments WHERE provider='tochka' AND ext_id=?",(b.payment_id,)).fetchone():
                 raise SettlementError("fixture_evidence_collision")
@@ -289,7 +241,7 @@ class SettlementRehearsal:
             if changed!=1:
                 raise SettlementError("fixture_firm_changed")
             self.c.execute(f"""INSERT INTO {EVIDENCE}(order_id,firm_id,request_digest,operation_id,
-                payment_id,transaction_id,approval_id,receipt_reference,financial_binding,fiscal_digest,
-                ledger_id,credited_until,settled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                payment_id,transaction_id,approval_id,financial_binding,
+                ledger_id,credited_until,settled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (a["order_id"],*evid,ledger,until,now))
             return FixtureOutcome("settled_fixture",until)
