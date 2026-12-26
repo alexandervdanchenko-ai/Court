@@ -56,8 +56,12 @@ class DeadlineDialog(QDialog):
         f = QFormLayout()
         f.addRow("Дело:", self.case); f.addRow("Срок:", self.title); f.addRow("Начало течения (событие):", self.base)
         f.addRow("Продолжительность:", dur); f.addRow("Истекает:", self.due); f.addRow("Примечание:", self.note)
-        f.addRow("", QLabel("Окончание рассчитывается без учёта нерабочих дней; его можно исправить вручную."))
+        hint = QLabel("Окончание рассчитывается без учёта нерабочих дней; его можно исправить вручную.")
+        hint.setWordWrap(True)
+        f.addRow("", hint)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Сохранить")
+        bb.button(QDialogButtonBox.Cancel).setText("Отмена")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         from PySide6.QtWidgets import QScrollArea, QWidget
         for combo in (self.case, self.title, self.unit):
