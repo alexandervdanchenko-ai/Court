@@ -68,9 +68,22 @@ def test_native_register_confirm_login_shared_trial(environment):
     qt,app,browser,db,mail,clock,calls=environment
     service=app.config["ACCOUNTS"]
     assert LIC.is_blocked(db)
+    assert ACC.fetch_registration_policy() is None
+    assert ACC.request_challenge(EMAIL,"owner_register")[0]  # generic response must not reveal admission
+    assert not mail
+    calls.clear()
+    from registration_policy_fixture import enable, ACCEPTANCE
+    enable(service)
     dlg=EmailChallengeDialog(db,"register",EMAIL)
     try:
-        dlg.send();qt.processEvents()
+        assert not dlg.b_send.isEnabled()
+        dlg.load_policy();qt.processEvents()
+        assert not dlg.policy_checks["offer"].isChecked() and not dlg.policy_checks["consent"].isChecked()
+        dlg.policy_checks["offer"].setChecked(True);dlg.policy_checks["consent"].setChecked(True)
+        dlg.send()
+        for _ in range(6):qt.processEvents()
+        assert not dlg.policy_checks["offer"].isChecked() and not dlg.policy_checks["consent"].isChecked()
+        dlg.policy_checks["offer"].setChecked(True);dlg.policy_checks["consent"].setChecked(True)
         assert len(mail)==1 and mail[0][:2]==(EMAIL,"register")
         assert service.db.execute("select count(*) from personal_accounts").fetchone()[0]==0
         assert LIC.is_blocked(db) and not LIC._secure_account_token(db)
@@ -84,13 +97,17 @@ def test_native_register_confirm_login_shared_trial(environment):
         assert account is not None
         assert account["created_at"]==confirmed
         assert account["trial_until"]==confirmed+7*86400
+        evidence=service.db.execute("SELECT * FROM registration_acceptance").fetchone()
+        assert evidence["account_id"]==account["id"] and evidence["accepted_at"]==confirmed
+        assert evidence["offer_sha256"]==ACCEPTANCE["offer"]["sha256"]
+        assert evidence["consent_sha256"]==ACCEPTANCE["consent"]["sha256"]
         assert not LIC._secure_account_token(db) and LIC.is_blocked(db)
         assert db.conn.execute("select count(*) from license_state").fetchone()[0]==0
         # The same API used by the optional browser cannot replay confirmation
         # or re-register the same email to reset trial.
         before=account["trial_until"]
-        assert browser.post("/api/account/verify",base_url=BASE,json={"token":mail[0][2],"password":PASSWORD}).status_code==400
-        assert browser.post("/api/account/register",base_url=BASE,json={"email":EMAIL}).status_code==202
+        assert browser.post("/api/account/verify",base_url=BASE,json={"token":mail[0][2],"password":PASSWORD,"acceptance":ACCEPTANCE}).status_code==400
+        assert browser.post("/api/account/register",base_url=BASE,json={"email":EMAIL,"acceptance":ACCEPTANCE}).status_code==202
         assert len(mail)==1 and service._account(EMAIL)["trial_until"]==before
         assert service.db.execute("select count(*) from personal_accounts").fetchone()[0]==1
         assert service.db.execute("select count(*) from firms").fetchone()[0]==1
@@ -111,7 +128,8 @@ def test_native_register_confirm_login_shared_trial(environment):
         assert service._account(EMAIL)["trial_until"]==before
         assert service.db.execute("select count(*) from desktop_permits").fetchone()[0]==1
         assert service.db.execute("select count(*) from payments").fetchone()[0]==0
-        assert calls==["/api/account/register","/api/account/verify","/api/account/desktop/login"]
+        assert calls==["/api/account/register","/api/account/register","/api/account/register",
+                       "/api/account/register","/api/account/verify","/api/account/desktop/login"]
         # Existing signed lease is short-lived; verify trial expiry and no reset.
         clock[0]=confirmed+7*86400
         ok,_=LIC.desktop_refresh(db)
@@ -137,7 +155,43 @@ def test_closed_stage_refuses_ordinary_registration(environment,monkeypatch):
         finally:
             sys.path.remove(str(directory))
     assert wrapper.app is app
+    assert ACC.fetch_registration_policy() is None
     assert not ACC.request_challenge(EMAIL,"register")[0]
+    assert not ACC.request_challenge(EMAIL,"owner_register")[0]
     assert not mail
     assert app.config["ACCOUNTS"].db.execute("select count(*) from personal_accounts").fetchone()[0]==0
     assert LIC.is_blocked(db)
+
+def test_native_explicit_owner_invitation_without_invented_acceptance(environment):
+    from admincenter import owner_complimentary as Owner
+    qt,app,browser,db,mail,clock,calls=environment
+    service=app.config["ACCOUNTS"]
+    fingerprint=lambda email:Owner.fingerprint(email,b"fixture-only-secret-no-production-use")
+    service.db.execute("BEGIN IMMEDIATE")
+    Owner.install_schema(service.db)
+    Owner.authorize_locked(service.db,email_fingerprint=fingerprint(EMAIL),
+                           authorization_ref="fixture-approval",now=clock[0])
+    service.db.commit()
+    service.configure_owner_enrollment(fingerprint)
+    assert ACC.fetch_registration_policy() is None
+    dlg=EmailChallengeDialog(db,"register",EMAIL)
+    try:
+        assert not dlg.b_send.isEnabled()
+        dlg.owner_invite.setChecked(True)
+        dlg.send();qt.processEvents()
+        assert len(mail)==1
+        dlg.token.setText(mail[0][2]);dlg.password.setText(PASSWORD);dlg.repeat.setText(PASSWORD)
+        dlg.confirm();qt.processEvents()
+        assert dlg.result()==QDialog.DialogCode.Accepted
+        account=service._account(EMAIL)
+        assert Owner.grant_state(service.db,account["firm_id"])=="active"
+        exists=service.db.execute("SELECT 1 FROM sqlite_master WHERE name='registration_acceptance'").fetchone()
+        if exists:
+            assert service.db.execute("SELECT count(*) FROM registration_acceptance").fetchone()[0]==0
+        assert LIC.is_blocked(db) and not LIC._secure_account_token(db)
+        form=ActivationForm(db)
+        try:
+            form.email.setText(EMAIL);form.key.setText(PASSWORD);form.activate()
+            assert not LIC.is_blocked(db) and bool(LIC._secure_account_token(db))
+        finally:form.close()
+    finally:dlg.close()
