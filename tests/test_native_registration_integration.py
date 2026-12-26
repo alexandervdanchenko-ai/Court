@@ -7,6 +7,7 @@ from courtmon import license as LIC
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"server"))
+sys.path.insert(0,str(ROOT/"server"/"tests"))
 
 
 def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatch):
@@ -38,15 +39,29 @@ def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatc
     email="native-fixture@example.invalid"
     first="synthetic initial password"
     second="synthetic recovery password"
-    assert ACC.request_challenge(email.upper(),"register")[0]
+    # Unconfigured ordinary signup is closed on both sides, before email.
+    assert ACC.fetch_registration_policy() is None
+    assert not ACC.request_challenge(email,"register")[0]
+    assert ACC.request_challenge(email,"owner_register")[0]  # generic response must not reveal admission
+    assert not delivered and service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==0
+    calls.clear()
+    from registration_policy_fixture import enable, ACCEPTANCE
+    enable(service)
+    policy=ACC.fetch_registration_policy()
+    assert policy is not None
+    accepted={"policy":policy,"offer_accepted":True,"consent_accepted":True}
+    assert ACC.request_challenge(email.upper(),"register",**accepted)[0]
     assert delivered[-1][0]==email and delivered[-1][1]=="register"
     confirmation=ACC.parse_confirmation(base+"/account/verify#token="+delivered[-1][2],"register")
     assert confirmation
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==0
-    assert ACC.complete_challenge(confirmation,first,"register")[0]
+    assert ACC.complete_challenge(confirmation,first,"register",**accepted)[0]
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==1
     assert service.db.execute("SELECT COUNT(*) FROM account_sessions").fetchone()[0]==0
-    assert not ACC.complete_challenge(confirmation,first,"register")[0]
+    evidence=service.db.execute("SELECT * FROM registration_acceptance").fetchone()
+    assert evidence["offer_sha256"]==ACCEPTANCE["offer"]["sha256"]
+    assert evidence["consent_sha256"]==ACCEPTANCE["consent"]["sha256"]
+    assert not ACC.complete_challenge(confirmation,first,"register",**accepted)[0]
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==1
 
     # Registration did not log in. Explicit normal desktop login obtains the
@@ -69,5 +84,8 @@ def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatc
                     json={"install_id":iid})
     assert old.status_code==403 and old.get_json()["state"]=="replaced"
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==1
-    assert calls==["/api/account/register","/api/account/verify","/api/account/verify",
+    assert calls==["/api/account/register","/api/account/register",
+                   "/api/account/register","/api/account/verify",
+                   "/api/account/register","/api/account/verify",
                    "/api/account/reset","/api/account/reset/complete"]
+    app.config["STORE"].close_current()
