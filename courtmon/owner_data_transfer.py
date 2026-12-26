@@ -156,6 +156,188 @@ def _authorize(db, owner_email):
         license._evaluate(db)[0] or not license.background_allowed(db)):
         _fail()
 
+# Private local metadata only; not a license and never imported from personal.
+IMPORT_RECEIPT_KEY = "owner_import_receipt_v1"
+
+def _canonical(value):
+    import json
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",",":"), allow_nan=False)
+
+def _asset_inventory(root):
+    root = _local(root, directory=True)
+    records = []; total = 0
+    def walk_error(exc):
+        raise exc
+    for folder, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
+        folder = _local(folder, directory=True)
+        for directory in dirs:
+            _local(folder / directory, directory=True)
+        for name in names:
+            p = _local(folder / name)
+            if p.suffix.lower() not in ASSET_EXTENSIONS:
+                _fail()
+            st = p.lstat()
+            if not 0 < st.st_size <= MAX_ASSET or len(records) >= MAX_FILES:
+                _fail()
+            with p.open("rb") as stream:
+                if _stable(os.fstat(stream.fileno())) != _stable(st):
+                    _fail()
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if _stable(os.fstat(stream.fileno())) != _stable(st):
+                    _fail()
+            if _stable(p.lstat()) != _stable(st):
+                _fail()
+            total += st.st_size
+            if total > MAX_TOTAL:
+                _fail()
+            records.append([p.relative_to(root).as_posix(), st.st_size, digest])
+    records.sort()
+    return len(records), total, hashlib.sha256(_canonical(records).encode("utf-8")).hexdigest()
+
+def _business_digest(conn):
+    # Local-only digest of exactly the imported business columns; never
+    # hash/export settings, session or license rows. Ordered values detect
+    # same-count edits without storing private business text in the receipt.
+    h=hashlib.sha256()
+    for table,columns in COLUMNS.items():
+        h.update((table+"\\n").encode("ascii"))
+        quoted=",".join('"'+c+'"' for c in columns)
+        for row in conn.execute(f'SELECT {quoted} FROM "{table}" ORDER BY {quoted}'):
+            try:
+                raw=_canonical(list(row)).encode("utf-8")
+            except (TypeError,ValueError):
+                _fail()
+            h.update(str(len(raw)).encode("ascii")+b":"+raw)
+    return h.hexdigest()
+
+def _import_receipt(db, stage, receipt_sha256, accept_omissions):
+    import json
+    raw = db.get_setting(IMPORT_RECEIPT_KEY, "")
+    if not isinstance(raw,str) or not raw or len(raw)>10000 or type(receipt_sha256) is not str:
+        _fail()
+    if hashlib.sha256(raw.encode("utf-8")).hexdigest() != receipt_sha256:
+        _fail()
+    try:
+        record = json.loads(raw)
+    except (ValueError,TypeError):
+        _fail()
+    if not isinstance(record,dict) or _canonical(record)!=raw:
+        _fail()
+    owner = db.get_setting("commercial_profile_owner_v1", "")
+    if (record.get("version")!=1 or record.get("stage")!=str(stage)
+            or not owner or record.get("owner")!=owner):
+        _fail()
+    omitted = record.get("omitted")
+    if type(omitted) is not int or omitted<0 or (omitted and accept_omissions is not True):
+        _fail()
+    assets = stage / "owner-import-assets"
+    if db.get_setting("cases_dir","")!=str(assets):
+        _fail()
+    n,total,digest = _asset_inventory(assets)
+    if (record.get("files"),record.get("bytes"),record.get("assets_sha256")) != (n,total,digest):
+        _fail()
+    counts=record.get("counts")
+    if not isinstance(counts,dict) or not set(counts)<=set(COLUMNS):
+        _fail()
+    for table in COLUMNS:
+        if table=="courts": continue
+        expected=counts.get(table,0)
+        if type(expected) is not int or expected<0:
+            _fail()
+        if db.conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]!=expected:
+            _fail()
+    if record.get("business_sha256")!=_business_digest(db.conn):
+        _fail()
+    for table,column in PATHS:
+        for (value,) in db.conn.execute(f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL AND "{column}" <> \'\''):
+            if table=="arb_acts": _fail()
+            path=_local(value,directory=column!="saved_path")
+            _within(path,assets)
+    return record
+
+def _empty_default_home(default):
+    if os.path.lexists(default):
+        default=_local(default,directory=True)
+        if any(default.iterdir()):
+            _fail()
+
+def select_imported_profile(db, staging_home, *, owner_email, receipt_sha256, confirmed=False,
+                            accept_omissions=False):
+    """Exclusive first selection of a verified imported commercial profile.
+
+    Offline controlled operator procedure only: keep all other app/MCP
+    processes stopped until this returns. Never select over a prior pointer,
+    a nonempty default profile, or an environment override. No source paths
+    or credentials are read. Normal launches use the existing home.txt reader.
+    """
+    import tempfile
+    from . import paths, license, product_scope, datamove
+    if confirmed is not True or not product_scope.commercial():
+        _fail()
+    if os.environ.get(product_scope.home_env()):
+        _fail()
+    stage=_local(staging_home,directory=True)
+    if not stage.name.startswith("owner-migration-stage-") or _local(db.path)!=stage/"court_monitor.db":
+        _fail()
+    paths.validate_commercial_home(stage)
+    install=_local(product_scope.local_root(),directory=True)
+    if not product_scope.is_own_root(install):
+        _fail()
+    pointer=Path(datamove.pointer_file())
+    if pointer!=install/"home.txt" or os.path.lexists(pointer):
+        _fail()
+    default=paths.documents_dir()/product_scope.documents_folder()
+    _disjoint(default,stage)
+    _empty_default_home(default)
+    # The existing process enumeration is conservative (both editions).
+    # No claim of global launch atomicity; an operator must keep launches stopped.
+    try:
+        import psutil
+    except ImportError:
+        _fail()
+    if datamove.other_processes():
+        _fail()
+    _authorize(db,owner_email)
+    tmp=None; published=False; success=False
+    try:
+        with license.paid_operation(db):
+            con=db.conn
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                _authorize(db,owner_email)
+                _validate_dormant_triggers(con)
+                if con.execute("SELECT COUNT(*) FROM personal_active_ops").fetchone()[0]!=1:
+                    _fail()
+                _import_receipt(db,stage,receipt_sha256,accept_omissions)
+                if con.execute("PRAGMA foreign_key_check").fetchone():
+                    _fail()
+                _authorize(db,owner_email)
+                if datamove.other_processes() or os.path.lexists(pointer):
+                    _fail()
+                _empty_default_home(default)
+                # Same-directory hardlink publishes fully written bytes with
+                # no overwrite. If unsupported, fail and leave pointer absent.
+                fd,name=tempfile.mkstemp(prefix=".owner-select-",dir=install)
+                tmp=Path(name)
+                with os.fdopen(fd,"wb") as stream:
+                    stream.write(str(stage).encode("utf-8"))
+                    stream.flush();os.fsync(stream.fileno())
+                os.link(tmp,pointer)
+                published=True
+                if paths._pointer_path(pointer,strict=True)!=stage:
+                    _fail()
+            finally:
+                con.rollback()
+        success=True
+        return stage
+    finally:
+        if published and not success and tmp is not None:
+            # Remove only our exact inode if readback failed; never another pointer.
+            if os.path.lexists(pointer) and os.path.samefile(tmp,pointer):
+                pointer.unlink()
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
 def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_files, *, owner_email, confirmed=False):
     """Populate ONLY a fresh, authenticated commercial staging DB, no activation.
 
@@ -298,12 +480,22 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
                     if hashlib.file_digest(stream,'sha256').digest()!=source_digest: _fail()
                 if _stable(source.lstat())!=before: _fail()
                 _authorize(db,owner_email)
+                n,verified_total,asset_digest=_asset_inventory(assets)
+                if (n,verified_total)!=(len(copied),total): _fail()
+                if con.execute("SELECT 1 FROM settings WHERE key=?", (IMPORT_RECEIPT_KEY,)).fetchone():
+                    _fail()
+                receipt=_canonical({"version":1,"stage":str(stage),
+                    "owner":db.get_setting("commercial_profile_owner_v1",""), "source_sha256":source_digest.hex(),
+                    "counts":counts,"files":n,"bytes":total,"assets_sha256":asset_digest,"business_sha256":_business_digest(con),"omitted":omitted})
+                con.execute("INSERT INTO settings(key,value) VALUES(?,?)",(IMPORT_RECEIPT_KEY,receipt))
+                _authorize(db,owner_email)
                 con.commit()
                 committed=True
             except BaseException:
                 con.rollback()
                 raise
-        return {"counts": counts, "copied_files":len(copied), "bytes":total, "omitted_references_or_receipts":omitted}
+        return {"counts": counts, "copied_files":len(copied), "bytes":total, "omitted_references_or_receipts":omitted,
+                "receipt_sha256":hashlib.sha256(receipt.encode("utf-8")).hexdigest()}
     except BaseException:
         if committed:
             # Never remove files referenced by already committed rows.

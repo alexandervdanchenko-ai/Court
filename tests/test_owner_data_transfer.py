@@ -156,6 +156,9 @@ class SignedOwnerTransferTests(unittest.TestCase):
         self.key=Ed25519PrivateKey.generate()
         def replace(m,n,v):
             p=patch.object(m,n,v);p.start();self.addCleanup(p.stop)
+        self._real_pointer_path=paths._pointer_path
+        self._real_pointer_file=datamove.pointer_file
+        self._real_home_env=product_scope.home_env
         replace(lic,"COMMERCIAL_BUILD",True)
         replace(build_config,"COMMERCIAL_BUILD",True)
         replace(lic,"_utcnow",lambda:datetime.fromtimestamp(self.now,timezone.utc).replace(tzinfo=None))
@@ -265,6 +268,138 @@ class SignedOwnerTransferTests(unittest.TestCase):
 
     def test_wrong_owner_denied(self):
         with self.assertRaises(ValueError):self.transfer(owner="other@example.invalid")
+        self.verify_unchanged()
+
+
+    @contextlib.contextmanager
+    def normal_selection(self, *, others=(), override=""):
+        from courtmon import paths,product_scope,datamove
+        install=product_scope.local_root()
+        install.mkdir(exist_ok=True)
+        with patch.object(paths,"_pointer_path",self._real_pointer_path), \
+             patch.object(datamove,"pointer_file",self._real_pointer_file), \
+             patch.object(product_scope,"home_env",self._real_home_env), \
+             patch.object(datamove,"other_processes",return_value=list(others)), \
+             patch.dict(__import__("os").environ,{"COURTMON_COMMERCIAL_HOME":override,"COURTMON_HOME":""}):
+            yield install/"home.txt"
+
+    def select(self,result,**kwargs):
+        return transfer.select_imported_profile(self.dest,self.stage,owner_email=self.email,
+            receipt_sha256=result["receipt_sha256"],confirmed=True,**kwargs)
+
+    def test_select_normal_launch_path(self):
+        result=self.transfer()
+        from courtmon import paths,product_scope
+        with self.normal_selection() as pointer:
+            self.assertEqual(self.select(result),self.stage)
+            self.assertEqual(pointer.read_text(encoding="utf-8"),str(self.stage))
+            self.assertEqual(pointer.stat().st_nlink,1)
+            self.assertEqual(paths.app_dir(),self.stage)
+            self.assertEqual(paths.db_path(),self.stage/"court_monitor.db")
+            self.assertEqual(paths.cases_root(),self.stage/"owner-import-assets")
+            self.assertEqual(product_scope.run_value(),"CourtMonitorCommercial")
+            with self.assertRaises(ValueError):self.select(result)
+        self.verify_unchanged()
+
+    def test_select_conflicting_default_refused(self):
+        from courtmon import paths,product_scope
+        result=self.transfer()
+        with self.normal_selection() as pointer:
+            default=paths.documents_dir()/product_scope.documents_folder()
+            default.mkdir(parents=True)
+            marker=default/"court_monitor.db";marker.write_bytes(b"fixture-existing-profile")
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+            self.assertEqual(marker.read_bytes(),b"fixture-existing-profile")
+        self.verify_unchanged()
+
+    def test_select_existing_pointer_refused(self):
+        result=self.transfer()
+        with self.normal_selection() as pointer:
+            pointer.write_text(str(self.stage),encoding="utf-8")
+            before=pointer.read_bytes()
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertEqual(pointer.read_bytes(),before)
+        self.verify_unchanged()
+
+    def test_select_busy_refused(self):
+        result=self.transfer()
+        with self.normal_selection(others=[(123,"app")]) as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_override_refused(self):
+        result=self.transfer()
+        with self.normal_selection(override=str(self.stage)) as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_tampered_asset_refused(self):
+        result=self.transfer()
+        target=Path(self.dest.conn.execute("SELECT saved_path FROM acts").fetchone()[0])
+        target.write_bytes(b"tampered synthetic file")
+        with self.normal_selection() as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_wrong_receipt_refused(self):
+        result=self.transfer()
+        result["receipt_sha256"]="0"*64
+        with self.normal_selection() as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_expired_refused(self):
+        result=self.transfer()
+        self.now+=4*86400
+        with self.normal_selection() as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_omission_requires_explicit_review(self):
+        self.pdf.with_name(self.pdf.name+".kad-receipt.json").write_text("synthetic")
+        result=self.transfer()
+        self.assertGreater(result["omitted_references_or_receipts"],0)
+        with self.normal_selection() as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+            self.assertEqual(self.select(result,accept_omissions=True),self.stage)
+        self.verify_unchanged()
+
+
+    def test_select_same_count_business_edit_refused(self):
+        result=self.transfer()
+        self.dest.conn.execute("UPDATE cases SET number='other-synthetic'")
+        self.dest.conn.commit()
+        with self.normal_selection() as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_extra_asset_refused(self):
+        result=self.transfer()
+        (self.stage/"owner-import-assets"/"unexpected.pdf").write_bytes(b"synthetic extra")
+        with self.normal_selection() as pointer:
+            with self.assertRaises(ValueError):self.select(result)
+            self.assertFalse(pointer.exists())
+        self.verify_unchanged()
+
+    def test_select_pointer_creation_race_never_overwrites(self):
+        import os
+        result=self.transfer()
+        original=os.link
+        def race(src,dst):
+            Path(dst).write_bytes(b"fixture-other-pointer")
+            return original(src,dst)
+        with self.normal_selection() as pointer, patch.object(transfer.os,"link",side_effect=race):
+            with self.assertRaises(FileExistsError):self.select(result)
+            self.assertEqual(pointer.read_bytes(),b"fixture-other-pointer")
+            self.assertEqual(list(pointer.parent.glob(".owner-select-*")),[])
         self.verify_unchanged()
 
 if __name__=="__main__": unittest.main()
