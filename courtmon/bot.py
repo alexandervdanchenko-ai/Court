@@ -1166,6 +1166,8 @@ def _check_group(ids, cancel=None, checkpoint=None):
     from .kad_captcha import KadManualRequired, KadQueueAdapter, decode_checkpoint
     db = Database(db_path())
     session = sudrf.Session()
+    if session is not None:
+        session.monitor_cancel = cancel
     res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "cancelled": 0, "waiting": [],
            "browser_errors": 0}
     existing = [db.case(cid) for cid in ids]
@@ -1221,6 +1223,10 @@ def _check_group(ids, cancel=None, checkpoint=None):
             res["errors"].append(f"{label}: {ex}")
             _fail(db, res, cid, label, c, str(ex))
         except Exception as ex:  # noqa
+            if isinstance(ex, getattr(monitor, "MonitoringInterrupted", ())):
+                _saved_before_fail(res, ex, label, c, cid)
+                res["cancelled"] += 1
+                continue
             res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
             _saved_before_fail(res, ex, label, c, cid)
             res["errors"].append(f"{label}: непредвиденная ошибка — {ex}")
