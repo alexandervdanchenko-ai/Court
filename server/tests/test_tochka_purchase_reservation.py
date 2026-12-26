@@ -22,6 +22,7 @@ from admincenter.tochka_provider_contract import (
     PreparedCreate, ProviderOrder, FiscalInstructions, AttemptPhase,
 )
 from admincenter import tochka_purchase_reservation as R
+from admincenter import owner_complimentary as Owner
 
 CUSTOMER="Fict00001"
 MERCHANT="200000000009991"
@@ -126,6 +127,181 @@ class ReservationTests(unittest.TestCase):
         c.row_factory=sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON")
         return c
+
+    def _grant(self, firm, aid):
+        row=self.c.execute("SELECT email,created_at FROM personal_accounts WHERE id=?",
+                           (aid,)).fetchone()
+        fp=Owner.fingerprint(row["email"],b"fictional-owner-fixture-key"*2)
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            Owner.install_schema(self.c)
+            Owner.authorize_locked(self.c,email_fingerprint=fp,
+                authorization_ref="fixture-owner",now=row["created_at"])
+            self.assertTrue(Owner.bind_verified_registration_locked(self.c,
+                email_fingerprint=fp,account_id=aid,firm_id=firm,
+                created_at=row["created_at"],now=row["created_at"]))
+            self.c.commit()
+        except BaseException:
+            self.c.rollback()
+            raise
+
+    def _bound_link(self, pr, token, operation="operation-123", now=None):
+        self.r.reserve(pr,token,self.now)
+        claim=self.r.claim(pr,token,self.now)
+        value=self.r.finalize(pr,claim,self.now if now is None else now,
+                              http_status=200,raw=self.created(pr,operation))
+        self.assertEqual(value.phase,AttemptPhase.OPERATION_BOUND)
+        return claim,value
+
+    def test_durable_link_readback_owner_restart_and_expiry(self):
+        pr,token,firm,v=self.seed()
+        self.assertIsNone(self.r.readback_link(pr,token,self.now))
+        claim,attempt=self._bound_link(pr,token)
+        link=self.r.readback_link(pr,token,self.now)
+        self.assertEqual((link.order_id,link.operation_id,link.amount_minor,link.payment_link),
+                         (pr.order.order_id,attempt.operation_id,AMOUNT,ORIGIN+"/order/operation-123"))
+        self.assertNotIn(link.payment_link,repr(link))
+        self.assertFalse(link.can_credit)
+        self.assertEqual(link.receipt_status,"unknown")
+        # Simulate another authenticated browser session for the same owner.
+        new=uuid.uuid4().hex+"x"*11
+        self.c.execute("INSERT INTO account_sessions(token_hash,account_id,kind,expires_at) VALUES(?,?,'web',?)",
+                       (_token(new),v["account_id"],self.now+3600));self.c.commit()
+        c=self.connection()
+        try:
+            reopened=R.PurchaseReservations(c)
+            self.assertEqual(reopened.readback_link(pr,new,self.now+1),link)
+            self.assertIsNone(reopened.readback_link(pr,new,self.now+pr.order.ttl_minutes*60))
+        finally:c.close()
+        self.assertIsNone(self.r.claim(pr,token,self.now))
+        self.assertEqual(self.r.finalize(pr,claim,self.now),attempt)
+        self.no_credit(pr)
+
+    def test_link_does_not_cross_owner_or_inactive_session(self):
+        pr,token,firm,v=self.seed()
+        self._bound_link(pr,token)
+        other,_,_,_=self.new_owner("another")
+        for raw in (other,"invalid"):
+            with self.assertRaisesRegex(R.ReservationError,"active_owner_required"):
+                self.r.readback_link(pr,raw,self.now)
+        for sql,param in [
+            ("UPDATE account_sessions SET kind=? WHERE token_hash=?","desktop"),
+            ("UPDATE account_sessions SET kind='web',revoked_at=? WHERE token_hash=?",self.now),
+            ("UPDATE account_sessions SET revoked_at=NULL,expires_at=? WHERE token_hash=?",self.now),
+        ]:
+            self.c.execute(sql,(param,_token(token)));self.c.commit()
+            with self.assertRaisesRegex(R.ReservationError,"active_owner_required"):
+                self.r.readback_link(pr,token,self.now)
+        self.no_credit(pr)
+
+    def test_complimentary_grant_before_reservation_allocates_nothing(self):
+        pr,token,firm,v=self.seed()
+        self._grant(firm,v["account_id"])
+        with self.assertRaisesRegex(R.ReservationError,"complimentary_access_active"):
+            self.r.reserve(pr,token,self.now)
+        self.assertIsNone(self.row(pr))
+        self.assertEqual(self.c.execute(f"SELECT COUNT(*) FROM {R.LINK}").fetchone()[0],0)
+        self.no_credit(pr)
+
+    def test_link_hidden_when_firm_blocked_or_order_status_changes(self):
+        pr,token,firm,v=self.seed()
+        self._bound_link(pr,token)
+        self.c.execute("UPDATE firms SET status='blocked' WHERE id=?",(firm,));self.c.commit()
+        with self.assertRaisesRegex(R.ReservationError,"active_owner_required"):
+            self.r.readback_link(pr,token,self.now)
+        self.c.execute("UPDATE firms SET status='active' WHERE id=?",(firm,))
+        self.c.execute("UPDATE payment_orders SET provider_status='canceled' WHERE order_id=?",
+                       (pr.order.order_id,));self.c.commit()
+        self.assertIsNone(self.r.readback_link(pr,token,self.now))
+        self.no_credit(pr)
+
+    def test_complimentary_grant_denies_reservation_before_claim(self):
+        pr,token,firm,v=self.seed()
+        self.r.reserve(pr,token,self.now)
+        self._grant(firm,v["account_id"])
+        for method in (self.r.reserve,self.r.claim):
+            with self.assertRaisesRegex(R.ReservationError,"complimentary_access_active"):
+                method(pr,token,self.now)
+        self.assertEqual(self.row(pr)["phase"],"reserved")
+        self.assertIsNone(self.r._attempt(pr.order.order_id)["operation_id"])
+        self.assertEqual(self.c.execute(f"SELECT COUNT(*) FROM {R.LINK}").fetchone()[0],0)
+        self.no_credit(pr)
+
+    def test_complimentary_grant_denies_candidate_readback_no_credit(self):
+        pr,token,firm,v=self.seed()
+        self._bound_link(pr,token)
+        self._grant(firm,v["account_id"])
+        with self.assertRaisesRegex(R.ReservationError,"complimentary_access_active"):
+            self.r.readback_link(pr,token,self.now)
+        self.assertEqual(self.c.execute(f"SELECT COUNT(*) FROM {R.LINK}").fetchone()[0],1)
+        self.no_credit(pr)
+
+    def test_ambiguous_or_legacy_bound_never_reconstructs_link(self):
+        pr,token,firm,v=self.seed()
+        self.r.reserve(pr,token,self.now)
+        claim=self.r.claim(pr,token,self.now)
+        result=self.r.finalize(pr,claim,self.now,http_status=200,raw=b'{}')
+        self.assertEqual(result.phase,AttemptPhase.REVIEW)
+        self.assertIsNone(self.r.readback_link(pr,token,self.now))
+        self.assertIsNone(self.r.claim(pr,token,self.now))
+        self.assertEqual(self.c.execute(f"SELECT COUNT(*) FROM {R.LINK}").fetchone()[0],0)
+        old,old_token,_,_=self.seed("legacy")
+        self.r.reserve(old,old_token,self.now)
+        self.r.claim(old,old_token,self.now)
+        # Exact old operation_bound row without link evidence.
+        self.c.execute(f"UPDATE {R.ATTEMPT} SET phase='operation_bound',operation_id=?,finished_at=? WHERE order_id=?",
+                       ("legacy-op",self.now,old.order.order_id));self.c.commit()
+        self.assertIsNone(self.r.readback_link(old,old_token,self.now))
+        self.assertIsNone(self.r.claim(old,old_token,self.now))
+        self.no_credit(pr);self.no_credit(old)
+
+    def test_link_commit_atomic_and_immutable_no_duplicate_dispatch(self):
+        pr,token,_,_=self.seed()
+        self.r.reserve(pr,token,self.now)
+        claim=self.r.claim(pr,token,self.now)
+        self.c.execute(f"CREATE TRIGGER fixture_link_fail BEFORE INSERT ON {R.LINK} BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        self.c.commit()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.r.finalize(pr,claim,self.now,http_status=200,raw=self.created(pr))
+        self.assertEqual(self.row(pr)["phase"],"possibly_sent")
+        self.assertIsNone(self.r.claim(pr,token,self.now))
+        self.assertIsNone(self.r.readback_link(pr,token,self.now))
+        self.c.execute("DROP TRIGGER fixture_link_fail");self.c.commit()
+        result=self.r.finalize(pr,claim,self.now,http_status=200,raw=self.created(pr))
+        self.assertEqual(result.phase,AttemptPhase.OPERATION_BOUND)
+        row=self.c.execute(f"SELECT * FROM {R.LINK} WHERE order_id=?",(pr.order.order_id,)).fetchone()
+        for sql,params in [
+            (f"UPDATE {R.LINK} SET payment_link=? WHERE order_id=?",("https://evil.invalid/",pr.order.order_id)),
+            (f"DELETE FROM {R.LINK} WHERE order_id=?",(pr.order.order_id,)),
+            (f"INSERT OR REPLACE INTO {R.LINK} VALUES(?,?,?,?,?,?,?)",tuple(row)),
+        ]:
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.c.execute(sql,params)
+            self.c.rollback()
+        self.assertEqual(self.c.execute(f"SELECT COUNT(*) FROM {R.LINK}").fetchone()[0],1)
+        self.no_credit(pr)
+
+    def test_two_operations_same_link_is_review_and_no_charge(self):
+        first,t1,_,_=self.seed()
+        self._bound_link(first,t1,"operation-one")
+        second,t2,_,_=self.seed("second")
+        self.r.reserve(second,t2,self.now)
+        claim=self.r.claim(second,t2,self.now)
+        raw=json.loads(self.created(second,"operation-two"))
+        raw["Data"]["paymentLink"]=ORIGIN+"/order/operation-one"
+        result=self.r.finalize(second,claim,self.now,http_status=200,raw=json.dumps(raw).encode())
+        self.assertEqual(result.phase,AttemptPhase.REVIEW)
+        self.assertIsNone(self.r.readback_link(second,t2,self.now))
+        self.assertIsNone(self.r.claim(second,t2,self.now))
+        self.assertEqual(self.c.execute(f"SELECT COUNT(*) FROM {R.LINK}").fetchone()[0],1)
+        self.no_credit(first);self.no_credit(second)
+
+    def test_delayed_created_response_never_extends_link_expiry(self):
+        pr,token,_,_=self.seed()
+        delayed=self.now+pr.order.ttl_minutes*60
+        self._bound_link(pr,token,now=delayed)
+        self.assertIsNone(self.r.readback_link(pr,token,delayed))
+        self.no_credit(pr)
 
     def test_explicit_migration_dormant_idempotent_and_rollback(self):
         with self.assertRaises(R.ReservationError):R.install_schema(self.c)
