@@ -73,3 +73,36 @@ def check_preview(read):
 def test_isolated_agenda_preview_boundary():
     root = Path(__file__).resolve().parents[1]
     check_preview(lambda path: (root / path).read_text(encoding="utf-8"))
+
+def check_pc_status_example_preview(read):
+    activity = read(BASE + "src/agendaPreview/java/ru/danchenko/courtmonitor/CommercialAgendaPreviewActivity.kt")
+    reducer = read("android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialForegroundPcStatus.kt")
+    assert 'val pcStatusTab = tab("Проверка ПК")' in activity
+    assert "listOf(casesTab, calendarTab, pcStatusTab)" in activity
+    assert "host.addView(pcStatus, FrameLayout.LayoutParams(-1, -1))" in activity
+    assert "showCases(checkedId == casesTab.id)" in activity
+    assert "if (checkedId == pcStatusTab.id)" in activity
+    assert "cases.visibility = View.GONE" in activity and "calendar.visibility = View.GONE" in activity
+    assert "pcStatus.visibility = if (checkedId == pcStatusTab.id) View.VISIBLE else View.GONE" in activity
+    assert "showTab(casesTab.id)" in activity
+    panel = activity.split("private fun createPcStatusExamples(): ScrollView {", 1)[1]
+    assert "Учебный экран: ПК не подключён, запросы не отправляются. Ни одна проверка не выполнялась." in panel
+    assert 'panel.addView(exampleLabel("Пример: " + message, 16f, 12))' in panel
+    assert 'return ScrollView(this).apply' in panel and "isFillViewport = true" in panel
+    expected = dict(re.findall(r'View\.(\w+) -> "([^"\n]+)"', reducer))
+    assert len(expected) == 11
+    assert 'exampleLabel("' + expected.pop("NONE") + '", 22f, 8)' in panel
+    block = panel.split("val statusExamples = listOf(", 1)[1].split(")", 1)[0]
+    examples = re.findall(r'"([^"\n]+)"', block)
+    assert examples == list(expected.values()) and len(examples) == 10
+    # Deliberately static descriptions. No fabricated authenticated snapshot,
+    # no call site into the internal reducer, no action controls or I/O.
+    for forbidden in ("CommercialForegroundPcStatus", "VerifiedSnapshot", ".accept(", ".begin(",
+                      "setOnClickListener", "Button(", "EditText", "intent", "requestPermissions", "http"):
+        assert forbidden not in panel
+    assert "import ru.danchenko.courtmonitor.core.CommercialForegroundPcStatus" not in activity
+
+
+def test_pc_status_example_preview_boundary():
+    root = Path(__file__).resolve().parents[1]
+    check_pc_status_example_preview(lambda path: (root / path).read_text(encoding="utf-8"))
