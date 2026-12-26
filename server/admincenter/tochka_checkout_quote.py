@@ -20,6 +20,7 @@ from . import tochka_contract as TC
 from . import tochka_provider_contract as P
 from . import tochka_purchase_reservation as R
 from .accounts import _token
+from .owner_complimentary import has_active_grant
 from .versioned_tariff import amount_text
 
 OFFER="tochka_checkout_offer_authority"
@@ -253,6 +254,10 @@ class CheckoutQuotes:
 
     def _available(self,owner,now):
         firm=owner["firm_id"]
+        # The canonical grant is checked under the same write transaction.
+        # Historical accepted-order replay precedes this new-purchase guard.
+        if has_active_grant(self.c,firm):
+            raise CheckoutError("complimentary_access_active")
         # Do not silently cancel/replace an unknown creation or prior accepted
         # authorization, even if a generic old canonical status says canceled.
         if self.c.execute(f"""SELECT 1 FROM payment_orders o WHERE o.firm_id=? AND o.credited_until IS NULL

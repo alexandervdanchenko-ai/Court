@@ -9,6 +9,7 @@ from admincenter.accounts import ACCOUNT_SCHEMA,_token
 from admincenter.storage import Storage
 from admincenter import tochka_purchase_reservation as R
 from admincenter import tochka_checkout_quote as Q
+from admincenter import owner_complimentary as Owner
 from admincenter.tochka_provider_contract import AttemptPhase
 
 CUSTOMER="Fict00001"
@@ -64,6 +65,63 @@ class CheckoutTests(unittest.TestCase):
         self.c.execute("INSERT INTO account_sessions(token_hash,account_id,kind,expires_at) VALUES(?,?,'web',?)",
                        (_token(token),aid,self.now+4*3600));self.c.commit()
         return token,firm,aid
+
+    def complimentary(self,firm,aid):
+        # Fictional ledger fixture, installed explicitly. Simulate an existing
+        # verified owner binding through the canonical helper; this is not a
+        # registration or grant-creation route and is not production data.
+        row=self.c.execute("SELECT email,created_at FROM personal_accounts WHERE id=?",
+                           (aid,)).fetchone()
+        fp=Owner.fingerprint(row["email"],b"fixture-only-secret"*2)
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            Owner.install_schema(self.c)
+            Owner.authorize_locked(self.c,email_fingerprint=fp,
+                authorization_ref="fixture-owner",now=row["created_at"])
+            self.assertTrue(Owner.bind_verified_registration_locked(self.c,
+                email_fingerprint=fp,account_id=aid,firm_id=firm,
+                created_at=row["created_at"],now=row["created_at"]))
+            self.c.commit()
+        except BaseException:
+            self.c.rollback()
+            raise
+
+    def test_complimentary_owner_cannot_create_quote(self):
+        self.offer()
+        token,firm,aid=self.owner()
+        self.complimentary(firm,aid)
+        with self.assertRaisesRegex(Q.CheckoutError,"complimentary_access_active"):
+            self.q.quote(token,self.now)
+        for table in (Q.QUOTE,Q.ACCEPT,R.AUTH,R.ATTEMPT,"payment_orders",
+                      "payment_order_tariff_snapshots","payments"):
+            self.assertEqual(self.count(table),0)
+
+    def test_complimentary_grant_rechecked_at_accept(self):
+        self.offer()
+        token,firm,aid=self.owner()
+        quote=self.q.quote(token,self.now)
+        self.complimentary(firm,aid)
+        with self.assertRaisesRegex(Q.CheckoutError,"complimentary_access_active"):
+            self.q.accept(token,quote,self.now,confirmed=True)
+        self.assertEqual(self.count(Q.QUOTE),1)
+        for table in (Q.ACCEPT,R.AUTH,R.ATTEMPT,"payment_orders",
+                      "payment_order_tariff_snapshots","payments"):
+            self.assertEqual(self.count(table),0)
+
+    def test_complimentary_owner_retains_immutable_prior_acceptance(self):
+        self.offer()
+        token,firm,aid=self.owner()
+        quote=self.q.quote(token,self.now)
+        accepted=self.q.accept(token,quote,self.now,confirmed=True)
+        self.complimentary(firm,aid)
+        self.assertEqual(self.q.accept(token,quote,self.now,confirmed=True),accepted)
+        with self.assertRaisesRegex(Q.CheckoutError,"complimentary_access_active"):
+            self.q.quote(token,self.now)
+        for table in (Q.QUOTE,Q.ACCEPT,R.AUTH,"payment_orders",
+                      "payment_order_tariff_snapshots"):
+            self.assertEqual(self.count(table),1)
+        self.assertEqual(self.count(R.ATTEMPT),0)
+        self.no_credit(accepted)
 
     def count(self,table):
         assert table in ("payments","payment_orders","payment_order_tariff_snapshots",Q.QUOTE,Q.ACCEPT,R.AUTH,R.ATTEMPT)
