@@ -11,6 +11,14 @@ def preview(client, scope="documents", **kw):
     return C.preview_local(client, LAUNCHER, scope, **dict(
         {"consent_to_preview": True, "acknowledge_shared_grant": True}, **kw))
 
+PAGED_META = {"list_cases_page", "case_records_page"}
+PAGED_DOCS = {"case_documents_page", "read_case_document_page", "read_case_document_bytes_page"}
+
+def expected_filter(scope):
+    if PAGED_META <= P.METADATA and PAGED_DOCS <= P.DOCUMENTS - P.METADATA:
+        return PAGED_META | (PAGED_DOCS if scope == "documents" else set())
+    return ((P.METADATA | P.DOCUMENTS) if scope == "documents" else P.METADATA) - PAGED_META - PAGED_DOCS
+
 class CatalogueTests(unittest.TestCase):
     def test_catalogue_distinguishes_chatgpt_plan_only(self):
         self.assertEqual(len(C.BY_KEY),7)
@@ -53,19 +61,50 @@ class CatalogueTests(unittest.TestCase):
     def test_gemini_no_trust_and_scoped_tool_filter(self):
         entry=json.loads(preview("gemini-cli","metadata").text)["mcpServers"][C.SERVER_NAME]
         self.assertIs(entry["trust"],False)
-        self.assertEqual(set(entry["includeTools"]),P.METADATA)
+        self.assertEqual(set(entry["includeTools"]),expected_filter("metadata"))
         self.assertNotIn("read_file",entry["includeTools"])
 
     def test_kimi_cli_document_mode_only_existing_readers(self):
         e=json.loads(preview("kimi-code").text)["mcpServers"][C.SERVER_NAME]
-        self.assertEqual(set(e["enabledTools"]),P.METADATA|P.DOCUMENTS)
+        self.assertEqual(set(e["enabledTools"]),expected_filter("documents"))
         self.assertFalse(set(e["enabledTools"]) & P.CONSULTANT)
         self.assertNotIn("save_document",e["enabledTools"])
 
     def test_codex_prompt_mode_not_auto(self):
         e=tomllib.loads(preview("codex-cli").text)["mcp_servers"][C.SERVER_NAME]
         self.assertEqual(e["default_tools_approval_mode"],"prompt")
-        self.assertEqual(set(e["enabled_tools"]),P.METADATA|P.DOCUMENTS)
+        self.assertEqual(set(e["enabled_tools"]),expected_filter("documents"))
+
+    def test_complete_pagination_prefers_only_bounded_scoped_tools(self):
+        scope = {"off": frozenset(), "metadata": frozenset({"list_cases"} | PAGED_META),
+                 "documents": frozenset({"list_cases", "read_file"} | PAGED_META | PAGED_DOCS)}
+        with mock.patch.object(C,"SCOPES",scope):
+            self.assertTrue(C.paged_read_available())
+            self.assertTrue(all(x["paged_read_available"] for x in C.catalogue() if x["preview_available"]))
+            self.assertFalse(C.catalogue()[-1]["paged_read_available"])
+            for client in ("kimi-code","gemini-cli","codex-cli"):
+                for mode in ("metadata","documents"):
+                    p=preview(client,mode)
+                    data=tomllib.loads(p.text)["mcp_servers"][C.SERVER_NAME] if p.format=="toml" else json.loads(p.text)["mcpServers"][C.SERVER_NAME]
+                    key={"kimi-code":"enabledTools","gemini-cli":"includeTools","codex-cli":"enabled_tools"}[client]
+                    self.assertEqual(set(data[key]),PAGED_META | (PAGED_DOCS if mode=="documents" else set()))
+                    self.assertNotIn("read_file",data[key])
+            copy=C.onboarding_copy()
+            self.assertIn("постраничное",copy["documents_summary"])
+            self.assertIn("64 КиБ",copy["limits"])
+            self.assertIn("не проверена",copy["limits"])
+            self.assertIn("не настроен",copy["chatgpt"])
+
+    def test_incomplete_or_wrong_scope_never_advertises_new_tools(self):
+        for meta,docs in (({"list_cases","list_cases_page"},{"list_cases","read_file"} | PAGED_META | PAGED_DOCS),
+                          ({"list_cases"} | PAGED_META | PAGED_DOCS,{"list_cases","read_file"} | PAGED_META | PAGED_DOCS),
+                          ({"list_cases"} | PAGED_META,{"list_cases","read_file"} | PAGED_META | (PAGED_DOCS-{"read_case_document_bytes_page"}))):
+            with mock.patch.object(C,"SCOPES",{"off":frozenset(),"metadata":frozenset(meta),"documents":frozenset(docs)}):
+                self.assertFalse(C.paged_read_available())
+                self.assertFalse(any(x["paged_read_available"] for x in C.catalogue()))
+                entry=json.loads(preview("kimi-code").text)["mcpServers"][C.SERVER_NAME]
+                self.assertEqual(set(entry["enabledTools"]),{"list_cases","read_file"})
+                self.assertIn("ещё не подключено",C.onboarding_copy()["limits"])
 
     def test_no_false_client_isolation_claim(self):
         for client in ("claude-desktop","claude-code","cursor"):

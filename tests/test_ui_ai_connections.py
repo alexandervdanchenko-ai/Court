@@ -65,6 +65,23 @@ class DialogTests(unittest.TestCase):
             self.assertFalse(self.w.copy_preview.isEnabled())
             self.assertEqual(self.w.output.toPlainText(),"")
 
+    def test_paged_copy_is_conditional_and_not_a_transfer(self):
+        meta=frozenset({"list_cases_page","case_records_page"})
+        docs=frozenset({"case_documents_page","read_case_document_page","read_case_document_bytes_page"})
+        with patch.object(C,"SCOPES",{"off":frozenset(),"metadata":meta,"documents":meta|docs}):
+            w=AIConnectionsDialog(LAUNCHER,launcher_verified=True)
+            self.addCleanup(w.close)
+            w.scope.setCurrentIndex(w.scope.findData("documents"))
+            self.assertIn("постраничное",w.scope_note.text())
+            self.assertNotIn("ещё не доступно",w.scope_note.text())
+            self.assertIn("64 КиБ",w.scope_note.toolTip())
+            self.assertIn("не проверена",w.scope_note.toolTip())
+            self.assertFalse(w.prepare.isEnabled())
+            self.assertFalse(w.copy_preview.isEnabled())
+            w.client.setCurrentIndex(w.client.findData("chatgpt"))
+            self.assertFalse(w.prepare.isEnabled())
+            self.assertIn("не настроен",w.mode.text())
+
     def test_chatgpt_plan_only_after_success(self):
         self.approve()
         self.w.prepare.click()

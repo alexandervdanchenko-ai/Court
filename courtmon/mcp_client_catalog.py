@@ -13,6 +13,26 @@ from .mcp_policy import METADATA, DOCUMENTS
 
 SERVER_NAME = "court-monitor-commercial"
 SCOPES = {"off": frozenset(), "metadata": METADATA, "documents": METADATA | DOCUMENTS}
+
+PAGED_METADATA = frozenset(("list_cases_page", "case_records_page"))
+PAGED_DOCUMENTS = frozenset(("case_documents_page", "read_case_document_page",
+                             "read_case_document_bytes_page"))
+
+def paged_read_available():
+    """Require the complete new runtime permission groups, not a build label."""
+    return (PAGED_METADATA <= SCOPES["metadata"]
+            and PAGED_DOCUMENTS <= (SCOPES["documents"] - SCOPES["metadata"]))
+
+def preview_tools(scope):
+    """Client filters prefer bounded readers only after the runtime union."""
+    if scope not in ("metadata", "documents"):
+        return frozenset()
+    if paged_read_available():
+        return PAGED_METADATA | (PAGED_DOCUMENTS if scope == "documents" else frozenset())
+    # Keep compatible legacy filters before the complete runtime union.
+    # Never advertise a partially merged new API.
+    return SCOPES[scope] - PAGED_METADATA - PAGED_DOCUMENTS
+
 NOTICE = ("Настройки передают данные внешнему ИИ. Существующее разрешение CourtMonitor "
           "общее для локальных MCP-клиентов; индивидуальное разграничение пока не реализовано. "
           "Фрагмент не устанавливает разрешение. Отзыв общего разрешения в CourtMonitor "
@@ -53,6 +73,7 @@ def catalogue():
         "location_hint": c.location_hint, "docs": c.docs,
         "preview_available": c.transport == "local-stdio",
         "independent_grant_available": False,
+        "paged_read_available": c.transport == "local-stdio" and paged_read_available(),
     } for c in CLIENTS)
 
 def onboarding_copy():
@@ -65,7 +86,16 @@ def onboarding_copy():
         "consent": "Подготовить фрагмент для выбранного клиента. Понимаю, что результаты запроса могут передаваться этому внешнему ИИ.",
         "revoke": "Отозвать общий доступ: выберите «Запрещено» и примените разрешения MCP в CourtMonitor. Удаление фрагмента не заменяет отзыв.",
         "chatgpt": "Для ChatGPT нужен отдельно проверенный защищённый MCP-канал. Он не настроен и не активирован.",
-        "limits": "Полное перечисление истории и материалов постранично ещё не подключено; защищённые настройки и произвольные файлы не передаются.",
+        "metadata_summary": ("Дела и разрешённые записи — постранично." if paged_read_available()
+                             else "Только сведения о делах; действуют прежние пределы выборки."),
+        "documents_summary": ("Дела и материалы: постраничное чтение по запросу." if paged_read_available()
+                              else "Все разрешённые дела и материалы, только чтение. Полное постраничное перечисление ещё не доступно."),
+        "limits": ("Постраничное чтение разрешённых записей и материалов с явными ограничениями. "
+                   "Текст поддерживаемых форматов читается ограниченными частями; текст PDF пока не извлекается. "
+                   "Выбранный документ можно читать двоичными фрагментами до 64 КиБ; сборка файла ИИ-клиентом не проверена. "
+                   "Автоматическая массовая передача, секреты и произвольные файлы не включены."
+                   if paged_read_available() else
+                   "Полное перечисление истории и материалов постранично ещё не подключено; защищённые настройки и произвольные файлы не передаются."),
     }
 
 @dataclass(frozen=True)
@@ -106,8 +136,10 @@ def preview_local(client_key, launcher, scope, *, consent_to_preview=False, ackn
         raise PermissionError("Требуется отдельное согласие на подготовку фрагмента и подтверждение общего разрешения.")
     command = _launcher_path(launcher)
     client = BY_KEY[client_key]
-    tools = sorted(SCOPES[scope])
+    tools = sorted(preview_tools(scope))
     entry = {"command": command, "args": ["--mcp"]}
+    mode_notice = (" Фильтр включает только новые ограниченные постраничные инструменты."
+                   if paged_read_available() else " Действуют прежние пределы выборки; полный постраничный API ещё не подключён.")
     if client_key == "kimi-code":
         entry["enabledTools"] = tools
     elif client_key == "gemini-cli":
@@ -120,7 +152,7 @@ def preview_local(client_key, launcher, scope, *, consent_to_preview=False, ackn
                 'args = ["--mcp"]\n'
                 f"enabled_tools = {json.dumps(tools)}\n"
                 'default_tools_approval_mode = "prompt"\n')
-        return Preview(client, "toml", text, scope, NOTICE + " Фильтр клиента не является проверкой полномочий сервера.")
+        return Preview(client, "toml", text, scope, NOTICE + mode_notice + " Фильтр клиента не является проверкой полномочий сервера.")
     elif client_key == "claude-code":
         entry["type"] = "stdio"
     text = json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2)
@@ -128,15 +160,15 @@ def preview_local(client_key, launcher, scope, *, consent_to_preview=False, ackn
     if client_key in ("claude-desktop", "claude-code", "cursor"):
         notice += " Этот формат не ограничивает набор инструментов; действуют общие разрешения программы."
     else:
-        notice += " Фильтр клиента не является проверкой полномочий сервера."
+        notice += mode_notice + " Фильтр клиента не является проверкой полномочий сервера."
     return Preview(client, "json", text, scope, notice)
 
 def prepare_application_preview(client_key, launcher, scope, *, launcher_verified=False,
                                 consent_to_preview=False, acknowledge_shared_grant=False):
-    """App-facing preview gate. Caller validates the actual signed launcher.
+    """App-facing preview gate; caller confirms the installed launcher path.
 
     A syntactically valid but missing/unverified binary is not readiness.
-    This gate is deliberately not wired to the existing settings UI.
+    This does not independently verify the executable's publisher signature.
     """
     if launcher_verified is not True:
         raise ValueError("Штатный запускатель не найден или не подтверждён.")

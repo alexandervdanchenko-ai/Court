@@ -13,9 +13,13 @@ Current scope names: metadata (registry & eligible case information), documents 
 
 The future trusted launcher or authenticated channel must identify the *specific granted client instance*. Neither initialize.clientInfo, tool args, a command-line client label, process title, nor unverified client-supplied identity can authorize access. Keep owner approvals explicit, default off, scope stored per grant/session and refreshed on every invocation; separate revocation must cancel/deny subsequent calls using that grant, without weakening current global scope, licence and existing authorization checks. Candidate pure admission contract takes an internal verified binding, current licence/session/scope and fresh grant lookup; validates intersection, refuses revoked/missing/stale/malformed identity. **No integration currently creates that verified binding.** Do not advertise independent scopes until trusted launch identity, proof of possession/secure local registration, persistence and revoked-call test are implemented and reviewed; never put the licence token or user data into client config or logs. Legacy Claude shared path must remain compatible until a safe migration, not be used as fallback for rejected per-client auth.
 
-## Remaining full-read limitation
+## Conditional paged reading
 
-Current list_cases truncates first 200 results, get_case bounds history/act records, list_changes and case_files are also bounded. Full enumeration of eligible cases/history/materials requires separate stable keyset pagination and case-bound opaque document identifiers. No changes here; preserve redaction and path validators and existing methods. Full access means all authorized case records through bounded read-only calls, not raw database/settings/credentials or arbitrary filesystem access.
+This catalogue detects the complete five-tool runtime permission groups. Before the separate runtime union, local previews retain the existing legacy filters and display the old limits; list_cases truncates at 200, history/act records and file listings are bounded. A partial or wrongly scoped paged API is not advertised. After merging the separate paged-runtime candidate (b5dcb0a or its reviewed successor), new filter-capable client snippets prefer only:
+- metadata: list_cases_page, case_records_page;
+- documents: metadata plus case_documents_page, read_case_document_page, read_case_document_bytes_page.
+
+Follow opaque cursors and offsets with explicit incomplete/unsupported results; see COMMERCIAL_MCP_READ_PAGES.md in the merged source. Eligible records and case-linked files only, not a transactional export. Bounded text extraction is separate from reading one explicitly selected document as Base64 chunks of up to 64 KiB; PDF text remains unsupported in the bounded extractor, actual host-side binary assembly has not been tested. Do not iterate over all documents automatically. No bulk transfer, credentials, protected settings, raw paths or arbitrary filesystem access in the new paged tools. Claude/Cursor fragments still have no local tool filter, so server controls remain necessary and legacy methods remain visible. The new tools are not implemented in this catalogue-only branch.
 
 ## Official compatibility references, checked 26/27 Dec 2026
 
@@ -27,7 +31,7 @@ Current list_cases truncates first 200 results, get_case bounds history/act reco
 - Cursor https://cursor.com/guides/coding-agent-mcp
 - ChatGPT https://developers.openai.com/plugins/deploy/connect-chatgpt
 
-App-facing pure API: `catalogue()`, `onboarding_copy()` and `prepare_application_preview()`. The latter insists the trusted application confirms the actual launcher; false or absent verification yields a refusal. The preview-only helper never checks the filesystem. These methods are not connected to Settings UI in this branch; user-visible compact panel can be added after the visual source union is accepted.
+App-facing pure API: `catalogue()`, `onboarding_copy()` and `prepare_application_preview()`. The latter insists the trusted application confirms the actual launcher; false or absent verification yields a refusal. The preview-only helper never checks the filesystem. The compact commercial Sync settings panel is connected in the preceding UI-hook source candidate; no client configuration, permission or transport is activated by opening it.
 
 Run offline tests with `python -B -m unittest discover -s tests -p test_mcp_client_catalog.py -v`. Fixtures exercise configuration format and staged admission only; no actual client launch, tool call, remote endpoint or live dataset.
 

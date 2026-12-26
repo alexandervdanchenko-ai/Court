@@ -146,9 +146,9 @@ class AIConnectionsDialog(QDialog):
                      self.consent_notice, self.consent, self.shared_ack, self.output, self.revoke):
             part.setVisible(local)
         if self.scope.currentData() == "documents":
-            self.scope_note.setText("Все разрешённые дела и материалы, только чтение. Полное постраничное перечисление ещё не доступно.")
+            self.scope_note.setText(self._copy["documents_summary"])
         else:
-            self.scope_note.setText("Только сведения о делах. Секреты и произвольные файлы исключены.")
+            self.scope_note.setText(self._copy["metadata_summary"])
         self.mode.setText("Локальный STDIO; подключение вручную."
                           if local else self._copy["chatgpt"])
         self.hint.setText(selected.location_hint)
