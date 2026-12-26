@@ -1,4 +1,6 @@
 """Пакетное добавление дел по списку ссылок (из вставленного текста, файла .txt/.csv или .xlsx)."""
+from contextlib import contextmanager
+from functools import partial
 import csv
 import io
 import re
@@ -101,9 +103,25 @@ def read_file(path):
     return text
 
 
-def _add_one(db, session, it, url, defaults):
+@contextmanager
+def _batch_write(db, check):
+    """Recheck after SQLite writer contention. Existing helpers commit their own writes."""
+    if check is None:
+        yield
+        return
+    check()
+    with db.conn:
+        db.conn.execute("BEGIN IMMEDIATE")
+        check()
+        yield
+
+
+def _add_one(db, session, it, url, defaults, check=None):
     host = urlparse(url).netloc.lower()
     from . import highcourts as HC
+    from . import license as LIC
+    if check:
+        check()
     try:
         from . import mosgorsud as MG
         if MG.is_card_url(url):
@@ -112,10 +130,17 @@ def _add_one(db, session, it, url, defaults):
             card = HC.fetch(session, url) if HC.is_supported(url) else sudrf.fetch_card(session, url)
         url = card.url or url
     except sudrf.SudrfError as ex:
+        if check:
+            check()
         return (url, f"ошибка: {ex}", "", "", None)
-    court = db.court_by_host(host) or db.ensure_court(url, card)
+    if check:
+        check()
+    court = db.court_by_host(host)
+    if not court:
+        with _batch_write(db, check):
+            court = db.ensure_court(url, card)
     kind, inst = K.classify_title(card.title)
-    cid = db.save_case({
+    values = {
         "category": K.KINDS.get(kind, K.KINDS["civil"]), "court_id": court["id"] if court else None,
         "number": card.number, "uid": card.uid, "url": url,
         "client": it.get("client") or defaults.get("client", ""),
@@ -123,9 +148,23 @@ def _add_one(db, session, it, url, defaults):
         "instance": card.instance or K.INSTANCES.get(inst, "Первая инстанция"), "state": "В производстве",
         "parties": "; ".join(f"{a.capitalize()}: {b}" for a, b in card.parties),
         "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
-    })
+    }
+    with _batch_write(db, check):
+        cid = db.save_case(values)
     try:
-        monitor.apply_card(db, db.case(cid), card, session)   # движение, состояние, заседание, акты
+        current = db.case(cid)
+        if check:
+            check()
+        # A document download can start a new network request within apply_card.
+        # Keep calendar/events local. Leave remote acts to a fresh check.
+        if check and getattr(card, "acts", None):
+            monitor.apply_card(db, current, card, session, download_acts=False)
+            return (url, "добавлено; акты можно загрузить при следующей проверке",
+                    court["name"] if court else "", card.number, cid)
+        monitor.apply_card(db, current, card, session)
+    except (_BatchStopped, LIC.LicenseDenied):
+        return (url, "добавлено; обработка остановлена до загрузки подробностей",
+                court["name"] if court else "", card.number, cid)
     except Exception as ex:  # noqa
         return (url, f"добавлено, но сведения загружены не полностью: {ex}", court["name"] if court else "", card.number, cid)
     return (url, "добавлено", court["name"] if court else "", card.number, cid)
@@ -242,14 +281,20 @@ def _add_kad_verified(db, session, it, url, defaults, stop, admission):
 MAX_FOUND = 8      # по одной ссылке на поиск добавляется не больше стольких дел (иначе запрос слишком общий)
 
 
-def _add_by_query(db, session, it, url, defaults, added, lock):
+def _add_by_query(db, session, it, url, defaults, added, lock, check=None):
     """Ссылка на поиск mos-gorsud.ru (…/search?query=номер или УИД): дела находятся поиском портала и добавляются.
     По УИД добавляются все найденные производства (инстанции), по номеру — совпадающие с ним."""
-    from . import mosgorsud as MG
+    from . import mosgorsud as MG, license as LIC
+    if check:
+        check()
     try:
         rows = MG.resolve_query(session, MG.query_of(url), getattr(session, "browser_port", None))
     except sudrf.SudrfError as ex:
+        if check:
+            check()
         return (url, f"ошибка поиска на портале: {ex}", "", "", None)
+    if check:
+        check()
     if not rows:
         return (url, "на портале mos-gorsud.ru ничего не найдено", "", "", None)
     if len(rows) > MAX_FOUND:
@@ -262,10 +307,23 @@ def _add_by_query(db, session, it, url, defaults, added, lock):
             added.add(key)
         if dup:
             have.append(r["number"]); continue
-        res = _add_one(db, session, it, r["url"], defaults)
+        try:
+            res = _add_one(db, session, it, r["url"], defaults, check)
+        except (_BatchStopped, LIC.LicenseDenied) as ex:
+            with lock:
+                added.discard(key)
+            if not first:
+                raise
+            errors.append("остановлено" if isinstance(ex, _BatchStopped) else "доступ заблокирован или разрешение изменилось")
+            break
         if res[1].startswith("добавлено"):
             ok.append(r["number"]); first = first or res
+            if check and res[1] != "добавлено":
+                errors.append(f"{r['number']}: {res[1]}")
         else:
+            if check:
+                with lock:
+                    added.discard(key)
             errors.append(f"{r['number']}: {res[1]}")
     parts = []
     if ok:
@@ -334,40 +392,56 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
 
     def work(group):
         gdb = Database(db_path())
-        session = sudrf.Session()
-        session.browser_port = monitor._browser_port(gdb)
-        for i, it, url in group:
-            if stop():
-                results[i] = (url, "не обработано (остановлено)", "", "", None)
-                continue
-            with lock:
-                done[0] += 1
-                progress(done[0], total, url)
-            from . import mosgorsud as MG
-            from . import kad as KAD
-            if KAD.is_kad_url(url):
+        session = None
+        try:
+            session = sudrf.Session()
+            session.browser_port = monitor._browser_port(gdb)
+            for i, it, url in group:
+                if stop():
+                    results[i] = (url, "не обработано (остановлено)", "", "", None)
+                    continue
                 with lock:
-                    added.add(case_key(url))
-                results[i] = _add_kad_one(gdb, session, it, url, defaults, stop)
-                continue
-            # The outer UI job is admitted on a different worker/DB connection.
-            # Register each actual child here; do not dispatch new work after expiry.
-            from . import license as LIC
-            try:
-                _batch_check(gdb, stop)
-                with LIC.paid_operation(gdb):
-                    admission = _batch_admission(gdb, stop)
-                    _batch_check(gdb, stop, admission)
-                    if MG.is_mos(url) and not MG.is_card_url(url):
-                        results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock)
-                        continue
+                    done[0] += 1
+                    progress(done[0], total, url)
+                from . import mosgorsud as MG
+                from . import kad as KAD
+                if KAD.is_kad_url(url):
                     with lock:
                         added.add(case_key(url))
-                    results[i] = _add_one(gdb, session, it, url, defaults)
-            except _BatchStopped:
-                results[i] = (url, "не обработано (остановлено)", "", "", None)
-            except LIC.LicenseDenied:
-                results[i] = (url, "не обработано (доступ заблокирован или разрешение изменилось)", "", "", None)
+                    results[i] = _add_kad_one(gdb, session, it, url, defaults, stop)
+                    continue
+                # The outer UI job is admitted on a different worker/DB connection.
+                # Register each actual child here; do not dispatch new work after expiry.
+                from . import license as LIC
+                try:
+                    _batch_check(gdb, stop)
+                    with LIC.paid_operation(gdb):
+                        admission = _batch_admission(gdb, stop)
+                        _batch_check(gdb, stop, admission)
+                        check = partial(_batch_check, gdb, stop, admission) if admission is not None else None
+                        if check:
+                            session._batch_request_check = check
+                        try:
+                            if MG.is_mos(url) and not MG.is_card_url(url):
+                                results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock, check)
+                            else:
+                                results[i] = _add_one(gdb, session, it, url, defaults, check)
+                                if not check or results[i][4] is not None:
+                                    with lock:
+                                        added.add(case_key(url))
+                        finally:
+                            if check:
+                                del session._batch_request_check
+                except _BatchStopped:
+                    results[i] = (url, "не обработано (остановлено)", "", "", None)
+                except LIC.LicenseDenied:
+                    results[i] = (url, "не обработано (доступ заблокирован или разрешение изменилось)", "", "", None)
+        finally:
+            try:
+                if session is not None:
+                    session.s.close()
+            finally:
+                gdb.conn.close()
 
     if groups:
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
