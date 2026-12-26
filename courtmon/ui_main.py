@@ -2435,25 +2435,36 @@ class MainWindow(QMainWindow):
             checkpoint = None
         self._refresh_captcha()
         started = False
-        if ids:
-            if site == "kad" and checkpoint is not None:
-                started = self.svc.run_check(ids, source=f"после проверки браузера: {site}", checkpoint=checkpoint)
-            else:
-                # Старые адаптеры и внешние вызовы сохраняют прежнюю сигнатуру.
-                started = self.svc.run_check(ids, source=f"после проверки браузера: {site}")
-            if site == "kad" and not started:
-                # Не терять очередь, если проверка уже идёт или занят post-check. Повторное
-                # подтверждение позже снова получит тот же технический checkpoint.
-                self.svc.captcha.request_manual(site, ids, reason=status.get("reason") or CAPTCHA,
-                                                checkpoint=checkpoint)
-                self._refresh_captcha()
-        elif site == "gas":
-            started = self.svc.gas_refresh(manual=True)
-        elif site == "mos":
-            started = self.svc.mos_refresh(manual=True)
+
+        def restore_confirmation():
+            # Подтверждение получено, но продолжение не принято. Не теряем
+            # очередь источника; следующую попытку подтверждает пользователь.
+            self.svc.captcha.request_manual(site, ids, reason=status.get("reason") or CAPTCHA,
+                                            checkpoint=checkpoint)
+            self._refresh_captcha()
+
+        try:
+            if ids:
+                if site == "kad" and checkpoint is not None:
+                    started = self.svc.run_check(ids, source=f"после проверки браузера: {site}", checkpoint=checkpoint)
+                else:
+                    # Старые адаптеры и внешние вызовы сохраняют прежнюю сигнатуру.
+                    started = self.svc.run_check(ids, source=f"после проверки браузера: {site}")
+            elif site == "gas":
+                started = self.svc.gas_refresh(manual=True)
+            elif site == "mos":
+                started = self.svc.mos_refresh(manual=True)
+        except Exception:
+            # Не скрываем ошибку запуска; ожидание ручного подтверждения
+            # остаётся видимым и не создаёт автоматического повторного вызова.
+            restore_confirmation()
+            raise
         if ids or site in ("gas", "mos"):
+            if not started:
+                restore_confirmation()
             text = (f"Проверка браузера пройдена: {site}; продолжение запущено" if started else
-                    f"Проверка браузера пройдена: {site}; повтор не запущен — {self.svc.check_refusal_text()}")
+                    f"Продолжение не запущено: {site} — {self.svc.check_refusal_text()} "
+                    "Повторите ручное подтверждение.")
         else:
             text = f"Проверка браузера пройдена: {site}"
         self.statusBar().showMessage(text, 20000)
