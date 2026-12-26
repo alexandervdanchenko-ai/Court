@@ -13,11 +13,36 @@ SEP_RE = re.compile(r"\s*[;\t|]\s*")
 UID77_RE = re.compile(r"\b77[A-ZА-Я]{2}\d{4}-\d{2}-\d{4}-\d{6}-\d{2}\b", re.I)
 
 
+def _batch_card_url(raw):
+    """Deduplicate copied KAD links, never forward their query or loose host.
+    
+    The strict search/reader URL contract is unchanged. Only a verified exact
+    host and UUID path can be normalized to its canonical, query-free target.
+    """
+    from urllib.parse import urlsplit
+    from . import kad_autofill as KA
+    if not isinstance(raw, str) or len(raw) > 256 or any(ord(ch) < 33 for ch in raw):
+        return ""
+    try:
+        p = urlsplit(raw)
+        match = re.fullmatch(r"/Card/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/?",
+                             p.path, re.I)
+        if p.scheme != "https" or p.netloc.lower() != "kad.arbitr.ru" or p.fragment or not match:
+            return ""
+        return KA.canonical_url("https://kad.arbitr.ru/Card/" + match.group(1).lower())
+    except (ValueError, TypeError):
+        return ""
+
+
 def case_key(url):
     """Ключ для поиска повторов: сайт суда + идентификатор карточки."""
     p = urlparse(url)
     q = parse_qs(p.query)
     host = p.netloc.lower().replace("--", ".").removeprefix("www.")
+    if host == "kad.arbitr.ru":
+        canonical = _batch_card_url(url)
+        if canonical:
+            return f"kad.arbitr.ru|{urlparse(canonical).path}"
     if host in ("mos-gorsud.ru", "m.mos-gorsud.ru"):
         from . import mosgorsud as MG
         if MG.is_card_url(url):
@@ -106,29 +131,107 @@ def _add_one(db, session, it, url, defaults):
     return (url, "добавлено", court["name"] if court else "", card.number, cid)
 
 
-def _add_kad_one(db, session, it, url, defaults):
+class _BatchStopped(RuntimeError):
+    pass
+
+
+def _batch_check(db, stop, admission=None):
+    """Stop at a new request/write boundary; never stop an allowed in-flight read."""
+    from . import license as LIC
+    if stop():
+        raise _BatchStopped()
+    if not LIC.COMMERCIAL_BUILD:
+        return
+    from . import maintenance
+    if not LIC.background_allowed(db) or maintenance.pending(db):
+        raise LIC.LicenseDenied("Доступ к обработке дел недоступен.")
+    if admission is not None:
+        token, deadline = admission
+        if LIC._secure_account_token(db) != token or LIC._utcnow() >= deadline:
+            raise LIC.LicenseDenied("Разрешение этой операции истекло или изменилось.")
+
+
+def _batch_admission(db, stop):
+    """Remember the initial signed lease; a later renewal cannot revive a stale read."""
+    from . import license as LIC
+    _batch_check(db, stop)
+    if not LIC.COMMERCIAL_BUILD:
+        return None
+    blocked, _, payload = LIC._evaluate(db)
+    token = LIC._secure_account_token(db)
+    deadlines = (LIC._parse_dt((payload or {}).get("paid_until")),
+                 LIC._parse_dt((payload or {}).get("lease_until")))
+    if blocked or not token or any(x is None for x in deadlines):
+        raise LIC.LicenseDenied("Нет подтверждённого разрешения на обработку дела.")
+    admission = token, min(deadlines)
+    _batch_check(db, stop, admission)
+    return admission
+
+
+def _add_kad_one(db, session, it, url, defaults, stop=lambda: False):
+    from . import license as LIC
+    try:
+        _batch_check(db, stop)
+        with LIC.paid_operation(db):
+            admission = _batch_admission(db, stop)
+            return _add_kad_verified(db, session, it, url, defaults, stop, admission)
+    except _BatchStopped:
+        return (url, "не обработано (остановлено)", "", "", None)
+    except LIC.LicenseDenied:
+        return (url, "не обработано (доступ заблокирован или разрешение изменилось)", "", "", None)
+
+
+def _add_kad_verified(db, session, it, url, defaults, stop, admission):
     """Добавление арбитражного дела из картотеки КАД по ссылке на карточку (kad.arbitr.ru/Card/<id>).
     Карточку читает окно браузера программы (прямые запросы КАД блокирует, нужна проверка браузера/капча)."""
-    from . import kad as KAD, arb
+    from . import kad as KAD, kad_autofill as KA, arb, license as LIC
     port = getattr(session, "browser_port", None)
+    target = _batch_card_url(url)
+    if not target:
+        return (url, "ошибка: нужен официальный адрес карточки КАД вида https://kad.arbitr.ru/Card/…", "", "", None)
+    _batch_check(db, stop, admission)
     try:
-        card = KAD.fetch_card(session, url, port)
+        card = KA.fetch_card(session, target, port)
     except KAD.KadError as ex:
         return (url, f"ошибка: {ex}", "", "", None)
     except Exception as ex:  # noqa
         return (url, f"ошибка чтения карточки КАД: {ex}", "", "", None)
-    if not card.number:
-        return (url, "не удалось прочитать номер дела из карточки КАД", "", "", None)
-    court = db.ensure_arb_court(card.court or KAD.court_name(card.number))
-    cid = db.save_case({
-        "category": "Арбитражное дело (АПК РФ)", "court_id": court["id"] if court else None,
-        "number": card.number, "uid": None, "url": card.url or url,
+    # Do not publish a result belonging to an expired/revoked/cancelled request.
+    _batch_check(db, stop, admission)
+    try:
+        fields = KA.form_fields(target, card)
+    except KAD.KadError as ex:
+        return (url, f"ошибка: {ex}", "", "", None)
+    # Use exactly the verified proceeding that single-case autofill selects.
+    # Batch mode cannot ask which of several published proceedings is intended.
+    if not fields.court or not fields.instance:
+        return (url, "КАД не подтвердил суд и инстанцию однозначно: добавьте эту карточку отдельно и уточните производство.",
+                "", fields.number, None)
+    _batch_check(db, stop, admission)
+    court = db.ensure_arb_court(fields.court)
+    if not court:
+        return (url, "КАД: не удалось подтвердить суд в справочнике. Добавьте карточку отдельно.", "", fields.number, None)
+    values = {
+        "category": KA.CATEGORY, "court_id": court["id"],
+        "number": fields.number, "uid": None, "url": fields.url,
         "client": it.get("client") or defaults.get("client", ""),
         "status": it.get("status") or defaults.get("status", ""),
-        "instance": "Первая инстанция", "state": "В производстве",
-        "parties": "; ".join(f"{r}: {n}" for r, n, _inn in card.parties),
+        "instance": fields.instance, "state": "В производстве",
+        "parties": fields.parties,
         "notes": defaults.get("notes", ""), "monitored": 1 if defaults.get("monitored", True) else 0,
-    })
+    }
+    if LIC.COMMERCIAL_BUILD:
+        # Keep the confirmed scalar hearing immediately available in the calendar.
+        # Detailed chronology/PDF import may issue more requests; leave it to the
+        # next monitored check rather than allowing a stale child to start them.
+        values.update(judge=fields.judge, entry_date=fields.entry_date,
+                      next_hearing=fields.next_hearing or None)
+    _batch_check(db, stop, admission)
+    cid = db.save_case(values)
+    if LIC.COMMERCIAL_BUILD:
+        detail = ("подробности и акты загрузятся при следующей плановой проверке" if values["monitored"]
+                  else "подробности и акты можно загрузить при ручной проверке")
+        return (url, f"добавлено; {detail}", court["name"], fields.number, cid)
     try:
         arb.apply_arb_card(db, db.case(cid), card, session, port)   # обособленные споры, акты, заседания
     except Exception as ex:  # noqa
@@ -187,6 +290,14 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
     groups, seen = {}, set()
     for i, it in enumerate(items):
         url = sudrf.https(it["url"].strip())
+        from . import kad_autofill as KA
+        if KA.is_kad_input(url):
+            canonical = _batch_card_url(url)
+            if not canonical:
+                results[i] = (url, "это не официальный адрес карточки дела КАД (нужен адрес kad.arbitr.ru/Card/…)",
+                              "", "", None)
+                continue
+            url = canonical
         key = case_key(url)
         if key in seen:
             results[i] = (url, "повтор в списке — пропущено", "", "", None); continue
@@ -237,14 +348,26 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
             if KAD.is_kad_url(url):
                 with lock:
                     added.add(case_key(url))
-                results[i] = _add_kad_one(gdb, session, it, url, defaults)
+                results[i] = _add_kad_one(gdb, session, it, url, defaults, stop)
                 continue
-            if MG.is_mos(url) and not MG.is_card_url(url):
-                results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock)
-                continue
-            with lock:
-                added.add(case_key(url))
-            results[i] = _add_one(gdb, session, it, url, defaults)
+            # The outer UI job is admitted on a different worker/DB connection.
+            # Register each actual child here; do not dispatch new work after expiry.
+            from . import license as LIC
+            try:
+                _batch_check(gdb, stop)
+                with LIC.paid_operation(gdb):
+                    admission = _batch_admission(gdb, stop)
+                    _batch_check(gdb, stop, admission)
+                    if MG.is_mos(url) and not MG.is_card_url(url):
+                        results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock)
+                        continue
+                    with lock:
+                        added.add(case_key(url))
+                    results[i] = _add_one(gdb, session, it, url, defaults)
+            except _BatchStopped:
+                results[i] = (url, "не обработано (остановлено)", "", "", None)
+            except LIC.LicenseDenied:
+                results[i] = (url, "не обработано (доступ заблокирован или разрешение изменилось)", "", "", None)
 
     if groups:
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
