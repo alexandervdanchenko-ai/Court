@@ -124,7 +124,7 @@ def on_callback(bot, chat, user, kind, val):
     bot.api.send(chat["id"], case_text(bot.db, c))
 
 
-def notify(api, db, items, log=lambda t: None):
+def notify(api, db, items, log=lambda t: None, *, send_one=None):
     """Уведомления доверителям об изменениях по их делам. items — [(case_id, вид, текст)]."""
     if db.get_setting("tg_client_notify", "1") != "1":
         return
@@ -144,6 +144,10 @@ def notify(api, db, items, log=lambda t: None):
                 lines += [f"– {e(t)}" for t in texts[:8]]
         if lines:
             try:
-                api.send(u["user_id"], "<b>Изменения по вашим делам</b>\n" + "\n".join(lines))
+                text = "<b>Изменения по вашим делам</b>\n" + "\n".join(lines)
+                if send_one is None:
+                    api.send(u["user_id"], text)
+                elif not send_one(u["user_id"], text):
+                    return
             except Exception as ex:  # noqa
                 log(f"Не удалось отправить уведомление доверителю {u['user_id']}: {ex}")

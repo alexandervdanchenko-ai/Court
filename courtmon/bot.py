@@ -734,7 +734,7 @@ class Bot:
                     res = run_checks(ids, cancel=self.stop_flag)
                     if monitoring_stopped(ldb, self.stop_flag):
                         return
-                    broadcast_changes(self.api, ldb, res)
+                    broadcast_changes(self.api, ldb, res, cancel=self.stop_flag)
                     from .bot_views import SERVICE_KINDS
                     real = [x for x in res["changes"] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
                     msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(real)}."
@@ -1385,11 +1385,37 @@ def follow_materials(res, max_cases=20, cancel=None):
     return res
 
 
-def broadcast_changes(api, db, res):
+def broadcast_changes(api, db, res, cancel=None):
     """Немедленные уведомления: по каждому делу — ДЕЛО (ссылка), ответчик и перечень изменений."""
     if not res.get("changes"):
         return
+    from . import license as LIC
     from .bot_views import notify_send
+    commercial = LIC.COMMERCIAL_BUILD
+    if commercial and monitoring_stopped(db, cancel):
+        return
+    # Keep successful deliveries for a retry of this same result, not a new check.
+    # A list preserves JSON-compatible result values.
+    delivered = res.setdefault("_broadcast_delivered", []) if commercial else None
+
+    def send_one(chat_id, text):
+        if not commercial:
+            api.send(chat_id, text)
+            return True
+        if chat_id in delivered:
+            return True
+        if monitoring_stopped(db, cancel):
+            return False
+        try:
+            with LIC.paid_operation(db):
+                if monitoring_stopped(db, cancel):
+                    return False
+                # Once admitted, let this in-flight network call finish.
+                api.send(chat_id, text)
+                delivered.append(chat_id)
+        except LIC.LicenseDenied:
+            return False
+        return True
 
     def _kind(x):
         kind, sep, _t = (x[2] or "").partition(": ")
@@ -1412,13 +1438,17 @@ def broadcast_changes(api, db, res):
     text = "\n".join(["<b>Изменения</b>"] + body)
     for chat_id in db.tg_recipients():
         try:
-            api.send(chat_id, text)
+            if not send_one(chat_id, text):
+                return
         except TgError as ex:
             log(f"Не удалось отправить уведомление в {chat_id}: {ex}")
+    if commercial and monitoring_stopped(db, cancel):
+        return
     try:                                 # доверителям — только изменения по их делам (без служебных типов)
         from . import bot_clients
         from .bot_views import SERVICE_KINDS
-        bot_clients.notify(api, db, [(cid, kind, text) for cid, kind, text in items if kind not in SERVICE_KINDS], log)
+        kwargs = {"send_one": send_one} if commercial else {}
+        bot_clients.notify(api, db, [(cid, kind, text) for cid, kind, text in items if kind not in SERVICE_KINDS], log, **kwargs)
     except Exception as ex:  # noqa
         log(f"Уведомления доверителям: {ex}")
 
