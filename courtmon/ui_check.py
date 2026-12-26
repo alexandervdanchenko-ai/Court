@@ -49,15 +49,28 @@ class CaptchaDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Проверочный код")
         pm = QPixmap(); pm.loadFromData(png)
-        img = QLabel(); img.setPixmap(pm.scaled(pm.width() * 2, pm.height() * 2, Qt.KeepAspectRatio))
+        img = QLabel()
+        if not pm.isNull():
+            screen = (self.parentWidget().window().screen() if self.parentWidget() is not None
+                      else self.screen()) or QApplication.primaryScreen()
+            area = screen.availableGeometry() if screen is not None else None
+            width, height = pm.width() * 2, pm.height() * 2
+            if area is not None:
+                width = min(width, max(1, int(area.width() * 0.88) - 40))
+                height = min(height, max(1, int(area.height() * 0.45)))
+            img.setPixmap(pm.scaled(width, height, Qt.KeepAspectRatio))
         self.code = QLineEdit(); self.code.setPlaceholderText("Введите цифры с картинки")
         b = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         b.button(QDialogButtonBox.Ok).setText("Продолжить")
         b.button(QDialogButtonBox.Cancel).setText("Пропустить этот суд")
         b.accepted.connect(self.accept); b.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"Сайт суда запрашивает проверочный код:\n{court_name}"))
+        heading = QLabel(f"Сайт суда запрашивает проверочный код:\n{court_name}")
+        heading.setWordWrap(True)
+        lay.addWidget(heading)
         lay.addWidget(img); lay.addWidget(self.code); lay.addWidget(b)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, None, None)
         self.code.setFocus()
 
 
