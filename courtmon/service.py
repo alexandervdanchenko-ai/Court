@@ -1149,11 +1149,11 @@ class Service(QObject):
                                       f"найденные изменения разосланы, остальные дела - при следующей проверке", "hung")
                 if source.startswith("по расписанию") and chain and not res.get("cancelled"):
                     try:
-                        botmod.auto_chain(res)
+                        botmod.auto_chain(res, cancel=current_cancel_event())
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка поиска вышестоящих инстанций: {ex}")
                     try:
-                        botmod.follow_materials(res)
+                        botmod.follow_materials(res, cancel=current_cancel_event())
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка поиска карточек дел по принятым материалам: {ex}")
                 self.after_check(res)
@@ -1184,6 +1184,8 @@ class Service(QObject):
     def after_check(self, res):
         """Вызывается из фонового потока: уведомления в Telegram и Windows."""
         db = Database(db_path())
+        if lic.COMMERCIAL_BUILD and lic.is_blocked(db):
+            return
         if (res.get("source") or "").startswith("по расписанию"):
             # сайты судов чаще всего недоступны временно (ошибки 504, превышение времени ожидания): дела со сбоем
             # проверяются ещё раз через retry_minutes минут, не дожидаясь следующей плановой проверки
@@ -1195,7 +1197,7 @@ class Service(QObject):
                                and (c["state"] or "") != "Архив"]
             self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
         token = db.get_setting("tg_token", "")
-        if token and res.get("changes"):
+        if token and res.get("changes") and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(db)):
             try:
                 botmod.broadcast_changes(self.tg_api(db), db, res)
             except Exception as ex:  # noqa
