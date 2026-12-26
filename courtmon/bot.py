@@ -93,6 +93,77 @@ HELP = """<b>Мониторинг судебных дел — справка</b>
 from .author import CREDIT as _CREDIT
 HELP += f"\n\n<i>Программа «Мониторинг судебных дел» (CourtMonitor). {_CREDIT}.</i>"
 
+
+# An allowed bot destination can receive a one-time minimized hearing file.
+# Never reuse the full local export or an existing unverified Gist URL.
+_COMMERCIAL_ICS_MENU = "Календарь: разовый файл заседаний"
+_COMMERCIAL_ICS_HELP = "/ics - разовый файл подтвержденных заседаний для разрешенного чата, без внутренних сроков и личных сведений. Поддерживаемая подписка на календарь настраивается на ПК."
+_COMMERCIAL_ICS_CAPTION = "Разовый календарь по последним успешным проверкам: только подтвержденные заседания с указанным временем; без имен, внутренних сроков, заметок и ссылок. Файл не обновляется. Подписку на календарь настройте на компьютере."
+_COMMERCIAL_ICS_EMPTY = "Нет подтвержденных будущих заседаний с указанным временем для безопасного экспорта. Подписка на календарь настраивается на компьютере."
+_COMMERCIAL_ICS_TITLE = "Судебное заседание"
+_COMMERCIAL_ICS_NAME = "Судебные заседания"
+
+
+def _bot_commands():
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        return COMMANDS
+    return [(name, _COMMERCIAL_ICS_MENU if name == "ics" else text)
+            for name, text in COMMANDS]
+
+
+def _help_text():
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        return HELP
+    return "\n".join(_COMMERCIAL_ICS_HELP if line.startswith("/ics ") else line
+                      for line in HELP.split("\n"))
+
+
+def _commercial_hearing_ics(db, chat_id, *, today=None):
+    """Only reconstruct a whitelist of fields from confirmed court rows."""
+    import hashlib
+    from urllib.parse import urlsplit
+    from . import calendar_sync as CAL
+    now = today if today is not None else datetime.now(CAL.MSK).replace(tzinfo=None)
+    events = []
+    seen = set()
+    for item in CAL.collect_internal(db, today=now, past_days=0):
+        if (item.get("kind") != "hearing" or item.get("status") != "open" or
+                item.get("source_identity") not in ("local_row", "kad_appointment") or
+                item.get("procedural_type") not in ("hearing", "preliminary") or
+                item.get("check_status") != "ok"):
+            continue
+        checked = item.get("last_checked")
+        start = item.get("start")
+        source_uid = item.get("uid")
+        if (not isinstance(checked, str) or not checked or
+                type(start) is not datetime or start.tzinfo is not None or
+                start < now or not isinstance(source_uid, str) or not source_uid):
+            continue
+        try:
+            datetime.fromisoformat(checked)
+        except ValueError:
+            continue
+        url = CAL._public_case_url(item.get("url"))
+        if not url:
+            continue
+        # The official court host only; never export the raw URL, identifiers,
+        # editable court/case names, parties, notes, result, or local UID.
+        host = urlsplit(url).hostname or ""
+        if not re.fullmatch(r"[a-z0-9.-]{1,253}", host):
+            continue
+        identity = hashlib.sha256(
+            (str(chat_id) + "|" + source_uid).encode("utf-8")).hexdigest()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        events.append({"uid": identity + "@courtmonitor",
+                       "start": start, "end": start + timedelta(hours=1),
+                       "summary": _COMMERCIAL_ICS_TITLE, "location": host})
+    return CAL.calendar_text(events, _COMMERCIAL_ICS_NAME).encode("utf-8") if events else None
+
+
 SEARCH_CRITERIA = [
     ("name", "Фамилия / наименование"),
     ("inn", "ИНН участника"),
@@ -163,7 +234,7 @@ class Bot:
         self.username = me.get("username", "")
         self.api.delete_webhook()
         try:
-            self.api.set_commands(COMMANDS)
+            self.api.set_commands(_bot_commands())
         except TgError:
             pass
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -302,7 +373,7 @@ class Bot:
             self.state.pop(cid, None)
 
         handlers = {
-            "help": lambda: self.api.send(cid, HELP), "find": lambda: self.cmd_find(cid, arg),
+            "help": lambda: self.api.send(cid, _help_text()), "find": lambda: self.cmd_find(cid, arg),
             "case": lambda: self.cmd_find(cid, arg), "hearings": lambda: self.cmd_hearings(cid, arg),
             "cases": lambda: self.cmd_cases(cid),
             "failed": lambda: self.send_case_list(cid, cases_by_state(self.db, "failed"), "Сбои проверки"),
@@ -338,7 +409,7 @@ class Bot:
         if chat["type"] != "private":
             return
         if self.db.tg_user(uid):
-            return self.api.send(chat["id"], f"Здравствуйте, {e(name)}! Доступ уже предоставлен.\n\n" + HELP)
+            return self.api.send(chat["id"], f"Здравствуйте, {e(name)}! Доступ уже предоставлен.\n\n" + _help_text())
         owners = [u for u in self.db.tg_users() if u["role"] == "owner"]
         pair = norm_code(self.db.get_setting("tg_pair_code"))
         code = norm_code(code)
@@ -351,7 +422,7 @@ class Bot:
             self.db.tg_add_user(uid, name, "owner")
             self.db.set_setting("tg_pair_code", "")
             self.on_status(self.status_text())
-            return self.api.send(chat["id"], "Вы зарегистрированы как <b>владелец</b> бота.\n\n" + HELP)
+            return self.api.send(chat["id"], "Вы зарегистрированы как <b>владелец</b> бота.\n\n" + _help_text())
         inv = self.db.tg_invite(code) if code else None
         role = self.db.tg_use_invite(code, uid) if code else None
         if role:
@@ -363,7 +434,7 @@ class Bot:
                 self.notify_owner(f"К боту подключился доверитель {e(name)} (дела: {e(client or '')}).")
                 return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + bot_clients.HELP)
             self.notify_owner(f"К боту подключился пользователь {e(name)}.")
-            return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + HELP)
+            return self.api.send(chat["id"], "Доступ предоставлен.\n\n" + _help_text())
         if code:
             self._fails.setdefault(uid, []).append(time.time())
         self.api.send(chat["id"], "Код не принят. Отправьте /start и код приглашения, выданный владельцем.")
@@ -425,7 +496,7 @@ class Bot:
             return self.api.send(chat["id"], "Разрешить работу в группе может только владелец бота.")
         self.db.tg_add_group(chat["id"], chat.get("title", "группа"))
         self.api.send(chat["id"], "Бот разрешён в этой группе. Уведомления об изменениях и утренняя сводка "
-                                  "будут приходить сюда.\n\n" + HELP)
+                                  "будут приходить сюда.\n\n" + _help_text())
 
     def cmd_denygroup(self, chat, frm):
         if chat["type"] == "private" or not self.is_owner(frm.get("id")):
@@ -519,6 +590,13 @@ class Bot:
                         "телефона» → «Постоянный адрес».")
 
     def cmd_ics(self, cid):
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            body = _commercial_hearing_ics(self.db, cid)
+            if body is None:
+                return self.api.send(cid, _COMMERCIAL_ICS_EMPTY)
+            return self.api.document(cid, body, "court-hearings.ics",
+                                     caption=_COMMERCIAL_ICS_CAPTION)
         from . import calendar_sync as CAL
         url = CAL.feed_url(self.db) if CAL.feed_enabled(self.db) else ""
         if url:
