@@ -502,4 +502,69 @@ class SignedOwnerTransferTests(unittest.TestCase):
         self.assertFalse((self.stage/"owner-import-assets").exists())
         self.verify_unchanged()
 
+
+    def _partial_source(self, *, bad_url=False, outside=True):
+        foreign=self.stage.parent/"cloud-not-traversed"/"fixture"
+        with contextlib.closing(sqlite3.connect(self.source)) as con, con:
+            url="https://invalid.example.invalid" if bad_url else "https://fixture.sudrf.ru/"
+            con.execute("INSERT INTO courts(id,name,region,platform,url,enabled,level,vnkod) VALUES(50000,?,?,?,?,?,?,?)",
+                         ("Synthetic District Court","Fixture Region","sudrf",url,1,"district","01RS0001"))
+            con.execute("UPDATE cases SET court_id=50000 WHERE id=1")
+            if outside:
+                con.execute("UPDATE cases SET folder=? WHERE id=1",(str(foreign),))
+                con.execute("INSERT INTO case_folders(id,case_id,path,is_primary) VALUES(1,1,?,1)",(str(foreign),))
+        self.before=hashlib.sha256(self.source.read_bytes()).digest()
+        return foreign
+
+    def test_current_reviewed_partial_court_mapping_and_omission(self):
+        original=self._partial_source()
+        rollback,digest=self.current_rollback()
+        omission=rollback.parent/"owner-copy-omissions-fixture.json"
+        with self.current_selection() as pointer:
+            previous=pointer.read_bytes()
+            result=self.current_transfer(rollback,digest,reviewed_partial=True,omission_receipt=omission)
+            self.assertEqual(pointer.read_bytes(),previous)
+        self.assertEqual(result["added_courts"],1)
+        self.assertEqual(result["omitted_references_or_receipts"],2)
+        case=self.dest.conn.execute("SELECT court_id,folder FROM cases").fetchone()
+        self.assertIsNone(case[1]);self.assertGreater(case[0],0);self.assertNotEqual(case[0],50000)
+        court=self.dest.conn.execute("SELECT name,url FROM courts WHERE id=?",(case[0],)).fetchone()
+        self.assertEqual(tuple(court),("Synthetic District Court","https://fixture.sudrf.ru/"))
+        self.assertEqual(self.dest.conn.execute("SELECT count(*) FROM case_folders").fetchone()[0],0)
+        import json
+        record=json.loads(omission.read_text(encoding="utf-8"))
+        self.assertEqual(len(record["paths"]),2)
+        self.assertTrue(all(x["original"]==str(original) for x in record["paths"]))
+        self.assertFalse(original.exists())
+        self.verify_unchanged()
+
+    def test_current_partial_unverified_court_url_refused(self):
+        self._partial_source(bad_url=True)
+        rollback,digest=self.current_rollback()
+        omission=rollback.parent/"owner-copy-omissions-fixture.json"
+        with self.current_selection():
+            with self.assertRaises(ValueError):
+                self.current_transfer(rollback,digest,reviewed_partial=True,omission_receipt=omission)
+        self.assertFalse(omission.exists())
+        self.assertEqual(self.dest.conn.execute("SELECT count(*) FROM cases").fetchone()[0],0)
+        self.verify_unchanged()
+
+    def test_current_partial_requires_private_new_omission_receipt(self):
+        self._partial_source()
+        rollback,digest=self.current_rollback()
+        omission=self.docs/"owner-copy-omissions-fixture.json"
+        with self.current_selection():
+            with self.assertRaises(ValueError):
+                self.current_transfer(rollback,digest,reviewed_partial=True,omission_receipt=omission)
+        self.assertFalse(omission.exists())
+        self.verify_unchanged()
+
+    def test_current_no_partial_refuses_missing_court(self):
+        self._partial_source()
+        rollback,digest=self.current_rollback()
+        with self.current_selection():
+            with self.assertRaises(ValueError):self.current_transfer(rollback,digest)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
+        self.verify_unchanged()
+
 if __name__=="__main__": unittest.main()

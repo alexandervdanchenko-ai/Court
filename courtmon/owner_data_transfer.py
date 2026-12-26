@@ -395,8 +395,55 @@ def _verified_rollback(db, stage, source, docs, snapshot, sha256):
         ro.close()
     if _stable(rollback.lstat())!=before: _fail()
 
+def _canonical_court_name(value):
+    import unicodedata
+    if (not isinstance(value,str) or not value or len(value)>300 or value!=value.strip()
+            or unicodedata.normalize("NFC",value)!=value or not any(c.isalpha() for c in value)
+            or any(unicodedata.category(c).startswith("C") for c in value)):
+        _fail()
+    return unicodedata.normalize("NFKC",value).casefold()
+
+def _admit_missing_court(con, values):
+    """Preserve exact personal court identity only, no guesses or new links."""
+    import re,unicodedata
+    from urllib.parse import urlsplit
+    name=values["name"]; key=_canonical_court_name(name)
+    if any(_canonical_court_name(row[0])==key for row in con.execute("SELECT name FROM courts")):
+        _fail()
+    region=values["region"]
+    if region is not None and (not isinstance(region,str) or len(region)>160
+            or any(unicodedata.category(c).startswith("C") for c in region)):
+        _fail()
+    # Actual migration admission is limited to the supported official SOJ
+    # source metadata. Never synthesize a URL or accept arbitrary external hosts.
+    url=values["url"]
+    if values["platform"]!="sudrf" or not isinstance(url,str) or not url or url!=url.strip() or len(url)>1024:
+        _fail()
+    try:
+        u=urlsplit(url); host=(u.hostname or "").lower()
+        if (u.scheme!="https" or not re.fullmatch(r"[a-z0-9.-]+",host)
+                or not (host=="sudrf.ru" or host.endswith(".sudrf.ru"))
+                or u.username or u.password or u.port not in (None,443) or u.query or u.fragment
+                or chr(92) in url or any(ord(c)<32 or ord(c)==127 for c in url)):
+            _fail()
+    except (ValueError,TypeError):
+        _fail()
+    if values["level"] not in (None,"district","regional","cassation","appeal","military","world","highest"):
+        _fail()
+    code=values["vnkod"]
+    if code not in (None,"") and (not isinstance(code,str) or not re.fullmatch(r"\d{2}[A-Z]{2}\d{4}",code)):
+        _fail()
+    enabled=values["enabled"]
+    if type(enabled) is not int or enabled not in (0,1):
+        _fail()
+    cur=con.execute("INSERT INTO courts(name,region,platform,url,enabled,level,vnkod) VALUES(?,?,?,?,?,?,?)",
+                    tuple(values[c] for c in ("name","region","platform","url","enabled","level","vnkod")))
+    if type(cur.lastrowid) is not int or cur.lastrowid<=0: _fail()
+    return cur.lastrowid
+
 def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_files, *, owner_email,
-                   confirmed=False, offline_current=False, rollback_snapshot=None, rollback_sha256=None):
+                   confirmed=False, offline_current=False, rollback_snapshot=None, rollback_sha256=None,
+                   reviewed_partial=False, omission_receipt=None):
     """Populate ONLY a fresh, authenticated commercial staging DB, no activation.
 
     source_snapshot is an independently verified, quiescent personal backup.
@@ -408,8 +455,10 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
     The pointer is never changed. No claim of global launch atomicity.
     """
     from . import paths, license
-    if confirmed is not True:
+    if confirmed is not True or type(reviewed_partial) is not bool:
         _fail()
+    if reviewed_partial and (offline_current is not True or omission_receipt is None): _fail()
+    if not reviewed_partial and omission_receipt is not None: _fail()
     stage = _local(staging_home, directory=True)
     paths.validate_commercial_home(stage)
     source = _local(source_snapshot)
@@ -428,6 +477,15 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
     elif not stage.name.startswith("owner-migration-stage-") or current.resolve()==stage:
         _fail()
     _disjoint(stage, docs); _disjoint(stage, source)
+    omission_file=None
+    if reviewed_partial:
+        omission_file=Path(omission_receipt)
+        private_parent=_local(Path(rollback_snapshot).parent,directory=True)
+        if (not omission_file.is_absolute() or omission_file.parent!=private_parent or
+            not omission_file.name.startswith('owner-copy-omissions-') or omission_file.suffix!='.json' or
+            os.path.lexists(omission_file)):
+            _fail()
+        for other in (stage,source,docs): _disjoint(omission_file,other)
     for suffix in ("-wal","-shm","-journal"):
         if os.path.lexists(str(source)+suffix):
             _fail()
@@ -451,6 +509,13 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
         _fail()
     ro = sqlite3.connect(source.as_uri()+"?mode=ro&immutable=1", uri=True)
     created_files=[]; created_dirs=[]; copied={}; omitted=0; total=0; committed=False
+    omission_rows=[]; omission_created=False; added_courts=0; omission_sha=None
+    def omit(table,values,field,reason):
+        nonlocal omitted
+        omitted+=1
+        if reviewed_partial:
+            omission_rows.append({'table':table,'id':values.get('id',values.get('case_id')), 'field':field,
+                                  'original':values.get(field),'reason':reason})
     def mkdir(p):
         if p == assets.parent:
             return
@@ -511,32 +576,48 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
                             old=values.pop("id")
                             existing=con.execute("SELECT id FROM courts WHERE name=?", (values["name"],)).fetchone()
                             if existing is None:
-                                # Custom endpoint-bearing courts not copied automatically.
-                                _fail()
-                            court_ids[old]=existing[0]
+                                if not reviewed_partial: _fail()
+                                court_ids[old]=_admit_missing_court(con,values)
+                                added_courts+=1
+                            else:
+                                court_ids[old]=existing[0]
                             counts[table]=counts.get(table,0)+1
                             continue
                         if table=="cases" and values["court_id"] is not None:
                             values["court_id"]=court_ids[values["court_id"]]
                         if table=="changes":
                             values["notified"]=1
+                        skip_row=False
                         for field in columns:
                             if (table,field) not in PATHS or not values[field]:
                                 continue
                             p=Path(values[field])
                             if table=="arb_acts":
                                 # A personal receipt is incompatible in V1; leave unbound.
-                                values[field]=None; omitted+=1
+                                omit(table,values,field,'incompatible_kad_receipt')
+                                values[field]=None
                             elif field=="saved_path":
                                 if p not in copied:
-                                    values[field]=None; omitted+=1
+                                    omit(table,values,field,'attachment_not_copied')
+                                    values[field]=None
                                 else:
                                     values[field]=str(copied[p])
                             else:
-                                p=_local(p,directory=True)
-                                target=assets/_within(p,docs)
-                                mkdir(target)
-                                values[field]=str(target)
+                                try:
+                                    # Reject outside paths before accessing any part of
+                                    # the original path (including cloud paths).
+                                    rel=_within(p,docs)
+                                    p=_local(p,directory=True)
+                                    target=assets/rel
+                                    mkdir(target)
+                                    values[field]=str(target)
+                                except (OSError,ValueError):
+                                    if not reviewed_partial: raise
+                                    omit(table,values,field,'folder_not_copied')
+                                    if table=="case_folders":
+                                        skip_row=True;break
+                                    values[field]=None
+                        if skip_row: continue
                         con.execute(f'INSERT INTO "{table}" ({quoted}) VALUES ({",".join("?" for _ in columns)})',
                                     tuple(values[c] for c in columns))
                         counts[table]=counts.get(table,0)+1
@@ -558,23 +639,36 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
                     "owner":db.get_setting("commercial_profile_owner_v1",""), "source_sha256":source_digest.hex(),
                     "counts":counts,"files":n,"bytes":total,"assets_sha256":asset_digest,"business_sha256":_business_digest(con),"omitted":omitted,
                     "mode":"offline_current" if offline_current else "stage",
-                    "rollback_sha256":rollback_sha256 if offline_current else None})
+                    "rollback_sha256":rollback_sha256 if offline_current else None,
+                    "added_courts":added_courts})
                 con.execute("INSERT INTO settings(key,value) VALUES(?,?)",(IMPORT_RECEIPT_KEY,receipt))
                 _authorize(db,owner_email)
                 if offline_current:
                     _current_profile_admission(db,stage)
                     if con.execute("SELECT COUNT(*) FROM personal_active_ops").fetchone()[0]!=1: _fail()
+                if reviewed_partial:
+                    payload=_canonical({"source_sha256":source_digest.hex(),"counts":counts,
+                        "added_courts":added_courts,"omitted_count":omitted,"paths":omission_rows}).encode("utf-8")
+                    fd=os.open(omission_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                    omission_created=True
+                    with os.fdopen(fd,"wb") as stream:
+                        stream.write(payload);stream.flush();os.fsync(stream.fileno())
+                    omission_sha=hashlib.sha256(payload).hexdigest()
+                    _authorize(db,owner_email)
                 con.commit()
                 committed=True
             except BaseException:
                 con.rollback()
                 raise
         return {"counts": counts, "copied_files":len(copied), "bytes":total, "omitted_references_or_receipts":omitted,
-                "receipt_sha256":hashlib.sha256(receipt.encode("utf-8")).hexdigest()}
+                "receipt_sha256":hashlib.sha256(receipt.encode("utf-8")).hexdigest(),
+                "added_courts":added_courts,"omission_receipt_sha256":omission_sha}
     except BaseException:
         if committed:
             # Never remove files referenced by already committed rows.
             raise
+        if omission_created and omission_file is not None:
+            omission_file.unlink(missing_ok=True)
         for p in reversed(created_files):
             if p.exists(): p.unlink()
         for p in reversed(created_dirs):
