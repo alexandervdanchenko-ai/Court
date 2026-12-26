@@ -31,7 +31,7 @@ LOGIN_FAILURES = 5
 def _desktop_display_entitlement(entitlement, now):
     """Online display only; never used to grant or sign access."""
     phase = entitlement.get("subscription_kind")
-    if phase not in ("trial", "paid", "inactive"):
+    if phase not in ("trial", "paid", "inactive", "complimentary"):
         return {}
     try:
         def utc(value):
@@ -147,9 +147,12 @@ def _token(value):
 
 
 class Accounts:
-    def __init__(self, storage, clock=None):
+    def __init__(self, storage, clock=None, *, owner_email_fingerprint=None):
+        if owner_email_fingerprint is not None and not callable(owner_email_fingerprint):
+            raise ValueError("Invalid private owner fingerprint provider")
         self.st = storage
         self.clock = clock or time.time
+        self._owner_email_fingerprint = owner_email_fingerprint
         self.db.executescript(ACCOUNT_SCHEMA)
         self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
 
@@ -254,8 +257,13 @@ class Accounts:
                     "Личная подписка", seats=1, days=TRIAL_DAYS, lock_mode="hard",
                     period_days=PERIOD_DAYS, price=PRICE_RUB,
                     now=datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
-                self.db.execute("INSERT INTO personal_accounts(email,password_hash,firm_id,created_at,trial_until) "
-                                "VALUES(?,?,?,?,?)", (email, hashed, firm_id, now, now + TRIAL_DAYS*86400))
+                inserted = self.db.execute("INSERT INTO personal_accounts(email,password_hash,firm_id,created_at,trial_until) "
+                                            "VALUES(?,?,?,?,?)", (email, hashed, firm_id, now, now + TRIAL_DAYS*86400))
+                if self._owner_email_fingerprint is not None:
+                    from .owner_complimentary import bind_verified_registration_locked
+                    bind_verified_registration_locked(
+                        self.db, email_fingerprint=self._owner_email_fingerprint(email),
+                        account_id=inserted.lastrowid, firm_id=firm_id, created_at=now, now=now)
             elif purpose == "reset":
                 if not account:
                     raise AuthError("Недействительный или просроченный токен.")
@@ -385,7 +393,11 @@ class Accounts:
             firm = self.st.firm(row["firm_id"])
             entitlement = self.st.personal_entitlement(row["firm_id"], datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
             paid = entitlement["effective_until"]
-            paid_end = int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0
+            complimentary = entitlement["subscription_kind"] == "complimentary"
+            # An indefinite business grant has a finite operational signed ceiling.
+            # Never write an invented billing period to the firm/payment ledger.
+            paid_end = now + OFFLINE_LEASE if complimentary else (
+                int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0)
             if not entitlement["active"]:
                 self.db.commit()
                 return {"state": "subscription_inactive", "paid_until": paid.strftime("%Y-%m-%d %H:%M:%S") if paid else None,
@@ -405,7 +417,8 @@ class Accounts:
             self.db.execute("UPDATE desktop_permits SET lease_until=MAX(lease_until,?) WHERE token_hash=?", (until, digest))
             payload = {"format": "courtmon-license/1", "account_kind": "personal",
                        "firm": "Личная подписка", "install_id": install_id,
-                       "session_tag": digest, "paid_until": paid.strftime("%Y-%m-%d %H:%M:%S"), "status": "active",
+                       "session_tag": digest, "paid_until": self._iso_time(paid_end) if complimentary else paid.strftime("%Y-%m-%d %H:%M:%S"),
+                       "status": "active",
                        "issued_at": self._iso_time(now), "lease_until": self._iso_time(until),
                        "lock_mode": "hard", "tariff": {"blocks": [], "seats": 1, "period_days": PERIOD_DAYS},
                        "nonce": secrets.token_hex(8)}
