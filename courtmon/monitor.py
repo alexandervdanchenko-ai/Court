@@ -732,6 +732,20 @@ def _info_kind(key):
     return KIND_INFO
 
 
+def guarded_status(db, cid, status, message, guard):
+    if guard is None:
+        return record_check(db, cid, status, message)
+    # A writer could have replaced the session while we waited for SQLite.
+    guard()
+    own = _begin_write(db)
+    try:
+        guard()
+        return record_check(db, cid, status, message)
+    finally:
+        if own and db.conn.in_transaction:
+            db.conn.rollback()
+
+
 def record_check(db, cid, status, message=""):
     """Фиксирует итог проверки дела. В журнал (и в уведомления) попадают только переходы:
     «сбой» — при первой неудаче после успешной проверки, «восстановлена» — при первой успешной после сбоя.
@@ -859,6 +873,7 @@ def _sync_events(db, cid, card, first_load, changes, partial=False):
                     changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
                                                    f"{r['event_time'] or ''}".strip()
                                     + (f" ({r['result']})" if r["result"] else "")))
+    sudrf.checkpoint()
     db.commit()
     return added
 
@@ -950,7 +965,9 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
         changes, saved = [], [0, False, False]
         own = False
         try:
+            sudrf.checkpoint()
             own = _begin_write(db)
+            sudrf.checkpoint()
             out = _apply_card(db, c, card, session, download_acts, changes, saved)
             if own and db.conn.in_transaction:
                 db.conn.commit()
@@ -959,7 +976,7 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             locked = attempt == 1 and isinstance(ex, sqlite3.OperationalError) and "locked" in str(ex).lower()
             if locked:
                 db.conn.rollback()          # транзакция не удалась; сохранённое ранее (зафиксированное) остаётся
-            if not locked and own and db.conn.in_transaction and not saved[2]:
+            if not locked and own and db.conn.in_transaction and (not saved[2] or isinstance(ex, MonitoringInterrupted)):
                 # сбой внутри записи событий до её фиксации: откат - следующая проверка найдёт события заново
                 # и разошлёт их (а не зафиксированные события без записей журнала)
                 db.conn.rollback()
@@ -972,6 +989,12 @@ def apply_card(db, c, card: "sudrf.CaseCard", session, download_acts=True):
             # уже в базе и в журнале: в итог проверки (рассылка), без повторной записи; если журнал записан целиком
             # (блокировка в record_check), в итог идут все изменения
             done += [f"{k}: {t}" for k, t in (changes if saved[1] else changes[:saved[0]])]
+            if locked:
+                try:
+                    sudrf.checkpoint()
+                except MonitoringInterrupted as stopped:
+                    stopped.saved_changes = list(done)
+                    raise
             if not locked:
                 if own and db.conn.in_transaction:
                     try:                    # как прежде: начатое фиксируется (раньше - следующим commit вызывающего)
@@ -1134,6 +1157,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         known = {tuple(p) for p in snap_new["parties"]}
         snap_new["parties"] += [p for p in old_snap.get("parties", []) if tuple(p) not in known]
         snap_new["acts"] += [a for a in old_snap.get("acts", []) if a not in snap_new["acts"]]
+    sudrf.checkpoint()
     added = _sync_events(db, cid, card, first_load, changes, partial)
     saved[0] = len(changes)             # события записаны в базу (_sync_events фиксирует транзакцию)
     if len(saved) > 2:
@@ -1141,12 +1165,15 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     if first_load and added:
         changes.append((KIND_FIRST, f"Сведения о деле загружены с сайта суда: событий в движении — {added}"
                                     + (f", участников — {len(card.parties)}" if card.parties else "")))
+        if sudrf.monitor_guard.get() is not None:
+            saved[0] = len(changes)  # First-load events already committed.
     if old_snap and not first_load:
         _diff_snapshot(old_snap, snap_new, changes, partial)
 
     fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url,
               "site_snapshot": json.dumps(snap_new, ensure_ascii=False)}
     # суд определяется по адресу сайта (исправляет ошибочно выбранный суд)
+    sudrf.checkpoint()
     host_court = db.court_by_host(urlparse(card.url).netloc) or db.ensure_court(card.url, card)
     if card.links:
         snap_new["links"] = [list(x) for x in card.links]
@@ -1161,9 +1188,11 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         name = card.court_name.strip()
         region = REGION_CODES.get((card.vnkod or "")[:2]) or REGION_CODES.get((card.uid or "")[:2]) or court["region"]
         if not db.conn.execute("SELECT 1 FROM courts WHERE name = ? AND id <> ?", (name, court["id"])).fetchone():
+            sudrf.checkpoint()
             db.update_court(court["id"], name=name, region=region, level=court_level(name))
             court = db.court(court["id"])
     if court and card.vnkod and not court["vnkod"]:
+        sudrf.checkpoint()
         db.update_court(court["id"], vnkod=card.vnkod)
     # картотека: вид дела и инстанция — по заголовку карточки; код картотеки запоминается
     kind, inst = K.classify_title(card.title)
@@ -1283,6 +1312,11 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         fields["state"] = new_state
         if not first_load:
             changes.append((KIND_STATE, f"Было «{c['state'] or 'не указано'}», стало «{new_state}»"))
+    if sudrf.monitor_guard.get() is not None:
+        # The final status belongs to record_check, not a partially read case.
+        fields.pop("last_checked", None)
+        _begin_write(db)
+        sudrf.checkpoint()
     db.update_case_fields(cid, **fields)
     saved[0] = len(changes)             # сведения дела и снимок карточки записаны
     if not first_load:
@@ -1305,6 +1339,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                     + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>").encode("utf-8")
             # атомарно, как документы mos-gorsud.ru: временный скрытый .part рядом и os.replace с повторами; прерванная
             # запись не оставляет обрезанного акта, свои давние .part в папке убираются (backlog №3)
+            sudrf.checkpoint()
             path = MG.write_atomic(path, data)
             db.add_act(cid, name, key, str(path))
             new_acts.append(path)
@@ -1314,6 +1349,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
             # ошибка по одному акту (диск, разбор текста акта и др.) не прерывает проверку дела: остальные акты,
             # события и журнал сохраняются, акт не отмечается известным и обрабатывается при следующей проверке
             # (backlog №2, рецензия С1)
+            sudrf.checkpoint()
             if not disk:
                 _log.error("Акт «%s» дела %s не обработан", name, cid, exc_info=ex)
             msg = _act_save_note(db, cid, name, ex, disk=disk)
@@ -1321,15 +1357,19 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                 changes.append((KIND_ERROR, msg))
             saved[0] = len(changes)
         for name, key, body in card.inline_acts:
+            sudrf.checkpoint()
             if not db.act_known(cid, key):
                 try:
                     save_act(name, key, body, card.url)
+                except MonitoringInterrupted:
+                    raise
                 except OSError as ex:
                     save_failed(name, ex)
                 except Exception as ex:  # noqa — записано в журнал дела и в журнал программы
                     save_failed(name, ex, disk=False)
                 saved[0] = len(changes)
         for name, url in card.acts:
+            sudrf.checkpoint()
             if db.act_known(cid, url):
                 continue
             if not _act_attempt_due(db, cid, url):
@@ -1343,12 +1383,18 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                     changes.append((KIND_ACT, f"Опубликован документ «{name}» — сохранён в папку дела"))
                 else:
                     save_act(name, url, sudrf.act_text(session.get(url)), url)
+                saved[0] = len(changes)
+                sudrf.checkpoint()
                 _act_fail_clear(db, cid, url)
+            except MonitoringInterrupted:
+                raise
             except (sudrf.SudrfError, ConnectionError, TimeoutError) as e:   # сайт или вкладка браузера не ответили
+                sudrf.checkpoint()
                 msg = _act_fail_note(db, cid, url, name, e)
                 if msg:
                     changes.append((KIND_ERROR, msg))
             except OSError as ex:
+                sudrf.checkpoint()
                 if type(ex).__module__.split(".")[0] in ("requests", "urllib3"):   # необёрнутая ошибка сети
                     msg = _act_fail_note(db, cid, url, name, ex)
                     if msg:
@@ -1358,6 +1404,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
             except Exception as ex:  # noqa — разбор текста акта и т. п.: записано в журнал дела и программы
                 save_failed(name, ex, disk=False)
             saved[0] = len(changes)
+        sudrf.checkpoint()
         if new_acts and (db.get_setting("inbox_autosort", "1") or "1") == "1":
             own = IB.own_folder(db.case(cid))       # новые акты сразу раскладываются по разделам папки дела
             if own is not None and any(IB.inbox_name() in Path(p).parts for p in new_acts):
@@ -1366,6 +1413,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                 except OSError as ex:
                     changes.append((KIND_ERROR, f"Разбор «Входящих» папки дела: {ex}"))
 
+    sudrf.checkpoint()
     # процессуальные сроки обжалования (по решению, вступлению в силу)
     try:
         if not (is_high and partial):
@@ -1377,6 +1425,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     for kind_, text in changes:
         db.add_change(cid, text, kind_)
     saved[1] = True
+    sudrf.checkpoint()
     try:     # стороны, доверитель и ответчик — по делам с тем же УИД (в отдельных производствах сведения скрыты)
         from . import parties as PT
         if not (is_high and partial):
@@ -1384,7 +1433,8 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     except Exception:  # noqa — восполнение сведений не должно мешать проверке дела
         pass
     out = [f"{k}: {t}" for k, t in changes]
-    out += record_check(db, cid, CHECK_PARTIAL if partial else CHECK_OK, "; ".join(problems))
+    out += guarded_status(db, cid, CHECK_PARTIAL if partial else CHECK_OK,
+                          "; ".join(problems), sudrf.monitor_guard.get())
     return out
 
 
@@ -1653,6 +1703,24 @@ def check_case(session, db, c):
         from . import arb
         session.browser_port = _browser_port(db)
         return arb.check_arb_case(session, db, c)
+    # Same signed child admission as KAD, without entering its queue or reader.
+    with kad_monitor_permit(db, getattr(session, "monitor_cancel", None)) as guard:
+        if guard is None:
+            return _ordinary_check(session, db, c, platform)
+        token = sudrf.monitor_guard.set(guard)
+        try:
+            return _ordinary_check(session, db, c, platform)
+        except Exception as ex:
+            # The group records court failures after the child context exits.
+            ex.ordinary_guard = guard
+            # apply_card may already have journalled a committed prefix.
+            guard.saved_changes = list(getattr(ex, "saved_changes", ()))
+            raise
+        finally:
+            sudrf.monitor_guard.reset(token)
+
+
+def _ordinary_check(session, db, c, platform):
     if platform == "mos-gorsud":
         if c["url"] and not MG.is_mos(c["url"]):
             raise sudrf.SudrfError("Недопустимая ссылка на Мосгорсуд; проверьте её вручную.")

@@ -5,6 +5,7 @@
 Карточка дела открывается без капчи; поиск (по номеру, фамилии/наименованию) требует капчу.
 """
 import base64
+from contextvars import ContextVar
 import re
 import time
 from dataclasses import dataclass, field
@@ -91,6 +92,17 @@ def BeautifulSoup(*args, **kwargs):
     return _BS(*args, **kwargs)
 
 
+# Only installed for the synchronous commercial monitor child. Search,
+# personal sessions and unrelated workers retain their ordinary behaviour.
+monitor_guard = ContextVar("ordinary_monitor_guard", default=None)
+
+
+def checkpoint():
+    check = monitor_guard.get()
+    if check is not None:
+        check()
+
+
 class Session:
     def __init__(self):
         import requests             # сетевой стек - при первом сеансе (план 7.2 п. 1, Н15)
@@ -117,16 +129,29 @@ class Session:
     def _get(self, url, encoding, exact=False) -> str:
         import requests
         host = urlparse(url).netloc
+        checkpoint()
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:
             time.sleep(wait)
+        options = {"allow_redirects": False} if exact else {}
+        if monitor_guard.get() is not None and not exact:
+            def before_redirect(response, **kwargs):
+                if response.is_redirect:
+                    try:
+                        checkpoint()
+                    except Exception:
+                        response.close()
+                        raise
+            options["hooks"] = {"response": before_redirect}
         for attempt in range(3):
+            checkpoint()
             try:
-                r = self.s.get(url, timeout=TIMEOUT, allow_redirects=False) if exact else self.s.get(url, timeout=TIMEOUT)
+                r = self.s.get(url, timeout=TIMEOUT, **options)
             except requests.RequestException as e:
                 raise SudrfError(f"Сайт {host} не отвечает: {e}")
             finally:
                 self._last[host] = time.time()
+            checkpoint()
             if r.status_code not in (429, 503) or attempt == 2:
                 break
             # сайт ограничил частоту обращений («слишком много запросов») — пауза и повтор

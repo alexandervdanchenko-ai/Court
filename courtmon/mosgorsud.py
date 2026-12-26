@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
-from .sudrf import BeautifulSoup, CaseCard, Event, SudrfError   # bs4 - при первом разборе страницы (Н15)
+from .sudrf import checkpoint, BeautifulSoup, CaseCard, Event, SudrfError   # bs4 - при первом разборе страницы (Н15)
 
 HOST = "mos-gorsud.ru"
 BASE = "https://www.mos-gorsud.ru"
@@ -350,6 +350,7 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     kind = _kind(url)
     ready = READY_JS[kind]
     with ch.background_tab() as tab:
+        checkpoint()
         tab.navigate(url, timeout=timeout)
         ok = tab.wait(ready, 25)
         if tab.eval("location.href", timeout=10) != url:
@@ -358,6 +359,7 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
         captcha = bool(tab.eval(CAPTCHA_JS))  # видимая проверка важнее старых данных под ней
         if ok and _good(html, kind) and not captcha:
             return html
+    checkpoint()
     if not captcha:
         _snapshot_html(html, url, "страница без сведений")
         return html
@@ -370,6 +372,7 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
         captcha = bool(t.eval(CAPTCHA_JS))
         if ok and _good(html, kind) and not captcha:
             return html
+        checkpoint()
         if captcha:
             handoff(t, "ручная проверка браузера Мосгорсуда")
     _snapshot_html(html, url, "проверка «Я не робот» не пройдена")
@@ -407,6 +410,7 @@ def fetch(session, url, port=None):
             browser = Chrome(profile_dir(), port).running()
         except Exception:  # noqa
             browser = False
+    checkpoint()
     if browser:
         try:
             html = _browser_html(port, url)
@@ -417,6 +421,7 @@ def fetch(session, url, port=None):
             raise
         except Exception as ex:  # noqa
             errors.append(f"окно браузера: {ex}")
+    checkpoint()
     try:
         html = session.get_exact(url, encoding="utf-8")
         if _good(html, kind):
@@ -425,11 +430,13 @@ def fetch(session, url, port=None):
         _snapshot_html(html, url, "ответ без сведений")
     except SudrfError as ex:
         errors.append(str(ex))
+    checkpoint()
     if port and not browser:
         # обычный запрос не дал сведений — открываем окно браузера программы и читаем страницу через него
         try:
             from .cdp import Chrome
             from .gas import profile_dir
+            checkpoint()
             Chrome(profile_dir(), port).launch("about:blank", minimized=True)
             html = _browser_html(port, url)
             if html and _good(html, kind):
@@ -555,6 +562,7 @@ def _replace(tmp: Path, path: Path, sleep=None) -> Path:
     _set_attrs(tmp, _FILE_ATTRIBUTE_NORMAL)
     for i in range(REPLACE_TRIES):
         try:
+            checkpoint()
             os.replace(tmp, path)
             return path
         except PermissionError:
@@ -566,10 +574,12 @@ def _replace(tmp: Path, path: Path, sleep=None) -> Path:
             if alt.exists():
                 continue
             try:
+                checkpoint()
                 os.replace(tmp, alt)
                 return alt
             except PermissionError:
                 continue
+    checkpoint()
     os.replace(tmp, path)                  # последняя попытка: ошибка уходит вызывающему коду
     return path
 
@@ -667,7 +677,9 @@ def download_doc(session, url, folder: Path, name, port=None):
     stamp = f"{datetime.now():%Y-%m-%d} {name}"
     path, ext, why = None, "", ""
     try:
+        checkpoint()
         with session.s.get(url, timeout=60, stream=True, allow_redirects=False) as r:
+            checkpoint()
             if getattr(r, "history", ()) or r.url != url or 300 <= r.status_code < 400:
                 raise SudrfError("Перенаправление документа Мосгорсуда запрещено.")
             ctype = r.headers.get("Content-Type", "")
@@ -695,6 +707,7 @@ def download_doc(session, url, folder: Path, name, port=None):
         from .monitor import mark_downloaded
         mark_downloaded(path, url)
         return path
+    checkpoint()
     data = None
     if port:
         from .cdp import Chrome
@@ -706,15 +719,18 @@ def download_doc(session, url, folder: Path, name, port=None):
                   " for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));"
                   " return {data: btoa(s), cd: r.headers.get('content-disposition') || '', type: r.headers.get('content-type') || '', url: r.url, redirected: r.redirected}; })()"
                   ) % (json.dumps(url), json.dumps(url))
+            checkpoint()
             with ch.background_tab(BASE + "/") as tab:
                 if not tab.wait("document.readyState === 'complete' && location.origin === " + json.dumps(BASE), 20):
                     raise SudrfError("Не открылась страница Мосгорсуда для скачивания документа.")
+                checkpoint()
                 res = tab.eval(js, timeout=120) or {}
             if res.get("error"):
                 why = f"сайт суда ответил ошибкой {res['error']}"
             if res.get("data") and res.get("url") == url and res.get("redirected") is False and "text/html" not in res.get("type", ""):
                 data = base64.b64decode(res["data"])
                 ext = _ext(res.get("cd", ""), res.get("type", ""))
+    checkpoint()
     if not data:
         raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
     folder.mkdir(parents=True, exist_ok=True)
