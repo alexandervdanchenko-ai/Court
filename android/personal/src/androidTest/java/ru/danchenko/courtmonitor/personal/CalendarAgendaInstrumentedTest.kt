@@ -52,7 +52,7 @@ class CalendarAgendaInstrumentedTest {
         ))
         val day=index.select(AgendaMode.DAY,today,today,"АРБИТРАЖ")
         assertEquals(1,day.days.size)
-        assertEquals(listOf("1","2","4","3"),day.days[0].entries.map{it.case.number})
+        assertEquals(listOf("2","4","3","1"),day.days[0].entries.map{it.case.number})
         assertEquals(4,day.counts[today])
         val month=index.select(AgendaMode.MONTH,today,today,"")
         assertEquals(listOf(LocalDate.of(2026,12,20),today),month.days.map{it.date})
@@ -124,6 +124,21 @@ class CalendarAgendaInstrumentedTest {
             }
         }
     }
+    @Test fun v5ExplicitMidnightPrecedesKnownThenUnknown(){
+        val details=ru.danchenko.courtmonitor.core.PersonalCaseDetails("preliminary","2026-12-23","00:00","SYN_ROOM",emptyList(),emptyList(),false)
+        val midnight=c("MIDNIGHT","2026-12-23").copy(details=details)
+        val known=c("KNOWN","2026-12-23 09:00")
+        val missing=c("UNKNOWN","2026-12-23")
+        val legacy=c("LEGACY","2026-12-23 00:00")
+        val index=AgendaIndex(listOf(missing,known,midnight,known,legacy))
+        for(mode in listOf(AgendaMode.DAY,AgendaMode.WEEK,AgendaMode.MONTH)) {
+            val entries=index.select(mode,today,today,"").days.single().entries
+            assertEquals(listOf("MIDNIGHT","KNOWN","KNOWN","LEGACY","UNKNOWN"),entries.map{it.case.number})
+            assertEquals(LocalTime.MIDNIGHT,entries.first().slot.time)
+            assertEquals(HearingTime.UNCONFIRMED,entries[3].slot.timeState)
+        }
+    }
+
     @Test fun v5AuthoritativePublicDateAndMidnightStayExact(){
         val details=ru.danchenko.courtmonitor.core.PersonalCaseDetails("preliminary","2027-01-15","00:00","SYN_ROOM",listOf("SYN_P"),listOf("SYN_D"),true)
         val trial=ru.danchenko.courtmonitor.core.PersonalReaderCase("SYN_CASE","SYN_COURT","First","2027-01-14 10:00",details=details)

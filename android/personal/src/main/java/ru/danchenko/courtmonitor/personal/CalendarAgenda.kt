@@ -169,8 +169,8 @@ internal class AgendaIndex(cases:List<PersonalReaderCase>) {
             if(slot==null && case.nextHearing.isNotBlank())malformed++
             slot?.let { AgendaEntry(case,it) }
         }.sortedWith(compareBy<AgendaEntry>{it.slot.date}
-            // Missing/ambiguous clocks are a separate date-only group, never midnight.
-            .thenBy{it.slot.time != null}
+            // Known clocks first; missing/ambiguous clocks stay date-only.
+            .thenBy{it.slot.time == null}
             .thenBy{it.slot.time}
             .thenBy{it.case.number.lowercase(Locale.ROOT)}
             .thenBy{it.case.courtName.lowercase(Locale.ROOT)}
