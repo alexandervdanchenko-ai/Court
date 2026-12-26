@@ -1403,64 +1403,72 @@ def auto_chain(res, max_cases=40, cancel=None):
     """После плановой проверки: для рассмотренных (обжалуемых) дел с УИД раз в сутки ищем то же дело
     в вышестоящих инстанциях и добавляем найденное в цепочку. Капча не требуется."""
     db = Database(db_path())
-    session = sudrf.Session()
-    if session is not None and cancel is not None:
-        session.monitor_cancel = cancel
-    today = datetime.now().strftime("%Y-%m-%d")
-    done = 0
-    for c in db.cases():
-        if done >= max_cases or monitoring_stopped(db, cancel):
-            break
-        if not c["monitored"] or not (c["uid"] or c["fi_number"] or c["instance"] == "Первая инстанция") \
-                or (c["chain_checked"] or "") >= today:
-            continue
-        if c["state"] not in ("Рассмотрено", "Обжалуется", "Передано по подсудности") or c["instance"] in ("Верховный Суд РФ", "Конституционный Суд РФ"):
-            continue
-        ms, _ = chains.members(db, c["id"])
-        if ms[-1]["id"] != c["id"]:
-            continue   # в цепочке уже есть более высокая инстанция — ищем от неё
-        done += 1
-        if monitoring_stopped(db, cancel):
-            break
-        try:
-            found, errors = monitor.find_all_instances(session, db, c)
-        except sudrf.SudrfError as ex:
-            found, errors = [], [str(ex)]
-        if errors:
-            label = c["number"] or c["uid"] or "без номера"
-            res.setdefault("errors", []).extend(f"{label}: поиск инстанций неполный — {message}" for message in errors)
-        for court, url, card in found:
+    session = None
+    try:
+        session = sudrf.Session()
+        if session is not None and cancel is not None:
+            session.monitor_cancel = cancel
+        today = datetime.now().strftime("%Y-%m-%d")
+        done = 0
+        for c in db.cases():
+            if done >= max_cases or monitoring_stopped(db, cancel):
+                break
+            if not c["monitored"] or not (c["uid"] or c["fi_number"] or c["instance"] == "Первая инстанция") \
+                    or (c["chain_checked"] or "") >= today:
+                continue
+            if c["state"] not in ("Рассмотрено", "Обжалуется", "Передано по подсудности") or c["instance"] in ("Верховный Суд РФ", "Конституционный Суд РФ"):
+                continue
+            ms, _ = chains.members(db, c["id"])
+            if ms[-1]["id"] != c["id"]:
+                continue   # в цепочке уже есть более высокая инстанция — ищем от неё
+            done += 1
             if monitoring_stopped(db, cancel):
-                return res
-            if db.is_deleted(url):
-                continue   # дело было удалено пользователем из реестра — повторно не добавляется
-            new_id = monitor.add_linked_case(db, c, court, url, card)
-            label = f"{card.number} ({court['name']})"
-            db.add_change(new_id, f"Дело поступило в вышестоящую инстанцию: {card.title}; добавлено в цепочку дела "
-                                  f"{c['number'] or c['uid']}")
-            res["changes"].append((label, c["client"], f"Найдено в вышестоящей инстанции ({card.title}); "
-                                                       f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг",
-                                   url, new_id))
-            if monitoring_stopped(db, cancel):
-                return res
-            current = db.case(new_id)
+                break
             try:
-                for ch in monitor.check_case(session, db, current):
-                    pass
-            except getattr(monitor, "MonitoringInterrupted", ()) as ex:
-                _saved_before_fail(res, ex, label, current, new_id)
-                return res
-            except (sudrf.SudrfError, monitor.NeedsCaptcha) as ex:
-                current = db.case(new_id)
-                if current and not _fail(db, res, new_id, label, current,
-                                         str(ex) or monitor.NO_CARD_TEXT, getattr(ex, "ordinary_guard", None)):
+                found, errors = monitor.find_all_instances(session, db, c)
+            except sudrf.SudrfError as ex:
+                found, errors = [], [str(ex)]
+            if errors:
+                label = c["number"] or c["uid"] or "без номера"
+                res.setdefault("errors", []).extend(f"{label}: поиск инстанций неполный — {message}" for message in errors)
+            for court, url, card in found:
+                if monitoring_stopped(db, cancel):
                     return res
-                res.setdefault("errors", []).append(f"{label}: новая карточка не проверена полностью — {ex}")
-        # Never mark an incomplete search complete for the day; confirmed
-        # matches are kept and the next scheduled cycle may fill gaps.
-        if not errors and not monitoring_stopped(db, cancel):
-            db.update_case_fields(c["id"], chain_checked=today)
-    return res
+                if db.is_deleted(url):
+                    continue   # дело было удалено пользователем из реестра — повторно не добавляется
+                new_id = monitor.add_linked_case(db, c, court, url, card)
+                label = f"{card.number} ({court['name']})"
+                db.add_change(new_id, f"Дело поступило в вышестоящую инстанцию: {card.title}; добавлено в цепочку дела "
+                                      f"{c['number'] or c['uid']}")
+                res["changes"].append((label, c["client"], f"Найдено в вышестоящей инстанции ({card.title}); "
+                                                           f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг",
+                                       url, new_id))
+                if monitoring_stopped(db, cancel):
+                    return res
+                current = db.case(new_id)
+                try:
+                    for ch in monitor.check_case(session, db, current):
+                        pass
+                except getattr(monitor, "MonitoringInterrupted", ()) as ex:
+                    _saved_before_fail(res, ex, label, current, new_id)
+                    return res
+                except (sudrf.SudrfError, monitor.NeedsCaptcha) as ex:
+                    current = db.case(new_id)
+                    if current and not _fail(db, res, new_id, label, current,
+                                             str(ex) or monitor.NO_CARD_TEXT, getattr(ex, "ordinary_guard", None)):
+                        return res
+                    res.setdefault("errors", []).append(f"{label}: новая карточка не проверена полностью — {ex}")
+            # Never mark an incomplete search complete for the day; confirmed
+            # matches are kept and the next scheduled cycle may fill gaps.
+            if not errors and not monitoring_stopped(db, cancel):
+                db.update_case_fields(c["id"], chain_checked=today)
+        return res
+    finally:
+        try:
+            if session is not None:
+                session.s.close()
+        finally:
+            db.conn.close()
 
 
 def follow_materials(res, max_cases=20, cancel=None):

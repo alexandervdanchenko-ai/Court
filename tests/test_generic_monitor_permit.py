@@ -134,6 +134,50 @@ class GenericMonitor(unittest.TestCase):
         for close in db_closes + session_closes:
             close.assert_called_once()
 
+    def test_auto_chain_closes_only_owned_resources(self):
+        import sqlite3
+        from unittest.mock import Mock
+
+        for mode in ("empty", "lookup_error", "session_error", "close_error", "cancel"):
+            with self.subTest(mode=mode):
+                if mode == "cancel":
+                    self.seed()
+                    self.stop.set()
+                else:
+                    self.stop.clear()
+                child = Database(self.path)
+                conn = child.conn
+                close = conn.close
+                conn.close = Mock(wraps=close)
+                http = Mock(spec_set=["close"])
+                session = SimpleNamespace(s=http)
+                if mode == "lookup_error":
+                    child.cases = Mock(side_effect=RuntimeError(mode))
+                if mode == "close_error":
+                    http.close.side_effect = RuntimeError(mode)
+                try:
+                    with patch.object(bot, "Database", return_value=child), \
+                         patch.object(sudrf, "Session", return_value=session) as create:
+                        if mode == "session_error":
+                            create.side_effect = RuntimeError(mode)
+                        result = {"changes": []}
+                        if mode.endswith("_error"):
+                            with self.assertRaisesRegex(RuntimeError, mode):
+                                bot.auto_chain(result, cancel=self.stop)
+                        else:
+                            self.assertIs(bot.auto_chain(result, cancel=self.stop), result)
+                    conn.close.assert_called_once_with()
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        conn.execute("SELECT 1")
+                    if mode == "session_error":
+                        http.close.assert_not_called()
+                    else:
+                        http.close.assert_called_once_with()
+                    self.assertEqual(self.db.conn.execute("SELECT 1").fetchone()[0], 1)
+                finally:
+                    if not conn.close.called:
+                        close()
+
     def test_interrupted_chain_reports_linked_url(self):
         self.seed()
         self.db.update_case_fields(self.cid, client="fixture-parent", state="Рассмотрено", instance="Первая инстанция")

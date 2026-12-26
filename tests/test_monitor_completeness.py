@@ -71,9 +71,11 @@ class CompletenessTests(unittest.TestCase):
         self.assertIn("неполная карточка",r["partial"][0])
     def test_auto_chain_partial_error_no_daily_stamp_but_success_skips(self):
         db=DB(case());res={"changes":[],"errors":[]}
+        db.conn=Mock(spec_set=["close"])
+        session=SimpleNamespace(s=Mock(spec_set=["close"]))
         card=SimpleNamespace(number="2-2/2026",title="synthetic")
         with patch.object(bot,"Database",return_value=db),patch.object(bot,"db_path",return_value="fixture"), \
-             patch.object(bot.sudrf,"Session",return_value=object()),patch.object(bot.chains,"members",return_value=([db.row],None)), \
+             patch.object(bot.sudrf,"Session",return_value=session),patch.object(bot.chains,"members",return_value=([db.row],None)), \
              patch.object(monitor,"find_all_instances",side_effect=[([(dict(name="Суд"),"fixture",card)],["один источник недоступен"]),bot.sudrf.SudrfError("ошибка"),([],[])]) as finder, \
              patch.object(monitor,"add_linked_case",return_value=2) as add,patch.object(monitor,"check_case",return_value=[]):
             bot.auto_chain(res)
@@ -86,6 +88,8 @@ class CompletenessTests(unittest.TestCase):
             self.assertTrue(db.row["chain_checked"])
             bot.auto_chain(res)
             self.assertEqual(finder.call_count,3)
+        self.assertEqual(session.s.close.call_count,4)
+        self.assertEqual(db.conn.close.call_count,4)
     def test_material_search_stamps_only_success(self):
         db=DB(case(state="В производстве"));res={"changes":[],"errors":[]}
         with patch.object(bot,"Database",return_value=db),patch.object(bot,"db_path",return_value="fixture"), \
