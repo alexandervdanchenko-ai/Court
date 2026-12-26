@@ -128,6 +128,11 @@ def _valid_month(value):
 def register_staff_pages(app):
     @app.get("/staff")
     def staff_page():
+        # Identity, owner role and summary share one read snapshot.
+        with app.config["STAFF"]._read_snapshot():
+            return render_staff_page()
+
+    def render_staff_page():
         raw=cookie_token()
         user=app.config["STAFF"].session(raw) if raw else None
         csrf=csrf_for(raw) if user else ""

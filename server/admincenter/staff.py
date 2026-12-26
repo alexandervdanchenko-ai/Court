@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 from contextlib import contextmanager
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 
 from flask import jsonify, request
@@ -559,13 +560,15 @@ class Staff:
         view=self.reports.import_mail(data["ticket"],data["report"],authorize=authorize,on_import=record)
         return {"account_id":result["account_id"],"report_id":view["report_id"]}
 
-    def change_report(self,staff,report_id,status):
+    def change_report(self,staff,report_id,status,*,raw):
         if status not in ("reviewing","resolved"):
             raise ValueError("Недопустимый статус.")
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            current=self.db.execute("SELECT enabled FROM staff_users WHERE id=?",(staff["id"],)).fetchone()
-            if not current or not current["enabled"]:
+            # A user row can remain enabled after logout, password/MFA reset
+            # or expiry. Recheck the admitted token under the write lock.
+            current=self.session(raw)
+            if not current or current["id"]!=staff["id"] or current["role"] not in ("owner","support"):
                 raise PermissionError()
             row=self.db.execute("SELECT status FROM support_reports WHERE id=?",(report_id,)).fetchone()
             if not row:
@@ -701,6 +704,15 @@ def register_staff(app,accounts,reports):
     def auth():
         return staff.session(authenticated())
 
+    def staff_read(view):
+        @wraps(view)
+        def admitted(*args,**kwargs):
+            # Authorize and query data in one read snapshot. Revocation of an
+            # already admitted read cannot retroactively retract its response.
+            with staff._read_snapshot():
+                return view(*args,**kwargs)
+        return admitted
+
     @app.after_request
     def private_staff(response):
         if request.path.startswith("/api/staff/") or request.path=="/staff":
@@ -734,11 +746,13 @@ def register_staff(app,accounts,reports):
         return response
 
     @app.get("/api/staff/me")
+    @staff_read
     def staff_me():
         user=auth()
         return jsonify({"email":user["email"],"role":user["role"]}) if user else fail("Требуется вход.",401)
 
     @app.get("/api/staff/accounts")
+    @staff_read
     def staff_accounts():
         if not auth():
             return fail("Требуется вход.",401)
@@ -755,6 +769,7 @@ def register_staff(app,accounts,reports):
         return jsonify({"accounts":staff.accounts_page(after,email)})
 
     @app.get("/api/staff/payments")
+    @staff_read
     def staff_payments():
         user=auth()
         if not user:
@@ -786,6 +801,7 @@ def register_staff(app,accounts,reports):
         return jsonify(staff.payment_events(user,before_at,before_seq,limit))
 
     @app.get("/api/staff/accounts/<int:account_id>")
+    @staff_read
     def staff_account(account_id):
         if not auth():
             return fail("Требуется вход.",401)
@@ -811,14 +827,15 @@ def register_staff(app,accounts,reports):
 
     @app.post("/api/staff/reports/<report_id>/status")
     def staff_report(report_id):
-        user=auth()
+        raw=authenticated()
+        user=staff.session(raw)
         if not user:
             return fail("Требуется вход.",401)
         data=body()
         if set(data)!={"status"} or not isinstance(data["status"],str):
             return fail("Некорректный запрос.",400)
         try:
-            staff.change_report(user,report_id,data["status"])
+            staff.change_report(user,report_id,data["status"],raw=raw)
         except PermissionError:
             return fail("Недостаточно прав.",403)
         except ValueError as ex:
@@ -842,6 +859,7 @@ def register_staff(app,accounts,reports):
         return jsonify(result)
 
     @app.get("/api/staff/audit")
+    @staff_read
     def staff_audit():
         user=auth()
         if not user:
