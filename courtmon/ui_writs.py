@@ -1,7 +1,7 @@
 """Вкладка карточки дела «Исполнительные листы»: выданные листы (с сайта суда), запросы о выдаче, задержка."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import writs as WR
 
@@ -16,12 +16,27 @@ class WritDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Исполнительный лист" if row else "Запрос исполнительного листа")
         r = dict(row) if row else {}
-        f = QFormLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        f = QFormLayout(body)
+        f.setContentsMargins(0, 0, 0, 0)
+        f.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        f.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         self.kind = QComboBox()
         for k, v in WR.KINDS.items():
             self.kind.addItem(v, k)
+        self.kind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.kind.setMinimumContentsLength(8)
+        self.kind.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.kind.setCurrentIndex(max(0, self.kind.findData(r.get("kind") or "main")))
         self.way = QComboBox(); self.way.setEditable(True); self.way.addItems([""] + WR.WAYS)
+        self.way.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.way.setMinimumContentsLength(8)
+        self.way.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.way.setCurrentText(r.get("request_way") or "")
         self.e = {}
         f.addRow("Вид:", self.kind)
@@ -36,8 +51,8 @@ class WritDialog(QDialog):
                 f.addRow("Способ подачи:", self.way)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        f.addRow(bb)
-        self.resize(520, 0)
+        outer.addWidget(bb)
+        self.resize(520, 480)
 
     def values(self):
         v = {k: w.text().strip() for k, w in self.e.items()}

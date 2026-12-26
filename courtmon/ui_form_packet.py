@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit,
-    QPushButton, QVBoxLayout,
+    QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from . import form_packet, ui_jobs
@@ -39,7 +39,15 @@ class PacketDialog(QDialog):
         self.resize(620, 480)
         self.path = self.snapshot = None
         self.busy = self.has_proof = False
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         note = QLabel("Создайте опись или выберите готовую. Проверяются только перечисленные файлы. "
                       "Содержание документов и действительность подписей проверьте вручную. "
                       "Отправки в суд нет.")
@@ -49,6 +57,7 @@ class PacketDialog(QDialog):
         self.create = QPushButton("Создать опись…")
         self.create.clicked.connect(self.create_plan)
         buttons = QHBoxLayout()
+        buttons.setSpacing(4)
         buttons.addWidget(self.create)
         buttons.addWidget(self.pick)
         layout.addLayout(buttons)
@@ -61,10 +70,15 @@ class PacketDialog(QDialog):
         self.status.setAccessibleName("Результат сверки")
         self.status.setMaximumHeight(100)
         layout.addWidget(self.status, 1)
-        self.confirm = QCheckBox("Документы проверены. Создать .sha256 рядом с описью")
+        self.confirm = QCheckBox("Документы проверены")
+        self.confirm.setAccessibleDescription('Документы проверены. Создать .sha256 рядом с описью')
+        self.confirm.setToolTip('Документы проверены. Создать .sha256 рядом с описью')
         layout.addWidget(self.confirm)
+        confirm_note = QLabel("Записать .sha256 рядом с планом")
+        confirm_note.setWordWrap(True)
+        layout.addWidget(confirm_note)
         actions = QHBoxLayout()
-        layout.addLayout(actions)
+        outer.addLayout(actions)
         self.verify = QPushButton("Сверить с сохранённым")
         self.record = QPushButton("Сохранить суммы")
         self.close_btn = QPushButton("Закрыть")
