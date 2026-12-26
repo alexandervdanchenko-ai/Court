@@ -224,7 +224,7 @@ def _import_receipt(db, stage, receipt_sha256, accept_omissions):
     if not isinstance(record,dict) or _canonical(record)!=raw:
         _fail()
     owner = db.get_setting("commercial_profile_owner_v1", "")
-    if (record.get("version")!=1 or record.get("stage")!=str(stage)
+    if (record.get("version")!=1 or record.get("mode","stage")!="stage" or record.get("stage")!=str(stage)
             or not owner or record.get("owner")!=owner):
         _fail()
     omitted = record.get("omitted")
@@ -338,13 +338,74 @@ def select_imported_profile(db, staging_home, *, owner_email, receipt_sha256, co
         if tmp is not None:
             tmp.unlink(missing_ok=True)
 
-def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_files, *, owner_email, confirmed=False):
+def _current_profile_admission(db, stage):
+    """Existing commercial home only; caller keeps every other app stopped."""
+    from . import paths,product_scope,datamove
+    if not product_scope.commercial() or os.environ.get(product_scope.home_env()):
+        _fail()
+    install=_local(product_scope.local_root(),directory=True)
+    if not product_scope.is_own_root(install):
+        _fail()
+    pointer=_local(datamove.pointer_file())
+    if pointer!=install/"home.txt" or paths._pointer_path(pointer,strict=True)!=stage:
+        _fail()
+    if _local(db.path)!=stage/"court_monitor.db" or os.path.lexists(datamove.plan_file()):
+        _fail()
+    paths.validate_commercial_home(stage)
+    try:
+        import psutil
+    except ImportError:
+        _fail()
+    if datamove.other_processes():
+        _fail()
+
+def _verified_rollback(db, stage, source, docs, snapshot, sha256):
+    """Verify an independently created private same-profile online backup.
+    Only owner/install identifiers and business rows are compared, never
+    credentials or the signed session blob in the rollback copy.
+    """
+    import re
+    if not isinstance(sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",sha256):
+        _fail()
+    rollback=_local(snapshot)
+    for other in (stage,source,docs): _disjoint(rollback,other)
+    for suffix in ("-wal","-shm","-journal"):
+        if os.path.lexists(str(rollback)+suffix): _fail()
+    before=_stable(rollback.lstat())
+    with rollback.open("rb") as stream:
+        if _stable(os.fstat(stream.fileno()))!=before or hashlib.file_digest(stream,"sha256").hexdigest()!=sha256:
+            _fail()
+        if _stable(os.fstat(stream.fileno()))!=before: _fail()
+    if _stable(rollback.lstat())!=before: _fail()
+    ro=sqlite3.connect(rollback.as_uri()+"?mode=ro&immutable=1",uri=True)
+    try:
+        ro.execute("PRAGMA query_only=ON")
+        ro.execute("PRAGMA trusted_schema=OFF")
+        _validate(ro)
+        for key in ("commercial_profile_owner_v1","install_id"):
+            row=ro.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            expected=db.get_setting(key,"")
+            if not row or not expected or row[0]!=expected: _fail()
+        if ro.execute("SELECT 1 FROM personal_active_ops LIMIT 1").fetchone(): _fail()
+        if ro.execute("SELECT 1 FROM settings WHERE key=?", (IMPORT_RECEIPT_KEY,)).fetchone(): _fail()
+        if ro.execute("PRAGMA user_version").fetchone()[0]!=db.conn.execute("PRAGMA user_version").fetchone()[0]:
+            _fail()
+        if _business_digest(ro)!=_business_digest(db.conn): _fail()
+    finally:
+        ro.close()
+    if _stable(rollback.lstat())!=before: _fail()
+
+def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_files, *, owner_email,
+                   confirmed=False, offline_current=False, rollback_snapshot=None, rollback_sha256=None):
     """Populate ONLY a fresh, authenticated commercial staging DB, no activation.
 
     source_snapshot is an independently verified, quiescent personal backup.
     approved_files are explicit paths under source_docs (not recursive globs).
     Incompatible or unverified KAD PDFs are omitted/unbound and counted.
     The destination's own security records are never copied or replaced.
+    Explicit offline_current permits only the already-selected ordinary home,
+    after independently verified same-owner rollback backup and quiet writers.
+    The pointer is never changed. No claim of global launch atomicity.
     """
     from . import paths, license
     if confirmed is not True:
@@ -358,8 +419,13 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
     override=os.environ.get(product_scope.home_env())
     current=Path(override) if override else (paths._pointer_path(datamove.pointer_file(), strict=True)
                 or paths.documents_dir()/product_scope.documents_folder())
-    if (dest != stage / "court_monitor.db" or not stage.name.startswith("owner-migration-stage-")
-            or current.resolve() == stage):
+    if dest != stage/"court_monitor.db": _fail()
+    if offline_current is True:
+        if current.resolve()!=stage or rollback_snapshot is None or rollback_sha256 is None: _fail()
+        _current_profile_admission(db,stage)
+    elif offline_current is not False or rollback_snapshot is not None or rollback_sha256 is not None:
+        _fail()
+    elif not stage.name.startswith("owner-migration-stage-") or current.resolve()==stage:
         _fail()
     _disjoint(stage, docs); _disjoint(stage, source)
     for suffix in ("-wal","-shm","-journal"):
@@ -412,6 +478,10 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
             con.execute("BEGIN IMMEDIATE")
             try:
                 _authorize(db,owner_email)
+                if offline_current:
+                    _current_profile_admission(db,stage)
+                    if con.execute('SELECT COUNT(*) FROM personal_active_ops').fetchone()[0]!=1: _fail()
+                    _verified_rollback(db,stage,source,docs,rollback_snapshot,rollback_sha256)
                 # Allow only the installed, disabled canonical synchronization triggers.
                 _validate_dormant_triggers(con)
                 for table in COLUMNS:
@@ -486,9 +556,14 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
                     _fail()
                 receipt=_canonical({"version":1,"stage":str(stage),
                     "owner":db.get_setting("commercial_profile_owner_v1",""), "source_sha256":source_digest.hex(),
-                    "counts":counts,"files":n,"bytes":total,"assets_sha256":asset_digest,"business_sha256":_business_digest(con),"omitted":omitted})
+                    "counts":counts,"files":n,"bytes":total,"assets_sha256":asset_digest,"business_sha256":_business_digest(con),"omitted":omitted,
+                    "mode":"offline_current" if offline_current else "stage",
+                    "rollback_sha256":rollback_sha256 if offline_current else None})
                 con.execute("INSERT INTO settings(key,value) VALUES(?,?)",(IMPORT_RECEIPT_KEY,receipt))
                 _authorize(db,owner_email)
+                if offline_current:
+                    _current_profile_admission(db,stage)
+                    if con.execute("SELECT COUNT(*) FROM personal_active_ops").fetchone()[0]!=1: _fail()
                 con.commit()
                 committed=True
             except BaseException:

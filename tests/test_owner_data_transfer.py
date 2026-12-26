@@ -149,7 +149,7 @@ class SignedOwnerTransferTests(unittest.TestCase):
         self.docs=root/"docs"; self.docs.mkdir()
         self.pdf=self.docs/"act.pdf"; self.pdf.write_bytes(b"%PDF-1.0 synthetic %%EOF")
         self.source=root/"personal.db"
-        self.stage=root/"owner-migration-stage-signed"; self.stage.mkdir()
+        self.stage=root/("CourtMonitor-Commercial-Data-b65213" if self._testMethodName.startswith("test_current_") else "owner-migration-stage-signed"); self.stage.mkdir()
         self.now=1800000000
         self.lic=lic
         self.email="owner-fixture@example.invalid"
@@ -400,6 +400,106 @@ class SignedOwnerTransferTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):self.select(result)
             self.assertEqual(pointer.read_bytes(),b"fixture-other-pointer")
             self.assertEqual(list(pointer.parent.glob(".owner-select-*")),[])
+        self.verify_unchanged()
+
+
+    def current_rollback(self):
+        p=self.stage.parent/"private-current-rollback.sqlite"
+        with contextlib.closing(sqlite3.connect(p)) as dest:
+            self.dest.conn.backup(dest)
+        return p,hashlib.sha256(p.read_bytes()).hexdigest()
+
+    @contextlib.contextmanager
+    def current_selection(self, *, others=(), override=""):
+        with self.normal_selection(others=others,override=override) as pointer:
+            pointer.write_text(str(self.stage),encoding="utf-8")
+            yield pointer
+
+    def current_transfer(self, rollback, digest, **kw):
+        return transfer.stage_transfer(self.source,self.docs,self.dest,self.stage,[self.pdf],
+            owner_email=self.email,confirmed=True,offline_current=True,
+            rollback_snapshot=rollback,rollback_sha256=digest,**kw)
+
+    def test_current_signed_success_pointer_and_owner_preserved(self):
+        rollback,digest=self.current_rollback()
+        with self.current_selection() as pointer:
+            previous=pointer.read_bytes()
+            result=self.current_transfer(rollback,digest)
+            self.assertEqual(result["copied_files"],1)
+            self.assertEqual(pointer.read_bytes(),previous)
+            self.assertEqual(self.dest.conn.execute("SELECT number FROM cases").fetchone()[0],"SYNTHETIC")
+            self.assertEqual(hashlib.sha256(rollback.read_bytes()).hexdigest(),digest)
+        self.verify_unchanged()
+
+    def test_current_default_mode_denies_active_profile(self):
+        with self.current_selection() as pointer:
+            prior=pointer.read_bytes()
+            with self.assertRaises(ValueError):self.transfer()
+            self.assertEqual(pointer.read_bytes(),prior)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
+        self.verify_unchanged()
+
+    def test_current_bad_rollback_hash_denied(self):
+        rollback,digest=self.current_rollback()
+        with self.current_selection() as pointer:
+            prior=pointer.read_bytes()
+            with self.assertRaises(ValueError):self.current_transfer(rollback,"0"*64)
+            self.assertEqual(pointer.read_bytes(),prior)
+        self.assertEqual(hashlib.sha256(rollback.read_bytes()).hexdigest(),digest)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
+        self.verify_unchanged()
+
+    def test_current_other_owner_backup_denied(self):
+        rollback,_=self.current_rollback()
+        with contextlib.closing(sqlite3.connect(rollback)) as con, con:
+            con.execute("UPDATE settings SET value='other-fixture' WHERE key='commercial_profile_owner_v1'")
+        digest=hashlib.sha256(rollback.read_bytes()).hexdigest()
+        with self.current_selection():
+            with self.assertRaises(ValueError):self.current_transfer(rollback,digest)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
+        self.verify_unchanged()
+
+    def test_current_existing_operation_denied(self):
+        rollback,digest=self.current_rollback()
+        self.dest.conn.execute("INSERT INTO personal_active_ops(op_id,session_tag,created_at) VALUES('fixture-active','fixture','2027-01-01')")
+        self.dest.conn.commit()
+        try:
+            with self.current_selection():
+                with self.assertRaises(ValueError):self.current_transfer(rollback,digest)
+            self.assertFalse((self.stage/"owner-import-assets").exists())
+            self.assertEqual(self.dest.conn.execute("SELECT op_id FROM personal_active_ops").fetchone()[0],"fixture-active")
+        finally:
+            self.dest.conn.execute("DELETE FROM personal_active_ops WHERE op_id='fixture-active'")
+            self.dest.conn.commit()
+        self.verify_unchanged()
+
+    def test_current_other_process_denied(self):
+        rollback,digest=self.current_rollback()
+        with self.current_selection(others=[(123,"app")]):
+            with self.assertRaises(ValueError):self.current_transfer(rollback,digest)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
+        self.verify_unchanged()
+
+    def test_current_copy_error_rolls_back_own_files_and_rows(self):
+        rollback,digest=self.current_rollback()
+        original=transfer._copy_file
+        def fail(src,dst,created):
+            original(src,dst,created)
+            raise OSError("fixture disk error after first file")
+        with self.current_selection() as pointer, patch.object(transfer,"_copy_file",side_effect=fail):
+            prior=pointer.read_bytes()
+            with self.assertRaises(OSError):self.current_transfer(rollback,digest)
+            self.assertEqual(pointer.read_bytes(),prior)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
+        self.assertEqual(self.dest.conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0],0)
+        self.assertEqual(hashlib.sha256(rollback.read_bytes()).hexdigest(),digest)
+        self.verify_unchanged()
+
+    def test_current_override_denied(self):
+        rollback,digest=self.current_rollback()
+        with self.current_selection(override=str(self.stage)):
+            with self.assertRaises(ValueError):self.current_transfer(rollback,digest)
+        self.assertFalse((self.stage/"owner-import-assets").exists())
         self.verify_unchanged()
 
 if __name__=="__main__": unittest.main()
