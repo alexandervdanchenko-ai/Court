@@ -332,8 +332,18 @@ class CaseDialog(QDialog):
         top.addWidget(rep); top.addWidget(parties); top.addStretch()
         v.addLayout(top)
         self.browser = QTextBrowser(); self.browser.setOpenLinks(False)
+        from PySide6.QtGui import QTextOption, QTextTable, QTextLength
+        self.browser.setLineWrapMode(QTextBrowser.WidgetWidth)
+        self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.browser.anchorClicked.connect(self._open_link)
         self.browser.setHtml(dossier.to_html(d))
+        # Reserve a small layout margin for Qt table borders at narrow widths.
+        # Only the rendered table width changes; text and link targets stay intact.
+        for table in self.browser.document().rootFrame().childFrames():
+            if isinstance(table, QTextTable):
+                fmt = table.format()
+                fmt.setWidth(QTextLength(QTextLength.PercentageLength, 98))
+                table.setFormat(fmt)
         v.addWidget(self.browser)
         return w
 
