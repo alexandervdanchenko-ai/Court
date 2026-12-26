@@ -421,7 +421,23 @@ def _docx_text(raw):
     body = root.find(ns+"body")
     if root.tag != ns+"document" or body is None:
         raise _ExtractionUnavailable("unsupported")
-    return "\n".join("".join(t.text or "" for t in p.iter(ns+"t")) for p in body.iter(ns+"p"))
+    # Traverse once; do not accumulate a full duplicated tree/paragraph result.
+    # Check every append before retaining it, including separators.
+    parts,used,seen_paragraph=[],0,False
+    for node in body.iter():
+        piece=None
+        if node.tag==ns+"p":
+            if seen_paragraph:
+                piece="\n"
+            seen_paragraph=True
+        elif node.tag==ns+"t" and seen_paragraph:
+            piece=node.text or ""
+        if piece is not None:
+            used+=len(piece)
+            if used>MAX_EXTRACTED_CHARS:
+                raise _ExtractionUnavailable("incomplete")
+            parts.append(piece)
+    return "".join(parts)
 
 
 def _extract(raw, suffix):
@@ -436,6 +452,7 @@ def _extract(raw, suffix):
             def __init__(self):
                 super().__init__(convert_charrefs=True)
                 self.parts=[]
+                self.used=0
                 self.skip=0
             def handle_starttag(self,tag,attrs):
                 if tag in ("script","style"):
@@ -445,7 +462,11 @@ def _extract(raw, suffix):
                     self.skip-=1
             def handle_data(self,data):
                 if not self.skip and data.strip():
-                    self.parts.append(data.strip())
+                    piece=data.strip()
+                    self.used+=len(piece)+(1 if self.parts else 0)
+                    if self.used>MAX_EXTRACTED_CHARS:
+                        raise _ExtractionUnavailable("incomplete")
+                    self.parts.append(piece)
         parser=TextParser()
         parser.feed(raw.decode("utf-8",errors="replace"))
         parser.close()

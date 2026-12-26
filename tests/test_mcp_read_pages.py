@@ -425,3 +425,65 @@ def test_binary_post_result_permission_recheck(fixture,monkeypatch):
     verdict=iter((True,False));monkeypatch.setattr(P,"allowed",lambda *_:next(verdict))
     out,raw=call(db,"read_case_document_bytes_page",{"case_id":1,"document_id":ref})
     assert out is None and "data_base64" not in repr(raw)
+
+
+def test_legacy_commercial_read_tools_share_bounds(fixture,monkeypatch):
+    from pypdf import PdfWriter
+    import zipfile
+    db,folder,_=fixture;cases(db,1,folder)
+    p=folder/"fictional.md";p.write_text("# Fixture heading\nNormal fixture text",encoding="utf-8")
+    a={"case_id":1,"path":str(p)}
+    result=page(db,"read_file",a)
+    assert result=={"file":str(p),"text":p.read_text()}
+    assert page(db,"read_document",a)["text"]==p.read_text()
+    outline=page(db,"document_outline",a)
+    section=outline["sections"][0]["id"]
+    assert "Normal fixture text" in page(db,"read_section",{**a,"section":section})["text"]
+    db.conn.execute("INSERT INTO acts(case_id,name,url,saved_path) VALUES (1,'Fixture Act','https://fixture.invalid',?)",(str(p),))
+    db.conn.commit()
+    act_id=db.conn.execute("SELECT id FROM acts").fetchone()[0]
+    assert page(db,"read_act",{"act_id":act_id})["text"]==p.read_text()
+    d=folder/"fictional.docx"
+    x=('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+       '<w:body><w:p><w:r><w:t>Normal DOCX</w:t></w:r></w:p></w:body></w:document>')
+    with zipfile.ZipFile(d,"w",zipfile.ZIP_DEFLATED) as z:z.writestr("word/document.xml",x)
+    assert page(db,"read_file",{"case_id":1,"path":str(d)})["text"]=="Normal DOCX"
+    pdf=folder/"fictional.pdf";w=PdfWriter();w.add_blank_page(width=100,height=100)
+    with pdf.open("wb") as stream:w.write(stream)
+    for tool in ("read_file","read_document","document_outline","read_section"):
+        out,raw=call(db,tool,{"case_id":1,"path":str(pdf),"section":"fixture"})
+        assert out is None and "read_case_document_bytes_page" in repr(raw) and str(pdf) not in repr(raw)
+    monkeypatch.setattr(R,"MAX_PLAIN_BYTES",3)
+    for tool in ("read_file","read_document","document_outline","read_section"):
+        out,raw=call(db,tool,{**a,"section":section})
+        assert out is None and "read_case_document_bytes_page" in repr(raw)
+    out,raw=call(db,"read_act",{"act_id":act_id})
+    assert out is None and "read_case_document_bytes_page" in repr(raw)
+
+def test_legacy_post_result_generation_change_denies(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    p=folder/"fictional.txt";p.write_text("NORMAL_FIXTURE_TEXT",encoding="utf-8")
+    real=P.grant_generation
+    g=real(db);counter=[0]
+    def changed(d):
+        counter[0]+=1
+        return g if counter[0]==1 else "different-fixture-generation"
+    monkeypatch.setattr(P,"grant_generation",changed)
+    out,raw=call(db,"read_file",{"case_id":1,"path":str(p)})
+    assert out is None and "NORMAL_FIXTURE_TEXT" not in repr(raw)
+
+def test_docx_accumulation_budget_and_personal_parser_unchanged(fixture,monkeypatch):
+    import zipfile
+    db,folder,_=fixture;cases(db,1,folder)
+    d=folder/"fictional.docx"
+    x=('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+       '<w:body><w:p><w:r><w:t>Normal</w:t></w:r></w:p><w:p><w:r><w:t>DOCX</w:t></w:r></w:p></w:body></w:document>')
+    with zipfile.ZipFile(d,"w",zipfile.ZIP_DEFLATED) as z:z.writestr("word/document.xml",x)
+    monkeypatch.setattr(R,"MAX_EXTRACTED_CHARS",6)
+    ref=page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]
+    assert page(db,"read_case_document_page",{"case_id":1,"document_id":ref})["status"]=="incomplete"
+    out,raw=call(db,"read_document",{"case_id":1,"path":str(d)})
+    assert out is None and "read_case_document_bytes_page" in repr(raw)
+    monkeypatch.setattr(LIC,"COMMERCIAL_BUILD",False)
+    monkeypatch.setattr(M,"_text_of",lambda _: "personal legacy fixture")
+    assert M._text_or_index(db,d)=="personal legacy fixture"

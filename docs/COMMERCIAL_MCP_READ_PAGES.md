@@ -13,4 +13,4 @@ Legacy MCP tool shapes and behavior remain for compatibility; some legacy file t
 
 Document readers verify the opened descriptor identity before and after bounded reads, and parse only the verified bytes. Protected roots and reparse entries are excluded. If a directory changes during inspection, the walk explicitly reports incomplete.
 
-No new transport is provided. Existing legacy APIs remain unchanged (including their different parser limits); new connectors should select only the bounded paged read tools rather than advertise unrestricted document processing. Real customer data, actual settings, and external providers are not exercised in synthetic tests.
+No new transport is provided. Commercial case read methods recheck current grant generation and licence immediately before release, including legacy metadata and document calls. New connectors should still prefer the opaque paged methods rather than path-shaped legacy tools. Real customer data, actual settings, and external providers are not exercised in synthetic tests.

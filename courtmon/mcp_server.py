@@ -352,7 +352,7 @@ def t_read_act(db, a):
     if not r["saved_path"] or not Path(r["saved_path"]).exists():
         raise ValueError("файл акта не сохранён на компьютере: " + (r["url"] or ""))
     path = Path(r["saved_path"])
-    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_or_index(db, path))}
+    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_or_index(db, path, {"case_id":r["case_id"],"path":str(path)} if _commercial() else None))}
 
 
 def t_case_files(db, a):
@@ -471,7 +471,7 @@ def t_read_document(db, a):
     p=_require_case_document(db,a)
     offset = max(0, int(a.get("offset") or 0))
     limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
-    text = _text_or_index(db, p)
+    text = _text_or_index(db, p, a)
     page = text[offset:offset + limit]
     end = offset + len(page)
     return {"file": str(p), "offset": offset, "total_chars": len(text), "source": "file",
@@ -645,13 +645,13 @@ def _require_case_document(db,a):
 
 def t_read_file(db, a):
     p=_require_case_document(db,a)
-    return {"file":str(p),"text":_cut(_text_or_index(db,p))}
+    return {"file":str(p),"text":_cut(_text_or_index(db,p,a))}
 
 
 def _document_for_outline(db, a):
     """Извлечение только из разрешённого локального файла, без индексатора."""
     p=_require_case_document(db,a)
-    return p,_text_or_index(db,p)
+    return p,_text_or_index(db,p,a)
 
 
 def _local_outline(text):
@@ -733,8 +733,25 @@ def t_read_section(db, a):
             "truncated": end < len(body), "text": page}
 
 
-def _text_or_index(db, path: Path):
+def _text_or_index(db, path: Path, case_args=None):
     """Обычное чтение текста. Не запускает векторный поиск даже для скана."""
+    if _commercial():
+        # Legacy path-shaped requests keep their return shape, but have exactly
+        # the same local-only parser budgets and verified descriptor as pages.
+        if not isinstance(case_args,dict):
+            raise ValueError("Дело недоступно.")
+        safe=_require_case_document(db,case_args)
+        if safe != path:
+            raise ValueError("Документ изменился.")
+        ident=Pages._identity(safe)
+        if ident is None:
+            raise ValueError("Документ недоступен.")
+        suffix=safe.suffix.lower()
+        raw=Pages._checked_bytes(safe,ident,Pages._input_budget(suffix))
+        text=Pages._extract(raw,suffix)
+        if _require_case_document(db,case_args)!=safe or Pages._identity(safe)!=ident:
+            raise ValueError("Документ изменился.")
+        return text.replace("\r\n","\n").replace("\r","\n") if suffix in (".txt",".md",".rtf") else text
     try:
         text = _text_of(path)
     except ValueError:
@@ -1732,12 +1749,13 @@ def handle(msg, db_factory=_db, srv=None):
                             from . import mcp_policy as policy
                             if not policy.allowed(db,name,args):
                                 return _denied(mid,"Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.")
-                            generation = policy.grant_generation(db) if name in _PAGED_NAMES else None
-                            if name in _PAGED_NAMES and not generation:
+                            guarded_case_read = name in (policy.METADATA | policy.DOCUMENTS)
+                            generation = policy.grant_generation(db) if guarded_case_read else None
+                            if guarded_case_read and not generation:
                                 return _denied(mid,"Доступ MCP не разрешён. Проверьте разрешение чтения.")
                             with policy.readonly(db):
                                 result=fn(db,args)
-                                if name in _PAGED_NAMES and (not policy.allowed(db,name,args) or not LIC.background_allowed(db)
+                                if guarded_case_read and (not policy.allowed(db,name,args) or not LIC.background_allowed(db)
                                         or policy.grant_generation(db) != generation):
                                     return _denied(mid,"Доступ MCP не разрешён. Проверьте лицензию и разрешение чтения.")
                         else:
@@ -1749,6 +1767,9 @@ def handle(msg, db_factory=_db, srv=None):
                 text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
                                                                "isError": False}}
+            except Pages._ExtractionUnavailable as ex:
+                return _denied(mid,"Безопасное извлечение текста недоступно для этого формата или размера. "
+                                   "Для выбранного документа используйте case_documents_page и read_case_document_bytes_page.")
             except Exception as ex:  # noqa — ошибка инструмента сообщается модели, сервер продолжает работу
                 if _commercial():
                     _log("MCP: ошибка разрешённого инструмента.")
