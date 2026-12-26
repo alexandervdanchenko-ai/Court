@@ -232,9 +232,17 @@ class CasesTab(QWidget):
             elif icon == "delete":
                 tb.widgetForAction(a).setObjectName("dangerAction")    # опасное действие: красная подсветка
         self.tb = tb
+        if theme.current() == "fluent_light":
+            # Scope compact spacing to registry actions, not the application theme.
+            control_height = max(22, tb.fontMetrics().height() + 4)
+            tb.setStyleSheet("QToolBar { padding:2px 6px; spacing:2px; } "
+                             f"QToolButton {{ padding:3px 6px; min-height:{control_height}px; }} "
+                             "QToolButton#primaryAction { padding:3px 8px; }")
         self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
         # значки те же, что на боковой панели задач - одно семейство на всю программу
         tb2 = QToolBar(); _style_toolbar(tb2, db)
+        if theme.current() == "fluent_light":
+            tb2.setStyleSheet(tb.styleSheet())
         for text, slot, icon in [("Проверить все", self.check_all, "refresh"),
                                  ("Проверить выбранное", self.check_selected, "check_one"),
                                  ("Движение дела", self.show_events, "events"),
@@ -302,6 +310,12 @@ class CasesTab(QWidget):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(9 if compact_filters else 16)
         if compact_filters:
+            # Make the longest real sort label legible, with spare space
+            # for the drop-down arrow. The flow layout wraps this group.
+            self.sort_f.setMinimumWidth(max(
+                self.sort_f.fontMetrics().horizontalAdvance(self.sort_f.itemText(i))
+                for i in range(self.sort_f.count())
+            ) + 36)
             from .ui_responsive_filters import ResponsiveFilterBar
             fl = ResponsiveFilterBar((("Найти:", self.filter), ("Категория:", self.cat),
                                       ("Показать:", self.state_f), ("Порядок:", self.sort_f),
@@ -378,6 +392,15 @@ class CasesTab(QWidget):
         if compact_filters:rl.addWidget(fl)
         else:rl.addLayout(fl)
         rl.addWidget(self.money_bar); rl.addWidget(self.table, 1 if compact_filters else 0)
+        # Default to a compact case registry on both new and existing profiles.
+        # This is presentation only: calculation, totals and case data remain unchanged.
+        self.money_summary_action = QAction("Суммы к взысканию", self)
+        self.money_summary_action.setCheckable(True)
+        self.money_summary_action.setToolTip("Показать или скрыть сводку сумм")
+        self.money_summary_action.setChecked(self.db.get_setting("registry_money_summary_visible", "0") == "1")
+        self.money_bar.setVisible(self.money_summary_action.isChecked())
+        self.money_summary_action.toggled.connect(self._set_money_summary_visible)
+        tb.addAction(self.money_summary_action)
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
         if theme.has_taskpane(setting(db, "theme")):
@@ -451,6 +474,10 @@ class CasesTab(QWidget):
         outer.addWidget(right)
         HK.hint_tree(self, HK.label_map())
         self.refresh()
+
+    def _set_money_summary_visible(self, visible):
+        self.db.set_setting("registry_money_summary_visible", "1" if visible else "0")
+        self.money_bar.setVisible(visible)
 
     def _show_money(self, t):
         """Строка сумм на главном экране: «Осталось получить» и «Заявлено к взысканию» (подробности — в подсказке)."""
