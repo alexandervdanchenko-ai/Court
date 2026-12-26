@@ -5,12 +5,15 @@ numeric OTP. Accept only the token or an exact link to the pinned HTTPS
 origin and expected action. Do not navigate links or persist credentials.
 """
 import re
+import hashlib
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from . import license as LIC
 
 _ACTIONS = {
     "register": ("/api/account/register", "/api/account/verify", "/account/verify"),
+    "owner_register": ("/api/account/register", "/api/account/verify", "/account/verify"),
     "reset": ("/api/account/reset", "/api/account/reset/complete", "/account/reset"),
 }
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -76,15 +79,106 @@ def password_valid(password):
         return False
 
 
-def request_challenge(email, purpose):
-    """Send only the email to the existing generic challenge endpoint."""
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
+_MAX_POLICY_BYTES = 512 * 1024
+
+
+@dataclass(frozen=True)
+class PolicyDocument:
+    version: str
+    sha256: str
+    text: str
+
+
+@dataclass(frozen=True)
+class RegistrationPolicy:
+    offer: PolicyDocument
+    consent: PolicyDocument
+
+
+def parse_registration_policy(response):
+    """Validate both exact server-reviewed UTF-8 documents; never infer acceptance."""
+    if type(response) is not dict or set(response) != {"registration_policy"}:
+        return None
+    data = response["registration_policy"]
+    if type(data) is not dict or set(data) != {"offer", "consent"}:
+        return None
+    found = []
+    for key in ("offer", "consent"):
+        item = data[key]
+        if type(item) is not dict or set(item) != {"version", "sha256", "text"}:
+            return None
+        version, digest, text = item["version"], item["sha256"], item["text"]
+        if (type(version) is not str or not _VERSION.fullmatch(version)
+                or type(digest) is not str or not _DIGEST.fullmatch(digest)
+                or type(text) is not str or not text or len(text) > _MAX_POLICY_BYTES):
+            return None
+        try:
+            raw = text.encode("utf-8")
+        except UnicodeError:
+            return None
+        # Reject unrenderable controls rather than displaying altered text.
+        if (len(raw) > _MAX_POLICY_BYTES or any(ord(c) < 32 and c not in "\n\t" for c in text)
+                or hashlib.sha256(raw).hexdigest() != digest):
+            return None
+        found.append(PolicyDocument(version, digest, text))
+    if found[0].sha256 == found[1].sha256:
+        return None
+    return RegistrationPolicy(*found)
+
+
+def fetch_registration_policy():
+    if _trusted_origin() is None:
+        return None
+    try:
+        code, data = LIC._account_post(None, _ACTIONS["register"][0], {"policy_preview": True})
+        return parse_registration_policy(data) if code == 200 else None
+    except Exception:
+        return None
+
+
+def acceptance_payload(policy, offer_accepted, consent_accepted):
+    if (type(policy) is not RegistrationPolicy or offer_accepted is not True
+            or consent_accepted is not True):
+        return None
+    if type(policy.offer) is not PolicyDocument or type(policy.consent) is not PolicyDocument:
+        return None
+    external = {key: vars(getattr(policy, key)) for key in ("offer", "consent")}
+    if parse_registration_policy({"registration_policy": external}) != policy:
+        return None
+    return {key: {"accepted": True, "version": doc.version, "sha256": doc.sha256}
+            for key, doc in (("offer", policy.offer), ("consent", policy.consent))}
+
+
+def _registration_body(purpose, body, policy, offer_accepted, consent_accepted):
+    if purpose == "register":
+        accepted = acceptance_payload(policy, offer_accepted, consent_accepted)
+        if accepted is None:
+            return None
+        return {**body, "acceptance": accepted}
+    # Explicit invitation path and reset send only their existing fields.
+    if policy is not None or offer_accepted is not False or consent_accepted is not False:
+        return None
+    return body
+
+
+_POLICY_REQUIRED = ("Ознакомьтесь с действующими документами и подтвердите каждый отдельно. "
+                    "Если документы недоступны, обычная регистрация закрыта.")
+
+
+def request_challenge(email, purpose, *, policy=None, offer_accepted=False, consent_accepted=False):
+    """Ordinary signup includes explicit current acceptance; invitation/reset do not."""
     if not isinstance(purpose, str) or purpose not in _ACTIONS or _trusted_origin() is None:
         return False, "Сервер личного аккаунта недоступен."
     email = LIC._profile_email(email)
     if not email:
         return False, "Введите корректную электронную почту."
+    body = _registration_body(purpose, {"email": email}, policy, offer_accepted, consent_accepted)
+    if body is None:
+        return False, _POLICY_REQUIRED
     try:
-        code, data = LIC._account_post(None, _ACTIONS[purpose][0], {"email": email})
+        code, data = LIC._account_post(None, _ACTIONS[purpose][0], body)
     except Exception:
         return False, "Не удалось связаться с сервером. Повторите позже."
     if code == 202 and isinstance(data, dict) and data.get("ok") is True:
@@ -96,13 +190,13 @@ def request_challenge(email, purpose):
     if code == 429:
         return False, "Слишком много попыток. Повторите позже."
     if code == 400:
-        return False, "Проверьте электронную почту."
+        return False, _POLICY_REQUIRED if purpose == "register" else "Проверьте электронную почту."
     if code == 503:
         return False, "Подтверждение почты временно недоступно."
     return False, "Не удалось запросить подтверждение. Повторите позже."
 
 
-def complete_challenge(value, password, purpose):
+def complete_challenge(value, password, purpose, *, policy=None, offer_accepted=False, consent_accepted=False):
     """Consume challenge token + password. No automatic sign-in or DB mutation."""
     if not isinstance(purpose, str) or purpose not in _ACTIONS or _trusted_origin() is None:
         return False, "Сервер личного аккаунта недоступен."
@@ -111,13 +205,20 @@ def complete_challenge(value, password, purpose):
         return False, "Вставьте код или ссылку из последнего письма CourtMonitor."
     if not password_valid(password):
         return False, "Пароль должен содержать 12–128 символов (не более 256 байт)."
+    body = _registration_body(purpose, {"token": token, "password": password},
+                              policy, offer_accepted, consent_accepted)
+    if body is None:
+        return False, _POLICY_REQUIRED
+    # Re-acquire authoritative current docs immediately before submitting
+    # a token. If unavailable/changed, do not send the verification request.
+    if purpose == "register" and fetch_registration_policy() != policy:
+        return False, _POLICY_REQUIRED
     try:
-        code, data = LIC._account_post(None, _ACTIONS[purpose][1],
-                                      {"token": token, "password": password})
+        code, data = LIC._account_post(None, _ACTIONS[purpose][1], body)
     except Exception:
         return False, "Не удалось связаться с сервером. Повторите позже."
     if code == 200 and isinstance(data, dict) and data.get("ok") is True:
-        if purpose == "register":
+        if purpose in ("register", "owner_register"):
             return True, "Почта подтверждена. Войдите с почтой из письма и выбранным паролем."
         return True, "Пароль обновлён. Войдите с почтой из письма и новым паролем."
     if code in (400, 429):
