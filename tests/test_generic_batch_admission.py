@@ -91,6 +91,43 @@ class GenericBatch(unittest.TestCase):
     def expire(self, url):
         self.now += timedelta(hours=1)
 
+    def test_worker_closes_resources_after_join_and_error(self):
+        from courtmon import db as db_module
+        from unittest.mock import Mock
+        worker_dbs, worker_closes, session_closes = [], [], []
+        real_db, real_session = Database, sudrf.Session
+
+        def make_db(path):
+            result = real_db(path)
+            worker_dbs.append(result)
+            result.conn.close = Mock(wraps=result.conn.close)
+            worker_closes.append(result.conn.close)
+            return result
+
+        def make_session():
+            result = real_session()
+            result.s.close = Mock(wraps=result.s.close)
+            session_closes.append(result.s.close)
+            return result
+
+        self.replace(db_module, "Database", make_db)
+        self.replace(sudrf, "Session", make_session)
+        self.add()
+
+        def refused_progress(*_):
+            raise RuntimeError("fixture progress error")
+
+        with self.assertRaisesRegex(RuntimeError, "fixture progress error"):
+            batch.add_many(self.db, [{"url": DIRECT + "2"}], {},
+                           progress=refused_progress, stop=self.stop.is_set)
+        self.assertEqual(len(worker_dbs), 2)
+        self.assertEqual(len(session_closes), 2)
+        self.assertEqual(len(worker_closes), 2)
+        for close in worker_closes:
+            close.assert_called_once()
+        for close in session_closes:
+            close.assert_called_once()
+
     def test_expired_read_cannot_create_case_or_court(self):
         self.after = self.expire
         result = self.add()

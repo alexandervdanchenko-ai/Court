@@ -392,48 +392,56 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
 
     def work(group):
         gdb = Database(db_path())
-        session = sudrf.Session()
-        session.browser_port = monitor._browser_port(gdb)
-        for i, it, url in group:
-            if stop():
-                results[i] = (url, "не обработано (остановлено)", "", "", None)
-                continue
-            with lock:
-                done[0] += 1
-                progress(done[0], total, url)
-            from . import mosgorsud as MG
-            from . import kad as KAD
-            if KAD.is_kad_url(url):
+        session = None
+        try:
+            session = sudrf.Session()
+            session.browser_port = monitor._browser_port(gdb)
+            for i, it, url in group:
+                if stop():
+                    results[i] = (url, "не обработано (остановлено)", "", "", None)
+                    continue
                 with lock:
-                    added.add(case_key(url))
-                results[i] = _add_kad_one(gdb, session, it, url, defaults, stop)
-                continue
-            # The outer UI job is admitted on a different worker/DB connection.
-            # Register each actual child here; do not dispatch new work after expiry.
-            from . import license as LIC
-            try:
-                _batch_check(gdb, stop)
-                with LIC.paid_operation(gdb):
-                    admission = _batch_admission(gdb, stop)
-                    _batch_check(gdb, stop, admission)
-                    check = partial(_batch_check, gdb, stop, admission) if admission is not None else None
-                    if check:
-                        session._batch_request_check = check
-                    try:
-                        if MG.is_mos(url) and not MG.is_card_url(url):
-                            results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock, check)
-                        else:
-                            results[i] = _add_one(gdb, session, it, url, defaults, check)
-                            if not check or results[i][4] is not None:
-                                with lock:
-                                    added.add(case_key(url))
-                    finally:
+                    done[0] += 1
+                    progress(done[0], total, url)
+                from . import mosgorsud as MG
+                from . import kad as KAD
+                if KAD.is_kad_url(url):
+                    with lock:
+                        added.add(case_key(url))
+                    results[i] = _add_kad_one(gdb, session, it, url, defaults, stop)
+                    continue
+                # The outer UI job is admitted on a different worker/DB connection.
+                # Register each actual child here; do not dispatch new work after expiry.
+                from . import license as LIC
+                try:
+                    _batch_check(gdb, stop)
+                    with LIC.paid_operation(gdb):
+                        admission = _batch_admission(gdb, stop)
+                        _batch_check(gdb, stop, admission)
+                        check = partial(_batch_check, gdb, stop, admission) if admission is not None else None
                         if check:
-                            del session._batch_request_check
-            except _BatchStopped:
-                results[i] = (url, "не обработано (остановлено)", "", "", None)
-            except LIC.LicenseDenied:
-                results[i] = (url, "не обработано (доступ заблокирован или разрешение изменилось)", "", "", None)
+                            session._batch_request_check = check
+                        try:
+                            if MG.is_mos(url) and not MG.is_card_url(url):
+                                results[i] = _add_by_query(gdb, session, it, url, defaults, added, lock, check)
+                            else:
+                                results[i] = _add_one(gdb, session, it, url, defaults, check)
+                                if not check or results[i][4] is not None:
+                                    with lock:
+                                        added.add(case_key(url))
+                        finally:
+                            if check:
+                                del session._batch_request_check
+                except _BatchStopped:
+                    results[i] = (url, "не обработано (остановлено)", "", "", None)
+                except LIC.LicenseDenied:
+                    results[i] = (url, "не обработано (доступ заблокирован или разрешение изменилось)", "", "", None)
+        finally:
+            try:
+                if session is not None:
+                    session.s.close()
+            finally:
+                gdb.conn.close()
 
     if groups:
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(groups)))) as ex:
