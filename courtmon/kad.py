@@ -945,7 +945,7 @@ def _publish_pdf(tmp,dest):
     raise OSError("Не удалось безопасно сохранить PDF без перезаписи файлов.")
 
 
-def download_act(session, act: "ArbAct", folder, port=None):
+def download_act(session, act: "ArbAct", folder, port=None, guard=None):
     """Скачивает PDF акта в папку (во «_ВХОДЯЩИЕ») через окно браузера программы (fetch с credentials внутри
     вкладки КАД). Файл передаётся из вкладки порциями во временный файл и появляется под своим именем только
     целиком (см. выше). Ошибка записи на диск - OSError, как прежде. Возвращает путь сохранённого файла (если
@@ -955,6 +955,8 @@ def download_act(session, act: "ArbAct", folder, port=None):
     проверить, что загрузка через окно браузера работает на живых документах."""
     from pathlib import Path
     from .monitor import mark_downloaded
+    if guard is not None:
+        guard()
     if not _act_identity(act.url):
         raise KadError("Недопустимая ссылка на судебный акт КАД.")
     folder = Path(folder)
@@ -980,25 +982,46 @@ def download_act(session, act: "ArbAct", folder, port=None):
         from .cdp import Chrome
         from .gas import profile_dir
         try:
+            if guard is not None:
+                guard()
             ch = Chrome(profile_dir(), port)
             if ch.running():
+                # Opening a new tab navigates to the court website.
+                if guard is not None:
+                    guard()
                 with ch.background_tab(BASE + "/") as tab:
                     if not tab.wait(_ready_on(BASE), 20):
+                        if guard is not None:
+                            guard()
                         raise KadError("Не открылась страница КАД.")
                     viewer={}
+                    if guard is not None:
+                        guard()
                     path,why=_fetch_pdf_to(tab,act.url,identity_dest,viewer)
                     if path is None and why=="html":
                         for inner in _pdf_links_in_html(viewer.get("html"),act.url):
+                            # A viewer can supply a second independent PDF
+                            # request; an earlier admission does not authorize it.
+                            if guard is not None:
+                                guard()
                             path,why=_fetch_pdf_to(tab,inner,identity_dest)
                             if path or why!="не PDF":
                                 break
         except (OSError,KadError):
             raise
-        except Exception:
+        except Exception as ex:
+            # A revoked/cancelled guard is not a browser or court failure.
+            if guard is not None:
+                from .monitor import MonitoringInterrupted
+                if isinstance(ex, MonitoringInterrupted):
+                    raise
+                guard()
             # Browser construction/launch/navigation can fail before the inner fetch;
             # do not drop the whole case or its already received events.
             raise KadError("Не удалось прочитать ответ окна браузера КАД.") from None
     if path is None:
+        if guard is not None:
+            guard()
         if why=="html":
             why="КАД вернул страницу вместо PDF; пройдите проверку браузера самостоятельно."
         raise KadError(f"не удалось скачать акт «{act.name}» ({why})")

@@ -201,9 +201,10 @@ def _analyze_acts(db, c, card, session, port, guard=None):
                 folder = IB.acts_dir(db, db.case(cid))
                 if guard is not None:
                     guard()
-                candidate = str(kad.download_act(session, act, folder, port))
-                if guard is not None:
+                    candidate = str(kad.download_act(session, act, folder, port, guard=guard))
                     guard()
+                else:
+                    candidate = str(kad.download_act(session, act, folder, port))
                 if not _valid_saved(db,c,candidate):
                     raise kad.KadError("Сохранённый файл не подтверждён в папке этого дела.")
                 spath = candidate
