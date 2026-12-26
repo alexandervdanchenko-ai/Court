@@ -52,3 +52,39 @@ def test_shared_stage_render_and_route_hold(tmp_path, mail):
             assert client.post(route,json={},base_url=ORIGIN).status_code==404
         app.config["STORE"].close_current()
         sys.modules.pop("run_commercial",None)
+
+@pytest.mark.parametrize("mail,availability,enabled", [
+    (True, lambda: True, True),
+    (True, lambda: False, False),
+    (False, lambda: True, False),
+    (True, lambda: 1, False),
+    (True, None, False),
+])
+def test_owner_enrollment_display_only(tmp_path, mail, availability, enabled):
+    with patch.dict(os.environ, {"COURTMON_LICENSE_MODE":"development"}, clear=True), \
+         patch.object(keys,"load_private",return_value=Ed25519PrivateKey.generate()):
+        app=create_app(tmp_path/"display.db",public_base_url=ORIGIN)
+        try:
+            # Display fixture only, not a route admission or enrollment authority.
+            app.config.update(COURTMON_ACCOUNT_STAGE="read-only",
+                COURTMON_ACCOUNT_STAGE_MAIL=mail,
+                COURTMON_OWNER_ENROLLMENT_AVAILABLE=availability)
+            client=app.test_client()
+            html=client.get("/account?court-registration=enabled",base_url=ORIGIN,
+                            headers={"X-Court-Registration":"enabled"}).get_data(as_text=True)
+            assert '<meta name="court-registration" content="%s">' % ("enabled" if enabled else "disabled") in html
+            assert ('id="register" disabled' in html) is (not enabled)
+            assert ('id="reset" disabled' in html) is (not mail)
+            assert ("Регистрация доступна только по приглашению." in html) is enabled
+            assert ("Регистрация новых пользователей пока недоступна." in html) is (not enabled)
+            assert 'owner_email_fingerprint' not in html
+            # Re-evaluate the trusted result on each render and fail closed.
+            def unavailable():
+                raise RuntimeError("private-fixture-detail")
+            app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]=unavailable
+            closed=client.get("/account",base_url=ORIGIN).get_data(as_text=True)
+            assert '<meta name="court-registration" content="disabled">' in closed
+            assert 'id="register" disabled' in closed
+            assert "private-fixture-detail" not in closed
+        finally:
+            app.config["STORE"].close_current()

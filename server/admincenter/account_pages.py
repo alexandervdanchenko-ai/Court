@@ -22,8 +22,17 @@ def register_account_pages(app):
         csrf = csrf_for(raw) if raw and app.config["ACCOUNTS"].session(raw) else ""
         stage_read_only = app.config.get("COURTMON_ACCOUNT_STAGE") == "read-only"
         stage_mail = app.config.get("COURTMON_ACCOUNT_STAGE_MAIL") is True
+        # Display only; registration authority remains exclusively in the stage gate.
+        stage_registration = False
+        available = app.config.get("COURTMON_OWNER_ENROLLMENT_AVAILABLE")
+        if stage_read_only and stage_mail and callable(available):
+            try:
+                stage_registration = available() is True
+            except Exception:
+                stage_registration = False
         response = make_response(render_template_string(_CABINET, csrf=csrf,
-            stage_read_only=stage_read_only, stage_mail=stage_mail))
+            stage_read_only=stage_read_only, stage_mail=stage_mail,
+            stage_registration=stage_registration))
         response.headers.update({
             "Cache-Control":"no-store", "Referrer-Policy":"no-referrer",
             "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
@@ -52,7 +61,7 @@ _CABINET = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {% if csrf %}<meta name="court-csrf" content="{{ csrf }}">{% endif %}
 {% if stage_read_only %}<meta name="court-account-stage" content="read-only">
-<meta name="court-registration" content="disabled">
+<meta name="court-registration" content="{{ 'enabled' if stage_registration else 'disabled' }}">
 <meta name="court-reset" content="{{ 'enabled' if stage_mail else 'disabled' }}">{% endif %}
 <title>Личный кабинет | CourtMonitor</title><link rel="stylesheet" href="/static/account.css"></head>
 <body class="account-view"><main class="shell account-shell"><header class="account-header"><div><div class="brand">CourtMonitor</div><h1>Личный кабинет</h1><p class="subtitle">Подписка, учётная запись и поддержка</p></div>{% if csrf %}<div class="account-header-actions"><details class="section-menu" id="sections-menu"><summary>Разделы</summary>
@@ -83,13 +92,13 @@ _CABINET = """<!doctype html>
 <div class="card device-card"><h2 id="section-devices" tabindex="-1">Устройства и сеансы</h2><p>Один активный ПК по личной подписке. Управление подключением в настольной программе.</p><p>Выход из веб-кабинета завершает только сеанс браузера.</p></div>
 </section>
 {% else %}
-<section class="card auth-card"><h2>Учётная запись</h2><p>{% if stage_read_only %}Войдите по электронной почте и паролю. Регистрация новых пользователей пока недоступна.{% if not stage_mail %} Восстановление пароля пока недоступно.{% endif %}{% else %}Войдите по электронной почте и паролю или запросите письмо для регистрации.{% endif %}</p>
+<section class="card auth-card"><h2>Учётная запись</h2><p>{% if stage_read_only %}Войдите по электронной почте и паролю. {% if stage_registration %}Регистрация доступна только по приглашению.{% else %}Регистрация новых пользователей пока недоступна.{% endif %}{% if not stage_mail %} Восстановление пароля пока недоступно.{% endif %}{% else %}Войдите по электронной почте и паролю или запросите письмо для регистрации.{% endif %}</p>
 <form id="login"><label for="email">Электронная почта</label>
 <input id="email" type="email" autocomplete="username" required maxlength="254">
 <label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" maxlength="128" required>
 <button type="submit" id="enter">Войти</button>
 </form>
-<div class="actions"><button type="button" class="secondary" id="register"{% if stage_read_only %} disabled{% endif %}>Регистрация</button>
+<div class="actions"><button type="button" class="secondary" id="register"{% if stage_read_only and not stage_registration %} disabled{% endif %}>Регистрация</button>
 <button type="button" class="secondary" id="reset"{% if stage_read_only and not stage_mail %} disabled{% endif %}>Забыли пароль?</button></div></section>
 {% endif %}
 <noscript>Для личного кабинета необходим JavaScript.</noscript>

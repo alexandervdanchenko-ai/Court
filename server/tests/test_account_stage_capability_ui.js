@@ -8,14 +8,14 @@ const profile={email:"fixture@example.invalid",active:true,payment_review:false,
   auto_renew:false,auto_renew_allowed:false,legacy_auto_renew_consent:false,next_charge_at:null};
 const pending={order_id:"12345678-1234-4234-8234-123456789abc",mode:"manual",state:"pending",amount:"1870.00",
   currency:"RUB",period_days:30,created_at:"2027-01-01"};
-function harness({current=profile,orders=[],stage=true,mail=false,authenticated=true}={}) {
+function harness({current=profile,orders=[],stage=true,mail=false,registration="disabled",authenticated=true}={}) {
   const elements=new Map(),posts=[],destinations=[];
   function make(){return{textContent:"",disabled:false,hidden:false,value:"fixture@example.invalid",dataset:{},handlers:{},children:[],
     addEventListener(name,fn){this.handlers[name]=fn},replaceChildren(){this.children=[]},append(row){this.children.push(row)},
     querySelector(){return make()},reportValidity(){return true}}}
   const get=id=>{if(!elements.has(id))elements.set(id,make());return elements.get(id)};
   const meta={"court-csrf":authenticated?"fixture-csrf":null,
-    "court-account-stage":stage?"read-only":null,"court-registration":stage?"disabled":null,
+    "court-account-stage":stage?"read-only":null,"court-registration":stage?registration:null,
     "court-reset":stage?(mail?"enabled":"disabled"):null};
   const c={document:{getElementById:get,querySelector(selector){
       const key=/meta\[name="([^"]+)"\]/.exec(selector)?.[1];
@@ -70,9 +70,19 @@ async function forceClick(h,id){h.get(id).handlers.click();await h.settle();awai
   h=harness({authenticated:false,mail:true});assert.equal(h.get("register").disabled,true);assert.equal(h.get("reset").disabled,false);
   await forceClick(h,"register");await forceClick(h,"reset");assert.deepEqual(h.posts,["/api/account/reset"]);
 
+  h=harness({authenticated:false,mail:true,registration:"enabled"});
+  assert.equal(h.get("register").disabled,false);assert.equal(h.get("enter").disabled,false);
+  assert.equal(h.get("reset").disabled,false);
+  await forceClick(h,"register");assert.deepEqual(h.posts,["/api/account/register"]);
+  assert.deepEqual(h.destinations,[]);
+  h=harness({authenticated:false,mail:true,registration:"unknown"});assert.equal(h.get("register").disabled,true);
+  await forceClick(h,"register");assert.deepEqual(h.posts,[]);
+  h=harness({stage:true,mail:true,registration:"enabled",orders:[pending]});await h.settle();
+  assert.equal(h.get("pay").disabled,true);assert.equal(h.get("reconcile").disabled,true);
+
   h=harness({stage:false,orders:[pending]});await h.settle();
   assert.equal(h.get("pay").disabled,false);assert.equal(h.get("reconcile").disabled,false);
   assert.match(h.get("payment-note").textContent,/1870\.00/);
   await forceClick(h,"pay");assert.deepEqual(h.posts,["/api/account/checkout"]);
-  console.log("8 account-stage capability DOM scenarios passed");
+  console.log("11 account-stage capability DOM scenarios passed");
 })().catch(err=>{console.error(err);process.exitCode=1});
