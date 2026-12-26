@@ -1,9 +1,16 @@
+import copy
 import unittest
 from pathlib import Path
 from commercial_release_contract import *
 
-PERSONAL={"id":123,"tag_name":"v0.69.3-build219","draft":False,"prerelease":False,
-          "assets":[{"name":"CourtMonitor.exe"},{"name":"CourtMonitorSetup.exe"}]}
+PERSONAL_TAG_FIXTURE = "v0.69.3-build219"
+PERSONAL={"id":123,"tag_name":PERSONAL_TAG_FIXTURE,"draft":False,"prerelease":False,
+          "author":{"login":PERSONAL_BOT},"body":"fixture",
+          "assets":[{"name":name,"id":aid,"size":20,"digest":"sha256:"+"1"*64,
+                     "state":"uploaded","uploader":{"login":PERSONAL_BOT},
+                     "url":PERSONAL_ASSET_API+str(aid),
+                     "browser_download_url":PERSONAL_ASSET_WEB+PERSONAL_TAG_FIXTURE+"/"+name}
+                    for aid,name in enumerate(("CourtMonitor.exe","CourtMonitorSetup.exe"),1000)]}
 
 class Contract(unittest.TestCase):
     def plan(self, **changes):
@@ -36,7 +43,7 @@ class Contract(unittest.TestCase):
 
     def test_identity(self):
         for changes in ({"commercial_build":False},{"commercial_build":1},{"channel":"personal"},
-                        {"sha":"a"*39},{"build":True},{"build":0},{"version":"00.1.0"}):
+                        {"sha":"a"*39},{"build":True},{"build":0},{"build":2**31},{"version":"00.1.0"}):
             with self.subTest(changes=changes),self.assertRaises(ValueError): self.plan(**changes)
 
     def test_asset_isolation(self):
@@ -66,5 +73,33 @@ class Contract(unittest.TestCase):
                        {"draft":True},{"assets":[{"name":ASSET}]}):
             with self.subTest(change=change),self.assertRaises(ValueError):
                 ensure_latest_unchanged(PERSONAL,dict(PERSONAL,**change))
+
+    def test_full_personal_asset_snapshot(self):
+        ensure_latest_unchanged(PERSONAL, {**PERSONAL, "assets": list(reversed(PERSONAL["assets"]))})
+        ensure_latest_unchanged(PERSONAL, {**PERSONAL, "download_count": 123})
+        for field,value in (("digest","sha256:"+"2"*64),("size",21),
+                            ("uploader",{"login":"fixture"}),("state","new"),
+                            ("id",2000),("url",PERSONAL_ASSET_API+"2000")):
+            after=copy.deepcopy(PERSONAL);after["assets"][0][field]=value
+            if field=="id":
+                after["assets"][0]["url"]=PERSONAL_ASSET_API+str(value)
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                ensure_latest_unchanged(PERSONAL,after)
+        for changes in ({"body":"changed"},{"author":{"login":"fixture"}},{"body":1}):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                ensure_latest_unchanged(PERSONAL,{**PERSONAL,**changes})
+
+    def test_personal_snapshot_requires_client_metadata(self):
+        for field in ("id","url","browser_download_url","digest","size","uploader","state"):
+            wrong=copy.deepcopy(PERSONAL);wrong["assets"][0].pop(field)
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                self.plan(personal_latest=wrong)
+        wrong=copy.deepcopy(PERSONAL)
+        wrong["assets"][1]["id"]=wrong["assets"][0]["id"]
+        wrong["assets"][1]["url"]=wrong["assets"][0]["url"]
+        with self.assertRaises(ValueError):self.plan(personal_latest=wrong)
+        # Legacy valid onefile release remains accepted without optional assets.
+        onefile={**PERSONAL,"assets":[PERSONAL["assets"][0]]}
+        self.assertEqual(self.plan(personal_latest=onefile)["draft"]["make_latest"],"false")
 
 if __name__=="__main__":unittest.main()
