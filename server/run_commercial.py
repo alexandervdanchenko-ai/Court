@@ -15,6 +15,9 @@ STAFF = frozenset(("staff_login", "staff_logout", "staff_me", "staff_accounts",
 
 def restrict_account_stage(app, *, mail, staff):
     from flask import request, jsonify
+    # Display-only trusted stage context. Existing route admission is unchanged.
+    app.config["COURTMON_ACCOUNT_STAGE"] = "read-only"
+    app.config["COURTMON_ACCOUNT_STAGE_MAIL"] = mail is True
     # Compare endpoint and method; no authority added to existing handlers.
     @app.before_request
     def commercial_stage_gate():
