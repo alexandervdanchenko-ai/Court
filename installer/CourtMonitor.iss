@@ -284,6 +284,37 @@ end;
 #ifdef CommercialBuild
 function CommercialFileAttributes(lpFileName: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+
+{ Structural hint only, not a signed-history or publisher validation.
+  Never read pointers, execute an existing launcher, or modify its profile here. }
+function CommercialOrdinaryFile(const Name: String): Boolean;
+var
+  Attr: Cardinal;
+begin
+  Attr := CommercialFileAttributes(Name);
+  Result := (Attr <> $FFFFFFFF) and ((Attr and $410) = 0);
+end;
+
+function CommercialOrdinaryDirectory(const Name: String): Boolean;
+var
+  Attr: Cardinal;
+begin
+  Attr := CommercialFileAttributes(Name);
+  Result := (Attr <> $FFFFFFFF) and ((Attr and $410) = $10);
+end;
+
+function CommercialExistingShape(): Boolean;
+var
+  Prev: Cardinal;
+begin
+  Prev := CommercialFileAttributes(ExpandConstant('{app}\previous'));
+  Result := CommercialOrdinaryFile(ExpandConstant('{app}\current')) and
+            CommercialOrdinaryFile(ExpandConstant('{app}\CourtMonitor.exe')) and
+            CommercialOrdinaryDirectory(ExpandConstant('{app}\versions')) and
+            CommercialOrdinaryDirectory(ExpandConstant('{app}\trusted-packages')) and
+            ((Prev = $FFFFFFFF) or CommercialOrdinaryFile(ExpandConstant('{app}\previous')));
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Attr: Cardinal;
@@ -300,7 +331,26 @@ begin
             (CommercialFileAttributes(ExpandConstant('{app}\CourtMonitor.exe')) <> $FFFFFFFF) or
             (CommercialFileAttributes(ExpandConstant('{app}\versions')) <> $FFFFFFFF) or
             (CommercialFileAttributes(ExpandConstant('{app}\trusted-packages')) <> $FFFFFFFF) then
-      Result := 'Установщик предназначен только для первой установки. Для обновлений используйте подписанный канал.';
+      begin
+        { Keep the first-install guard closed in both cases. In-app update
+          independently validates the active signed history and makes a backup. }
+        if CommercialExistingShape() then
+        begin
+          Log('Commercial initial setup refused: existing layout markers detected.');
+          Result := 'Коммерческая версия уже установлена. Нажмите «Отмена» и откройте ' +
+                    '«CourtMonitor — коммерческая версия» из меню «Пуск».' + #13#10 +
+                    'В программе: Настройки → Внешний вид и поддержка → Обновления программы → ' +
+                    'Проверить обновления.' + #13#10 +
+                    'Если программа не открывается, обратитесь в поддержку. Рабочие данные не изменены.';
+        end
+        else
+        begin
+          Log('Commercial initial setup refused: incomplete or unconfirmed layout markers.');
+          Result := 'Обнаружены признаки неполной или неподтверждённой коммерческой установки. ' +
+                    'Нажмите «Отмена». Не удаляйте рабочую папку или файлы программы. ' +
+                    'Для безопасного восстановления обратитесь в поддержку. Рабочие данные не изменены.';
+        end;
+      end;
   end;
 end;
 #endif
