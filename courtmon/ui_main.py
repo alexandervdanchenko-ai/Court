@@ -232,7 +232,7 @@ class CasesTab(QWidget):
             elif icon == "delete":
                 tb.widgetForAction(a).setObjectName("dangerAction")    # опасное действие: красная подсветка
         self.tb = tb
-        if theme.current() == "fluent_light":
+        if theme.current() in ("fluent_light", "courtmonitor_light"):
             # Scope compact spacing to registry actions, not the application theme.
             control_height = max(22, tb.fontMetrics().height() + 4)
             tb.setStyleSheet("QToolBar { padding:2px 6px; spacing:2px; } "
@@ -241,7 +241,7 @@ class CasesTab(QWidget):
         self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
         # значки те же, что на боковой панели задач - одно семейство на всю программу
         tb2 = QToolBar(); _style_toolbar(tb2, db)
-        if theme.current() == "fluent_light":
+        if theme.current() in ("fluent_light", "courtmonitor_light"):
             tb2.setStyleSheet(tb.styleSheet())
         for text, slot, icon in [("Проверить все", self.check_all, "refresh"),
                                  ("Проверить выбранное", self.check_selected, "check_one"),
@@ -304,7 +304,7 @@ class CasesTab(QWidget):
                                 "сворачивает и разворачивает её.")
         self.group_f.setCurrentIndex(max(0, self.group_f.findData(self.db.get_setting("cases_group_mode") or "none")))
         self.group_f.currentIndexChanged.connect(self._group_mode_changed)
-        compact_filters = theme.current() == "fluent_light"
+        compact_filters = theme.current() in ("fluent_light", "courtmonitor_light")
         self.filter.setMinimumWidth(120 if compact_filters else 220)
         for cb in (self.cat, self.state_f, self.sort_f, self.group_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -437,7 +437,7 @@ class CasesTab(QWidget):
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
             if theme.is_branded():
-                compact_actions = theme.current() == "fluent_light"
+                compact_actions = theme.current() in ("fluent_light", "courtmonitor_light")
                 preference = self.db.get_setting("pane_hidden")
                 hidden = preference == "1" or (compact_actions and preference != "0")
                 pane.frame.setVisible(not hidden)
@@ -2230,7 +2230,7 @@ class MainWindow(QMainWindow):
         self.svc.mos_status.connect(lambda t: self._remember("mos", t))
         self.svc.phonebook_status.connect(lambda t: self._remember("phonebook", t))
         from . import theme
-        compact_nav = theme.current() == "fluent_light"
+        compact_nav = theme.current() in ("fluent_light", "courtmonitor_light")
         if compact_nav:
             from .ui_compact_navigation import CompactTabs
             self.tabs = CompactTabs()
@@ -2482,7 +2482,7 @@ class MainWindow(QMainWindow):
         from . import icons
         bar = QFrame(); bar.setObjectName("brandbar")
         from . import theme
-        if theme.current() == "fluent_light":bar.setMinimumHeight(50)
+        if theme.current() in ("fluent_light", "courtmonitor_light"):bar.setMinimumHeight(50)
         else:bar.setFixedHeight(50)
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
