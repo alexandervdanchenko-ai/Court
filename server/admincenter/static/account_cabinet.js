@@ -4,7 +4,10 @@ const message = get("message");
 const csrf = document.querySelector('meta[name="court-csrf"]')?.content;
 // Trusted server-rendered display flags; only the backend admits routes.
 const accountStageReadOnly = document.querySelector('meta[name="court-account-stage"]')?.content === "read-only";
-const registrationDisabled = accountStageReadOnly && document.querySelector('meta[name="court-registration"]')?.content !== "enabled";
+const registrationMode = document.querySelector('meta[name="court-registration-mode"]')?.content;
+const ordinaryRegistration = !accountStageReadOnly && registrationMode === "ordinary";
+const registrationDisabled = accountStageReadOnly ? document.querySelector('meta[name="court-registration"]')?.content !== "enabled" : !ordinaryRegistration;
+let registrationPolicy = null;
 const resetDisabled = accountStageReadOnly && document.querySelector('meta[name="court-reset"]')?.content !== "enabled";
 const stagePaymentNote = "Оплата и сверка платежей пока недоступны. История сохранена.";
 function notify(value) { message.textContent = value; }
@@ -83,7 +86,8 @@ function newManualCheckoutAvailable(current) {
 function updateButtons() {
   if (!csrf) {
     get("enter").disabled = busy;
-    get("register").disabled = busy || registrationDisabled;
+    get("register").disabled = busy || registrationDisabled || (ordinaryRegistration &&
+      (!registrationPolicy || registrationPolicy.loading() || (registrationPolicy.ready() && !registrationPolicy.selection())));
     get("reset").disabled = busy || resetDisabled;
     return;
   }
@@ -101,6 +105,7 @@ function updateButtons() {
   get("support-refresh").disabled = busy;
 }
 if (!csrf) {
+  if (ordinaryRegistration && globalThis.CourtRegistrationPolicy) registrationPolicy = globalThis.CourtRegistrationPolicy.controller(updateButtons);
   get("login").addEventListener("submit", event => {
     event.preventDefault();
     task(async () => {
@@ -114,6 +119,26 @@ if (!csrf) {
     get(id).addEventListener("click", () => {
       if ((id === "register" && registrationDisabled) || (id === "reset" && resetDisabled)) {
         notify(id === "register" ? "Регистрация пока недоступна." : "Восстановление пароля пока недоступно.");
+        return;
+      }
+      if (id === "register" && ordinaryRegistration) {
+        if (!registrationPolicy || registrationPolicy.loading()) return;
+        if (!registrationPolicy.ready()) {
+          task(async () => { const ok = await registrationPolicy.load(); notify(ok ? "Ознакомьтесь с документами регистрации." : "Документы регистрации пока недоступны."); });
+          return;
+        }
+        const acceptance = registrationPolicy.selection();
+        if (!acceptance || !get("email").reportValidity()) return;
+        task(async () => {
+          try {
+            const data = await api(id, {email:get("email").value, acceptance});
+            registrationPolicy.invalidate();
+            notify(data.message || "Проверьте электронную почту.");
+          } catch (error) {
+            await registrationPolicy.load();
+            throw error;
+          }
+        });
         return;
       }
       if (!get("email").reportValidity()) return;
