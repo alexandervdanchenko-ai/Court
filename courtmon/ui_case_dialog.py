@@ -126,6 +126,9 @@ class CaseDialog(QDialog):
 
         self.category = QComboBox(); self.category.addItems(CATEGORIES)
         self.court = QComboBox(); self.court.setEditable(True)
+        self.court.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.court.setMinimumContentsLength(12)
+        self.court.currentTextChanged.connect(self.court.setToolTip)
         self.court.setInsertPolicy(QComboBox.NoInsert)
         self.court.addItem(NO_COURT, None)
         from .ui_common import court_groups
@@ -183,9 +186,10 @@ class CaseDialog(QDialog):
         self.has_hearing.toggled.connect(self.unknown_hearing_time.setEnabled)
         self.unknown_hearing_time.toggled.connect(lambda checked: self.hearing.setDisplayFormat(
             "dd.MM.yyyy" if checked else "dd.MM.yyyy HH:mm"))
-        hbox = QHBoxLayout(); hbox.setContentsMargins(0, 0, 0, 0)
+        from .ui_common import FlowLayout
+        hbox = FlowLayout(); hbox.setContentsMargins(0, 0, 0, 0)
         hbox.addWidget(self.has_hearing); hbox.addWidget(self.hearing)
-        hbox.addWidget(self.unknown_hearing_time); hbox.addStretch()
+        hbox.addWidget(self.unknown_hearing_time)
         hw = QWidget(); hw.setLayout(hbox)
 
         self.notes = QPlainTextEdit(); self.notes.setFixedHeight(80)
@@ -210,6 +214,13 @@ class CaseDialog(QDialog):
         self.folders_w = QWidget(); self.folders_w.setLayout(flv)
         self.monitored = QCheckBox("Отслеживать изменения по делу"); self.monitored.setChecked(True)
 
+        # Selectable labels may be long; preserve full values in popup/tooltip.
+        for combo in (self.category, self.instance, self.state, self.status):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.court.setToolTip(self.court.currentText())
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow("Быстрый ввод:", sw)
@@ -241,7 +252,8 @@ class CaseDialog(QDialog):
         form.addRow("", self.monitored)
 
         inner = QWidget(); inner.setLayout(form)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
+        scroll = QScrollArea(); scroll.setObjectName("caseContentScroll")
+        scroll.setWidgetResizable(True); scroll.setWidget(inner)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Сохранить")
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
