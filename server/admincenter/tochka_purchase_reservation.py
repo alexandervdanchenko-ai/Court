@@ -413,7 +413,7 @@ class PurchaseReservations:
             return P.CreatedLinkCandidate(a["order_id"], link["operation_id"],
                                           a["amount_minor"], link["payment_link"])
 
-    def finalize(self,prepared,claim,now,*,http_status=None,raw=None):
+    def finalize(self,prepared,claim,now,*,http_status=None,raw=None,_fixture_corrob=None):
         """Persist validated response candidate only; never credit or return link.
 
         Dispatch approval still belongs to future trusted transport. Receipt
@@ -434,7 +434,33 @@ class PurchaseReservations:
                 raise ReservationError("invalid_dispatch_claim")
             if row["phase"]!="possibly_sent":
                 return self._view(row)
-            result=P.classify_create_outcome(self._view(row),prepared,http_status=http_status,raw=raw)
+            if _fixture_corrob is None:
+                result=P.classify_create_outcome(self._view(row),prepared,http_status=http_status,raw=raw)
+            else:
+                # The new bridge is deliberately unavailable in production,
+                # even if this method is called directly. No transport
+                # bytes are accepted from an HTTP/webhook/browser route.
+                from . import tochka_canonical_settlement_rehearsal as S
+                S._gate(self.c,True)
+                if (prepared.order.customer_code != S._FIXTURE_CUSTOMER
+                        or prepared.order.merchant_id != S._FIXTURE_MERCHANT
+                        or not prepared.order.receipt_email.endswith("@example.invalid")
+                        or prepared.policy.payment_link_origins != ("https://pay.example.invalid",)):
+                    raise ReservationError("fixture_order_required")
+                try:
+                    candidate=P._corroborate_created(prepared,raw,_fixture_corrob) if http_status==200 else None
+                    if candidate is not None:
+                        created=P.TC._data(P.TC._parse_json(_fixture_corrob))["Operation"][0]["createdAt"]
+                        if not row["claimed_at"]<=S._stamp(created)<=now:
+                            candidate=None
+                except (ValueError,TypeError,KeyError):
+                    candidate=None
+                if candidate is None:
+                    result=P.classify_create_outcome(self._view(row),prepared)
+                else:
+                    result=P.CreateOutcome(P.CreateAttempt(a["order_id"],a["request_digest"],
+                        P.AttemptPhase.OPERATION_BOUND,candidate.operation_id),candidate,"corroborated_fixture")
+
             if result.candidate is not None and (
                     o["provider_payment_id"] is not None or o["credited_until"] is not None
                     or o["provider_status"] is not None or o["refunded_amount"]!="0.00"
