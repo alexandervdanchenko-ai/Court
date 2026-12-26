@@ -896,13 +896,14 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 """),
 }
 
-from .ui_control_style import FLUENT_LIGHT
+from .ui_control_style import FLUENT_LIGHT, SITE_LIGHT, site_font_family
 THEMES["fluent_light"] = FLUENT_LIGHT
+THEMES["courtmonitor_light"] = SITE_LIGHT
 
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["fluent_light", "burgundy", "navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+ORDER = ["fluent_light", "courtmonitor_light", "burgundy", "navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
 DEFAULT = "burgundy"   # основное оформление с версии 0.65.0 («Бордо с графитом», палитра 4); до него - «navy»
 _current = "brand"
 _P = _palette(PALETTE)
@@ -1131,6 +1132,34 @@ def _load_fonts(files):
             _fonts_loaded.add(f)
 
 
+def _ensure_fusion_style(app):
+    """Do not reinstall an identical base style and repolish every live widget.
+
+    A Qt application stylesheet wraps the base style in QStyleSheetStyle; in
+    that case objectName() is empty. Only accept the unambiguous single Fusion
+    child, otherwise fall back to setStyle as before.
+    """
+    from PySide6.QtWidgets import QStyle
+    style = app.style()
+
+    def is_fusion(candidate):
+        return (candidate.objectName().casefold() == "fusion"
+                and candidate.metaObject().className() == "QFusionStyle")
+
+    if is_fusion(style):
+        return
+    if style.metaObject().className() == "QStyleSheetStyle":
+        bases = [child for child in style.children() if isinstance(child, QStyle)]
+        if len(bases) == 1 and is_fusion(bases[0]):
+            return
+    app.setStyle("Fusion")
+
+
+def _apply_font(app, font):
+    if app.font() != font:
+        app.setFont(font)
+
+
 def apply(app, name="brand"):
     """Применить оформление: ключ из ORDER (см. choices())."""
     global _current, _P
@@ -1145,14 +1174,21 @@ def apply(app, name="brand"):
                 _load_fonts(t["fonts"])
             except Exception:  # noqa: без своего шрифта остаётся Segoe UI
                 pass
-        app.setStyle("Fusion")
-        fam = t.get("font", SEGOE).split(",")[0].strip().strip('"')
+        if name == "courtmonitor_light":
+            _ensure_fusion_style(app)
+            fam = site_font_family()
+        else:
+            app.setStyle("Fusion")
+            fam = t.get("font", SEGOE).split(",")[0].strip().strip('"')
         f = QFont(fam); size = t.get("fs", "14px")
         if size.endswith("px"):
             f.setPixelSize(int(float(size[:-2])))
         else:
             f.setPointSizeF(float(size.rstrip("pt")))
-        app.setFont(f)
+        if name == "courtmonitor_light":
+            _apply_font(app, f)
+        else:
+            app.setFont(f)
         s = build_qss(name)
         try:
             im = _brand_images(name, _P)

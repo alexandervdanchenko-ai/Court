@@ -250,20 +250,32 @@ class SearchDialog(QDialog):
             if k != "offense":
                 self.kind.addItem(t, t)
         self.kind.addItem(ARB_CATEGORY, ARB_CATEGORY)
+        from PySide6.QtWidgets import QFormLayout, QSizePolicy
+        for combo in (self.kind, self.crit):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.date_from.setProperty("compactChars", 12)
+        self.date_to.setProperty("compactChars", 12)
         go = QPushButton("Искать"); go.clicked.connect(self.search)
         top = QVBoxLayout()
-        r1 = QHBoxLayout(); r1.addWidget(QLabel("Вид дел:")); r1.addWidget(self.kind, 1)
-        r1.addWidget(QLabel("Искать по:")); r1.addWidget(self.crit, 1)
-        r2 = QHBoxLayout(); r2.addWidget(self.query, 3); r2.addWidget(QLabel("Поступило:"))
+        filters = QFormLayout()
+        filters.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        filters.addRow("Вид дел:", self.kind)
+        filters.addRow("Искать по:", self.crit)
+        filters.addRow("Значение:", self.query)
+        r2 = QHBoxLayout(); r2.addWidget(QLabel("Поступило:"))
         r2.addWidget(self.date_from, 1); r2.addWidget(self.date_to, 1); r2.addWidget(go)
         self.date_from.setPlaceholderText("с ДД.ММ.ГГГГ"); self.date_to.setPlaceholderText("по ДД.ММ.ГГГГ")
-        top.addLayout(r1); top.addLayout(r2)
+        top.addLayout(filters); top.addLayout(r2)
 
         from .ui_common import CourtTree
         self.courts = CourtTree(db, mode="select",
                                 available=lambda c: search_court_available(
                                     c, kad_search_available=callable(getattr(self, "_search_kad", None))))
-        self.courts.setMinimumHeight(140)
+        self.courts.setMinimumHeight(60)
         cb = QHBoxLayout()
         for text, slot in [("Отметить все", lambda: self.courts.set_all(True)), ("Снять все", lambda: self.courts.set_all(False)),
                            ("Развернуть", self.courts.expandAll), ("Свернуть", self.courts.collapseAll)]:
@@ -278,21 +290,40 @@ class SearchDialog(QDialog):
         for i, w in enumerate([200, 150, 80, 380, 150, 180]):
             self.table.setColumnWidth(i, w)
         self.table.setWordWrap(True)
-        add = QPushButton("Добавить выбранное дело в мониторинг"); add.clicked.connect(self.add_selected)
+        add = QPushButton("Добавить в мониторинг"); add.clicked.connect(self.add_selected)
+        add.setToolTip("Добавить выбранное дело в мониторинг")
         self.status = QLabel("")
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setProperty("boundedInfo", True)
 
-        lay = QVBoxLayout(self)
+        from PySide6.QtWidgets import QScrollArea, QFrame, QWidget
+        outer = QVBoxLayout(self)
+        body = QWidget()
+        lay = QVBoxLayout(body); lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(); scroll.setObjectName("searchContentScroll"); scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True); scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         lay.addLayout(top)
-        lay.addWidget(QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
+        intro = QLabel("Суды для поиска (перечень и галочки по умолчанию задаются на вкладке «Суды»). "
                              "Для судов общей юрисдикции программа покажет проверочный код, если его запросит сайт. "
                              "Картотека выбирается по виду дела и уровню суда: первая инстанция, апелляция, кассация. "
-                             "Для арбитражных судов (КАД) используйте поиск по номеру дела."))
+                             "Для арбитражных судов (КАД) используйте поиск по номеру дела.")
+        intro.setWordWrap(True)
+        intro.setProperty("_courtInfoBounded", True)
+        intro.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        lay.addWidget(intro)
         from PySide6.QtWidgets import QSplitter
         split = QSplitter(Qt.Vertical)
         top_w = QWidget(); tl = QVBoxLayout(top_w); tl.setContentsMargins(0, 0, 0, 0); tl.addLayout(cb); tl.addWidget(self.courts)
         split.addWidget(top_w); split.addWidget(self.table); split.setSizes([220, 400])
-        lay.addWidget(split); lay.addWidget(self.status); lay.addWidget(add)
-        from .ui_common import fit_to_screen
+        lay.addWidget(split)
+        outer.addWidget(self.status); outer.addWidget(add)
+        from .ui_common import wrap_rows, fit_to_screen
+        wrap_rows(self, min_width=300)
+        status_viewport = self.status.parentWidget()
+        status_scroll = status_viewport.parentWidget() if status_viewport else None
+        if isinstance(status_scroll, QScrollArea):
+            status_scroll.setMaximumHeight(48)
         fit_to_screen(self, 1150, 720)
         self.rows = []
 

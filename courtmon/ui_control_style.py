@@ -141,3 +141,63 @@ FLUENT_LIGHT = dict(
     },
     extra=FLUENT_LIGHT_QSS,
 )
+
+
+# CourtMonitor approved desktop concept 02-sidebar (23 Dec 2026).
+# Keep the desktop's established compact control geometry; a visual brand is
+# not a reason to enlarge form fields or replace an explicitly selected theme.
+SITE_TOKENS = {
+    "canvas": "#F5F5F7", "white": "#FFFFFF", "graphite": "#43434A",
+    "ink": "#1E1E20", "muted": "#606169", "accent": "#5B3980",
+    "accent_hover": "#68418A", "accent_deep": "#482D68",
+    "line": "#E4E4E8", "soft": "#EDEDF0", "field": "#F4F4F6",
+    "court": "#E4E4E8", "task": "#EEE9F4", "input": "#84828A",
+    "success": "#1F6B46", "success_tint": "#E9F5ED",
+}
+SITE_FONT_FAMILIES = ("Inter", "Segoe UI", "Noto Sans", "Arial")
+
+
+def site_font_family():
+    """Choose the first approved desktop font with Cyrillic coverage."""
+    from PySide6.QtGui import QFontDatabase
+    families = set(QFontDatabase.families())
+    for name in SITE_FONT_FAMILIES:
+        if (name in families and
+                QFontDatabase.WritingSystem.Cyrillic in QFontDatabase.writingSystems(name)):
+            return name
+    # Qt uses its platform fallback if the preferred platform family is absent.
+    return "Segoe UI"
+
+
+# The neutral input border is darker than the reference's decorative divider
+# for a visible 3:1 control boundary. Keep explicit warning/error colors and
+# filled primary versus outlined destructive controls for separate semantics.
+SITE_LIGHT = dict(
+    FLUENT_LIGHT,
+    title="CourtMonitor (светлая)",
+    font='"Inter", "Segoe UI", "Noto Sans", "Arial", sans-serif',
+    pal=dict(
+        FLUENT_LIGHT["pal"],
+        accent=SITE_TOKENS["accent"], accentHover=SITE_TOKENS["accent_hover"],
+        accentPress=SITE_TOKENS["accent_deep"], accentText=SITE_TOKENS["accent"],
+        accentTint=SITE_TOKENS["task"], onAccent=SITE_TOKENS["white"],
+        canvas=SITE_TOKENS["canvas"], surface=SITE_TOKENS["white"],
+        raised=SITE_TOKENS["field"], pane=SITE_TOKENS["soft"],
+        paneHover=SITE_TOKENS["court"], text=SITE_TOKENS["ink"],
+        text2=SITE_TOKENS["graphite"], muted=SITE_TOKENS["muted"],
+        line=SITE_TOKENS["line"], line2=SITE_TOKENS["line"],
+        inputBorder=SITE_TOKENS["input"], focus=SITE_TOKENS["accent"],
+        field=SITE_TOKENS["field"], ok=SITE_TOKENS["success"],
+        okText=SITE_TOKENS["success"], okTint=SITE_TOKENS["success_tint"],
+        icon=SITE_TOKENS["graphite"], sel=SITE_TOKENS["task"],
+        selText=SITE_TOKENS["ink"], gold=SITE_TOKENS["accent"],
+        onGold=SITE_TOKENS["white"], tooltipBg=SITE_TOKENS["ink"],
+        tooltipText=SITE_TOKENS["white"],
+    ),
+    extra=FLUENT_LIGHT_QSS + '''
+QFrame#taskpane { background: @pane@; border-right: 1px solid @line@; }
+QLineEdit, QComboBox, QDateTimeEdit, QDateEdit, QTimeEdit, QSpinBox,
+QTextEdit, QPlainTextEdit { background: @field@; }
+QComboBox:hover { background: @pane@; }
+''',
+)

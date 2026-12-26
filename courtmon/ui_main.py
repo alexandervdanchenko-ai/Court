@@ -223,9 +223,17 @@ class CasesTab(QWidget):
             elif icon == "delete":
                 tb.widgetForAction(a).setObjectName("dangerAction")    # опасное действие: красная подсветка
         self.tb = tb
+        if theme.current() in ("fluent_light", "courtmonitor_light"):
+            # Scope compact spacing to registry actions, not the application theme.
+            control_height = max(22, tb.fontMetrics().height() + 4)
+            tb.setStyleSheet("QToolBar { padding:2px 6px; spacing:2px; } "
+                             f"QToolButton {{ padding:3px 6px; min-height:{control_height}px; }} "
+                             "QToolButton#primaryAction { padding:3px 8px; }")
         self.on_stats = None      # задаётся главным окном: сводка для фирменной полосы
         # значки те же, что на боковой панели задач - одно семейство на всю программу
         tb2 = QToolBar(); _style_toolbar(tb2, db)
+        if theme.current() in ("fluent_light", "courtmonitor_light"):
+            tb2.setStyleSheet(tb.styleSheet())
         for text, slot, icon in [("Проверить все", self.check_all, "refresh"),
                                  ("Проверить выбранное", self.check_selected, "check_one"),
                                  ("Движение дела", self.show_events, "events"),
@@ -287,12 +295,18 @@ class CasesTab(QWidget):
                                 "сворачивает и разворачивает её.")
         self.group_f.setCurrentIndex(max(0, self.group_f.findData(self.db.get_setting("cases_group_mode") or "none")))
         self.group_f.currentIndexChanged.connect(self._group_mode_changed)
-        compact_filters = theme.current() == "fluent_light"
+        compact_filters = theme.current() in ("fluent_light", "courtmonitor_light")
         self.filter.setMinimumWidth(120 if compact_filters else 220)
         for cb in (self.cat, self.state_f, self.sort_f, self.group_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(9 if compact_filters else 16)
         if compact_filters:
+            # Make the longest real sort label legible, with spare space
+            # for the drop-down arrow. The flow layout wraps this group.
+            self.sort_f.setMinimumWidth(max(
+                self.sort_f.fontMetrics().horizontalAdvance(self.sort_f.itemText(i))
+                for i in range(self.sort_f.count())
+            ) + 36)
             from .ui_responsive_filters import ResponsiveFilterBar
             fl = ResponsiveFilterBar((("Найти:", self.filter), ("Категория:", self.cat),
                                       ("Показать:", self.state_f), ("Порядок:", self.sort_f),
@@ -369,10 +383,19 @@ class CasesTab(QWidget):
         if compact_filters:rl.addWidget(fl)
         else:rl.addLayout(fl)
         rl.addWidget(self.money_bar); rl.addWidget(self.table, 1 if compact_filters else 0)
+        # Default to a compact case registry on both new and existing profiles.
+        # This is presentation only: calculation, totals and case data remain unchanged.
+        self.money_summary_action = QAction("Суммы к взысканию", self)
+        self.money_summary_action.setCheckable(True)
+        self.money_summary_action.setToolTip("Показать или скрыть сводку сумм")
+        self.money_summary_action.setChecked(self.db.get_setting("registry_money_summary_visible", "0") == "1")
+        self.money_bar.setVisible(self.money_summary_action.isChecked())
+        self.money_summary_action.toggled.connect(self._set_money_summary_visible)
+        tb.addAction(self.money_summary_action)
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
         if theme.has_taskpane(setting(db, "theme")):
-            pane = TaskPane()
+            pane = TaskPane(compact=compact_filters)
             pane.add_group("Работа с делами", [("Добавить дело", self.add_case, "add"),
                                                ("Добавить несколько дел", self.add_many, "add_many"),
                                                ("Изменить карточку", self.edit_case, "edit"),
@@ -402,10 +425,13 @@ class CasesTab(QWidget):
             self.details = pane.add_details()
             pane.finish()
             outer.addWidget(pane.frame)
+            if compact_filters:
+                self._pane_layout = outer
+                self._pane_overlay = False
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
             if theme.is_branded():
-                compact_actions = theme.current() == "fluent_light"
+                compact_actions = theme.current() in ("fluent_light", "courtmonitor_light")
                 preference = self.db.get_setting("pane_hidden")
                 hidden = preference == "1" or (compact_actions and preference != "0")
                 pane.frame.setVisible(not hidden)
@@ -436,12 +462,23 @@ class CasesTab(QWidget):
                 tg = QAction(icons.icon("pane_show" if hidden else "pane_hide"), "", self)
                 tg.setToolTip("Показать или скрыть боковую панель действий")
                 tg.triggered.connect(lambda: self._toggle_pane(tg))
+                if compact_actions:
+                    from PySide6.QtGui import QKeySequence, QShortcut
+                    close_pane=QShortcut(QKeySequence(Qt.Key_Escape), pane.frame)
+                    close_pane.setContext(Qt.WidgetWithChildrenShortcut)
+                    close_pane.activated.connect(lambda: self._toggle_pane(tg))
                 first = tb.actions()[0]
                 tb.insertAction(first, tg); tb.insertSeparator(first)
             self.table.itemSelectionChanged.connect(self.show_details)
         outer.addWidget(right)
+        if hasattr(self, "_pane_layout"):
+            self._layout_task_pane()
         HK.hint_tree(self, HK.label_map())
         self.refresh()
+
+    def _set_money_summary_visible(self, visible):
+        self.db.set_setting("registry_money_summary_visible", "1" if visible else "0")
+        self.money_bar.setVisible(visible)
 
     def _show_money(self, t):
         """Строка сумм на главном экране: «Осталось получить» и «Заявлено к взысканию» (подробности — в подсказке)."""
@@ -883,10 +920,39 @@ class CasesTab(QWidget):
             self.db.delete_group(gid)
             self.refresh()
 
+    def _layout_task_pane(self):
+        if not hasattr(self, "_pane_layout"):
+            return
+        frame=self.pane.frame
+        # A docked 262px panel plus the registry's minimum width cannot fit
+        # on small logical desktops. At those sizes use a temporary overlay
+        # below the toolbar and filters, leaving the toggle reachable.
+        overlay=self.width() < 850
+        if overlay != self._pane_overlay:
+            if overlay:
+                self._pane_layout.removeWidget(frame)
+            else:
+                self._pane_layout.insertWidget(0,frame)
+            self._pane_overlay=overlay
+            self._pane_layout.activate()
+        if overlay:
+            from PySide6.QtCore import QPoint
+            top=self.table.mapTo(self,QPoint(0,0)).y()
+            frame.setGeometry(0,top,frame.width(),max(1,self.height()-top))
+            frame.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_task_pane()
+
     def _toggle_pane(self, action):
         from . import icons
         vis = not self.pane.frame.isVisible()
+        if vis:
+            self._layout_task_pane()
         self.pane.frame.setVisible(vis)
+        if vis:
+            self._layout_task_pane()
         action.setIcon(icons.icon("pane_hide" if vis else "pane_show"))
         self.db.set_setting("pane_hidden", "0" if vis else "1")
 
@@ -2136,7 +2202,7 @@ class MainWindow(QMainWindow):
         self.svc.mos_status.connect(lambda t: self._remember("mos", t))
         self.svc.phonebook_status.connect(lambda t: self._remember("phonebook", t))
         from . import theme
-        compact_nav = theme.current() == "fluent_light"
+        compact_nav = theme.current() in ("fluent_light", "courtmonitor_light")
         if compact_nav:
             from .ui_compact_navigation import CompactTabs
             self.tabs = CompactTabs()
@@ -2270,7 +2336,7 @@ class MainWindow(QMainWindow):
         from . import icons
         bar = QFrame(); bar.setObjectName("brandbar")
         from . import theme
-        if theme.current() == "fluent_light":bar.setMinimumHeight(50)
+        if theme.current() in ("fluent_light", "courtmonitor_light"):bar.setMinimumHeight(50)
         else:bar.setFixedHeight(50)
         h = QHBoxLayout(bar); h.setContentsMargins(14, 8, 14, 4); h.setSpacing(10)
         logo = QLabel(); pm = icons.logo_pixmap(56); pm.setDevicePixelRatio(2.0); logo.setPixmap(pm)
