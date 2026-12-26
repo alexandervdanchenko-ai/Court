@@ -80,7 +80,9 @@ class Contract:
         if prior is not None:
             if prior.request != r or not self._same_scope(prior.admission,current,now):
                 raise ValueError("replay mismatch")
-            return prior.status
+            # Advance expiry/revocation even when the offline phone repeats the
+            # exact immutable request; a PC arrival must not be required.
+            return self._record(admitted.account,r.command_id,current,now)[1].status
         if not self._valid(r,now):
             raise ValueError("invalid action or age")
         self._prune(now)
@@ -106,6 +108,17 @@ class Contract:
         row=Record(row.request,row.admission,state)
         self.records[k]=row
         return row
+
+    def status(self,account,command_id,current,now):
+        """Authenticated status inquiry; caller supplies current authority, not wire fields.
+
+        Terminal history remains immutable and is not disclosed after scope loss.
+        Pending delivery expires even when the PC never arrives.
+        """
+        _,row=self._record(account,command_id,current,now)
+        if not self._same_scope(row.admission,current,now):
+            return State.REVOKED
+        return row.status
 
     def pc_arrived(self,account,command_id,current,now):
         k,row=self._record(account,command_id,current,now)
@@ -198,4 +211,41 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.submit(),State.WAITING)
     def test_ttl_bound(self):
         with self.assertRaises(ValueError): self.c.submit(replace(self.r,expires_at=1001),self.a,self.a,100)
+    def test_duplicate_updates_offline_expiry_at_boundary(self):
+        self.submit()
+        self.assertEqual(self.c.submit(self.r,self.a,self.a,499),State.WAITING)
+        self.assertEqual(self.c.submit(self.r,self.a,self.a,500),State.EXPIRED)
+        self.assertEqual(self.c.submit(self.r,self.a,self.a,501),State.EXPIRED)
+        self.assertEqual(len(self.c.records),1)
+    def test_status_updates_offline_expiry_at_boundary(self):
+        self.submit()
+        self.assertEqual(self.c.status("A",self.r.command_id,self.a,499),State.WAITING)
+        self.assertEqual(self.c.status("A",self.r.command_id,self.a,500),State.EXPIRED)
+        self.assertEqual(self.c.status("A",self.r.command_id,self.a,501),State.EXPIRED)
+        self.assertEqual(self.c.pc_arrived("A",self.r.command_id,self.a,502),State.EXPIRED)
+    def test_status_updates_revoked_and_replaced_pending(self):
+        for changed in (replace(self.a,active=False),replace(self.a,generation=2),
+                        replace(self.a,phone="Q"),replace(self.a,pc="E"),
+                        replace(self.a,expires_at=101)):
+            c=Contract()
+            c.submit(self.r,self.a,self.a,100)
+            self.assertEqual(c.status("A",self.r.command_id,changed,101),State.REVOKED)
+            self.assertEqual(c.status("A",self.r.command_id,changed,102),State.REVOKED)
+            self.assertEqual(c.status("A",self.r.command_id,self.a,103),State.REVOKED)
+    def test_status_revoked_terminal_does_not_disclose_or_rewrite(self):
+        self.start()
+        self.assertEqual(self.c.finish("A",self.r.command_id,self.a,120,success=True),State.COMPLETE)
+        self.assertEqual(self.c.status("A",self.r.command_id,replace(self.a,generation=2),121),State.REVOKED)
+        self.assertEqual(self.c.records[("A",self.r.command_id)].status,State.COMPLETE)
+    def test_status_foreign_account_is_rejected_without_mutation(self):
+        self.submit()
+        with self.assertRaises(ValueError):
+            self.c.status("A",self.r.command_id,replace(self.a,account="B"),101)
+        self.assertEqual(self.c.status("A",self.r.command_id,self.a,102),State.WAITING)
+    def test_running_status_does_not_misrepresent_delivery_expiry(self):
+        self.start()
+        self.assertEqual(self.c.status("A",self.r.command_id,self.a,500),State.RUNNING)
+        self.assertEqual(self.c.submit(self.r,self.a,self.a,501),State.RUNNING)
+        self.assertEqual(self.c.finish("A",self.r.command_id,self.a,502,success=True),State.COMPLETE)
+        self.assertEqual(self.c.status("A",self.r.command_id,self.a,503),State.COMPLETE)
 if __name__=="__main__": unittest.main(verbosity=2)
