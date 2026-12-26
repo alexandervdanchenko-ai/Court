@@ -747,6 +747,10 @@ class SettingsTab(QWidget):
                       "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
         info.setTextFormat(Qt.RichText); info.setWordWrap(True)
         self._pages["look"].addWidget(info)
+        if LIC.COMMERCIAL_BUILD:
+            from .offline_help import user_guide_button
+            help_button = user_guide_button(self.window())
+            self._pages["look"].addWidget(help_button, alignment=Qt.AlignLeft)
         eb = QPushButton("Открыть папку отчётов об ошибках")
         def _open_reports():
             from . import actionlog
