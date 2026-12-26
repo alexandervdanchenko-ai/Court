@@ -147,22 +147,38 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(client.get("/static/staff.js").status_code,404)
         self.assertEqual(client.get("/api/account/me").status_code,401)
         self.assertFalse(self.sent)
-    def test_mail_registration_trial_and_login(self):
+    def test_mail_does_not_open_registration_but_keeps_reset_and_login(self):
         app=self.app(mail=True)
         client=app.test_client()
         def post(path,data): return client.post(path,json=data,base_url=ORIGIN,headers={"Origin":ORIGIN})
         email="fictional@example.invalid";password="synthetic-password-123"
-        self.assertEqual(post("/api/account/register",{"email":email}).status_code,202)
-        self.assertEqual(len(self.sent),1)
-        self.assertEqual(post("/api/account/verify",{"token":self.sent[0][2],"password":password}).status_code,200)
+        st=app.config["STORE"]
+        service=app.config["ACCOUNTS"]
+        # Synthetic pre-existing registration, completed through the ordinary
+        # service challenge in an isolated DB, before gated route assertions.
+        _, token=service.challenge(email,"register","fixture")
+        service.complete_challenge(token,password,"register","fixture")
+        self.assertEqual(st.conn.execute("SELECT count(*) FROM personal_accounts").fetchone()[0],1)
+        self.assertEqual(post("/api/account/register",{"email":"new@example.invalid"}).status_code,404)
+        self.assertEqual(post("/api/account/verify",{"token":"invalid","password":password}).status_code,404)
+        self.assertEqual(client.get("/account/verify",base_url=ORIGIN).status_code,404)
+        self.assertEqual(st.conn.execute("SELECT count(*) FROM personal_accounts").fetchone()[0],1)
+        self.assertEqual(st.conn.execute("SELECT count(*) FROM account_challenges").fetchone()[0],0)
+        self.assertFalse(self.sent)
         self.assertEqual(post("/api/account/browser/login",{"email":email,"password":password}).status_code,200)
         status=client.get("/api/account/me",base_url=ORIGIN).json
         self.assertEqual(status["subscription_kind"],"trial")
         self.assertIsNot(status.get("new_checkout_available"),True)
-        st=app.config["STORE"];row=st.conn.execute("SELECT created_at,trial_until FROM personal_accounts").fetchone()
+        row=st.conn.execute("SELECT created_at,trial_until FROM personal_accounts").fetchone()
         self.assertEqual(row[1]-row[0],7*86400)
         self.assertEqual(st.conn.execute("SELECT count(*) FROM payments").fetchone()[0],0)
         self.assertEqual(post("/api/account/checkout",{}).status_code,404)
+        self.assertEqual(client.get("/account/reset",base_url=ORIGIN).status_code,200)
+        self.assertEqual(post("/api/account/reset",{"email":email}).status_code,202)
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.sent[0][1],"reset")
+        self.assertEqual(post("/api/account/reset/complete",{"token":self.sent[0][2],"password":"synthetic-revised-password-123"}).status_code,200)
+        self.assertEqual(post("/api/account/browser/login",{"email":email,"password":"synthetic-revised-password-123"}).status_code,200)
     def test_existing_owner_and_support_role_access_remains_distinct(self):
         import base64
         from admincenter.staff_mfa import totp_for

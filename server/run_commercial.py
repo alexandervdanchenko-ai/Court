@@ -7,15 +7,15 @@ from deploy_commercial_preflight import commercial_is_ready, DB_PATH
 CORE = frozenset(("health", "pubkey", "account_login", "browser_login",
     "desktop_login", "desktop_lease", "desktop_revoke", "desktop_release",
     "account_me", "account_logout", "cabinet_page", "orders", "personal_checkout_status", "list_reports", "submit_report", "desktop_report"))
-MAIL = frozenset(("account_register", "account_reset", "account_verify",
-    "account_reset_complete", "verify_page", "reset_page"))
+# Mail availability authorizes reset only; registration remains closed.
+MAIL = frozenset(("account_reset", "account_reset_complete", "reset_page"))
 STAFF = frozenset(("staff_login", "staff_logout", "staff_me", "staff_accounts",
     "staff_payments", "staff_account", "staff_import_email",
     "staff_report", "staff_license", "staff_audit", "staff_page"))
 
 def restrict_account_stage(app, *, mail, staff):
     from flask import request, jsonify
-    # Display-only trusted stage context. Existing route admission is unchanged.
+    # Display-only trusted stage context. Registration remains closed independently of mail.
     app.config["COURTMON_ACCOUNT_STAGE"] = "read-only"
     app.config["COURTMON_ACCOUNT_STAGE_MAIL"] = mail is True
     # Compare endpoint and method; no authority added to existing handlers.
