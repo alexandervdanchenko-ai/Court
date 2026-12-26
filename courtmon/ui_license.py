@@ -561,7 +561,7 @@ class LicensePanel(QWidget):
             self.mode.currentIndexChanged.connect(self._mode_changed)
             gv.addWidget(self.mode)
             self.mode_note = QLabel(""); self.mode_note.setWordWrap(True)
-            self.mode_note.setStyleSheet("color:#667085")
+            self.mode_note.setObjectName("dialogDescription")
             gv.addWidget(self.mode_note)
             v.addWidget(g)
         v.addStretch()
