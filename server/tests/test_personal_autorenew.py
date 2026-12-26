@@ -184,7 +184,9 @@ def test_historical_manual_order_credits_once_without_saving_new_method(env):
     after=svc.st.firm(firm)
     assert after["saved_payment_method_id"]==before["saved_payment_method_id"]
     assert after["saved_payment_method_type"]==before["saved_payment_method_type"]
-    assert after["paid_until"]==iso(datetime.fromisoformat(before["paid_until"])+timedelta(days=30))
+    [(received,)] = svc.db.execute("SELECT received_at FROM payments WHERE firm_id=?", (firm,)).fetchall()
+    assert datetime.fromisoformat(received) < datetime.fromisoformat(before["paid_until"])
+    assert after["paid_until"] == iso(datetime.fromisoformat(received) + timedelta(days=30))
     assert history(svc)==rows
     assert svc.db.execute("SELECT amount FROM payments").fetchone()[0]=="999.00"
     assert_manual_profile(c,owner,True)

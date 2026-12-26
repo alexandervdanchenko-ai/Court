@@ -36,7 +36,9 @@ class CabinetSummaryTests(unittest.TestCase):
         self.assertIn("Базовый тариф: 30 дней, количество дел не ограничено. Актуальная цена — в личном кабинете.",s)
         self.assertIn("количество дел не ограничено",s)
         self.assertNotIn("PRIVATE_SYNTHETIC_TAG",s)
-        self.assertNotIn("01.01.2099",s);self.assertIn("Данные пробного периода",s)
+        self.assertNotIn("01.01.2099",s);self.assertIn("7 дней бесплатно после регистрации",s)
+        self.assertIn("30 дней вместо остатка пробного",s)
+        self.assertIn("только в веб-кабинете",s)
 
     def test_subscription_expired_vs_offline_lease_vs_inactive(self):
         expired=self.summary(True,"expired",PAYLOAD)

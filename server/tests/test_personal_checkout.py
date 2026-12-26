@@ -1,7 +1,7 @@
 """Authenticated hosted checkout; provider is synthetic, never real money."""
 import copy
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from test_personal_accounts import _register, _login, _auth, EMAIL, PASSWORD
 from admincenter import create_app
@@ -64,7 +64,10 @@ def test_personal_checkout_idempotence_and_provider_credit(tmp_path, monkeypatch
     assert c.post("/api/webhook/yookassa", json=note).status_code == 200
     assert c.post("/api/webhook/yookassa", json=note).status_code == 200
     paid = c.get("/api/account/me", headers=_auth(token)).get_json()["paid_until"]
-    assert datetime.fromisoformat(paid) == datetime.fromisoformat(profile_before["paid_until"]) + timedelta(days=30)
+    [(received,)] = svc.db.execute("SELECT received_at FROM payments").fetchall()
+    credited_at = datetime.fromisoformat(received).replace(tzinfo=timezone.utc)
+    assert credited_at < datetime.fromisoformat(profile_before["paid_until"])
+    assert datetime.fromisoformat(paid) == credited_at + timedelta(days=30)
     assert c.get(path + "/" + order_id, headers=_auth(token)).get_json()["state"] == "credited"
     assert c.post(path, json=body, headers=_auth(token)).get_json()["state"] == "credited"
     assert len(calls) == 2
