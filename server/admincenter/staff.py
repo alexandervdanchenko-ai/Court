@@ -234,17 +234,29 @@ class Staff:
         return cur.lastrowid
 
     def accounts_page(self, after, email=None):
+        with self._read_snapshot():
+            return self._accounts_page(after,email)
+
+    def _accounts_page(self, after, email=None):
+        now=self.now()
         # Only allowlisted fields: no password hashes, pay tokens, activation keys,
         # provider IDs, installation fingerprints, case data or local paths.
         rows=self.db.execute(
-            "SELECT a.id,a.email,a.trial_until,f.paid_until,f.status,f.auto_renew,"
+            "SELECT a.id,a.email,a.trial_until,f.paid_until,f.status,f.auto_renew,f.id AS _firm_id,"
             "(SELECT COUNT(*) FROM support_reports r WHERE r.account_id=a.id AND r.status!='resolved') AS open_reports,"
             "(SELECT COUNT(*) FROM account_sessions s JOIN desktop_permits p ON p.token_hash=s.token_hash "
             "WHERE s.account_id=a.id AND s.kind='desktop' AND s.revoked_at IS NULL AND s.expires_at>? "
             "AND p.released_at IS NULL) AS desktop_sessions "
             "FROM personal_accounts a JOIN firms f ON f.id=a.firm_id WHERE a.id>? AND (? IS NULL OR a.email=?) ORDER BY a.id LIMIT 50",
-            (self.now(),after,email,email)).fetchall()
-        return [dict(row) for row in rows]
+            (now,after,email,email)).fetchall()
+        result=[]
+        for row in rows:
+            item=dict(row)
+            firm=item.pop('_firm_id')
+            access=self._entitlement(firm,now)
+            item['access_state']=self._access_state(item['status'],self.accounts.st.payment_review_pending(firm),access)
+            result.append(item)
+        return result
 
     @contextmanager
     def _read_snapshot(self):
@@ -266,6 +278,17 @@ class Staff:
             # Unreadable records must not project paid access or a trial.
             return {"subscription_kind":"unavailable","trial_status":"unavailable",
                     "effective_until":None,"active":False}
+
+    @staticmethod
+    def _access_state(status, review, access):
+        if status != 'active':
+            return 'blocked'
+        if review:
+            return 'review'
+        kind=access.get('subscription_kind')
+        if access.get('active') is True:
+            return {'trial':'trial','paid':'active_subscription','complimentary':'owner_complimentary'}.get(kind,'unavailable')
+        return 'expired' if kind=='inactive' else 'unavailable'
 
     def account_detail(self,account_id):
         with self._read_snapshot():
@@ -303,6 +326,7 @@ class Staff:
             "effective_until":_iso(entitlement["effective_until"]) if entitlement["effective_until"] else None,
             "active":entitlement["active"],
         }
+        view["access_state"]=self._access_state(row["status"],view["payment_review"],entitlement)
         if row["status"]!="active":
             lease_state="blocked"
         elif view["payment_review"]:
@@ -324,14 +348,15 @@ class Staff:
             "mobile":{"visibility":"local_only","remote_revoke":False},
         }
         view["orders"]=[dict(r) for r in self.db.execute(
-            """SELECT o.amount,o.currency,o.period_days,o.mode,o.provider_status,o.credited_until,
+            """SELECT CASE WHEN o.provider IN ('tochka','yookassa') THEN o.provider ELSE 'other' END AS provider,
+                      o.amount,o.currency,o.period_days,o.mode,o.provider_status,o.credited_until,
                       o.refunded_amount,o.created_at,
                       CASE WHEN CAST(o.refunded_amount AS NUMERIC)>0 THEN 'refunded'
-                           WHEN o.provider_status='succeeded' AND o.credited_until IS NOT NULL
+                           WHEN o.provider='yookassa' AND o.provider_status='succeeded' AND o.credited_until IS NOT NULL
                              AND p.new_paid_until=o.credited_until AND p.amount=o.amount
                              AND p.period_days=o.period_days THEN 'credited'
                            WHEN o.credited_until IS NOT NULL OR p.ext_id IS NOT NULL
-                             OR o.provider_status='succeeded' THEN 'reconciliation'
+                             OR o.provider_status NOT IN ('pending','canceled') THEN 'reconciliation'
                            WHEN o.provider_status='canceled' THEN 'canceled'
                            ELSE 'pending' END AS payment_state,
                       'unverified' AS receipt_state
@@ -371,20 +396,15 @@ class Staff:
             end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
         except (ValueError, OverflowError):
             raise ValueError("Invalid UTC month") from None
-        counts=dict(total_accounts=0,active_subscription=0,trial=0,expired=0,blocked=0,review=0)
+        counts=dict(total_accounts=0,active_subscription=0,owner_complimentary=0,trial=0,expired=0,blocked=0,review=0,unavailable=0)
         rows=self.db.execute("""SELECT f.id,f.status,
             EXISTS(SELECT 1 FROM payment_review_holds h WHERE h.firm_id=f.id
                    AND h.resolved_at IS NULL) AS review
             FROM personal_accounts a JOIN firms f ON f.id=a.firm_id""").fetchall()
         for account in rows:
             counts["total_accounts"]+=1
-            if account["status"]!="active":
-                state="blocked"
-            elif account["review"]:
-                state="review"
-            else:
-                access=self._entitlement(account["id"],now)
-                state={"trial":"trial","paid":"active_subscription"}.get(access["subscription_kind"],"expired")
+            access=self._entitlement(account["id"],now)
+            state=self._access_state(account["status"],account["review"],access)
             counts[state]+=1
         row = self.db.execute("""
             WITH confirmed AS (

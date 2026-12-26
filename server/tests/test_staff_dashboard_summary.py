@@ -68,7 +68,7 @@ def test_owner_summary_partition_and_manual_extension(tmp_path):
     before=db.total_changes
     summary=staff.dashboard_summary(current_user(c,staff))
     assert summary=={"total_accounts":6,"active_subscription":0,"trial":1,
-                     "expired":3,"blocked":1,"review":1,"open_reports":1,
+                     "expired":3,"blocked":1,"review":1,"owner_complimentary":0,"unavailable":0,"open_reports":1,
                      "confirmed_unrefunded_payments":0,"confirmed_unrefunded_rub":0,
                      "month":"2027-01","checked_at":now}
     assert db.total_changes==before
@@ -144,7 +144,8 @@ def test_canonical_trial_replaced_and_fiscal_separation(tmp_path):
     db.commit()
     assert detail()["entitlement"]["subscription_kind"]=="unavailable"
     assert detail()["device_access"]["desktop"]["state"]=="inactive"
-    assert staff.dashboard_summary(actor)["expired"]==1
+    assert staff.dashboard_summary(actor)["unavailable"]==1
+    assert staff.dashboard_summary(actor)["expired"]==0
     db.execute("UPDATE personal_accounts SET trial_until=created_at+604800 WHERE id=?",(aid,))
     # Raw extension without a canonical ledger may not outlive the trial.
     db.execute("UPDATE firms SET paid_until=? WHERE id=?",(_iso(datetime.fromtimestamp(now+90*86400,timezone.utc)),firm))
@@ -182,3 +183,54 @@ def test_canonical_trial_replaced_and_fiscal_separation(tmp_path):
     assert detail()["entitlement"]["subscription_kind"]=="inactive"
     assert staff.dashboard_summary(actor)["expired"]==1
     assert staff.dashboard_summary(actor)["confirmed_unrefunded_rub"]==0
+
+
+def test_complimentary_owner_partition_and_account_list_no_financial_credit(tmp_path):
+    from admincenter import owner_complimentary as Owner
+    app,c,staff,_,_=setup(tmp_path)
+    svc=app.config["ACCOUNTS"]
+    db=staff.db
+    email="new-owner-fixture@example.invalid"
+    svc.configure_owner_enrollment(lambda value:Owner.fingerprint(value,b"fixture-only-secret-not-for-production"))
+    db.execute("BEGIN IMMEDIATE")
+    Owner.install_schema(db)
+    Owner.authorize_locked(db,email_fingerprint=Owner.fingerprint(email,b"fixture-only-secret-not-for-production"),
+                           authorization_ref="fixture-approval",now=staff.now())
+    db.commit()
+    pending=svc.challenge(email,"register","192.0.2.1")
+    assert pending
+    svc.complete_challenge(pending[1],"fixture-password-only","register","192.0.2.1")
+    aid=svc._account(email)["id"]
+    assert login(c,OWNER).status_code==200
+    actor=current_user(c,staff)
+    db=staff.db
+    before=db.total_changes
+    summary=staff.dashboard_summary(actor)
+    assert summary["owner_complimentary"]==1 and summary["trial"]==1
+    assert summary["expired"]==summary["active_subscription"]==summary["confirmed_unrefunded_payments"]==0
+    assert sum(summary[k] for k in ("owner_complimentary","trial","active_subscription","expired","blocked","review","unavailable"))==summary["total_accounts"]
+    row=next(x for x in staff.accounts_page(0) if x["id"]==aid)
+    assert row["access_state"]=="owner_complimentary" and "_firm_id" not in row
+    detail=staff.account_detail(aid)
+    assert detail["access_state"]=="owner_complimentary"
+    assert detail["entitlement"]["active"] is True and detail["entitlement"]["effective_until"] is None
+    assert detail["orders"]==[]
+    assert db.total_changes==before
+    assert "Бессрочный доступ владельца: 1" in c.get("/staff",base_url=BASE).text
+
+def test_unverified_tochka_order_never_projected_as_credit(tmp_path):
+    app,c,staff,_,_=setup(tmp_path)
+    db=staff.db
+    aid,firm=db.execute("SELECT id,firm_id FROM personal_accounts").fetchone()
+    stamp="2027-01-15 12:00:00"
+    app.config["STORE"].create_payment_order("fixture-t",firm,"fixture-shop","2000.00",30,
+                                            now=datetime.fromisoformat(stamp))
+    db.execute("UPDATE payment_orders SET provider='tochka',provider_status='approved' WHERE order_id='fixture-t'")
+    db.commit()
+    before=db.total_changes
+    view=staff.account_detail(aid)
+    assert view["orders"][0]["provider"]=="tochka"
+    assert view["orders"][0]["payment_state"]=="reconciliation"
+    assert view["orders"][0]["receipt_state"]=="unverified"
+    assert staff.dashboard_summary({"role":"owner"})["confirmed_unrefunded_payments"]==0
+    assert db.total_changes==before

@@ -82,7 +82,9 @@ if(!csrf){
       state.className="account-state";
       const known=item.status==="active"||item.status==="blocked"?item.status:"unknown";
       state.dataset.state=known;
-      state.textContent=known==="active"?"Учётная запись открыта":known==="blocked"?"Заблокирована":"Статус не подтверждён";
+      const accessLabel={trial:"Бесплатный период",active_subscription:"Платный доступ",owner_complimentary:"Владелец · бессрочно",expired:"Доступ истёк",blocked:"Заблокирована",review:"Требуется сверка",unavailable:"Доступ не подтверждён"};
+      state.textContent=accessLabel[item.access_state]||(known==="blocked"?"Заблокирована":"Доступ не подтверждён");
+      state.title=known==="active"?"Учётная запись открыта":known==="blocked"?"Заблокирована":"Статус не подтверждён";
       meta.append(detailLabel,state);button.append(title,meta);
       button.dataset.account=String(item.id);button.setAttribute("aria-current",String(selected?.id===item.id));
       button.addEventListener("click",()=>task(()=>detail(item.id)));li.append(button);list.append(li);
@@ -97,12 +99,12 @@ if(!csrf){
     get("selected-email").textContent=data.email+" · № "+data.id;
     get("license").replaceChildren();
     field("Учётная запись",data.status==="active"?"Открыта":data.status==="blocked"?"Заблокирована":"Не подтверждена");
-    const entitlementKind={trial:"Бесплатный период",paid:"Платный доступ",inactive:"Нет действующего доступа",unavailable:"Доступ не подтверждён"};
+    const entitlementKind={trial:"Бесплатный период",paid:"Платный доступ",complimentary:"Бессрочный доступ владельца",inactive:"Нет действующего доступа",unavailable:"Доступ не подтверждён"};
     const trialState={active:"Действует",replaced:"Заменён платным доступом",expired:"Истёк",unavailable:"Не подтверждён"};
     const entitlement=data.entitlement||{};
     field("Доступ",entitlementKind[entitlement.subscription_kind]||"Не подтверждён");
-    field("Действует до",entitlement.active===true?time(entitlement.effective_until):"Нет действующего доступа");
-    field("Пробный срок",time(data.trial_until)+" · "+(trialState[entitlement.trial_status]||"Не подтверждён"));
+    field("Действует до",entitlement.active===true?(entitlement.subscription_kind==="complimentary"?"Бессрочно":time(entitlement.effective_until)):"Нет действующего доступа");
+    field("Пробный срок",entitlement.subscription_kind==="complimentary"?"Не применяется":time(data.trial_until)+" · "+(trialState[entitlement.trial_status]||"Не подтверждён"));
     field("Автопродление",data.auto_renew?"Включено":"Выключено");
     field("Сверка возврата",data.payment_review?"Требуется":"Нет");
     get("owner-tools").hidden=role!=="owner";
@@ -117,7 +119,7 @@ if(!csrf){
       return label+(p.lease_until?" · до "+time(p.lease_until):"");
     });
     const orderState={credited:"Зачисление в журнале",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
-    displayList("payments",data.orders,p=>time(p.created_at)+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+" · Кассовый чек не подтверждён"+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
+    displayList("payments",data.orders,p=>time(p.created_at)+" · "+({tochka:"Точка",yookassa:"ЮKassa"}[p.provider]||"Провайдер не подтверждён")+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+" · Кассовый чек не подтверждён"+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
     const reports=get("reports");reports.replaceChildren();
     if(!data.reports.length){const p=document.createElement("p");p.textContent="Нет обращений.";reports.append(p);}
     for(const r of data.reports){
