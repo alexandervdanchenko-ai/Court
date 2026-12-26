@@ -66,6 +66,10 @@ class MosTab(QWidget):
                                 "указывается лицо, в интересах которого подан документ")
         self.autoadd.setChecked(db.get_setting("mos_lk_autoadd", "1") == "1")
         self.autoadd.toggled.connect(lambda on: self.db.set_setting("mos_lk_autoadd", "1" if on else "0"))
+        full_autoadd = self.autoadd.text()
+        self.autoadd.setAccessibleName(full_autoadd)
+        self.autoadd.setToolTip(full_autoadd + "\n\n" + self.autoadd.toolTip())
+        self.autoadd.setText("Автодобавление первичных дел")
         top2.addWidget(self.autoadd)
         top2.addStretch()
         self.state = QLabel("—"); self.state.setWordWrap(True)
@@ -87,6 +91,8 @@ class MosTab(QWidget):
         self.state.setText(f"Последнее обновление: {last}" if last else
                            "Откройте личный кабинет, войдите через mos.ru и нажмите «Обновить» — программа прочитает "
                            "«Мои документы» и «Мои ходатайства» и будет сообщать об изменении статусов.")
+        from .ui_common import wrap_rows
+        wrap_rows(self)
         self.refresh()
 
     def _table(self, cols, widths):

@@ -117,6 +117,9 @@ class PacketDialog(QDialog):
         editor = PacketBuilder(self)
         editor.saved.connect(self._use_plan)
         editor.setAttribute(Qt.WA_DeleteOnClose)
+        from .ui_common import fit_to_screen, wrap_rows
+        wrap_rows(editor)
+        fit_to_screen(editor, 690, 480)
         editor.open()
 
     def _use_plan(self, path, snapshot):
