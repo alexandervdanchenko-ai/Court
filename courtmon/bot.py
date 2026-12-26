@@ -725,22 +725,33 @@ class Bot:
         self.api.send(cid, f"Проверяю дел: {len(ids)}. Изменения придут отдельными уведомлениями.")
 
         def work():
+            ldb = None
             try:
-                res = run_checks(ids)
+                from . import license as LIC
                 ldb = Database(db_path())      # своё соединение с базой для этого потока
-                broadcast_changes(self.api, ldb, res)
-                from .bot_views import SERVICE_KINDS
-                real = [x for x in res["changes"] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
-                msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(real)}."
-                if res["need_card"]:
-                    names = [monitor.case_label(x) for x in (ldb.case(i) for i in res["need_card"]) if x]
-                    msg += ("\nНе удалось открыть карточку на сайте суда (нужна ссылка на страницу дела — "
-                            "укажите её в карточке дела в программе):\n" + "\n".join(f"– {e(n)}" for n in names[:10]))
-                self.api.send(cid, msg)          # сбои проверки — в журнале программы, не в Telegram
+                # The command handler returns before this worker starts. Admit the worker itself.
+                with LIC.paid_operation(ldb):
+                    res = run_checks(ids, cancel=self.stop_flag)
+                    if monitoring_stopped(ldb, self.stop_flag):
+                        return
+                    broadcast_changes(self.api, ldb, res)
+                    from .bot_views import SERVICE_KINDS
+                    real = [x for x in res["changes"] if (x[2] or "").partition(": ")[0] not in SERVICE_KINDS]
+                    msg = f"Проверка завершена. Проверено: {res['checked']}, изменений: {len(real)}."
+                    if res["need_card"]:
+                        names = [monitor.case_label(x) for x in (ldb.case(i) for i in res["need_card"]) if x]
+                        msg += ("\nНе удалось открыть карточку на сайте суда (нужна ссылка на страницу дела — "
+                                "укажите её в карточке дела в программе):\n" + "\n".join(f"– {e(n)}" for n in names[:10]))
+                    if not monitoring_stopped(ldb, self.stop_flag):
+                        self.api.send(cid, msg)          # сбои проверки — в журнале программы, не в Telegram
             except Exception:
                 log(traceback.format_exc())
             finally:
-                self.lock.release()
+                try:
+                    if ldb is not None:
+                        ldb.conn.close()
+                finally:
+                    self.lock.release()
         threading.Thread(target=work, daemon=True).start()
 
     # ---------- добавление дела ----------
@@ -1139,6 +1150,13 @@ class Bot:
 
 
 # ---------- общие функции для программы и бота ----------
+def monitoring_stopped(db, cancel=None):
+    """Stop admitting new court requests when a commercial lease ends or cancellation is requested."""
+    from . import license as LIC
+    return ((cancel is not None and cancel.is_set())
+            or (LIC.COMMERCIAL_BUILD and not LIC.background_allowed(db)))
+
+
 def _check_group(ids, cancel=None, checkpoint=None):
     """Проверка дел одного сайта - последовательно, со своей сессией и соединением с базой.
 
@@ -1167,7 +1185,7 @@ def _check_group(ids, cancel=None, checkpoint=None):
         ids = queue.case_ids
         session.kad_queue = queue
     for cid in ids:
-        if cancel is not None and cancel.is_set():
+        if monitoring_stopped(db, cancel):
             res["cancelled"] += 1
             continue
         c = db.case(cid)
@@ -1175,6 +1193,9 @@ def _check_group(ids, cancel=None, checkpoint=None):
             continue
         label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
         try:
+            if monitoring_stopped(db, cancel):
+                res["cancelled"] += 1
+                continue
             changes = monitor.check_case(session, db, c)
             c = db.case(cid)  # номер мог появиться после первой загрузки
             label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
@@ -1257,7 +1278,7 @@ def run_checks(ids, workers=6, cancel=None, checkpoint=None):
     return res
 
 
-def auto_chain(res, max_cases=40):
+def auto_chain(res, max_cases=40, cancel=None):
     """После плановой проверки: для рассмотренных (обжалуемых) дел с УИД раз в сутки ищем то же дело
     в вышестоящих инстанциях и добавляем найденное в цепочку. Капча не требуется."""
     db = Database(db_path())
@@ -1265,7 +1286,7 @@ def auto_chain(res, max_cases=40):
     today = datetime.now().strftime("%Y-%m-%d")
     done = 0
     for c in db.cases():
-        if done >= max_cases:
+        if done >= max_cases or monitoring_stopped(db, cancel):
             break
         if not c["monitored"] or not (c["uid"] or c["fi_number"] or c["instance"] == "Первая инстанция") \
                 or (c["chain_checked"] or "") >= today:
@@ -1276,6 +1297,8 @@ def auto_chain(res, max_cases=40):
         if ms[-1]["id"] != c["id"]:
             continue   # в цепочке уже есть более высокая инстанция — ищем от неё
         done += 1
+        if monitoring_stopped(db, cancel):
+            break
         try:
             found, errors = monitor.find_all_instances(session, db, c)
         except sudrf.SudrfError as ex:
@@ -1284,6 +1307,8 @@ def auto_chain(res, max_cases=40):
             label = c["number"] or c["uid"] or "без номера"
             res.setdefault("errors", []).extend(f"{label}: поиск инстанций неполный — {message}" for message in errors)
         for court, url, card in found:
+            if monitoring_stopped(db, cancel):
+                return res
             if db.is_deleted(url):
                 continue   # дело было удалено пользователем из реестра — повторно не добавляется
             new_id = monitor.add_linked_case(db, c, court, url, card)
@@ -1293,6 +1318,8 @@ def auto_chain(res, max_cases=40):
             res["changes"].append((label, c["client"], f"Найдено в вышестоящей инстанции ({card.title}); "
                                                        f"связано с делом {c['number'] or c['uid']} и поставлено на мониторинг",
                                    url, new_id))
+            if monitoring_stopped(db, cancel):
+                return res
             try:
                 for ch in monitor.check_case(session, db, db.case(new_id)):
                     pass
@@ -1303,12 +1330,12 @@ def auto_chain(res, max_cases=40):
                 res.setdefault("errors", []).append(f"{label}: новая карточка не проверена полностью — {ex}")
         # Never mark an incomplete search complete for the day; confirmed
         # matches are kept and the next scheduled cycle may fill gaps.
-        if not errors:
+        if not errors and not monitoring_stopped(db, cancel):
             db.update_case_fields(c["id"], chain_checked=today)
     return res
 
 
-def follow_materials(res, max_cases=20):
+def follow_materials(res, max_cases=20, cancel=None):
     """После плановой проверки, раз в сутки: материалы mos-gorsud.ru, принятые к производству, — поиск основной карточки
     дела по УИД; найденная карточка добавляется в реестр и цепочку, карточка материала переводится в «Завершено»."""
     db = Database(db_path())
@@ -1316,7 +1343,7 @@ def follow_materials(res, max_cases=20):
     today = datetime.now().strftime("%Y-%m-%d")
     done = 0
     for c in db.cases():
-        if done >= max_cases:
+        if done >= max_cases or monitoring_stopped(db, cancel):
             break
         if not c["monitored"] or (c["state"] or "В производстве") != "В производстве" or not monitor.material_card(c) \
                 or not c["uid"] or (c["chain_checked"] or "") >= today:
@@ -1326,6 +1353,8 @@ def follow_materials(res, max_cases=20):
             continue                     # материал ещё не принят к производству
         done += 1
         siblings = monitor._uid_siblings(db, c)
+        if monitoring_stopped(db, cancel):
+            break
         try:
             found = [] if siblings else monitor.follow_material(session, db, c)
         except Exception as ex:  # noqa — сбой портала не должен прерывать остальные дела
@@ -1334,6 +1363,8 @@ def follow_materials(res, max_cases=20):
             continue
         new_ids = []
         for court, url, card in found:
+            if monitoring_stopped(db, cancel):
+                return res
             if db.is_deleted(url):
                 continue
             new_id = monitor.add_linked_case(db, c, court, url, card)
@@ -1343,6 +1374,8 @@ def follow_materials(res, max_cases=20):
             res.setdefault("changes", []).append((f"{card.number} ({court['name']})", c["client"],
                                                   f"Сведения о деле: материал принят к производству, дело № {card.number} "
                                                   f"добавлено в реестр", url, new_id))
+        if monitoring_stopped(db, cancel):
+            return res
         if siblings or new_ids:
             main = db.case(new_ids[0]) if new_ids else siblings[0]
             db.update_case_fields(c["id"], state="Завершено")
