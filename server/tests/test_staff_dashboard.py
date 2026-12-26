@@ -37,7 +37,7 @@ def csrf(c):
 
 
 def post(c,path,body):
-    return c.post(path,base_url=BASE,json=body,headers={"X-Court-Staff-CSRF":csrf(c)})
+    return c.post(path,base_url=BASE,json=body,headers={"Origin":BASE,"X-Court-Staff-CSRF":csrf(c)})
 
 
 def setup(tmp_path):
@@ -266,6 +266,10 @@ def test_owner_recent_payments_stable_credit_refund_order_and_scope(tmp_path):
     store=app.config["STORE"]
     db=store.conn
     firm=db.execute("SELECT firm_id FROM personal_accounts WHERE email=?",(EMAIL,)).fetchone()[0]
+    # Historical fixtures must predate their first order under trial admission.
+    from datetime import datetime,timezone
+    registered=int(datetime(2026,12,1,tzinfo=timezone.utc).timestamp())
+    db.execute("UPDATE personal_accounts SET created_at=?,trial_until=? WHERE firm_id=?",(registered,registered+7*86400,firm));db.commit()
     # Two equal-date pending orders exercise the secondary numeric cursor.
     _staff_order(store,firm,"pending-a","2026-12-20 09:00:00")
     _staff_order(store,firm,"pending-b","2026-12-20 09:00:00")
@@ -332,6 +336,10 @@ def test_owner_payment_view_distinguishes_credit_from_desktop_lease(tmp_path):
     db=staff.db
     store=app.config["STORE"]
     firm=db.execute("SELECT firm_id FROM personal_accounts WHERE email=?",(EMAIL,)).fetchone()[0]
+    # Historical fixtures must predate their first order under trial admission.
+    from datetime import datetime,timezone
+    registered=int(datetime(2026,12,1,tzinfo=timezone.utc).timestamp())
+    db.execute("UPDATE personal_accounts SET created_at=?,trial_until=? WHERE firm_id=?",(registered,registered+7*86400,firm));db.commit()
     order=_staff_order(store,firm,"paid-auto","2026-12-22 09:00:00",status="succeeded")
     assert order["credited_until"]
     assert login(c,OWNER).status_code==200

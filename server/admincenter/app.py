@@ -304,8 +304,24 @@ def create_app(db_path=None, webhook_secret=None, yookassa_fetch=None,
         if identity is None:
             raise RuntimeError("PRODUCTION_DATABASE_NOT_READY")
     app = Flask(__name__)
-    app.config["STORE"] = (Storage(db_path) if identity is None else
-                           Storage(db_path, existing_identity=identity))
+    storage = (Storage(db_path) if identity is None else
+               Storage(db_path, existing_identity=identity))
+    try:
+        return _configure_app(app, storage, webhook_secret, yookassa_fetch,
+                              yookassa_create, public_base_url, account_mailer, account_clock)
+    except BaseException as startup_error:
+        # No request/app context exists on failed startup, so Flask teardown
+        # will not close this thread's already-open SQLite connection.
+        try:
+            storage.close_current(discard_memory=True)
+        except Exception:
+            startup_error.add_note("Startup storage cleanup also failed")
+        raise
+
+
+def _configure_app(app, storage, webhook_secret, yookassa_fetch, yookassa_create,
+                   public_base_url, account_mailer, account_clock):
+    app.config["STORE"] = storage
     app.config["WEBHOOK_SECRET"] = (webhook_secret if webhook_secret is not None
                                     else os.environ.get("WEBHOOK_SECRET", "")).encode("utf-8")
     app.config["YOOKASSA_FETCH"] = (yookassa_fetch if yookassa_fetch is not None

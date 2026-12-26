@@ -282,9 +282,13 @@ class Storage:
         self._local.pid = os.getpid()
         return self._local.conn
 
-    def close_current(self):
-        """Close only the current request/thread's connection; roll back abandoned writes."""
-        if self._memory_owner is not None:
+    def close_current(self, *, discard_memory=False):
+        """Close only the current thread's connection; roll back abandoned writes.
+
+        Request teardown retains a same-thread in-memory database; failed app
+        construction explicitly discards it because there is no usable app.
+        """
+        if self._memory_owner is not None and not discard_memory:
             return  # same-thread in-memory tests retain their database
         conn = getattr(self._local, "conn", None)
         if conn is not None:
@@ -778,7 +782,7 @@ class Storage:
 
     def create_payment_order(self, order_id, firm_id, shop_id, amount, period_days,
                              mode="manual", save_method=False, method_fingerprint="", now=None,
-                             personal_limit=False, browser_single_pending=False, *, tariff_selection=None, consent_binding=None):
+                             personal_limit=False, browser_single_pending=False, *, tariff_selection=None, consent_binding=None, authorize=None):
         """Сохранить неизменяемые условия до запроса к платёжной системе."""
         try:
             price = Decimal(str(amount))
@@ -792,6 +796,11 @@ class Storage:
                   int(period_days), mode, int(bool(save_method)), str(method_fingerprint))
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            # Browser/API checkout binds the admitted session to the same
+            # transaction that can reserve an immutable order. A revoked
+            # session must not leave an unbound order blocking new checkout.
+            if authorize is not None and (not callable(authorize) or authorize() is not True):
+                raise PermissionError("Требуется вход.")
             moment = now or _utcnow()
             from .versioned_tariff import verify_existing_selection, bind_new_selection
             previous = self.payment_order(order_id)

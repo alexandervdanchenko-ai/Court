@@ -5,6 +5,8 @@ import json
 import os
 import re
 import secrets
+from contextlib import contextmanager
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 
 from flask import jsonify, request
@@ -244,7 +246,32 @@ class Staff:
             (self.now(),after,email,email)).fetchall()
         return [dict(row) for row in rows]
 
+    @contextmanager
+    def _read_snapshot(self):
+        # Use the same read snapshot for the canonical entitlement and staff
+        # projections; never commit or roll back a caller-owned transaction.
+        db=self.db
+        owned=not db.in_transaction
+        if owned: db.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if owned: db.rollback()
+
+    def _entitlement(self,firm_id,now):
+        moment=datetime.fromtimestamp(now,timezone.utc).replace(tzinfo=None)
+        try:
+            return self.accounts.st.personal_entitlement(firm_id,moment)
+        except (TypeError,ValueError,OverflowError,OSError):
+            # Unreadable records must not project paid access or a trial.
+            return {"subscription_kind":"unavailable","trial_status":"unavailable",
+                    "effective_until":None,"active":False}
+
     def account_detail(self,account_id):
+        with self._read_snapshot():
+            return self._account_detail(account_id)
+
+    def _account_detail(self,account_id):
         row=self.db.execute("SELECT a.id,a.email,a.trial_until,f.paid_until,f.status,f.auto_renew,f.id AS firm_id "
                             "FROM personal_accounts a JOIN firms f ON f.id=a.firm_id WHERE a.id=?",(account_id,)).fetchone()
         if not row:
@@ -267,12 +294,20 @@ class Staff:
             "JOIN desktop_permits p ON p.token_hash=s.token_hash "
             "WHERE s.account_id=? AND s.kind='desktop' AND p.released_at IS NULL "
             "AND p.lease_until>?",(now,account_id,now)).fetchone()
-        paid=self.accounts.st._parse(row["paid_until"])
+        entitlement=self._entitlement(row["firm_id"],now)
+        # Keep raw paid_until for the legacy owner's optimistic operation
+        # check; the effective access and trial state are separate fields.
+        view["entitlement"]={
+            "subscription_kind":entitlement["subscription_kind"],
+            "trial_status":entitlement["trial_status"],
+            "effective_until":_iso(entitlement["effective_until"]) if entitlement["effective_until"] else None,
+            "active":entitlement["active"],
+        }
         if row["status"]!="active":
             lease_state="blocked"
         elif view["payment_review"]:
             lease_state="review"
-        elif not paid or int(paid.replace(tzinfo=timezone.utc).timestamp())<=now:
+        elif not entitlement["active"]:
             lease_state="inactive"
         elif leases["current"] is not None:
             lease_state="issued"
@@ -289,12 +324,28 @@ class Staff:
             "mobile":{"visibility":"local_only","remote_revoke":False},
         }
         view["orders"]=[dict(r) for r in self.db.execute(
-            "SELECT amount,currency,period_days,mode,provider_status,credited_until,refunded_amount,created_at "
-            "FROM payment_orders WHERE firm_id=? ORDER BY created_at DESC LIMIT 50",(row["firm_id"],)).fetchall()]
+            """SELECT o.amount,o.currency,o.period_days,o.mode,o.provider_status,o.credited_until,
+                      o.refunded_amount,o.created_at,
+                      CASE WHEN CAST(o.refunded_amount AS NUMERIC)>0 THEN 'refunded'
+                           WHEN o.provider_status='succeeded' AND o.credited_until IS NOT NULL
+                             AND p.new_paid_until=o.credited_until AND p.amount=o.amount
+                             AND p.period_days=o.period_days THEN 'credited'
+                           WHEN o.credited_until IS NOT NULL OR p.ext_id IS NOT NULL
+                             OR o.provider_status='succeeded' THEN 'reconciliation'
+                           WHEN o.provider_status='canceled' THEN 'canceled'
+                           ELSE 'pending' END AS payment_state,
+                      'unverified' AS receipt_state
+               FROM payment_orders o LEFT JOIN payments p ON p.provider=o.provider
+                   AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
+               WHERE o.firm_id=? ORDER BY o.created_at DESC LIMIT 50""",(row["firm_id"],)).fetchall()]
         return view
 
 
     def dashboard_summary(self, user, month=None):
+        with self._read_snapshot():
+            return self._dashboard_summary(user,month)
+
+    def _dashboard_summary(self, user, month=None):
         """Owner-only point-in-time counters, not a financial statement.
 
         Month is the UTC verified ledger receipt month. The monetary counter
@@ -303,7 +354,8 @@ class Staff:
         immutable known-price snapshots. Matching ledger rows and no
         recorded refund (including partial) remain mandatory.
         Historic payment method is not persisted; fees/tax/net receipts are
-        not represented. Active non-trial entitlement need not be paid.
+        not represented. The access counts follow canonical personal entitlement,
+        not the raw firm deadline or the financial counter.
         All counters use a single read snapshot and expose no identifiers.
         """
         if not user or user["role"] != "owner":
@@ -319,19 +371,23 @@ class Staff:
             end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
         except (ValueError, OverflowError):
             raise ValueError("Invalid UTC month") from None
+        counts=dict(total_accounts=0,active_subscription=0,trial=0,expired=0,blocked=0,review=0)
+        rows=self.db.execute("""SELECT f.id,f.status,
+            EXISTS(SELECT 1 FROM payment_review_holds h WHERE h.firm_id=f.id
+                   AND h.resolved_at IS NULL) AS review
+            FROM personal_accounts a JOIN firms f ON f.id=a.firm_id""").fetchall()
+        for account in rows:
+            counts["total_accounts"]+=1
+            if account["status"]!="active":
+                state="blocked"
+            elif account["review"]:
+                state="review"
+            else:
+                access=self._entitlement(account["id"],now)
+                state={"trial":"trial","paid":"active_subscription"}.get(access["subscription_kind"],"expired")
+            counts[state]+=1
         row = self.db.execute("""
-            WITH classified AS (
-                SELECT CASE
-                    WHEN f.status != 'active' THEN 'blocked'
-                    WHEN EXISTS(SELECT 1 FROM payment_review_holds h
-                                WHERE h.firm_id=f.id AND h.resolved_at IS NULL) THEN 'review'
-                    WHEN f.paid_until IS NULL OR strftime('%s',f.paid_until) IS NULL
-                         OR CAST(strftime('%s',f.paid_until) AS INTEGER)<=:now THEN 'expired'
-                    WHEN a.trial_until>:now
-                         AND CAST(strftime('%s',f.paid_until) AS INTEGER)<=a.trial_until THEN 'trial'
-                    ELSE 'active_subscription' END AS state
-                FROM personal_accounts a JOIN firms f ON f.id=a.firm_id
-            ), confirmed AS (
+            WITH confirmed AS (
                 SELECT COUNT(*) AS n, COALESCE(SUM(
                     CASE WHEN ss.order_id IS NULL THEN :legacy_minor ELSE v.amount_minor END),0) AS minor
                 FROM payments p
@@ -354,22 +410,15 @@ class Staff:
                   AND NOT EXISTS(SELECT 1 FROM payment_review_holds h
                                  WHERE h.order_id=o.order_id)
             )
-            SELECT COUNT(*) AS total_accounts,
-                   COUNT(CASE WHEN state='active_subscription' THEN 1 END) AS active_subscription,
-                   COUNT(CASE WHEN state='trial' THEN 1 END) AS trial,
-                   COUNT(CASE WHEN state='expired' THEN 1 END) AS expired,
-                   COUNT(CASE WHEN state='blocked' THEN 1 END) AS blocked,
-                   COUNT(CASE WHEN state='review' THEN 1 END) AS review,
-                   (SELECT COUNT(*) FROM support_reports r
+            SELECT (SELECT COUNT(*) FROM support_reports r
                     JOIN personal_accounts a ON a.id=r.account_id
                     WHERE r.status IN ('new','reviewing')) AS open_reports,
                    (SELECT n FROM confirmed) AS confirmed_unrefunded_payments,
                    (SELECT minor FROM confirmed) AS confirmed_unrefunded_minor
-            FROM classified
         """, {"now": now, "start": _iso(start), "end": _iso(end),
                "checked": _iso(moment), "legacy_minor": LEGACY_MINOR,
                "versioned_enabled": int(synthetic_versioned_enabled())}).fetchone()
-        result = dict(row)
+        result = {**counts,**dict(row)}
         minor = result.pop("confirmed_unrefunded_minor")
         if synthetic_versioned_enabled():
             result["confirmed_unrefunded_minor"] = minor
@@ -380,6 +429,10 @@ class Staff:
         return result
 
     def payment_events(self,user,before_at,before_seq,limit):
+        with self._read_snapshot():
+            return self._payment_events(user,before_at,before_seq,limit)
+
+    def _payment_events(self,user,before_at,before_seq,limit):
         """Owner-only recent personal payment orders, with stable event-time keyset pagination.
 
         The verified payment ledger is the credit clock. A later provider reconciliation
@@ -446,7 +499,7 @@ class Staff:
             )
             SELECT r.seq,r.event_at,a.id AS account_id,a.email,o.amount,o.currency,o.period_days,o.mode,
                    o.created_at,p.received_at AS credited_at,o.credited_until,o.refunded_amount,
-                   f.paid_until,
+                   f.paid_until,f.id AS _firm_id,
                    CASE WHEN CAST(o.refunded_amount AS NUMERIC)>0 THEN 'refunded'
                         WHEN o.credited_until IS NOT NULL AND p.received_at IS NOT NULL THEN 'credited'
                         WHEN o.credited_until IS NOT NULL OR p.received_at IS NOT NULL
@@ -478,7 +531,11 @@ class Staff:
         # responses, hold notes or signing material are selected or returned.
         events=[]
         for row in page:
-            item={k:row[k] for k in row.keys() if k!="seq"}
+            item={k:row[k] for k in row.keys() if k not in ("seq","_firm_id")}
+            access=self._entitlement(row["_firm_id"],now)
+            item["paid_until"]=_iso(access["effective_until"]) if access["effective_until"] else None
+            if item["lease_state"] not in ("blocked","review") and not access["active"]:
+                item["lease_state"]="inactive"
             item["payment_review"]=bool(item["payment_review"])
             events.append(item)
         return {"payments":events,"next":cursor}
@@ -503,13 +560,15 @@ class Staff:
         view=self.reports.import_mail(data["ticket"],data["report"],authorize=authorize,on_import=record)
         return {"account_id":result["account_id"],"report_id":view["report_id"]}
 
-    def change_report(self,staff,report_id,status):
+    def change_report(self,staff,report_id,status,*,raw):
         if status not in ("reviewing","resolved"):
             raise ValueError("Недопустимый статус.")
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            current=self.db.execute("SELECT enabled FROM staff_users WHERE id=?",(staff["id"],)).fetchone()
-            if not current or not current["enabled"]:
+            # A user row can remain enabled after logout, password/MFA reset
+            # or expiry. Recheck the admitted token under the write lock.
+            current=self.session(raw)
+            if not current or current["id"]!=staff["id"] or current["role"] not in ("owner","support"):
                 raise PermissionError()
             row=self.db.execute("SELECT status FROM support_reports WHERE id=?",(report_id,)).fetchone()
             if not row:
@@ -645,6 +704,15 @@ def register_staff(app,accounts,reports):
     def auth():
         return staff.session(authenticated())
 
+    def staff_read(view):
+        @wraps(view)
+        def admitted(*args,**kwargs):
+            # Authorize and query data in one read snapshot. Revocation of an
+            # already admitted read cannot retroactively retract its response.
+            with staff._read_snapshot():
+                return view(*args,**kwargs)
+        return admitted
+
     @app.after_request
     def private_staff(response):
         if request.path.startswith("/api/staff/") or request.path=="/staff":
@@ -672,17 +740,21 @@ def register_staff(app,accounts,reports):
     def staff_logout():
         if not auth():
             return fail("Требуется вход.",401)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]):
+            return fail("Недопустимый источник.",403)
         staff.logout(cookie_token())
         response=jsonify({"ok":True})
         response.delete_cookie(COOKIE,secure=True,httponly=True,samesite="Lax",path="/")
         return response
 
     @app.get("/api/staff/me")
+    @staff_read
     def staff_me():
         user=auth()
         return jsonify({"email":user["email"],"role":user["role"]}) if user else fail("Требуется вход.",401)
 
     @app.get("/api/staff/accounts")
+    @staff_read
     def staff_accounts():
         if not auth():
             return fail("Требуется вход.",401)
@@ -699,6 +771,7 @@ def register_staff(app,accounts,reports):
         return jsonify({"accounts":staff.accounts_page(after,email)})
 
     @app.get("/api/staff/payments")
+    @staff_read
     def staff_payments():
         user=auth()
         if not user:
@@ -730,6 +803,7 @@ def register_staff(app,accounts,reports):
         return jsonify(staff.payment_events(user,before_at,before_seq,limit))
 
     @app.get("/api/staff/accounts/<int:account_id>")
+    @staff_read
     def staff_account(account_id):
         if not auth():
             return fail("Требуется вход.",401)
@@ -755,14 +829,17 @@ def register_staff(app,accounts,reports):
 
     @app.post("/api/staff/reports/<report_id>/status")
     def staff_report(report_id):
-        user=auth()
+        raw=authenticated()
+        user=staff.session(raw)
         if not user:
             return fail("Требуется вход.",401)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]):
+            return fail("Недопустимый источник.",403)
         data=body()
         if set(data)!={"status"} or not isinstance(data["status"],str):
             return fail("Некорректный запрос.",400)
         try:
-            staff.change_report(user,report_id,data["status"])
+            staff.change_report(user,report_id,data["status"],raw=raw)
         except PermissionError:
             return fail("Недостаточно прав.",403)
         except ValueError as ex:
@@ -777,6 +854,8 @@ def register_staff(app,accounts,reports):
             return fail("Требуется вход.",401)
         if user["role"]!="owner":
             return fail("Недостаточно прав.",403)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]):
+            return fail("Недопустимый источник.",403)
         try:
             result=staff.owner_action(user,account_id,body(),raw=raw)
         except PermissionError:
@@ -786,6 +865,7 @@ def register_staff(app,accounts,reports):
         return jsonify(result)
 
     @app.get("/api/staff/audit")
+    @staff_read
     def staff_audit():
         user=auth()
         if not user:

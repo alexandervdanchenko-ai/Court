@@ -1,6 +1,7 @@
 """Synthetic owner dashboard aggregates; no provider/network or real accounts."""
 from datetime import datetime, timezone
 import pytest
+from unittest.mock import patch
 from admincenter.staff import COOKIE
 from admincenter.storage import _iso
 from test_staff_dashboard import setup, login, OWNER, SUPPORT, BASE, encryption_key
@@ -19,7 +20,7 @@ def add_account(db, name, paid_until, trial_until, status="active"):
     firm = db.execute("INSERT INTO firms(name,paid_until,status,created_at) VALUES(?,?,?,?)",
                       (name, paid_until, status, "2026-01-01 00:00:00")).lastrowid
     aid = db.execute("INSERT INTO personal_accounts(email,password_hash,firm_id,created_at,trial_until) VALUES(?,?,?,?,?)",
-                     (name+"@example.invalid", "synthetic-only", firm, 0, trial_until)).lastrowid
+                     (name+"@example.invalid", "synthetic-only", firm, trial_until-7*86400, trial_until)).lastrowid
     return aid, firm
 
 
@@ -32,10 +33,11 @@ def payment(store, firm, ref, received, *, amount="2000.00", refund=None,
             "recipient":{"account_id":"fixture-shop"},
             "amount":{"value":amount,"currency":"RUB"},
             "payment_method":{"type":"sbp"}}
-    store.observe_order_payment(ref, "fixture-shop", data)
-    if refund:
-        store.observe_order_payment(ref, "fixture-shop", {**data,
-            "refunded_amount":{"value":refund,"currency":"RUB"}})
+    with patch('admincenter.storage._utcnow',return_value=dt):
+        store.observe_order_payment(ref, "fixture-shop", data)
+        if refund:
+            store.observe_order_payment(ref, "fixture-shop", {**data,
+                "refunded_amount":{"value":refund,"currency":"RUB"}})
     store.conn.execute("UPDATE payments SET received_at=? WHERE ext_id=?",
                        (received,data["id"]))
     if mismatch:
@@ -51,7 +53,7 @@ def test_owner_summary_partition_and_manual_extension(tmp_path):
     now=staff.now()
     # Existing verified registration is an expiring trial; fixture explicitly
     # sets its expiry to same second to avoid depending on registration clock.
-    db.execute("UPDATE personal_accounts SET trial_until=?", (now+86400,))
+    db.execute("UPDATE personal_accounts SET created_at=?,trial_until=?", (now-6*86400,now+86400))
     db.execute("UPDATE firms SET paid_until=?", ("2027-01-16 12:00:00",))
     add_account(db,"courtesy","2027-01-25 12:00:00",now-1)
     add_account(db,"expired","2027-01-15 12:00:00", now-1)
@@ -65,8 +67,8 @@ def test_owner_summary_partition_and_manual_extension(tmp_path):
     db=staff.db
     before=db.total_changes
     summary=staff.dashboard_summary(current_user(c,staff))
-    assert summary=={"total_accounts":6,"active_subscription":1,"trial":1,
-                     "expired":2,"blocked":1,"review":1,"open_reports":1,
+    assert summary=={"total_accounts":6,"active_subscription":0,"trial":1,
+                     "expired":3,"blocked":1,"review":1,"open_reports":1,
                      "confirmed_unrefunded_payments":0,"confirmed_unrefunded_rub":0,
                      "month":"2027-01","checked_at":now}
     assert db.total_changes==before
@@ -77,6 +79,9 @@ def test_receipt_month_exact_order_and_no_refunds(tmp_path):
     store=app.config["STORE"]
     app.config["TEST_STAFF_TIME"][0]=moment("2027-02-01 00:00:00")
     firm=staff.db.execute("SELECT firm_id FROM personal_accounts").fetchone()[0]
+    created=moment("2026-12-01 00:00:00")
+    staff.db.execute("UPDATE personal_accounts SET created_at=?,trial_until=?",(created,created+7*86400))
+    staff.db.commit()
     for ref,dt,extras in [
         ("start","2027-01-01 00:00:00",{}),
         ("last","2027-01-31 23:59:59",{}),
@@ -121,3 +126,59 @@ def test_summary_strict_month_and_owner_only(tmp_path):
     s=staff.dashboard_summary(actor)
     assert all(not isinstance(v,(dict,list)) for v in s.values())
     assert "example.invalid" not in repr(s)
+
+
+def test_canonical_trial_replaced_and_fiscal_separation(tmp_path):
+    app,c,staff,_,_=setup(tmp_path)
+    db=staff.db
+    now=staff.now()
+    aid,firm=db.execute("SELECT id,firm_id FROM personal_accounts").fetchone()
+    actor={"role":"owner"}
+    def detail():
+        return staff.account_detail(aid)
+    assert detail()["entitlement"]["subscription_kind"]=="trial"
+    assert staff.dashboard_summary(actor)["trial"]==1
+    assert staff.dashboard_summary(actor)["confirmed_unrefunded_rub"]==0
+    # Failed or malformed trial timing is not latent authorization.
+    db.execute("UPDATE personal_accounts SET trial_until=trial_until+1 WHERE id=?",(aid,))
+    db.commit()
+    assert detail()["entitlement"]["subscription_kind"]=="unavailable"
+    assert detail()["device_access"]["desktop"]["state"]=="inactive"
+    assert staff.dashboard_summary(actor)["expired"]==1
+    db.execute("UPDATE personal_accounts SET trial_until=created_at+604800 WHERE id=?",(aid,))
+    # Raw extension without a canonical ledger may not outlive the trial.
+    db.execute("UPDATE firms SET paid_until=? WHERE id=?",(_iso(datetime.fromtimestamp(now+90*86400,timezone.utc)),firm))
+    db.commit()
+    assert detail()["entitlement"]["subscription_kind"]=="trial"
+    assert detail()["entitlement"]["effective_until"]==_iso(datetime.fromtimestamp(now+7*86400,timezone.utc))
+    # A provider 'succeeded' flag plus provisional date is not a ledger entry.
+    store=app.config["STORE"]
+    order="fixture-early"
+    stamp=_iso(datetime.fromtimestamp(now,timezone.utc))
+    store.create_payment_order(order,firm,"fixture-shop","2000.00",30,now=datetime.fromisoformat(stamp))
+    db.execute("UPDATE payment_orders SET provider_status='succeeded',credited_until=? WHERE order_id=?",(stamp,order))
+    db.commit()
+    assert detail()["orders"][0]["payment_state"]=="reconciliation"
+    assert detail()["orders"][0]["receipt_state"]=="unverified"
+    assert detail()["entitlement"]["subscription_kind"]=="trial"
+    db.execute("UPDATE payment_orders SET provider_status='pending',credited_until=NULL WHERE order_id=?",(order,))
+    db.commit()
+    data={"id":"fixture-pid-"+order,"status":"succeeded","paid":True,
+          "metadata":{"order_id":order,"firm_id":str(firm)},
+          "recipient":{"account_id":"fixture-shop"},"amount":{"value":"2000.00","currency":"RUB"},
+          "payment_method":{"type":"sbp"}}
+    with patch("admincenter.storage._utcnow",return_value=datetime.fromisoformat(stamp)):
+        store.observe_order_payment(order,"fixture-shop",data)
+    d=detail()
+    assert d["entitlement"]["trial_status"]=="replaced"
+    assert d["entitlement"]["subscription_kind"]=="paid"
+    assert d["entitlement"]["effective_until"]==_iso(datetime.fromtimestamp(now+30*86400,timezone.utc))
+    assert d["orders"][0]["payment_state"]=="credited"
+    assert d["orders"][0]["receipt_state"]=="unverified"
+    assert staff.dashboard_summary(actor)["active_subscription"]==1
+    assert staff.dashboard_summary(actor)["trial"]==0
+    assert staff.dashboard_summary(actor)["confirmed_unrefunded_rub"]==2000
+    app.config["TEST_STAFF_TIME"][0]=now+30*86400
+    assert detail()["entitlement"]["subscription_kind"]=="inactive"
+    assert staff.dashboard_summary(actor)["expired"]==1
+    assert staff.dashboard_summary(actor)["confirmed_unrefunded_rub"]==0
