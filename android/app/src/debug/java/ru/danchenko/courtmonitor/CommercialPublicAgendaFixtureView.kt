@@ -27,7 +27,10 @@ import ru.danchenko.courtmonitor.core.CommercialPublicCaseRow
  * transport, credentials, grant, persistent state or actual calendar export.
  * Input must be a synthetic agenda only. Never call this from production UI. */
 internal object CommercialPublicAgendaFixtureView {
-    fun create(context: Context, agenda: CommercialPublicAgenda, today: LocalDate): ListView {
+    fun create(context: Context, agenda: CommercialPublicAgenda, today: LocalDate,
+               allowedModes: List<CommercialAgendaPeriod> = CommercialAgendaPeriod.entries,
+               ownsInsets: Boolean = true): ListView {
+        require(allowedModes.isNotEmpty() && allowedModes.distinct().size == allowedModes.size)
         fun dp(n: Int) = (n * context.resources.displayMetrics.density + 0.5f).toInt()
         fun text(value: String, size: Float) = TextView(context).apply {
             this.text = value; textSize = size
@@ -60,20 +63,21 @@ internal object CommercialPublicAgendaFixtureView {
             addView(text("ТЕСТОВЫЙ ЭКРАН · Судебные дела и календарь",22f))
             addView(text("Только ближайшие заседания из снимка. Не история и не подтверждение текущего мониторинга. Часовой пояс заседания не передан; даты и время показаны как в источнике. Сегодня — по Москве.",15f))
         }
-        val modes = listOf(CommercialAgendaPeriod.CASES,CommercialAgendaPeriod.DAY,
-            CommercialAgendaPeriod.WEEK,CommercialAgendaPeriod.MONTH)
+        val modes = allowedModes
+        val modeNames = mapOf(CommercialAgendaPeriod.CASES to "Дела", CommercialAgendaPeriod.DAY to "День",
+            CommercialAgendaPeriod.WEEK to "Неделя", CommercialAgendaPeriod.MONTH to "Месяц")
         val mode = Spinner(context).apply {
             adapter = ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,
-                listOf("Дела","День","Неделя","Месяц"))
+                modes.map { modeNames.getValue(it) })
             contentDescription = "Режим просмотра"; minimumHeight = dp(48)
             isSaveEnabled = false
         }
-        header.addView(mode)
+        if (modes.size > 1) header.addView(mode)
         val periodTitle = text("",17f)
         header.addView(periodTitle)
         val controls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         var anchor = today
-        var period = CommercialAgendaPeriod.CASES
+        var period = modes.first()
         var selection = agenda.select(period,anchor)
         val count = text("",15f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val adapter = object : BaseAdapter() {
@@ -129,13 +133,13 @@ internal object CommercialPublicAgendaFixtureView {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
         // The fixture owns its root; the eventual Activity must arrange edge-to-edge.
-        ViewCompat.setOnApplyWindowInsetsListener(list) { view,insets ->
+        if (ownsInsets) ViewCompat.setOnApplyWindowInsetsListener(list) { view,insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             view.updatePadding(left=bars.left, top=bars.top, right=bars.right, bottom=maxOf(bars.bottom,ime.bottom))
             insets
         }
-        ViewCompat.requestApplyInsets(list)
+        if (ownsInsets) ViewCompat.requestApplyInsets(list)
         render()
         return list
     }

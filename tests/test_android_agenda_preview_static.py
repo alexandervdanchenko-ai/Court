@@ -41,9 +41,23 @@ def check_preview(read):
     assert not any(app.findall(tag) for tag in ("service", "receiver", "provider"))
     activity = read(BASE + "src/agendaPreview/java/ru/danchenko/courtmonitor/CommercialAgendaPreviewActivity.kt")
     renderer = read(BASE + "src/debug/java/ru/danchenko/courtmonitor/CommercialPublicAgendaFixtureView.kt")
-    assert "CommercialPublicAgendaFixtureView.create(this,agenda,LocalDate.of(2028,2,29))" in activity
+    assert activity.count("CommercialPublicAgendaFixtureView.create(this, agenda, today,") == 2
+    assert "val today = LocalDate.of(2028,2,29)" in activity
+    assert 'allowedModes = listOf(CommercialAgendaPeriod.CASES), ownsInsets = false' in activity
+    assert 'allowedModes = listOf(CommercialAgendaPeriod.DAY, CommercialAgendaPeriod.WEEK,' in activity
+    assert 'CommercialAgendaPeriod.MONTH), ownsInsets = false' in activity
+    assert 'val casesTab = tab("Дела")' in activity and 'val calendarTab = tab("Календарь")' in activity
+    assert 'val bottom = RadioGroup(this)' in activity and 'RadioButton(this)' in activity
+    assert 'minHeight = dp(48)' in activity
+    assert 'cases.visibility = if (selectedCases) View.VISIBLE else View.GONE' in activity
+    assert 'calendar.visibility = if (selectedCases) View.GONE else View.VISIBLE' in activity
+    assert 'root.addView(host, LinearLayout.LayoutParams(-1, 0, 1f))' in activity
+    assert 'root.addView(bottom, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))' in activity
+    assert 'setOnApplyWindowInsetsListener(root)' in activity
+    assert 'if (ownsInsets) ViewCompat.setOnApplyWindowInsetsListener(list)' in renderer
+    assert 'if (modes.size > 1) header.addView(mode)' in renderer
     assert "WindowCompat.setDecorFitsSystemWindows(window,false)" in activity
-    assert "ViewCompat.requestApplyInsets(fixture)" in activity
+    assert "ViewCompat.requestApplyInsets(root)" in activity
     assert "list.addHeaderView(header,null,false)" in renderer
     rows = re.findall(r'PersonalReaderCase\(("[^"\n]*"),("[^"\n]*"),("[^"\n]*"),("[^"\n]*")\)', activity)
     assert len(rows) == activity.count("PersonalReaderCase(") == 10
