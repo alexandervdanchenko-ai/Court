@@ -468,6 +468,7 @@ class Service(QObject):
         self._incidents_lock = threading.Lock()            # пополняется из потоков исполнителей, читается в окне
         self._post_lock = threading.Lock()                 # обработка после проверки: выполняется / повторить
         self._post_busy = self._post_again = False
+        self._post_owner = None
         self._hung_alert_at, self._hung_missed = None, set()
         # откат на два выпуска (план 12.3): task_pools = 0 - каждой задаче свой поток, как раньше (лимиты и сторож
         # остаются); настройка читается при запуске программы
@@ -701,12 +702,15 @@ class Service(QObject):
             if self._flags.get(kind) is tok:
                 del self._flags[kind]
 
-    def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None, admission_token=None):
+    def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None, admission_token=None, on_abandon=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
         # Ownership is captured at admission, never read from a newer task's flag.
         on_discard = None
-        if lic.COMMERCIAL_BUILD and admission_token is not None:
-            on_discard = lambda: self._end(kind or key, admission_token)
+        if lic.COMMERCIAL_BUILD:
+            if admission_token is not None:
+                on_discard = lambda: self._end(kind or key, admission_token)
+            elif on_abandon is not None:
+                on_discard = on_abandon
         if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
             if on_discard is not None:
                 on_discard()
@@ -1277,15 +1281,28 @@ class Service(QObject):
                 self._post_again = True
                 return True
             self._post_busy = True
-        if self._submit("post_check", self._post_check_task, "После проверки: папки, индекс, календарь"):
-            return True
-        with self._post_lock:
-            self._post_busy = False
+            tok = self._post_owner = object()
+        abandon = lambda: self._end_post(tok)
+        try:
+            if self._submit("post_check", lambda: self._post_check_task(tok),
+                            "После проверки: папки, индекс, календарь", on_abandon=abandon):
+                return True
+        except BaseException:
+            abandon()
+            raise
+        abandon()
         self._task_report("Обработка после проверки (папки, «Входящие», индекс, календарь) не поставлена в очередь; "
                           "будет выполнена после следующей проверки", "full")
         return False
 
-    def _post_check_task(self):
+    def _end_post(self, tok):
+        """Clear only the admission which owns the post-check state."""
+        with self._post_lock:
+            if self._post_owner is tok:
+                self._post_owner = None
+                self._post_busy = self._post_again = False
+
+    def _post_check_task(self, tok):
         try:
             while True:
                 try:
@@ -1294,13 +1311,15 @@ class Service(QObject):
                     import traceback
                     botmod.log("Обработка после проверки: " + traceback.format_exc())
                 with self._post_lock:
+                    if self._post_owner is not tok:
+                        return
                     if not self._post_again:
+                        self._post_owner = None
                         self._post_busy = False
                         return
                     self._post_again = False
         finally:
-            with self._post_lock:
-                self._post_busy = False
+            self._end_post(tok)
 
     def _post_check_blocks(self):
         """Обработка после проверки ещё идёт (и не зависла) - новая проверка дел ждёт, чтобы перенос папок и разбор
@@ -2171,6 +2190,7 @@ class Service(QObject):
             self._flags.clear()
         with self._post_lock:
             self._post_busy = self._post_again = False
+            self._post_owner = None
         self._running_check = False
         return True
 
@@ -2224,6 +2244,7 @@ class Service(QObject):
             self._flags.clear()
         with self._post_lock:
             self._post_busy = self._post_again = False
+            self._post_owner = None
         return True
 
     def tick(self):

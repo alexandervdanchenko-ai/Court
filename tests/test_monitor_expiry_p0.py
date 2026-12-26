@@ -251,3 +251,130 @@ def test_personal_legacy_broadcast_ignores_commercial_gate(broadcast_fixture, mo
     bot.broadcast_changes(SimpleNamespace(send=send), db, result, cancel=cancel)
     assert [a.args[0] for a in send.call_args_list] == [11, 12]
     assert "_broadcast_delivered" not in result
+
+
+
+@pytest.fixture
+def post_harness(harness):
+    obj, expire, renew = harness
+    obj._post_lock = threading.Lock()
+    obj._post_busy = obj._post_again = False
+    obj._post_owner = None
+    obj._queue_post_check = service.Service._queue_post_check.__get__(obj)
+    obj._end_post = service.Service._end_post.__get__(obj)
+    obj._post_check_task = service.Service._post_check_task.__get__(obj)
+    obj._post_check_blocks = service.Service._post_check_blocks.__get__(obj)
+    obj._task_report = Mock()
+    obj._after_check_long = Mock()
+    obj.long = service.TaskPool("synthetic-post", 1, 4, spare=0)
+    obj._pools["long"] = obj.long
+    try:
+        yield obj, expire, renew
+    finally:
+        assert obj.long.shutdown(5)
+
+
+def queue_post_behind_blocker(obj):
+    started, release = threading.Event(), threading.Event()
+
+    def hold():
+        started.set()
+        release.wait(5)
+
+    assert obj.long.submit("post-blocker", hold)
+    assert started.wait(2)
+    assert obj._queue_post_check()
+    assert obj._post_check_blocks()
+    return release
+
+
+def test_post_denied_before_run_then_monitoring_and_post_resume(post_harness):
+    obj, expire, renew = post_harness
+    release = queue_post_behind_blocker(obj)
+    try:
+        assert obj._queue_post_check()  # coalesce while queued
+        assert obj._post_again
+        expire()
+    finally:
+        release.set()
+    wait_for(lambda: not obj.long.active("post_check"))
+    assert not obj._after_check_long.called
+    renew()
+    assert not obj._post_check_blocks()
+    assert not obj._post_busy and not obj._post_again and obj._post_owner is None
+    assert obj.run_check([1])
+    wait_for(lambda: not obj.checks.active("check"))
+    assert obj._queue_post_check()
+    wait_for(lambda: not obj.long.active("post_check"))
+    assert obj._after_check_long.call_count == 1
+
+
+def test_post_stale_denial_cannot_release_new_owner(post_harness):
+    obj, expire, _ = post_harness
+    release = queue_post_behind_blocker(obj)
+    try:
+        replacement = object()
+        with obj._post_lock:
+            obj._post_owner = replacement
+            obj._post_again = True
+        expire()
+    finally:
+        release.set()
+    wait_for(lambda: not obj.long.active("post_check"))
+    assert obj._post_owner is replacement and obj._post_busy and obj._post_again
+    obj._end_post(replacement)
+
+
+def test_post_prestart_cancel_releases_matching_flags(post_harness):
+    obj, _, _ = post_harness
+    release = queue_post_behind_blocker(obj)
+    try:
+        with obj.long._cv:
+            obj.long._keys["post_check"].cancel.set()
+    finally:
+        release.set()
+    wait_for(lambda: not obj.long.active("post_check"))
+    assert not obj._post_busy and obj._post_owner is None
+    assert not obj._after_check_long.called
+
+
+def test_post_discard_parked_on_shutdown(post_harness):
+    obj, _, _ = post_harness
+    release = queue_post_behind_blocker(obj)
+    try:
+        obj.long.suspend(park_queued=True)
+        assert obj.long.stats()["parked"]
+        obj.long.request_shutdown()
+        assert not obj._post_busy and obj._post_owner is None
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("commercial", [True, False])
+def test_live_post_owner_coalesces_without_overlap(post_harness, commercial, monkeypatch):
+    obj, _, _ = post_harness
+    monkeypatch.setattr(lic, "COMMERCIAL_BUILD", commercial)
+    first, release = threading.Event(), threading.Event()
+    calls = []
+
+    def work():
+        calls.append(1)
+        if len(calls) == 1:
+            first.set()
+            release.wait(5)
+
+    obj._after_check_long = work
+    try:
+        assert obj._queue_post_check()
+        assert first.wait(2)
+        owner = obj._post_owner
+        assert obj._queue_post_check() and obj._queue_post_check()
+        assert obj._post_owner is owner and obj._post_check_blocks()
+        obj._end_post(object())  # stale cleanup cannot release a live owner
+        assert obj._post_owner is owner and obj._post_busy
+        assert calls == [1]
+    finally:
+        release.set()
+    wait_for(lambda: not obj.long.active("post_check"))
+    assert calls == [1, 1]
+    assert not obj._post_busy and obj._post_owner is None
