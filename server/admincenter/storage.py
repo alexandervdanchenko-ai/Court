@@ -282,9 +282,13 @@ class Storage:
         self._local.pid = os.getpid()
         return self._local.conn
 
-    def close_current(self):
-        """Close only the current request/thread's connection; roll back abandoned writes."""
-        if self._memory_owner is not None:
+    def close_current(self, *, discard_memory=False):
+        """Close only the current thread's connection; roll back abandoned writes.
+
+        Request teardown retains a same-thread in-memory database; failed app
+        construction explicitly discards it because there is no usable app.
+        """
+        if self._memory_owner is not None and not discard_memory:
             return  # same-thread in-memory tests retain their database
         conn = getattr(self._local, "conn", None)
         if conn is not None:
