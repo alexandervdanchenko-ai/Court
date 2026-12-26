@@ -40,13 +40,13 @@ _TEMPLATE = """<!doctype html>
 {% endmacro %}
 <div class="staff-metrics" aria-label="Сводка владельца">
 {{ metric('total_accounts', 'Пользователи', 'Все личные аккаунты') }}
-{{ metric('active_subscription', 'Действующие', 'Вне пробного периода', 'positive') }}
+{{ metric('active_subscription', 'Платный доступ', 'Действующий доступ по журналу лицензий', 'positive') }}
 {{ metric('expired', 'Истекли', 'Срок доступа закончился', 'attention') }}
-{{ metric('confirmed_unrefunded_rub', 'Зачислено', 'Без возвратов за выбранный месяц', 'accent', true) }}
+{{ metric('confirmed_unrefunded_rub', 'ЮKassa: зачислено', 'Исторические записи без возвратов за месяц', 'accent', true) }}
 {{ metric('open_reports', 'Обращения', 'Нерешённые отчёты') }}
 </div>
 {% if summary is mapping %}
-<p class="staff-summary-note">Пробный срок: {{ summary.get('trial', 'нет сводки') }} · Заблокированы: {{ summary.get('blocked', 'нет сводки') }} · Сверка: {{ summary.get('review', 'нет сводки') }}. Поступления - только подтверждённые зачисления без возвратов, не оборот и не чистая прибыль.</p>
+<p class="staff-summary-note">Пробный срок: {{ summary.get('trial', 'нет сводки') }} · Заблокированы: {{ summary.get('blocked', 'нет сводки') }} · Сверка: {{ summary.get('review', 'нет сводки') }}. Поступления относятся только к историческим записям ЮKassa без возвратов; не оборот и не чистая прибыль; кассовый чек не подтверждается. Данные Точки в этой сводке не подключены.</p>
 {% else %}<p class="staff-summary-note">Сводные показатели пока недоступны. Списки ниже работают независимо.</p>{% endif %}
 {% else %}<p class="staff-summary-note">Выберите пользователя или импортируйте отчёт. Общие финансовые показатели доступны только владельцу.</p>{% endif %}
 </section>
@@ -87,8 +87,8 @@ _TEMPLATE = """<!doctype html>
 </div>
 {% if owner %}
 <section class="card staff-section" id="recent-payments-panel" aria-labelledby="payments-title">
-<div class="section-title"><div><p class="eyebrow">Платежи</p><h2 id="payments-title">Последние платежи по личным подпискам</h2></div><button type="button" class="secondary" id="refresh-payments">Обновить</button></div>
-<p>Новые личные платежи принимаются через СБП. Время зачисления берётся из подтверждённого платёжного журнала; проверка старого платежа не считается новым поступлением. Состояние подписки и разрешения ПК показывается на текущий момент.</p>
+<div class="section-title"><div><p class="eyebrow">Платежи</p><h2 id="payments-title">История платежей ЮKassa</h2></div><button type="button" class="secondary" id="refresh-payments">Обновить</button></div>
+<p>Историческая лента ЮKassa, не отчёт по Точке. Время зачисления берётся из платёжного журнала; повторная проверка не считается новым поступлением. Кассовый чек здесь не подтверждается. Состояние доступа и разрешения ПК показывается на текущий момент.</p>
 <p>После подтверждённого зачисления программа выдаёт подписанное разрешение при подключении ПК. Его формирование сервером не подтверждает, что ПК уже получил ответ.</p>
 
 <ul id="recent-payments" aria-label="Последние платежи"></ul>
@@ -128,6 +128,11 @@ def _valid_month(value):
 def register_staff_pages(app):
     @app.get("/staff")
     def staff_page():
+        # Identity, owner role and summary share one read snapshot.
+        with app.config["STAFF"]._read_snapshot():
+            return render_staff_page()
+
+    def render_staff_page():
         raw=cookie_token()
         user=app.config["STAFF"].session(raw) if raw else None
         csrf=csrf_for(raw) if user else ""
