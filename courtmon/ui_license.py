@@ -83,8 +83,23 @@ class ActivationForm(QWidget):
         self.b_refresh.setToolTip("Сверяет прежний заказ и подписанное разрешение сервера. Не создаёт новый платёж.")
         self.b_refresh.clicked.connect(self.refresh)
         actions(renew, self.b_cabinet, self.b_refresh)
-        self.result = ActionResult()
-        renew.addWidget(self.result)
+        feedback = QScrollArea()
+        feedback.setObjectName("accountActionFeedback")
+        feedback.setWidgetResizable(True)
+        feedback.setFrameShape(QFrame.NoFrame)
+        feedback.setMinimumHeight(48)
+        feedback.setMaximumHeight(120)
+
+        class BoundedResult(ActionResult):
+            def setText(self, text):
+                super().setText(text)
+                feedback.setVisible(bool(text))
+
+        self.result = BoundedResult()
+        feedback.setWidget(self.result)
+        self.result.hide()
+        feedback.hide()
+        renew.addWidget(feedback)
 
         account, account_body = section("Учётная запись")
         form = QFormLayout()
@@ -546,7 +561,7 @@ class LicensePanel(QWidget):
             self.mode.currentIndexChanged.connect(self._mode_changed)
             gv.addWidget(self.mode)
             self.mode_note = QLabel(""); self.mode_note.setWordWrap(True)
-            self.mode_note.setStyleSheet("color:#667085")
+            self.mode_note.setObjectName("dialogDescription")
             gv.addWidget(self.mode_note)
             v.addWidget(g)
         v.addStretch()

@@ -78,11 +78,17 @@ class BatchDialog(QDialog):
         self.close_btn = QPushButton("Закрыть"); self.close_btn.clicked.connect(self.accept)
         bb = QHBoxLayout(); bb.addStretch(); bb.addWidget(self.go); bb.addWidget(self.stop_btn); bb.addWidget(self.close_btn)
 
-        lay = QVBoxLayout(self)
+        from PySide6.QtWidgets import QScrollArea, QWidget
+        outer = QVBoxLayout(self)
+        body = QWidget()
+        lay = QVBoxLayout(body); lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(); scroll.setObjectName("batchContentScroll")
+        scroll.setWidgetResizable(True); scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         for w in (intro,):
             lay.addWidget(w)
         lay.addLayout(top); lay.addWidget(self.text, 2); lay.addLayout(form)
-        lay.addWidget(self.bar); lay.addWidget(self.state); lay.addWidget(self.table, 3); lay.addLayout(bb)
+        lay.addWidget(self.bar); lay.addWidget(self.state); lay.addWidget(self.table, 3); outer.addLayout(bb)
 
         self.worker = _Worker()
         self.worker.progress.connect(self._progress)

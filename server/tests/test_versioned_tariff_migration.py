@@ -65,8 +65,9 @@ class VersionedTariffMigrationTests(unittest.TestCase):
 
     def account(self,name):
         email="synthetic-"+name+"@example.invalid"
-        _,token=self.accounts.challenge(email,"register","synthetic")
-        self.accounts.complete_challenge(token,"synthetic-only-password","register","synthetic")
+        with patch.object(self.accounts,"clock",return_value=int(LEGACY_BEFORE_CATALOG.replace(tzinfo=timezone.utc).timestamp())):
+            _,token=self.accounts.challenge(email,"register","synthetic")
+            self.accounts.complete_challenge(token,"synthetic-only-password","register","synthetic")
         return self.accounts._account(email)["firm_id"]
 
     def publish(self):

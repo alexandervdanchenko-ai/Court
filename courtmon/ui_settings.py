@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+    QCheckBox, QComboBox, QFormLayout, QGroupBox, QHeaderView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea, QTabWidget, QGridLayout,
 )
 
@@ -81,9 +81,18 @@ class SettingsTab(QWidget):
         f.addRow("", self.client_notify)
         self.users = QTableWidget(0, 4)
         self.users.setHorizontalHeaderLabels(["Имя / группа", "Роль", "Уведомления", ""])
-        self.users.verticalHeader().setVisible(False); self.users.horizontalHeader().setStretchLastSection(True)
-        self.users.setColumnWidth(0, 260); self.users.setMinimumHeight(140)
-        f.addRow("Пользователи:", self.users)
+        self.users.verticalHeader().setVisible(False)
+        header = self.users.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(38)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.Fixed)
+        self.users.setColumnWidth(3, 92)
+        self.users.setMinimumHeight(140)
+        f.addRow(QLabel("Пользователи:"))
+        f.addRow(self.users)
         rb = QPushButton("Обновить список"); rb.clicked.connect(self.refresh_users)
         rrow = QHBoxLayout(); rrow.setContentsMargins(0, 0, 0, 0); rrow.addWidget(rb); rrow.addStretch()
         f.addRow("", rrow)
@@ -136,8 +145,9 @@ class SettingsTab(QWidget):
         self.theme.setToolTip("То же можно выбрать кнопкой «Оформление» в правом нижнем углу окна")
         from . import theme as _theme
         self.theme.setCurrentIndex(max(0, self.theme.findData(_theme.normalize(setting(db, "theme")))))
-        th.addWidget(QLabel("Оформление:")); th.addWidget(self.theme); th.addStretch()
-        v3.addLayout(th)
+        theme_form = QFormLayout()
+        theme_form.addRow("Оформление:", self.theme)
+        v3.addLayout(theme_form)
         self.toolbar_labels = QCheckBox("Показывать подписи рядом со значками кнопок на панели действий "
                                         "(иначе - только значки)")
         self.toolbar_labels.setChecked((db.get_setting("toolbar_labels", "1") or "1") != "0")
@@ -155,9 +165,12 @@ class SettingsTab(QWidget):
         self.browser_path.setPlaceholderText("путь к браузеру (для варианта «Другой»)")
         bb = QPushButton("Обзор…"); bb.clicked.connect(self.browse_browser)
         bt = QPushButton("Проверить"); bt.clicked.connect(self.test_browser)
-        bh.addWidget(QLabel("Открывать ссылки в:")); bh.addWidget(self.browser); bh.addWidget(self.browser_path, 1)
-        bh.addWidget(bb); bh.addWidget(bt)
-        v3.addLayout(bh)
+        browser_form = QFormLayout()
+        browser_form.addRow("Открывать ссылки в:", self.browser)
+        browser_form.addRow("Путь к браузеру:", self.browser_path)
+        bh.addWidget(bb); bh.addWidget(bt); bh.addStretch()
+        browser_form.addRow("", bh)
+        v3.addLayout(browser_form)
         self.browser_info = QLabel(""); v3.addWidget(self.browser_info)
         self.browser.currentIndexChanged.connect(self._browser_info)
         self._browser_info()
@@ -173,8 +186,10 @@ class SettingsTab(QWidget):
                                        "запускается; программа работает в своём пространстве «CourtMonitor» и не "
                                        "трогает другие вкладки и задачи ego.")
         et = QPushButton("Проверить"); et.clicked.connect(self.test_engine)
-        eh.addWidget(QLabel("Работа с сайтами:")); eh.addWidget(self.browser_engine, 1); eh.addWidget(et)
-        v3.addLayout(eh)
+        engine_form = QFormLayout()
+        engine_form.addRow("Работа с сайтами:", self.browser_engine)
+        engine_form.addRow("", et)
+        v3.addLayout(engine_form)
         self.engine_info = QLabel(""); self.engine_info.setWordWrap(True); v3.addWidget(self.engine_info)
         self.browser_engine.currentIndexChanged.connect(self._engine_info)
         self._engine_info()
@@ -429,7 +444,7 @@ class SettingsTab(QWidget):
 
         # --- календарь по ссылке (без Apple ID) ---
         from . import calendar_sync as CAL
-        g9 = QGroupBox("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
+        g9 = QGroupBox("Календарь по ссылке"); g9.setToolTip("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
         self.feed_on = QCheckBox("Публиковать заседания и сроки по ссылке-подписке (обновляется после каждой проверки)")
         self.feed_on.setChecked(CAL.feed_enabled(db))
         f9.addRow("", self.feed_on)
@@ -502,7 +517,7 @@ class SettingsTab(QWidget):
                           "раз в 15 минут, проверка дел — не более 3 сайтов судов одновременно, окно браузера программы "
                           "после ежедневного чтения ГАС и личного кабинета закрывается. Снимок для телефона и календарь "
                           "пересобираются, только если данные изменились (всегда).")
-        eco_note.setWordWrap(True); eco_note.setStyleSheet("color:#667085"); fl_.addRow("", eco_note)
+        eco_note.setWordWrap(True); eco_note.setObjectName("dialogDescription"); fl_.addRow("", eco_note)
         self.load_label = QLabel("Нажмите «Замерить», чтобы увидеть, сколько памяти и процессора занимает программа.")
         self.load_label.setWordWrap(True); self.load_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         b_load = QPushButton("Замерить"); b_load.clicked.connect(self.measure_load)
@@ -532,7 +547,7 @@ class SettingsTab(QWidget):
         note = QLabel("База дел, журналы, резервные копии, сохранённые акты. Папка внутри OneDrive выгружается в облако "
                       "при каждом изменении базы — её лучше держать вне OneDrive (например, на диске D). Совместная "
                       "работа компьютеров идёт через отдельную общую папку и от этого не зависит.")
-        note.setWordWrap(True); note.setStyleSheet("color:#667085"); fh.addRow("", note)
+        note.setWordWrap(True); note.setObjectName("dialogDescription"); fh.addRow("", note)
         from .ui_perf import onedrive_notice, warn_label
         od = onedrive_notice()
         self.home_warning = warn_label(od) if od else None
@@ -744,7 +759,7 @@ class SettingsTab(QWidget):
             pl.addStretch()
         for lbl in self.findChildren(QLabel):
             lbl.setWordWrap(True)
-        from .settings_layout import compact_fields, compact_page_groups
+        from .settings_layout import compact_fields, compact_page_groups, compact_settings_page
         compact_fields(self, excluded=(self._page_widgets["license"],))
         for key, pl in self._pages.items():
             if key != "license":  # account panel keeps its own layout contract
@@ -757,6 +772,9 @@ class SettingsTab(QWidget):
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.subtabs); outer.addLayout(bottom)
         self.refresh_users()
+        for key, page in self._page_widgets.items():
+            if key != "license":
+                compact_settings_page(page.widget())
 
     # ---------- подвкладки «Блоки функций», «Уведомления», «Лицензия» ----------
     def _build_blocks_page(self):
@@ -769,7 +787,7 @@ class SettingsTab(QWidget):
             cb.setToolTip(note)
             self.block_checks[name] = cb
             v.addWidget(cb)
-            hint = QLabel(note); hint.setWordWrap(True); hint.setStyleSheet("color:#667085")
+            hint = QLabel(note); hint.setWordWrap(True); hint.setObjectName("dialogDescription")
             v.addWidget(hint)
         self._pages["blocks"].addWidget(g)
 
@@ -1351,9 +1369,10 @@ class SettingsTab(QWidget):
         rows += [(g["title"], "группа", g["muted"], ("g", g["chat_id"]), False) for g in self.db.tg_groups()]
         self.users.setRowCount(len(rows))
         for r, (name, role, muted, key, owner) in enumerate(rows):
-            self.users.setItem(r, 0, QTableWidgetItem(name or ""))
-            self.users.setItem(r, 1, QTableWidgetItem(role))
-            self.users.setItem(r, 2, QTableWidgetItem("выключены" if muted else "включены"))
+            for col, value in enumerate((name or "", role, "выключены" if muted else "включены")):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.users.setItem(r, col, item)
             if not owner:
                 b = QPushButton("Удалить")
                 b.clicked.connect(lambda _=False, k=key: self.remove(k))

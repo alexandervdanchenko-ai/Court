@@ -132,7 +132,7 @@ class VersionedTariffTests(unittest.TestCase):
     def test_legacy_and_accepted_order_paid_period_preserved_after_price_change(self):
         store=self.app.config["STORE"];account=self.account_row();legacy_account=self.account_row(1)
         # Real existing order-creation entrypoint, no provider calls.
-        legacy=uid();old=store.create_payment_order(legacy,legacy_account["firm_id"],"synthetic-legacy-shop","2000.00",30)
+        legacy=uid();old=store.create_payment_order(legacy,legacy_account["firm_id"],"synthetic-legacy-shop","2000.00",30,now=datetime.fromtimestamp(self.now,timezone.utc).replace(tzinfo=None))
         with self.lab.db:
             self.lab.db.execute("UPDATE firms SET paid_until=? WHERE id=?",("2027-12-01 10:00:00",account["firm_id"]))
         before=store.firm(account["firm_id"]);trial=account["trial_until"]

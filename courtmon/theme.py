@@ -896,13 +896,14 @@ QHeaderView::section { color: #FFFFFF; border-bottom: 2px solid #FFFFFF; }
 """),
 }
 
-from .ui_control_style import FLUENT_LIGHT
+from .ui_control_style import FLUENT_LIGHT, SITE_LIGHT, site_font_family
 THEMES["fluent_light"] = FLUENT_LIGHT
+THEMES["courtmonitor_light"] = SITE_LIGHT
 
 # «Windows XP» и «Стандартное» — отдельные оформления со своими правилами
 OTHER_THEMES = {"xp": "Windows XP (проводник)", "standard": "Стандартное (системное)"}
 LEGACY = {"seal": "brand"}      # оформление версии 0.14.0 заменено фирменным
-ORDER = ["fluent_light", "burgundy", "navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
+ORDER = ["courtmonitor_light", "fluent_light", "burgundy", "navy", "orange", "graphite_red", "tech_blue", "brand", "modern", "space", "future", "matrix", "gold", "macos", "xp", "win98", "aero", "norton", "graphite", "contrast", "standard"]
 DEFAULT = "burgundy"   # основное оформление с версии 0.65.0 («Бордо с графитом», палитра 4); до него - «navy»
 _current = "brand"
 _P = _palette(PALETTE)
@@ -1174,7 +1175,7 @@ def apply(app, name="brand"):
             except Exception:  # noqa: без своего шрифта остаётся Segoe UI
                 pass
         _ensure_fusion_style(app)
-        fam = t.get("font", SEGOE).split(",")[0].strip().strip('"')
+        fam = site_font_family() if name == "courtmonitor_light" else t.get("font", SEGOE).split(",")[0].strip().strip('"')
         f = QFont(fam); size = t.get("fs", "14px")
         if size.endswith("px"):
             f.setPixelSize(int(float(size[:-2])))

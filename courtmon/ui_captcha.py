@@ -78,7 +78,7 @@ class CaptchaDialog(QDialog):
         super().__init__(main)
         self.main = main
         self.setWindowTitle("Требуют действия — проверка браузера")
-        self.setMinimumSize(760, 330)
+        self.resize(760, 330)
         lay = QVBoxLayout(self)
         note = QLabel("Проверку проходит человек. Остальные сайты продолжают проверяться. "
                       "После подтверждения программа повторит проверку только затронутых дел.")

@@ -110,14 +110,15 @@ def task_cancelled():
 
 class _Task:
     __slots__ = ("key", "name", "fn", "max_delay", "timeout", "restart", "on_hung", "submitted", "started",
-                 "deadline", "cancel", "hung", "late")
+                 "deadline", "cancel", "hung", "late", "on_discard")
 
-    def __init__(self, key, name, fn, max_delay, timeout, restart, on_hung):
+    def __init__(self, key, name, fn, max_delay, timeout, restart, on_hung, on_discard=None):
         self.key, self.name, self.fn = key, name, fn
         self.max_delay, self.timeout, self.restart, self.on_hung = max_delay, timeout, restart, on_hung
         self.submitted = self.started = self.deadline = None
         self.cancel = threading.Event()
         self.hung = self.late = False
+        self.on_discard = on_discard
 
 
 class TaskPool:
@@ -143,7 +144,7 @@ class TaskPool:
         self._suspended = False  # maintenance drains admitted work, then retires workers
 
     # --- постановка ---
-    def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None):  # noqa: C901
+    def submit(self, key, fn, *, name=None, max_delay=60.0, timeout=600.0, restart=True, on_hung=None, on_discard=None):  # noqa: C901
         """True - задача принята; False - такая задача уже стоит в очереди или выполняется, либо очередь заполнена."""
         self.watchdog()
         name = name or key
@@ -152,11 +153,18 @@ class TaskPool:
                 return False
             full = len(self._queue) >= self.queue_max
             if not full:
-                t = _Task(key, name, fn, max_delay, timeout, restart, on_hung)
+                t = _Task(key, name, fn, max_delay, timeout, restart, on_hung, on_discard)
                 t.submitted = self.clock()
                 self._queue.append(t)
                 self._keys[key] = t
-                self._spawn_locked()
+                try:
+                    self._spawn_locked()
+                except BaseException:
+                    # No worker can dequeue while this condition is held.
+                    self._queue.remove(t)
+                    if self._keys.get(key) is t:
+                        del self._keys[key]
+                    raise
                 self._cv.notify()
                 return True
         self.report(f"Фоновые задачи ({self.name}): очередь заполнена ({self.queue_max}), задача «{name}» не принята",
@@ -168,7 +176,11 @@ class TaskPool:
         while need > 0 and self._threads - self._stuck < self.workers and self._threads < self.workers + self.spare:
             self._threads += 1
             need -= 1
-            threading.Thread(target=self._worker, daemon=True, name=f"Исполнитель: {self.name}").start()
+            try:
+                threading.Thread(target=self._worker, daemon=True, name=f"Исполнитель: {self.name}").start()
+            except BaseException:
+                self._threads -= 1
+                raise
 
     # --- поток ---
     def _worker(self):
@@ -303,7 +315,8 @@ class TaskPool:
         """Close admission and wake all workers before waiting on any pool."""
         with self._cv:
             self._closing = True
-            for t in list(self._queue) + list(self._parked):
+            discarded = list(self._queue) + list(self._parked)
+            for t in discarded:
                 t.cancel.set()
                 if self._keys.get(t.key) is t:
                     del self._keys[t.key]
@@ -314,6 +327,9 @@ class TaskPool:
                 for t in self._running:
                     t.cancel.set()  # cooperative only, never interrupt a Python thread
             self._cv.notify_all()
+        for t in discarded:
+            if t.on_discard is not None:
+                t.on_discard()
 
     def wait_closed(self, timeout=5.0):
         with self._cv:
@@ -452,6 +468,7 @@ class Service(QObject):
         self._incidents_lock = threading.Lock()            # пополняется из потоков исполнителей, читается в окне
         self._post_lock = threading.Lock()                 # обработка после проверки: выполняется / повторить
         self._post_busy = self._post_again = False
+        self._post_owner = None
         self._hung_alert_at, self._hung_missed = None, set()
         # откат на два выпуска (план 12.3): task_pools = 0 - каждой задаче свой поток, как раньше (лимиты и сторож
         # остаются); настройка читается при запуске программы
@@ -685,9 +702,18 @@ class Service(QObject):
             if self._flags.get(kind) is tok:
                 del self._flags[kind]
 
-    def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None):
+    def _submit(self, key, fn, name=None, kind=None, on_hung=None, timeout=None, admission_token=None, on_abandon=None):
         """Постановка задачи в свой исполнитель по TASK_LIMITS (kind - вид задачи, если ключ уникален: «cmd_<id>»)."""
+        # Ownership is captured at admission, never read from a newer task's flag.
+        on_discard = None
+        if lic.COMMERCIAL_BUILD:
+            if admission_token is not None:
+                on_discard = lambda: self._end(kind or key, admission_token)
+            elif on_abandon is not None:
+                on_discard = on_abandon
         if self._shutdown_started or self._quit_preflight or (lic.COMMERCIAL_BUILD and getattr(self, "_maintenance_paused", False)):
+            if on_discard is not None:
+                on_discard()
             return False
         pool, delay, limit, restart = TASK_LIMITS[kind or key]
         if lic.COMMERCIAL_BUILD and (kind or key) == "license":
@@ -698,16 +724,37 @@ class Service(QObject):
             path = self.db.path
 
             def fn():
-                guard = Database(path)
+                guard = None
+                started = False
                 try:
+                    if on_discard is not None and task_cancelled():
+                        return
+                    guard = Database(path)
                     with lic.paid_operation(guard):
+                        if on_discard is not None and task_cancelled():
+                            return
+                        started = True
                         return original_fn()
                 except lic.LicenseDenied:
                     self.status.emit("Мониторинг остановлен: нет активного сеанса.")
                 finally:
-                    guard.conn.close()
-        return self._pools[pool].submit(
-            key, fn, name=name, max_delay=delay, timeout=timeout, restart=restart, on_hung=on_hung)
+                    try:
+                        if guard is not None:
+                            guard.conn.close()
+                    finally:
+                        if not started and on_discard is not None:
+                            on_discard()
+        try:
+            kwargs = {"on_discard": on_discard} if on_discard is not None else {}
+            accepted = self._pools[pool].submit(
+                key, fn, name=name, max_delay=delay, timeout=timeout, restart=restart, on_hung=on_hung, **kwargs)
+        except BaseException:
+            if on_discard is not None:
+                on_discard()
+            raise
+        if not accepted and on_discard is not None:
+            on_discard()
+        return accepted
 
     def _task_report(self, text, kind=""):
         """Задержка, зависание, переполнение очереди: в журнал (bot.log и журнал действий) и в сводку."""
@@ -1126,9 +1173,13 @@ class Service(QObject):
         tok = self._begin("check")
         if tok is None:
             return False
-        from . import actionlog
-        actionlog.record(f"Проверка дел начата ({source}): дел {len(ids)}")
-        chain = setting(self.db, "auto_chain") == "1"
+        try:
+            from . import actionlog
+            actionlog.record(f"Проверка дел начата ({source}): дел {len(ids)}")
+            chain = setting(self.db, "auto_chain") == "1"
+        except BaseException:
+            self._end("check", tok)
+            raise
 
         def work():
             res = None
@@ -1149,11 +1200,11 @@ class Service(QObject):
                                       f"найденные изменения разосланы, остальные дела - при следующей проверке", "hung")
                 if source.startswith("по расписанию") and chain and not res.get("cancelled"):
                     try:
-                        botmod.auto_chain(res)
+                        botmod.auto_chain(res, cancel=current_cancel_event())
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка поиска вышестоящих инстанций: {ex}")
                     try:
-                        botmod.follow_materials(res)
+                        botmod.follow_materials(res, cancel=current_cancel_event())
                     except Exception as ex:  # noqa
                         botmod.log(f"Ошибка поиска карточек дел по принятым материалам: {ex}")
                 self.after_check(res)
@@ -1176,7 +1227,7 @@ class Service(QObject):
             self._alert_owner(text)
             self._hung_alert_at = datetime.now()     # повтор раз в HUNG_ALERT_EVERY, пока проверка не завершится
         limit = TASK_LIMITS["check"][2] + 30 * max(0, len(ids) - 200)     # большой реестр - больше времени
-        if not self._submit("check", work, "Проверка дел", on_hung=hung, timeout=limit):
+        if not self._submit("check", work, "Проверка дел", on_hung=hung, timeout=limit, admission_token=tok):
             self._end("check", tok)
             return False
         return True
@@ -1184,6 +1235,8 @@ class Service(QObject):
     def after_check(self, res):
         """Вызывается из фонового потока: уведомления в Telegram и Windows."""
         db = Database(db_path())
+        if lic.COMMERCIAL_BUILD and lic.is_blocked(db):
+            return
         if (res.get("source") or "").startswith("по расписанию"):
             # сайты судов чаще всего недоступны временно (ошибки 504, превышение времени ожидания): дела со сбоем
             # проверяются ещё раз через retry_minutes минут, не дожидаясь следующей плановой проверки
@@ -1195,9 +1248,9 @@ class Service(QObject):
                                and (c["state"] or "") != "Архив"]
             self._retry_at = datetime.now() + timedelta(minutes=minutes) if self._retry_ids else None
         token = db.get_setting("tg_token", "")
-        if token and res.get("changes"):
+        if token and res.get("changes") and (not lic.COMMERCIAL_BUILD or not lic.is_blocked(db)):
             try:
-                botmod.broadcast_changes(self.tg_api(db), db, res)
+                botmod.broadcast_changes(self.tg_api(db), db, res, cancel=current_cancel_event())
             except Exception as ex:  # noqa
                 botmod.log(f"Ошибка рассылки: {ex}")
         if blocks.block_enabled(db, "writs"):
@@ -1228,15 +1281,28 @@ class Service(QObject):
                 self._post_again = True
                 return True
             self._post_busy = True
-        if self._submit("post_check", self._post_check_task, "После проверки: папки, индекс, календарь"):
-            return True
-        with self._post_lock:
-            self._post_busy = False
+            tok = self._post_owner = object()
+        abandon = lambda: self._end_post(tok)
+        try:
+            if self._submit("post_check", lambda: self._post_check_task(tok),
+                            "После проверки: папки, индекс, календарь", on_abandon=abandon):
+                return True
+        except BaseException:
+            abandon()
+            raise
+        abandon()
         self._task_report("Обработка после проверки (папки, «Входящие», индекс, календарь) не поставлена в очередь; "
                           "будет выполнена после следующей проверки", "full")
         return False
 
-    def _post_check_task(self):
+    def _end_post(self, tok):
+        """Clear only the admission which owns the post-check state."""
+        with self._post_lock:
+            if self._post_owner is tok:
+                self._post_owner = None
+                self._post_busy = self._post_again = False
+
+    def _post_check_task(self, tok):
         try:
             while True:
                 try:
@@ -1245,13 +1311,15 @@ class Service(QObject):
                     import traceback
                     botmod.log("Обработка после проверки: " + traceback.format_exc())
                 with self._post_lock:
+                    if self._post_owner is not tok:
+                        return
                     if not self._post_again:
+                        self._post_owner = None
                         self._post_busy = False
                         return
                     self._post_again = False
         finally:
-            with self._post_lock:
-                self._post_busy = False
+            self._end_post(tok)
 
     def _post_check_blocks(self):
         """Обработка после проверки ещё идёт (и не зависла) - новая проверка дел ждёт, чтобы перенос папок и разбор
@@ -1637,7 +1705,7 @@ class Service(QObject):
                     token = db.get_setting("tg_token", "")
                     if token:
                         try:
-                            botmod.broadcast_changes(self.tg_api(db), db, res)
+                            botmod.broadcast_changes(self.tg_api(db), db, res, cancel=current_cancel_event())
                         except Exception as ex:  # noqa
                             botmod.log(f"Рассылка ГАС: {ex}")
                     if setting(db, "notify_windows") == "1":
@@ -1650,7 +1718,7 @@ class Service(QObject):
             finally:
                 self._end("gas", tok)
                 self.gas_done.emit()
-        if not self._submit("gas", work, "ГАС «Правосудие»"):
+        if not self._submit("gas", work, "ГАС «Правосудие»", admission_token=tok):
             self._end("gas", tok)
             return False
         return True
@@ -1743,7 +1811,7 @@ class Service(QObject):
             finally:
                 self._end("phonebook", tok)
                 self.phonebook_done.emit()
-        if not self._submit("phonebook", work, "Телефонный справочник"):
+        if not self._submit("phonebook", work, "Телефонный справочник", admission_token=tok):
             self._end("phonebook", tok)
             return False
         return True
@@ -1792,7 +1860,7 @@ class Service(QObject):
                     res = {"changes": [(f"№ {num}", "", text, moslk.MG.LK_DOCS, cid) for num, cid, text in changes]}
                     if db.get_setting("tg_token", ""):
                         try:
-                            botmod.broadcast_changes(self.tg_api(db), db, res)
+                            botmod.broadcast_changes(self.tg_api(db), db, res, cancel=current_cancel_event())
                         except Exception as ex:  # noqa
                             botmod.log(f"Рассылка (mos-gorsud.ru): {ex}")
                     if setting(db, "notify_windows") == "1":
@@ -1804,7 +1872,7 @@ class Service(QObject):
             finally:
                 self._end("mos", tok)
                 self.mos_done.emit()
-        if not self._submit("mos", work, "Личный кабинет mos-gorsud.ru"):
+        if not self._submit("mos", work, "Личный кабинет mos-gorsud.ru", admission_token=tok):
             self._end("mos", tok)
             return False
         return True
@@ -1826,7 +1894,7 @@ class Service(QObject):
                 self.sites_done.emit("", str(ex))
             finally:
                 self._end("sites", tok)
-        if not self._submit("sites", work, "Адреса сайтов судов"):
+        if not self._submit("sites", work, "Адреса сайтов судов", admission_token=tok):
             self._end("sites", tok)
             return False
         return True
@@ -1953,7 +2021,7 @@ class Service(QObject):
             finally:
                 self._end("sync", tok)
             self._sync_result.emit(res)
-        if not self._submit("sync", work, "Синхронизация"):
+        if not self._submit("sync", work, "Синхронизация", admission_token=tok):
             self._end("sync", tok)
             return False
         return True
@@ -2122,6 +2190,7 @@ class Service(QObject):
             self._flags.clear()
         with self._post_lock:
             self._post_busy = self._post_again = False
+            self._post_owner = None
         self._running_check = False
         return True
 
@@ -2175,6 +2244,7 @@ class Service(QObject):
             self._flags.clear()
         with self._post_lock:
             self._post_busy = self._post_again = False
+            self._post_owner = None
         return True
 
     def tick(self):

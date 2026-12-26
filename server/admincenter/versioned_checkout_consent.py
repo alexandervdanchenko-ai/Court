@@ -236,6 +236,7 @@ class SyntheticCheckoutConsent:
         try:
             install_schema(c)
             user,session=_owner(self.accounts,token);now=self.accounts.now()
+            self.accounts.st.require_trial_payment_available(user["firm_id"], _utc(now))
             current=current_effective_version(c,_iso(now))
             if current is None:raise ValueError("no effective tariff")
             # Idempotently return outstanding quote in this session/version,

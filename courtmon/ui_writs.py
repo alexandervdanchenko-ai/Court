@@ -1,7 +1,7 @@
 """Вкладка карточки дела «Исполнительные листы»: выданные листы (с сайта суда), запросы о выдаче, задержка."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import writs as WR
 
@@ -16,12 +16,27 @@ class WritDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Исполнительный лист" if row else "Запрос исполнительного листа")
         r = dict(row) if row else {}
-        f = QFormLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        f = QFormLayout(body)
+        f.setContentsMargins(0, 0, 0, 0)
+        f.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        f.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         self.kind = QComboBox()
         for k, v in WR.KINDS.items():
             self.kind.addItem(v, k)
+        self.kind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.kind.setMinimumContentsLength(8)
+        self.kind.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.kind.setCurrentIndex(max(0, self.kind.findData(r.get("kind") or "main")))
         self.way = QComboBox(); self.way.setEditable(True); self.way.addItems([""] + WR.WAYS)
+        self.way.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.way.setMinimumContentsLength(8)
+        self.way.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.way.setCurrentText(r.get("request_way") or "")
         self.e = {}
         f.addRow("Вид:", self.kind)
@@ -36,8 +51,8 @@ class WritDialog(QDialog):
                 f.addRow("Способ подачи:", self.way)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        f.addRow(bb)
-        self.resize(520, 0)
+        outer.addWidget(bb)
+        self.resize(520, 480)
 
     def values(self):
         v = {k: w.text().strip() for k, w in self.e.items()}
@@ -65,17 +80,36 @@ class WritsPanel(QWidget):
         b_del = QPushButton("Удалить"); b_del.setProperty("class", "danger"); b_del.clicked.connect(self.delete)
         b_upd = QPushButton("Обновить из сведений суда и обращений"); b_upd.clicked.connect(self.refresh_from_site)
         self.b_doc = QPushButton("Подготовить документ (ИИ)…"); self.b_doc.clicked.connect(self.document)
-        bl = QHBoxLayout()
+        from .ui_common import FlowLayout
+        self._actions = QWidget()
+        bl = FlowLayout(spacing=6)
+        self._actions.setLayout(bl)
+        self._actions.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         for b in (b_add, b_edit, b_del, b_upd, self.b_doc):
             bl.addWidget(b)
-        bl.addStretch()
         note = QLabel("Листы с сайта суда и заявления о выдаче, поданные через ГАС «Правосудие» и личный кабинет "
                       "mos-gorsud.ru, добавляются автоматически. Листы на взыскание государственной пошлины в бюджет "
                       "показываются отдельно и не считаются выдачей листа взыскателю.")
         note.setWordWrap(True)
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.state); lay.addWidget(self.table, 1); lay.addLayout(bl); lay.addWidget(note)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._panel_scroll = QScrollArea()
+        self._panel_scroll.setWidgetResizable(True)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.addWidget(self.state); lay.addWidget(self.table, 1)
+        lay.addWidget(self._actions); lay.addWidget(note)
+        self._panel_scroll.setWidget(body)
+        outer.addWidget(self._panel_scroll)
         self.load()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_actions"):
+            # Reserve every wrapped toolbar row; vertical scrolling handles
+            # cramped workareas instead of letting the rows obscure the note.
+            width = max(1, self.width() - 40)
+            self._actions.setMinimumHeight(self._actions.layout().heightForWidth(width))
 
     def load(self):
         c = self.db.case(self.case_id)

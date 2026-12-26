@@ -178,6 +178,7 @@ class DurableSettlement:
     def quote(self, token):
         with self._tx():
             a=self._owner(token); now=self.ac.now()
+            self.st.require_trial_payment_available(a["firm_id"], datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
             v=current_effective_version(self.c,_iso(now))
             if not v: raise ValueError("No current tariff")
             q=Quote("synthetic-q-"+uuid.uuid4().hex,a["id"],a["firm_id"],v["version"],
@@ -202,6 +203,7 @@ class DurableSettlement:
                                                      for k,v in q.display().items()):
                 raise ValueError("Quote echo mismatch")
             if row["order_id"]: return row["order_id"]
+            self.st.require_trial_payment_available(a["firm_id"], datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
             v=current_effective_version(self.c,_iso(now))
             if (now>=q.expires_at or not v or (v["version"],v["amount_minor"],v["policy_id"],v["effective_at"])!=
                     (q.version,q.amount_minor,q.policy_id,q.effective_at)):
@@ -248,6 +250,7 @@ class DurableSettlement:
             m,o,v=self._bound(token,oid)
             p=self.c.execute("SELECT * FROM durable_mock_create WHERE business_ref=?",(oid,)).fetchone()
             if p is None:
+                self.st.require_trial_payment_available(m["firm_id"], datetime.fromtimestamp(self.ac.now(), timezone.utc).replace(tzinfo=None))
                 if m["operation_id"] or o["provider_status"] is not None or self.ac.now()>=m["expires_at"]:
                     raise ValueError("Expired or missing prior provider operation")
                 if fault=="before-provider-create": raise RuntimeError("Fixture crash")

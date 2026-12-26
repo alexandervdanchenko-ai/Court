@@ -50,7 +50,9 @@ def test_missed_webhook_reconcile_and_refund_hold(env):
     payments[pid].update(status="succeeded",paid=True)
     assert c.post(path,headers=owner).get_json()["state"] == "credited"
     after = svc.st.firm(firm)["paid_until"]
-    assert datetime.fromisoformat(after) == datetime.fromisoformat(before)+timedelta(days=30)
+    [(received,)] = svc.db.execute("SELECT received_at FROM payments WHERE firm_id=?", (firm,)).fetchall()
+    assert datetime.fromisoformat(received) < datetime.fromisoformat(before)
+    assert datetime.fromisoformat(after) == datetime.fromisoformat(received) + timedelta(days=30)
     assert c.post(path,headers=owner).get_json()["state"] == "credited"
     assert svc.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 1
     d = _desktop(c)

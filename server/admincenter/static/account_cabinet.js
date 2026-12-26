@@ -48,6 +48,22 @@ function priorRenewalConsent(current) {
       typeof current.legacy_auto_renew_consent !== "boolean" || current.next_charge_at !== null) return null;
   return current.legacy_auto_renew_consent;
 }
+// The server owns the clock, the registration window and payment evidence.
+// Neither a local date nor a pending order can establish the effective period.
+function trialState(current) {
+  const end = current?.trial_until;
+  if (typeof end !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(end) ||
+      !Number.isFinite(Date.parse(end)) || current.trial_payment_allowed !== true) return "unavailable";
+  const state = current.trial_status;
+  const kind = current.subscription_kind;
+  if (state === "active" && current.trial_active === true && ["trial","inactive"].includes(kind)) return state;
+  if (state === "expired" && current.trial_active === false && kind === "inactive") return state;
+  if (state === "replaced" && current.trial_active === false && ["paid","inactive"].includes(kind)) return state;
+  return "unavailable";
+}
+const earlyTrialNote = "Оплата добровольна: после подтверждения платежа начинается оплаченный период 30 дней, оставшиеся бесплатные дни не прибавляются.";
+const unknownTrialNote = "Не удалось подтвердить состояние пробного периода. Обновите кабинет.";
 // Display/admission hint only: the API still owns quote/payment authority.
 function newManualCheckoutAvailable(current) {
   return current?.fixture_checkout_mode !== true && current?.new_checkout_available === true &&
@@ -63,7 +79,7 @@ function updateButtons() {
     profile?.synthetic_local_preview_available === true && !!pending.local_confirmation &&
       (pending.local_confirmation.kind === "synthetic-order" || pending.retry_available !== false) :
     profile?.synthetic_checkout_available === true;
-  get("pay").disabled = busy || !loaded || (fixture ? !fixtureCanOpen :
+  get("pay").disabled = busy || !loaded || trialState(profile) === "unavailable" || (fixture ? !fixtureCanOpen :
     pending?.retry_available === false || !!pending?.save_payment_method || priorRenewalConsent(profile) !== false || (!newManualCheckoutAvailable(profile) && !pending));
   get("reconcile").disabled = busy || !loaded || !pending ||
     (fixture ? pending.local_confirmation?.kind !== "synthetic-order" : pending.retry_available === false);
@@ -172,7 +188,6 @@ if (!csrf) {
     get("pay").textContent = pending?.retry_available === false ? "Тестовый заказ" : pending ? "Продолжить прежнюю оплату" :
       !newManualCheckoutAvailable(current) ? "Новая оплата недоступна" : "Перейти к оплате";
     if (current.fixture_checkout_mode === true) {
-      get("trial").textContent = "7 дней бесплатно, без карты и автосписаний. До: " + date(current.trial_until);
       get("pay").textContent = pending ? "Просмотреть прежний заказ" :
         current.synthetic_checkout_available === true ? "Создать тестовый заказ" : "Тестовый заказ недоступен";
       if (pending?.local_confirmation) {
@@ -194,6 +209,28 @@ if (!csrf) {
         "Не удалось подтвердить состояние прежнего согласия. Проверьте кабинет или обратитесь в поддержку.";
       get("pay").textContent = "Продление пока недоступно";
     }
+    const trial = trialState(current);
+    // Display the historical end as an explicit UTC value supplied by /me.
+    // The local clock is never consulted and trial is not an entitlement claim.
+    if (trial === "active") {
+      get("trial").textContent = "7 дней бесплатно после регистрации, без карты и автосписаний. До: " + current.trial_until + " (UTC)";
+      if (current.fixture_checkout_mode === true)
+        get("payment-note").textContent += " Правило продукта: " + earlyTrialNote;
+      else {
+        get("payment-note").textContent += " " + earlyTrialNote;
+        if (current.active === true && current.subscription_kind === "trial")
+          get("status").textContent = "Бесплатный период";
+      }
+    } else if (trial === "expired") {
+      get("trial").textContent = "Бесплатный период завершён: " + current.trial_until + " (UTC)";
+      if (current.subscription_kind === "inactive")
+        get("payment-note").textContent += " После окончания бесплатного периода доступ к мониторингу приостанавливается; оплата в кабинете остаётся доступной при подтверждённых условиях.";
+    } else if (trial === "replaced") {
+      get("trial").textContent = "Бесплатный период завершён при переходе на оплаченный доступ.";
+    } else {
+      get("trial").textContent = unknownTrialNote;
+      get("payment-note").textContent += " " + unknownTrialNote;
+    }
     loaded = true;
     updateButtons();
   }
@@ -207,6 +244,7 @@ if (!csrf) {
   }
   get("pay").addEventListener("click", () => task(async () => {
     await refresh();
+    if (trialState(profile) === "unavailable") throw new Error(unknownTrialNote);
     if (profile.fixture_checkout_mode === true) {
       if (pending) {
         if (profile.synthetic_local_preview_available !== true || !pending.local_confirmation ||
@@ -234,7 +272,7 @@ if (!csrf) {
       }
       if (!window.confirm("Создать только тестовый заказ? " + asMoney(q.amount_minor) + " ₽ / " +
           q.period_days + " дней, версия " + q.version + ", действует с " + q.effective_at + " (UTC)" +
-          ". Реальной оплаты не будет.")) { notify("Тестовый заказ не создан."); return; }
+          ". Реальной оплаты не будет." + (trialState(profile) === "active" ? " Правило продукта: " + earlyTrialNote : ""))) { notify("Тестовый заказ не создан."); return; }
       if (!syntheticCandidate || syntheticCandidate.quote_id !== q.quote_id)
         syntheticCandidate = {quote_id:q.quote_id,order_id:crypto.randomUUID()};
       const ack = {quote_id:q.quote_id,version:q.version,amount_minor:q.amount_minor,currency:q.currency,
@@ -260,6 +298,12 @@ if (!csrf) {
       throw new Error("Новая оплата пока недоступна.");
     if (priorRenewalConsent(profile) !== false || pending?.save_payment_method)
       throw new Error("Сначала проверьте прежний заказ или отключите прежнее согласие.");
+    // An early purchase is optional, not part of registration or renewal.
+    // State is reloaded just before the user action; the server remains the
+    // settlement authority. Historical orders retain their UUID and price.
+    if (trialState(profile) === "active" && !window.confirm(earlyTrialNote + " Продолжить вручную через СБП?")) {
+      notify("Оплата не начата."); return;
+    }
     const order = pending || candidate || {
       order_id:crypto.randomUUID(), save_payment_method:false
     };

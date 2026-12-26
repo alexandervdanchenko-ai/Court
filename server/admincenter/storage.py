@@ -541,6 +541,53 @@ class Storage:
             return False
         return self.conn.execute("SELECT 1 FROM personal_accounts WHERE firm_id=?", (firm_id,)).fetchone() is not None
 
+    def _trial_end(self, firm_id):
+        """Registration timestamp + exactly seven elapsed UTC days."""
+        try:
+            row = self.conn.execute(
+                "SELECT created_at,trial_until FROM personal_accounts WHERE firm_id=?",
+                (firm_id,)).fetchone()
+            if row is None:
+                return None
+            start, end = row
+            if (type(start) is not int or type(end) is not int or start < 0
+                    or end != start + 7 * 86400):
+                return None
+            return datetime.fromtimestamp(end, timezone.utc).replace(tzinfo=None)
+        except (sqlite3.Error, ValueError, OverflowError, OSError):
+            return None
+
+    def _has_paid_ledger(self, firm_id):
+        return self.conn.execute(
+            "SELECT 1 FROM payments WHERE firm_id=? LIMIT 1", (firm_id,)).fetchone() is not None
+
+    def personal_entitlement(self, firm_id, now):
+        """Separate historic trial from actual access; now is trusted UTC."""
+        firm = self.firm(firm_id)
+        trial = self._trial_end(firm_id)
+        paid = self._has_paid_ledger(firm_id)
+        end = self._parse(firm["paid_until"]) if firm else None
+        if paid:
+            trial_status = "replaced"
+        elif trial is None or now < trial - timedelta(days=7):
+            trial_status = "unavailable"
+            end = None
+        else:
+            trial_status = "active" if now < trial else "expired"
+            end = min(end, trial) if end else None
+        kind = "unavailable" if trial_status == "unavailable" else "inactive"
+        if (firm and firm["status"] == "active" and end and end > now
+                and not self.payment_review_pending(firm_id)):
+            kind = "paid" if paid else "trial"
+        return {"trial_status": trial_status, "subscription_kind": kind,
+                "trial_until": trial, "effective_until": end,
+                "active": kind in ("trial", "paid"),
+                "trial_payment_allowed": trial_status != "unavailable"}
+
+    def require_trial_payment_available(self, firm_id, now):
+        if not self.personal_entitlement(firm_id, now)["trial_payment_allowed"]:
+            raise ValueError("Регистрационный срок бесплатного периода не подтверждён.")
+
     def issue_key(self, firm_id, length=60):
         if self.is_personal_firm(firm_id):
             raise ValueError("Личная подписка использует вход по электронной почте, не ключ активации.")
@@ -694,6 +741,12 @@ class Storage:
             raise ValueError("Подписка не найдена.")
         moment = _utcnow()
         current_end = self._parse(firm["paid_until"])
+        if self.is_personal_firm(firm_id) and not self._has_paid_ledger(firm_id):
+            trial = self._trial_end(firm_id)
+            if trial is None or moment < trial - timedelta(days=7):
+                raise ValueError("Регистрационный срок бесплатного периода не подтверждён.")
+            # First verified payment replaces trial. Duplicate returned above.
+            current_end = moment
         new_until = _iso(max(moment, current_end or moment) + timedelta(days=period_days))
         self.conn.execute("UPDATE firms SET paid_until = ? WHERE id = ?", (new_until, firm_id))
         self.conn.execute(
@@ -742,6 +795,8 @@ class Storage:
             moment = now or _utcnow()
             from .versioned_tariff import verify_existing_selection, bind_new_selection
             previous = self.payment_order(order_id)
+            if not previous and (personal_limit or self.is_personal_firm(firm_id)):
+                self.require_trial_payment_available(firm_id, moment)
             if self.is_personal_firm(firm_id) and (mode != "manual" or bool(save_method) or str(method_fingerprint) != ""):
                 # Reject creation/re-dispatch of a historical automatic or
                 # saved-method order; its status/refund/history remain readable.

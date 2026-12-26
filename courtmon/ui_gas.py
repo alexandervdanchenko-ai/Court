@@ -357,6 +357,45 @@ class _Item(QTableWidgetItem):
         return str(self.key) < str(other.key)
 
 
+def _compact_form_combo(combo):
+    from PySide6.QtWidgets import QSizePolicy
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(8)
+    combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    combo.currentTextChanged.connect(combo.setToolTip)
+    combo.setToolTip(combo.currentText())
+
+
+def _compact_check(form, check, title):
+    full = check.text()
+    check.setText(title)
+    check.setAccessibleName(full)
+    check.setToolTip(full)
+    form.addRow(check)
+    detail = QLabel(full)
+    detail.setWordWrap(True)
+    detail.setBuddy(check)
+    form.addRow(detail)
+
+
+def _scroll_dialog_body(form, *before_after):
+    from PySide6.QtWidgets import QScrollArea
+    body = QWidget()
+    layout = QVBoxLayout(body)
+    layout.setContentsMargins(0, 0, 0, 0)
+    for item in before_after:
+        if item is form:
+            layout.addLayout(form)
+        else:
+            layout.addWidget(item)
+    scroller = QScrollArea()
+    scroller.setFrameShape(QScrollArea.NoFrame)
+    scroller.setWidgetResizable(True)
+    scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroller.setWidget(body)
+    return scroller
+
+
 class LetterDialog(QDialog):
     """Обращение гражданина (59-ФЗ): программа заполняет форму на сайте, отправляете вы."""
 
@@ -386,19 +425,23 @@ class LetterDialog(QDialog):
         fb.addWidget(b1); fb.addWidget(b2); fb.addStretch()
         self.r_email = QRadioButton("по электронной почте"); self.r_post = QRadioButton("в письменной форме по почте")
         self.r_email.setChecked(True)
-        rb = QHBoxLayout(); rb.addWidget(self.r_email); rb.addWidget(self.r_post); rb.addStretch()
+        rb = QVBoxLayout(); rb.addWidget(self.r_email); rb.addWidget(self.r_post)
         self.count = QLabel(""); self.text.textChanged.connect(self._count)
         from PySide6.QtWidgets import QCheckBox
         self.addr_actual = QCheckBox("Почтовый адрес в форме — фактический (из профиля Госуслуг), а не адрес регистрации")
         self.addr_actual.setChecked(self.db.get_setting("letter_address", "addressActual") == "addressActual")
         self.auto_send = QCheckBox("Отправить обращение после заполнения (программа спросит подтверждение)")
         self.auto_send.setChecked(self.db.get_setting("letter_auto_send", "1") == "1")
+        for combo in (self.court, self.region):
+            _compact_form_combo(combo)
         f = QFormLayout()
+        f.setRowWrapPolicy(QFormLayout.WrapAllRows)
         f.addRow("Суд (получатель):", self.court); f.addRow("Регион на сайте:", self.region)
         f.addRow("Тема:", self.subject); f.addRow("Содержание:", self.text); f.addRow("", lt)
         f.addRow("", self.count)
         f.addRow("Файлы:", self.files); f.addRow("", fb); f.addRow("Ответ направить:", rb)
-        f.addRow("", self.addr_actual); f.addRow("", self.auto_send)
+        _compact_check(f, self.addr_actual, "Фактический адрес")
+        _compact_check(f, self.auto_send, "Отправить после заполнения")
         note = QLabel("Фамилия, имя, отчество, адрес, телефон и электронная почта подставляются сайтом из вашей учётной записи "
                       "(ЕСИА). Программа заполнит форму в окне ГАС «Правосудие»; проверьте её и нажмите «Отправить» сами.")
         note.setWordWrap(True); from . import theme as _t; note.setStyleSheet(f"color:{_t.tint('#555')}")
@@ -407,7 +450,7 @@ class LetterDialog(QDialog):
         self.go = bb.addButton("Заполнить форму на сайте", QDialogButtonBox.AcceptRole)
         bb.addButton("Закрыть", QDialogButtonBox.RejectRole)
         bb.accepted.connect(self.fill); bb.rejected.connect(self.reject)
-        lay = QVBoxLayout(self); lay.addLayout(f); lay.addWidget(note); lay.addWidget(self.result); lay.addWidget(bb)
+        lay = QVBoxLayout(self); lay.addWidget(_scroll_dialog_body(f, f, note, self.result), 1); lay.addWidget(bb)
         self.resize(760, 720)
 
     def _confirm_send(self, data, todo):

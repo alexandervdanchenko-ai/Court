@@ -31,9 +31,9 @@ class TrialModel(unittest.TestCase):
   self.f=self.st._create_firm_locked("fixture",seats=1,days=7,period_days=30,price="2000.00",now=start)
   # The real account creation sets both values to exactly this UTC second.
   # This is a minimal local fixture projection; no account or login code runs.
-  self.st.conn.execute("CREATE TABLE personal_accounts(firm_id INTEGER PRIMARY KEY,trial_until INTEGER NOT NULL)")
+  self.st.conn.execute("CREATE TABLE personal_accounts(firm_id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,trial_until INTEGER NOT NULL)")
   self.trial_epoch=int(trial.replace(tzinfo=datetime.timezone.utc).timestamp())
-  self.st.conn.execute("INSERT INTO personal_accounts VALUES(?,?)",(self.f,self.trial_epoch))
+  self.st.conn.execute("INSERT INTO personal_accounts VALUES(?,?,?)",(self.f,self.trial_epoch-7*86400,self.trial_epoch))
   self.st.conn.commit()
   self.assertEqual(self.st.firm(self.f)["paid_until"],fmt(trial))
  def credit(self,when,external="fixture-payment",firm=None):
@@ -43,11 +43,27 @@ class TrialModel(unittest.TestCase):
   actual_trial=self.st.conn.execute("SELECT trial_until FROM personal_accounts WHERE firm_id=?",(self.f,)).fetchone()[0]
   self.assertEqual(actual_trial,self.trial_epoch)
   return self.st.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0]
- def test_early_payment_adds_after_free_trial(self):
+ def test_early_payment_replaces_remaining_free_trial(self):
   actual=self.credit(start+delta(days=2))
-  self.assertEqual(actual,fmt(trial+delta(days=30)))
+  self.assertEqual(actual,fmt(start+delta(days=32)))
   self.assertEqual(self.st.firm(self.f)["paid_until"],actual)
   self.assertEqual(self.ledger(),1)
+ def test_entitlement_boundary_and_replacement(self):
+  before=self.st.personal_entitlement(self.f,trial-delta(seconds=1))
+  self.assertEqual((before["trial_status"],before["subscription_kind"]),("active","trial"))
+  self.assertTrue(before["trial_payment_allowed"])
+  at_end=self.st.personal_entitlement(self.f,trial)
+  self.assertEqual((at_end["trial_status"],at_end["subscription_kind"]),("expired","inactive"))
+  self.credit(start+delta(days=2))
+  paid=self.st.personal_entitlement(self.f,start+delta(days=2))
+  self.assertEqual((paid["trial_status"],paid["subscription_kind"]),("replaced","paid"))
+  self.assertEqual(paid["effective_until"],start+delta(days=32))
+  self.assertEqual(self.st.personal_entitlement(self.f,start+delta(days=32))["subscription_kind"],"inactive")
+ def test_unavailable_state_does_not_create_payment_or_entitlement(self):
+  self.st.conn.execute("UPDATE personal_accounts SET trial_until=trial_until-1");self.st.conn.commit()
+  self.assertEqual(self.st.personal_entitlement(self.f,start)["subscription_kind"],"unavailable")
+  with self.assertRaises(ValueError):self.credit(start+delta(days=1))
+  self.assertEqual(self.st.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0],0)
  def test_exact_trial_end_and_thirty_day_boundary(self):
   self.assertEqual(self.credit(trial),fmt(D(2027,3,3,12,34,56)))
   self.assertEqual((self.st._parse(self.st.firm(self.f)["paid_until"])-trial).total_seconds(),30*86400)
@@ -57,7 +73,7 @@ class TrialModel(unittest.TestCase):
  def test_active_paid_renewal_and_prior_retry(self):
   first=self.credit(start+delta(days=2),"fixture-first")
   later=self.credit(trial+delta(days=20),"fixture-second")
-  self.assertEqual(later,fmt(trial+delta(days=60)))
+  self.assertEqual(later,fmt(start+delta(days=62)))
   self.assertEqual(self.credit(trial+delta(days=22),"fixture-first"),first)
   self.assertEqual(self.st.firm(self.f)["paid_until"],later)
   self.assertEqual(self.ledger(),2)
@@ -78,7 +94,7 @@ class TrialModel(unittest.TestCase):
    self.st._record_payment_locked(self.f,"fixture-only","fixture-rollback","2000.00",30)
   self.st.conn.rollback()
   self.assertEqual(self.st.firm(self.f)["paid_until"],fmt(trial));self.assertEqual(self.ledger(),0)
-  self.assertEqual(self.credit(start+delta(days=2),"fixture-rollback"),fmt(trial+delta(days=30)))
+  self.assertEqual(self.credit(start+delta(days=2),"fixture-rollback"),fmt(start+delta(days=32)))
 
 if __name__ == "__main__":
     unittest.main()
