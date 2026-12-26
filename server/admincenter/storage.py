@@ -734,6 +734,8 @@ class Storage:
 
     # ---- оплаты ----
     def _record_payment_locked(self, firm_id, provider, ext_id, amount, period_days):
+        if str(provider or "").strip().lower() == "tochka":
+            raise ValueError("Для Точки необходим подтверждённый локальный заказ.")
         dup = self.conn.execute("SELECT firm_id, new_paid_until FROM payments WHERE provider = ? AND ext_id = ?",
                                 (provider, ext_id)).fetchone()
         if dup:
@@ -762,6 +764,8 @@ class Storage:
     def record_payment(self, firm_id, provider, ext_id, amount, period_days):
         """Legacy-учёт оплаты одной транзакцией. Для ЮKassa используется заказ."""
         provider, ext_id = str(provider or "").strip(), str(ext_id or "").strip()
+        if provider.lower() == "tochka":
+            raise ValueError("Для Точки необходим подтверждённый локальный заказ.")
         if not provider or not ext_id:
             raise ValueError("Не указан платёжный провайдер или идентификатор платежа.")
         period_days = int(period_days)
