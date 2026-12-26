@@ -1,5 +1,5 @@
 {
-  "status": "private source-only review: genuine Windows and personal Android demo captures unchanged; prior Chrome visual/navigation acceptance applies to e0e8635 only; source contract checked, visual recheck pending",
+  "status": "private source-only license/trial copy review; prior d44b94c5 visual checks apply to unchanged CSS/assets only; visual recheck of updated text pending, legal offer and publication not approved",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,9 +8,9 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 22497,
-      "sha256": "a0adeae3d7d45bd00263061b931833194c720dce52cce97703d0f705b7faeddb",
-      "git_blob": "f39da2e78ee7d3c21c6f4663e4bac703a689ecf9"
+      "bytes": 23083,
+      "sha256": "43c56c2c6331fa881f31321040608992212f61686ebbe691544287b23b498271",
+      "git_blob": "22b801a13337e55c3431ebaecf7e29518bd5ddc0"
     },
     "styles.css": {
       "bytes": 15372,
