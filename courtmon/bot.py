@@ -1443,11 +1443,12 @@ def auto_chain(res, max_cases=40, cancel=None):
                                    url, new_id))
             if monitoring_stopped(db, cancel):
                 return res
+            current = db.case(new_id)
             try:
-                for ch in monitor.check_case(session, db, db.case(new_id)):
+                for ch in monitor.check_case(session, db, current):
                     pass
             except getattr(monitor, "MonitoringInterrupted", ()) as ex:
-                _saved_before_fail(res, ex, label, c, new_id)
+                _saved_before_fail(res, ex, label, current, new_id)
                 return res
             except (sudrf.SudrfError, monitor.NeedsCaptcha) as ex:
                 current = db.case(new_id)

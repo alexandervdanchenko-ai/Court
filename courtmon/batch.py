@@ -155,15 +155,32 @@ def _add_one(db, session, it, url, defaults, check=None):
         current = db.case(cid)
         if check:
             check()
-        # A document download can start a new network request within apply_card.
-        # Keep calendar/events local. Leave remote acts to a fresh check.
-        if check and getattr(card, "acts", None):
-            monitor.apply_card(db, current, card, session, download_acts=False)
-            return (url, "добавлено; акты можно загрузить при следующей проверке",
-                    court["name"] if court else "", card.number, cid)
-        monitor.apply_card(db, current, card, session)
-    except (_BatchStopped, LIC.LicenseDenied):
-        return (url, "добавлено; обработка остановлена до загрузки подробностей",
+            # Reuse apply_card's transaction and journal checkpoints without
+            # dropping an existing monitor guard or leaking into the next row.
+            previous = sudrf.monitor_guard.get()
+
+            def guard():
+                if previous is not None:
+                    previous()
+                try:
+                    check()
+                except (_BatchStopped, LIC.LicenseDenied) as ex:
+                    raise monitor.MonitoringInterrupted() from ex
+
+            # Leave remote acts to a fresh check.
+            defer = bool(getattr(card, "acts", None))
+            token = sudrf.monitor_guard.set(guard)
+            try:
+                monitor.apply_card(db, current, card, session, download_acts=not defer)
+            finally:
+                sudrf.monitor_guard.reset(token)
+            if defer:
+                return (url, "добавлено; акты можно загрузить при следующей проверке",
+                        court["name"] if court else "", card.number, cid)
+        else:
+            monitor.apply_card(db, current, card, session)
+    except (_BatchStopped, LIC.LicenseDenied, monitor.MonitoringInterrupted):
+        return (url, "добавлено; дальнейшая обработка остановлена",
                 court["name"] if court else "", card.number, cid)
     except Exception as ex:  # noqa
         return (url, f"добавлено, но сведения загружены не полностью: {ex}", court["name"] if court else "", card.number, cid)

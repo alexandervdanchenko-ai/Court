@@ -128,6 +128,56 @@ class GenericBatch(unittest.TestCase):
         for close in session_closes:
             close.assert_called_once()
 
+    def test_stop_after_detail_writer_wait_keeps_only_case(self):
+        begin = monitor._begin_write
+        def stop_after_lock(db):
+            own = begin(db)
+            self.stop.set()
+            return own
+        self.replace(monitor, "_begin_write", stop_after_lock)
+        result = self.add()
+        self.assertTrue(self.stop.is_set())
+        self.assertEqual(result[4], self.db.cases()[0]["id"])
+        self.assertFalse(self.db.case(result[4])["site_snapshot"])
+        self.assertFalse(self.db.case(result[4])["last_checked"])
+        self.assertIn("остановлена", result[1])
+
+    def test_expiry_before_event_commit_rolls_back_events(self):
+        def parse(html, url):
+            card = self.parse(html, url)
+            card.events.append(sudrf.Event("Регистрация", "01.01.2027"))
+            return card
+        self.replace(sudrf, "parse_card", parse)
+        add = Database.add_event
+        def expire_after_insert(db, cid, event):
+            added = add(db, cid, event)
+            self.expire(None)
+            return added
+        self.replace(Database, "add_event", expire_after_insert)
+        result = self.add()
+        self.assertIsNotNone(result[4])
+        self.assertEqual(self.db.events_count(result[4]), 0)
+        self.assertFalse(self.db.case(result[4])["last_checked"])
+        self.assertIn("остановлена", result[1])
+
+    def test_stop_after_commit_keeps_event_without_success_status(self):
+        def parse(html, url):
+            card = self.parse(html, url)
+            card.events.append(sudrf.Event("Регистрация", "01.01.2027"))
+            return card
+        self.replace(sudrf, "parse_card", parse)
+        commit = Database.commit
+        def stop_after_commit(db):
+            commit(db)
+            if db.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]:
+                self.stop.set()
+        self.replace(Database, "commit", stop_after_commit)
+        result = self.add()
+        self.assertTrue(self.stop.is_set())
+        self.assertEqual(self.db.events_count(result[4]), 1)
+        self.assertFalse(self.db.case(result[4])["last_checked"])
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM changes").fetchone()[0], 1)
+
     def test_expired_read_cannot_create_case_or_court(self):
         self.after = self.expire
         result = self.add()
