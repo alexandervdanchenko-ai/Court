@@ -3,7 +3,8 @@
 CourtMonitor approved concept 02 palette with existing compact control rhythm; never changes global theme.
 Only layout/rendering. The existing licence authority supplies every state.
 """
-from PySide6.QtCore import Qt
+from dataclasses import replace
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFormLayout, QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .ui_common import FlowLayout
@@ -174,6 +175,10 @@ class CabinetOverview(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = ""
+        self._current_snapshot = None
+        self._phase_timer = QTimer(self)
+        self._phase_timer.setSingleShot(True)
+        self._phase_timer.timeout.connect(self._expire_phase)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         card, body = section("Подписка и доступ")
@@ -193,7 +198,7 @@ class CabinetOverview(QWidget):
             ("lease", "Офлайн до"),
             ("term", "Тариф"),
             ("price", "Цена продления"),
-            ("trial", "Пробный период"),
+            ("trial", "Период доступа"),
         ):
             value = label()
             value.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -206,7 +211,20 @@ class CabinetOverview(QWidget):
         body.addWidget(label("Сроки по подписанному разрешению. Обновляются проверкой лицензии.", hint=True))
         outer.addWidget(card)
 
+    def hideEvent(self, event):
+        self._phase_timer.stop()
+        self._expire_phase()
+        super().hideEvent(event)
+
+    def _expire_phase(self):
+        if self._current_snapshot is not None:
+            self.set_snapshot(replace(self._current_snapshot, phase="Уточнить в веб-кабинете", phase_ttl_ms=0))
+
     def set_snapshot(self, snapshot):
+        self._current_snapshot = snapshot
+        self._phase_timer.stop()
+        if snapshot.phase_ttl_ms > 0:
+            self._phase_timer.start(snapshot.phase_ttl_ms)
         self._text = snapshot.text()
         self.setAccessibleDescription(self._text)
         self.state.setText(snapshot.state)
@@ -220,7 +238,7 @@ class CabinetOverview(QWidget):
             "lease": snapshot.lease or "Нет подтверждённых данных",
             "term": "30 дней / безлимит дел",
             "price": "В веб-кабинете",
-            "trial": "Уточнить в веб-кабинете",
+            "trial": snapshot.phase,
         }.items():
             self.facts[key].setText(value)
 

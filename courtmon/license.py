@@ -547,6 +547,12 @@ def _apply_desktop_state(db, response, expected_token):
     except BaseException:
         db.conn.rollback()
         raise
+    try:
+        from .desktop_entitlement_display import remember
+        remember(expected_token, install_id(db), state, response.get("display_entitlement"),
+                 payload if state == "active" else None, _utcnow())
+    except Exception:
+        pass  # Display metadata does not alter signed permission or return status.
     if not is_blocked(db):
         return True, "Доступ активен по подписанному разрешению."
     return False, block_details(db)["reason_text"] or "Сервер не подтвердил разрешение."
@@ -777,6 +783,11 @@ def _desktop_refresh_unlocked(db):
     if db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out", "logout_pending"):
         return False, block_details(db)["reason_text"]
     try:
+        from .desktop_entitlement_display import discard
+        discard(token, install_id(db))
+    except Exception:
+        pass  # Display only; online check and signed gate unchanged.
+    try:
         status, response = _account_post(db, "/api/account/desktop/lease",
                                          {"install_id": install_id(db)}, token=token)
     except Exception:
@@ -803,6 +814,11 @@ def desktop_payment_check(db):
         token = _secure_account_token(db)
         if not token or db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out", "logout_pending"):
             return _desktop_refresh_unlocked(db)
+        try:
+            from .desktop_entitlement_display import discard
+            discard(token, install_id(db))
+        except Exception:
+            pass  # Display only; online check and signed gate unchanged.
         try:
             status, response = _account_post(db, "/api/account/desktop/payment-check",
                                              {"install_id": install_id(db)}, token=token)
