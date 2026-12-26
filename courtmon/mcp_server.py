@@ -22,6 +22,9 @@ from .hearing_slots import projected_next_hearing, projected_event_clock, parse_
 
 SERVER_NAME = "court-monitor"
 PROTOCOL = "2025-06-18"
+# The stdio tools-only subset also supports these prior wire versions.
+# Never reflect an unimplemented/newer client version as if negotiated.
+SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", PROTOCOL)
 MAX_TEXT = 60000
 
 INSTRUCTIONS = (
@@ -1676,8 +1679,10 @@ def handle(msg, db_factory=_db, srv=None):
     try:
         if method == "initialize":
             from . import __version__
+            requested = params.get("protocolVersion")
+            negotiated = requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOLS else PROTOCOL
             return {"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": params.get("protocolVersion") or PROTOCOL,
+                "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": srv.name, "title": srv.title, "version": __version__},
                 "instructions": ("Коммерческий MCP: только разрешённое пользователем чтение. "
