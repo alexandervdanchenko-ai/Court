@@ -157,7 +157,7 @@ def walk_files(folder: Path, include_inbox=True):
             continue
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
-            if not SKIP_NAMES.match(f):
+            if not SKIP_NAMES.match(f) and not _is_kad_receipt_name(f):
                 yield Path(cur) / f
 
 
@@ -297,23 +297,177 @@ def _write_proposals(service: Path, folder: Path, stay):
     return p
 
 
+
+# Technical receipts must travel with their original PDF, never as documents.
+def _is_kad_receipt_name(name):
+    return bool(re.fullmatch(r"(?:.+\.pdf\.kad-receipt\.json|\..+\.pdf\.cm-kad\.json)",name,re.I))
+
+
+def _receipt_names(path):
+    path=Path(path)
+    return (path.with_name(path.name+".kad-receipt.json"),path.with_name("."+path.name+".cm-kad.json"))
+
+
+def _lexists(path):
+    return os.path.lexists(path)
+
+
+def _ordinary(path, directory=False):
+    import stat
+    st=Path(path).lstat()
+    return (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)) and not (
+        getattr(st,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400))
+
+
+def _safe_pair_location(folder,path,*,directory=False):
+    # Check every existing component below the case folder before mutation.
+    folder=Path(os.path.abspath(folder)); path=Path(os.path.abspath(path))
+    try: rel=path.relative_to(folder)
+    except ValueError: raise OSError("KAD receipt path is outside case folder") from None
+    if not _ordinary(folder,True): raise OSError("Unsafe case folder")
+    current=folder
+    for part in (rel.parts if directory else rel.parts[:-1]):
+        current=current/part
+        if _lexists(current) and not _ordinary(current,True): raise OSError("Unsafe KAD receipt directory")
+    if not directory and _lexists(path) and not _ordinary(path): raise OSError("Unsafe KAD receipt file")
+
+
+def _read_receipt_bytes(path):
+    # Bounded exact bytes, refuse links/reparse objects and changes during the read.
+    before=Path(path).lstat()
+    if not _ordinary(path) or not 0<before.st_size<=4096: raise OSError("Invalid KAD receipt file")
+    with Path(path).open("rb") as f:
+        opened=os.fstat(f.fileno()); data=f.read(4097); after=os.fstat(f.fileno())
+    final=Path(path).lstat()
+    key=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+    if key(before)!=key(opened) or key(opened)!=key(after) or key(after)!=key(final) or not _ordinary(path) or len(data)!=before.st_size:
+        raise OSError("KAD receipt changed during read")
+    return data
+
+
+def _receipt_json(raw):
+    def unique(pairs):
+        result={}
+        for k,v in pairs:
+            if k in result: raise ValueError("Duplicate receipt field")
+            result[k]=v
+        return result
+    value=json.loads(raw.decode("utf-8"),object_pairs_hook=unique)
+    if not isinstance(value,dict): raise ValueError("Invalid KAD receipt record")
+    return value
+
+
+def _pair_destination(path):
+    path=Path(path)
+    match=re.fullmatch(r"(.*) \(([2-9]|[1-9]\d)\)",path.stem)
+    stem,start=(match.group(1),int(match.group(2))) if match else (path.stem,1)
+    for i in range(start,100):
+        target=path.with_name(stem+(f" ({i})" if i>1 else "")+path.suffix)
+        if not any(_lexists(p) for p in (target,*_receipt_names(target))): return target
+    raise OSError("No free PDF and receipt destination")
+
+
+def _exclusive_move(src,dst):
+    # Same-volume only. No overwrite; a cross-volume pair must stay in place.
+    if os.name=="nt": os.rename(src,dst)
+    else:
+        os.link(src,dst)
+        try: os.unlink(src)
+        except OSError:
+            os.unlink(dst)
+            raise
+
+
+def _move_receipted(folder,src,dst,db):
+    src=Path(src); dst=Path(dst)
+    _safe_pair_location(folder,src); _safe_pair_location(folder,dst.parent,directory=True)
+    receipts=[p for p in _receipt_names(src) if _lexists(p)]
+    if len(receipts)!=1 or receipts[0]!=_receipt_for(src): raise OSError("Foreign or ambiguous KAD receipt")
+    receipt=receipts[0]; _safe_pair_location(folder,receipt)
+    original=_validate_receipt(src,receipt)
+    dst.parent.mkdir(parents=True,exist_ok=True)
+    _safe_pair_location(folder,dst.parent,directory=True)
+    target=_pair_destination(dst); target_receipt=_receipt_for(target)
+    _safe_pair_location(folder,target); _safe_pair_location(folder,target_receipt)
+    # Validate the chosen filename without altering the receipt record.
+    _check_receipt_name(target,_receipt_json(original))
+    if db is not None and db.conn.in_transaction: raise OSError("Pending DB transaction; KAD pair left unchanged")
+    moved=[]; updated=0
+    try:
+        if db is not None: db.conn.execute("BEGIN")
+        _exclusive_move(src,target); moved.append((src,target))
+        _exclusive_move(receipt,target_receipt); moved.append((receipt,target_receipt))
+        if any(_lexists(p) for p in _receipt_names(target) if p!=target_receipt):
+            raise OSError("Foreign receipt appeared at destination")
+        if _validate_receipt(target,target_receipt)!=original: raise OSError("KAD receipt bytes changed")
+        if db is not None:
+            updated=_update_act_paths_uncommitted(db,[(str(src),str(target))])
+            db.conn.commit()
+    except Exception as ex:
+        errors=[]
+        if db is not None:
+            try: db.conn.rollback()
+            except Exception as rollback_error: errors.append(str(rollback_error))
+        for previous,current in reversed(moved):
+            try: _exclusive_move(current,previous)
+            except OSError as rollback_error: errors.append(str(rollback_error))
+        if errors: raise OSError("KAD pair move failed; rollback incomplete: "+"; ".join(errors)) from ex
+        raise OSError("KAD pair move failed; files restored") from ex
+    return [(str(a),str(b)) for a,b in moved],updated
+
+
+def _receipt_for(path):
+    from . import kad
+    return kad._receipt_path(Path(path))
+
+
+def _check_receipt_name(path,record):
+    from . import kad
+    name=record.get("destination")
+    if not isinstance(name,str) or Path(name).name!=name or "\\" in name or "/" in name:
+        raise ValueError("Invalid KAD receipt destination")
+    recorded=Path(path).with_name(name); tag=kad._destination_tag(recorded)
+    if (tag and kad._destination_tag(Path(path))!=tag) or (not tag and recorded!=Path(path)):
+        raise ValueError("KAD receipt identity does not match PDF filename")
+    return recorded
+
+
+def _validate_receipt(path,receipt):
+    from . import kad
+    raw=_read_receipt_bytes(receipt); record=_receipt_json(raw); recorded=_check_receipt_name(path,record)
+    if (type(record.get("v")) is not int or type(record.get("size")) is not int or
+            not kad._ordinary_pdf(path) or record!=kad._identity_digest(recorded,Path(path)) or
+            _read_receipt_bytes(receipt)!=raw):
+        raise OSError("Invalid KAD receipt or PDF")
+    return raw
+
 def apply_plan(pl, db=None):
     """Выполнить план: перенос, журнал, сценарий отката, обновление путей актов и реестра сводки, опись."""
     folder = Path(pl["folder"])
     service = folder / service_name()
     moves = [(m["src"], m["dst"], m) for m in pl["moves"]] + [(d["src"], d["dst"], d) for d in pl["duplicates"]]
     stamp = datetime.now().strftime("%Y-%m-%d %H.%M.%S")
-    done, errors, n_dup = [], [], 0
+    done, ordinary_done, errors, n_dup, moved_docs, paired_updates = [], [], [], 0, 0, 0
     for src, dst, m in moves:
         try:
-            Path(dst).parent.mkdir(parents=True, exist_ok=True)
-            real = _unique(Path(dst))
-            shutil.move(src, real)
-            done.append((src, str(real)))
+            if _is_kad_receipt_name(Path(src).name):
+                raise OSError("KAD receipt is not a standalone document")
+            if Path(src).suffix.lower()==".pdf" and any(_lexists(p) for p in _receipt_names(src)):
+                pair, count = _move_receipted(folder,src,dst,db)
+                done.extend(pair); paired_updates += count
+            else:
+                Path(dst).parent.mkdir(parents=True, exist_ok=True)
+                real = _unique(Path(dst))
+                # A bare PDF must not acquire an unrelated pre-existing receipt.
+                if Path(src).suffix.lower()==".pdf" and any(_lexists(p) for p in _receipt_names(real)):
+                    real = _pair_destination(real)
+                shutil.move(src, real)
+                done.append((src, str(real))); ordinary_done.append((src,str(real)))
+            moved_docs += 1
             n_dup += 1 if "same_as" in m else 0
-        except OSError as ex:
+        except (OSError,ValueError,TypeError) as ex:
             errors.append(f"{src}: {ex}")
-    res = {"folder": str(folder), "moved": len(done) - n_dup, "duplicates": n_dup,
+    res = {"folder": str(folder), "moved": moved_docs - n_dup, "duplicates": n_dup,
            "left_in_inbox": len(pl["stay"]), "errors": errors}
     if done or errors:
         service.mkdir(exist_ok=True)
@@ -324,14 +478,14 @@ def apply_plan(pl, db=None):
         for src, dst in done:
             m = info.get(src, {})
             rows.append(f"{Path(src).relative_to(folder)}  →  {Path(dst).relative_to(folder)}"
-                        f"   [{m.get('rule') or 'дубликат'}; {m.get('confidence', '')}]")
+                        f"   [{m.get('rule') or ('квитанция КАД' if _is_kad_receipt_name(Path(src).name) else 'дубликат')}; {m.get('confidence', '')}]")
         if errors:
             rows += ["", "Ошибки:"] + errors
         j.write_text("\r\n".join(rows) + "\r\n", encoding="utf-8-sig", newline="")
         res["journal"] = str(j)
         res["rollback"] = str(_write_rollback(service, stamp, done))
         if db is not None:
-            res["acts_updated"] = update_act_paths(db, done)
+            res["acts_updated"] = paired_updates + update_act_paths(db, ordinary_done)
         rename_in_brief(folder, done)
     prop = _write_proposals(service, folder, pl["stay"])
     if prop:
@@ -345,13 +499,18 @@ def apply_plan(pl, db=None):
     return res
 
 
-def update_act_paths(db, done):
+def _update_act_paths_uncommitted(db, done):
     n = 0
     for src, dst in done:
         for table in ("acts", "arb_acts"):
             cur = db.conn.execute(f"UPDATE {table} SET saved_path = ? WHERE saved_path = ? OR LOWER(saved_path) = LOWER(?)",
                                   (dst, src, src))
             n += cur.rowcount
+    return n
+
+
+def update_act_paths(db, done):
+    n = _update_act_paths_uncommitted(db,done)
     if n:
         db.conn.commit()
     return n
