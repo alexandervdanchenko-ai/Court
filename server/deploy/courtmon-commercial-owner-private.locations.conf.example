@@ -1,0 +1,467 @@
+# REVIEW ONLY -- DENY ALL AS SHIPPED. NOT AN INSTALLABLE LIVE INCLUDE.
+# The proposed context is the existing HTTPS courtmonitor.ru server, not a
+# new vhost or replacement for the landing/pilot. Check all existing locations
+# for collisions. No real network ACL is selected here.
+# Only a separately approved owner network ACL may admit these exact paths.
+# The app independently requires private pending owner HMAC + verified email.
+# Existing TLS certificate and vhost, all other site locations and pilot remain
+# unchanged. Do not copy/enable/reload on the production server from this file.
+
+location = /account {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /account/verify {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /account/reset {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /static/account.css {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /static/account_cabinet.js {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /static/account_challenge.js {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/me {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/orders {
+    satisfy all;
+    deny all;
+    limit_except GET { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/register {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/verify {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/reset {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/reset/complete {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/browser/login {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/logout {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/desktop/login {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/desktop/lease {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/desktop/revoke {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+location = /api/account/desktop/release {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
+# Unknown account pages and APIs have no commercial upstream; exact matches
+# above take precedence. Insertion must not overwrite an existing route.
+location ^~ /account/ { return 404; }
+location ^~ /api/account/ { return 404; }
+
+# No commercial proxy for staff, diagnostics/health/pubkey, generic bearer
+# login, legacy activation, provider checkout/webhooks/payment status, mobile
+# relay or support data. Existing noncommercial routes need independent review.
