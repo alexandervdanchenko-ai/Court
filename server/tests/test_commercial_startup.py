@@ -56,6 +56,22 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(self.admit(fixture_env(COMMERCIAL_ACCOUNT_MAIL_ENABLED="1",**fields)))
         self.assertFalse(self.admit(fixture_env(COMMERCIAL_ACCOUNT_MAIL_ENABLED="1",ACCOUNT_SMTP_PORT="25",**fields)))
         self.assertFalse(self.admit(fixture_env(COMMERCIAL_ACCOUNT_MAIL_ENABLED="1",ACCOUNT_SMTP_UNKNOWN="fixture",**fields)))
+    def test_owner_private_config_strict_and_independent(self):
+        key = os.urandom(32)
+        fields = {"COMMERCIAL_ACCOUNT_MAIL_ENABLED":"1",
+                  gate.OWNER_ENROLLMENT_FLAG:"1",gate.OWNER_ENROLLMENT_KEY:key.hex()}
+        self.assertEqual(gate.owner_enrollment_key_from_env(fields),key)
+        for change in ({gate.OWNER_ENROLLMENT_FLAG:"0"},{gate.OWNER_ENROLLMENT_FLAG:"invalid"},
+                       {gate.OWNER_ENROLLMENT_KEY:""},{gate.OWNER_ENROLLMENT_KEY:"x"*64},
+                       {gate.OWNER_ENROLLMENT_KEY:"0"*64},{"COMMERCIAL_ACCOUNT_MAIL_ENABLED":"0"},
+                       {"COMMERCIAL_OWNER_ENROLLMENT_UNKNOWN":"1"}):
+            self.assertIsNone(gate.owner_enrollment_key_from_env(dict(fields,**change)))
+        # Invalid optional owner material never enables the feature or disables
+        # the otherwise valid owner-independent login/reset service.
+        mail = {"ACCOUNT_SMTP_HOST":"smtp.example.invalid","ACCOUNT_SMTP_USER":"fixture",
+                "ACCOUNT_SMTP_PASSWORD":"fixture","ACCOUNT_SMTP_FROM":"operator@example.invalid"}
+        self.assertTrue(self.admit(fixture_env(**dict(fields,**mail,**{gate.OWNER_ENROLLMENT_KEY:"invalid"}))))
+
     def test_staff_explicit_valid_mfa(self):
         key=Fernet.generate_key().decode()
         self.assertFalse(self.admit(fixture_env(STAFF_MFA_FERNET_KEY=key)))
@@ -102,10 +118,11 @@ class RouteTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         env=patch.dict(os.environ, {"COURTMON_LICENSE_MODE":"development"},clear=True)
         env.start();self.addCleanup(env.stop)
-        private=patch.object(keys,"load_private",return_value=Ed25519PrivateKey.generate())
+        private=patch.object(keys,"load_private",return_value=Ed25519PrivateKey.from_private_bytes(os.urandom(32)))
         private.start();self.addCleanup(private.stop)
         self.sent=[]
-    def app(self,mail=False,staff=False):
+    def app(self,mail=False,staff=False,*,seed_account=None,owner_key=None,pending_key=None,
+            mailer_available=True):
         if staff:
             os.environ["STAFF_DASHBOARD_ENABLED"]="1"
             os.environ["STAFF_MFA_FERNET_KEY"]=Fernet.generate_key().decode()
@@ -116,11 +133,29 @@ class RouteTests(unittest.TestCase):
         actual=create_app(db, public_base_url=ORIGIN,
                            account_mailer=(lambda *a:self.sent.append(a)) if mail else None)
         self.addCleanup(actual.config["STORE"].close_current)
+        service=actual.config["ACCOUNTS"]
+        if seed_account is not None:
+            email,password=seed_account
+            _, token=service.challenge(email,"register","fixture")
+            service.complete_challenge(token,password,"register","fixture")
+        if pending_key is not None:
+            from admincenter import owner_complimentary as Owner
+            service.db.execute("BEGIN IMMEDIATE")
+            Owner.install_schema(service.db)
+            Owner.authorize_locked(service.db,
+                email_fingerprint=Owner.fingerprint("owner-fixture@example.invalid",pending_key),
+                authorization_ref="fixture-approval",now=service.now())
+            service.db.commit()
         # Import only with synthetic reviewed admission and factory injection;
         # no production path opened; separate test proves default rejection.
-        with patch.object(gate,"commercial_is_ready",return_value=True), patch("admincenter.create_app",return_value=actual):
-            with patch.dict(os.environ, {"COMMERCIAL_ACCOUNT_MAIL_ENABLED":"1" if mail else "0",
-                                         "STAFF_DASHBOARD_ENABLED":"1" if staff else "0"}):
+        mailer=(lambda *a:self.sent.append(a)) if mail and mailer_available else None
+        stage_env={"COMMERCIAL_ACCOUNT_MAIL_ENABLED":"1" if mail else "0",
+                   "STAFF_DASHBOARD_ENABLED":"1" if staff else "0"}
+        if owner_key is not None:
+            stage_env.update({gate.OWNER_ENROLLMENT_FLAG:"1",gate.OWNER_ENROLLMENT_KEY:owner_key.hex()})
+        with patch.object(gate,"commercial_is_ready",return_value=True), patch("admincenter.create_app",return_value=actual), \
+             patch("admincenter.mailer.mailer_from_env",return_value=mailer):
+            with patch.dict(os.environ,stage_env):
                 # Reload to test actual WSGI import surface, not a copied gate.
                 import sys
                 sys.modules.pop("run_commercial",None)
@@ -148,16 +183,16 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(client.get("/api/account/me").status_code,401)
         self.assertFalse(self.sent)
     def test_mail_does_not_open_registration_but_keeps_reset_and_login(self):
-        app=self.app(mail=True)
+        email="fictional@example.invalid";password="synthetic-password-123"
+        # Create the pre-existing fictional account before stage restrictions.
+        app=self.app(mail=True,seed_account=(email,password))
         client=app.test_client()
         def post(path,data): return client.post(path,json=data,base_url=ORIGIN,headers={"Origin":ORIGIN})
-        email="fictional@example.invalid";password="synthetic-password-123"
         st=app.config["STORE"]
         service=app.config["ACCOUNTS"]
-        # Synthetic pre-existing registration, completed through the ordinary
-        # service challenge in an isolated DB, before gated route assertions.
-        _, token=service.challenge(email,"register","fixture")
-        service.complete_challenge(token,password,"register","fixture")
+        before=st.conn.total_changes
+        self.assertIsNone(service.challenge("new@example.invalid","register","fixture"))
+        self.assertEqual(st.conn.total_changes,before)
         self.assertEqual(st.conn.execute("SELECT count(*) FROM personal_accounts").fetchone()[0],1)
         self.assertEqual(post("/api/account/register",{"email":"new@example.invalid"}).status_code,404)
         self.assertEqual(post("/api/account/verify",{"token":"invalid","password":password}).status_code,404)
@@ -179,6 +214,73 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.sent[0][1],"reset")
         self.assertEqual(post("/api/account/reset/complete",{"token":self.sent[0][2],"password":"synthetic-revised-password-123"}).status_code,200)
         self.assertEqual(post("/api/account/browser/login",{"email":email,"password":"synthetic-revised-password-123"}).status_code,200)
+    def test_private_key_without_pending_owner_stays_closed(self):
+        app=self.app(mail=True,owner_key=os.urandom(32))
+        client=app.test_client()
+        self.assertFalse(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        self.assertEqual(client.post("/api/account/register",json={"email":"owner-fixture@example.invalid"}).status_code,404)
+        self.assertEqual(client.get("/account/reset",base_url=ORIGIN).status_code,200)
+        self.assertFalse(self.sent)
+
+    def test_pending_owner_without_key_stays_closed(self):
+        app=self.app(mail=True,pending_key=os.urandom(32))
+        client=app.test_client()
+        self.assertFalse(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        self.assertEqual(client.post("/api/account/register",json={"email":"owner-fixture@example.invalid"}).status_code,404)
+        self.assertEqual(client.get("/account/reset",base_url=ORIGIN).status_code,200)
+        self.assertFalse(self.sent)
+
+    def test_pending_owner_without_actual_mail_stays_closed(self):
+        key=os.urandom(32)
+        app=self.app(mail=True,owner_key=key,pending_key=key,mailer_available=False)
+        client=app.test_client()
+        self.assertFalse(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        self.assertEqual(client.post("/api/account/register",json={"email":"owner-fixture@example.invalid"}).status_code,404)
+        self.assertEqual(client.get("/account/reset",base_url=ORIGIN).status_code,404)
+        self.assertFalse(self.sent)
+
+    def test_matching_pending_owner_then_consumed_registration_closes(self):
+        key=os.urandom(32)
+        app=self.app(mail=True,owner_key=key,pending_key=key)
+        client=app.test_client()
+        service=app.config["ACCOUNTS"]
+        def post(path,data): return client.post(path,json=data,base_url=ORIGIN,headers={"Origin":ORIGIN})
+        self.assertTrue(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        self.assertEqual(client.get("/account/verify",base_url=ORIGIN).status_code,200)
+        before=service.db.total_changes
+        denied=post("/api/account/register",{"email":"unrelated@example.invalid"})
+        self.assertEqual(denied.status_code,202)
+        self.assertEqual(service.db.total_changes,before)
+        self.assertFalse(self.sent)
+        email="owner-fixture@example.invalid"; password="fixture-only-password-123"
+        accepted=post("/api/account/register",{"email":email.upper()})
+        self.assertEqual(accepted.json,denied.json)
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(post("/api/account/verify",{"token":self.sent[0][2],"password":password}).status_code,200)
+        self.assertFalse(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        self.assertEqual(post("/api/account/register",{"email":email}).status_code,404)
+        self.assertEqual(client.get("/account/verify",base_url=ORIGIN).status_code,404)
+        self.assertEqual(post("/api/account/browser/login",{"email":email,"password":password}).status_code,200)
+        self.assertEqual(client.get("/api/account/me",base_url=ORIGIN).json["subscription_kind"],"complimentary")
+        self.assertEqual(service.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0],0)
+        self.assertEqual(post("/api/account/checkout",{}).status_code,404)
+        self.assertEqual(client.get("/account/reset",base_url=ORIGIN).status_code,200)
+
+    def test_revoked_pending_owner_closes_registration_without_restart(self):
+        from admincenter import owner_complimentary as Owner
+        key=os.urandom(32)
+        app=self.app(mail=True,owner_key=key,pending_key=key)
+        client=app.test_client()
+        service=app.config["ACCOUNTS"]
+        self.assertTrue(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        service.db.execute("BEGIN IMMEDIATE")
+        Owner.revoke_locked(service.db,authorization_ref="fixture-revoke",now=service.now())
+        service.db.commit()
+        self.assertFalse(app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"]())
+        self.assertEqual(client.post("/api/account/register",json={"email":"owner-fixture@example.invalid"}).status_code,404)
+        self.assertEqual(client.get("/account/reset",base_url=ORIGIN).status_code,200)
+        self.assertFalse(self.sent)
+
     def test_existing_owner_and_support_role_access_remains_distinct(self):
         import base64
         from admincenter.staff_mfa import totp_for
