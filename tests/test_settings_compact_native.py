@@ -7,7 +7,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint,Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QPushButton,QCheckBox,QComboBox,QLineEdit,QToolButton,QLabel,QWidget
 from courtmon.settings_layout import help_label
 
@@ -53,9 +54,20 @@ def test_settings_controls_and_save_footer_at_small_windows(tmp_path,monkeypatch
         window=us.SettingsTab(db,svc)
         for width,height in ((864,688),(1120,640),(1206,688)):
             window.resize(width,height);window.show();app.processEvents()
+            bar=window.subtabs.tabBar()
+            assert bar.elideMode()==Qt.ElideNone
+            nav=window.findChild(QComboBox,"settingsSectionSelector")
+            assert nav is not None and nav.count()==window.subtabs.count()
+            assert [nav.itemText(i) for i in range(nav.count())]==[bar.tabText(i) for i in range(bar.count())]
+            assert nav.isVisibleTo(window)!=bar.isVisibleTo(window)
+            if bar.isVisibleTo(window):
+                assert all(bar.tabRect(i).width()>=bar.fontMetrics().horizontalAdvance(bar.tabText(i)) for i in range(bar.count()))
             for index,(key,_) in enumerate(us.SETTINGS_PAGES):
                 window.subtabs.setCurrentIndex(index)
                 for _ in range(3):app.processEvents()
+                assert nav.currentIndex()==index
+                if nav.isVisibleTo(window):
+                    assert nav.width()>=nav.fontMetrics().horizontalAdvance(nav.currentText())+26
                 scroll=window._page_widgets[key]
                 page=scroll.widget()
                 assert scroll.horizontalScrollBar().maximum()==0,key
@@ -72,6 +84,23 @@ def test_settings_controls_and_save_footer_at_small_windows(tmp_path,monkeypatch
                     assert point.x()>=0 and point.x()+widget.width()<=page.width()+1,key
                     assert point.y()>=0 and point.y()+widget.height()<=page.height()+1,key
                     assert widget.height()>=widget.minimumSizeHint().height(),key
+        window.resize(522,432);window.show();app.processEvents()
+        nav=window.findChild(QComboBox,"settingsSectionSelector")
+        assert nav.isVisibleTo(window) and not window.subtabs.tabBar().isVisibleTo(window)
+        window.subtabs.setCurrentIndex(0)
+        nav.setFocus();QTest.keyClick(nav,Qt.Key_Down)
+        assert window.subtabs.currentIndex()==nav.currentIndex()==1
+        nav.showPopup();app.processEvents()
+        view=nav.view();target=nav.model().index(5,0)
+        view.scrollTo(target);app.processEvents()
+        QTest.mouseClick(view.viewport(),Qt.LeftButton,pos=view.visualRect(target).center())
+        app.processEvents()
+        assert window.subtabs.currentIndex()==nav.currentIndex()==5
+        window.subtabs.setCurrentIndex(7)
+        assert nav.currentIndex()==7
+        window.resize(1920,1080);app.processEvents()
+        assert window.subtabs.tabBar().isVisibleTo(window) and not nav.isVisibleTo(window)
+        assert window.subtabs.currentIndex()==7
         assert all(cb.toolTip()==cb.accessibleDescription() for cb in window.block_checks.values())
         assert any("Любой, у кого есть ссылка" in lbl.text() for lbl in window._page_widgets["sync"].widget().findChildren(QLabel))
         LIC._account_post.assert_not_called()
