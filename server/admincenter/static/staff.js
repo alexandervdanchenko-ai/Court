@@ -121,7 +121,7 @@ if(!csrf){
       return label+(p.lease_until?" · до "+time(p.lease_until):"");
     });
     const orderState={credited:"Зачисление в журнале",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
-    displayList("payments",data.orders,p=>time(p.created_at)+" · "+({tochka:"Точка",yookassa:"ЮKassa"}[p.provider]||"Провайдер не подтверждён")+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+" · Кассовый чек не подтверждён"+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
+    displayList("payments",data.orders,p=>time(p.created_at)+" · "+({tochka:"Точка",yookassa:"ЮKassa"}[p.provider]||"Провайдер не подтверждён")+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+(p.provider==="tochka"?"":" · Кассовый чек не подтверждён")+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
     const reports=get("reports");reports.replaceChildren();
     if(!data.reports.length){const p=document.createElement("p");p.textContent="Нет обращений.";reports.append(p);}
     for(const r of data.reports){
@@ -149,7 +149,7 @@ if(!csrf){
       const li=document.createElement("li"),title=document.createElement("strong"),status=document.createElement("p"),lease=document.createElement("p");
       title.textContent=time(payment.event_at)+" · "+payment.email+" · "+payment.amount+" ₽";
       const paidState={credited:"Зачислен",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
-      status.textContent="ЮKassa · "+(paidState[payment.payment_state]||"Неизвестный статус")+" · Кассовый чек не подтверждён"
+      status.textContent=({tochka:"Точка",yookassa:"ЮKassa"}[payment.provider]||"ЮKassa")+" · "+(paidState[payment.payment_state]||"Неизвестный статус")+(payment.provider==="tochka"?"":" · Кассовый чек не подтверждён")
         +" · "+(payment.mode==="renew"?"Автопродление":"Ручная оплата")
         +(payment.credited_at?" · Запись в платёжном журнале "+time(payment.credited_at):"")
         +(payment.credited_until?" · По этому платежу до "+time(payment.credited_until):"")

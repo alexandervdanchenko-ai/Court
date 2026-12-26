@@ -290,6 +290,49 @@ class Staff:
             return {'trial':'trial','paid':'active_subscription','complimentary':'owner_complimentary'}.get(kind,'unavailable')
         return 'expired' if kind=='inactive' else 'unavailable'
 
+
+    def _tochka_credited_sql(self):
+        """Read only accepted production settlement evidence; missing stage is empty.
+
+        Neither the fixture table nor a payment row alone proves a credit.
+        The exact reviewed immutable schema and all cross-bindings are required.
+        No provider identifiers are projected out of this internal CTE.
+        """
+        empty = "SELECT NULL AS order_id,NULL AS ledger_id,NULL AS amount_minor,NULL AS received_at WHERE 0"
+        try:
+            from . import tochka_purchase_reservation as R
+            from . import tochka_production_checkout as C
+            R._assert_schema(self.db, R.TARIFF_SCHEMA)
+            R._assert_schema(self.db, R._SCHEMA)
+            R._assert_schema(self.db, C._SCHEMA)
+        except (ImportError, ValueError):
+            return empty
+        return """
+            SELECT e.order_id,e.ledger_id,a.amount_minor,p.received_at
+            FROM tochka_financial_settlement_evidence e
+            JOIN tochka_purchase_attempts t ON t.order_id=e.order_id
+              AND t.request_digest=e.request_digest AND t.operation_id=e.operation_id
+              AND t.phase='operation_bound'
+            JOIN tochka_purchase_authorizations a ON a.order_id=e.order_id
+              AND a.firm_id=e.firm_id AND a.request_digest=e.request_digest
+            JOIN personal_accounts pa ON pa.id=a.account_id AND pa.firm_id=e.firm_id
+            JOIN valid_versioned_order_tariffs v ON v.order_id=e.order_id
+              AND v.version=a.version AND v.amount_minor=a.amount_minor
+              AND v.policy_id=a.policy_id AND v.consent_digest=a.consent_digest
+            JOIN payment_orders o ON o.order_id=e.order_id AND o.firm_id=e.firm_id
+              AND o.provider='tochka' AND o.mode='manual' AND o.shop_id=a.merchant_id
+              AND o.provider_status='succeeded' AND o.currency='RUB' AND o.period_days=30
+              AND o.provider_payment_id=e.payment_id AND o.credited_until=e.credited_until
+              AND o.refunded_amount='0.00'
+              AND o.amount=printf('%d.%02d',a.amount_minor/100,a.amount_minor%100)
+            JOIN payments p ON p.id=e.ledger_id AND p.firm_id=e.firm_id
+              AND p.provider='tochka' AND p.ext_id=e.payment_id
+              AND p.amount=o.amount AND p.period_days=30 AND p.new_paid_until=e.credited_until
+            WHERE strftime('%Y-%m-%d %H:%M:%S',e.settled_at,'unixepoch')=p.received_at
+              AND e.settled_at<=:now
+              AND NOT EXISTS(SELECT 1 FROM payment_review_holds h WHERE h.order_id=e.order_id)
+        """
+
     def account_detail(self,account_id):
         with self._read_snapshot():
             return self._account_detail(account_id)
@@ -348,10 +391,13 @@ class Staff:
             "mobile":{"visibility":"local_only","remote_revoke":False},
         }
         view["orders"]=[dict(r) for r in self.db.execute(
-            """SELECT CASE WHEN o.provider IN ('tochka','yookassa') THEN o.provider ELSE 'other' END AS provider,
-                      o.amount,o.currency,o.period_days,o.mode,o.provider_status,o.credited_until,
+            f"""WITH tochka_credited AS ({self._tochka_credited_sql()}) SELECT CASE WHEN o.provider IN ('tochka','yookassa') THEN o.provider ELSE 'other' END AS provider,
+                      o.amount,o.currency,o.period_days,o.mode,
+                      CASE WHEN o.provider='tochka' AND tc.order_id IS NULL THEN NULL ELSE o.provider_status END AS provider_status,
+                      CASE WHEN o.provider='tochka' AND tc.order_id IS NULL THEN NULL ELSE o.credited_until END AS credited_until,
                       o.refunded_amount,o.created_at,
                       CASE WHEN CAST(o.refunded_amount AS NUMERIC)>0 THEN 'refunded'
+                           WHEN tc.order_id IS NOT NULL THEN 'credited'
                            WHEN o.provider='yookassa' AND o.provider_status='succeeded' AND o.credited_until IS NOT NULL
                              AND p.new_paid_until=o.credited_until AND p.amount=o.amount
                              AND p.period_days=o.period_days THEN 'credited'
@@ -359,10 +405,11 @@ class Staff:
                              OR o.provider_status NOT IN ('pending','canceled') THEN 'reconciliation'
                            WHEN o.provider_status='canceled' THEN 'canceled'
                            ELSE 'pending' END AS payment_state,
-                      'unverified' AS receipt_state
+                      CASE WHEN o.provider='tochka' THEN 'not_observed' ELSE 'unverified' END AS receipt_state
                FROM payment_orders o LEFT JOIN payments p ON p.provider=o.provider
                    AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
-               WHERE o.firm_id=? ORDER BY o.created_at DESC LIMIT 50""",(row["firm_id"],)).fetchall()]
+               LEFT JOIN tochka_credited tc ON tc.order_id=o.order_id
+               WHERE o.firm_id=:firm ORDER BY o.created_at DESC LIMIT 50""",{"firm":row["firm_id"],"now":now}).fetchall()]
         return view
 
 
@@ -374,9 +421,10 @@ class Staff:
         """Owner-only point-in-time counters, not a financial statement.
 
         Month is the UTC verified ledger receipt month. The monetary counter
-        includes exact historical personal 2000 RUB/30-day credited orders
-        and, only in the explicitly enabled synthetic versioned fixture,
-        immutable known-price snapshots. Matching ledger rows and no
+        includes exact historical personal 2000 RUB/30-day legacy orders,
+        reviewed immutable Tochka production settlement, and only in the
+        explicitly enabled synthetic versioned fixture, legacy price snapshots.
+        Matching ledger rows and no
         recorded refund (including partial) remain mandatory.
         Historic payment method is not persisted; fees/tax/net receipts are
         not represented. The access counts follow canonical personal entitlement,
@@ -406,8 +454,8 @@ class Staff:
             access=self._entitlement(account["id"],now)
             state=self._access_state(account["status"],account["review"],access)
             counts[state]+=1
-        row = self.db.execute("""
-            WITH confirmed AS (
+        row = self.db.execute(f"""
+            WITH tochka_credited AS ({self._tochka_credited_sql()}), confirmed AS (
                 SELECT COUNT(*) AS n, COALESCE(SUM(
                     CASE WHEN ss.order_id IS NULL THEN :legacy_minor ELSE v.amount_minor END),0) AS minor
                 FROM payments p
@@ -433,8 +481,8 @@ class Staff:
             SELECT (SELECT COUNT(*) FROM support_reports r
                     JOIN personal_accounts a ON a.id=r.account_id
                     WHERE r.status IN ('new','reviewing')) AS open_reports,
-                   (SELECT n FROM confirmed) AS confirmed_unrefunded_payments,
-                   (SELECT minor FROM confirmed) AS confirmed_unrefunded_minor
+                   (SELECT n FROM confirmed)+(SELECT COUNT(*) FROM tochka_credited WHERE received_at>=:start AND received_at<:end) AS confirmed_unrefunded_payments,
+                   (SELECT minor FROM confirmed)+(SELECT COALESCE(SUM(amount_minor),0) FROM tochka_credited WHERE received_at>=:start AND received_at<:end) AS confirmed_unrefunded_minor
         """, {"now": now, "start": _iso(start), "end": _iso(end),
                "checked": _iso(moment), "legacy_minor": LEGACY_MINOR,
                "versioned_enabled": int(synthetic_versioned_enabled())}).fetchone()
@@ -464,8 +512,13 @@ class Staff:
             raise PermissionError()
         now=self.now()
         params={"before_at":before_at,"before_seq":before_seq,"take":limit+1,"now":now}
-        rows=self.db.execute("""
-            WITH created_page AS (
+        rows=self.db.execute(f"""
+            WITH tochka_credited AS ({self._tochka_credited_sql()}), tochka_page AS (
+                SELECT o.rowid AS seq,t.received_at AS event_at
+                FROM tochka_credited t JOIN payment_orders o ON o.order_id=t.order_id
+                WHERE (t.received_at,o.rowid)<(:before_at,:before_seq)
+                ORDER BY t.received_at DESC,o.rowid DESC LIMIT :take
+            ), created_page AS (
                 SELECT o.rowid AS seq,o.created_at AS event_at
                 FROM payment_orders o
                 JOIN personal_accounts a ON a.firm_id=o.firm_id
@@ -501,7 +554,7 @@ class Staff:
                 ORDER BY COALESCE(o.observed_at,o.created_at) DESC,o.rowid DESC LIMIT :take
             ), recent AS (
                 SELECT * FROM created_page UNION ALL SELECT * FROM credited_page
-                UNION ALL SELECT * FROM held_refunds UNION ALL SELECT * FROM other_refunds
+                UNION ALL SELECT * FROM held_refunds UNION ALL SELECT * FROM other_refunds UNION ALL SELECT * FROM tochka_page
                 ORDER BY event_at DESC,seq DESC LIMIT :take
             ), recent_accounts AS (
                 SELECT DISTINCT a.id AS account_id
@@ -517,11 +570,12 @@ class Staff:
                 WHERE s.kind='desktop' AND p.released_at IS NULL AND p.lease_until>:now
                 GROUP BY s.account_id
             )
-            SELECT r.seq,r.event_at,a.id AS account_id,a.email,o.amount,o.currency,o.period_days,o.mode,
+            SELECT r.seq,r.event_at,a.id AS account_id,a.email,o.amount,o.currency,o.period_days,o.mode,o.provider,
+                   CASE WHEN o.provider='tochka' THEN 'not_observed' ELSE 'unverified' END AS receipt_state,
                    o.created_at,p.received_at AS credited_at,o.credited_until,o.refunded_amount,
                    f.paid_until,f.id AS _firm_id,
                    CASE WHEN CAST(o.refunded_amount AS NUMERIC)>0 THEN 'refunded'
-                        WHEN o.credited_until IS NOT NULL AND p.received_at IS NOT NULL THEN 'credited'
+                        WHEN tc.order_id IS NOT NULL OR (o.provider='yookassa' AND o.credited_until IS NOT NULL AND p.received_at IS NOT NULL) THEN 'credited'
                         WHEN o.credited_until IS NOT NULL OR p.received_at IS NOT NULL
                           OR o.provider_status='succeeded' THEN 'reconciliation'
                         WHEN o.provider_status='canceled' THEN 'canceled'
@@ -541,6 +595,7 @@ class Staff:
             JOIN personal_accounts a ON a.firm_id=o.firm_id
             JOIN firms f ON f.id=o.firm_id
             LEFT JOIN payments p ON p.provider=o.provider AND p.ext_id=o.provider_payment_id AND p.firm_id=o.firm_id
+            LEFT JOIN tochka_credited tc ON tc.order_id=o.order_id
             LEFT JOIN lease_summary ls ON ls.account_id=a.id
             ORDER BY r.event_at DESC,r.seq DESC
         """,params).fetchall()
