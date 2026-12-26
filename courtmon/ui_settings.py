@@ -695,8 +695,8 @@ class SettingsTab(QWidget):
         for lbl in self.findChildren(QLabel):
             lbl.setWordWrap(True)
         from .settings_layout import compact_fields, compact_page_groups, compact_settings_page
-        # В личной версии нет коммерческого кабинета и _page_widgets; сохраняем
-        # существующую необязательную лицензионную панель без переразметки.
+        # В личной версии нет коммерческого кабинета. Сохраняем собственные
+        # поля лицензии, но разрешаем общую адаптацию геометрии ниже.
         compact_fields(self, excluded=(self._pages["license"].parentWidget(),))
         for key, pl in self._pages.items():
             if key != "license":
@@ -709,9 +709,8 @@ class SettingsTab(QWidget):
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.subtabs); outer.addLayout(bottom)
         self.refresh_users()
-        for key, layout in self._pages.items():
-            if key != "license":
-                compact_settings_page(layout.parentWidget())
+        for layout in self._pages.values():
+            compact_settings_page(layout.parentWidget())
 
     # ---------- подвкладки «Блоки функций», «Уведомления», «Лицензия» ----------
     def _build_blocks_page(self):
