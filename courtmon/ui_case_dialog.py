@@ -265,8 +265,9 @@ class CaseDialog(QDialog):
             from PySide6.QtWidgets import QTabWidget
             self.tabs = QTabWidget()
             self.all_view = self._all_instances_tab(case["id"])
-            self.tabs.addTab(self.all_view, self._all_title)
-            self.tabs.addTab(scroll, "Карточка (редактирование)")
+            all_short = self._all_title.replace("Все производства", "Производства") if self._all_title.startswith("Все производства") else "Сведения"
+            self.tabs.setTabToolTip(self.tabs.addTab(self.all_view, all_short), self._all_title)
+            self.tabs.setTabToolTip(self.tabs.addTab(scroll, "Карточка"), "Карточка (редактирование)")
             try:
                 from .ui_money import MoneyPanel
                 self.money_panel = MoneyPanel(db, case["id"], self)
@@ -276,7 +277,7 @@ class CaseDialog(QDialog):
             try:
                 from .ui_writs import WritsPanel
                 self.writs_panel = WritsPanel(db, case["id"], self)
-                self.tabs.addTab(self.writs_panel, "Исполнительные листы")
+                self.tabs.setTabToolTip(self.tabs.addTab(self.writs_panel, "Исп. листы"), "Исполнительные листы")
             except Exception:  # noqa — вкладка не должна мешать открытию карточки
                 pass
             lay.addWidget(self.tabs)
@@ -304,7 +305,8 @@ class CaseDialog(QDialog):
         if hasattr(self, "tabs"):
             for i in range(min(self.tabs.count(), 9)):
                 HK.bind(self, f"Ctrl+{i + 1}", lambda i=i: self.go_edit() if i == 1 else self.tabs.setCurrentIndex(i))
-                self.tabs.setTabToolTip(i, HK.native(f"Ctrl+{i + 1}"))
+                title = self.tabs.tabToolTip(i) or self.tabs.tabText(i)
+                self.tabs.setTabToolTip(i, HK.with_key(title, f"Ctrl+{i + 1}"))
             HK.bind(self, "Ctrl+Shift+P", self.open_parties)
             HK.bind(self, "Ctrl+Shift+X", self.make_report)
             HK.hint_tree(self, {"Стороны спора…": "Ctrl+Shift+P", "Сводный отчёт по УИД (Word)…": "Ctrl+Shift+X"})

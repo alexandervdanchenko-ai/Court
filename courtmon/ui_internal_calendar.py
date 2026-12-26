@@ -64,7 +64,11 @@ def _date_edit(d):
 def _time_edit(t):
     w = QTimeEdit(QTime(t.hour,t.minute))
     w.setDisplayFormat("HH:mm")
-    w.setMaximumWidth(100)
+    # Styled spin boxes need room for the text, inner padding and arrows.
+    # A short sizeHint alone clips the last digit at high display scaling.
+    width = max(110, w.fontMetrics().horizontalAdvance("88:88") + 52)
+    w.setMinimumWidth(width)
+    w.setMaximumWidth(width)
     return w
 
 
