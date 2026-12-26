@@ -781,7 +781,7 @@ def _noise_result(v):
     return (v or "").strip().lower() in _NOISE_RESULTS
 
 
-def _sync_events(db, cid, card, first_load, changes, partial=False):
+def _sync_events(db, cid, card, first_load, changes, partial=False, *, check=None):
     """Сравнение движения дела: сначала резервируем неизменившиеся события, затем реальные изменения."""
     stored = {}
     for r in db.all_events(cid):
@@ -859,6 +859,8 @@ def _sync_events(db, cid, card, first_load, changes, partial=False):
                     changes.append((KIND_EVENT_REMOVED, f"С сайта удалено событие: {r['name']} {r['event_date']} "
                                                    f"{r['event_time'] or ''}".strip()
                                     + (f" ({r['result']})" if r["result"] else "")))
+    if check:
+        check()
     db.commit()
     return added
 
@@ -1074,8 +1076,22 @@ def _guard_highcourt_card(db, old, card):
     return platform
 
 
+def _batch_write_check(db, check):
+    # A previous helper may have committed and released the writer lock.
+    own = _begin_write(db)
+    try:
+        check()
+    except BaseException:
+        if own:
+            db.conn.rollback()
+        raise
+
+
 def _apply_card(db, c, card, session, download_acts, changes, saved):
     import json
+    check = getattr(session, "_batch_request_check", None)
+    if check:
+        check()
     cid = c["id"]
     from . import highcourts as HC
     is_high = bool(HC.platform_of(card.url))
@@ -1134,13 +1150,16 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         known = {tuple(p) for p in snap_new["parties"]}
         snap_new["parties"] += [p for p in old_snap.get("parties", []) if tuple(p) not in known]
         snap_new["acts"] += [a for a in old_snap.get("acts", []) if a not in snap_new["acts"]]
-    added = _sync_events(db, cid, card, first_load, changes, partial)
+    added = _sync_events(db, cid, card, first_load, changes, partial, check=check)
     saved[0] = len(changes)             # события записаны в базу (_sync_events фиксирует транзакцию)
     if len(saved) > 2:
         saved[2] = True
     if first_load and added:
         changes.append((KIND_FIRST, f"Сведения о деле загружены с сайта суда: событий в движении — {added}"
                                     + (f", участников — {len(card.parties)}" if card.parties else "")))
+    if check:
+        saved[0] = len(changes)
+        check()
     if old_snap and not first_load:
         _diff_snapshot(old_snap, snap_new, changes, partial)
 
@@ -1283,6 +1302,9 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
         fields["state"] = new_state
         if not first_load:
             changes.append((KIND_STATE, f"Было «{c['state'] or 'не указано'}», стало «{new_state}»"))
+    if check:
+        fields.pop("last_checked", None)
+        _batch_write_check(db, check)
     db.update_case_fields(cid, **fields)
     saved[0] = len(changes)             # сведения дела и снимок карточки записаны
     if not first_load:
@@ -1366,6 +1388,8 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                 except OSError as ex:
                     changes.append((KIND_ERROR, f"Разбор «Входящих» папки дела: {ex}"))
 
+    if check:
+        check()
     # процессуальные сроки обжалования (по решению, вступлению в силу)
     try:
         if not (is_high and partial):
@@ -1384,6 +1408,8 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
     except Exception:  # noqa — восполнение сведений не должно мешать проверке дела
         pass
     out = [f"{k}: {t}" for k, t in changes]
+    if check:
+        _batch_write_check(db, check)
     out += record_check(db, cid, CHECK_PARTIAL if partial else CHECK_OK, "; ".join(problems))
     return out
 
