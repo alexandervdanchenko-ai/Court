@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -1540,6 +1541,78 @@ def no_hearing_note(db, c, events, has_future, now=None):
             "entry": "поступления дела в суд"}[what]
     return (f"Заседание не назначено уже {days} дн. — с {base} {ref:%d.%m.%Y}. Можно подать заявление об ускорении "
             "рассмотрения дела (шаблон «Не назначено судебное заседание / дело не рассматривается»)")
+
+
+class MonitoringInterrupted(RuntimeError):
+    """Commercial read cancelled/revoked: not an error returned by the court."""
+
+    def __init__(self, saved_changes=()):
+        super().__init__("Проверка остановлена: доступ отозван или истёк либо работа отменена.")
+        self.saved_changes = list(saved_changes)
+
+
+class _KadMonitorGuard:
+    def __init__(self, db, cancel):
+        from . import license as LIC
+        self.db, self.cancel, self.saved_changes = db, cancel, []
+        blocked, _, payload = LIC._evaluate(db)
+        self.token = LIC._secure_account_token(db)
+        deadlines = (LIC._parse_dt((payload or {}).get("paid_until")),
+                     LIC._parse_dt((payload or {}).get("lease_until")))
+        if blocked or not self.token or any(x is None for x in deadlines):
+            raise MonitoringInterrupted()
+        self.deadline = min(deadlines)
+        self()
+
+    def __call__(self):
+        from . import license as LIC, maintenance
+        if ((self.cancel is not None and self.cancel.is_set())
+                or not LIC.background_allowed(self.db) or maintenance.pending(self.db)
+                or LIC._secure_account_token(self.db) != self.token
+                or LIC._utcnow() >= self.deadline):
+            raise MonitoringInterrupted(self.saved_changes)
+
+    def publish(self, cid, kind, text):
+        # The fact was already committed by its admitted local mutation.
+        # Complete its own journal entry before the next guard boundary;
+        # never report a fact which was not actually committed.
+        self.db.add_change(cid, text, kind)
+        self.saved_changes.append(f"{kind}: {text}")
+
+
+@contextmanager
+def kad_monitor_permit(db, cancel=None):
+    """One KAD child holds its own admission and initial signed lease."""
+    from . import license as LIC
+    if not LIC.COMMERCIAL_BUILD:
+        yield None
+        return
+    if cancel is not None and cancel.is_set():
+        raise MonitoringInterrupted()
+    admission = None
+    try:
+        with LIC.paid_operation(db):
+            admission = _KadMonitorGuard(db, cancel)
+            try:
+                yield admission
+            except MonitoringInterrupted:
+                if db.conn.in_transaction:
+                    db.conn.rollback()
+                raise
+            except Exception as ex:
+                # A failed in-flight read after expiry is cancellation, not
+                # a site fault. Preserve only previously published changes.
+                try:
+                    admission()
+                except MonitoringInterrupted:
+                    if db.conn.in_transaction:
+                        db.conn.rollback()
+                    raise
+                if admission.saved_changes:
+                    ex.saved_changes = list(admission.saved_changes)
+                raise
+    except LIC.LicenseDenied as ex:
+        raise MonitoringInterrupted(admission.saved_changes if admission else ()) from ex
 
 
 def check_case(session, db, c):

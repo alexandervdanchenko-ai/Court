@@ -549,13 +549,16 @@ def preflight(root, destination, expected_commit, vcvars, iscc, inventory=None, 
 
 
 def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, build_number,
-                 expected_tree=None, *, package_only=False):
-    from cryptography.hazmat.primitives import serialization as ser
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+                 expected_tree=None, *, package_only=False, signing_session=None):
+    from tools.packaging.synthetic_pair_build import SyntheticSigningSession
     if type(package_only) is not bool:
         raise ValueError("Invalid synthetic manifest mode")
-    if not 1 <= build_number <= 65535:
+    if type(build_number) is not int or not 1 <= build_number <= 65535:
         raise ValueError("Windows synthetic build number must be 1..65535")
+    if signing_session is None:
+        signing_session = SyntheticSigningSession()
+    elif type(signing_session) is not SyntheticSigningSession:
+        raise ValueError("Invalid synthetic signing session")
     destination.mkdir()
     runtime = destination / "runtime"
     runtime.mkdir()
@@ -580,12 +583,9 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
 
     lp = runtime / "synthetic-license-public.pem"
     up = runtime / "synthetic-update-public.pem"
-    def public(k):
-        return k.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
-    lp.write_bytes(public(Ed25519PrivateKey.generate()))
-    update_key = Ed25519PrivateKey.generate()
-    up.write_bytes(public(update_key))
-    # Do NOT import generate_build_config or courtmon in this coordinator:
+    lp.write_bytes(signing_session.license_public)
+    up.write_bytes(signing_session.update_public)
+    # Never import from the generated build-source directory in this coordinator:
     # each generated-config consumer starts in a fresh interpreter.
     run(argv_py + ["tools/packaging/generate_build_config.py", "--commercial",
                    "--public-key", str(lp), "--server", SERVER, "--build", str(build_number),
@@ -638,17 +638,8 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
     package = source / "dist" / "package" / "CourtMonitor-win64.zip"
     envelope = package.with_name("synthetic-manifest.json")
     exe = app / ("CourtMonitor-" + vid + ".exe")
-    key_path = runtime / "synthetic-update-private.tmp"
-    created_key = False
-    try:
-        with key_path.open("xb") as f:
-            created_key = True
-            f.write(update_key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
-        run(argv_py + sign_manifest_args(key_path, lp, exe, package, version, build_number,
-                                         envelope, package_only=package_only))
-    finally:
-        if created_key:
-            key_path.unlink(missing_ok=True)
+    signing_session.sign_manifest(package, exe, version, build_number, envelope,
+                                  package_only=package_only)
     # Fresh-process call fixes generated-module cache hazard without bypassing any signature check.
     verify = ("import sys; from tools.packaging.synthetic_commercial_build import verify_compiled_archive;"
               "verify_compiled_archive(*sys.argv[1:6],int(sys.argv[6]),package_only=(sys.argv[7]=='1'))")
@@ -687,17 +678,28 @@ def main(argv=None):
     p.add_argument("--inventory", type=Path, help="External exact export inventory JSON")
     p.add_argument("--expected-tree", help="Independently verified GitHub root tree SHA")
     p.add_argument("--build-number", type=int)
+    p.add_argument("--pair-next-build", type=int, help="Explicit second synthetic build with same in-memory key")
     p.add_argument("--compile", action="store_true", help="Compile only; never install/launch")
     p.add_argument("--package-only", action="store_true", help="Use ZIP-only signed manifest v2")
     a = p.parse_args(argv)
     try:
+        if a.pair_next_build is not None:
+            from tools.packaging.synthetic_pair_build import require_pair_numbers
+            if not (a.compile and a.package_only and a.inventory and a.expected_tree):
+                raise ValueError("Pair requires explicit compile, ZIP-only, inventory and trusted tree")
+            require_pair_numbers(a.build_number, a.pair_next_build)
         tree, dependencies = preflight(a.source_root, a.build_root, a.expected_commit, a.vcvars64, a.iscc,
                                        a.inventory, a.expected_tree)
         if a.compile:
             if a.build_number is None:
                 raise ValueError("Explicit synthetic build number required")
-            compile_only(a.source_root, a.build_root, a.expected_commit, tree, dependencies,
-                         a.vcvars64, a.iscc, a.build_number, a.expected_tree, package_only=a.package_only)
+            if a.pair_next_build is not None:
+                from tools.packaging.synthetic_pair_build import compile_pair
+                compile_pair(a.source_root, a.build_root, a.expected_commit, tree, dependencies,
+                             a.vcvars64, a.iscc, a.build_number, a.pair_next_build, a.expected_tree)
+            else:
+                compile_only(a.source_root, a.build_root, a.expected_commit, tree, dependencies,
+                             a.vcvars64, a.iscc, a.build_number, a.expected_tree, package_only=a.package_only)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as ex:
         # Fixed source/tool errors only; never dump raw secret matches or keys.
         print("BLOCK:", str(ex), file=sys.stderr)

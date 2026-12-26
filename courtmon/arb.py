@@ -56,7 +56,7 @@ def _fingerprint(act,path):
         return ""
 
 
-def _analysis_for(db,cid,act,path):
+def _analysis_for(db,cid,act,path,guard=None):
     key=_fingerprint(act,path)
     if key:
         row=db.conn.execute("SELECT analysis_json FROM arb_analysis_cache WHERE case_id=? AND ext_id=? AND fingerprint=?",
@@ -83,6 +83,8 @@ def _analysis_for(db,cid,act,path):
     text=act.text or _pdf_text(path)
     analysis=AX.analyze_act(text) if text else AX.ActAnalysis()
     if key and _fingerprint(act,path)==key:
+        if guard is not None:
+            guard()
         db.conn.execute("INSERT INTO arb_analysis_cache(case_id,ext_id,fingerprint,analysis_json) VALUES(?,?,?,?) "
                         "ON CONFLICT(case_id,ext_id) DO UPDATE SET fingerprint=excluded.fingerprint,analysis_json=excluded.analysis_json",
                         (cid,act.ext_id,key,json.dumps(asdict(analysis),ensure_ascii=False)))
@@ -124,7 +126,7 @@ def _act_text(db, c, act: kad.ArbAct, session, port):
     return _pdf_text(path) if _valid_saved(db,c,path) else ""
 
 
-def _analyze_acts(db, c, card, session, port):
+def _analyze_acts(db, c, card, session, port, guard=None):
     """Скачивает новые акты (во «_ВХОДЯЩИЕ») и разбирает их тексты. Возвращает:
     (acts_with_analysis, appt_list, saved, changes), где acts_with_analysis - [(ArbAct, ActAnalysis)],
     appt_list - [(ext_id, Appointment, analysis)] для сопоставления с календарём, saved - {ext_id: путь}
@@ -138,6 +140,12 @@ def _analyze_acts(db, c, card, session, port):
     cid = c["id"]
     from pathlib import Path
     acts_with_analysis, appt_list, saved, changes = [], [], {}, []
+
+    def emit(change):
+        changes.append(change)
+        if guard is not None:
+            guard.publish(cid, *change)
+
     # Only unique aliases proven by this same card may repair old metadata.
     # Never merge two existing records or an alias of another document.
     canonical={a.ext_id for a in card.acts}
@@ -146,6 +154,8 @@ def _analyze_acts(db, c, card, session, port):
         for alias in getattr(a,"legacy_ids",[]) or []:
             alias_owners.setdefault(alias,set()).add(a.ext_id)
     for act in card.acts:
+        if guard is not None:
+            guard()
         retry_key = ""
         if act.url:
             identity=kad._act_identity(act.url)
@@ -153,10 +163,12 @@ def _analyze_acts(db, c, card, session, port):
             if not identity or (expected and identity[0]!=expected) or (
                     re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",str(act.ext_id),re.I)
                     and identity[1]!=str(act.ext_id).lower()):
+                if guard is not None:
+                    guard()
                 note=M._act_save_note(db,cid,f"{act.name} [КАД {act.ext_id}]",
                                      kad.KadError("Ссылка на акт не соответствует этому делу или документу."))
                 if note:
-                    changes.append((M.KIND_ERROR,note))
+                    emit((M.KIND_ERROR,note))
                 continue
             retry_key = "kad:" + ":".join(identity)
         known = db.arb_act_known(cid, act.ext_id)
@@ -165,6 +177,8 @@ def _analyze_acts(db, c, card, session, port):
                      if alias not in canonical and alias_owners.get(alias)=={act.ext_id}
                      and db.arb_act_known(cid,alias)]
             if len(aliases)==1:
+                if guard is not None:
+                    guard()
                 old=aliases[0]
                 db.conn.execute("UPDATE arb_acts SET ext_id=? WHERE case_id=? AND ext_id=? AND "
                                 "NOT EXISTS (SELECT 1 FROM arb_acts WHERE case_id=? AND ext_id=?)",
@@ -177,31 +191,49 @@ def _analyze_acts(db, c, card, session, port):
         if not present:
             spath = ""  # наличие записи в реестре ещё не доказывает наличие самого файла
         if spath and retry_key:
+            if guard is not None:
+                guard()
             M._act_fail_clear(db,cid,retry_key)
         if act.url and not spath and M._act_attempt_due(db,cid,retry_key):
             try:
+                if guard is not None:
+                    guard()
                 folder = IB.acts_dir(db, db.case(cid))
+                if guard is not None:
+                    guard()
                 candidate = str(kad.download_act(session, act, folder, port))
+                if guard is not None:
+                    guard()
                 if not _valid_saved(db,c,candidate):
                     raise kad.KadError("Сохранённый файл не подтверждён в папке этого дела.")
                 spath = candidate
+                if guard is not None:
+                    guard()
                 M._act_fail_clear(db,cid,retry_key)
                 saved[act.ext_id] = spath
                 if known:                    # акт уже в реестре, но в прошлый раз не скачался - докачан
+                    if guard is not None:
+                        guard()
                     db.conn.execute("UPDATE arb_acts SET saved_path = ? WHERE case_id = ? AND ext_id = ?",
                                     (spath, cid, act.ext_id))
                     db.conn.commit()
-                    changes.append((M.KIND_ARB_ACT, f"Судебный акт «{act.name}» восстановлен в папке дела"))
+                    emit((M.KIND_ARB_ACT, f"Судебный акт «{act.name}» восстановлен в папке дела"))
             except (kad.KadError, OSError) as ex:
                 # Повторный отказ должен быть видимым, но не засорять журнал при каждом цикле.
                 # Сохраняем старый путь в БД до успешного восстановления; чужие файлы не удаляем.
+                if guard is not None:
+                    guard()
                 name = f"{act.name} [КАД {act.ext_id}]"
                 note = (M._act_save_note(db,cid,name,ex,disk=True) if isinstance(ex,OSError)
                         else M._act_fail_note(db,cid,retry_key,name,ex))
                 if note:
-                    changes.append((M.KIND_ERROR, note))
+                    emit((M.KIND_ERROR, note))
         # No unattended external AI in either edition. Cache only local structured results.
-        analysis = _analysis_for(db,cid,act,spath)
+        if guard is not None:
+            guard()
+            analysis = _analysis_for(db,cid,act,spath,guard=guard)
+        else:
+            analysis = _analysis_for(db,cid,act,spath)
         acts_with_analysis.append((act, analysis))
         if analysis.appointment:
             appt_list.append((act.ext_id, analysis.appointment, analysis))
@@ -227,23 +259,35 @@ def _parties_text(card):
     return "; ".join(f"{role}: {name}" for role, name, _inn in card.parties)
 
 
-def _apply_events(db, c, card, first_load):
+def _apply_events(db, c, card, first_load, guard=None):
     """Хронология, судья и участники из карточки КАД. Возвращает изменения [(вид, текст)]."""
     cid = c["id"]
     out = []
+
+    def emit(change):
+        out.append(change)
+        if guard is not None:
+            guard.publish(cid, *change)
+
     for ev in reversed(card.events):            # от старых записей к новым - как на сайтах судов
+        if guard is not None:
+            guard()
         if db.add_event(cid, _event_of(ev)) and not first_load:
             if ev.hearing_date:
-                out.append((M.KIND_HEARING, f"{ev.instance}: заседание {ev.hearing_date} {ev.hearing_time}"
+                emit((M.KIND_HEARING, f"{ev.instance}: заседание {ev.hearing_date} {ev.hearing_time}"
                             f"{', ' + ev.hearing_place if ev.hearing_place else ''} ({ev.text or ev.kind})".strip()))
             else:
-                out.append((M.KIND_EVENT_NEW, f"{ev.instance}: {ev.date} {ev.kind}: {ev.text}".strip()))
+                emit((M.KIND_EVENT_NEW, f"{ev.instance}: {ev.date} {ev.kind}: {ev.text}".strip()))
+    if guard is not None:
+        guard()
     db.conn.commit()
     keys = c.keys() if hasattr(c, "keys") else []
     if card.judge and card.judge != ((c["judge"] if "judge" in keys else "") or ""):
+        if guard is not None:
+            guard()
         db.update_case_fields(cid, judge=card.judge)
         if not first_load and "judge" in keys and c["judge"]:
-            out.append((M.KIND_JUDGE, f"Судья: {c['judge']} -> {card.judge}"))
+            emit((M.KIND_JUDGE, f"Судья: {c['judge']} -> {card.judge}"))
     from . import arb_participants as AP
     fresh = db.case(cid) or c
     raw = AP.normalize_rows(card.parties)
@@ -259,10 +303,12 @@ def _apply_events(db, c, card, first_load):
     if hearings is not None:
         fields["site_snapshot"] = hearings
     if fields:
+        if guard is not None:
+            guard()
         db.update_case_fields(cid, **fields)
         if "parties" in fields and not first_load and fresh["parties"]:
             # Полный список остаётся в локальной карточке: не отправляем сотни имён в журнал/уведомление.
-            out.append((M.KIND_PARTIES, f"Сведения об участниках дела обновлены: {len(raw)}. " + AP.compact_summary(raw)))
+            emit((M.KIND_PARTIES, f"Сведения об участниках дела обновлены: {len(raw)}. " + AP.compact_summary(raw)))
     return out
 
 
@@ -283,20 +329,41 @@ def _involves_client(rec, client_names):
 
 
 
-def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analysis=None, appt_list=None):
+def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analysis=None, appt_list=None, guard=None):
     """Сохраняет сведения карточки КАД: обособленные споры, сопоставленные заседания, состояние.
     Возвращает список строк-изменений (как monitor.apply_card). acts_with_analysis/appt_list можно
     передать готовыми (для проверок без сети)."""
+    from . import license as LIC
+    if guard is None and LIC.COMMERCIAL_BUILD:
+        with M.kad_monitor_permit(db, getattr(session, "monitor_cancel", None)) as admission:
+            return apply_arb_card(db, c, card, session, port, acts_with_analysis, appt_list, guard=admission)
     cid = c["id"]
     changes = []
+
+    def emit(change):
+        changes.append(change)
+        if guard is not None:
+            guard.publish(cid, *change)
+
+    if guard is not None:
+        guard()
     first_events = not db.events(cid)
     first_load = not db.arb_subcases(cid) and not db.arb_acts(cid) and first_events
-    changes += _apply_events(db, c, card, first_load or first_events)
+    if guard is None:
+        changes += _apply_events(db, c, card, first_load or first_events)
 
     saved = {}
     if acts_with_analysis is None:
-        acts_with_analysis, appt_list, saved, ch = _analyze_acts(db, c, card, session, port)
+        if guard is not None:
+            acts_with_analysis, appt_list, saved, ch = _analyze_acts(db, c, card, session, port, guard=guard)
+        else:
+            acts_with_analysis, appt_list, saved, ch = _analyze_acts(db, c, card, session, port)
         changes += ch
+    if guard is not None:
+        # Do not advance published chronology for a card whose detailed
+        # reads were cut short after expiry or cancellation.
+        guard()
+        changes += _apply_events(db, c, card, first_load or first_events, guard=guard)
     acts_with_analysis = acts_with_analysis or []
     appt_list = appt_list or []
 
@@ -312,14 +379,16 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         title = rec["subtype"] or "основное производство"
         if rec["applicant"]:
             title += f" ({rec['applicant']})"
+        if guard is not None:
+            guard()
         sid, created = db.arb_subcase_upsert(
             cid, key, title=title, subtype=rec["subtype"], applicant=rec["applicant"],
             respondent=rec["respondent"], amount_kop=rec["amount_kop"], is_client=is_client)
         key_to_sid[key] = sid
         if created and not first_load:
-            changes.append((M.KIND_ARB_SUBCASE, f"Новый обособленный спор: {title}"))
+            emit((M.KIND_ARB_SUBCASE, f"Новый обособленный спор: {title}"))
             if is_client:
-                changes.append((M.KIND_ARB_CLIENT, f"Спор с участием доверителя: {title}"))
+                emit((M.KIND_ARB_CLIENT, f"Спор с участием доверителя: {title}"))
 
     # запись метаданных новых актов в реестр (с привязкой к обособленному спору)
     for act, analysis in acts_with_analysis:
@@ -330,6 +399,8 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
                      "appoint_place":analysis.appointment.place,"appoint_kind":analysis.appointment.kind}
             updates={k:v for k,v in updates.items() if v not in (None,"")}
             if updates:
+                if guard is not None:
+                    guard()
                 # The local text may be available only after a later successful download.
                 cols=", ".join(k+"=COALESCE(NULLIF("+k+",''),?)" for k in updates)
                 db.conn.execute("UPDATE arb_acts SET "+cols+" WHERE case_id=? AND ext_id=?",
@@ -342,6 +413,8 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
                                         (sid,cid,act.ext_id,cid))
                 db.conn.commit()
             continue
+        if guard is not None:
+            guard()
         db.add_arb_act(
             cid, act.ext_id, subcase_id=key_to_sid.get(kad.subcase_key(analysis)),
             name=act.name, act_date=act.date, saved_path=saved.get(act.ext_id, ""),
@@ -351,7 +424,7 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
             respondent=analysis.respondent, amount_kop=analysis.amount_kop)
         if not first_load:
             result = "сохранён в папку дела" if saved.get(act.ext_id) else "PDF пока не сохранён"
-            changes.append((M.KIND_ARB_ACT, f"Опубликован судебный акт «{act.name}»"
+            emit((M.KIND_ARB_ACT, f"Опубликован судебный акт «{act.name}»"
                             + (f" от {act.date}" if act.date else "") + f" - {result}"))
 
     # ближайшее заседание дела; в журнал - только когда оно изменилось (иначе запись при каждой проверке)
@@ -363,21 +436,29 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         nh = f"{_iso(nf.date)} {clock}".strip()
         prior = c["next_hearing"] or ""
         if nh != prior and not (card.partial and prior and not _expired_hearing(prior) and nh > prior):
+            if guard is not None:
+                guard()
             db.update_case_fields(cid, next_hearing=nh)
             if not first_load:
-                changes.append((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {clock or '(время не указано)'}"
+                emit((M.KIND_ARB_HEARING, f"Ближайшее заседание {nf.date} {clock or '(время не указано)'}"
                                 f"{', ' + nf.place if nf.place else ''}"
                                 f"{' (' + nf.instance + ')' if nf.instance else ''}"))
                 if subj == "предмет не установлен":
-                    changes.append((M.KIND_ARB_UNKNOWN, f"Предмет заседания {nf.date} не установлен - "
+                    emit((M.KIND_ARB_UNKNOWN, f"Предмет заседания {nf.date} не установлен - "
                                     "определение о назначении ещё не опубликовано или не разобрано"))
 
     elif _expired_hearing(c["next_hearing"]):
         # If the newly checked card is incomplete, retain a future date. Only
         # remove a demonstrably elapsed entry from the nearest-hearing field.
+        if guard is not None:
+            guard()
         db.update_case_fields(cid, next_hearing="")
 
-    fields = {"last_checked": datetime.now().strftime("%Y-%m-%d %H:%M"), "url": card.url}
+    fields = {"url": card.url}
+    if guard is None:
+        fields["last_checked"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    # Guarded checks mark their timestamp only in record_check after the
+    # last admission check; an interrupted check must not look completed.
     if card.entry_date and not (c["entry_date"] if "entry_date" in c.keys() else ""):
         iso = _entry_iso(card.entry_date)
         if iso:
@@ -386,6 +467,8 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         from .kad_navigation import preserve_selected_court
         selected = db.court(c["court_id"]) if c["court_id"] and hasattr(db, "court") else None
         if not preserve_selected_court(card, selected, c["instance"] if "instance" in c.keys() else ""):
+            if guard is not None:
+                guard()
             court = db.ensure_arb_court(card.court) if hasattr(db, "ensure_arb_court") else None
             if court and court["id"] != c["court_id"]:
                 fields["court_id"] = court["id"]
@@ -393,18 +476,23 @@ def apply_arb_card(db, c, card: kad.ArbCard, session, port=None, acts_with_analy
         fields["number"] = card.number
     if card.is_bankruptcy and (c["notes"] or "").find("банкрот") < 0:
         fields["state"] = c["state"] or "В производстве"
+    if guard is not None:
+        guard()
     db.update_case_fields(cid, **fields)
 
     if first_load:
-        changes.append((M.KIND_FIRST, f"Сведения о деле загружены из КАД: записей хронологии - {len(card.events)}, "
+        emit((M.KIND_FIRST, f"Сведения о деле загружены из КАД: записей хронологии - {len(card.events)}, "
                         f"судебных актов - {len(card.acts)}, заседаний - {len(card.calendar)}, "
                         f"обособленных споров - {len(groups)}"))
     elif first_events and card.events:
-        changes.append((M.KIND_INFO, f"Хронология дела загружена из КАД: записей - {len(card.events)}, "
+        emit((M.KIND_INFO, f"Хронология дела загружена из КАД: записей - {len(card.events)}, "
                         f"заседаний - {len(card.calendar)}"))
 
-    for kind_, text in changes:
-        db.add_change(cid, text, kind_)
+    if guard is None:
+        for kind_, text in changes:
+            db.add_change(cid, text, kind_)
+    else:
+        guard()
     # обновляем список ИНН для «сторожа по ответчикам»
     _collect_respondent_inns(db, card)
     return [f"{k}: {t}" for k, t in changes]
@@ -456,13 +544,25 @@ def _entry_iso(text):
 
 def check_arb_case(session, db, c):
     """Проверка одного арбитражного дела: загрузка карточки КАД через окно браузера и применение."""
+    with M.kad_monitor_permit(db, getattr(session, "monitor_cancel", None)) as guard:
+        return _check_arb_case(session, db, c, guard)
+
+
+def _check_arb_case(session, db, c, guard):
     port = getattr(session, "browser_port", None) or _browser_port(db)
     url = c["url"]
     if not kad.is_card_url(url or ""):
         raise M.NeedsCaptcha()  # нет ссылки на карточку КАД - сообщение «нет ссылки на карточку»
     queue = getattr(session, "kad_queue", None)
+    if guard is not None:
+        guard()
     card = queue.fetch_card(session, c, port) if queue is not None else kad.fetch_card(session, url, port, expected_number=c["number"] or "")
-    changes=apply_arb_card(db,c,card,session,port)
+    if guard is not None:
+        guard()
+        changes=apply_arb_card(db,c,card,session,port,guard=guard)
+        guard()
+    else:
+        changes=apply_arb_card(db,c,card,session,port)
     # A recovered valid card clears a prior failed check. Missing chronology is
     # explicitly partial, not falsely reported as fully current.
     partial=bool(getattr(card,"partial",False))
