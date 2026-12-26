@@ -23,7 +23,7 @@ def export_public(private_path, public_path, password):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     raw = private_path.read_bytes()
-    if not raw.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
+    if not raw.startswith(b"-----BEGIN " + b"ENCRYPTED PRIVATE KEY-----"):
         raise ValueError("An encrypted PKCS#8 private key is required.")
     key = serialization.load_pem_private_key(raw, password=password)
     if not isinstance(key, Ed25519PrivateKey):

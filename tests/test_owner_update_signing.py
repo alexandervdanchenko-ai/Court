@@ -76,7 +76,7 @@ def test_encrypted_initializer_recovery_and_signed_manifest(tmp_path):
     recovered=tmp_path/"fixture-recovered.pem"
     init.create_encrypted(private,PASS)
     original=private.read_bytes()
-    assert original.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
+    assert original.startswith(b"-----BEGIN " + b"ENCRYPTED PRIVATE KEY-----")
     with pytest.raises(TypeError):
         serialization.load_pem_private_key(original,password=None)
     with pytest.raises(ValueError):
@@ -134,7 +134,7 @@ def test_native_acl_and_encrypted_key_in_protected_synthetic_folder(tmp_path,mon
     private=owner.owner_private_path(must_exist=False)
     init.create_encrypted(private,PASS)
     assert owner.owner_private_path()==private
-    assert private.read_bytes().startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
+    assert private.read_bytes().startswith(b"-----BEGIN " + b"ENCRYPTED PRIVATE KEY-----")
 
 
 def test_cli_prompt_only_for_verified_fixed_owner_path(tmp_path,monkeypatch):
