@@ -18,7 +18,13 @@ async function api(path, body) {
     init.body = JSON.stringify(body);
   }
   const response = await fetch("/api/account/" + path, init);
-  const data = await response.json();
+  // A proxy error page is not an account API response. Never display parser text.
+  let data;
+  try { data = await response.json(); }
+  catch (_) { throw new Error("Сервер временно недоступен. Повторите позже."); }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Сервер временно недоступен. Повторите позже.");
+  }
   if (!response.ok) {
     if (csrf && response.status === 401) {
       location.replace("/account");

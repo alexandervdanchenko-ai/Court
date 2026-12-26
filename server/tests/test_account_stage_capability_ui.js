@@ -8,7 +8,7 @@ const profile={email:"fixture@example.invalid",active:true,payment_review:false,
   auto_renew:false,auto_renew_allowed:false,legacy_auto_renew_consent:false,next_charge_at:null};
 const pending={order_id:"12345678-1234-4234-8234-123456789abc",mode:"manual",state:"pending",amount:"1870.00",
   currency:"RUB",period_days:30,created_at:"2027-01-01"};
-function harness({current=profile,orders=[],stage=true,mail=false,registration="disabled",authenticated=true}={}) {
+function harness({current=profile,orders=[],stage=true,mail=false,registration="disabled",authenticated=true,postResponse=null}={}) {
   const elements=new Map(),posts=[],destinations=[];
   function make(){return{textContent:"",disabled:false,hidden:false,value:"fixture@example.invalid",dataset:{},handlers:{},children:[],
     addEventListener(name,fn){this.handlers[name]=fn},replaceChildren(){this.children=[]},append(row){this.children.push(row)},
@@ -22,7 +22,7 @@ function harness({current=profile,orders=[],stage=true,mail=false,registration="
       return meta[key]?{content:meta[key]}:null;
     },createElement:make},
     fetch:async(url,init)=>{
-      if(init.method==="POST"){posts.push(url);return{ok:false,status:404,json:async()=>({error:"Функция недоступна на данном этапе."})}}
+      if(init.method==="POST"){posts.push(url);return postResponse || {ok:false,status:404,json:async()=>({error:"Функция недоступна на данном этапе."})}}
       const data={"/api/account/me":current,"/api/account/orders":{orders},"/api/account/support/reports":{reports:[]}};
       assert.ok(Object.hasOwn(data,url),url);return{ok:true,json:async()=>data[url]};
     },
@@ -80,9 +80,22 @@ async function forceClick(h,id){h.get(id).handlers.click();await h.settle();awai
   h=harness({stage:true,mail:true,registration:"enabled",orders:[pending]});await h.settle();
   assert.equal(h.get("pay").disabled,true);assert.equal(h.get("reconcile").disabled,true);
 
+  for (const json of [
+    async()=>{throw new SyntaxError("private HTML response fixture")},
+    async()=>null,
+    async()=>["private fixture"],
+    async()=>"<html>private fixture</html>",
+  ]) {
+    h=harness({authenticated:false,mail:true,registration:"enabled",postResponse:{ok:false,status:502,json}});
+    await forceClick(h,"register");
+    assert.equal(h.get("message").textContent,"Сервер временно недоступен. Повторите позже.");
+    assert.equal(h.get("register").disabled,false);
+    assert.deepEqual(h.posts,["/api/account/register"]);
+    assert.deepEqual(h.destinations,[]);
+  }
   h=harness({stage:false,orders:[pending]});await h.settle();
   assert.equal(h.get("pay").disabled,false);assert.equal(h.get("reconcile").disabled,false);
   assert.match(h.get("payment-note").textContent,/1870\.00/);
   await forceClick(h,"pay");assert.deepEqual(h.posts,["/api/account/checkout"]);
-  console.log("11 account-stage capability DOM scenarios passed");
+  console.log("15 account-stage capability DOM scenarios passed");
 })().catch(err=>{console.error(err);process.exitCode=1});
