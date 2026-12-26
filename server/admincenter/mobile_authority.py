@@ -6,7 +6,7 @@ release acceptance plan is completed.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import timezone
+from datetime import datetime, timezone
 import hashlib
 import re
 import secrets
@@ -122,10 +122,13 @@ class MobileAuthority:
         return owner
 
     def _paid_until(self, firm_id, now):
-        firm = self.accounts.st.firm(firm_id)
-        paid = self.accounts.st._parse(firm["paid_until"]) if firm else None
-        if not (firm and firm["status"] == "active" and paid
-                and not self.accounts.st.payment_review_pending(firm_id)):
+        # Exactly the same entitlement rule as desktop lease and account
+        # cabinet: unpaid access is capped by the verified registration trial;
+        # only a payment ledger can replace it with a paid period.
+        entitlement = self.accounts.st.personal_entitlement(
+            firm_id, datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
+        paid = entitlement["effective_until"]
+        if not entitlement["active"] or not paid:
             raise Unavailable("Mobile authority unavailable")
         end = int(paid.replace(tzinfo=timezone.utc).timestamp())
         if end <= now:

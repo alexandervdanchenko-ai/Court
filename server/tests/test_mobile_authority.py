@@ -177,9 +177,10 @@ def test_subscription_and_expiry_and_revoke_when_blocked(env,monkeypatch):
     auth.revoke_phone(wt,consent=True)
     svc.st.set_status(firm,"active")
     raw=pair(auth,wt)
-    end=datetime.fromtimestamp(clock[0]+40*86400,timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    svc.db.execute("UPDATE firms SET paid_until=? WHERE id=?",(end,firm))
-    svc.db.commit()
+    from admincenter import storage
+    monkeypatch.setattr(storage, "_utcnow", lambda: datetime.fromtimestamp(clock[0], timezone.utc).replace(tzinfo=None))
+    svc.st.record_payment(firm, "fixture-only", "first", "2000.00", 30)
+    svc.st.record_payment(firm, "fixture-only", "second", "2000.00", 30)
     assert auth.authorize(raw,PHONE).access_until==clock[0]+M.SESSION_TTL
     clock[0]+=M.SESSION_TTL
     with pytest.raises(M.Unavailable):
