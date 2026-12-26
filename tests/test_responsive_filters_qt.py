@@ -99,7 +99,15 @@ class ResponsiveRegistryTests(unittest.TestCase):
         self.assertTrue(chip.isVisible())
         self.assertTrue(brand.rect().contains(QRect(chip.mapTo(brand,chip.rect().topLeft()),chip.size())))
         self.assertGreaterEqual(self.bar.height(),wide_height)
+        # Hidden widgets are not laid out, so their stale geometry is irrelevant.
+        self.assertTrue(self.reg.money_bar.isHidden())
+        self.reg.money_summary_action.trigger()
+        self.pump()
+        self.assertTrue(self.reg.money_bar.isVisible())
         self.assertLessEqual(self.reg.money_bar.height(),72)
+        self.reg.money_summary_action.trigger()
+        self.pump()
+        self.assertTrue(self.reg.money_bar.isHidden())
         self.assertGreater(len({g.y() for g in self.bar.groups}),1)
         if os.environ.get("COURTMON_FILTER_VISUAL"):
             self.assertTrue(self.win.grab().save(str(Path(os.environ["COURTMON_FILTER_VISUAL"])/("commercial-filters-"+os.environ.get("QT_SCALE_FACTOR","1")+".png"))))
