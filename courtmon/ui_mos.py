@@ -66,6 +66,10 @@ class MosTab(QWidget):
                                 "указывается лицо, в интересах которого подан документ")
         self.autoadd.setChecked(db.get_setting("mos_lk_autoadd", "1") == "1")
         self.autoadd.toggled.connect(lambda on: self.db.set_setting("mos_lk_autoadd", "1" if on else "0"))
+        full_autoadd = self.autoadd.text()
+        self.autoadd.setAccessibleName(full_autoadd)
+        self.autoadd.setToolTip(full_autoadd + "\n\n" + self.autoadd.toolTip())
+        self.autoadd.setText("Автодобавление первичных дел")
         top2.addWidget(self.autoadd)
         top2.addStretch()
         self.state = QLabel("—"); self.state.setWordWrap(True)
@@ -87,6 +91,8 @@ class MosTab(QWidget):
         self.state.setText(f"Последнее обновление: {last}" if last else
                            "Откройте личный кабинет, войдите через mos.ru и нажмите «Обновить» — программа прочитает "
                            "«Мои документы» и «Мои ходатайства» и будет сообщать об изменении статусов.")
+        from .ui_common import wrap_rows
+        wrap_rows(self)
         self.refresh()
 
     def _table(self, cols, widths):
@@ -356,14 +362,25 @@ def moscow_courts(db):
 class _Files(QWidget):
     """Список файлов с кнопками «Добавить…» и «Убрать»."""
 
-    def __init__(self, title="Файлы", single=False, parent=None):
+    def __init__(self, title="Файлы", single=False, parent=None, *, compact=False):
         super().__init__(parent)
         self.single = single
         self.list = QListWidget(); self.list.setMaximumHeight(60 if single else 90)
         add = QPushButton("Выбрать…"); add.clicked.connect(self.add)
         rm = QPushButton("Убрать"); rm.clicked.connect(lambda: [self.list.takeItem(self.list.row(i)) for i in self.list.selectedItems()])
-        b = QVBoxLayout(); b.addWidget(add); b.addWidget(rm); b.addStretch()
-        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.list); lay.addLayout(b)
+        if compact:
+            b = QHBoxLayout(); b.addWidget(add); b.addWidget(rm); b.addStretch()
+            lay = QVBoxLayout(self)
+        else:
+            b = QVBoxLayout(); b.addWidget(add); b.addWidget(rm); b.addStretch()
+            lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.list); lay.addLayout(b)
+        if compact:
+            lay.setSpacing(6); b.setSpacing(6)
+            minimum_list = 36 if single else 50
+            self.list.setMinimumHeight(minimum_list)
+            button_height = max(add.sizeHint().height(), rm.sizeHint().height())
+            self.setMinimumHeight(minimum_list + button_height + 14)
         self.title = title
 
     def add(self):
@@ -417,28 +434,43 @@ class AccessDialog(QDialog):
         self.status.addItems(["Представитель", "Истец", "Ответчик", "Заявитель", "Третье лицо", "Административный истец",
                               "Административный ответчик", "Потерпевший", "Защитник"])
         self.title = QLineEdit("Ходатайство об ознакомлении с материалами дела")
-        self.file = _Files("Файл ходатайства", single=True)
-        self.auth = _Files("Документы, подтверждающие участие в деле (доверенность и т. п.)")
+        self.file = _Files("Файл ходатайства", single=True, compact=True)
+        self.auth = _Files("Документы, подтверждающие участие в деле (доверенность и т. п.)", compact=True)
         self.agree = QCheckBox("Отметить обязательные согласия (конфиденциальность, ознакомление с оригиналами)")
         self.agree.setChecked(True)
         if case is not None:
             self.court.setCurrentText(_court_short(db, case))
             self.process.setCurrentText(F.CATEGORY_PROCESS.get(case["category"], F.PROCESSES[0]))
             self.number.setText((case["number"] or "").split("~")[0].strip())
+        from .ui_gas import _compact_form_combo, _compact_check, _scroll_dialog_body
+        for combo in (self.court, self.process, self.status):
+            _compact_form_combo(combo)
         f = QFormLayout()
+        f.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        f.setVerticalSpacing(10)
         for label, w in (("Суд:", self.court), ("Производство:", self.process), ("Номер дела:", self.number),
                          ("Статус участника:", self.status), ("Название документа:", self.title),
-                         ("Файл ходатайства:", self.file), ("Документы о полномочиях:", self.auth), ("", self.agree)):
+                         ("Файл ходатайства:", self.file), ("Документы о полномочиях:", self.auth)):
             f.addRow(label, w)
+        _compact_check(f, self.agree, "Обязательные согласия")
         self.result = QLabel(""); self.result.setWordWrap(True)
         self.go = QPushButton("Заполнить форму на сайте"); self.go.clicked.connect(self.fill)
         close = QPushButton("Закрыть"); close.clicked.connect(self.reject)
-        bl = QHBoxLayout(); bl.addStretch(); bl.addWidget(self.go); bl.addWidget(close)
+        from .ui_common import FlowLayout
+        bl = FlowLayout(); bl.addWidget(self.go); bl.addWidget(close)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Программа заполнит форму «Подать ходатайство» в окне браузера программы (вход в личный "
-                             "кабинет должен быть выполнен). Количество страниц PDF-файлов указывается в именах копий "
-                             "файлов автоматически. Нажать «Подать ходатайство» нужно вам."))
-        lay.addLayout(f); lay.addWidget(self.result); lay.addLayout(bl)
+        intro = QLabel("Программа заполнит форму «Подать ходатайство» в окне браузера программы (вход в личный "
+                       "кабинет должен быть выполнен). Количество страниц PDF-файлов указывается в именах копий "
+                       "файлов автоматически. Нажать «Подать ходатайство» нужно вам.")
+        intro.setWordWrap(True)
+        # Both labels are already bounded by the surrounding vertical form scroll.
+        intro.setProperty("_courtInfoBounded", True)
+        self.result.setProperty("_courtInfoBounded", True)
+        body = _scroll_dialog_body(f, intro, f, self.result)
+        body.setObjectName("mosAccessContentScroll")
+        from PySide6.QtWidgets import QLayout
+        body.widget().layout().setSizeConstraint(QLayout.SetMinimumSize)
+        lay.addWidget(body, 1); lay.addLayout(bl)
         self.resize(760, 560)
 
     def fill(self):

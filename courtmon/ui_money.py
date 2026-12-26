@@ -251,14 +251,16 @@ class WorkdaysBox(QGroupBox):
     def __init__(self, db, parent=None):
         super().__init__("Рабочие дни в периоде (производственный календарь, пятидневная неделя)", parent)
         self.db = db
-        h = QHBoxLayout(self)
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout()
         self.a = QLineEdit(); self.a.setPlaceholderText("с ДД.ММ.ГГГГ")
         self.b = QLineEdit(date.today().strftime("%d.%m.%Y")); self.b.setPlaceholderText("по ДД.ММ.ГГГГ")
-        self.res = QLabel(""); self.res.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.res = QLabel(""); self.res.setTextInteractionFlags(Qt.TextSelectableByMouse); self.res.setWordWrap(True)
         for w in (self.a, self.b):
-            w.setMaximumWidth(110); w.textChanged.connect(self.calc)
+            w.setMinimumWidth(max(110, w.fontMetrics().horizontalAdvance("88.88.8888") + 32))
+            w.setMaximumWidth(150); w.textChanged.connect(self.calc)
         h.addWidget(QLabel("с")); h.addWidget(self.a); h.addWidget(QLabel("по")); h.addWidget(self.b)
-        h.addWidget(self.res, 1)
+        h.addStretch(); lay.addLayout(h); lay.addWidget(self.res)
 
     def calc(self, *_):
         a, b = C._d(self.a.text()), C._d(self.b.text())
@@ -294,18 +296,41 @@ class Calc236Box(QGroupBox):
         self.adv = QLineEdit("30"); self.adv.setPlaceholderText("аванс: число тек. мес.")
         self.to = QLineEdit(date.today().strftime("%d.%m.%Y")); self.to.setPlaceholderText("проценты по ДД.ММ.ГГГГ")
         self.shift = QCheckBox("выплата накануне выходного (ч. 8 ст. 136)"); self.shift.setChecked(True)
+        # Keep dates readable and long payment labels from forcing an off-screen dialog.
         row1 = QHBoxLayout()
-        for w, lab in ((self.mode, ""), (self.sum, ""), (self.d1, ""), (self.d2, ""), (self.due, "")):
-            row1.addWidget(w)
-        row2 = QHBoxLayout()
-        for lab, w in (("Зарплата — число след. месяца:", self.pay), ("Аванс — число текущего:", self.adv),
-                       ("Проценты по:", self.to)):
-            row2.addWidget(QLabel(lab)); row2.addWidget(w)
-        row2.addWidget(self.shift); row2.addStretch()
-        for w in (self.sum, self.d1, self.d2, self.due, self.to):
+        self.mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.mode.setMinimumContentsLength(20)
+        self.mode.setToolTip(self.mode.currentText())
+        self.mode.currentTextChanged.connect(self.mode.setToolTip)
+        row1.addWidget(self.mode, 1); row1.addWidget(QLabel("Сумма, ₽")); row1.addWidget(self.sum)
+        dates = QHBoxLayout()
+        self.date_groups = {}
+        for w, title in ((self.d1, "Период с"), (self.d2, "по"), (self.due, "Срок выплаты"), (self.to, "Проценты по")):
+            w.setMinimumWidth(max(110, w.fontMetrics().horizontalAdvance("88.88.8888") + 32))
             w.setMaximumWidth(150)
-        for w in (self.pay, self.adv):
-            w.setMaximumWidth(45)
+            w.setToolTip(w.placeholderText())
+            group = QWidget(); group_layout = QVBoxLayout(group)
+            group_layout.setContentsMargins(0, 0, 0, 0); group_layout.setSpacing(2)
+            label = QLabel(title); label.setBuddy(w)
+            group_layout.addWidget(label); group_layout.addWidget(w)
+            self.date_groups[w] = group
+            dates.addWidget(group)
+        dates.addStretch()
+        self.sum.setMaximumWidth(150)
+        row2 = QHBoxLayout()
+        self.pay_label = QLabel("Зарплата:")
+        self.adv_label = QLabel("Аванс:")
+        self.pay_label.setToolTip("Зарплата — число следующего месяца")
+        self.adv_label.setToolTip("Аванс — число текущего месяца")
+        for label, w in ((self.pay_label, self.pay), (self.adv_label, self.adv)):
+            label.setBuddy(w)
+            w.setMinimumWidth(55); w.setMaximumWidth(65)
+            w.setToolTip(label.toolTip())
+            row2.addWidget(label); row2.addWidget(w)
+        self.shift.setToolTip(self.shift.text())
+        self.shift.setAccessibleName(self.shift.text())
+        self.shift.setText("Накануне выходного")
+        row2.addWidget(self.shift); row2.addStretch()
         self.res = QLabel(""); self.res.setTextInteractionFlags(Qt.TextSelectableByMouse); self.res.setWordWrap(True)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Период", "Начислено", "Срок выплаты", "Дней просрочки", "Проценты",
@@ -319,7 +344,8 @@ class Calc236Box(QGroupBox):
         b_copy.setToolTip("Таблица расчёта — в буфер обмена (вставляется в Word и Excel)")
         top = QHBoxLayout(); top.addWidget(self.res, 1); top.addWidget(b_copy)
         lay = QVBoxLayout(self)
-        lay.addLayout(row1); lay.addLayout(row2); lay.addLayout(top); lay.addWidget(self.table, 1)
+        lay.addLayout(row1); lay.addLayout(dates); lay.addLayout(row2)
+        lay.addLayout(top); lay.addWidget(self.table, 1)
         for w in (self.sum, self.d1, self.d2, self.due, self.pay, self.adv, self.to):
             w.textChanged.connect(self.calc)
         self.mode.currentIndexChanged.connect(self.calc)
@@ -330,10 +356,13 @@ class Calc236Box(QGroupBox):
     def calc(self, *_):
         m = self.mode.currentData()
         once = m == "once"
-        self.due.setVisible(once)
-        for w in (self.d1, self.d2, self.pay, self.shift):
+        self.due.setVisible(once); self.date_groups[self.due].setVisible(once)
+        for w in (self.d1, self.d2):
+            w.setVisible(not once); self.date_groups[w].setVisible(not once)
+        for w in (self.pay, self.shift):
             w.setVisible(not once)
         self.adv.setVisible(m == "half")
+        self.pay_label.setVisible(not once); self.adv_label.setVisible(m == "half")
         s, b = C._num(self.sum.text()), C._d(self.to.text())
         self.rows = []
         if not s or not b:
@@ -406,6 +435,8 @@ class CalculatorsWindow(QDialog):
         self.tabs.addTab(wd, "Рабочие дни (производственный календарь)")
         note = QLabel("Ставки Банка России и производственный календарь встроены в программу и обновляются "
                       "автоматически. Ctrl+1 / Ctrl+2 — переключение калькуляторов.")
+        note.setToolTip(note.text())
+        note.setText("Ставки и календарь обновляются автоматически. Ctrl+1 / Ctrl+2")
         note.setWordWrap(True); note.setStyleSheet("color:#667085")
         bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
         bb.button(QDialogButtonBox.Close).setText("Закрыть")

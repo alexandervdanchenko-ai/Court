@@ -1714,7 +1714,7 @@ def _show_last_phonebook(w, text):
 class CourtsTab(QWidget):
     def __init__(self, db, parent=None, service=None, last_phonebook=""):
         super().__init__(parent)
-        from .ui_common import CourtTree
+        from .ui_common import CourtTree, FlowLayout
         self.db = db
         self.svc = service
         self._last_phonebook = last_phonebook or ""
@@ -1722,26 +1722,36 @@ class CourtsTab(QWidget):
                       "все суды группы). Наименование и адрес сайта можно исправить двойным щелчком.")
         info.setWordWrap(True)
         self.tree = CourtTree(db, mode="edit")
-        btns = QHBoxLayout()
+        button_row = QWidget()
+        btns = FlowLayout(button_row)
         for text, slot in [("Отметить все", lambda: self.tree.set_all(True)), ("Снять все", lambda: self.tree.set_all(False)),
                            ("Развернуть группы", self.tree.expandAll), ("Свернуть группы", self.tree.collapseAll),
                            ("Добавить суд", self.add), ("Удалить суд", self.delete),
                            ("Телефонный справочник судов…", self.phonebook)]:
             b = QPushButton(text); b.clicked.connect(slot); btns.addWidget(b)
-        btns.addStretch()
         # актуализация адресов сайтов судов выбранного субъекта РФ (через окно браузера программы)
         from .courts_seed import REGION_CODES
-        sites = QHBoxLayout()
+        sites_row = QWidget()
+        sites = FlowLayout(sites_row)
+        region_row = QWidget()
+        region_layout = QHBoxLayout(region_row)
+        region_layout.setContentsMargins(0, 0, 0, 0)
         self.region = QComboBox()
+        self.region.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.region.setMinimumContentsLength(25)
         present = [r["region"] for r in db.conn.execute(
             "SELECT region, COUNT(*) n FROM courts WHERE platform = 'sudrf' GROUP BY region ORDER BY n DESC")]
         for r in [x for x in present if x in REGION_CODES.values()] + sorted(v for v in REGION_CODES.values() if v not in present):
             self.region.addItem(r)
+            self.region.setItemData(self.region.count() - 1, r, Qt.ToolTipRole)
+        self.region.currentTextChanged.connect(self.region.setToolTip)
+        self.region.setToolTip(self.region.currentText())
         self.sites_btn = QPushButton("Актуализировать адреса сайтов судов региона")
         self.sites_btn.clicked.connect(self.actualize_sites)
         self.sites_state = QLabel("")
-        sites.addWidget(QLabel("Субъект РФ:")); sites.addWidget(self.region, 1); sites.addWidget(self.sites_btn)
-        sites.addWidget(self.sites_state, 2)
+        region_layout.addWidget(QLabel("Субъект РФ:")); region_layout.addWidget(self.region, 1)
+        sites.addWidget(region_row); sites.addWidget(self.sites_btn)
+        self.sites_state.setWordWrap(True)
         if self.svc is not None:
             self.svc.sites_status.connect(self.sites_state.setText)
             self.svc.sites_done.connect(self._sites_done)
@@ -1752,7 +1762,8 @@ class CourtsTab(QWidget):
         self.phonebook_state.setVisible(bool(self._last_phonebook))
         if self.svc is not None:
             self.svc.phonebook_status.connect(self._phonebook_status)
-        lay = QVBoxLayout(self); lay.addWidget(info); lay.addLayout(btns); lay.addLayout(sites)
+        lay = QVBoxLayout(self); lay.addWidget(info); lay.addWidget(button_row); lay.addWidget(sites_row)
+        lay.addWidget(self.sites_state)
         lay.addWidget(self.phonebook_state); lay.addWidget(self.tree)
 
     def _phonebook_status(self, text):

@@ -5,8 +5,8 @@ import threading
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox,
-    QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QComboBox, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox,
+    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import consultant as C
@@ -54,8 +54,14 @@ class ConsultantWindow(QWidget):
         for k, t in SOURCES:
             self.source.addItem(t, k)
         self.section.setToolTip("Раздел поиска — для КонсультантПлюс на флешке и онлайн (в API разделы не выбираются)")
+        for combo in (self.section, self.source):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(10)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.source.currentTextChanged.connect(self.source.setToolTip)
+        self.source.setToolTip(self.source.currentText())
         self.btn = QPushButton("Найти"); self.btn.clicked.connect(self.run)
-        top = QHBoxLayout(); top.addWidget(self.query, 1); top.addWidget(self.section); top.addWidget(self.source)
+        top = QHBoxLayout(); top.addWidget(self.section); top.addWidget(self.source)
         top.addWidget(self.limit); top.addWidget(self.btn)
         self.doc_text = ""
 
@@ -65,9 +71,12 @@ class ConsultantWindow(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setStretchLastSection(False)
-        for i, w in enumerate([40, 130, 520, 300, 150]):
-            self.table.setColumnWidth(i, w)
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(24)
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        for i, label in enumerate(COLS):
+            self.table.horizontalHeaderItem(i).setToolTip(label)
+        self.table.setWordWrap(True)
         self.table.itemSelectionChanged.connect(self.show_doc)
         self.table.doubleClicked.connect(self.open_doc)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -89,15 +98,19 @@ class ConsultantWindow(QWidget):
             btns.addWidget(b)
         btns.addStretch()
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.view); rl.addLayout(btns)
+        rl.addWidget(self.view)
         split = QSplitter(Qt.Vertical); split.addWidget(self.table); split.addWidget(right); split.setSizes([360, 420])
 
         self.state = QLabel(""); self.state.setWordWrap(True)
-        lay = QVBoxLayout(self); lay.addLayout(top); lay.addWidget(self.state); lay.addWidget(split, 1)
+        self.state.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        lay = QVBoxLayout(self); lay.addWidget(self.query); lay.addLayout(top); lay.addWidget(self.state); lay.addWidget(split, 1); lay.addLayout(btns)
         self.bridge = _Bridge(); self.bridge.done.connect(self._done); self.bridge.opened.connect(self._opened)
         cfg = C.settings(db)
         if not cfg.configured:
             self.state.setText("Укажите логин и пароль API КонсультантПлюс и файлы .proto: Настройки → «КонсультантПлюс».")
+        from .ui_common import wrap_rows, fit_to_screen
+        wrap_rows(self, min_width=300)
+        fit_to_screen(self, 1200, 780)
         if query:
             self.run()
 

@@ -100,6 +100,9 @@ class GasTab(QWidget):
         self.svc.gas_done.connect(self.refresh)
         self._status(("Последнее обновление: " + db.get_setting("gas_last", "")) if db.get_setting("gas_last", "") else
                      "Нажмите «Открыть ГАС «Правосудие» и войти» — программа войдёт по логину и паролю Госуслуг из настроек и будет читать раздел «Обращения».")
+        from .ui_common import wrap_rows
+        _compact_form_combo(self.status_f)
+        wrap_rows(self)
         self.refresh()
 
     # ---------- действия ----------
@@ -125,15 +128,34 @@ class GasTab(QWidget):
         self._sigs.append(_run(lambda: gas.open_site(port, cfg, status), done))
 
     def load_archive(self):
-        from PySide6.QtWidgets import QInputDialog
+        from PySide6.QtWidgets import QSpinBox
         try:
             default = int(self.db.get_setting("gas_archive_years", "3") or 3)
         except ValueError:
             default = 3
-        years, ok = QInputDialog.getInt(self, "Архив обращений",
-                                        "Сайт ищет обращения за периоды не длиннее шести месяцев. Программа переберёт "
-                                        "периоды от сегодняшнего дня назад.\n\nЗагрузить обращения за последние (лет):",
-                                        default, 1, 15)
+        prompt = QDialog(self)
+        prompt.setWindowTitle("Архив обращений")
+        layout = QVBoxLayout(prompt)
+        notice = QLabel("Сайт ищет обращения за периоды не длиннее шести месяцев. Программа переберёт "
+                                        "периоды от сегодняшнего дня назад.\n\nЗагрузить обращения за последние (лет):")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        years_box = QSpinBox(prompt)
+        years_box.setRange(1, 15)
+        years_box.setValue(default)
+        notice.setBuddy(years_box)
+        years_box.setAccessibleName(notice.text())
+        layout.addWidget(years_box)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(prompt.accept)
+        buttons.rejected.connect(prompt.reject)
+        layout.addWidget(buttons)
+        from .ui_common import fit_to_screen
+        fit_to_screen(prompt, 530, 220)
+        years_box.setFocus()
+        ok = prompt.exec() == QDialog.Accepted
+        years = years_box.value()
+        prompt.deleteLater()
         if not ok:
             return
         self.db.set_setting("gas_archive_years", str(years))

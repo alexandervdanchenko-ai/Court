@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QHeaderView, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import phonebook as PB
@@ -27,10 +27,13 @@ class PhonebookWindow(QWidget):
         self.setWindowTitle("Телефонный справочник судов")
         self.resize(1300, 820)
         self.courts = QListWidget()
+        self.courts.setWordWrap(True)
+        self.courts.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.courts.currentItemChanged.connect(lambda *_: self.show_court())
         self.header = QTextBrowser(); self.header.setOpenLinks(False)
         self.header.anchorClicked.connect(lambda u: __import__("courtmon.browser", fromlist=["x"]).open_link(u, self.db, allow_local=False))
-        self.header.setMaximumHeight(210)
+        self.header.setMinimumHeight(48)
+        self.header.setMaximumHeight(120)
         self.find = QLineEdit(); self.find.setPlaceholderText("ФИО, должность, отдел, телефон, кабинет… (поиск по всем судам — «Все суды»)")
         self.find.textChanged.connect(self.show_court)
         self.table = QTableWidget(0, len(COLS))
@@ -38,14 +41,18 @@ class PhonebookWindow(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        for i, w in enumerate([230, 220, 230, 300, 200, 70, 180]):
-            self.table.setColumnWidth(i, w)
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(24)
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        for i, label in enumerate(COLS):
+            self.table.horizontalHeaderItem(i).setToolTip(label)
+        self.table.setWordWrap(True)
         self.table.doubleClicked.connect(self.copy_row)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.menu)
         QShortcut(QKeySequence.Copy, self.table, activated=self.copy_row)
         self.state = QLabel(""); self.state.setWordWrap(True)
+        self.state.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         btns = QHBoxLayout()
         self.b_one = QPushButton("Обновить выбранный суд"); self.b_one.clicked.connect(self.update_one)
         self.b_all = QPushButton("Обновить все суды"); self.b_all.clicked.connect(self.update_all)
@@ -56,17 +63,35 @@ class PhonebookWindow(QWidget):
         btns.addStretch()
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
         rl.addWidget(self.header); rl.addWidget(self.find); rl.addWidget(self.table)
-        split = QSplitter(Qt.Horizontal); split.addWidget(self.courts); split.addWidget(right); split.setSizes([330, 970])
+        self.split = QSplitter(Qt.Horizontal); self.split.addWidget(self.courts); self.split.addWidget(right); self.split.setSizes([330, 970]); self.split.setChildrenCollapsible(False)
         lay = QVBoxLayout(self)
         note = QLabel("Сведения берутся с официальных сайтов судов (sudrf.ru; суды г. Москвы — портал mos-gorsud.ru: "
                       "контакты, судьи, аппараты судей — помощники и секретари) в окне браузера программы (том же, что "
                       "и для ГАС «Правосудие») и обновляются автоматически раз в неделю, пока это окно браузера открыто. "
                       "Двойной щелчок по строке — скопировать её. Судьи, у которых есть наши дела, выделены.")
+        full_note = note.text()
+        note.setText("Справочник официальных сайтов судов. Обновление раз в неделю при открытом браузере. "
+                     "Двойной щелчок копирует строку; судьи с нашими делами выделены.")
+        note.setToolTip(full_note); note.setAccessibleDescription(full_note)
         note.setWordWrap(True)
-        lay.addWidget(note); lay.addLayout(btns); lay.addWidget(self.state); lay.addWidget(split)
+        lay.addWidget(note); lay.addLayout(btns); lay.addWidget(self.state); lay.addWidget(self.split, 1)
         self.svc.phonebook_status.connect(self.state.setText)
         self.svc.phonebook_done.connect(self.reload)
         self.reload()
+        from .ui_common import wrap_rows, fit_to_screen
+        wrap_rows(self, min_width=300)
+        fit_to_screen(self, 1300, 820)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "split"):
+            return
+        narrow = self.width() < 850
+        orientation = Qt.Vertical if narrow else Qt.Horizontal
+        if self.split.orientation() != orientation:
+            self.split.setOrientation(orientation)
+            self.header.setMaximumHeight(80 if narrow else 120)
+            self.split.setSizes([55, 400] if narrow else [330, 970])
 
     # ---------- данные ----------
     def _judges(self):
@@ -83,7 +108,7 @@ class PhonebookWindow(QWidget):
         self.courts.blockSignals(True)
         self.courts.clear()
         it = QListWidgetItem("Все суды — поиск по справочнику"); it.setData(Qt.UserRole, ALL)
-        self.courts.addItem(it)
+        it.setToolTip(it.text()); self.courts.addItem(it)
         self.rows = {}
         for cid, name, url, n in PB.courts_with_cases(self.db):
             r = PB.load(self.db, cid)
@@ -97,7 +122,7 @@ class PhonebookWindow(QWidget):
                 it.setForeground(QBrush(QColor("#888888")))
             if r and r.get("error"):
                 it.setToolTip("Последнее обновление не удалось: " + r["error"])
-            self.courts.addItem(it)
+            it.setToolTip(it.toolTip() or it.text()); self.courts.addItem(it)
         self.courts.blockSignals(False)
         for i in range(self.courts.count()):
             if self.courts.item(i).data(Qt.UserRole) == cur:
@@ -147,12 +172,14 @@ class PhonebookWindow(QWidget):
                     e.get("note"), e.get("page")]
             for j, v in enumerate(vals):
                 item = QTableWidgetItem(str(v or ""))
+                item.setToolTip(str(v or ""))
                 if j == 7:
                     item.setData(Qt.UserRole, e.get("url"))
                     item.setToolTip(e.get("url") or "")
                 if cases:
                     item.setBackground(QBrush(QColor("#FFF3C4")))
-                    item.setToolTip("Наши дела у этого судьи: " + ", ".join(cases))
+                    item.setToolTip((item.toolTip() + "\n" if item.toolTip() else "") +
+                                    "Наши дела у этого судьи: " + ", ".join(cases))
                     if j == 2:
                         item.setFont(bold)
                 self.table.setItem(i, j, item)
