@@ -1165,78 +1165,86 @@ def _check_group(ids, cancel=None, checkpoint=None):
     параллельные группы других сайтов не затрагиваются."""
     from .kad_captcha import KadManualRequired, KadQueueAdapter, decode_checkpoint
     db = Database(db_path())
-    session = sudrf.Session()
-    if session is not None and cancel is not None:
-        session.monitor_cancel = cancel
-    res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "cancelled": 0, "waiting": [],
-           "browser_errors": 0}
-    existing = [db.case(cid) for cid in ids]
-    is_kad = False
-    for c in existing:
-        if not c:
-            continue
-        url = (c["url"] or "").lower()
-        if "sudrf.ru" in url or "mos-gorsud.ru" in url:
-            continue                        # как monitor.check_case: адрес карточки переопределяет платформу суда
-        court = db.court(c["court_id"]) if c["court_id"] else None
-        if "kad.arbitr.ru" in url or (court and court["platform"] == "kad"):
-            is_kad = True
-            break
-    if is_kad:
-        queue = KadQueueAdapter(db, ids, checkpoint=decode_checkpoint(checkpoint))
-        ids = queue.case_ids
-        session.kad_queue = queue
-    interrupted = False
-    for cid in ids:
-        if interrupted or monitoring_stopped(db, cancel):
-            res["cancelled"] += 1
-            continue
-        c = db.case(cid)
-        if not c:
-            continue
-        label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
-        try:
-            if monitoring_stopped(db, cancel):
+    session = None
+    try:
+        session = sudrf.Session()
+        if session is not None and cancel is not None:
+            session.monitor_cancel = cancel
+        res = {"changes": [], "errors": [], "need_card": [], "partial": [], "checked": 0, "cancelled": 0, "waiting": [],
+               "browser_errors": 0}
+        existing = [db.case(cid) for cid in ids]
+        is_kad = False
+        for c in existing:
+            if not c:
+                continue
+            url = (c["url"] or "").lower()
+            if "sudrf.ru" in url or "mos-gorsud.ru" in url:
+                continue                        # как monitor.check_case: адрес карточки переопределяет платформу суда
+            court = db.court(c["court_id"]) if c["court_id"] else None
+            if "kad.arbitr.ru" in url or (court and court["platform"] == "kad"):
+                is_kad = True
+                break
+        if is_kad:
+            queue = KadQueueAdapter(db, ids, checkpoint=decode_checkpoint(checkpoint))
+            ids = queue.case_ids
+            session.kad_queue = queue
+        interrupted = False
+        for cid in ids:
+            if interrupted or monitoring_stopped(db, cancel):
                 res["cancelled"] += 1
                 continue
-            changes = monitor.check_case(session, db, c)
-            c = db.case(cid)  # номер мог появиться после первой загрузки
+            c = db.case(cid)
+            if not c:
+                continue
             label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
-            for ch in changes:
-                res["changes"].append((label, c["client"], ch, c["url"], cid))
-            res["checked"] += 1
-            if c["check_status"] == monitor.CHECK_PARTIAL:
-                res["partial"].append(f"{label}: {c['check_error'] or 'неполная карточка'}")
-        except KadManualRequired as ex:
-            for waiting_id in ex.case_ids:
-                if waiting_id not in res["waiting"]:
-                    res["waiting"].append(waiting_id)
-            res["manual_site"] = ex.site
-            break
-        except Exception as ex:  # noqa
-            _saved_before_fail(res, ex, label, c, cid)
-            if isinstance(ex, getattr(monitor, "MonitoringInterrupted", ())):
-                # Don't resume the old group under a newly signed session.
-                interrupted = not is_kad
-                res["cancelled"] += 1
-                continue
-            needs_card = isinstance(ex, monitor.NeedsCaptcha)
-            if needs_card:
-                message = monitor.NO_CARD_TEXT
-            elif isinstance(ex, sudrf.SudrfError):
-                message = str(ex)
-            else:
-                message = f"непредвиденная ошибка — {ex}"
-            if not _fail(db, res, cid, label, c, message, getattr(ex, "ordinary_guard", None)):
-                interrupted = True
-                res["cancelled"] += 1
-                continue
-            res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
-            if needs_card:
-                res["need_card"].append(cid)
-            else:
-                res["errors"].append(f"{label}: {message}")
-    return res
+            try:
+                if monitoring_stopped(db, cancel):
+                    res["cancelled"] += 1
+                    continue
+                changes = monitor.check_case(session, db, c)
+                c = db.case(cid)  # номер мог появиться после первой загрузки
+                label = f"{c['number'] or c['uid'] or 'без номера'} ({c['court_name'] or 'суд не указан'})"
+                for ch in changes:
+                    res["changes"].append((label, c["client"], ch, c["url"], cid))
+                res["checked"] += 1
+                if c["check_status"] == monitor.CHECK_PARTIAL:
+                    res["partial"].append(f"{label}: {c['check_error'] or 'неполная карточка'}")
+            except KadManualRequired as ex:
+                for waiting_id in ex.case_ids:
+                    if waiting_id not in res["waiting"]:
+                        res["waiting"].append(waiting_id)
+                res["manual_site"] = ex.site
+                break
+            except Exception as ex:  # noqa
+                _saved_before_fail(res, ex, label, c, cid)
+                if isinstance(ex, getattr(monitor, "MonitoringInterrupted", ())):
+                    # Don't resume the old group under a newly signed session.
+                    interrupted = not is_kad
+                    res["cancelled"] += 1
+                    continue
+                needs_card = isinstance(ex, monitor.NeedsCaptcha)
+                if needs_card:
+                    message = monitor.NO_CARD_TEXT
+                elif isinstance(ex, sudrf.SudrfError):
+                    message = str(ex)
+                else:
+                    message = f"непредвиденная ошибка — {ex}"
+                if not _fail(db, res, cid, label, c, message, getattr(ex, "ordinary_guard", None)):
+                    interrupted = True
+                    res["cancelled"] += 1
+                    continue
+                res["browser_errors"] += int(bool(getattr(session, "browser_port", None)))
+                if needs_card:
+                    res["need_card"].append(cid)
+                else:
+                    res["errors"].append(f"{label}: {message}")
+        return res
+    finally:
+        try:
+            if session is not None:
+                session.s.close()
+        finally:
+            db.conn.close()
 
 
 def _saved_before_fail(res, ex, label, c, cid):

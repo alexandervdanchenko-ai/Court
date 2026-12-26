@@ -101,6 +101,39 @@ class GenericMonitor(unittest.TestCase):
     def expire(self, url):
         self.now += timedelta(hours=1)
 
+    def test_group_closes_resources_on_success_and_original_error(self):
+        from unittest.mock import Mock
+        db_closes, session_closes, fail = [], [], [False]
+        real_db, real_session = Database, sudrf.Session
+
+        def make_db(path):
+            result = real_db(path)
+            result.conn.close = Mock(wraps=result.conn.close)
+            db_closes.append(result.conn.close)
+            if fail[0]:
+                def refused(*_):
+                    raise RuntimeError("fixture case lookup error")
+                result.case = refused
+            return result
+
+        def make_session():
+            result = real_session()
+            result.s.close = Mock(wraps=result.s.close)
+            session_closes.append(result.s.close)
+            return result
+
+        self.seed()
+        self.replace(bot, "Database", make_db)
+        self.replace(sudrf, "Session", make_session)
+        self.run_group()
+        fail[0] = True
+        with self.assertRaisesRegex(RuntimeError, "fixture case lookup error"):
+            bot._check_group([self.cid], cancel=self.stop)
+        self.assertEqual(len(db_closes), 2)
+        self.assertEqual(len(session_closes), 2)
+        for close in db_closes + session_closes:
+            close.assert_called_once()
+
     def test_expired_response(self):
         self.seed()
         self.after = self.expire
