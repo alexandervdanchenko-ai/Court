@@ -595,6 +595,10 @@ class Database:
                     )
                 self._migrate()
                 self._migrate_mos()
+                from .build_config import COMMERCIAL_BUILD
+                if COMMERCIAL_BUILD:
+                    from . import telegram_ics_scope
+                    telegram_ics_scope.install(self.conn)
                 sync.install(self.conn)   # служебные таблицы и триггеры синхронизации (работают, только если она включена)
                 return
             except (sqlite3.OperationalError, sqlite3.IntegrityError) as ex:

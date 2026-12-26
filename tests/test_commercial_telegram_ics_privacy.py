@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from unittest.mock import Mock
 import pytest
-from courtmon import bot, calendar_sync as CAL, license as LIC
+from courtmon import bot, calendar_sync as CAL, license as LIC, telegram_ics_scope as S
 
 NOW=datetime(2030,1,1,12)
 START=NOW+timedelta(days=1)
@@ -47,7 +47,8 @@ def test_authorized_command_minimizes_and_preserves_chat_feature(monkeypatch,cha
     traps=trap_legacy(monkeypatch)
     collect=Mock(return_value=rows()); monkeypatch.setattr(CAL,'collect_internal',collect)
     original=bot._commercial_hearing_ics
-    monkeypatch.setattr(bot,'_commercial_hearing_ics',lambda db,cid:original(db,cid,today=NOW))
+    monkeypatch.setattr(bot,'_commercial_hearing_ics',lambda db,cid,**kw:original(db,cid,today=NOW,**kw))
+    monkeypatch.setattr(S,'message_grant',lambda db,chat,frm:S.Grant('u' if chat['type']=='private' else 'g',chat['id'],'a'*32,'fixture',S.MINIMAL))
     instance=make_bot(role,chat_type); cid=99 if chat_type=='private' else -99
     instance.handle({'message':{'chat':{'id':cid,'type':chat_type},'from':{'id':99},'text':'/ics@fixture_bot'}})
     instance.api.document.assert_called_once(); args=instance.api.document.call_args.args
@@ -74,7 +75,8 @@ def test_unauthorized_destination_cannot_read_or_export(monkeypatch,chat_type):
 def test_empty_safe_projection_reports_no_file(monkeypatch):
     monkeypatch.setattr(LIC,'COMMERCIAL_BUILD',True);trap_legacy(monkeypatch)
     monkeypatch.setattr(CAL,'collect_internal',lambda *a,**kw:[])
-    instance=make_bot(None,'group');instance.cmd_ics(-99)
+    monkeypatch.setattr(S,'message_grant',lambda db,chat,frm:S.Grant('g',-99,'a'*32,'fixture',S.MINIMAL))
+    instance=make_bot(None,'group');instance.cmd_ics(-99,{'id':-99,'type':'group'},{'id':99})
     instance.api.send.assert_called_once_with(-99,bot._COMMERCIAL_ICS_EMPTY)
     instance.api.document.assert_not_called()
 

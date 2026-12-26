@@ -97,7 +97,7 @@ HELP += f"\n\n<i>Программа «Мониторинг судебных де
 # An allowed bot destination can receive a one-time minimized hearing file.
 # Never reuse the full local export or an existing unverified Gist URL.
 _COMMERCIAL_ICS_MENU = "Календарь: разовый файл заседаний"
-_COMMERCIAL_ICS_HELP = "/ics - разовый файл подтвержденных заседаний для разрешенного чата, без внутренних сроков и личных сведений. Поддерживаемая подписка на календарь настраивается на ПК."
+_COMMERCIAL_ICS_HELP = '/ics - разовый файл подтвержденных заседаний для разрешенного чата. Владелец выбирает состав в настройках Telegram программы; по умолчанию минимум. Внутренние сроки, личные сведения и ссылки не передаются. Подписка на календарь настраивается на ПК.'
 _COMMERCIAL_ICS_CAPTION = "Разовый календарь по последним успешным проверкам: только подтвержденные заседания с указанным временем; без имен, внутренних сроков, заметок и ссылок. Файл не обновляется. Подписку на календарь настройте на компьютере."
 _COMMERCIAL_ICS_EMPTY = "Нет подтвержденных будущих заседаний с указанным временем для безопасного экспорта. Подписка на календарь настраивается на компьютере."
 _COMMERCIAL_ICS_TITLE = "Судебное заседание"
@@ -120,7 +120,7 @@ def _help_text():
                       for line in HELP.split("\n"))
 
 
-def _commercial_hearing_ics(db, chat_id, *, today=None):
+def _commercial_hearing_ics(db, chat_id, *, today=None, details=False):
     """Only reconstruct a whitelist of fields from confirmed court rows."""
     import hashlib
     from urllib.parse import urlsplit
@@ -158,9 +158,18 @@ def _commercial_hearing_ics(db, chat_id, *, today=None):
         if identity in seen:
             continue
         seen.add(identity)
+        summary = _COMMERCIAL_ICS_TITLE
+        location = host
+        if details:
+            from .telegram_ics_scope import verified_detail
+            number, court = verified_detail(db, item, host)
+            if number:
+                summary += " " + number
+            if court:
+                location = court + " (" + host + ")"
         events.append({"uid": identity + "@courtmonitor",
                        "start": start, "end": start + timedelta(hours=1),
-                       "summary": _COMMERCIAL_ICS_TITLE, "location": host})
+                       "summary": summary, "location": location})
     return CAL.calendar_text(events, _COMMERCIAL_ICS_NAME).encode("utf-8") if events else None
 
 
@@ -379,7 +388,7 @@ class Bot:
             "failed": lambda: self.send_case_list(cid, cases_by_state(self.db, "failed"), "Сбои проверки"),
             "deadlines": lambda: self.cmd_deadlines(cid),
             "gas": lambda: self.api.send(cid, __import__("courtmon.bot_views", fromlist=["x"]).gas_text(self.db)),
-            "ics": lambda: self.cmd_ics(cid),
+            "ics": lambda: self.cmd_ics(cid, chat, frm),
             "web": lambda: self.cmd_web(chat, frm),
             "changes": lambda: self.cmd_changes(cid, arg),
             "brief": lambda: __import__("courtmon.bot_briefs", fromlist=["x"]).handle(self, chat, cid, arg),
@@ -589,14 +598,24 @@ class Bot:
                         "(для значка на экране «Домой»), задайте его в программе: «Настройки» → «Веб-версия для "
                         "телефона» → «Постоянный адрес».")
 
-    def cmd_ics(self, cid):
+    def cmd_ics(self, cid, chat=None, frm=None):
         from . import license as LIC
         if LIC.COMMERCIAL_BUILD:
-            body = _commercial_hearing_ics(self.db, cid)
+            from . import telegram_ics_scope as S
+            if not chat or chat.get("id") != cid:
+                return
+            admitted = S.message_grant(self.db, chat, frm or {})
+            if admitted is None:
+                return
+            detailed = admitted.scope == S.DETAILS
+            body = _commercial_hearing_ics(self.db, cid, details=detailed)
+            # Do not send previously prepared data after a grant/scope/account changes.
+            if S.message_grant(self.db, chat, frm or {}) != admitted:
+                return
             if body is None:
                 return self.api.send(cid, _COMMERCIAL_ICS_EMPTY)
-            return self.api.document(cid, body, "court-hearings.ics",
-                                     caption=_COMMERCIAL_ICS_CAPTION)
+            caption = "Разовый календарь по последним успешным проверкам. Номер дела и название суда добавлены только при подтверждённом совпадении с карточкой. Без имён, внутренних сроков, заметок и ссылок. Файл не обновляется." if detailed else _COMMERCIAL_ICS_CAPTION
+            return self.api.document(cid, body, "court-hearings.ics", caption=caption)
         from . import calendar_sync as CAL
         url = CAL.feed_url(self.db) if CAL.feed_enabled(self.db) else ""
         if url:

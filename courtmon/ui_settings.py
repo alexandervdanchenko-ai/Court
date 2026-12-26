@@ -102,6 +102,11 @@ class SettingsTab(QWidget):
         rb = QPushButton("Обновить список"); rb.clicked.connect(self.refresh_users)
         rrow = QHBoxLayout(); rrow.setContentsMargins(0, 0, 0, 0); rrow.addWidget(rb); rrow.addStretch()
         f.addRow("", rrow)
+        self._ics_scope_keys = []
+        if LIC.COMMERCIAL_BUILD:
+            scope_button = QPushButton("Состав календаря для выбранного чата")
+            scope_button.clicked.connect(self.choose_ics_scope)
+            f.addRow("", scope_button)
         from .settings_layout import fold_advanced
         fold_advanced(f, (self.proxy, self.api_base))
         self._pages["notify"].addWidget(g)
@@ -1377,15 +1382,48 @@ class SettingsTab(QWidget):
         rows = [(u["name"], role(u), u["muted"], ("u", u["user_id"]), u["role"] == "owner") for u in self.db.tg_users()]
         rows += [(g["title"], "группа", g["muted"], ("g", g["chat_id"]), False) for g in self.db.tg_groups()]
         self.users.setRowCount(len(rows))
+        self._ics_scope_keys = []
+        from . import license as LIC
         for r, (name, role, muted, key, owner) in enumerate(rows):
+            scope = None
+            if LIC.COMMERCIAL_BUILD:
+                from . import telegram_ics_scope as S
+                scope = S.grant(self.db, *key)
+            self._ics_scope_keys.append((name or "", scope))
             for col, value in enumerate((name or "", role, "выключены" if muted else "включены")):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if col == 0 and scope is not None:
+                    item.setToolTip(value + "\n" + ("Состав календаря: подтверждённые реквизиты дела." if scope.scope == S.DETAILS else "Состав календаря: минимум."))
                 self.users.setItem(r, col, item)
             if not owner:
                 b = QPushButton("Удалить")
                 b.clicked.connect(lambda _=False, k=key: self.remove(k))
                 self.users.setCellWidget(r, 3, b)
+
+    def choose_ics_scope(self):
+        from . import telegram_ics_scope as S
+        row = self.users.currentRow()
+        if not 0 <= row < len(self._ics_scope_keys):
+            return QMessageBox.warning(self, "Разрешение на календарь", "Получатель не выбран или доступ изменился. Обновите список.")
+        name, expected = self._ics_scope_keys[row]
+        if expected is None:
+            return QMessageBox.warning(self, "Разрешение на календарь", "Получатель не выбран или доступ изменился. Обновите список.")
+        labels = ["Минимум: дата, время и официальный источник", "Подробно: также подтверждённый номер дела и суд"]
+        choice, ok = QInputDialog.getItem(self, "Разрешение на календарь", name + "\n" + "Выберите данные разового календаря /ics для этого получателя:",
+                                         labels, int(expected.scope == S.DETAILS), False)
+        if not ok or choice not in labels:
+            return
+        scope = S.SCOPES[labels.index(choice)]
+        if scope == expected.scope:
+            return
+        if QMessageBox.question(self, "Разрешение на календарь",
+                                name + "\n" + choice + "\n\n" + "Разрешить указанному чату выбранный состав разового календаря? Все участники этого чата смогут прочитать файл. Имена, внутренние сроки, заметки и закрытые ссылки передаваться не будут.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if not S.set_scope(self.db, expected, scope):
+            QMessageBox.warning(self, "Разрешение на календарь", "Доступ или учётная запись изменились. Настройка не сохранена.")
+        self.refresh_users()
 
     def remove(self, key):
         kind, ident = key
