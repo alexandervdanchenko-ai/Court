@@ -17,6 +17,10 @@ class ReleaseGuardError(RuntimeError):
 
 
 BOT = "github-actions[bot]"
+REPO = "alexandervdanchenko-ai/Court"
+ASSET_API = f"https://api.github.com/repos/{REPO}/releases/assets/"
+ASSET_WEB = f"https://github.com/{REPO}/releases/download/"
+PERSONAL_TAG = re.compile(r"v((?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5}))-build([1-9][0-9]{0,9})\Z", re.ASCII)
 ASSETS = {
     "CourtMonitor.exe": "dist/CourtMonitor.exe",
     "CourtMonitorSetup.exe": "installer_out/CourtMonitorSetup.exe",
@@ -24,8 +28,13 @@ ASSETS = {
 }
 
 
+def _positive_id(value):
+    return type(value) is int and 0 < value <= 2**63 - 1
+
+
 def validate_tag(tag):
-    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-build[0-9]+", tag):
+    match = PERSONAL_TAG.fullmatch(tag) if isinstance(tag, str) else None
+    if match is None or int(match.group(2)) > 2**31 - 1:
         raise ReleaseGuardError("Invalid Windows release tag.")
 
 
@@ -72,7 +81,7 @@ def _local_asset(path):
 def verify_release(raw, tag, *, draft, root, release_id=None):
     validate_tag(tag)
     if (not isinstance(raw, dict) or raw.get("tag_name") != tag
-            or type(raw.get("id")) is not int or raw["id"] <= 0
+            or not _positive_id(raw.get("id"))
             or raw.get("draft") is not draft or raw.get("prerelease") is not False
             or (release_id is not None and raw["id"] != release_id)):
         raise ReleaseGuardError("Unexpected release identity or publication state.")
@@ -82,16 +91,26 @@ def verify_release(raw, tag, *, draft, root, release_id=None):
     assets = raw.get("assets")
     if not isinstance(assets, list) or len(assets) != len(ASSETS):
         raise ReleaseGuardError("Release assets are incomplete or unexpected.")
+    if raw.get("body") is not None and not isinstance(raw["body"], str):
+        raise ReleaseGuardError("Unexpected release body.")
     seen = set()
+    seen_ids = set()
     for asset in assets:
         if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
             raise ReleaseGuardError("Malformed release asset.")
-        name = asset["name"]
+        name, aid = asset["name"], asset.get("id")
         uploader = asset.get("uploader")
         if (name not in ASSETS or name in seen or asset.get("state") != "uploaded"
+                or not _positive_id(aid) or aid in seen_ids
                 or not isinstance(uploader, dict) or uploader.get("login") != BOT):
             raise ReleaseGuardError("Unexpected, duplicate or untrusted release asset.")
+        # Match the personal updater's already-required repository/tag metadata
+        # on the draft before publication, and again on published readback.
+        if (asset.get("url") != ASSET_API + str(aid)
+                or asset.get("browser_download_url") != ASSET_WEB + tag + "/" + name):
+            raise ReleaseGuardError("Release asset is outside the expected channel.")
         seen.add(name)
+        seen_ids.add(aid)
         size, digest = _local_asset(Path(root) / ASSETS[name])
         if type(asset.get("size")) is not int or asset["size"] != size or asset.get("digest") != digest:
             raise ReleaseGuardError("GitHub asset size or SHA256 does not match local build.")
