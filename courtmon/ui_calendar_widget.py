@@ -116,9 +116,17 @@ class DesktopCalendarWidget(QWidget):
         self.grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.grid.setHorizontalHeaderLabels(DAYS)
-        self.grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.grid.verticalHeader().hide()
-        self.grid.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header=self.grid.horizontalHeader()
+        header.setMinimumSectionSize(0)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        rows=self.grid.verticalHeader()
+        rows.hide()
+        row_height=self.grid.fontMetrics().height()+4
+        rows.setMinimumSectionSize(row_height)
+        rows.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Month navigation needs all seven columns and six rows, rather than
+        # competing with the agenda for a viewport two or three weeks tall.
+        self.grid.setMinimumHeight(header.sizeHint().height()+6*row_height+2*self.grid.frameWidth()+2)
         self.grid.setWordWrap(False)
         root.addWidget(self.grid,2)
         self.agenda_title=QLabel("Ближайшие события")

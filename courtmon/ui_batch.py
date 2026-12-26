@@ -65,6 +65,7 @@ class BatchDialog(QDialog):
 
         self.bar = QProgressBar(); self.bar.setVisible(False)
         self.state = QLabel("")
+        self.state.setTextFormat(Qt.PlainText); self.state.setWordWrap(True); self.state.setVisible(False)
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Результат", "Суд", "Номер дела", "Ссылка"])
         self.table.verticalHeader().setVisible(False)
@@ -88,7 +89,10 @@ class BatchDialog(QDialog):
         for w in (intro,):
             lay.addWidget(w)
         lay.addLayout(top); lay.addWidget(self.text, 2); lay.addLayout(form)
-        lay.addWidget(self.bar); lay.addWidget(self.state); lay.addWidget(self.table, 3); outer.addLayout(bb)
+        lay.addWidget(self.table, 3)
+        # Progress and summary stay visible next to Stop/Close even when
+        # the editor and results need vertical scrolling.
+        outer.addWidget(self.bar); outer.addWidget(self.state); outer.addLayout(bb)
 
         self.worker = _Worker()
         self.worker.progress.connect(self._progress)
@@ -119,7 +123,7 @@ class BatchDialog(QDialog):
         defaults = {"client": self.client.text().strip(), "status": self.status.currentText().strip(),
                     "notes": self.notes.text().strip(), "monitored": self.monitored.isChecked()}
         self.go.setEnabled(False); self.stop_btn.setEnabled(True); self.close_btn.setEnabled(False)
-        self.bar.setVisible(True); self.bar.setRange(0, len(items)); self.bar.setValue(0)
+        self.bar.setVisible(True); self.state.setVisible(True); self.bar.setRange(0, len(items)); self.bar.setValue(0)
         self.state.setText(f"Обработка ссылок: {len(items)}. Между обращениями к одному сайту — пауза 3 секунды.")
         self.worker.start(items, defaults)
 
@@ -130,7 +134,7 @@ class BatchDialog(QDialog):
     def _done(self, results):
         self.bar.setValue(self.bar.maximum())
         self.go.setEnabled(True); self.stop_btn.setEnabled(False); self.close_btn.setEnabled(True)
-        self.state.setText(batch.summary(results))
+        self.state.setText(batch.summary(results)); self.state.setVisible(True)
         self.table.setVisible(True); self.table.setRowCount(len(results))
         for r, (url, res, court, number, cid) in enumerate(results):
             for col, v in enumerate([res, court, number, url]):
