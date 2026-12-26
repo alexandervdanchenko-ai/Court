@@ -1,5 +1,5 @@
 {
-  "status": "private source-only service access copy review; prior responsive checks apply to unchanged CSS/assets only; new text visual recheck pending, legal offer and publication not approved",
+  "status": "private source-only approved light plum palette candidate; HTML and media unchanged; no publication",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -14,8 +14,8 @@
     },
     "styles.css": {
       "bytes": 15372,
-      "sha256": "62e9c396e0664ff331cf75dcaa186dc07e2428c402c83cdd89e02fb997795488",
-      "git_blob": "6707330c8250375d2e59f52de5fdeaafbc81c399"
+      "sha256": "47a3c30da5aba1b2009e822b197d8ee217a083e0dfaa68fee0fd6f9110f4d875",
+      "git_blob": "1a0f77723aa9ed4e16690caeeac9a77d10a41e4f"
     },
     "assets/courtmonitor-win-registry.png": {
       "bytes": 141833,
