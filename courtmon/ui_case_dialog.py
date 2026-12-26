@@ -128,6 +128,9 @@ class CaseDialog(QDialog):
 
         self.category = QComboBox(); self.category.addItems(CATEGORIES)
         self.court = QComboBox(); self.court.setEditable(True)
+        self.court.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.court.setMinimumContentsLength(12)
+        self.court.currentTextChanged.connect(self.court.setToolTip)
         self.court.setInsertPolicy(QComboBox.NoInsert)
         self.court.addItem(NO_COURT, None)
         from .ui_common import court_groups
@@ -180,9 +183,10 @@ class CaseDialog(QDialog):
         self.has_hearing.toggled.connect(self.unknown_hearing_time.setEnabled)
         self.unknown_hearing_time.toggled.connect(lambda checked: self.hearing.setDisplayFormat(
             "dd.MM.yyyy" if checked else "dd.MM.yyyy HH:mm"))
-        hbox = QHBoxLayout(); hbox.setContentsMargins(0, 0, 0, 0)
+        from .ui_common import FlowLayout
+        hbox = FlowLayout(); hbox.setContentsMargins(0, 0, 0, 0)
         hbox.addWidget(self.has_hearing); hbox.addWidget(self.hearing)
-        hbox.addWidget(self.unknown_hearing_time); hbox.addStretch()
+        hbox.addWidget(self.unknown_hearing_time)
         hw = QWidget(); hw.setLayout(hbox)
 
         self.notes = QPlainTextEdit(); self.notes.setFixedHeight(80)
@@ -200,13 +204,21 @@ class CaseDialog(QDialog):
         fa = QPushButton("Добавить…"); fa.clicked.connect(self.add_folder)
         fd = QPushButton("Удалить"); fd.setProperty("class", "danger"); fd.clicked.connect(self.remove_folder)
         fp_ = QPushButton("Сделать основной"); fp_.clicked.connect(self.make_primary_folder)
-        fbl = QHBoxLayout(); fbl.setContentsMargins(0, 0, 0, 0)
-        fbl.addWidget(fa); fbl.addWidget(fd); fbl.addWidget(fp_); fbl.addStretch()
+        fbl = FlowLayout(); fbl.setContentsMargins(0, 0, 0, 0)
+        fbl.addWidget(fa); fbl.addWidget(fd); fbl.addWidget(fp_)
         fblw = QWidget(); fblw.setLayout(fbl)
         flv = QVBoxLayout(); flv.setContentsMargins(0, 0, 0, 0); flv.addWidget(self.folders_list); flv.addWidget(fblw)
         self.folders_w = QWidget(); self.folders_w.setLayout(flv)
-        self.monitored = QCheckBox("Отслеживать изменения по делу"); self.monitored.setChecked(True)
+        self.monitored = QCheckBox("Отслеживать изменения"); self.monitored.setChecked(True)
+        self.monitored.setToolTip("Отслеживать изменения по делу")
 
+        # Selectable labels may be long; preserve full values in popup/tooltip.
+        for combo in (self.category, self.instance, self.state, self.status):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.court.setToolTip(self.court.currentText())
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow("Быстрый ввод:", sw)
@@ -228,7 +240,8 @@ class CaseDialog(QDialog):
         form.addRow("Ответчик:", self.opponent)
         form.addRow("Состояние:", self.state)
         form.addRow("Ближайшее заседание:", hw)
-        form.addRow("Сведения с сайта:", self.site_info)
+        form.addRow(QLabel("Сведения с сайта:"))
+        form.addRow(self.site_info)
         form.addRow("Доверитель:", self.client)
         form.addRow("Процессуальный статус:", self.status)
         form.addRow("Примечания:", self.notes)
@@ -240,7 +253,8 @@ class CaseDialog(QDialog):
         form.addRow("", self.monitored)
 
         inner = QWidget(); inner.setLayout(form)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(inner)
+        scroll = QScrollArea(); scroll.setObjectName("caseContentScroll")
+        scroll.setWidgetResizable(True); scroll.setWidget(inner)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Сохранить")
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
@@ -311,16 +325,27 @@ class CaseDialog(QDialog):
         n = len(d["procs"])
         self._all_title = f"Все производства ({n})" if n > 1 else "Сведения по делу"
         w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(0, 0, 0, 0)
-        top = QHBoxLayout()
+        from .ui_common import FlowLayout
+        top = FlowLayout()
         rep = QPushButton("Сводный отчёт по УИД (Word)…"); rep.clicked.connect(self.make_report)
         rep.setToolTip("Все сведения по всем инстанциям, общая хронология и тексты сохранённых судебных актов — в одном документе")
         parties = QPushButton("Стороны спора…"); parties.clicked.connect(self.open_parties)
         parties.setToolTip("Сведения об участниках для искового заявления (ст. 131 ГПК РФ) и форм подачи документов")
-        top.addWidget(rep); top.addWidget(parties); top.addStretch()
+        top.addWidget(rep); top.addWidget(parties)
         v.addLayout(top)
         self.browser = QTextBrowser(); self.browser.setOpenLinks(False)
+        from PySide6.QtGui import QTextOption, QTextTable, QTextLength
+        self.browser.setLineWrapMode(QTextBrowser.WidgetWidth)
+        self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.browser.anchorClicked.connect(self._open_link)
         self.browser.setHtml(dossier.to_html(d))
+        # Reserve a small layout margin for Qt table borders at narrow widths.
+        # Only the rendered table width changes; text and link targets stay intact.
+        for table in self.browser.document().rootFrame().childFrames():
+            if isinstance(table, QTextTable):
+                fmt = table.format()
+                fmt.setWidth(QTextLength(QTextLength.PercentageLength, 98))
+                table.setFormat(fmt)
         v.addWidget(self.browser)
         return w
 
