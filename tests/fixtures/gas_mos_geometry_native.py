@@ -1,5 +1,5 @@
 import sys,os,re,json
-sys.path.insert(0, os.environ.get('COURTMONITOR_SOURCE', os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, os.environ.get('COURTMONITOR_SOURCE', os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 os.environ["QT_QPA_PLATFORM"]="offscreen"
 from PySide6.QtWidgets import QApplication,QScrollArea,QPushButton,QWidget
 from PySide6.QtGui import QFont
