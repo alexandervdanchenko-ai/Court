@@ -189,7 +189,7 @@ class CabinetOverview(QWidget):
         self.facts = {}
         for key, title in (
             ("email", "Почта профиля"),
-            ("paid", "Подписка до"),
+            ("paid", "Доступ до"),
             ("lease", "Офлайн до"),
             ("term", "Тариф"),
             ("price", "Цена продления"),

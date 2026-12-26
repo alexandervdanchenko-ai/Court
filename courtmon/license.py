@@ -421,7 +421,7 @@ def status_text(db) -> str:
         info = block_details(db)
         if info["blocked"]:
             return info["reason_text"] or "Требуется вход в личный аккаунт."
-        return f"Личная подписка активна до {info['paid_until']}."
+        return f"Доступ по подписанному разрешению активен до {info['paid_until']}."
     st = _load_state(db)
     if not st.get("blob"):
         return "Лицензирование включено, но ключ активации не введён."
@@ -457,7 +457,7 @@ def block_details(db) -> dict:
         "other_install": "Лицензия выдана для другого компьютера. Активируйте эту установку своим ключом.",
         "server_blocked": "Подписка фирмы заблокирована. Обратитесь к разработчику или оплатите подписку.",
         "no_paid_until": "В лицензии не указан оплаченный период. Обратитесь к разработчику.",
-        "expired": ("Оплаченный период истёк. Оплатите подписку." if COMMERCIAL_BUILD else
+        "expired": ("Срок доступа истёк. Проверьте условия продления в личном кабинете." if COMMERCIAL_BUILD else
                     "Оплаченный период и льготные 5 дней истекли. Оплатите подписку, чтобы продолжить работу."),
         "lease_expired": "Истёк срок офлайн-разрешения. Подключитесь к интернету и проверьте лицензию.",
     }
@@ -548,7 +548,7 @@ def _apply_desktop_state(db, response, expected_token):
         db.conn.rollback()
         raise
     if not is_blocked(db):
-        return True, "Личная подписка активна."
+        return True, "Доступ активен по подписанному разрешению."
     return False, block_details(db)["reason_text"] or "Сервер не подтвердил разрешение."
 
 
@@ -827,12 +827,12 @@ def desktop_payment_check(db):
             return ok, msg
         notices = {
             "pending": "Платёж ещё не подтверждён. Повторите проверку позже.",
-            "credited": "Платёж подтверждён сервером.",
+            "credited": "Сервер сообщает о подтверждённом платеже; текущий доступ проверяется отдельно.",
             "canceled": "Платёж отменён.",
             "refunded": "По платежу зафиксирован возврат.",
             "error": "Не удалось сверить платёж. Повторите проверку позже.",
             "rate_limited": "Лимит сверки оплаты исчерпан. Повторите проверку позже.",
-            "none": "Ручных платежей для сверки нет.",
+            "none": "В ответе сервера не указан платёж для сверки.",
         }
         payment_state = response.get("payment_state")
         notice = notices.get(payment_state, "Сервер не подтвердил статус оплаты.") if isinstance(payment_state, str) else "Сервер не подтвердил статус оплаты."
