@@ -58,9 +58,13 @@ class CompletenessTests(unittest.TestCase):
         self.assertEqual(db.row["check_status"],"ok")
     def test_repeated_partial_visible_in_batch_even_without_new_journal(self):
         db=DB(case(check_status="partial",check_error="неполная карточка"))
+        db.conn=Mock(spec_set=["close"])
+        session=SimpleNamespace(s=Mock(spec_set=["close"]))
         with patch.object(bot,"Database",return_value=db),patch.object(bot,"db_path",return_value="fixture"), \
-             patch.object(bot.sudrf,"Session",return_value=object()),patch.object(monitor,"check_case",return_value=[]):
+             patch.object(bot.sudrf,"Session",return_value=session),patch.object(monitor,"check_case",return_value=[]):
             r=bot._check_group([1])
+        session.s.close.assert_called_once_with()
+        db.conn.close.assert_called_once_with()
         self.assertEqual(r["checked"],1)
         self.assertEqual(r["changes"],[])
         self.assertEqual(len(r["partial"]),1)
@@ -127,9 +131,13 @@ class CompletenessTests(unittest.TestCase):
     def test_commercial_waiting_remains_non_failure_and_visible(self):
         from courtmon.kad_captcha import KadManualRequired
         db=DB(case())
+        db.conn=Mock(spec_set=["close"])
+        session=SimpleNamespace(s=Mock(spec_set=["close"]))
         with patch.object(bot,"Database",return_value=db),patch.object(bot,"db_path",return_value="fixture"), \
-             patch.object(bot.sudrf,"Session",return_value=object()),patch.object(monitor,"check_case",side_effect=KadManualRequired([1],None)):
+             patch.object(bot.sudrf,"Session",return_value=session),patch.object(monitor,"check_case",side_effect=KadManualRequired([1],None)):
             result=bot._check_group([1])
+        session.s.close.assert_called_once_with()
+        db.conn.close.assert_called_once_with()
         self.assertEqual(result["waiting"],[1])
         self.assertEqual(result["partial"],[])
         self.assertEqual(result["checked"],0)
