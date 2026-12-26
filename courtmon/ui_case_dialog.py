@@ -579,10 +579,17 @@ class CaseDialog(QDialog):
             self.hint.setText("Для загрузки с сайта вставьте ссылку на карточку дела либо укажите УИД и выберите суд. "
                               "Для ВС РФ и КС РФ можно указать точный номер.")
             return
+        from .gas import port_of
+        port = port_of(self.db)
+        # Recheck at dispatch; the worker independently admits its paid operation.
+        if KA.is_kad_input(url) and (not self._kad_allowed() or not self.isVisible()
+                                    or self._kad_fetch_state != self._kad_form()):
+            self._kad_fetch_state = None
+            self.hint.setText("Загрузка КАД сейчас недоступна.")
+            return
         self.fetch_btn.setEnabled(False)
         self.hint.setText("Загружаю карточку дела с сайта суда…")
-        from .gas import port_of
-        self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip(), port_of(self.db))
+        self.fetcher.run(url, court, uid, self.category.currentText(), self.number.text().strip(), port)
 
     def _fetched(self, card, err):
         self.fetch_btn.setEnabled(True)
@@ -654,6 +661,7 @@ class CaseDialog(QDialog):
     def _fetched_kad(self, card):
         from . import kad, kad_autofill as KA
         requested = self.url.text().strip()
+        request_form = self._kad_form()
         previous = KA.canonical_url(getattr(self, "_kad_autofill_url", ""))
         selected = self.db.court(self.court.currentData()) if self.court.currentData() else None
         selected_court = (selected["name"] if selected and selected["platform"] == "kad"
@@ -673,6 +681,21 @@ class CaseDialog(QDialog):
                 KA.canonical_url(original["url"]) == fields.url and original["number"] == fields.number)
         same_proceeding = (same and bool(fields.instance and fields.court) and selected_stage == fields.instance and
                            KA._court_key(selected_court) == KA._court_key(fields.court))
+        # The background reader may have finished under an older lease.
+        # Admit the new GUI/court-catalog transaction after all pure identity checks.
+        from . import license as LIC
+        import sqlite3
+        try:
+            with LIC.paid_operation(self.db):
+                if not self.isVisible() or request_form != self._kad_form():
+                    self.hint.setText("Результат КАД устарел или доступ отозван.")
+                    return
+                self._apply_kad_fields(fields, same, same_proceeding)
+        except (LIC.LicenseDenied, sqlite3.Error):
+            self.hint.setText("Результат КАД устарел или доступ отозван.")
+
+    def _apply_kad_fields(self, fields, same, same_proceeding):
+        from . import kad_autofill as KA
         if self.category.findText(KA.CATEGORY) < 0:
             self.category.addItem(KA.CATEGORY)
         self.category.setCurrentText(KA.CATEGORY)
@@ -839,10 +862,16 @@ class CaseDialog(QDialog):
             self._fetched(verified, "")
         elif p.get("url"):
             from . import kad_autofill as KA
-            if KA.is_kad_input(p["url"]) and not self.isVisible():
-                # Batch prefill is constructed before show; no background paid
-                # fetch until the owned dialog is visible.
-                self._kad_prefill_state = self._kad_form()
+            if KA.is_kad_input(p["url"]):
+                # Search-prefilled public KAD data needs paid save admission even
+                # when the subsequent card fetch has not returned yet.
+                self._kad_prefilled_from_search = True
+                if not self.isVisible():
+                    # Batch prefill is constructed before show; no background paid
+                    # fetch until the owned dialog is visible.
+                    self._kad_prefill_state = self._kad_form()
+                else:
+                    self.fetch()
             else:
                 self.fetch()
 
@@ -903,6 +932,26 @@ class CaseDialog(QDialog):
         self.site_info.setText("; ".join(parts) or "—")
 
     def _accept(self):
+        from contextlib import nullcontext
+        from . import license as LIC
+        import sqlite3
+        # A normal local edit or manually entered case is not a paid KAD operation.
+        remote_kad = LIC.COMMERCIAL_BUILD and bool(getattr(self, "_kad_autofill_url", "")
+                                                  or getattr(self, "_kad_expected_number", None)
+                                                  or getattr(self, "_kad_prefilled_from_search", False))
+        def admission():
+            return LIC.paid_operation(self.db) if remote_kad else nullcontext()
+        if remote_kad and not self._kad_allowed():
+            self.hint.setText("Сохранение результата КАД недоступно: проверьте лицензию.")
+            return
+        try:
+            self._accept_fields(admission)
+        except (LIC.LicenseDenied, sqlite3.Error):
+            if not remote_kad:
+                raise
+            self.hint.setText("Сохранение результата КАД недоступно: проверьте лицензию.")
+
+    def _accept_fields(self, admission):
         url = self.url.text().strip()
         court_id = self.court.currentData()
         if court_id is None:
@@ -910,7 +959,8 @@ class CaseDialog(QDialog):
             court_id = self.court.itemData(idx) if idx > 0 else None
         if court_id is None and url.startswith("http"):
             if not self._set_court_by_host(url):
-                court = self.db.ensure_court(url)
+                with admission():
+                    court = self.db.ensure_court(url)
                 if court:
                     self.court.addItem(court["name"], court["id"])
                     self.court.setCurrentIndex(self.court.findData(court["id"]))
@@ -938,8 +988,9 @@ class CaseDialog(QDialog):
             court = self.db.court(court_id)
             host = urlparse(url).netloc
             if not court["url"] and host.endswith("sudrf.ru"):
-                self.db.update_court(court["id"], url=f"https://{host}", platform="sudrf")
-        self.result_data = dict({
+                with admission():
+                    self.db.update_court(court["id"], url=f"https://{host}", platform="sudrf")
+        data = dict({
             "category": self.category.currentText(),
             "court_id": court_id,
             "number": self.number.text().strip(),
@@ -956,4 +1007,8 @@ class CaseDialog(QDialog):
             "folder": self.folder.text().strip() or None,
             "opponent": self.opponent.text().strip() or None,
         }, **{k: v for k, v in self.site_data.items() if k != "judge"}, judge=self.judge.text().strip() or None)
-        self.accept()
+        # Modeless on_accept callbacks execute synchronously on the GUI thread.
+        # Fresh admission therefore covers the actual save_case commit as well.
+        with admission():
+            self.result_data = data
+            self.accept()
