@@ -41,7 +41,12 @@ def test_tls_before_auth_and_fragment_link(monkeypatch,mode):
     mailer_from_env(config(mode))("lawyer@example.invalid","register",token)
     msg=calls[-1]
     assert msg["To"]=="lawyer@example.invalid" and msg["From"]=="support@example.invalid"
-    assert "https://license.example.invalid/account/verify#token="+token in msg.get_content()
+    body=msg.get_content()
+    assert "В установленной программе" in body
+    assert "Код или ссылка" in body and "\n"+token+"\n" in body
+    assert "Если вы предпочитаете личный кабинет на сайте" in body
+    assert "https://license.example.invalid/account/verify#token="+token in body
+    assert "Не передавайте код" in body
     assert "synthetic-password" not in msg.as_string()
     assert calls.index("tls")<calls.index("login")
 
