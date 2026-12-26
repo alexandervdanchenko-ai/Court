@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FRAGMENT = ROOT / "deploy/courtmon-commercial-owner-private.locations.conf.example"
 UNIT = ROOT / "deploy/courtmon-commercial-account.service.example"
+METHOD_GATE = ROOT / "deploy/courtmon-commercial-owner-private.method-gate.conf.example"
 
 EXPECTED = {
     "/account": "GET",
@@ -98,6 +99,54 @@ class OwnerPrivateProxyTests(unittest.TestCase):
         self.assertFalse(any(token in p for p in EXPECTED for token in forbidden))
         self.assertNotIn("/api/account/login",EXPECTED)
         self.assertNotIn("location / {",self.code)
+
+    def test_only_three_html_locations_override_inherited_static_headers(self):
+        html={"/account","/account/verify","/account/reset"}
+        expected={
+            'add_header X-Content-Type-Options "nosniff" always;',
+            'add_header X-Frame-Options "DENY" always;',
+            'add_header Referrer-Policy "no-referrer" always;',
+            'add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;',
+            'add_header Cross-Origin-Resource-Policy "same-origin" always;',
+            'add_header X-Robots-Tag "noindex, nofollow" always;',
+            'add_header Cache-Control $courtmonitor_static_cache always;',
+        }
+        for path in EXPECTED:
+            body=self.locations["= "+path]
+            lines={line.strip() for line in body.splitlines() if line.strip().startswith("add_header ")}
+            self.assertEqual(lines, expected if path in html else set())
+        self.assertNotIn("add_header Content-Security-Policy",self.code)
+        self.assertNotIn("proxy_hide_header",self.code)
+        self.assertNotIn("unsafe-inline",self.code)
+        self.assertNotIn("add_header_inherit",self.code)
+
+    def test_exact_tls_server_method_gate_review(self):
+        gate="\n".join(line for line in METHOD_GATE.read_text(encoding="utf-8").splitlines()
+                       if line.strip() and not line.lstrip().startswith("#"))
+        self.assertIn('set $courtmonitor_owner_method_allowed 0;',gate)
+        self.assertIn('set $courtmonitor_owner_request "$request_method:$uri";',gate)
+        self.assertIn('if ($request_method ~ "^(GET|HEAD)$") { set $courtmonitor_owner_method_allowed 1; }',gate)
+        self.assertIn('if ($courtmonitor_owner_method_allowed = 0) { return 405; }',gate)
+        m=re.search(r'if \(\$courtmonitor_owner_request ~ "([^"]+)"\) \{ set \$courtmonitor_owner_method_allowed 1; \}',gate)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1),
+            "^POST:/api/account/(register|verify|reset|reset/complete|browser/login|logout|desktop/(login|lease|revoke|release))$")
+        regex=re.compile(m.group(1))
+        post={p for p,method in EXPECTED.items() if method=="POST"}
+        self.assertEqual(len(post),10)
+        for path in EXPECTED:
+            self.assertEqual(regex.fullmatch("POST:"+path) is not None,path in post)
+        for path in ("/","/account","/api/account/register/","/api/account/checkout",
+                     "/api/account/autorenew","/api/account/desktop/payment-check","/api/webhook/payment",
+                     "/api/staff/login","/pay/example","/api/account/login","/api/account/Register"):
+            self.assertIsNone(regex.fullmatch("POST:"+path))
+        for method in ("PUT","PATCH","DELETE","OPTIONS","TRACE","CONNECT"):
+            for path in post:
+                self.assertIsNone(regex.fullmatch(method+":"+path))
+        self.assertNotIn("proxy_pass",gate)
+        self.assertNotIn("allow all",gate)
+        self.assertNotRegex(gate,r'(?m)^\s*(server\s*\{|listen\s|include\s)')
+        self.assertEqual(gate.count("set $courtmonitor_owner_method_allowed 1;"),2)
 
     def test_existing_unit_loopback_and_independence_preserved(self):
         unit=UNIT.read_text(encoding="utf-8")
