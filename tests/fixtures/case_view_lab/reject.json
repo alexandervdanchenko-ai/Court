@@ -1,0 +1,370 @@
+{
+  "foreign_root": {
+    "view/selectionRoot": "selection-beta"
+  },
+  "old": {
+    "view/revision": 6
+  },
+  "future": {
+    "view/revision": 8
+  },
+  "fraction": {
+    "view/revision": 7.0
+  },
+  "invalidated": {
+    "ack/state": "invalidated"
+  },
+  "pending": {
+    "ack/state": "pending"
+  },
+  "expired_root": {
+    "now": 200
+  },
+  "expired_observation": {
+    "now": 180
+  },
+  "future_observation": {
+    "now": 109
+  },
+  "incomplete": {
+    "view/complete": false
+  },
+  "partial": {
+    "view/cards/2/complete": false
+  },
+  "source_partial": {
+    "ack/observations/obs-1/complete": false
+  },
+  "mixed_revision": {
+    "ack/observations/obs-1/revision": 6
+  },
+  "source_root": {
+    "ack/observations/obs-1/root": "selection-beta"
+  },
+  "duplicate_ref": {
+    "view/cards/2/caseRef": "ref-a"
+  },
+  "duplicate_obs": {
+    "view/cards/2/observationRef": "obs-1"
+  },
+  "wrong_mgs_uid": {
+    "view/cards/0/identity/publishedUid": "SYN-UID-002"
+  },
+  "no_uid": {
+    "view/cards/0/identity/publishedUid": null
+  },
+  "foreign_url": {
+    "view/cards/0/identity/canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/bbbbbbbb-1234-4234-8123-bbbbbbbbbbbb"
+  },
+  "query": {
+    "view/cards/0/identity/canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/aaaaaaaa-1234-4234-8123-aaaaaaaaaaaa?x=1"
+  },
+  "newline": {
+    "view/cards/0/number": "SYN-42\n"
+  },
+  "wrong_type": {
+    "view/cards/0/identity/kind": "KAD"
+  },
+  "kad_as_uid": {
+    "view/cards/2/identity/publishedUid": "cccccccc-1234-4234-8123-cccccccccccc"
+  },
+  "missing_docket": {
+    "view/cards/2/identity/docketUuid": null
+  },
+  "missing_proceeding": {
+    "view/cards/2/identity/sourceProceedingId": null
+  },
+  "wrong_proceeding": {
+    "view/cards/2/identity/sourceProceedingId": "SYN-P-002"
+  },
+  "spoof_source": {
+    "view/cards/0/hearings/0/sourceRow": "row-2"
+  },
+  "null_midnight": {
+    "view/cards/0/hearings/0/time/value": null
+  },
+  "invented_midnight": {
+    "view/cards/1/hearings/0/time": {
+      "evidence": "published",
+      "value": "00:00"
+    }
+  },
+  "missing_room_evidence": {
+    "view/cards/0/hearings/0/room": null
+  },
+  "missing_time_evidence": {
+    "view/cards/0/hearings/0/time": {
+      "value": null
+    }
+  },
+  "bad_clock": {
+    "view/cards/0/hearings/0/time/value": "24:00"
+  },
+  "private": {
+    "view/cards/0/notes": "X"
+  },
+  "people": {
+    "view/cards/2/parties": []
+  },
+  "documents": {
+    "view/cards/0/hearings/0/documents": []
+  },
+  "credential": {
+    "view/token": "X"
+  },
+  "self_ack": {
+    "view/acknowledged": true
+  },
+  "empty": {
+    "view/cards": []
+  },
+  "invalid_date": {
+    "view/cards/0/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-02-29",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      }
+    ],
+    "ack/observations/obs-1/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-02-29",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      }
+    ]
+  },
+  "duplicate_row": {
+    "view/cards/0/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      },
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-16",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      }
+    ],
+    "ack/observations/obs-1/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      },
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-16",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      }
+    ]
+  },
+  "room_conflict": {
+    "view/cards/0/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      },
+      {
+        "sourceRow": "row-9",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "value": "19",
+          "evidence": "published"
+        }
+      }
+    ],
+    "ack/observations/obs-1/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      },
+      {
+        "sourceRow": "row-9",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "value": "19",
+          "evidence": "published"
+        }
+      }
+    ]
+  },
+  "unknown_overlap": {
+    "view/cards/0/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      },
+      {
+        "sourceRow": "row-2",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "notPublished",
+          "value": null
+        },
+        "room": {
+          "evidence": "notPublished",
+          "value": null
+        }
+      }
+    ],
+    "ack/observations/obs-1/hearings": [
+      {
+        "sourceRow": "row-1",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "published",
+          "value": "00:00"
+        },
+        "room": {
+          "evidence": "published",
+          "value": "12"
+        }
+      },
+      {
+        "sourceRow": "row-2",
+        "date": "2027-01-15",
+        "time": {
+          "evidence": "notPublished",
+          "value": null
+        },
+        "room": {
+          "evidence": "notPublished",
+          "value": null
+        }
+      }
+    ]
+  },
+  "duplicate_mgs": {
+    "view/cards/1/identity": {
+      "kind": "MGS",
+      "canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/aaaaaaaa-1234-4234-8123-aaaaaaaaaaaa",
+      "publishedUid": "SYN-UID-001"
+    },
+    "ack/bindings/ref-b/identity": {
+      "kind": "MGS",
+      "canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/aaaaaaaa-1234-4234-8123-aaaaaaaaaaaa",
+      "publishedUid": "SYN-UID-001"
+    },
+    "ack/observations/obs-2/identity": {
+      "kind": "MGS",
+      "canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/aaaaaaaa-1234-4234-8123-aaaaaaaaaaaa",
+      "publishedUid": "SYN-UID-001"
+    }
+  },
+  "duplicate_kad": {
+    "view/cards/3/identity": {
+      "kind": "KAD",
+      "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+      "docketUuid": "cccccccc-1234-4234-8123-cccccccccccc",
+      "sourceProceedingId": "SYN-P-001"
+    },
+    "ack/bindings/ref-d/identity": {
+      "kind": "KAD",
+      "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+      "docketUuid": "cccccccc-1234-4234-8123-cccccccccccc",
+      "sourceProceedingId": "SYN-P-001"
+    },
+    "ack/observations/obs-4/identity": {
+      "kind": "KAD",
+      "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+      "docketUuid": "cccccccc-1234-4234-8123-cccccccccccc",
+      "sourceProceedingId": "SYN-P-001"
+    }
+  },
+  "url_uuid_mismatch": {
+    "view/cards/2/identity": {
+      "kind": "KAD",
+      "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+      "docketUuid": "eeeeeeee-1234-4234-8123-eeeeeeeeeeee",
+      "sourceProceedingId": "SYN-P-001"
+    },
+    "ack/bindings/ref-c/identity": {
+      "kind": "KAD",
+      "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+      "docketUuid": "eeeeeeee-1234-4234-8123-eeeeeeeeeeee",
+      "sourceProceedingId": "SYN-P-001"
+    },
+    "ack/observations/obs-3/identity": {
+      "kind": "KAD",
+      "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+      "docketUuid": "eeeeeeee-1234-4234-8123-eeeeeeeeeeee",
+      "sourceProceedingId": "SYN-P-001"
+    }
+  }
+}

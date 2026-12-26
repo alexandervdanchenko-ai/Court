@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "selectionRoot",
+    "revision",
+    "complete",
+    "cards"
+  ],
+  "properties": {
+    "profile": {
+      "const": "synthetic-case-view-only"
+    },
+    "selectionRoot": {
+      "type": "string",
+      "pattern": "^selection-[a-z]+(?![\\s\\S])"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "complete": {
+      "const": true
+    },
+    "cards": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/card"
+      },
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "mgs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "canonicalUrl",
+        "publishedUid"
+      ],
+      "properties": {
+        "kind": {
+          "const": "MGS"
+        },
+        "canonicalUrl": {
+          "type": "string",
+          "pattern": "^https://www[.]mos-gorsud[.]ru/mgs/services/cases/appeal-civil/details/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])"
+        },
+        "publishedUid": {
+          "type": "string",
+          "pattern": "^SYN-UID-[0-9]{3}(?![\\s\\S])"
+        }
+      }
+    },
+    "kad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "canonicalUrl",
+        "docketUuid",
+        "sourceProceedingId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "KAD"
+        },
+        "canonicalUrl": {
+          "type": "string",
+          "pattern": "^https://kad[.]arbitr[.]ru/Card/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])"
+        },
+        "docketUuid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])"
+        },
+        "sourceProceedingId": {
+          "type": "string",
+          "pattern": "^SYN-P-[0-9]{3}(?![\\s\\S])"
+        }
+      }
+    },
+    "hearing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceRow",
+        "date",
+        "time",
+        "room"
+      ],
+      "properties": {
+        "sourceRow": {
+          "type": "string",
+          "pattern": "^row-[0-9]+(?![\\s\\S])"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\\s\\S])"
+        },
+        "time": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "evidence",
+                "value"
+              ],
+              "properties": {
+                "evidence": {
+                  "const": "published"
+                },
+                "value": {
+                  "type": "string",
+                  "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?![\\s\\S])"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "evidence",
+                "value"
+              ],
+              "properties": {
+                "evidence": {
+                  "const": "notPublished"
+                },
+                "value": {
+                  "const": null
+                }
+              }
+            }
+          ]
+        },
+        "room": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "evidence",
+                "value"
+              ],
+              "properties": {
+                "evidence": {
+                  "const": "published"
+                },
+                "value": {
+                  "type": "string",
+                  "pattern": "^[0-9]{1,4}(?![\\s\\S])"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "evidence",
+                "value"
+              ],
+              "properties": {
+                "evidence": {
+                  "const": "notPublished"
+                },
+                "value": {
+                  "const": null
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseRef",
+        "identity",
+        "observationRef",
+        "complete",
+        "number",
+        "court",
+        "instance",
+        "hearings"
+      ],
+      "properties": {
+        "caseRef": {
+          "type": "string",
+          "pattern": "^ref-[a-z]+(?![\\s\\S])"
+        },
+        "identity": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/mgs"
+            },
+            {
+              "$ref": "#/$defs/kad"
+            }
+          ]
+        },
+        "observationRef": {
+          "type": "string",
+          "pattern": "^obs-[0-9]+(?![\\s\\S])"
+        },
+        "complete": {
+          "const": true
+        },
+        "number": {
+          "type": "string",
+          "pattern": "^SYN-[0-9]+(?![\\s\\S])"
+        },
+        "court": {
+          "type": "string",
+          "pattern": "^SYN-COURT-[A-Z](?![\\s\\S])"
+        },
+        "instance": {
+          "enum": [
+            "first",
+            "appeal",
+            "cassation"
+          ]
+        },
+        "hearings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hearing"
+          },
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

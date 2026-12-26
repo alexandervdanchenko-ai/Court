@@ -1,0 +1,118 @@
+{
+  "profile": "synthetic-case-view-only",
+  "selectionRoot": "selection-alpha",
+  "revision": 7,
+  "complete": true,
+  "cards": [
+    {
+      "caseRef": "ref-a",
+      "identity": {
+        "kind": "MGS",
+        "canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/aaaaaaaa-1234-4234-8123-aaaaaaaaaaaa",
+        "publishedUid": "SYN-UID-001"
+      },
+      "observationRef": "obs-1",
+      "complete": true,
+      "number": "SYN-42",
+      "court": "SYN-COURT-A",
+      "instance": "appeal",
+      "hearings": [
+        {
+          "sourceRow": "row-1",
+          "date": "2027-01-15",
+          "time": {
+            "evidence": "published",
+            "value": "00:00"
+          },
+          "room": {
+            "evidence": "published",
+            "value": "12"
+          }
+        }
+      ]
+    },
+    {
+      "caseRef": "ref-b",
+      "identity": {
+        "kind": "MGS",
+        "canonicalUrl": "https://www.mos-gorsud.ru/mgs/services/cases/appeal-civil/details/bbbbbbbb-1234-4234-8123-bbbbbbbbbbbb",
+        "publishedUid": "SYN-UID-001"
+      },
+      "observationRef": "obs-2",
+      "complete": true,
+      "number": "SYN-42",
+      "court": "SYN-COURT-A",
+      "instance": "appeal",
+      "hearings": [
+        {
+          "sourceRow": "row-2",
+          "date": "2027-01-15",
+          "time": {
+            "evidence": "notPublished",
+            "value": null
+          },
+          "room": {
+            "evidence": "notPublished",
+            "value": null
+          }
+        }
+      ]
+    },
+    {
+      "caseRef": "ref-c",
+      "identity": {
+        "kind": "KAD",
+        "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+        "docketUuid": "cccccccc-1234-4234-8123-cccccccccccc",
+        "sourceProceedingId": "SYN-P-001"
+      },
+      "observationRef": "obs-3",
+      "complete": true,
+      "number": "SYN-42",
+      "court": "SYN-COURT-C",
+      "instance": "first",
+      "hearings": [
+        {
+          "sourceRow": "row-3",
+          "date": "2027-01-15",
+          "time": {
+            "evidence": "published",
+            "value": "10:30"
+          },
+          "room": {
+            "evidence": "notPublished",
+            "value": null
+          }
+        }
+      ]
+    },
+    {
+      "caseRef": "ref-d",
+      "identity": {
+        "kind": "KAD",
+        "canonicalUrl": "https://kad.arbitr.ru/Card/cccccccc-1234-4234-8123-cccccccccccc",
+        "docketUuid": "cccccccc-1234-4234-8123-cccccccccccc",
+        "sourceProceedingId": "SYN-P-002"
+      },
+      "observationRef": "obs-4",
+      "complete": true,
+      "number": "SYN-42",
+      "court": "SYN-COURT-D",
+      "instance": "appeal",
+      "hearings": [
+        {
+          "sourceRow": "row-4",
+          "date": "2027-01-15",
+          "time": {
+            "evidence": "published",
+            "value": "10:30"
+          },
+          "room": {
+            "evidence": "published",
+            "value": "14"
+          }
+        }
+      ]
+    }
+  ]
+}
