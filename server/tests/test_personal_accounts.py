@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from admincenter import create_app  # noqa: E402
 from admincenter.accounts import TRIAL_DAYS, WINDOW  # noqa: E402
 
+from registration_policy_fixture import enable, ACCEPTANCE
+
 EMAIL = "lawyer@example.invalid"
 PASSWORD = "sufficient test password"
 NEW_PASSWORD = "another test password"
@@ -21,17 +23,18 @@ def env(tmp_path):
     time = [1800000000]
     app = create_app(tmp_path / "test.db", account_mailer=lambda *args: sent.append(args),
                      account_clock=lambda: time[0])
+    enable(app.config["ACCOUNTS"])
     return app.test_client(), app.config["ACCOUNTS"], sent, time
 
 
 def _register(env, email=EMAIL):
     client, svc, sent, time = env
-    response = client.post("/api/account/register", json={"email": email, "password": "ignored"})
+    response = client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": email, "password": "ignored"})
     assert response.status_code == 202
     assert sent[-1][1] == "register"
     raw = sent[-1][2]
     assert raw not in response.get_data(as_text=True)
-    response = client.post("/api/account/verify", json={"token": raw, "password": PASSWORD})
+    response = client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": raw, "password": PASSWORD})
     assert response.status_code == 200 and response.get_json()["ok"]
     return raw
 
@@ -46,15 +49,15 @@ def _auth(token):
 
 def test_email_verification_creates_one_trial_and_no_plaintext(env):
     client, svc, sent, time = env
-    response = client.post("/api/account/register", json={"email": "LAWYER@EXAMPLE.INVALID"})
+    response = client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": "LAWYER@EXAMPLE.INVALID"})
     raw = sent[-1][2]
     assert raw not in response.get_data(as_text=True)
     assert svc.db.execute("SELECT COUNT(*) FROM firms").fetchone()[0] == 0
     row = svc.db.execute("SELECT * FROM account_challenges").fetchone()
     assert row["token_hash"] == hashlib.sha256(raw.encode()).hexdigest()
     assert _login(client).status_code == 401
-    assert client.post("/api/account/verify", json={"token": raw, "password": PASSWORD}).status_code == 200
-    assert client.post("/api/account/verify", json={"token": raw, "password": PASSWORD}).status_code == 400
+    assert client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": raw, "password": PASSWORD}).status_code == 200
+    assert client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": raw, "password": PASSWORD}).status_code == 400
     a = svc.db.execute("SELECT * FROM personal_accounts").fetchone()
     assert a["email"] == EMAIL and a["trial_until"] == time[0] + TRIAL_DAYS * 86400
     assert PASSWORD not in a["password_hash"] and a["password_hash"].startswith("scrypt:")
@@ -62,20 +65,20 @@ def test_email_verification_creates_one_trial_and_no_plaintext(env):
     tariff = json.loads(firm["tariff"])
     assert tariff == {"blocks": [], "seats": 1, "period_days": 30, "price": "2000.00"}
     assert firm["lock_mode"] == "hard"
-    assert client.post("/api/account/register", json={"email": EMAIL}).status_code == 202
+    assert client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL}).status_code == 202
     assert len(sent) == 1
     assert svc.db.execute("SELECT COUNT(*) FROM firms").fetchone()[0] == 1
 
 
 def test_registration_replaces_unused_challenge_without_creating_account(env):
     client, svc, sent, _ = env
-    client.post("/api/account/register", json={"email": EMAIL})
+    client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL})
     old = sent[-1][2]
-    client.post("/api/account/register", json={"email": EMAIL})
+    client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL})
     fresh = sent[-1][2]
     assert old != fresh
-    assert client.post("/api/account/verify", json={"token": old, "password": PASSWORD}).status_code == 400
-    assert client.post("/api/account/verify", json={"token": fresh, "password": PASSWORD}).status_code == 200
+    assert client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": old, "password": PASSWORD}).status_code == 400
+    assert client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": fresh, "password": PASSWORD}).status_code == 200
 
 
 def test_login_personal_profile_logout_and_expired_subscription_support(env):
@@ -133,45 +136,45 @@ def test_expired_challenge_and_unknown_reset_generic(env):
     client, svc, sent, time = env
     assert client.post("/api/account/reset", json={"email": EMAIL}).status_code == 202
     assert not sent
-    client.post("/api/account/register", json={"email": EMAIL})
+    client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL})
     raw = sent[-1][2]
     time[0] += 31*60
-    assert client.post("/api/account/verify", json={"token": raw, "password": PASSWORD}).status_code == 400
+    assert client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": raw, "password": PASSWORD}).status_code == 400
     assert svc.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0] == 0
 
 
 def test_email_challenge_rate_limit_and_mailer_disabled(env, tmp_path):
     client, _, sent, _ = env
     for _ in range(5):
-        assert client.post("/api/account/register", json={"email": EMAIL}).status_code == 202
+        assert client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL}).status_code == 202
     assert len(sent) == 3
     app = create_app(tmp_path / "no-mail.db")
-    assert app.test_client().post("/api/account/register", json={"email": EMAIL}).status_code == 503
+    assert app.test_client().post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL}).status_code == 503
     assert app.config["ACCOUNTS"].db.execute("SELECT COUNT(*) FROM account_challenges").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("email", ["a", "a@invalid", "a..b@example.invalid", "a@x_.invalid", "a@b.invalid\nInjected: x"])
 def test_invalid_email_rejected(env, email):
     client, _, sent, _ = env
-    assert client.post("/api/account/register", json={"email": email}).status_code == 400
+    assert client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": email}).status_code == 400
     assert not sent
 
 
 def test_account_and_trial_creation_roll_back_together(env):
     import sqlite3
     client, svc, sent, time = env
-    client.post("/api/account/register", json={"email": EMAIL})
+    client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL})
     raw = sent[-1][2]
     svc.db.execute("CREATE TRIGGER reject_test BEFORE INSERT ON personal_accounts "
                    "BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
     svc.db.commit()
     with pytest.raises(sqlite3.IntegrityError):
-        svc.complete_challenge(raw, PASSWORD, "register", "local-test")
+        svc.complete_challenge(raw, PASSWORD, "register", "local-test", acceptance=ACCEPTANCE)
     assert svc.db.execute("SELECT COUNT(*) FROM firms").fetchone()[0] == 0
     assert svc.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0] == 0
     svc.db.execute("DROP TRIGGER reject_test")
     svc.db.commit()
-    svc.complete_challenge(raw, PASSWORD, "register", "local-test")
+    svc.complete_challenge(raw, PASSWORD, "register", "local-test", acceptance=ACCEPTANCE)
     assert svc.db.execute("SELECT COUNT(*) FROM firms").fetchone()[0] == 1
 
 
@@ -181,17 +184,18 @@ def test_concurrent_verification_creates_one_trial(env):
     from admincenter.accounts import Accounts, AuthError
     from admincenter.storage import Storage
     client, svc, sent, time = env
-    client.post("/api/account/register", json={"email": EMAIL})
+    client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": EMAIL})
     raw = sent[-1][2]
     barrier = Barrier(2)
 
     def verify():
         st = Storage(svc.st.path)
         account_service = Accounts(st, clock=lambda: time[0])
+        enable(account_service)
         try:
             barrier.wait(timeout=10)
             try:
-                account_service.complete_challenge(raw, PASSWORD, "register", "local-test")
+                account_service.complete_challenge(raw, PASSWORD, "register", "local-test", acceptance=ACCEPTANCE)
                 return True
             except AuthError:
                 return False

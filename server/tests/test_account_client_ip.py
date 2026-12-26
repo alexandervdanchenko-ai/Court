@@ -65,7 +65,7 @@ class Identity(unittest.TestCase):
                                   environ_overrides={"REMOTE_ADDR":peer})
                 self.assertEqual(reply.status_code, 202)
                 model.return_value.challenge.assert_called_with(
-                    "fixture@example.invalid", "register", expected)
+                    "fixture@example.invalid", "register", expected, acceptance=None)
             before=model.return_value.challenge.call_count
             reply=client.post("/api/account/register", json={"email":"fixture@example.invalid"},
                               environ_overrides={"REMOTE_ADDR":"127.0.0.1"})

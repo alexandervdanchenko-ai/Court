@@ -16,6 +16,8 @@ from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 from .storage import ManualRenewalOnly
 from .account_client_ip import account_client_ip
+from .registration_acceptance import (AcceptanceError, SCHEMA as ACCEPTANCE_SCHEMA,
+    require_acceptance, verify_reviewed_document_bytes, insert_verified_ordinary_account_locked)
 
 TRIAL_DAYS = 7
 PRICE_RUB = "2000.00"  # New personal subscriptions; saved orders keep their exact amount.
@@ -158,6 +160,8 @@ class Accounts:
         self.clock = clock or time.time
         self._owner_email_fingerprint = owner_email_fingerprint
         self._owner_enrollment_restricted = owner_enrollment_restricted
+        self._ordinary_policy = None
+        self._ordinary_policy_documents = None
         self.db.executescript(ACCOUNT_SCHEMA)
         self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
 
@@ -167,6 +171,46 @@ class Accounts:
             raise ValueError("Invalid private owner fingerprint provider")
         self._owner_enrollment_restricted = True
         self._owner_email_fingerprint = owner_email_fingerprint
+        self._ordinary_policy = None
+        self._ordinary_policy_documents = None
+
+    def configure_ordinary_registration(self, policy, *, offer_bytes, consent_bytes):
+        """Trusted startup composition only. No request path enables signup.
+
+        Closed owner enrollment cannot be opened this way. An explicit reviewed
+        policy and matching UTF-8 document bytes are required; restart with a
+        reviewed replacement if policy changes. This only prepares ordinary
+        registration; external admission remains a separate release decision.
+        """
+        if self._owner_enrollment_restricted or self._ordinary_policy is not None:
+            raise ValueError("Ordinary registration configuration is not available")
+        checked = verify_reviewed_document_bytes(policy, offer_bytes, consent_bytes)
+        if max(len(offer_bytes), len(consent_bytes)) > 256 * 1024:
+            raise AcceptanceError("Reviewed documents too large")
+        try:
+            documents = (offer_bytes.decode("utf-8"), consent_bytes.decode("utf-8"))
+        except UnicodeDecodeError as ex:
+            raise AcceptanceError("Reviewed documents must be UTF-8") from ex
+        if self.db.in_transaction:
+            raise ValueError("Configure ordinary registration only at startup")
+        self.db.execute(ACCEPTANCE_SCHEMA)
+        self.db.commit()
+        self._ordinary_policy_documents = documents
+        self._ordinary_policy = checked
+
+    def registration_policy_preview(self):
+        if self._owner_enrollment_restricted or self._ordinary_policy is None:
+            return None
+        p = self._ordinary_policy
+        return {key: {"version": getattr(p, key + "_version"),
+                      "sha256": getattr(p, key + "_sha256"), "text": document}
+                for key, document in zip(("offer", "consent"), self._ordinary_policy_documents)}
+
+    def _require_ordinary_acceptance(self, acceptance):
+        try:
+            return require_acceptance(self._ordinary_policy, acceptance)
+        except AcceptanceError as ex:
+            raise AuthError("Необходимо ознакомиться с действующими документами и подтвердить их отдельно.") from ex
 
     def _restricted_owner_fingerprint_locked(self, email, now):
         """Return the matching pending digest, otherwise deny generically."""
@@ -228,10 +272,14 @@ class Accounts:
             self.db.rollback()
             raise
 
-    def challenge(self, email, purpose, ip):
+    def challenge(self, email, purpose, ip, *, acceptance=None):
         if purpose not in ("register", "reset"):
             raise AuthError("Некорректная операция.")
         restricted = self._owner_enrollment_restricted and purpose == "register"
+        if purpose == "register" and not restricted:
+            if self._ordinary_policy is None:
+                return None  # generic response, no email/challenge/throttle writes
+            self._require_ordinary_acceptance(acceptance)
         try:
             email = normalize_email(email)
         except AuthError:
@@ -264,8 +312,10 @@ class Accounts:
             self.db.rollback()
             raise
 
-    def complete_challenge(self, raw, password, purpose, ip):
+    def complete_challenge(self, raw, password, purpose, ip, *, acceptance=None):
         restricted = self._owner_enrollment_restricted and purpose == "register"
+        if purpose == "register" and not restricted:
+            self._require_ordinary_acceptance(acceptance)
         if restricted:
             digest = _token(raw)
             # Do not mutate throttles, challenges, firms or accounts for a
@@ -321,13 +371,19 @@ class Accounts:
                     "Личная подписка", seats=1, days=TRIAL_DAYS, lock_mode="hard",
                     period_days=PERIOD_DAYS, price=PRICE_RUB,
                     now=datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
-                inserted = self.db.execute("INSERT INTO personal_accounts(email,password_hash,firm_id,created_at,trial_until) "
-                                            "VALUES(?,?,?,?,?)", (email, hashed, firm_id, now, now + TRIAL_DAYS*86400))
+                if restricted:
+                    inserted = self.db.execute("INSERT INTO personal_accounts(email,password_hash,firm_id,created_at,trial_until) "
+                                                "VALUES(?,?,?,?,?)", (email, hashed, firm_id, now, now + TRIAL_DAYS*86400))
+                    account_id = inserted.lastrowid
+                else:
+                    account_id = insert_verified_ordinary_account_locked(self.db,
+                        policy=self._ordinary_policy, acceptance=acceptance, email=email,
+                        hashed_password=hashed, firm_id=firm_id, now=now, trial_until=now + TRIAL_DAYS*86400)
                 if self._owner_email_fingerprint is not None:
                     from .owner_complimentary import bind_verified_registration_locked
                     bound = bind_verified_registration_locked(
                         self.db, email_fingerprint=owner_digest if restricted else self._owner_email_fingerprint(email),
-                        account_id=inserted.lastrowid, firm_id=firm_id, created_at=now, now=now)
+                        account_id=account_id, firm_id=firm_id, created_at=now, now=now)
                     if restricted and not bound:
                         raise AuthError("Недействительный или просроченный токен.")
             elif purpose == "reset":
@@ -611,13 +667,18 @@ def register_accounts(app, storage, mailer=None, clock=None):
         return response
 
     def send_challenge(purpose):
+        data = body()
+        if purpose == "register" and data == {"policy_preview": True} and data["policy_preview"] is True:
+            preview = service.registration_policy_preview()
+            if not preview:
+                return jsonify({"error": "Регистрация сейчас недоступна."}), 503
+            return jsonify({"registration_policy": preview})
         if mailer is None:
             return jsonify({"error": "Подтверждение почты пока не настроено."}), 503
-        data = body()
         try:
-            result = service.challenge(data.get("email"), purpose, ip())
-        except AuthError:
-            return jsonify({"error": "Некорректный адрес электронной почты."}), 400
+            result = service.challenge(data.get("email"), purpose, ip(), acceptance=data.get("acceptance"))
+        except AuthError as ex:
+            return jsonify({"error": str(ex)}), 400
         if result:
             try:
                 mailer(result[0], purpose, result[1])
@@ -637,7 +698,7 @@ def register_accounts(app, storage, mailer=None, clock=None):
     def complete(purpose):
         data = body()
         try:
-            service.complete_challenge(data.get("token"), data.get("password"), purpose, ip())
+            service.complete_challenge(data.get("token"), data.get("password"), purpose, ip(), acceptance=data.get("acceptance"))
         except AuthError as ex:
             return jsonify({"error": str(ex)}), 400
         return jsonify({"ok": True})
