@@ -1,6 +1,6 @@
 """Separate WSGI entrypoint for account/staff acceptance, not payment."""
 import os
-from deploy_commercial_preflight import commercial_is_ready, DB_PATH
+from deploy_commercial_preflight import commercial_is_ready, owner_enrollment_key_from_env, DB_PATH
 
 # Explicit endpoints, never new payment/provider surface. Future routes are
 # denied until separately reviewed, not admitted by a broad path prefix.
@@ -9,20 +9,55 @@ CORE = frozenset(("health", "pubkey", "account_login", "browser_login",
     "account_me", "account_logout", "cabinet_page", "orders", "personal_checkout_status", "list_reports", "submit_report", "desktop_report"))
 # Mail availability authorizes reset only; registration remains closed.
 MAIL = frozenset(("account_reset", "account_reset_complete", "reset_page"))
+OWNER_REGISTRATION = frozenset(("account_register", "account_verify", "verify_page"))
 STAFF = frozenset(("staff_login", "staff_logout", "staff_me", "staff_accounts",
     "staff_payments", "staff_account", "staff_import_email",
     "staff_report", "staff_license", "staff_audit", "staff_page"))
 
-def restrict_account_stage(app, *, mail, staff):
+def _owner_enrollment_pending(service):
+    """Read-only availability; Accounts still authenticates the exact pending email."""
+    try:
+        from admincenter.owner_complimentary import TABLE, installed
+        if not installed(service.db):
+            return False
+        row = service.db.execute(
+            f"SELECT email_fingerprint,approved_at FROM {TABLE} WHERE singleton=1 "
+            "AND account_id IS NULL AND firm_id IS NULL AND account_created_at IS NULL "
+            "AND bound_at IS NULL AND revoked_at IS NULL AND revocation_ref IS NULL").fetchone()
+        if row is None:
+            return False
+        import re
+        return (type(row["approved_at"]) is int and 0 <= row["approved_at"] <= service.now()
+                and type(row["email_fingerprint"]) is str
+                and re.fullmatch(r"[a-f0-9]{64}", row["email_fingerprint"]) is not None)
+    except Exception:
+        return False
+
+
+def restrict_account_stage(app, *, mail, staff, owner_enrollment_key=None):
     from flask import request, jsonify
-    # Display-only trusted stage context. Registration remains closed independently of mail.
+    # A trusted stage always restricts registration, including absent key.
+    service = app.config["ACCOUNTS"]
+    fingerprint = None
+    if (mail is True and type(owner_enrollment_key) is bytes and len(owner_enrollment_key) == 32
+            and len(set(owner_enrollment_key)) >= 2):
+        from admincenter.owner_complimentary import fingerprint as owner_fingerprint
+        fingerprint = lambda email: owner_fingerprint(email, owner_enrollment_key)
+    service.configure_owner_enrollment(fingerprint)
+
+    def enrollment_available():
+        return fingerprint is not None and _owner_enrollment_pending(service)
+
+    # Read-only UI context; never an authority for Accounts or a public grant flag.
     app.config["COURTMON_ACCOUNT_STAGE"] = "read-only"
     app.config["COURTMON_ACCOUNT_STAGE_MAIL"] = mail is True
+    app.config["COURTMON_OWNER_ENROLLMENT_AVAILABLE"] = enrollment_available
     # Compare endpoint and method; no authority added to existing handlers.
     @app.before_request
     def commercial_stage_gate():
         endpoint = request.endpoint
-        allowed = endpoint in CORE or (mail and endpoint in MAIL) or (staff and endpoint in STAFF)
+        allowed = (endpoint in CORE or (mail and endpoint in MAIL) or (staff and endpoint in STAFF)
+                   or (endpoint in OWNER_REGISTRATION and enrollment_available()))
         if endpoint == "static":
             name = (request.view_args or {}).get("filename")
             allowed = name in ("account.css", "account_cabinet.js") or (mail and name == "account_challenge.js") or (
@@ -38,8 +73,13 @@ def build_app():
     from admincenter.mailer import mailer_from_env
     mail = os.environ.get("COMMERCIAL_ACCOUNT_MAIL_ENABLED") == "1"
     staff = os.environ.get("STAFF_DASHBOARD_ENABLED") == "1"
-    return restrict_account_stage(create_app(DB_PATH, account_mailer=mailer_from_env() if mail else None),
-                                  mail=mail, staff=staff)
+    mailer = mailer_from_env() if mail else None
+    # Startup preflight already verifies this, but never open the owner feature
+    # if the actual transport is unavailable at composition time.
+    owner_key = owner_enrollment_key_from_env(os.environ) if mailer is not None else None
+    return restrict_account_stage(create_app(DB_PATH, account_mailer=mailer),
+                                  mail=mail and mailer is not None, staff=staff,
+                                  owner_enrollment_key=owner_key)
 
 if __name__ == "__main__":
     raise SystemExit("WSGI only")
