@@ -35,9 +35,16 @@ def show_instance_results(parent, found, errors):
     dialog.setIcon(QMessageBox.Warning if errors else QMessageBox.Question)
     dialog.setText(f"Найдено карточек: {len(entries)}."
                    + (" Поиск завершён не полностью." if errors else ""))
-    preview = "\n".join(entries[:5])
-    if len(entries) > 5:
-        preview += f"\nЕщё {len(entries) - 5} — в подробностях."
+    # Keep only the modal preview compact. The detailedText above retains every
+    # full, unmodified entry/error, including entries not shown in the preview.
+    preview_rows = []
+    for entry in entries[:3]:
+        compact = " ".join(entry.split())
+        preview_rows.append(compact if len(compact) <= 100 else compact[:97] + "…")
+    preview = "\n".join(preview_rows)
+    if len(entries) > 3:
+        preview += f"\nЕщё {len(entries) - 3} — в подробностях."
+    preview += "\nПолные сведения — в подробностях."
     if errors:
         preview += f"\nНепроверенные источники ({len(errors)}) — в подробностях."
     dialog.setInformativeText(preview + "\n\nДобавить все найденные карточки в мониторинг (в ту же цепочку)?")
