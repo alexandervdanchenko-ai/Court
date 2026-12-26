@@ -310,8 +310,17 @@ def main():
     if commercial():
         # Validate before any log, migration, restore or pending move opens a file.
         from courtmon.paths import ProfilePathError
+        from courtmon.commercial_profile_selection import ProfileSelectionError, choose_existing_profile
         try:
             app_dir()
+        except ProfileSelectionError:
+            if smoke or os.environ.get(home_env()) or not choose_existing_profile():
+                return 2
+            try:
+                app_dir()
+            except (ProfilePathError, OSError):
+                QMessageBox.warning(None, "CourtMonitor", "Рабочую папку не удалось подтвердить. Данные не изменены.")
+                return 2
         except (ProfilePathError, OSError):
             QMessageBox.warning(None, "CourtMonitor", "Коммерческая рабочая папка недоступна или не изолирована "
                                 "от личной версии. Укажите отдельную папку; данные не изменены.")
@@ -354,6 +363,15 @@ def main():
     selected_db_path = db_path()
     new_profile = not selected_db_path.exists()
     db = Database(selected_db_path)
+    if commercial() and not os.environ.get(home_env()):
+        # Recheck the durable selection after the initial DB is created.
+        # A later missing database must not be treated as a fresh profile.
+        try:
+            app_dir()
+        except (ProfilePathError, OSError):
+            db.conn.close()
+            QMessageBox.warning(None, "CourtMonitor", "Рабочую папку не удалось подтвердить. Данные не изменены.")
+            return 2
     from courtmon import theme
     from courtmon.service import setting
     # 0.65.0: основное оформление — «Бордо с графитом» (палитра 4); прежние основные («Фирменное» до 0.58.0,

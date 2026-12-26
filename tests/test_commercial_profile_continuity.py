@@ -53,6 +53,12 @@ def profile(tmp_path,key,monkeypatch):
     (personal/"home.txt").write_text(str(original),encoding="utf-8")
     (original/"sentinel").write_bytes(b"personal")
     home=tmp_path/"commercial"; home.mkdir()
+    # Existing selected profile predates the durable marker; identify it before
+    # testing migration, then exercise the normal same-channel update.
+    pre=Database(home/"court_monitor.db")
+    pre.set_setting(lic.SETTING_ACCOUNT_EMAIL,"fixture@example.invalid")
+    pre.set_setting(lic.SETTING_PROFILE_OWNER,lic._profile_owner("fixture@example.invalid"))
+    pre.conn.close()
     (root/"home.txt").write_text(str(home),encoding="utf-8")
     assert paths.app_dir()==home
     db=Database(paths.db_path())

@@ -80,7 +80,18 @@ def validate_commercial_home(path):
         stable_install = own_install.with_name("CourtMonitor")
         if not p.is_absolute() or not is_own_root(own_install):
             raise ProfilePathError("Коммерческая рабочая папка или каталог установки не изолированы.")
-        protected = [stable_install, own_install, documents_dir() / "Мониторинг дел"]
+        if os.name == "nt" and str(p).startswith("\\\\"):
+            raise ProfilePathError("Рабочая папка должна находиться на локальном диске.")
+        for part in reversed((p, *p.parents)):
+            try:
+                info = part.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISDIR(info.st_mode) or part.is_symlink()
+                    or getattr(info, "st_file_attributes", 0) & 0x400):
+                raise ProfilePathError("Рабочая папка содержит ссылку или точку соединения.")
+        protected = [stable_install, own_install, own_install.with_name("CourtMonitor-commercial-profile"),
+                     documents_dir() / "Мониторинг дел"]
         personal_home = _pointer_path(stable_install / "home.txt")
         if personal_home is not None:
             protected.append(personal_home)
@@ -117,10 +128,12 @@ def app_dir() -> Path:
     override = home_env()
     if os.environ.get(override):
         p = Path(os.environ[override])
+    elif commercial():
+        from .commercial_profile_selection import resolve_home
+        return resolve_home()
     else:
-        from .datamove import custom_home, pointer_file
-        selected = _pointer_path(pointer_file(), strict=True) if commercial() else custom_home()
-        p = selected or documents_dir() / documents_folder()
+        from .datamove import custom_home
+        p = custom_home() or documents_dir() / documents_folder()
     if commercial():
         p = validate_commercial_home(p)
     p.mkdir(parents=True, exist_ok=True)
