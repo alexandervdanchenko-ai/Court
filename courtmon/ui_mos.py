@@ -5,8 +5,8 @@ import json
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QMenu, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHeaderView, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -41,25 +41,61 @@ def open_lk(port, url=MG.BASE + "/lk"):
         t.call("Page.bringToFront")
 
 
+class _MosActions(QWidget):
+    """Flowed toolbar keeps its real multi-row height inside a bounded scroll area."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from .ui_common import FlowLayout
+        self.flow = FlowLayout(self, spacing=4)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        height = self.flow.heightForWidth(max(1, self.width()))
+        if height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+
+class _MosStatus(QLabel):
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+        self._fit_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self):
+        height = max(self.fontMetrics().height(), self.heightForWidth(max(1, self.width())))
+        if height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+
 class MosTab(QWidget):
     def __init__(self, db, service, parent=None):
         super().__init__(parent)
         self.db, self.svc = db, service
         self._sigs = []
         self.open_case = None
-        top = QHBoxLayout()
-        for text, slot in (("Открыть личный кабинет mos-gorsud.ru", self.open_site), ("Обновить", self.refresh_site),
-                           ("Добавить дела из личного кабинета…", self.import_cases),
-                           ("Поиск дел на портале…", self.search_portal)):
-            b = QPushButton(text); b.clicked.connect(slot); top.addWidget(b)
-        verify_links = QPushButton("Перепроверить связи")
-        verify_links.clicked.connect(self.relink_all)
-        top.addWidget(verify_links)
-        top.addStretch()
-        top2 = QHBoxLayout()
-        for text, slot in (("Подать ходатайство об ознакомлении…", self.new_access), ("Подать документ…", self.new_document),
-                           ("Как это работает", self.help)):
-            b = QPushButton(text); b.clicked.connect(slot); top2.addWidget(b)
+        self.action_scroll = QScrollArea()
+        self.action_scroll.setObjectName("mosActionsScroll")
+        self.action_scroll.setFrameShape(QFrame.NoFrame)
+        self.action_scroll.setWidgetResizable(True)
+        self.action_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.action_strip = _MosActions()
+        self.action_scroll.setWidget(self.action_strip)
+        for text, full, slot in (
+            ("Кабинет Мосгорсуда", "Открыть личный кабинет mos-gorsud.ru", self.open_site),
+            ("Обновить", "Обновить", self.refresh_site),
+            ("Добавить дела…", "Добавить дела из личного кабинета…", self.import_cases),
+            ("Поиск дел…", "Поиск дел на портале…", self.search_portal),
+            ("Перепроверить связи", "Перепроверить связи", self.relink_all),
+            ("Ознакомление…", "Подать ходатайство об ознакомлении…", self.new_access),
+            ("Подать документ…", "Подать документ…", self.new_document),
+            ("Как это работает", "Как это работает", self.help),
+        ):
+            b = QPushButton(text); b.setAccessibleName(full); b.setToolTip(full)
+            b.clicked.connect(slot); self.action_strip.flow.addWidget(b)
         self.autoadd = QCheckBox("Ставить в мониторинг «Заведён первичный документ № …» автоматически")
         self.autoadd.setToolTip("Если по поданному документу суд завёл первичный документ (материал), он сразу "
                                 "добавляется в реестр дел и проверяется вместе с остальными делами; доверителем "
@@ -70,9 +106,17 @@ class MosTab(QWidget):
         self.autoadd.setAccessibleName(full_autoadd)
         self.autoadd.setToolTip(full_autoadd + "\n\n" + self.autoadd.toolTip())
         self.autoadd.setText("Автодобавление первичных дел")
-        top2.addWidget(self.autoadd)
-        top2.addStretch()
-        self.state = QLabel("—"); self.state.setWordWrap(True)
+        self.action_strip.flow.addWidget(self.autoadd)
+        self.state = _MosStatus("—")
+        self.state.setWordWrap(True)
+        self.state.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.state_scroll = QScrollArea()
+        self.state_scroll.setObjectName("mosStatusScroll")
+        self.state_scroll.setFrameShape(QFrame.NoFrame)
+        self.state_scroll.setWidgetResizable(True)
+        self.state_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.state_scroll.setWidget(self.state)
+        self.state_scroll.setFixedHeight(38)
         self.find = QLineEdit(); self.find.setPlaceholderText("номер, суд, дело, доверитель, статус…")
         self.find.textChanged.connect(self.refresh)
         self.docs = self._table(DOC_COLS, [140, 110, 220, 220, 130, 330, 120])
@@ -82,29 +126,51 @@ class MosTab(QWidget):
         self.inner.addTab(self.acc, "Мои ходатайства (доступ к материалам)")
         self.details = QTextBrowser(); self.details.setOpenLinks(False)
         self.details.anchorClicked.connect(lambda u: __import__("courtmon.browser", fromlist=["x"]).open_link(u, self.db))
-        split = QSplitter(Qt.Vertical); split.addWidget(self.inner); split.addWidget(self.details); split.setSizes([520, 200])
+        self.inner.setMinimumHeight(100)
+        self.split = QSplitter(Qt.Vertical)
+        self.split.addWidget(self.inner); self.split.addWidget(self.details)
+        self.split.setCollapsible(0, False)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
+        self.split.setSizes([520, 150])
         fl = QHBoxLayout(); fl.addWidget(QLabel("Найти:")); fl.addWidget(self.find)
-        lay = QVBoxLayout(self); lay.addLayout(top); lay.addLayout(top2); lay.addWidget(self.state); lay.addLayout(fl); lay.addWidget(split)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.action_scroll); lay.addWidget(self.state_scroll)
+        lay.addLayout(fl); lay.addWidget(self.split, 1)
         self.svc.mos_status.connect(self.state.setText)
         self.svc.mos_done.connect(self.refresh)
         last = db.get_setting("mos_lk_last", "")
         self.state.setText(f"Последнее обновление: {last}" if last else
                            "Откройте личный кабинет, войдите через mos.ru и нажмите «Обновить» — программа прочитает "
                            "«Мои документы» и «Мои ходатайства» и будет сообщать об изменении статусов.")
-        from .ui_common import wrap_rows
-        wrap_rows(self)
+        self._fit_actions()
         self.refresh()
+
+    def _fit_actions(self):
+        # Reserve scrollbar/frame width; when vertical space is tight the action
+        # strip scrolls independently, leaving the document table visible.
+        available = max(1, self.width() - 38)
+        height = self.action_strip.flow.heightForWidth(available)
+        budget = max(38, min(112, self.height() // 3))
+        self.action_scroll.setFixedHeight(min(max(34, height + 2), budget))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "action_strip"):
+            self._fit_actions()
 
     def _table(self, cols, widths):
         t = QTableWidget(0, len(cols))
         t.setHorizontalHeaderLabels(cols)
         t.verticalHeader().setVisible(False)
-        t.horizontalHeader().setStretchLastSection(True)
+        header = t.horizontalHeader()
+        header.setMinimumSectionSize(24)
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        for i, label in enumerate(cols):
+            t.horizontalHeaderItem(i).setToolTip(label)
         t.setSelectionBehavior(QAbstractItemView.SelectRows)
         t.setSelectionMode(QAbstractItemView.SingleSelection)
         t.setSortingEnabled(True)
-        for i, w in enumerate(widths):
-            t.setColumnWidth(i, w)
         t.itemSelectionChanged.connect(lambda tt=t: self.show_details(tt))
         t.doubleClicked.connect(lambda _i, tt=t: self.open_linked(tt))
         t.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -130,6 +196,7 @@ class MosTab(QWidget):
                     vals = [r["filed"], r["number"], r["case_number"], r["status"], r["comment"], r["updated_at"], (r["reg_number"] or "") + (" ✎" if r["case_manual"] and r["case_id"] else "")]
                 for col, v in enumerate(vals):
                     it = _Item(v, _date_key(v) if col == 0 else (v or ""), r["id"])
+                    it.setToolTip(str(v or ""))
                     status_col = 5 if kind == "doc" else 3
                     if col == status_col:
                         from . import theme as _t
