@@ -28,6 +28,28 @@ OFFLINE_LEASE = 72 * 60 * 60
 WINDOW = 15 * 60
 LOGIN_FAILURES = 5
 
+def _desktop_display_entitlement(entitlement, now):
+    """Online display only; never used to grant or sign access."""
+    phase = entitlement.get("subscription_kind")
+    if phase not in ("trial", "paid", "inactive"):
+        return {}
+    try:
+        def utc(value):
+            if value is None:
+                return None
+            if value.tzinfo is not None:
+                value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"display_entitlement": {
+            "phase": phase,
+            "trial_until": utc(entitlement.get("trial_until")),
+            "effective_until": utc(entitlement.get("effective_until")),
+            "observed_at": utc(datetime.fromtimestamp(now, timezone.utc)),
+        }}
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return {}
+
+
 ACCOUNT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS personal_accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -366,7 +388,8 @@ class Accounts:
             paid_end = int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0
             if not entitlement["active"]:
                 self.db.commit()
-                return {"state": "subscription_inactive", "paid_until": paid.strftime("%Y-%m-%d %H:%M:%S") if paid else None}
+                return {"state": "subscription_inactive", "paid_until": paid.strftime("%Y-%m-%d %H:%M:%S") if paid else None,
+                        **_desktop_display_entitlement(entitlement, now)}
             blocker = self.db.execute(
                 "SELECT MAX(p.lease_until) FROM desktop_permits p JOIN account_sessions s ON s.token_hash=p.token_hash "
                 "WHERE s.account_id=? AND p.token_hash!=? AND p.released_at IS NULL AND p.lease_until>?",
@@ -388,7 +411,8 @@ class Accounts:
                        "nonce": secrets.token_hex(8)}
             license_blob = KEYS.sign_license(payload)
             self.db.commit()
-            return {"state": "active", "license": license_blob, "lease_until": payload["lease_until"]}
+            return {"state": "active", "license": license_blob, "lease_until": payload["lease_until"],
+                    **_desktop_display_entitlement(entitlement, now)}
         except BaseException:
             self.db.rollback()
             raise

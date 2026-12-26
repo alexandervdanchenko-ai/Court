@@ -60,6 +60,8 @@ class CabinetSnapshot:
     paid: str
     lease: str
     blocked: bool
+    phase: str = "Уточнить в веб-кабинете"
+    phase_ttl_ms: int = 0
 
     def text(self):
         email, state, paid, lease = self.email, self.state, self.paid, self.lease
@@ -68,8 +70,9 @@ class CabinetSnapshot:
             "Состояние: " + state,
             "Срок доступа по подписанному разрешению: " + (paid or "Нет подтверждённых данных"),
             "Офлайн-разрешение до: " + (lease or "Нет подтверждённых данных"),
+            "Период доступа (последняя проверка): " + self.phase,
             "Базовый тариф: 30 дней, количество дел не ограничено. Актуальная цена — в личном кабинете.",
-            ("7 дней бесплатно после регистрации. По желанию можно оплатить сразу: после подтверждения начинается оплаченный период 30 дней вместо остатка пробного. Дата окончания и персональные условия подтверждаются только в веб-кабинете. "
+            ("7 дней бесплатно после регистрации. По желанию можно оплатить сразу: после подтверждения начинается оплаченный период 30 дней вместо остатка пробного. Подробные персональные условия — только в веб-кабинете. "
              "Для актуального состояния нажмите «Проверить оплату и лицензию»."),
         ]
         return "\n".join(lines)
@@ -95,7 +98,13 @@ def cabinet_snapshot(db):
         blocked, reason = True, "unknown"
     state = (_REASONS.get(reason, "Не удалось подтвердить состояние. Проверьте лицензию.")
              if blocked else "Доступ активен по подписанному разрешению.")
-    return CabinetSnapshot(email, state, paid, lease, blocked)
+    phase, ttl = "Уточнить в веб-кабинете", 0
+    try:
+        from .desktop_entitlement_display import current
+        phase, ttl = current(LIC._secure_account_token(db), LIC.install_id(db), blocked, reason, payload, LIC._utcnow())
+    except Exception:
+        pass
+    return CabinetSnapshot(email, state, paid, lease, blocked, phase, ttl)
 
 
 def summary_text(db):
