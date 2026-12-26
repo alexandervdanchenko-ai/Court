@@ -189,8 +189,11 @@ class EmailChallengeDialog(QDialog):
         for key in ("offer", "consent"):
             self.policy_checks[key].setChecked(False)
             self.policy_views[key].clear()
+            self.policy_views[key].setAccessibleDescription("")
         self.policy_tabs.setTabText(0, "Оферта")
         self.policy_tabs.setTabText(1, "Согласие")
+        self.policy_tabs.setTabToolTip(0, "")
+        self.policy_tabs.setTabToolTip(1, "")
 
     def _mode_changed(self):
         self._requested_email = ""
@@ -219,7 +222,11 @@ class EmailChallengeDialog(QDialog):
                 self._forget_policy()
                 return False
             title = "Оферта" if key == "offer" else "Согласие"
-            self.policy_tabs.setTabText(index, title + " (" + doc.version + ")")
+            # Version can be 64 characters. Keep both tabs reachable at
+            # small Windows sizes; retain the exact version in accessible metadata.
+            self.policy_tabs.setTabText(index, title)
+            self.policy_tabs.setTabToolTip(index, "Версия: " + doc.version)
+            view.setAccessibleDescription("Версия: " + doc.version)
         if ACC.acceptance_payload(policy, True, True) is None:
             self._forget_policy()
             return False
@@ -235,6 +242,9 @@ class EmailChallengeDialog(QDialog):
         if self.purpose == "register":
             self.owner_invite.setEnabled(not self._busy)
             self.policy_panel.setVisible(self._ordinary())
+            # Unavailable policy must block signup, but an empty document pane
+            # should not push the email and action fields below the fold.
+            self.policy_tabs.setVisible(self._ordinary() and self._policy is not None)
             self.b_policy.setEnabled(not self._busy and self._ordinary())
             for check in self.policy_checks.values():
                 check.setEnabled(not self._busy and self._policy is not None and self._ordinary())

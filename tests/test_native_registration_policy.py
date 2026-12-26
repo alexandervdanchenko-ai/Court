@@ -207,3 +207,25 @@ class Dialog(unittest.TestCase):
         dlg.owner_invite.setChecked(False)
         self.assertEqual(dlg._requested_email,"")
         self.assertFalse(dlg.b_send.isEnabled())
+
+    def test_long_versions_do_not_expand_tabs_and_unavailable_docs_stay_compact(self):
+        dlg = self.dlg
+        self.assertTrue(dlg.policy_tabs.isHidden())
+        self.reply = [(503,{})]
+        dlg.load_policy()
+        self.drain()
+        self.assertTrue(dlg.policy_tabs.isHidden())
+        self.assertFalse(dlg.b_send.isEnabled())
+        version = "v" + "x"*63
+        self.reply = [(200,policy_response(version))]
+        dlg.load_policy()
+        self.drain()
+        self.assertFalse(dlg.policy_tabs.isHidden())
+        self.assertEqual((dlg.policy_tabs.tabText(0),dlg.policy_tabs.tabText(1)),("Оферта","Согласие"))
+        for index,key in enumerate(("offer","consent")):
+            self.assertIn(version,dlg.policy_tabs.tabToolTip(index))
+            self.assertIn(version,dlg.policy_views[key].accessibleDescription())
+            self.assertFalse(dlg.policy_checks[key].isChecked())
+        dlg.owner_invite.setChecked(True)
+        self.assertTrue(dlg.policy_tabs.isHidden())
+        self.assertEqual(dlg.policy_tabs.tabToolTip(0),"")
