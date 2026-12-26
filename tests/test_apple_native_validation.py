@@ -28,8 +28,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("persist-credentials: false",self.text)
         self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"',self.text)
     def test_version_pins_and_both_builds(self):
-        for exact in ("runs-on: macos-15", "Xcode_16.4.app/Contents/Developer", "Build version 16F6", "iphoneos --show-sdk-version)\" = 18.5",
-                      "XcodeGen/releases/download/2.44.1/xcodegen.zip", "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73",
+        for exact in ("runs-on: macos-26", "Xcode_26.5.app/Contents/Developer", "Build version 17F42", "iphoneos --show-sdk-version)\" = 26.5",
+                      "macosx --show-sdk-version)\" = 26.5", "cut -d. -f1)\" = 26", "Xcode 26.5", "XcodeGen/releases/download/2.44.1/xcodegen.zip", "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73",
                       "shasum -a 256 -c -", "swift test --package-path ios/CourtCore", "for scheme in CourtMobile CourtMobileCommercial",
                       "CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO", 'COURT_PERSONAL_ORIGIN=""', "check_apple_unsigned_bundle.py", "xcrun lipo -archs"):
             self.assertIn(exact,self.text)
