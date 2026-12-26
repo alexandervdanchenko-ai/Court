@@ -1,6 +1,6 @@
 """Native email registration/reset dialog. No local entitlement or session changes."""
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QFrame, QVBoxLayout, QWidget
 
 from . import account_registration as ACC
 from . import license as LIC
@@ -21,7 +21,16 @@ class EmailChallengeDialog(QDialog):
         self._closed = False
         self.setModal(True)
         self.setWindowTitle("Регистрация CourtMonitor" if purpose == "register" else "Восстановление пароля")
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setObjectName("registrationContentScroll")
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         intro = QLabel(
             "1. Запросите письмо. 2. Вставьте код или ссылку из последнего письма. "
             "3. Задайте пароль. Ссылка действует 30 минут. "
@@ -66,7 +75,7 @@ class EmailChallengeDialog(QDialog):
         self.b_close.setAutoDefault(False)
         buttons.addWidget(self.b_complete)
         buttons.addWidget(self.b_close)
-        lay.addLayout(buttons)
+        outer.addLayout(buttons)
 
         self._cooldown = QTimer(self)
         self._cooldown.setSingleShot(True)

@@ -429,7 +429,7 @@ class SettingsTab(QWidget):
 
         # --- календарь по ссылке (без Apple ID) ---
         from . import calendar_sync as CAL
-        g9 = QGroupBox("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
+        g9 = QGroupBox("Календарь по ссылке"); g9.setToolTip("Календарь по ссылке — iPhone, Android, Outlook (без Apple ID)"); f9 = QFormLayout(g9)
         self.feed_on = QCheckBox("Публиковать заседания и сроки по ссылке-подписке (обновляется после каждой проверки)")
         self.feed_on.setChecked(CAL.feed_enabled(db))
         f9.addRow("", self.feed_on)
@@ -744,7 +744,7 @@ class SettingsTab(QWidget):
             pl.addStretch()
         for lbl in self.findChildren(QLabel):
             lbl.setWordWrap(True)
-        from .settings_layout import compact_fields, compact_page_groups
+        from .settings_layout import compact_fields, compact_page_groups, compact_settings_page
         compact_fields(self, excluded=(self._page_widgets["license"],))
         for key, pl in self._pages.items():
             if key != "license":  # account panel keeps its own layout contract
@@ -757,6 +757,9 @@ class SettingsTab(QWidget):
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.subtabs); outer.addLayout(bottom)
         self.refresh_users()
+        for key, page in self._page_widgets.items():
+            if key != "license":
+                compact_settings_page(page.widget())
 
     # ---------- подвкладки «Блоки функций», «Уведомления», «Лицензия» ----------
     def _build_blocks_page(self):
