@@ -48,7 +48,7 @@ def test_main_window_hints_and_edit_shortcut(tmp_path, monkeypatch):
     tab.table.selectRow(tab._visible_case_rows()[0])
     tab.edit_case_form(); app.processEvents()
     w = [w for w in ui_windows.open_windows() if w.windowTitle() == "Карточка дела"][0]
-    assert w.tabs.currentIndex() == 1 and w.tabs.tabToolTip(1) == "Ctrl+2"
+    assert w.tabs.currentIndex() == 1 and w.tabs.tabToolTip(1) == "Карточка (редактирование) (Ctrl+2)"
     assert w.findChild(type(w.fetch_btn), None) is not None and "Ctrl+Shift+R" in w.fetch_btn.toolTip()
     w.close(); svc.timer.stop(); tab.close()
     assert "Ctrl+E" in HK.help_html()

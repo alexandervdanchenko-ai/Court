@@ -33,7 +33,8 @@ class SettingsTab(QWidget):
         self.db, self.svc = db, service
         self.subtabs = QTabWidget()
         self.subtabs.setUsesScrollButtons(True)
-        self.subtabs.setElideMode(Qt.ElideRight)
+        self.subtabs.setElideMode(Qt.ElideNone)
+        self.subtabs.tabBar().setExpanding(False)
         self.subtabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.subtabs.setMinimumSize(0, 0)
         self._pages = {}
@@ -788,11 +789,43 @@ class SettingsTab(QWidget):
         save.setDefault(True)            # главное действие вкладки — оформлено как главная кнопка
         bottom = QHBoxLayout(); bottom.setContentsMargins(8, 4, 8, 4); bottom.addWidget(save); bottom.addStretch()
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
+        # Full section names stay readable when the tab strip cannot fit.
+        self._settings_nav_row = QWidget()
+        nav_row = QHBoxLayout(self._settings_nav_row)
+        nav_row.setContentsMargins(8, 4, 8, 0)
+        nav_label = QLabel("Раздел настроек:")
+        self._settings_nav = QComboBox()
+        self._settings_nav.setObjectName("settingsSectionSelector")
+        self._settings_nav.setAccessibleName("Раздел настроек")
+        self._settings_nav.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._settings_nav.setMinimumContentsLength(12)
+        self._settings_nav.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        nav_label.setBuddy(self._settings_nav)
+        for i in range(self.subtabs.count()):
+            self._settings_nav.addItem(self.subtabs.tabText(i))
+        self._settings_nav.currentIndexChanged.connect(self.subtabs.setCurrentIndex)
+        self.subtabs.currentChanged.connect(self._settings_nav.setCurrentIndex)
+        self._settings_nav.setCurrentIndex(self.subtabs.currentIndex())
+        nav_row.addWidget(nav_label)
+        nav_row.addWidget(self._settings_nav, 1)
+        outer.addWidget(self._settings_nav_row)
         outer.addWidget(self.subtabs, 1); outer.addLayout(bottom)
+        self._update_settings_navigation()
         self.refresh_users()
         for key, page in self._page_widgets.items():
             if key != "license":
                 compact_settings_page(page.widget())
+
+    def _update_settings_navigation(self):
+        bar = self.subtabs.tabBar()
+        compact = self.width() < bar.sizeHint().width() + 16
+        self._settings_nav_row.setVisible(compact)
+        bar.setVisible(not compact)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_settings_nav_row"):
+            self._update_settings_navigation()
 
     # ---------- подвкладки «Блоки функций», «Уведомления», «Лицензия» ----------
     def _build_blocks_page(self):
