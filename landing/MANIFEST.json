@@ -1,5 +1,5 @@
 {
-  "status": "private source-only license/trial copy review; prior d44b94c5 visual checks apply to unchanged CSS/assets only; visual recheck of updated text pending, legal offer and publication not approved",
+  "status": "private source-only service access copy review; prior responsive checks apply to unchanged CSS/assets only; new text visual recheck pending, legal offer and publication not approved",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -8,9 +8,9 @@
       "git_blob": "7b95f04e8bf5b1000c4a2399d4c862d389ef86d6"
     },
     "index.html": {
-      "bytes": 23083,
-      "sha256": "43c56c2c6331fa881f31321040608992212f61686ebbe691544287b23b498271",
-      "git_blob": "22b801a13337e55c3431ebaecf7e29518bd5ddc0"
+      "bytes": 23184,
+      "sha256": "0552ac3a0dcab5212589e1e07cec2221d6131408a7b4be910d84a51a11315294",
+      "git_blob": "ec1cdc692f667fbc972b0effb533007042b56312"
     },
     "styles.css": {
       "bytes": 15372,
