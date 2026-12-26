@@ -740,6 +740,8 @@ def register_staff(app,accounts,reports):
     def staff_logout():
         if not auth():
             return fail("Требуется вход.",401)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]):
+            return fail("Недопустимый источник.",403)
         staff.logout(cookie_token())
         response=jsonify({"ok":True})
         response.delete_cookie(COOKIE,secure=True,httponly=True,samesite="Lax",path="/")
@@ -831,6 +833,8 @@ def register_staff(app,accounts,reports):
         user=staff.session(raw)
         if not user:
             return fail("Требуется вход.",401)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]):
+            return fail("Недопустимый источник.",403)
         data=body()
         if set(data)!={"status"} or not isinstance(data["status"],str):
             return fail("Некорректный запрос.",400)
@@ -850,6 +854,8 @@ def register_staff(app,accounts,reports):
             return fail("Требуется вход.",401)
         if user["role"]!="owner":
             return fail("Недостаточно прав.",403)
+        if not trusted_origin(app.config["PUBLIC_BASE_URL"]):
+            return fail("Недопустимый источник.",403)
         try:
             result=staff.owner_action(user,account_id,body(),raw=raw)
         except PermissionError:
