@@ -244,9 +244,15 @@ def _parse_created(prepared, raw):
     o, p = prepared.order, prepared.policy
     value = TC._data(TC._parse_json(raw))
     operation = value.get("operationId")
-    # Require the order/customer/merchant/amount and receipt instruction
-    # echo, even where individual API response fields are optional. Missing
-    # or contradictory values need review, never a guess.
+    # Official Create Payment Operation With Receipt response schema:
+    # https://developers.tochka.com/docs/tochka-api/api/create-payment-operation-with-receipt-acquiring-v-1-0-payments-with-receipt-post
+    # Data requires purpose, amount, operationId, paymentLink, paymentMode,
+    # customerCode, Client.email and Items.{name,amount,quantity}.
+    # Fiscal classification echoes are optional, not receipt issuance proof.
+    # Require the exact signed-off request policy regardless; when echoed,
+    # all values must agree. Keep the stricter order/merchant/status/TTL/
+    # preAuthorization business gates; missing identity or lifetime evidence
+    # stays in review rather than exposing a possibly misbound payment link.
     if (value.get("status") != "CREATED"
             or value.get("customerCode") != o.customer_code
             or value.get("merchantId") != o.merchant_id
@@ -257,7 +263,7 @@ def _parse_created(prepared, raw):
             or value.get("preAuthorization") is not False
             or ("saveCard" in value and value["saveCard"] is not False)
             or type(value.get("ttl")) is not int or value["ttl"] != o.ttl_minutes
-            or value.get("taxSystemCode") != p.tax_system
+            or ("taxSystemCode" in value and value["taxSystemCode"] != p.tax_system)
             or not _match(operation, TC._ID)
             or any(value.get(k) for k in ("consumerId", "CofToken", "redirectUrl", "failRedirectUrl", "Supplier"))
             or any(value[k] != "RUB" for k in ("currency", "currencyCode") if k in value)):
@@ -270,8 +276,10 @@ def _parse_created(prepared, raw):
     qty = item.get("quantity")
     if (item.get("name") != o.item_name or TC._minor(item.get("amount")) != o.amount_minor
             or type(qty) not in (int, Decimal) or qty != 1
-            or item.get("vatType") != p.vat_type or item.get("paymentMethod") != p.payment_method
-            or item.get("paymentObject") != p.payment_object or item.get("measure") != "шт."
+            or any(item[k] != expected for k, expected in (
+                ("vatType", p.vat_type), ("paymentMethod", p.payment_method),
+                ("paymentObject", p.payment_object), ("measure", "шт."))
+                if k in item)
             or item.get("Supplier")
             or any(item[k] != "RUB" for k in ("currency", "currencyCode") if k in item)):
         raise ProviderContractError("create_fiscal_echo_mismatch")
