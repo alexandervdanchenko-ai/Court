@@ -238,26 +238,32 @@ class CreatedLinkCandidate:
         return False
 
 
-def _parse_created(prepared, raw):
+def _parse_created(prepared, raw, *, corroborate=False):
     if type(prepared) is not PreparedCreate:
         raise ProviderContractError("invalid_prepared_order")
     o, p = prepared.order, prepared.policy
     value = TC._data(TC._parse_json(raw))
     operation = value.get("operationId")
-    # Require the order/customer/merchant/amount and receipt instruction
-    # echo, even where individual API response fields are optional. Missing
-    # or contradictory values need review, never a guess.
-    if (value.get("status") != "CREATED"
+    # Official Create Payment Operation With Receipt response schema:
+    # https://developers.tochka.com/docs/tochka-api/api/create-payment-operation-with-receipt-acquiring-v-1-0-payments-with-receipt-post
+    # Data requires purpose, amount, operationId, paymentLink, paymentMode,
+    # customerCode, Client.email and Items.{name,amount,quantity}.
+    # Fiscal classification echoes are optional, not receipt issuance proof.
+    # Require the exact signed-off request policy regardless; when echoed,
+    # all values must agree. Keep the stricter order/merchant/status/TTL/
+    # preAuthorization business gates; missing identity or lifetime evidence
+    # stays in review rather than exposing a possibly misbound payment link.
+    if (value.get("status", "CREATED" if corroborate else None) != "CREATED"
             or value.get("customerCode") != o.customer_code
-            or value.get("merchantId") != o.merchant_id
-            or value.get("paymentLinkId") != o.order_id
+            or ((not corroborate or "merchantId" in value) and value.get("merchantId") != o.merchant_id)
+            or ((not corroborate or "paymentLinkId" in value) and value.get("paymentLinkId") != o.order_id)
             or value.get("purpose") != o.purpose
             or TC._minor(value.get("amount")) != o.amount_minor
             or value.get("paymentMode") != ["sbp"]
-            or value.get("preAuthorization") is not False
+            or ((not corroborate or "preAuthorization" in value) and value.get("preAuthorization") is not False)
             or ("saveCard" in value and value["saveCard"] is not False)
-            or type(value.get("ttl")) is not int or value["ttl"] != o.ttl_minutes
-            or value.get("taxSystemCode") != p.tax_system
+            or ((not corroborate or "ttl" in value) and (type(value.get("ttl")) is not int or value["ttl"] != o.ttl_minutes))
+            or ("taxSystemCode" in value and value["taxSystemCode"] != p.tax_system)
             or not _match(operation, TC._ID)
             or any(value.get(k) for k in ("consumerId", "CofToken", "redirectUrl", "failRedirectUrl", "Supplier"))
             or any(value[k] != "RUB" for k in ("currency", "currencyCode") if k in value)):
@@ -270,8 +276,10 @@ def _parse_created(prepared, raw):
     qty = item.get("quantity")
     if (item.get("name") != o.item_name or TC._minor(item.get("amount")) != o.amount_minor
             or type(qty) not in (int, Decimal) or qty != 1
-            or item.get("vatType") != p.vat_type or item.get("paymentMethod") != p.payment_method
-            or item.get("paymentObject") != p.payment_object or item.get("measure") != "шт."
+            or any(item[k] != expected for k, expected in (
+                ("vatType", p.vat_type), ("paymentMethod", p.payment_method),
+                ("paymentObject", p.payment_object), ("measure", "шт."))
+                if k in item)
             or item.get("Supplier")
             or any(item[k] != "RUB" for k in ("currency", "currencyCode") if k in item)):
         raise ProviderContractError("create_fiscal_echo_mismatch")
@@ -279,6 +287,55 @@ def _parse_created(prepared, raw):
     if not _link_allowed(link, p.payment_link_origins):
         raise ProviderContractError("unapproved_payment_link_origin")
     return CreatedLinkCandidate(o.order_id, operation, o.amount_minor, link)
+
+
+def _corroborate_created(prepared, post_raw, get_raw):
+    """Pure wire projection; neither byte stream establishes authentication.
+
+    Official GET requires customerCode, createdAt, amount, status,
+    operationId, paymentLink, Order. Merchant/order optional on both
+    responses; require evidence from at least one, never infer from request.
+    A missing POST ttl is not an assertion of bank expiry; app-side expiry
+    is bounded independently by durable claim time + requested lifetime.
+    """
+    candidate = _parse_created(prepared, post_raw, corroborate=True)
+    post = TC._data(TC._parse_json(post_raw))
+    rows = TC._data(TC._parse_json(get_raw)).get("Operation")
+    if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
+        raise ProviderContractError("corroboration_ambiguous")
+    row = rows[0]
+    o, p = prepared.order, prepared.policy
+    if (row.get("operationId") != candidate.operation_id
+            or row.get("customerCode") != o.customer_code
+            or TC._minor(row.get("amount")) != o.amount_minor
+            or row.get("paymentLink") != candidate.payment_link
+            or row.get("status") != "CREATED" or row.get("Order") != []
+            or any(row.get(k) for k in ("paymentType","paymentId","transactionId","paidAt",
+                                        "consumerId","CofToken","redirectUrl","failRedirectUrl","Supplier"))
+            or any(row[k] != expected for k, expected in (
+                ("purpose", o.purpose), ("paymentMode", ["sbp"]),
+                ("preAuthorization", False), ("taxSystemCode", p.tax_system),
+                ("currency", "RUB"), ("currencyCode", "RUB")) if k in row)):
+        raise ProviderContractError("corroboration_mismatch")
+    for key, expected in (("merchantId",o.merchant_id),("paymentLinkId",o.order_id)):
+        if not (key in post or key in row) or any(v[key] != expected for v in (post,row) if key in v):
+            raise ProviderContractError("corroboration_identity")
+    TC._utc_time(row.get("createdAt"))
+    if "Client" in row:
+        if type(row["Client"]) is not dict or row["Client"].get("email") != o.receipt_email:
+            raise ProviderContractError("corroboration_client")
+    if "Items" in row:
+        items=row["Items"]
+        if type(items) is not list or len(items)!=1 or type(items[0]) is not dict:
+            raise ProviderContractError("corroboration_items")
+        item=items[0]
+        if (item.get("name") != o.item_name or TC._minor(item.get("amount")) != o.amount_minor
+                or type(item.get("quantity")) not in (int,Decimal) or item["quantity"]!=1
+                or any(item[k]!=v for k,v in (("vatType",p.vat_type),("paymentMethod",p.payment_method),
+                    ("paymentObject",p.payment_object),("measure","шт.")) if k in item)
+                or item.get("Supplier")):
+            raise ProviderContractError("corroboration_items")
+    return candidate
 
 
 class AttemptPhase(str, Enum):

@@ -248,7 +248,7 @@ def test_created_candidate_not_payment_or_receipt():
     (("Items", 0, "quantity"), True), (("Items", 0, "amount"), "1.00"),
     (("Items", 0, "vatType"), "vat0"), (("Items", 0, "paymentMethod"), "full_prepayment"),
     (("Items", 0, "paymentObject"), "goods"), (("Items", 0, "measure"), "дн."),
-    (("Items", 0, "measure"), _MISSING), (("Items",), []),
+    (("Items",), []),
 ])
 def test_create_echo_mismatch_is_review_not_resend(path, value):
     pr = prepared()
@@ -259,6 +259,30 @@ def test_create_echo_mismatch_is_review_not_resend(path, value):
     assert out.reason == "creation_outcome_unconfirmed"
     with pytest.raises(P.ProviderContractError, match="resend_not_allowed"):
         P.mark_dispatch_started(out.attempt, pr)
+
+
+def test_documented_optional_fiscal_echoes_can_be_absent_not_receipt_proof():
+    pr = prepared()
+    response = created_response(pr)
+    response["Data"].pop("taxSystemCode")
+    for field in ("vatType", "paymentMethod", "paymentObject", "measure"):
+        response["Data"]["Items"][0].pop(field)
+    out = P.classify_create_outcome(started(pr), pr, http_status=200, raw=raw(response))
+    assert out.candidate == P.CreatedLinkCandidate(ORDER, OPERATION, 200001, LINK)
+    assert out.candidate.receipt_status == "unknown" and not out.candidate.can_credit
+    assert pr.body()["Data"]["taxSystemCode"] == "usn_income"
+    assert pr.body()["Data"]["Items"][0]["paymentMethod"] == "full_payment"
+
+
+@pytest.mark.parametrize("path", [("taxSystemCode",), ("Items", 0, "vatType"),
+                                ("Items", 0, "paymentMethod"), ("Items", 0, "paymentObject"),
+                                ("Items", 0, "measure")])
+def test_present_null_optional_fiscal_echo_is_not_absence(path):
+    pr = prepared()
+    response = created_response(pr)
+    set_nested(response["Data"], path, None)
+    out = P.classify_create_outcome(started(pr), pr, http_status=200, raw=raw(response))
+    assert out.attempt.phase is P.AttemptPhase.REVIEW and out.candidate is None
 
 
 @pytest.mark.parametrize("field,value", [
