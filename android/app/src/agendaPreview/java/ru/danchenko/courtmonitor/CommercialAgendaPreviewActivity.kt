@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import android.widget.FrameLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import ru.danchenko.courtmonitor.core.CommercialAgendaPeriod
@@ -53,8 +55,10 @@ class CommercialAgendaPreviewActivity : Activity() {
             setBackgroundColor(getColor(R.color.surface))
         }
         val host = FrameLayout(this)
+        val pcStatus = createPcStatusExamples()
         host.addView(cases, FrameLayout.LayoutParams(-1, -1))
         host.addView(calendar, FrameLayout.LayoutParams(-1, -1))
+        host.addView(pcStatus, FrameLayout.LayoutParams(-1, -1))
         root.addView(host, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val bottom = RadioGroup(this).apply {
@@ -76,16 +80,25 @@ class CommercialAgendaPreviewActivity : Activity() {
         }
         val casesTab = tab("Дела")
         val calendarTab = tab("Календарь")
-        listOf(casesTab, calendarTab).forEach {
+        val pcStatusTab = tab("Проверка ПК")
+        listOf(casesTab, calendarTab, pcStatusTab).forEach {
             bottom.addView(it, RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         fun showCases(selectedCases: Boolean) {
             cases.visibility = if (selectedCases) View.VISIBLE else View.GONE
             calendar.visibility = if (selectedCases) View.GONE else View.VISIBLE
         }
-        bottom.setOnCheckedChangeListener { _, checkedId -> showCases(checkedId == casesTab.id) }
+        fun showTab(checkedId: Int) {
+            showCases(checkedId == casesTab.id)
+            if (checkedId == pcStatusTab.id) {
+                cases.visibility = View.GONE
+                calendar.visibility = View.GONE
+            }
+            pcStatus.visibility = if (checkedId == pcStatusTab.id) View.VISIBLE else View.GONE
+        }
+        bottom.setOnCheckedChangeListener { _, checkedId -> showTab(checkedId) }
         bottom.check(casesTab.id)
-        showCases(true)
+        showTab(casesTab.id)
         root.addView(bottom, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
         // Root takes inset ownership so the selected list and bottom controls
         // are never hidden by the system navigation bar or padded twice.
@@ -98,5 +111,47 @@ class CommercialAgendaPreviewActivity : Activity() {
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
+    }
+    /**
+     * Read-only example labels in the offline agendaPreview variant. The core
+     * status reducer is internal and requires an authenticated observation;
+     * this screen has neither authority nor paired PC, and never invokes it.
+     */
+    private fun createPcStatusExamples(): ScrollView {
+        fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(16))
+        }
+        fun exampleLabel(value: String, size: Float, bottom: Int) = TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(getColor(R.color.ink))
+            setPadding(0, 0, 0, dp(bottom))
+            isSaveEnabled = false
+        }
+        panel.addView(exampleLabel("Проверить дела на компьютере", 22f, 8))
+        panel.addView(exampleLabel("Учебный экран: ПК не подключён, запросы не отправляются. Ни одна проверка не выполнялась.", 16f, 12))
+        panel.addView(exampleLabel("Примеры сообщений", 18f, 8))
+        // Compared to the dormant pure reducer by a source-only test.
+        val statusExamples = listOf(
+            "Запрос ожидает ответа ПК",
+            "Требуется подтверждение на ПК",
+            "Проверка выполняется на ПК",
+            "Получено подтверждение завершения на ПК",
+            "Запрос отклонён",
+            "ПК не подтвердил запрос до истечения срока",
+            "Подключение больше недействительно",
+            "Повторная проверка ограничена",
+            "ПК сообщил об ошибке",
+            "Нет актуального ответа ПК; результат не подтверждён"
+        )
+        statusExamples.forEach { message ->
+            panel.addView(exampleLabel("Пример: " + message, 16f, 12))
+        }
+        return ScrollView(this).apply {
+            isFillViewport = true
+            addView(panel, FrameLayout.LayoutParams(-1, -2))
+        }
     }
 }
