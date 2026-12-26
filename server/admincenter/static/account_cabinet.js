@@ -2,6 +2,11 @@
 const get = id => document.getElementById(id);
 const message = get("message");
 const csrf = document.querySelector('meta[name="court-csrf"]')?.content;
+// Trusted server-rendered display flags; only the backend admits routes.
+const accountStageReadOnly = document.querySelector('meta[name="court-account-stage"]')?.content === "read-only";
+const registrationDisabled = accountStageReadOnly && document.querySelector('meta[name="court-registration"]')?.content !== "enabled";
+const resetDisabled = accountStageReadOnly && document.querySelector('meta[name="court-reset"]')?.content !== "enabled";
+const stagePaymentNote = "Оплата и сверка платежей пока недоступны. История сохранена.";
 function notify(value) { message.textContent = value; }
 async function api(path, body) {
   const headers = {"Accept":"application/json"};
@@ -71,7 +76,9 @@ function newManualCheckoutAvailable(current) {
 }
 function updateButtons() {
   if (!csrf) {
-    for (const id of ["enter","register","reset"]) get(id).disabled = busy;
+    get("enter").disabled = busy;
+    get("register").disabled = busy || registrationDisabled;
+    get("reset").disabled = busy || resetDisabled;
     return;
   }
   const fixture = profile?.fixture_checkout_mode === true;
@@ -79,11 +86,11 @@ function updateButtons() {
     profile?.synthetic_local_preview_available === true && !!pending.local_confirmation &&
       (pending.local_confirmation.kind === "synthetic-order" || pending.retry_available !== false) :
     profile?.synthetic_checkout_available === true;
-  get("pay").disabled = busy || !loaded || trialState(profile) === "unavailable" || (fixture ? !fixtureCanOpen :
+  get("pay").disabled = accountStageReadOnly || busy || !loaded || trialState(profile) === "unavailable" || (fixture ? !fixtureCanOpen :
     pending?.retry_available === false || !!pending?.save_payment_method || priorRenewalConsent(profile) !== false || (!newManualCheckoutAvailable(profile) && !pending));
-  get("reconcile").disabled = busy || !loaded || !pending ||
+  get("reconcile").disabled = accountStageReadOnly || busy || !loaded || !pending ||
     (fixture ? pending.local_confirmation?.kind !== "synthetic-order" : pending.retry_available === false);
-  get("renew").disabled = busy || !loaded || priorRenewalConsent(profile) !== true;
+  get("renew").disabled = accountStageReadOnly || busy || !loaded || priorRenewalConsent(profile) !== true;
   get("logout").disabled = busy;
   get("support-refresh").disabled = busy;
 }
@@ -99,6 +106,10 @@ if (!csrf) {
   });
   for (const id of ["register","reset"]) {
     get(id).addEventListener("click", () => {
+      if ((id === "register" && registrationDisabled) || (id === "reset" && resetDisabled)) {
+        notify(id === "register" ? "Регистрация пока недоступна." : "Восстановление пароля пока недоступно.");
+        return;
+      }
       if (!get("email").reportValidity()) return;
       task(async () => {
         const data = await api(id, {email:get("email").value});
@@ -106,6 +117,7 @@ if (!csrf) {
       });
     });
   }
+  updateButtons();
 } else {
   // The fragment links have no network effect. Close the flyout after a
   // selection and retain a useful keyboard focus target at the heading.
@@ -224,12 +236,25 @@ if (!csrf) {
     } else if (trial === "expired") {
       get("trial").textContent = "Бесплатный период завершён: " + current.trial_until + " (UTC)";
       if (current.subscription_kind === "inactive")
-        get("payment-note").textContent += " После окончания бесплатного периода доступ к мониторингу приостанавливается; оплата в кабинете остаётся доступной при подтверждённых условиях.";
+        get("payment-note").textContent += " После окончания бесплатного периода весь интерфейс программы блокируется, кроме личного кабинета; локальные файлы сохраняются. Оплата в кабинете остаётся доступной при подтверждённых условиях.";
     } else if (trial === "replaced") {
       get("trial").textContent = "Бесплатный период завершён при переходе на оплаченный доступ.";
     } else {
       get("trial").textContent = unknownTrialNote;
       get("payment-note").textContent += " " + unknownTrialNote;
+    }
+    if (accountStageReadOnly) {
+      get("price").textContent = "Оплата недоступна на данном этапе";
+      get("pay").textContent = "Оплата недоступна";
+      get("reconcile").textContent = "Сверка недоступна";
+      get("payment-note").textContent = (pending ?
+        "Прежний заказ сохранён по своей цене: " + pending.amount + " ₽. " : "") + stagePaymentNote;
+      if (trial === "expired" && current.subscription_kind === "inactive")
+        get("payment-note").textContent += " После окончания бесплатного периода весь интерфейс программы блокируется, кроме личного кабинета; локальные файлы сохраняются.";
+      get("renew").hidden = true;
+      if (priorConsent === true) {
+        get("renew-status").textContent = "Прежнее согласие сохранено для справки. Управление им пока недоступно. Новое автоматическое продление не предлагается.";
+      }
     }
     loaded = true;
     updateButtons();
@@ -243,6 +268,7 @@ if (!csrf) {
     location.assign("/account/tariff-preview/order/" + expected.order_id);
   }
   get("pay").addEventListener("click", () => task(async () => {
+    if (accountStageReadOnly) { notify(stagePaymentNote); return; }
     await refresh();
     if (trialState(profile) === "unavailable") throw new Error(unknownTrialNote);
     if (profile.fixture_checkout_mode === true) {
@@ -330,6 +356,7 @@ if (!csrf) {
     }
   }));
   get("reconcile").addEventListener("click", () => task(async () => {
+    if (accountStageReadOnly) { notify(stagePaymentNote); return; }
     if (!pending) return;
     if (profile?.fixture_checkout_mode === true) {
       if (pending.local_confirmation?.kind !== "synthetic-order") return;
@@ -345,6 +372,7 @@ if (!csrf) {
     notify("Статус платежа проверен.");
   }));
   get("renew").addEventListener("click", () => task(async () => {
+    if (accountStageReadOnly) { notify("Управление прежним согласием пока недоступно."); return; }
     await refresh();
     const priorConsent = priorRenewalConsent(profile);
     if (priorConsent !== true) { notify(priorConsent === false ? "Прежнего согласия нет." : "Статус прежнего согласия требует проверки."); return; }

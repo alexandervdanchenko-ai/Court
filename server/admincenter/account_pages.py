@@ -20,7 +20,10 @@ def register_account_pages(app):
     def cabinet_page():
         raw = browser_token()
         csrf = csrf_for(raw) if raw and app.config["ACCOUNTS"].session(raw) else ""
-        response = make_response(render_template_string(_CABINET, csrf=csrf))
+        stage_read_only = app.config.get("COURTMON_ACCOUNT_STAGE") == "read-only"
+        stage_mail = app.config.get("COURTMON_ACCOUNT_STAGE_MAIL") is True
+        response = make_response(render_template_string(_CABINET, csrf=csrf,
+            stage_read_only=stage_read_only, stage_mail=stage_mail))
         response.headers.update({
             "Cache-Control":"no-store", "Referrer-Policy":"no-referrer",
             "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
@@ -48,6 +51,9 @@ def register_account_pages(app):
 _CABINET = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {% if csrf %}<meta name="court-csrf" content="{{ csrf }}">{% endif %}
+{% if stage_read_only %}<meta name="court-account-stage" content="read-only">
+<meta name="court-registration" content="disabled">
+<meta name="court-reset" content="{{ 'enabled' if stage_mail else 'disabled' }}">{% endif %}
 <title>Личный кабинет | CourtMonitor</title><link rel="stylesheet" href="/static/account.css"></head>
 <body class="account-view"><main class="shell account-shell"><header class="account-header"><div><div class="brand">CourtMonitor</div><h1>Личный кабинет</h1><p class="subtitle">Подписка, учётная запись и поддержка</p></div>{% if csrf %}<div class="account-header-actions"><details class="section-menu" id="sections-menu"><summary>Разделы</summary>
 <nav aria-label="Разделы личного кабинета"><a href="#section-subscription">Подписка и доступ</a>
@@ -65,10 +71,10 @@ _CABINET = """<!doctype html>
 <dt>Стоимость продления</dt><dd id="price"></dd>
 <dt>Количество дел</dt><dd>Без ограничений</dd></dl></div>
 <div class="card renewal-card"><h2 id="section-renewal" tabindex="-1">Продление подписки</h2>
-<p>7 дней бесплатно без банковской карты. Далее продление вручную через СБП, без сохранения способа оплаты и автоматических списаний. Новая цена действует только для будущего периода после вашего подтверждения; уже оплаченный период не пересчитывается.</p>
+<p>7 дней бесплатно без банковской карты. Далее продление вручную через СБП, без сохранения способа оплаты и автоматических списаний. Новая цена действует только для будущего периода после вашего подтверждения; уже оплаченный период не пересчитывается.{% if stage_read_only %} Оформление и сверка платежей пока недоступны.{% endif %}</p>
 <p id="payment-note"></p>
-<div class="actions"><button type="button" id="pay" disabled>Оплатить по СБП</button>
-<button type="button" class="secondary" id="reconcile" disabled>Проверить оплату</button></div></div>
+<div class="actions"><button type="button" id="pay" disabled>{{ "Оплата недоступна" if stage_read_only else "Оплатить по СБП" }}</button>
+<button type="button" class="secondary" id="reconcile" disabled>{{ "Сверка недоступна" if stage_read_only else "Проверить оплату" }}</button></div></div>
 <div class="card auto-card" id="previous-renewal" hidden><h2>Прежнее согласие</h2><p id="renew-status"></p>
 <button type="button" class="secondary" id="renew" disabled>Отключить прежнее автопродление</button></div>
 <div class="card history-card"><h2 id="section-history" tabindex="-1">История платежей</h2><ul id="orders" aria-label="Заказы"></ul></div>
@@ -77,14 +83,14 @@ _CABINET = """<!doctype html>
 <div class="card device-card"><h2 id="section-devices" tabindex="-1">Устройства и сеансы</h2><p>Один активный ПК по личной подписке. Управление подключением в настольной программе.</p><p>Выход из веб-кабинета завершает только сеанс браузера.</p></div>
 </section>
 {% else %}
-<section class="card auth-card"><h2>Учётная запись</h2><p>Войдите по электронной почте и паролю или запросите письмо для регистрации.</p>
+<section class="card auth-card"><h2>Учётная запись</h2><p>{% if stage_read_only %}Войдите по электронной почте и паролю. Регистрация новых пользователей пока недоступна.{% if not stage_mail %} Восстановление пароля пока недоступно.{% endif %}{% else %}Войдите по электронной почте и паролю или запросите письмо для регистрации.{% endif %}</p>
 <form id="login"><label for="email">Электронная почта</label>
 <input id="email" type="email" autocomplete="username" required maxlength="254">
 <label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" maxlength="128" required>
 <button type="submit" id="enter">Войти</button>
 </form>
-<div class="actions"><button type="button" class="secondary" id="register">Регистрация</button>
-<button type="button" class="secondary" id="reset">Забыли пароль?</button></div></section>
+<div class="actions"><button type="button" class="secondary" id="register"{% if stage_read_only %} disabled{% endif %}>Регистрация</button>
+<button type="button" class="secondary" id="reset"{% if stage_read_only and not stage_mail %} disabled{% endif %}>Забыли пароль?</button></div></section>
 {% endif %}
 <noscript>Для личного кабинета необходим JavaScript.</noscript>
 </main><script src="/static/account_cabinet.js" defer></script></body></html>"""
