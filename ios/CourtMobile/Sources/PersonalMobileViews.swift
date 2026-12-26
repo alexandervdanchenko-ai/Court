@@ -14,7 +14,7 @@ struct PersonalMobileRoot: View {
             PersonalCaseList(reader:reader,hearingsOnly:false)
                 .tabItem { Label("Дела",systemImage:"folder") }
             PersonalCaseList(reader:reader,hearingsOnly:true)
-                .tabItem { Label("Заседания",systemImage:"calendar") }
+                .tabItem { Label("Календарь",systemImage:"calendar") }
             PersonalAccountView(reader:reader)
                 .tabItem { Label("Аккаунт",systemImage:"person.crop.circle") }
         }
@@ -167,7 +167,7 @@ struct PersonalCaseList: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:0) {
-                    CourtBrandHeader(title:hearingsOnly ? "Заседания" : "Реестр дел",
+                    CourtBrandHeader(title:hearingsOnly ? "Календарь" : "Реестр дел",
                                      subtitle:"Личный просмотр · данные с компьютера")
                     PersonalReaderStatus(reader:reader).padding(12)
                     if reader.checked,let snapshot=reader.snapshot {
@@ -200,7 +200,7 @@ struct PersonalCaseList: View {
                     }
                 }
             }.background(CourtDesign.canvas)
-                .navigationTitle(hearingsOnly ? "Заседания" : "Дела")
+                .navigationTitle(hearingsOnly ? "Календарь" : "Дела")
                 .searchable(text:$query,prompt:"Номер дела или суд")
                 .onChange(of:phase) { value in if value != .active { query=""; anchor=nil } }
                 .onChange(of:reader.paired) { value in if !value { query=""; anchor=nil } }
