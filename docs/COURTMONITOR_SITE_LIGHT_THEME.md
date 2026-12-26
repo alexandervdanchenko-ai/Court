@@ -1,24 +1,11 @@
-# CourtMonitor desktop site-light identity
+# CourtMonitor approved desktop concept 02
 
-Design lock: the actual approved website source `578fa8ac7f6eb82c8ca6b4723fa660d48e878aea`, `landing/web/styles.css` blob `6707330c8250375d2e59f52de5fdeaafbc81c399` is the primary reference. Preserve its light canvas, white work surfaces, graphite/ink text, restrained burgundy actions, and Inter with Segoe UI, Noto Sans and Arial fallback. The desktop keeps the established Fluent compact control geometry, not the website's large landing-page spacing. The new `courtmonitor_light` theme does not overwrite existing explicit choices, including Fluent light. Fresh commercial profiles select it. Personal migration is unchanged. The cabinet style is scoped; it does not change application palette or saved settings.
+Design lock: the user selected the 23 Dec 2026 concept No. 2 (02-sidebar.png) and reconfirmed it at 06:42 on 26 Dec. The approved light Apple-inspired cabinet, not the burgundy website, is the single reference. Native Qt control dimensions and saved explicit theme preferences remain unchanged. No separate unapproved aesthetic direction.
 
-Design decisions:
-- Use exact site canvas #F7FAFB, surface #FFFFFF, ink #26313B, graphite #39404B, muted #526371, primary #910029, deep #710020, line #CBD9DF, soft #ECF4F7, court tint #E2EDF2, task tint #F4E3E8.
-- Preserve the 14px/12px/16px compact desktop sizes and existing 5px/6px radii. Use quiet outline and semantic warning/error styles; do not make all controls burgundy.
-- Derive a darker neutral control border #778691 instead of using the decorative divider for an input boundary. Keep explicit warning and error roles independent of the primary accent, and white on burgundy focus for primary actions.
-- Use repo-bundled Inter fonts with Cyrillic coverage and a verified local family fallback; no system font installation. Existing optional themes remain unchanged.
+Palette journal:
+- Dominant pixel samples from the Library read's 1200x820 rendered image: canvas #F5F5F7, sidebar #EDEDF0, card #FFFFFF, field #F4F4F6, plum accent #5B3980, accent tint #EEE9F4, text #1E1E20, divider #E4E4E8, green status tint #E9F5ED.
+- Library original materialization was unavailable; colors were sampled from its same-resolution displayed raster (not a byte-identical download). Derived secondary text #606169, graphite #43434A and contrasting input border #84828A; plum hover #68418A and press #482D68 follow existing Fluent plum action states. Green status text #1F6B46 pairs with sampled success tint. Warning/error semantics unchanged.
+- Single role for plum: primary actions, selected state and focus. White surfaces, compact controls, accessible outline and semantic warnings retained. The scoped cabinet uses pale plum on secondary buttons and stronger plum on its primary action.
+- Inter bundled Cyrillic, fallback Segoe UI, Noto Sans and Arial. Existing 14px/12px/16px compact desktop sizes unchanged. No false semantic success indication: cabinet status remains neutral plum unless its actual status logic explicitly marks an attention state.
 
-Native Windows Python 3.12.10 / PySide6 6.8.1 offscreen test on synthetic widgets: 11 of 11 tests passed, including SQLite profile initialization, preserved choices, native CabinetPanel actions and compact viewports, rendered primary button pixels #910029, and Cyrillic QTextLayout glyph run in Inter with nonzero glyph indices. Theme-generated image URLs omitted in isolated fixture; no installed program, real DB, account, network or production changes. Native monitor DPI and full app integration remain separate acceptance.
-
-Computed WCAG foreground/background and control-boundary contrast:
-
-- text/canvas: 12.63:1
-- text2/surface: 10.45:1
-- muted/surface: 6.21:1
-- onAccent/accent: 9.39:1
-- onAccent/accentHover: 12.19:1
-- accentText/accentTint: 7.6:1
-- warningText/warningTint: 6.03:1
-- dangerText/dangerTint: 7.23:1
-- inputBorder/surface: 3.75:1
-- focus/surface: 9.39:1
+Fresh commercial profiles use courtmonitor_light, and the previous explicit Fluent light and other themes remain selectable without migration. Geometry and native physical-display acceptance are separate from visual identity. No installed application, real data or provider calls.

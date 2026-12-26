@@ -1,4 +1,4 @@
-"""Native synthetic website palette and scoped cabinet checks."""
+"""Native synthetic approved concept 02 palette and scoped cabinet checks."""
 import os
 import unittest
 from unittest.mock import patch
@@ -33,10 +33,16 @@ class SiteThemeTests(unittest.TestCase):
         self.assertEqual(theme.THEMES["courtmonitor_light"], SITE_LIGHT)
         self.assertEqual(theme.THEMES["fluent_light"], FLUENT_LIGHT)
         self.assertEqual(FLUENT_LIGHT["pal"]["accent"], "#5B3980")
+        self.assertEqual(palette["accent"], "#5B3980")
+        self.assertEqual(palette["canvas"], "#F5F5F7")
+        self.assertEqual(palette["pane"], "#EDEDF0")
+        self.assertEqual(palette["accentTint"], "#EEE9F4")
+        self.assertEqual(palette["okTint"], "#E9F5ED")
+        self.assertEqual(palette["field"], "#F4F4F6")
         for a,b in (("text","canvas"),("text2","surface"),("muted","surface"),
                     ("onAccent","accent"),("onAccent","accentHover"),
                     ("accentText","accentTint"),("warningText","warningTint"),
-                    ("dangerText","dangerTint")):
+                    ("dangerText","dangerTint"),("okText","okTint")):
             with self.subTest(a=a,b=b):
                 self.assertGreaterEqual(contrast(palette[a],palette[b]),4.5)
         for a,b in (("inputBorder","surface"),("focus","surface")):
