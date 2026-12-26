@@ -15,7 +15,7 @@ import sqlite3
 from . import tochka_contract as TC
 from . import tochka_provider_contract as P
 from . import tochka_purchase_reservation as R
-from .versioned_tariff import amount_text
+from . import tochka_settlement_kernel as K
 
 EVIDENCE = "tochka_financial_settlement_rehearsal_evidence"
 _FIXTURE_CUSTOMER = "Fict00001"
@@ -179,69 +179,8 @@ class SettlementRehearsal:
             R._assert_schema(self.c,_SCHEMA)
             a,o,attempt=self._bind(prepared)
             b,paid=self._financial(a,attempt,prepared,financial,now)
-            binding=b.receipt_binding()
-            prior=self.c.execute(f"SELECT * FROM {EVIDENCE} WHERE order_id=?",(a["order_id"],)).fetchone()
-            evid=(a["firm_id"],a["request_digest"],b.expected.operation_id,b.payment_id,
-                  b.transaction_id,b.approval_id,binding)
-            if prior is not None:
-                saved=tuple(prior[k] for k in ("firm_id","request_digest","operation_id","payment_id",
-                           "transaction_id","approval_id","financial_binding"))
-                ledger=self.c.execute("SELECT * FROM payments WHERE id=?",(prior["ledger_id"],)).fetchone()
-                if (saved!=evid or ledger is None
-                        or (ledger["firm_id"],ledger["provider"],ledger["ext_id"],ledger["amount"],ledger["period_days"],
-                            ledger["new_paid_until"])!=(a["firm_id"],"tochka",b.payment_id,o["amount"],30,prior["credited_until"])
-                        or (o["provider_payment_id"],o["credited_until"])!=(b.payment_id,prior["credited_until"])):
-                    raise SettlementError("fixture_settlement_mismatch")
-                return FixtureOutcome("settled_replay",prior["credited_until"])
-            # New credit is forbidden for complimentary/blocked owners, on
-            # refund/review holds, or when any preexisting payment evidence exists.
-            self.r._admit_firm(a)
-            if (o["provider_payment_id"] is not None or o["provider_status"] is not None
-                    or o["credited_until"] is not None or o["refunded_amount"]!="0.00"
-                    or self.c.execute("SELECT 1 FROM payment_review_holds WHERE firm_id=? AND resolved_at IS NULL",
-                                      (a["firm_id"],)).fetchone()):
-                raise SettlementError("fixture_order_not_settleable")
-            if self.c.execute(f"""SELECT 1 FROM {EVIDENCE} WHERE operation_id=? OR payment_id=? OR transaction_id=?
-                OR approval_id=? OR financial_binding=?""",
-                (b.expected.operation_id,b.payment_id,b.transaction_id,b.approval_id,binding)).fetchone():
-                raise SettlementError("fixture_evidence_collision")
-            if self.c.execute("SELECT 1 FROM payments WHERE provider='tochka' AND ext_id=?",(b.payment_id,)).fetchone():
-                raise SettlementError("fixture_evidence_collision")
-            account=self.c.execute("SELECT created_at,trial_until FROM personal_accounts WHERE id=?",(a["account_id"],)).fetchone()
-            if (account is None or type(account["created_at"]) is not int or type(account["trial_until"]) is not int
-                    or account["created_at"]<0 or account["trial_until"]!=account["created_at"]+7*86400
-                    or now<account["created_at"]):
-                raise SettlementError("fixture_registration_invalid")
-            firm=self.c.execute("SELECT paid_until FROM firms WHERE id=?",(a["firm_id"],)).fetchone()
-            prior_payment=self.c.execute("SELECT 1 FROM payments WHERE firm_id=? LIMIT 1",(a["firm_id"],)).fetchone()
-            end=moment
-            if prior_payment is not None:
-                try:
-                    old=datetime.strptime(firm["paid_until"],"%Y-%m-%d %H:%M:%S")
-                    if _iso(old)!=firm["paid_until"]:
-                        raise ValueError()
-                except (TypeError,ValueError):
-                    raise SettlementError("fixture_prior_term_invalid") from None
-                end=max(moment,old)
             try:
-                until=_iso(end+timedelta(days=30))
-            except OverflowError:
-                raise SettlementError("invalid_fixture_time") from None
-            ledger=self.c.execute("""INSERT INTO payments(firm_id,provider,ext_id,amount,
-                period_days,received_at,new_paid_until) VALUES(?,'tochka',?,?,30,?,?)""",
-                (a["firm_id"],b.payment_id,amount_text(a["amount_minor"]),_iso(moment),until)).lastrowid
-            changed=self.c.execute("""UPDATE payment_orders SET provider_payment_id=?,provider_status='succeeded',
-                credited_until=?,observed_at=? WHERE order_id=? AND provider_payment_id IS NULL
-                AND credited_until IS NULL AND provider_status IS NULL AND refunded_amount='0.00'""",
-                (b.payment_id,until,_iso(moment),a["order_id"])).rowcount
-            if changed!=1:
-                raise SettlementError("fixture_order_changed")
-            changed=self.c.execute("UPDATE firms SET paid_until=? WHERE id=? AND status='active'",
-                                   (until,a["firm_id"])).rowcount
-            if changed!=1:
-                raise SettlementError("fixture_firm_changed")
-            self.c.execute(f"""INSERT INTO {EVIDENCE}(order_id,firm_id,request_digest,operation_id,
-                payment_id,transaction_id,approval_id,financial_binding,
-                ledger_id,credited_until,settled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (a["order_id"],*evid,ledger,until,now))
-            return FixtureOutcome("settled_fixture",until)
+                state,until=K.commit_credit(self.c,self.r,EVIDENCE,a,o,b,moment,now,prepared=prepared)
+            except K.KernelError as exc:
+                raise SettlementError(str(exc).replace("settlement_","fixture_",1)) from None
+            return FixtureOutcome("settled_fixture" if state=="settled" else state,until)

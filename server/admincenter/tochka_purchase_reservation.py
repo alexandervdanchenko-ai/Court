@@ -413,7 +413,7 @@ class PurchaseReservations:
             return P.CreatedLinkCandidate(a["order_id"], link["operation_id"],
                                           a["amount_minor"], link["payment_link"])
 
-    def finalize(self,prepared,claim,now,*,http_status=None,raw=None,_fixture_corrob=None):
+    def finalize(self,prepared,claim,now,*,http_status=None,raw=None,_fixture_corrob=None,_live_pair=None):
         """Persist validated response candidate only; never credit or return link.
 
         Dispatch approval still belongs to future trusted transport. Receipt
@@ -434,7 +434,32 @@ class PurchaseReservations:
                 raise ReservationError("invalid_dispatch_claim")
             if row["phase"]!="possibly_sent":
                 return self._view(row)
-            if _fixture_corrob is None:
+            if _live_pair is not None:
+                if _fixture_corrob is not None or raw is not None or http_status is not None:
+                    raise ReservationError("direct_response_required")
+                from . import tochka_production_transport as L
+                if type(_live_pair) is not tuple or len(_live_pair)!=3 or type(_live_pair[0]) is not L.ProductionTransport:
+                    raise ReservationError("direct_response_required")
+                transport,post,get=_live_pair
+                transport._check_database(self)
+                try:
+                    digest=row["claim_digest"]
+                    post_raw=transport._verify(post,prepared,method="POST",claim_digest=digest)
+                    tentative=P._parse_created(prepared,post_raw,corroborate=True)
+                    get_raw=transport._verify(get,prepared,method="GET",operation=tentative.operation_id,claim_digest=digest)
+                    candidate=P._corroborate_created(prepared,post_raw,get_raw)
+                    from . import tochka_canonical_settlement_rehearsal as S
+                    created=P.TC._data(P.TC._parse_json(get_raw))["Operation"][0]["createdAt"]
+                    if not row["claimed_at"]<=S._stamp(created)<=get.observed_at<=now or not row["claimed_at"]<=post.observed_at<=get.observed_at:
+                        candidate=None
+                except (ValueError,TypeError,KeyError):
+                    candidate=None
+                if candidate is None:
+                    result=P.classify_create_outcome(self._view(row),prepared)
+                else:
+                    result=P.CreateOutcome(P.CreateAttempt(a["order_id"],a["request_digest"],
+                        P.AttemptPhase.OPERATION_BOUND,candidate.operation_id),candidate,"corroborated_direct")
+            elif _fixture_corrob is None:
                 result=P.classify_create_outcome(self._view(row),prepared,http_status=http_status,raw=raw)
             else:
                 # The new bridge is deliberately unavailable in production,

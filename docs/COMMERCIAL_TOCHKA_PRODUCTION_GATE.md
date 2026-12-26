@@ -111,3 +111,59 @@ No fixture can issue a real entitlement or prove a registered receipt.
 
 References: [Tochka payment link scopes and instructions](https://developers.tochka.com/docs/tochka-api/opisanie-metodov/platyozhnye-ssylki),
 [Tochka key exposure guidance](https://developers.tochka.com/docs/tochka-api/ai-agenti/skills).
+
+## Single-order pilot transport source (successor of 7129aab)
+
+The reviewed candidate now implements an **unregistered** production-shaped
+pilot adapter, not merely a canned-fixture interface. The live account/staff
+WSGI remains unchanged and cannot construct it. It has no public route,
+running worker or service unit yet; do not activate by environment flag.
+
+- Proposed fixed protected metadata file:
+  `/etc/courtmonitor/tochka-pilot.json`, root-owned, no other-user
+  access, no writable ancestors or symlinks. Contains **only non-secret**
+  metadata described above plus exact keys `mode=single_order_pilot`,
+  `metadata`, `metadata_sha256` (canonical sorted compact ASCII JSON),
+  `approval_ref` matching immutable offer, `rotation_confirmed=true`
+  only after owner actually rotates key, `approved_order_id`,
+  `approved_request_digest`, `approved_until` (dispatch deadline,
+  max 24 hours ahead), `ca_sha256`, and exact canonical
+  `database_path=/var/lib/courtmon-commercial/admincenter.db`.
+  No config or approval file was created by this source-only work.
+- Proposed separate non-root service credential file:
+  `/run/credentials/courtmonitor-tochka-pilot.service/tochka-jwt`.
+  Provision via reviewed systemd LoadCredential workflow. Owner should use
+  hidden terminal/password prompt directly on VPS, not chat, shell argv,
+  script literal, environment var, browser console, GitHub or diagnostics.
+  No credential file, input prompt or service has been deployed here.
+- Proposed scoped public CA file `/etc/courtmonitor/tochka-ca.pem`,
+  root-owned/protected, SHA256 pinned by owner-approved manifest; certificate
+  parsing/hostname and TLS verification remain mandatory. No global
+  trust/proxy override or certificate bypass. Actual bank JWT read only at
+  request time from fixed protected credential reference. Old token must
+  be revoked first and new limited key provisioned by owner.
+- Source adapter `ProductionCheckout.from_protected_pilot(..., enabled=True)`
+  also requires the valid protected manifest and exact DB, not a fixture
+  flag. It will not start unconfigured; do not call it before separately
+  reviewed migration and owner authorization. The current metadata inspector
+  by itself intentionally always reports activation disallowed.
+- One actual immutable accepted quote, terms checksum, policy digest and
+  merchant/tariff matching reviewed metadata; pin order ID/request digest
+  after consent, commission one dispatch. The raw claim key is returned
+  once by committed journal, stored digest alone cannot authorize a POST.
+  GET reconciliation remains available for the bound order after dispatch
+  authorization expires. Payment status and direct provenance required.
+- The production settlement table is explicit/additive, separate from the
+  fixture table; no automatic migration or startup behavior. It uses the
+  same canonical credit transaction tested in rehearsal and verifies the
+  authenticated independent GET evidence again under the transaction.
+  No receipt polling or independent receipt assertion.
+- If POST may have succeeded but reply is lost, the order stays in terminal
+  review. The restricted operator-only original-order projection reads
+  complete bounded pages (fixed claim-date window, at most ten 50-row pages,
+  consistent totalPages; no provider pagination URLs or status filter)
+  and independently GETs only the uniquely matching original operation.
+  It never returns a payable link or creates a replacement. A separately
+  reviewed recovery binding/migration is still required to release or
+  credit a terminal ambiguous order; incomplete, duplicate, inconsistent
+  or unmatched evidence is held. Do not repair by modifying journal rows.
