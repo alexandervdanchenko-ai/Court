@@ -101,6 +101,24 @@ class GenericMonitor(unittest.TestCase):
     def expire(self, url):
         self.now += timedelta(hours=1)
 
+    def test_interrupted_chain_reports_linked_url(self):
+        self.seed()
+        self.db.update_case_fields(self.cid, state="Рассмотрено", instance="Первая инстанция")
+        url = DIRECT + "2"
+        new_id = self.db.save_case(dict(url=url, number="2-101/2027", monitored=0,
+                                        category="Гражданское дело (ГПК РФ)"))
+        card = self.parse(HTML, url)
+        self.replace(bot.chains, "members", lambda db, cid: ([db.case(cid)], None))
+        self.replace(monitor, "find_all_instances", lambda *args: ([({"name": "Суд"}, url, card)], []))
+        self.replace(monitor, "add_linked_case", lambda *args: new_id)
+        def interrupt(*args):
+            exc = monitor.MonitoringInterrupted()
+            exc.saved_changes = ["committed"]
+            raise exc
+        self.replace(monitor, "check_case", interrupt)
+        result = bot.auto_chain({"changes": []}, cancel=self.stop)
+        self.assertEqual(result["changes"][-1][2:], ("committed", url, new_id))
+
     def test_expired_response(self):
         self.seed()
         self.after = self.expire
