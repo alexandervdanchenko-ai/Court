@@ -109,6 +109,42 @@ def _validate(conn):
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         _fail()
 
+def _validate_dormant_triggers(conn):
+    # Database._migrate_all installs legacy synchronization triggers even in a
+    # fresh commercial profile. They must be exact and dormant, not removed.
+    actual = dict(conn.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
+    has_flags = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_flags'").fetchone()
+    if not has_flags:
+        if actual:
+            _fail()
+        return
+    if conn.execute("SELECT 1 FROM sync_flags WHERE k IS NULL OR k <> 'sig'").fetchone():
+        _fail()
+    for table in ("sync_outbox", "sync_pending", "sync_meta", "sync_peers", "sync_conflicts"):
+        if conn.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
+            _fail()
+    # Generate the canonical SQL from the installed sync implementation, using
+    # ONLY column identifiers from the trusted destination shape. No user SQL
+    # or source rows are executed in the ephemeral comparison database.
+    from . import sync
+    import re
+    shadow = sqlite3.connect(":memory:")
+    try:
+        shadow.executescript(sync.LOCAL_SCHEMA)
+        for table in sync.TABLES:
+            cols = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
+            if not cols or any(not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", c) for c in cols):
+                _fail()
+            shadow.execute(f'CREATE TABLE "{table}" (' + ",".join('"' + c + '" TEXT' for c in cols) + ")")
+        sync._install_triggers(shadow)
+        expected = dict(shadow.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
+        expected_sig = shadow.execute("SELECT v FROM sync_flags WHERE k='sig'").fetchone()
+        actual_sig = conn.execute("SELECT v FROM sync_flags WHERE k='sig'").fetchone()
+        if actual != expected or not actual_sig or not expected_sig or actual_sig[0] != expected_sig[0]:
+            _fail()
+    finally:
+        shadow.close()
+
 def _authorize(db, owner_email):
     from . import license, product_scope
     if not product_scope.commercial() or not license.enabled(db):
@@ -194,9 +230,8 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
             con.execute("BEGIN IMMEDIATE")
             try:
                 _authorize(db,owner_email)
-                # Refuse any destination triggers, live case data or existing document paths.
-                if con.execute("SELECT 1 FROM sqlite_master WHERE type='trigger'").fetchone():
-                    _fail()
+                # Allow only the installed, disabled canonical synchronization triggers.
+                _validate_dormant_triggers(con)
                 for table in COLUMNS:
                     sc=_columns(ro,table)
                     dc={r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}
@@ -258,6 +293,7 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
                         con.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,v))
                 con.execute("INSERT INTO settings(key,value) VALUES('cases_dir',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(assets),))
                 if con.execute("PRAGMA foreign_key_check").fetchone(): _fail()
+                _validate_dormant_triggers(con)
                 with source.open('rb') as stream:
                     if hashlib.file_digest(stream,'sha256').digest()!=source_digest: _fail()
                 if _stable(source.lstat())!=before: _fail()
