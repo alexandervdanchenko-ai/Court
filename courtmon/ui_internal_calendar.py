@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QTimeEdit, QVBoxLayout, QWidget, QHeaderView,
 )
 
+from . import theme
 from .internal_calendar import CalendarConflict, PersonalDraft, project_calendar, PROCEDURAL_LABELS
 
 UTC = timezone.utc
@@ -92,8 +93,43 @@ def _wall(d,t,zone,original=None):
     return valid[0]
 
 
+def _approved_color(key, legacy):
+    return theme.color(key, legacy) if theme.current() == "courtmonitor_light" else legacy
+
+
+def _event_colors():
+    if theme.current() != "courtmonitor_light":
+        return COLORS
+    return dict(COLORS, hearing=theme.color("accent", COLORS["hearing"]),
+                deadline=theme.color("warningText", COLORS["deadline"]),
+                task=theme.color("text2", COLORS["task"]),
+                note=theme.color("muted", COLORS["note"]))
+
+
+def _calendar_style(qss):
+    if theme.current() != "courtmonitor_light":
+        return qss
+    # Match the approved theme tokens, keeping the historical local geometry.
+    qss=qss.replace("background:#39404B;color:#FFFFFF;",
+                    "background:@accent@;color:@onAccent@;")
+    qss=qss.replace("border:1px solid #39404B;border-radius:6px;",
+                    "border:1px solid @accent@;border-radius:6px;")
+    qss=qss.replace("background:#FFFFFF;color:#2A3039;border:1px solid #CBD6DC;",
+                    "background:@field@;color:#2A3039;border:1px solid @inputBorder@;")
+    qss=qss.replace("background:#FFFFFF;color:#39404B;border:1px solid #CBD6DC;",
+                    "background:#FFFFFF;color:#39404B;border:1px solid @inputBorder@;")
+    tokens={"#ECF4F7":"canvas","#2A3039":"text","#39404B":"text2",
+            "#FFFFFF":"surface","#F5F9FB":"raised","#CBD6DC":"line",
+            "#E3EBEF":"line2","#D6E2E8":"sel","#E1EBEF":"paneHover",
+            "#97A0AB":"muted","#910029":"focus","@accent@":"accent",
+            "@onAccent@":"onAccent","@inputBorder@":"inputBorder","@field@":"field"}
+    for old,key in tokens.items():
+        qss=qss.replace(old,theme.color(key,old))
+    return qss
+
+
 def _color(item):
-    return QColor(COLORS.get(item.kind,"#39404B"))
+    return QColor(_event_colors().get(item.kind,_approved_color("text2","#39404B")))
 
 
 def _event_name(item):
@@ -236,7 +272,7 @@ class PersonalEventDialog(QDialog):
         form.addRow(tz)
         self.error=QLabel("")
         self.error.setTextFormat(Qt.TextFormat.PlainText)
-        self.error.setStyleSheet("color:#910029")
+        self.error.setStyleSheet("color:"+_approved_color("dangerText","#910029"))
         self.error.setWordWrap(True)
         outer.addWidget(self.error)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
@@ -340,7 +376,7 @@ class InternalCalendarView(QWidget):
         self.selected_hour=None
         self._refreshing=False
         self.setObjectName("internalCalendar")
-        self.setStyleSheet("""
+        self.setStyleSheet(_calendar_style("""
             QWidget#internalCalendar {background:#ECF4F7;color:#2A3039;}
             QWidget#internalCalendar QLabel#periodTitle {font-size:17px;font-weight:600;color:#39404B;}
             QWidget#internalCalendar QTableWidget,QWidget#internalCalendar QListWidget {
@@ -361,7 +397,7 @@ class InternalCalendarView(QWidget):
             QWidget#internalCalendar QPushButton#newRecord {background:#39404B;color:#FFFFFF;
                 border:1px solid #39404B;border-radius:6px;padding:5px 12px;}
             QWidget#internalCalendar QPushButton#newRecord:focus {border:2px solid #910029;}
-        """)
+        """))
         root=QVBoxLayout(self);root.setContentsMargins(8,8,8,8);root.setSpacing(6)
         top=QHBoxLayout()
         self.prev=QPushButton("‹");self.prev.setAccessibleName("Предыдущий период")
@@ -390,7 +426,7 @@ class InternalCalendarView(QWidget):
         controls.addWidget(self.remove);controls.addStretch(1);controls.addWidget(self.filter)
         root.addLayout(controls)
         legend=QHBoxLayout()
-        for k,col in COLORS.items():
+        for k,col in _event_colors().items():
             l=QLabel("● "+NAMES[k]);l.setStyleSheet("color:"+col)
             legend.addWidget(l)
         legend.addStretch(1)
@@ -578,9 +614,9 @@ class InternalCalendarView(QWidget):
         cell.setTextAlignment(Qt.AlignmentFlag.AlignTop|Qt.AlignmentFlag.AlignLeft)
         if items and len({e.kind for e in items})==1:cell.setForeground(_color(items[0]))
         if d==self.today:
-            cell.setBackground(QColor("#E1EBEF"))
+            cell.setBackground(QColor(_approved_color("accentTint","#E1EBEF")))
         elif self.mode.currentData()=="month" and d.month!=self.display_anchor.month:
-            cell.setBackground(QColor("#F5F9FB"))
+            cell.setBackground(QColor(_approved_color("raised","#F5F9FB")))
         tooltip="<br>".join(escape(x[:700]) for x in labels[:30])
         if total>30:tooltip+=f"<br>ещё {total-30}"
         if tooltip:cell.setToolTip("<qt>"+tooltip+"</qt>")
