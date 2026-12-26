@@ -231,6 +231,7 @@ def test_unverified_tochka_order_never_projected_as_credit(tmp_path):
     view=staff.account_detail(aid)
     assert view["orders"][0]["provider"]=="tochka"
     assert view["orders"][0]["payment_state"]=="reconciliation"
-    assert view["orders"][0]["receipt_state"]=="unverified"
+    # Bank handles receipt issuance; no independent receipt claim or gate.
+    assert view["orders"][0]["receipt_state"]=="not_observed"
     assert staff.dashboard_summary({"role":"owner"})["confirmed_unrefunded_payments"]==0
     assert db.total_changes==before

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 from .storage import ManualRenewalOnly
+from .account_client_ip import account_client_ip
 
 TRIAL_DAYS = 7
 PRICE_RUB = "2000.00"  # New personal subscriptions; saved orders keep their exact amount.
@@ -587,9 +588,7 @@ def register_accounts(app, storage, mailer=None, clock=None):
     app.config["ACCOUNTS"] = service
 
     def ip():
-        # Не доверяем произвольному X-Forwarded-For; reverse proxy должен позже
-        # выставлять проверенный remote_addr через строгую ProxyFix конфигурацию.
-        return request.remote_addr or "unknown"
+        return account_client_ip()
 
     def body():
         request.max_content_length = 8 * 1024

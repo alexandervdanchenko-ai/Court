@@ -304,7 +304,8 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(client.get("/api/staff/accounts").status_code,401)
         self.assertEqual(client.get("/api/staff/payments").status_code,401)
         with client.get("/static/staff.js") as asset: self.assertEqual(asset.status_code,200)
-        self.assertEqual(client.post("/api/staff/accounts/1/license",json={}).status_code,401)
+        # Read-only stage does not admit mutations even for unauthenticated callers.
+        self.assertEqual(client.post("/api/staff/accounts/1/license",json={}).status_code,404)
         self.assertEqual(client.post("/api/webhook/payment",json={}).status_code,404)
         self.assertEqual(client.post("/api/staff/bootstrap",json={}).status_code,404)
 

@@ -36,8 +36,11 @@ def _owner_enrollment_pending(service):
         return False
 
 
-def restrict_account_stage(app, *, mail, staff, owner_enrollment_key=None):
+def restrict_account_stage(app, *, mail, staff, owner_enrollment_key=None, trust_local_client_ip=False):
     from flask import request, jsonify
+    if type(trust_local_client_ip) is not bool:
+        raise ValueError("Invalid trusted client identity policy")
+    app.config["COURTMON_TRUST_LOCAL_CLIENT_IP"] = trust_local_client_ip
     # A trusted stage always restricts registration, including absent key.
     service = app.config["ACCOUNTS"]
     fingerprint = None
@@ -77,6 +80,9 @@ def build_app():
         raise RuntimeError("WSGI_COMMERCIAL_ACCOUNTS_NOT_READY")
     from admincenter import create_app
     from admincenter.mailer import mailer_from_env
+    proxy_identity = os.environ.get("COMMERCIAL_TRUST_LOCAL_CLIENT_IP", "0")
+    if proxy_identity not in ("0", "1"):
+        raise RuntimeError("INVALID_COMMERCIAL_TRUST_LOCAL_CLIENT_IP")
     mail = os.environ.get("COMMERCIAL_ACCOUNT_MAIL_ENABLED") == "1"
     staff = os.environ.get("STAFF_DASHBOARD_ENABLED") == "1"
     mailer = mailer_from_env() if mail else None
@@ -85,7 +91,7 @@ def build_app():
     owner_key = owner_enrollment_key_from_env(os.environ) if mailer is not None else None
     return restrict_account_stage(create_app(DB_PATH, account_mailer=mailer),
                                   mail=mail and mailer is not None, staff=staff,
-                                  owner_enrollment_key=owner_key)
+                                  owner_enrollment_key=owner_key, trust_local_client_ip=proxy_identity == "1")
 
 if __name__ == "__main__":
     raise SystemExit("WSGI only")

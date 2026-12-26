@@ -65,6 +65,12 @@ def test_browser_order_history_and_hosted_checkout(tmp_path, monkeypatch):
     order = {"order_id":str(uuid.uuid4()),"save_payment_method":True}
     assert c.post("/api/account/checkout", base_url=BASE, json=order).status_code == 401
     r = c.post("/api/account/checkout", base_url=BASE, json=order, headers={"X-Court-CSRF":csrf(c)})
+    assert r.status_code == 409, r.json
+    assert c.get("/api/account/orders", base_url=BASE).json == {"orders":[]}
+    assert svc.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 0
+    # Valid manual SBP still works; never save the payment method.
+    order["save_payment_method"] = False
+    r = c.post("/api/account/checkout", base_url=BASE, json=order, headers={"X-Court-CSRF":csrf(c)})
     assert r.status_code == 200, r.json
     assert c.post("/api/account/checkout", base_url=BASE,
                   json={"order_id":str(uuid.uuid4())},
@@ -73,7 +79,7 @@ def test_browser_order_history_and_hosted_checkout(tmp_path, monkeypatch):
                   headers={"X-Court-CSRF":csrf(c)}).status_code == 200
     orders = c.get("/api/account/orders", base_url=BASE).json["orders"]
     assert len(orders)==1 and orders[0]["order_id"]==order["order_id"] and orders[0]["state"]=="pending"
-    assert orders[0]["save_payment_method"] is True and "provider_payment_id" not in orders[0]
+    assert orders[0]["save_payment_method"] is False and "provider_payment_id" not in orders[0]
     assert browser_login(c,"other@example.invalid").status_code == 200
     assert c.get("/api/account/orders", base_url=BASE).json == {"orders":[]}
     assert c.get("/api/account/checkout/"+order["order_id"],base_url=BASE).status_code==404
