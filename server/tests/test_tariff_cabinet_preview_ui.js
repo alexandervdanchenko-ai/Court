@@ -27,8 +27,8 @@ function harness(profile, orders) {
   return {get,posts,locations,settle:()=>new Promise(resolve=>setImmediate(resolve))};
 }
 const base={email:"fixture@example.invalid",active:true,payment_review:false,
-  paid_until:"2027-01-30T00:00:00Z",trial_until:"2027-01-07T00:00:00Z",
-  auto_renew:false,saved_payment_method:true,price_rub:"2000.00",period_days:30};
+  paid_until:"2027-01-30T00:00:00Z",trial_until:"2027-01-07T00:00:00Z",trial_status:"replaced",trial_active:false,trial_payment_allowed:true,subscription_kind:"paid",
+  auto_renew:false,saved_payment_method:true,price_rub:"2000.00",period_days:30,new_checkout_available:true};
 const preview={...base,price_rub:"2500.37",new_checkout_available:false,
   tariff_preview:{state:"synthetic-preview",version:1},next_charge_at:null};
 const pending={order_id:"12345678-1234-4234-8234-123456789abc",mode:"manual",state:"pending",amount:"2000.00",created_at:"2027-01-01"};

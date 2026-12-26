@@ -12,7 +12,7 @@ assert.match(template,/без сохранения способа оплаты �
 const QID="12345678-1234-4234-8234-123456789abc", OID="11111111-1111-4111-8111-111111111111";
 const effective="2027-01-15T00:00:00Z";
 const base={email:"fixture@example.invalid",active:true,payment_review:false,
-  paid_until:"2027-02-01T00:00:00Z",trial_until:"2027-01-07T00:00:00Z",
+  paid_until:"2027-01-07T00:00:00Z",trial_until:"2027-01-07T00:00:00Z",trial_status:"active",trial_active:true,trial_payment_allowed:true,subscription_kind:"trial",
   auto_renew:false,saved_payment_method:false,price_rub:"2500.37",period_days:30,
   tariff_preview:{state:"synthetic-preview",version:2,effective_at:effective},
   new_checkout_available:false,fixture_checkout_mode:true,synthetic_checkout_available:true,synthetic_local_preview_available:true};
@@ -80,7 +80,7 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  assert.deepEqual(h.posts[1].body.acknowledgement,{quote_id:QID,version:2,amount_minor:250037,currency:"RUB",period_days:30,effective_at:effective});
  assert.match(h.confirms[0],/2500\.37 ₽ \/ 30 дней.*версия 2.*2027-01-15T00:00:00Z.*UTC/);
  assert.equal(h.get("pay").disabled,false);assert.match(h.get("payment-note").textContent,/Реальная оплата и QR недоступны/);
- assert.match(h.get("trial").textContent,/7 дней бесплатно, без карты и автосписаний/);
+ assert.match(h.get("trial").textContent,/7 дней бесплатно после регистрации, без карты и автосписаний/);
  assert.equal(h.get("previous-renewal").hidden,true);assert.equal(h.get("renew").hidden,true);
  assert.match(h.get("orders").children[0].textContent,/Тестовый заказ \(без оплаты\)/);
  assert.deepEqual(h.locations,["/account/tariff-preview/order/"+OID]);
@@ -134,7 +134,7 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  assert.equal(h.posts.length,0);assert.deepEqual(h.locations,[]);
  console.log("12 synthetic browser cabinet scenarios passed");
  // Non-fixture screen shape is simulated, never a bank or actual route.
- const manual={...base,fixture_checkout_mode:false,new_checkout_available:true,saved_payment_method:true,tariff_preview:null};
+ const manual={...base,trial_status:"replaced",trial_active:false,subscription_kind:"paid",paid_until:"2027-02-01T00:00:00Z",fixture_checkout_mode:false,new_checkout_available:true,saved_payment_method:true,tariff_preview:null};
  h=harness({profile:manual,manualFixture:true});await h.settle();
  assert.equal(h.get("save-method"),null);assert.equal(h.get("previous-renewal").hidden,true);
  assert.equal(h.get("renew").disabled,true);await h.get("renew").handlers.click();assert.equal(h.posts.length,0);
@@ -188,6 +188,47 @@ function harness({profile={...base},orders=[],confirm=true,issue={...quote},fail
  h.update(unknown,[]);await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
  assert.equal(h.get("pay").disabled,true);assert.match(h.get("message").textContent,/Новая оплата пока недоступна/);
  console.log("9 explicit checkout availability and historical-price scenarios passed");
+ // Trial end and paid entitlement are authoritative server claims. Neither
+ // a historical paid_until value nor the local clock changes their meaning.
+ const trialManual={...manual,trial_status:"active",trial_active:true,subscription_kind:"trial",
+    paid_until:manual.trial_until};
+ h=harness({profile:trialManual,manualFixture:true,confirm:false});await h.settle();
+ assert.equal(h.get("pay").disabled,false);
+ assert.equal(h.get("status").textContent,"Бесплатный период");
+ assert.match(h.get("trial").textContent,/7 дней бесплатно после регистрации.*2027-01-07T00:00:00Z/);
+ assert.match(h.get("payment-note").textContent,/Оплата добровольна.*30 дней.*бесплатные дни не прибавляются/);
+ await h.get("pay").handlers.click();
+ assert.equal(h.posts.length,0);assert.equal(h.confirms.length,1);assert.match(h.get("message").textContent,/не начата/);
+ h=harness({profile:trialManual,manualFixture:true});await h.settle();
+ await h.get("pay").handlers.click();assert.equal(h.posts.length,1);assert.equal(h.confirms.length,1);
+ assert.deepEqual(h.posts[0].body,{order_id:OID,save_payment_method:false});
+ // Actual settlement is never inferred from checkout response or timer.
+ const expired={...manual,trial_status:"expired",subscription_kind:"inactive",active:false,
+    paid_until:manual.trial_until};
+ h=harness({profile:expired,manualFixture:true});await h.settle();
+ assert.equal(h.get("pay").disabled,false);assert.equal(h.get("status").textContent,"Неактивна");
+ assert.match(h.get("trial").textContent,/Бесплатный период завершён/);
+ await h.get("pay").handlers.click();assert.equal(h.posts.length,1);assert.equal(h.confirms.length,0);
+ h=harness({profile:manual,manualFixture:true});await h.settle();
+ assert.match(h.get("trial").textContent,/переходе на оплаченный доступ/);
+ assert.equal(h.get("pay").disabled,false);assert.equal(h.get("status").textContent,"Активна");
+ for(const broken of [
+    {...manual,trial_status:undefined},
+    {...manual,trial_payment_allowed:false},
+    {...manual,trial_active:true},
+    {...manual,subscription_kind:"unavailable"},
+    {...manual,trial_until:null}
+ ]){
+   h=harness({profile:broken,manualFixture:true,orders:[historical()]});await h.settle();
+   assert.equal(h.get("pay").disabled,true);assert.equal(h.get("reconcile").disabled,false);
+   assert.match(h.get("orders").children[0].textContent,/2000\.00/);
+   assert.match(h.get("trial").textContent,/Не удалось подтвердить/);
+   await h.get("pay").handlers.click();assert.equal(h.posts.length,0);
+ }
+ h=harness({profile:manual,manualFixture:true});await h.settle();
+ h.update({...manual,trial_status:"unavailable"},[]);await h.get("pay").handlers.click();
+ assert.equal(h.posts.length,0);assert.equal(h.get("pay").disabled,true);
+ console.log("10 optional early payment and unpaid expiry DOM scenarios passed");
  if(process.argv.includes("--api-fixture")){
    // Exact JSON responses from actual Flask test client and SQLite (not
    // hand-authored response shapes); no HTTP socket or provider transport.
