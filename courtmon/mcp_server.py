@@ -1724,9 +1724,13 @@ def handle(msg, db_factory=_db, srv=None):
                             from . import mcp_policy as policy
                             if not policy.allowed(db,name,args):
                                 return _denied(mid,"Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.")
+                            generation = policy.grant_generation(db) if name in _PAGED_NAMES else None
+                            if name in _PAGED_NAMES and not generation:
+                                return _denied(mid,"Доступ MCP не разрешён. Проверьте разрешение чтения.")
                             with policy.readonly(db):
                                 result=fn(db,args)
-                                if name in _PAGED_NAMES and (not policy.allowed(db,name,args) or not LIC.background_allowed(db)):
+                                if name in _PAGED_NAMES and (not policy.allowed(db,name,args) or not LIC.background_allowed(db)
+                                        or policy.grant_generation(db) != generation):
                                     return _denied(mid,"Доступ MCP не разрешён. Проверьте лицензию и разрешение чтения.")
                         else:
                             result = fn(db, args or {})

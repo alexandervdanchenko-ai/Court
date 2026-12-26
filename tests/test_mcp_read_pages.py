@@ -126,7 +126,7 @@ def test_cursor_validation_case_deleted_and_revoke_restart(fixture,monkeypatch):
         assert page(db,"case_records_page",args)["status"]=="invalid_cursor"
     args={"case_id":1,"kind":"events","cursor":c}
     P.set_policy(db,"off",False);assert call(db,"case_records_page",args)[0] is None
-    P.set_policy(db,"metadata",False);assert page(db,"case_records_page",args)["status"]=="ok"
+    P.set_policy(db,"metadata",False);assert page(db,"case_records_page",args)["status"]=="invalid_cursor"
     monkeypatch.setattr(LIC,"background_allowed",lambda _:False)
     assert call(db,"case_records_page",args)[0] is None
     monkeypatch.setattr(LIC,"background_allowed",lambda _:True)
@@ -270,3 +270,84 @@ def test_recheck_permission_and_file_limits(fixture,monkeypatch):
     monkeypatch.setattr(P,"allowed",lambda *_:next(verdict))
     out,raw=call(db,"list_cases_page")
     assert out is None and "FIXTURE-0000" not in repr(raw)
+
+
+def test_generation_revoke_reenable_all_capabilities(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,3,folder)
+    for n in ("a.txt","b.txt"):
+        (folder/n).write_text("normal fixture",encoding="utf-8")
+    a=page(db,"list_cases_page",{"limit":1})
+    d=page(db,"case_documents_page",{"case_id":1,"limit":1})
+    doc=d["documents"][0]["document_id"]
+    original=P.grant_generation(db)
+    P.set_policy(db,"off",False)
+    assert P.grant_generation(db) is None
+    assert call(db,"list_cases_page",{"cursor":a["next_cursor"]})[0] is None
+    P.set_policy(db,"documents",False)
+    assert P.grant_generation(db)!=original
+    assert page(db,"list_cases_page",{"cursor":a["next_cursor"]})["status"]=="invalid_cursor"
+    assert page(db,"case_documents_page",{"case_id":1,"cursor":d["next_cursor"]})["status"]=="invalid_cursor"
+    assert page(db,"read_case_document_page",{"case_id":1,"document_id":doc})["status"]=="document_unavailable"
+    fresh=page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]
+    assert page(db,"read_case_document_page",{"case_id":1,"document_id":fresh})["text"]=="normal fixture"
+    # Applying permission anew conservatively also invalidates existing handles.
+    P.set_policy(db,"documents",False)
+    assert page(db,"read_case_document_page",{"case_id":1,"document_id":fresh})["status"]=="document_unavailable"
+    assert page(db,"list_cases")["cases"]
+
+def test_legacy_generation_and_recheck_after_result(fixture,monkeypatch):
+    db,_,_=fixture;cases(db,3)
+    db.set_setting(P.SETTING,json.dumps({"scope":"metadata","consultant":False,"session":P._tag(db)}))
+    assert P.current(db)==("metadata",False)
+    first=page(db,"list_cases_page",{"limit":1})
+    P.set_policy(db,"metadata",False)
+    assert page(db,"list_cases_page",{"cursor":first["next_cursor"]})["status"]=="invalid_cursor"
+    # Simulate trusted permission changing between execution and return.
+    original=P.grant_generation
+    g=original(db);calls=[0]
+    def changed(d):
+        calls[0]+=1
+        return g if calls[0]<3 else "different-fixture-generation"
+    monkeypatch.setattr(P,"grant_generation",changed)
+    out,raw=call(db,"list_cases_page")
+    assert out is None and "FIXTURE-0000" not in repr(raw)
+
+def test_bounded_extract_normal_formats_and_low_limits(fixture,monkeypatch):
+    import zipfile
+    db,folder,_=fixture;cases(db,1,folder)
+    (folder/"a.txt").write_text("normal plain fixture",encoding="utf-8")
+    (folder/"b.html").write_text("<html><p>Normal HTML</p><p>Second</p></html>",encoding="utf-8")
+    # ordinary benign small Office fixture, only main document XML.
+    x=('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+       '<w:body><w:p><w:r><w:t>Normal DOCX</w:t></w:r></w:p></w:body></w:document>')
+    with zipfile.ZipFile(folder/"c.docx","w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml",x)
+    from pypdf import PdfWriter
+    writer=PdfWriter();writer.add_blank_page(width=100,height=100)
+    with (folder/"d.pdf").open("wb") as stream:writer.write(stream)
+    docs={d["name"]:d["document_id"] for d in page(db,"case_documents_page",{"case_id":1})["documents"]}
+    def read(name):return page(db,"read_case_document_page",{"case_id":1,"document_id":docs[name]})
+    assert read("a.txt")["text"]=="normal plain fixture"
+    assert read("b.html")["text"]=="Normal HTML\nSecond"
+    assert read("c.docx")["text"]=="Normal DOCX"
+    assert read("d.pdf")["status"]=="unsupported"
+    monkeypatch.setattr(R,"MAX_DOCX_XML_BYTES",10)
+    r=read("c.docx");assert r["status"]=="incomplete" and "text" not in r and r["next_offset"] is None
+    monkeypatch.setattr(R,"MAX_PLAIN_BYTES",3)
+    assert read("a.txt")["status"]=="incomplete"
+
+def test_archive_budget_and_text_limit_artificial_low_limits(fixture,monkeypatch):
+    import zipfile
+    db,folder,_=fixture;cases(db,1,folder)
+    (folder/"a.txt").write_text("normal fixture",encoding="utf-8")
+    with zipfile.ZipFile(folder/"b.docx","w",zipfile.ZIP_STORED) as z:
+        z.writestr("word/document.xml","normal fixture")
+        z.writestr("fixture.txt","normal fixture")
+    docs={d["name"]:d["document_id"] for d in page(db,"case_documents_page",{"case_id":1})["documents"]}
+    def read(n):return page(db,"read_case_document_page",{"case_id":1,"document_id":docs[n]})
+    monkeypatch.setattr(R,"MAX_DOCX_ENTRIES",1)
+    assert read("b.docx")["status"]=="incomplete"
+    monkeypatch.setattr(R,"MAX_DOCX_ARCHIVE_BYTES",10)
+    assert read("b.docx")["status"]=="incomplete"
+    monkeypatch.setattr(R,"MAX_EXTRACTED_CHARS",3)
+    assert read("a.txt")["status"]=="incomplete"

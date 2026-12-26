@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import struct
+import zipfile
 import threading
 import time
 
@@ -21,6 +23,11 @@ from . import mcp_policy as POLICY
 MAX_PAGE = 100
 MAX_RESPONSE_BYTES = 512 * 1024
 MAX_TEXT_CHARS = 30000
+MAX_PLAIN_BYTES = 512 * 1024
+MAX_DOCX_ARCHIVE_BYTES = 2 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 256 * 1024
+MAX_DOCX_ENTRIES = 256
+MAX_EXTRACTED_CHARS = 512 * 1024
 MAX_EXAMINED = 10000
 MAX_DIRECTORY_ENTRIES = 20000
 MAX_DEPTH = 64
@@ -92,12 +99,13 @@ def _scope(db, kind, case_id=None, extra=None):
     if not POLICY.LIC.COMMERCIAL_BUILD:
         raise ValueError("Недоступный режим MCP.")
     tag = POLICY._tag(db)
-    if not tag:
+    generation = POLICY.grant_generation(db)
+    if not tag or not generation:
         raise ValueError("Сеанс недоступен.")
     # Internal profile identity only; neither path nor token hash is serialized.
     path = db.conn.execute("PRAGMA database_list").fetchone()[2]
     profile = path or ("memory:" + str(id(db.conn)))
-    return (hashlib.sha256(profile.encode("utf-8")).hexdigest(), tag, kind, case_id, extra)
+    return (hashlib.sha256(profile.encode("utf-8")).hexdigest(), tag, generation, kind, case_id, extra)
 
 
 def _int(args, key, default=None, low=1, high=2**63-1):
@@ -332,12 +340,14 @@ def _identity(p):
     return _stat_identity(p.stat())
 
 
-def _checked_bytes(p, ident):
+def _checked_bytes(p, ident, maximum):
     # Check the opened file identity before reading any bytes. Never let a
     # pathname reopen by a parser redirect a document handle to another file.
     from . import mcp_server as M
     if M._local_path(p) is None or _identity(p) != ident:
         raise ValueError("Document unavailable")
+    if ident[2] > maximum:
+        raise _ExtractionUnavailable("incomplete")
     flags = os.O_RDONLY | getattr(os,"O_BINARY",0) | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_NONBLOCK",0)
     fd = os.open(p,flags)
     try:
@@ -356,28 +366,99 @@ def _checked_bytes(p, ident):
     return raw
 
 
+class _ExtractionUnavailable(ValueError):
+    def __init__(self,status):
+        self.status = status
+
+
+def _input_budget(suffix):
+    if suffix == ".docx":
+        return MAX_DOCX_ARCHIVE_BYTES
+    if suffix in (".txt",".md",".html",".htm",".rtf"):
+        return MAX_PLAIN_BYTES
+    # In-process PDF decoding has no provable bounded expansion or work limit.
+    # Expose its metadata but refuse extraction rather than parse unbounded.
+    raise _ExtractionUnavailable("unsupported")
+
+
+def _docx_text(raw):
+    # Bound central directory entry count before opening ZipFile. Only ordinary
+    # single-disk ZIP (no ZIP64) and a single main-body XML member are supported.
+    stop = raw.rfind(b"PK\x05\x06", max(0,len(raw)-65557))
+    if stop < 0 or len(raw) < stop+22:
+        raise _ExtractionUnavailable("unsupported")
+    disk,cd_disk,on_disk,count,cd_size,cd_offset,comment = struct.unpack_from("<4H2LH",raw,stop+4)
+    if disk or cd_disk or on_disk != count or stop+22+comment != len(raw) or cd_offset+cd_size != stop:
+        raise _ExtractionUnavailable("unsupported")
+    if count > MAX_DOCX_ENTRIES:
+        raise _ExtractionUnavailable("incomplete")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        infos = archive.infolist()
+        if len(infos) != count:
+            raise _ExtractionUnavailable("unsupported")
+        members = [x for x in infos if x.filename == "word/document.xml"]
+        if len(members) != 1:
+            raise _ExtractionUnavailable("unsupported")
+        member = members[0]
+        if member.flag_bits & 1 or member.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+            raise _ExtractionUnavailable("unsupported")
+        if member.file_size > MAX_DOCX_XML_BYTES:
+            raise _ExtractionUnavailable("incomplete")
+        with archive.open(member) as f:
+            xml = f.read(MAX_DOCX_XML_BYTES+1)
+        if len(xml) > MAX_DOCX_XML_BYTES:
+            raise _ExtractionUnavailable("incomplete")
+    # Standard bounded plain UTF-8 main-body document. Never parse DTD/entity
+    # declarations, external references, attachments or additional ZIP members.
+    from xml.etree import ElementTree as ET
+    source = xml.decode("utf-8-sig")
+    if "<!" in source:
+        raise _ExtractionUnavailable("unsupported")
+    root = ET.fromstring(source)
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    body = root.find(ns+"body")
+    if root.tag != ns+"document" or body is None:
+        raise _ExtractionUnavailable("unsupported")
+    return "\n".join("".join(t.text or "" for t in p.iter(ns+"t")) for p in body.iter(ns+"p"))
+
+
 def _extract(raw, suffix):
-    # Same supported local text formats, but parsers receive only the bytes
-    # already read from the verified descriptor, never another filesystem path.
+    if len(raw) > _input_budget(suffix):
+        raise _ExtractionUnavailable("incomplete")
     if suffix in (".txt",".md"):
         text=raw.decode("utf-8",errors="replace")
     elif suffix in (".html",".htm"):
-        from bs4 import BeautifulSoup
-        text=BeautifulSoup(raw,"lxml").get_text("\n",strip=True)
-    elif suffix==".pdf":
-        from pypdf import PdfReader
-        text="\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(raw)).pages)
+        # A bounded non-network parser; does not parse resources or execute HTML.
+        from html.parser import HTMLParser
+        class TextParser(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.parts=[]
+                self.skip=0
+            def handle_starttag(self,tag,attrs):
+                if tag in ("script","style"):
+                    self.skip+=1
+            def handle_endtag(self,tag):
+                if tag in ("script","style") and self.skip:
+                    self.skip-=1
+            def handle_data(self,data):
+                if not self.skip and data.strip():
+                    self.parts.append(data.strip())
+        parser=TextParser()
+        parser.feed(raw.decode("utf-8",errors="replace"))
+        parser.close()
+        text="\n".join(parser.parts)
     elif suffix==".docx":
-        import docx
-        text="\n".join(p.text for p in docx.Document(io.BytesIO(raw)).paragraphs)
+        text=_docx_text(raw)
     elif suffix==".rtf":
         text=re.sub(r"\\[a-z]+-?\d* ?|[{}]", "", raw.decode("cp1251",errors="replace"))
     else:
-        raise ValueError("Unsupported document")
+        raise _ExtractionUnavailable("unsupported")
+    if len(text)>MAX_EXTRACTED_CHARS:
+        raise _ExtractionUnavailable("incomplete")
     if not text.strip():
         raise ValueError("Readable local text unavailable")
     return text
-
 
 def t_case_documents_page(db,args):
     _args(args,("case_id","cursor","limit"))
@@ -448,10 +529,14 @@ def t_read_case_document_page(db,args):
         safe = M._require_case_document(db,{"case_id":cid,"path":str(p)})
         if _identity(safe) != ident:
             return unavailable
-        raw = _checked_bytes(safe,ident)
-        body = _extract(raw,safe.suffix.lower())
+        suffix = safe.suffix.lower()
+        raw = _checked_bytes(safe,ident,_input_budget(suffix))
+        body = _extract(raw,suffix)
         if _identity(safe) != ident or M._local_path(safe) is None:
             return unavailable
+    except _ExtractionUnavailable as ex:
+        return {"status":ex.status,"next_offset":None,
+                "note":"Безопасное локальное извлечение текста этого документа недоступно или превышает установленный лимит."}
     except Exception:
         return unavailable
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
