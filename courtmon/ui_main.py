@@ -404,7 +404,7 @@ class CasesTab(QWidget):
         outer = QHBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.details = None
         if theme.has_taskpane(setting(db, "theme")):
-            pane = TaskPane()
+            pane = TaskPane(compact=compact_filters)
             pane.add_group("Работа с делами", [("Добавить дело", self.add_case, "add"),
                                                ("Добавить несколько дел", self.add_many, "add_many"),
                                                ("Изменить карточку", self.edit_case, "edit"),
@@ -434,6 +434,9 @@ class CasesTab(QWidget):
             self.details = pane.add_details()
             pane.finish()
             outer.addWidget(pane.frame)
+            if compact_filters:
+                self._pane_layout = outer
+                self._pane_overlay = False
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
             if theme.is_branded():
@@ -468,10 +471,17 @@ class CasesTab(QWidget):
                 tg = QAction(icons.icon("pane_show" if hidden else "pane_hide"), "", self)
                 tg.setToolTip("Показать или скрыть боковую панель действий")
                 tg.triggered.connect(lambda: self._toggle_pane(tg))
+                if compact_actions:
+                    from PySide6.QtGui import QKeySequence, QShortcut
+                    close_pane=QShortcut(QKeySequence(Qt.Key_Escape), pane.frame)
+                    close_pane.setContext(Qt.WidgetWithChildrenShortcut)
+                    close_pane.activated.connect(lambda: self._toggle_pane(tg))
                 first = tb.actions()[0]
                 tb.insertAction(first, tg); tb.insertSeparator(first)
             self.table.itemSelectionChanged.connect(self.show_details)
         outer.addWidget(right)
+        if hasattr(self, "_pane_layout"):
+            self._layout_task_pane()
         HK.hint_tree(self, HK.label_map())
         self.refresh()
 
@@ -931,10 +941,39 @@ class CasesTab(QWidget):
             self.db.delete_group(gid)
             self.refresh()
 
+    def _layout_task_pane(self):
+        if not hasattr(self, "_pane_layout"):
+            return
+        frame=self.pane.frame
+        # A docked 262px panel plus the registry's minimum width cannot fit
+        # on small logical desktops. At those sizes use a temporary overlay
+        # below the toolbar and filters, leaving the toggle reachable.
+        overlay=self.width() < 850
+        if overlay != self._pane_overlay:
+            if overlay:
+                self._pane_layout.removeWidget(frame)
+            else:
+                self._pane_layout.insertWidget(0,frame)
+            self._pane_overlay=overlay
+            self._pane_layout.activate()
+        if overlay:
+            from PySide6.QtCore import QPoint
+            top=self.table.mapTo(self,QPoint(0,0)).y()
+            frame.setGeometry(0,top,frame.width(),max(1,self.height()-top))
+            frame.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_task_pane()
+
     def _toggle_pane(self, action):
         from . import icons
         vis = not self.pane.frame.isVisible()
+        if vis:
+            self._layout_task_pane()
         self.pane.frame.setVisible(vis)
+        if vis:
+            self._layout_task_pane()
         action.setIcon(icons.icon("pane_hide" if vis else "pane_show"))
         self.db.set_setting("pane_hidden", "0" if vis else "1")
 
