@@ -571,6 +571,15 @@ class Storage:
         trial = self._trial_end(firm_id)
         paid = self._has_paid_ledger(firm_id)
         end = self._parse(firm["paid_until"]) if firm else None
+        from .owner_complimentary import grant_state
+        complimentary = grant_state(self.conn, firm_id)
+        if complimentary == "active" or (complimentary == "revoked" and not paid):
+            valid_registration = trial is not None and now >= trial - timedelta(days=7)
+            active = (complimentary == "active" and valid_registration and firm
+                      and firm["status"] == "active" and not self.payment_review_pending(firm_id))
+            return {"trial_status": "unavailable", "subscription_kind": "complimentary" if active else "inactive",
+                    "trial_until": trial, "effective_until": None, "active": bool(active),
+                    "trial_payment_allowed": False}
         if paid:
             trial_status = "replaced"
         elif trial is None or now < trial - timedelta(days=7):
