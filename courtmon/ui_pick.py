@@ -77,4 +77,6 @@ def pick_case(db, parent=None, title="Выбор дела", hint="", query="", o
         from .ui_windows import show_window
         show_window(d, on_accept=lambda dd: dd.case_id() and on_pick(dd.case_id()))
         return None
+    from .ui_common import fit_to_screen
+    fit_to_screen(d, 720, 480)
     return d.case_id() if d.exec() == QDialog.Accepted else None

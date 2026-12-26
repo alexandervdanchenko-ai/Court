@@ -1,7 +1,7 @@
 """Ручной выбор карточки ВС/КС. Без фонового поиска, без автоматического выбора или записи."""
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHeaderView, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QScrollArea, QFrame, QWidget,
 )
@@ -69,11 +69,14 @@ class HighCourtDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setStretchLastSection(True)
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(24)
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        for i in range(self.table.columnCount()):
+            item = self.table.horizontalHeaderItem(i)
+            item.setToolTip(item.text())
         self.table.setSortingEnabled(False)
         self.table.setWordWrap(True)
-        for i, size in enumerate((154, 210, 210, 145)):
-            self.table.setColumnWidth(i, size)
         self.table.itemSelectionChanged.connect(self._selection_changed)
 
         self.detail = QPlainTextEdit()
@@ -96,6 +99,7 @@ class HighCourtDialog(QDialog):
         self.confirm.setAutoDefault(False)
         self.confirm.setDefault(False)
         close = QDialogButtonBox(QDialogButtonBox.Cancel)
+        close.button(QDialogButtonBox.Cancel).setText("Отмена")
         close.rejected.connect(self.reject)
         actions = QHBoxLayout()
         actions.addWidget(self.pick)
@@ -130,6 +134,10 @@ class HighCourtDialog(QDialog):
         self._selection_changed()
         from .ui_common import wrap_rows, fit_to_screen
         wrap_rows(self, min_width=300)
+        status_parent = self.status.parentWidget()
+        status_scroll = status_parent.parentWidget() if status_parent is not None else None
+        if isinstance(status_scroll, QScrollArea):
+            status_scroll.setMaximumHeight(76)
         fit_to_screen(self, 940, 620)
 
     def _selected(self):
@@ -212,6 +220,7 @@ class HighCourtDialog(QDialog):
                 for col, value in enumerate((row.number, row.parties or "Сведения при проверке",
                                               row.lower, " / ".join(x for x in (row.date, row.status) if x), row.url)):
                     item = QTableWidgetItem(value)
+                    item.setToolTip(value)
                     self.table.setItem(i, col, item)
             self.table.clearSelection()
             self.table.setCurrentCell(-1, -1)

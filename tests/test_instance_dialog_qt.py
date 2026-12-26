@@ -16,7 +16,7 @@ from courtmon.ui_main import CasesTab
 class SearchTabFixture(QWidget):
     def __init__(self):
         super().__init__()
-        self.base = dict(id=1)
+        self.base = dict(id=1, court_id=None)
         self.db = SimpleNamespace(case=lambda _cid: self.base)
         self.refreshed = 0
         self.checked = []

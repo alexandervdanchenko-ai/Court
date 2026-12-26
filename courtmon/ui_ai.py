@@ -254,7 +254,8 @@ class AIDialog(QDialog):
             buttons.button(QDialogButtonBox.Cancel).setDefault(True)
             check.toggled.connect(send.setEnabled); buttons.accepted.connect(preview.accept)
             buttons.rejected.connect(preview.reject); layout.addWidget(buttons)
-            preview.resize(780, 560)
+            from .ui_common import fit_to_screen
+            fit_to_screen(preview, 780, 560)
             if preview.exec() != QDialog.Accepted or not check.isChecked():
                 return
             grant = P.approve(self.db, cfg, "case")

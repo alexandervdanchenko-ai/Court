@@ -108,6 +108,8 @@ class CaptchaDialog(QDialog):
         buttons.addWidget(close_button)
         lay.addLayout(buttons)
         self.refresh()
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 760, 330)
 
     def refresh(self):
         pending = self.main.svc.captcha.pending()
