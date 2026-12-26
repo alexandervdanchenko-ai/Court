@@ -113,6 +113,16 @@ class MoneyItemDialog(QDialog):
         for cb in (self.status, self.kind, self.mode):
             cb.currentIndexChanged.connect(self.preview)
         self.mode.currentIndexChanged.connect(self._mode_rows)
+        for combo in (self.status, self.kind, self.mode, self.unit):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.i236.setAccessibleName(self.i236.text())
+        self.i236.setToolTip(self.i236.text())
+        self.i236.setText("Компенсация по ст. 236 ТК РФ")
+        self.form.setContentsMargins(6, 6, 6, 6)
+        self.form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         self._mode_rows()
         self.resize(720, 760)
         self.preview()

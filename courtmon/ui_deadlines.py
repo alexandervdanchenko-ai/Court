@@ -59,7 +59,22 @@ class DeadlineDialog(QDialog):
         f.addRow("", QLabel("Окончание рассчитывается без учёта нерабочих дней; его можно исправить вручную."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        lay = QVBoxLayout(self); lay.addLayout(f); lay.addWidget(bb)
+        from PySide6.QtWidgets import QScrollArea, QWidget
+        for combo in (self.case, self.title, self.unit):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        f.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        body = QWidget()
+        body.setLayout(f)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        lay = QVBoxLayout(self)
+        lay.addWidget(scroll, 1)
+        lay.addWidget(bb)
         self.row = row
         if row is not None:
             self.case.setCurrentIndex(max(0, self.case.findData(row["case_id"]))); self.case.setEnabled(False)
