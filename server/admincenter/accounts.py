@@ -147,14 +147,39 @@ def _token(value):
 
 
 class Accounts:
-    def __init__(self, storage, clock=None, *, owner_email_fingerprint=None):
+    def __init__(self, storage, clock=None, *, owner_email_fingerprint=None,
+                 owner_enrollment_restricted=False):
+        if type(owner_enrollment_restricted) is not bool:
+            raise ValueError("Invalid owner registration policy")
         if owner_email_fingerprint is not None and not callable(owner_email_fingerprint):
             raise ValueError("Invalid private owner fingerprint provider")
         self.st = storage
         self.clock = clock or time.time
         self._owner_email_fingerprint = owner_email_fingerprint
+        self._owner_enrollment_restricted = owner_enrollment_restricted
         self.db.executescript(ACCOUNT_SCHEMA)
         self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
+
+    def configure_owner_enrollment(self, owner_email_fingerprint=None):
+        """Trusted stage composition only. No request parameter or public route."""
+        if owner_email_fingerprint is not None and not callable(owner_email_fingerprint):
+            raise ValueError("Invalid private owner fingerprint provider")
+        self._owner_enrollment_restricted = True
+        self._owner_email_fingerprint = owner_email_fingerprint
+
+    def _restricted_owner_fingerprint_locked(self, email, now):
+        """Return the matching pending digest, otherwise deny generically."""
+        if self._owner_email_fingerprint is None:
+            return None
+        try:
+            from .owner_complimentary import has_pending_authorization_locked
+            digest = self._owner_email_fingerprint(email)
+            if has_pending_authorization_locked(self.db, email_fingerprint=digest, now=now):
+                return digest
+        except Exception:
+            # Missing/invalid private authority cannot enable public registration.
+            return None
+        return None
 
     @property
     def db(self):
@@ -203,12 +228,23 @@ class Accounts:
             raise
 
     def challenge(self, email, purpose, ip):
-        email = normalize_email(email)
         if purpose not in ("register", "reset"):
             raise AuthError("Некорректная операция.")
+        restricted = self._owner_enrollment_restricted and purpose == "register"
+        try:
+            email = normalize_email(email)
+        except AuthError:
+            if restricted:
+                return None
+            raise
         now = self.now()
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            if restricted:
+                now = self.now()
+                if not self._restricted_owner_fingerprint_locked(email, now) or self._account(email):
+                    self.db.commit()
+                    return None
             # Лимит адреса и IP учитывается независимо от существования аккаунта.
             a = self._bump("challenge:ip:" + ip, 20, now)
             b = self._bump("challenge:email:" + email, 3, now) if a else False
@@ -228,16 +264,36 @@ class Accounts:
             raise
 
     def complete_challenge(self, raw, password, purpose, ip):
-        if not self._reserve("complete:ip:" + ip, 30):
-            raise AuthError("Слишком много попыток. Повторите позже.")
-        digest = _token(raw)
-        password = _password(password)
-        now = self.now()
-        found = self.db.execute(
-            "SELECT * FROM account_challenges WHERE token_hash=? AND purpose=? AND expires_at>?",
-            (digest, purpose, now)).fetchone()
-        if not found:
-            raise AuthError("Недействительный или просроченный токен.")
+        restricted = self._owner_enrollment_restricted and purpose == "register"
+        if restricted:
+            digest = _token(raw)
+            # Do not mutate throttles, challenges, firms or accounts for a
+            # nonmatching/stale registration attempt, even an old valid token.
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                now = self.now()
+                found = self.db.execute(
+                    "SELECT * FROM account_challenges WHERE token_hash=? AND purpose=? AND expires_at>?",
+                    (digest, purpose, now)).fetchone()
+                if (not found or not self._restricted_owner_fingerprint_locked(found["email"], now)
+                        or self._account(found["email"])):
+                    raise AuthError("Недействительный или просроченный токен.")
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+            password = _password(password)
+        else:
+            if not self._reserve("complete:ip:" + ip, 30):
+                raise AuthError("Слишком много попыток. Повторите позже.")
+            digest = _token(raw)
+            password = _password(password)
+            now = self.now()
+            found = self.db.execute(
+                "SELECT * FROM account_challenges WHERE token_hash=? AND purpose=? AND expires_at>?",
+                (digest, purpose, now)).fetchone()
+            if not found:
+                raise AuthError("Недействительный или просроченный токен.")
         hashed = generate_password_hash(password, method="scrypt")
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -249,6 +305,13 @@ class Accounts:
                 raise AuthError("Недействительный или просроченный токен.")
             email = row["email"]
             account = self._account(email)
+            owner_digest = None
+            if restricted:
+                owner_digest = self._restricted_owner_fingerprint_locked(email, now)
+                if not owner_digest or account:
+                    raise AuthError("Недействительный или просроченный токен.")
+                if not self._bump("complete:ip:" + ip, 30, now):
+                    raise AuthError("Слишком много попыток. Повторите позже.")
             if purpose == "register":
                 if account:
                     raise AuthError("Недействительный или просроченный токен.")
@@ -261,9 +324,11 @@ class Accounts:
                                             "VALUES(?,?,?,?,?)", (email, hashed, firm_id, now, now + TRIAL_DAYS*86400))
                 if self._owner_email_fingerprint is not None:
                     from .owner_complimentary import bind_verified_registration_locked
-                    bind_verified_registration_locked(
-                        self.db, email_fingerprint=self._owner_email_fingerprint(email),
+                    bound = bind_verified_registration_locked(
+                        self.db, email_fingerprint=owner_digest if restricted else self._owner_email_fingerprint(email),
                         account_id=inserted.lastrowid, firm_id=firm_id, created_at=now, now=now)
+                    if restricted and not bound:
+                        raise AuthError("Недействительный или просроченный токен.")
             elif purpose == "reset":
                 if not account:
                     raise AuthError("Недействительный или просроченный токен.")
