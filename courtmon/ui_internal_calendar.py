@@ -418,6 +418,7 @@ class InternalCalendarView(QWidget):
         self.split.addWidget(self.grid);self.split.addWidget(side)
         self.split.setStretchFactor(0,3);self.split.setStretchFactor(1,1)
         self.split.setChildrenCollapsible(False)
+        self.split.setMinimumHeight(120)
         root.addWidget(self.split,1)
         self.status=QLabel("Личный календарь · данные суда показываются только после локальной загрузки")
         self.status.setTextFormat(Qt.TextFormat.PlainText);self.status.setWordWrap(True)
