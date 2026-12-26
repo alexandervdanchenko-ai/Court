@@ -1,5 +1,6 @@
 """Read-only admission for a separately reviewed commercial account-only stage."""
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -14,6 +15,32 @@ SERVICE_USER = "courtmon-commercial"
 STAGE = "commercial-accounts"
 SMTP_FIELDS = frozenset(("ACCOUNT_SMTP_HOST", "ACCOUNT_SMTP_PORT", "ACCOUNT_SMTP_TLS",
                          "ACCOUNT_SMTP_USER", "ACCOUNT_SMTP_PASSWORD", "ACCOUNT_SMTP_FROM"))
+
+OWNER_ENROLLMENT_FLAG = "COMMERCIAL_OWNER_ENROLLMENT_ENABLED"
+OWNER_ENROLLMENT_KEY = "COMMERCIAL_OWNER_ENROLLMENT_HMAC_KEY"
+_OWNER_ENROLLMENT_FIELDS = frozenset((OWNER_ENROLLMENT_FLAG, OWNER_ENROLLMENT_KEY))
+
+
+def owner_enrollment_key_from_env(env):
+    """Optional feature only: malformed/missing private config disables enrollment.
+
+    The caller must first pass commercial_is_ready(), including the fixed
+    root-owned 0600 EnvironmentFile metadata and validated TLS mail settings.
+    No key or owner address is emitted or inferred from request input.
+    """
+    if (env.get(OWNER_ENROLLMENT_FLAG) != "1"
+            or env.get("COMMERCIAL_ACCOUNT_MAIL_ENABLED") != "1"
+            or any(k.startswith("COMMERCIAL_OWNER_ENROLLMENT_") and
+                   k not in _OWNER_ENROLLMENT_FIELDS for k in env)):
+        return None
+    raw = env.get(OWNER_ENROLLMENT_KEY)
+    if type(raw) is not str or not re.fullmatch(r"[a-f0-9]{64}", raw):
+        return None
+    key = bytes.fromhex(raw)
+    if len(set(key)) < 2:
+        return None
+    return key
+
 
 def assess(env, *, platform, uid, service_user, probe=os.lstat):
     """Fixed-path metadata and strict configuration only; never reads secrets."""
