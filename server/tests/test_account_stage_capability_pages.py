@@ -46,6 +46,15 @@ def test_shared_stage_render_and_route_hold(tmp_path, mail):
         assert 'id="pay" disabled>Оплата недоступна' in cabinet
         assert 'id="reconcile" disabled>Сверка недоступна' in cabinet
         assert 'id="orders"' in cabinet
+        assert 'id="support-draft-panel"' not in html
+        assert 'id="support-draft-panel"' in cabinet
+        draft=cabinet.split('id="support-draft-panel"',1)[1].split('</details>',1)[0]
+        assert "Подготовить обращение в поддержку" in draft
+        assert "CourtMonitor не отправляет и не сохраняет этот текст." in draft
+        assert 'id="support-draft"' in draft and 'autocomplete="off"' in draft and 'spellcheck="false"' in draft
+        assert '<form' not in draft and 'name=' not in draft and 'action=' not in draft
+        assert '<textarea id="support-draft"' in draft and '></textarea>' in draft
+        assert 'fixture' not in draft and "выделите и скопируйте текст" in draft
         for route in ("/api/account/checkout","/api/account/autorenew",
             "/api/account/checkout/12345678-1234-4234-8234-123456789abc/reconcile",
             "/api/account/desktop/payment-check"):
@@ -74,6 +83,11 @@ def test_owner_enrollment_display_only(tmp_path, mail, availability, enabled):
                             headers={"X-Court-Registration":"enabled"}).get_data(as_text=True)
             assert '<meta name="court-registration" content="%s">' % ("enabled" if enabled else "disabled") in html
             assert ('id="register" disabled' in html) is (not enabled)
+            assert ('id="registration-hint"' in html) is enabled
+            assert ('aria-describedby="registration-hint"' in html) is enabled
+            assert ("Введите только электронную почту".lower() in html.lower()) is enabled
+            assert ("дождитесь сообщения на этой странице" in html) is enabled
+            assert ("Пароль зададите по ссылке из письма." in html) is enabled
             assert ('id="reset" disabled' in html) is (not mail)
             assert ("Регистрация доступна только по приглашению." in html) is enabled
             assert ("Регистрация новых пользователей пока недоступна." in html) is (not enabled)
@@ -85,6 +99,7 @@ def test_owner_enrollment_display_only(tmp_path, mail, availability, enabled):
             closed=client.get("/account",base_url=ORIGIN).get_data(as_text=True)
             assert '<meta name="court-registration" content="disabled">' in closed
             assert 'id="register" disabled' in closed
+            assert 'id="registration-hint"' not in closed
             assert "private-fixture-detail" not in closed
         finally:
             app.config["STORE"].close_current()
