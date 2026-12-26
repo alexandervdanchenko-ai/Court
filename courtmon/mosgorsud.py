@@ -339,7 +339,7 @@ def _good(html, kind):
     return bool(html)
 
 
-def _browser_html(port, url, timeout=40, visible_wait=120):
+def _browser_html(port, url, timeout=40, visible_wait=120, *, check=None):
     """Страница через окно браузера программы: сначала в фоновой вкладке; если портал показывает проверку
     «Я не робот» (Yandex SmartCaptcha), страница открывается на переднем плане и программа ждёт, пока вы её пройдёте."""
     from .cdp import Chrome, hold, handoff
@@ -350,17 +350,23 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
     kind = _kind(url)
     ready = READY_JS[kind]
     with ch.background_tab() as tab:
+        if check:
+            check()
         tab.navigate(url, timeout=timeout)
         ok = tab.wait(ready, 25)
         if tab.eval("location.href", timeout=10) != url:
             raise SudrfError("Адрес ответа Мосгорсуда отличается от запрошенного.")
         html = tab.eval("document.documentElement.outerHTML", timeout=30) or ""
         captcha = bool(tab.eval(CAPTCHA_JS))  # видимая проверка важнее старых данных под ней
+        if check:
+            check()
         if ok and _good(html, kind) and not captcha:
             return html
     if not captcha:
         _snapshot_html(html, url, "страница без сведений")
         return html
+    if check:
+        check()
     with hold(ch.key, "ручная проверка браузера Мосгорсуда"), ch.tab(url, url) as t:
         t.call("Page.bringToFront")
         ok = t.wait(f"({ready}) && !({CAPTCHA_JS})", visible_wait)
@@ -368,6 +374,8 @@ def _browser_html(port, url, timeout=40, visible_wait=120):
             raise SudrfError("Адрес ответа Мосгорсуда отличается от запрошенного.")
         html = t.eval("document.documentElement.outerHTML", timeout=30) or ""
         captcha = bool(t.eval(CAPTCHA_JS))
+        if check:
+            check()
         if ok and _good(html, kind) and not captcha:
             return html
         if captcha:
@@ -397,6 +405,9 @@ def fetch(session, url, port=None):
         raise SudrfError("Недопустимый адрес Мосгорсуда.")
     p = urlparse(url)
     url = BASE + p.path + ("?" + p.query if p.query else "")
+    check = getattr(session, "_batch_request_check", None)
+    if check:
+        check()
     kind = _kind(url)
     errors = []
     browser = False
@@ -409,7 +420,7 @@ def fetch(session, url, port=None):
             browser = False
     if browser:
         try:
-            html = _browser_html(port, url)
+            html = _browser_html(port, url, check=check) if check else _browser_html(port, url)
             if html and _good(html, kind):
                 return html
             errors.append("окно браузера: страница не содержит сведений")
@@ -417,6 +428,8 @@ def fetch(session, url, port=None):
             raise
         except Exception as ex:  # noqa
             errors.append(f"окно браузера: {ex}")
+    if check:
+        check()
     try:
         html = session.get_exact(url, encoding="utf-8")
         if _good(html, kind):
@@ -425,13 +438,15 @@ def fetch(session, url, port=None):
         _snapshot_html(html, url, "ответ без сведений")
     except SudrfError as ex:
         errors.append(str(ex))
+    if check:
+        check()
     if port and not browser:
         # обычный запрос не дал сведений — открываем окно браузера программы и читаем страницу через него
         try:
             from .cdp import Chrome
             from .gas import profile_dir
             Chrome(profile_dir(), port).launch("about:blank", minimized=True)
-            html = _browser_html(port, url)
+            html = _browser_html(port, url, check=check) if check else _browser_html(port, url)
             if html and _good(html, kind):
                 return html
             errors.append("окно браузера: страница не содержит сведений")
