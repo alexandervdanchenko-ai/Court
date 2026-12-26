@@ -136,8 +136,12 @@ class RouteTests(unittest.TestCase):
         service=actual.config["ACCOUNTS"]
         if seed_account is not None:
             email,password=seed_account
-            _, token=service.challenge(email,"register","fixture")
-            service.complete_challenge(token,password,"register","fixture")
+            # Explicit fictional policy only to seed a pre-existing account.
+            # The actual commercial stage below clears ordinary registration.
+            from registration_policy_fixture import enable, ACCEPTANCE
+            enable(service)
+            _, token=service.challenge(email,"register","fixture",acceptance=ACCEPTANCE)
+            service.complete_challenge(token,password,"register","fixture",acceptance=ACCEPTANCE)
         if pending_key is not None:
             from admincenter import owner_complimentary as Owner
             service.db.execute("BEGIN IMMEDIATE")

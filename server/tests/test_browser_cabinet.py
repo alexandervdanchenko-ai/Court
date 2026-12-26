@@ -24,6 +24,8 @@ def test_browser_session_cookie_csrf_rotation(tmp_path):
     app = create_app(tmp_path / "test.db", public_base_url=BASE, account_mailer=lambda *a: sent.append(a))
     c = app.test_client()
     svc = app.config["ACCOUNTS"]
+    from registration_policy_fixture import enable
+    enable(svc)
     _register((c,svc,sent,None))
     assert c.post("/api/account/browser/login", base_url=BASE, json={"email":EMAIL,"password":PASSWORD}).status_code == 403
     assert c.post("/api/account/browser/login", base_url=BASE, headers={"Origin":"https://evil.invalid"}, json={"email":EMAIL,"password":PASSWORD}).status_code == 403
@@ -59,6 +61,8 @@ def test_browser_order_history_and_hosted_checkout(tmp_path, monkeypatch):
     app = create_app(tmp_path / "test.db", public_base_url=BASE, account_mailer=lambda *a:sent.append(a),
                      yookassa_create=create)
     c, svc = app.test_client(), app.config["ACCOUNTS"]
+    from registration_policy_fixture import enable
+    enable(svc)
     _register((c,svc,sent,None))
     _register((c,svc,sent,None),"other@example.invalid")
     assert browser_login(c).status_code == 200

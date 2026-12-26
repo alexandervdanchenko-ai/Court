@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from admincenter import create_app
 from admincenter.accounts import OFFLINE_LEASE
 
+from registration_policy_fixture import enable, ACCEPTANCE
+
 EMAIL = "lawyer@example.invalid"
 PASSWORD = "sufficient test password"
 PC_A = "a" * 32
@@ -23,14 +25,15 @@ def env(tmp_path):
     app = create_app(tmp_path / "test.db", account_mailer=lambda *args: sent.append(args),
                      account_clock=lambda: clock[0])
     client, svc = app.test_client(), app.config["ACCOUNTS"]
+    enable(svc)
     _register(client, sent, EMAIL)
     return client, svc, sent, clock
 
 
 def _register(client, sent, email):
-    assert client.post("/api/account/register", json={"email": email}).status_code == 202
+    assert client.post("/api/account/register", json={"acceptance":ACCEPTANCE, "email": email}).status_code == 202
     raw = sent[-1][2]
-    assert client.post("/api/account/verify", json={"token": raw, "password": PASSWORD}).status_code == 200
+    assert client.post("/api/account/verify", json={"acceptance":ACCEPTANCE, "token": raw, "password": PASSWORD}).status_code == 200
 
 
 def _login(client, pc, email=EMAIL, *, transfer=False):

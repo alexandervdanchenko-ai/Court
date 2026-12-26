@@ -9,6 +9,8 @@ from flask import Flask
 from admincenter import accounts, owner_complimentary as Owner
 from admincenter.storage import Storage
 
+from registration_policy_fixture import enable, ACCEPTANCE
+
 EMAIL = "owner-fixture@example.invalid"
 OTHER = "ordinary-fixture@example.invalid"
 PASSWORD = "fixture-only-password"
@@ -94,7 +96,8 @@ class OwnerRegistrationAdmissionTests(unittest.TestCase):
 
     def test_legacy_unmatched_challenge_and_revoked_pending_denied(self):
         # A pre-existing ordinary challenge may survive a deployment transition.
-        legacy = self.service.challenge(OTHER, "register", IP)
+        enable(self.service)
+        legacy = self.service.challenge(OTHER, "register", IP, acceptance=ACCEPTANCE)
         self.authorize()
         self.unchanged(lambda: self.verify(legacy[1]), 400)
         self.assertIsNone(self.service._account(OTHER))
@@ -125,8 +128,9 @@ class OwnerRegistrationAdmissionTests(unittest.TestCase):
         self.assertEqual(self.c.execute("SELECT COUNT(*) FROM firms").fetchone()[0], 0)
 
     def test_reset_and_login_stay_independent(self):
-        initial = self.service.challenge(OTHER, "register", IP)
-        self.service.complete_challenge(initial[1], PASSWORD, "register", IP)
+        enable(self.service)
+        initial = self.service.challenge(OTHER, "register", IP, acceptance=ACCEPTANCE)
+        self.service.complete_challenge(initial[1], PASSWORD, "register", IP, acceptance=ACCEPTANCE)
         account = self.service._account(OTHER)
         self.service.configure_owner_enrollment()
         self.assertEqual(self.client.post("/api/account/reset",json={"email":OTHER}).status_code,202)

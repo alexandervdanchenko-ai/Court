@@ -47,6 +47,8 @@ def setup(tmp_path):
                    account_clock=lambda:time[0])
     c=app.test_client()
     svc=app.config["ACCOUNTS"]
+    from registration_policy_fixture import enable
+    enable(svc)  # fictional fixture only, before ordinary test account seed
     _register((c,svc,sent,time))
     token=_login(c).json["token"]
     r=c.post("/api/account/support/reports",json=report(),headers=_auth(token)).json
