@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
-    QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from . import ai, ai_tasks, casefiles, ai_policy as P
@@ -57,6 +57,10 @@ class AIDialog(QDialog):
         head.setTextFormat(Qt.PlainText if P.commercial() else Qt.RichText); head.setWordWrap(True)
 
         self.task = QComboBox(); self.task.setMaxVisibleItems(30)
+        self.task.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.task.setMinimumContentsLength(12)
+        self.task.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.task.currentTextChanged.connect(self.task.setToolTip)
         self.task_text = QPlainTextEdit()
         self._fill_tasks()
         self.task.currentIndexChanged.connect(self._task_changed)
@@ -90,7 +94,8 @@ class AIDialog(QDialog):
         ll.addWidget(QLabel(
             f"Материалы из папки дела ({self.files.count()} файлов; выберите нужные вручную):"
             if P.commercial() else f"Материалы из папки дела ({self.files.count()} файлов; сведения программы и судебные акты включаются всегда):"))
-        self.include_metadata = QCheckBox("Включить сведения о деле и цепочке инстанций, реквизиты представителя")
+        self.include_metadata = QCheckBox("Включить сведения о деле и\nцепочке инстанций,\nреквизиты представителя")
+        self.include_metadata.setAccessibleName("Включить сведения о деле и цепочке инстанций, реквизиты представителя")
         if P.commercial():
             ll.addWidget(self.include_metadata)
         ll.addLayout(fb); ll.addWidget(self.files, 3)
@@ -106,11 +111,25 @@ class AIDialog(QDialog):
         rl.addWidget(QLabel("Результат (черновик, подготовленный моделью, — проверьте факты, даты и ссылки на нормы):"))
         rl.addWidget(self.result, 1); rl.addWidget(self.info); rl.addLayout(rb)
 
-        split = QSplitter(Qt.Horizontal); split.addWidget(left); split.addWidget(right); split.setSizes([420, 620])
-        lay = QVBoxLayout(self); lay.addWidget(head); lay.addWidget(split, 1)
+        self._split = QSplitter(Qt.Vertical)
+        for pane in (left, right):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(pane)
+            self._split.addWidget(scroll)
+        self._split.setChildrenCollapsible(False)
+        lay = QVBoxLayout(self); lay.addWidget(head); lay.addWidget(self._split, 1)
         self.runner = _Runner(); self.runner.done.connect(self._done)
         from .ui_common import fit_to_screen
         fit_to_screen(self, 1150, 760)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_split"):
+            orientation = Qt.Horizontal if self.width() >= 980 else Qt.Vertical
+            if self._split.orientation() != orientation:
+                self._split.setOrientation(orientation)
+                self._split.setSizes([420, 620])
 
     # ---------- шаблоны ----------
     def _fill_tasks(self, select=None):
