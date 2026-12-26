@@ -32,11 +32,26 @@ class CommercialPublicAgendaTest {
         assertEquals(LocalTime.of(10,15),rows[0].hearingTime)
         assertEquals(CommercialAgendaClock.PROVIDED,rows[0].clock)
         assertEquals(CommercialAgendaClock.NOT_PROVIDED,rows[1].clock)
-        for (i in 2..4) { assertEquals(anchor,rows[i].hearingDate); assertNull(rows[i].hearingTime)
+        assertEquals(LocalTime.MIDNIGHT,rows[2].hearingTime)
+        assertEquals(CommercialAgendaClock.PROVIDED,rows[2].clock)
+        for (i in 3..4) { assertEquals(anchor,rows[i].hearingDate); assertNull(rows[i].hearingTime)
             assertEquals(CommercialAgendaClock.UNCONFIRMED,rows[i].clock) }
         assertNull(rows[5].hearingDate); assertTrue(rows[5].dateUnrecognized)
         assertNull(rows[6].hearingDate); assertFalse(rows[6].dateUnrecognized)
         assertEquals(LocalDate.of(2028,3,1),CommercialPublicAgenda.referenceDate(Instant.parse("2028-02-29T21:30:00Z")))
+    }
+    @Test fun canonicalClockOrderKnownBeforeUnknownOnSameDay() {
+        val same = row("LATER","2028-02-29 09:15")
+        val agenda=agenda(row("UNKNOWN","2028-02-29"),same,row("MIDNIGHT","2028-02-29 00:00"),
+            row("MALFORMED","2028-02-29 99:99"),same)
+        for (period in listOf(CommercialAgendaPeriod.DAY,CommercialAgendaPeriod.WEEK,CommercialAgendaPeriod.MONTH)) {
+            val rows=agenda.select(period,anchor).rows
+            assertEquals(listOf("MIDNIGHT","LATER","LATER","MALFORMED","UNKNOWN"),rows.map{it.number})
+            assertEquals(listOf(CommercialAgendaClock.PROVIDED,CommercialAgendaClock.PROVIDED,
+                CommercialAgendaClock.PROVIDED,CommercialAgendaClock.UNCONFIRMED,
+                CommercialAgendaClock.NOT_PROVIDED),rows.map{it.clock})
+            assertEquals(LocalTime.MIDNIGHT,rows.first().hearingTime)
+        }
     }
     @Test fun dayWeekMonthAndUnknownDatesDoNotInventEventsOrDedup() {
         val same = row("SYNTH-DUP","2028-02-29 11:15")

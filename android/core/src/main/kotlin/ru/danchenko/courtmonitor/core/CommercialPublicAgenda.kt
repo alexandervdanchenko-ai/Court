@@ -40,7 +40,7 @@ class CommercialPublicAgenda private constructor(private val cases: List<Commerc
         }
         val visible = if (period == CommercialAgendaPeriod.CASES) cases else cases
             .filter { it.hearingDate?.let { day -> !day.isBefore(first) && !day.isAfter(last) } == true }
-            .sortedWith(compareBy<CommercialPublicCaseRow>{it.hearingDate}.thenBy{it.hearingTime != null}
+            .sortedWith(compareBy<CommercialPublicCaseRow>{it.hearingDate}.thenBy{it.hearingTime == null}
                 .thenBy{it.hearingTime}.thenBy{it.number.lowercase(Locale.ROOT)}
                 .thenBy{it.court.lowercase(Locale.ROOT)}.thenBy{it.instance.lowercase(Locale.ROOT)})
         // Preserve duplicates: v3 has no verified stable case/proceeding identifiers.
@@ -82,14 +82,13 @@ class CommercialPublicAgenda private constructor(private val cases: List<Commerc
                 val timeText = if (date != null) match!!.groupValues[2].trim() else ""
                 val clockMatch = timePattern.matchEntire(timeText)
                 val time = clockMatch?.let { LocalTime.of(it.groupValues[1].toInt(),it.groupValues[2].toInt()) }
-                    ?.takeUnless { it == LocalTime.MIDNIGHT }
                 val clock = when {
                     date == null -> null
                     timeText.isEmpty() -> CommercialAgendaClock.NOT_PROVIDED
                     time == null -> CommercialAgendaClock.UNCONFIRMED
                     else -> CommercialAgendaClock.PROVIDED
                 }
-                // V3 lacks clock provenance. 00:00 might be desktop's missing-clock placeholder.
+                // Canonical v3 emits date-only for unknown time and preserves explicit midnight.
                 result.add(CommercialPublicCaseRow(row.number,row.courtName,row.instance,date,time,clock,
                     date == null && raw.isNotBlank()))
             }
