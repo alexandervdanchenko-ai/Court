@@ -1,13 +1,13 @@
 """Native email registration/reset dialog. No local entitlement or session changes."""
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QFrame, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QFrame, QTabWidget, QVBoxLayout, QWidget
 
 from . import account_registration as ACC
 from . import license as LIC
 
 
 class EmailChallengeDialog(QDialog):
-    _completed = Signal(str, bool, str)
+    _completed = Signal(str, bool, object)
 
     def __init__(self, db, purpose, email="", parent=None):
         super().__init__(parent)
@@ -19,6 +19,7 @@ class EmailChallengeDialog(QDialog):
         self._requested_email = ""
         self._busy = False
         self._closed = False
+        self._policy = None
         self.setModal(True)
         self.setWindowTitle("Регистрация CourtMonitor" if purpose == "register" else "Восстановление пароля")
         outer = QVBoxLayout(self)
@@ -41,6 +42,43 @@ class EmailChallengeDialog(QDialog):
         intro.setTextFormat(Qt.PlainText)
         intro.setProperty("boundedInfo", True)
         lay.addWidget(intro)
+        if purpose == "register":
+            # Ordinary registration is the default. Invitation is an explicit
+            # separate choice, never selected by a failed policy request.
+            self.owner_invite = QCheckBox("У меня есть персональное приглашение владельца")
+            self.owner_invite.setToolTip("Только для ранее выданного владельцу приглашения. Обычная регистрация требует действующих документов.")
+            lay.addWidget(self.owner_invite)
+            self.policy_panel = QWidget()
+            policy_layout = QVBoxLayout(self.policy_panel)
+            policy_layout.setContentsMargins(0, 0, 0, 0)
+            self.b_policy = QPushButton("Загрузить действующие документы")
+            self.b_policy.setAutoDefault(False)
+            policy_layout.addWidget(self.b_policy)
+            self.policy_tabs = QTabWidget()
+            self.policy_views = {}
+            self.policy_checks = {}
+            for key, title, label in (
+                ("offer", "Оферта", "Принимаю условия оферты"),
+                ("consent", "Согласие", "Даю согласие на обработку персональных данных"),
+            ):
+                page = QWidget()
+                column = QVBoxLayout(page)
+                column.setContentsMargins(4, 4, 4, 4)
+                view = QPlainTextEdit()
+                view.setReadOnly(True)
+                view.setMaximumHeight(130)
+                view.setPlaceholderText("Документ пока не загружен")
+                check = QCheckBox(label)
+                check.setChecked(False)
+                column.addWidget(view)
+                column.addWidget(check)
+                self.policy_tabs.addTab(page, title)
+                self.policy_views[key], self.policy_checks[key] = view, check
+                check.toggled.connect(self._controls)
+            policy_layout.addWidget(self.policy_tabs)
+            lay.addWidget(self.policy_panel)
+            self.owner_invite.toggled.connect(self._mode_changed)
+            self.b_policy.clicked.connect(self.load_policy)
         form = QFormLayout()
         self.email = QLineEdit(email)
         self.email.setMaxLength(512)
@@ -109,6 +147,7 @@ class EmailChallengeDialog(QDialog):
         self._cooldown.stop()
         self._clear_secrets()
         self._requested_email = ""
+        self._policy = None
 
     def reject(self):
         if not self._busy:
@@ -122,13 +161,85 @@ class EmailChallengeDialog(QDialog):
             self._clear_secrets()
             super().closeEvent(event)
 
+    def _action(self):
+        if self.purpose == "register" and self.owner_invite.isChecked():
+            return "owner_register"
+        return self.purpose
+
+    def _ordinary(self):
+        return self._action() == "register"
+
+    def _policy_ready(self):
+        if not self._ordinary():
+            return True
+        return ACC.acceptance_payload(self._policy,
+                                      self.policy_checks["offer"].isChecked(),
+                                      self.policy_checks["consent"].isChecked()) is not None
+
+    def _policy_arguments(self):
+        if not self._ordinary():
+            return {}
+        return {"policy": self._policy, "offer_accepted": self.policy_checks["offer"].isChecked(),
+                "consent_accepted": self.policy_checks["consent"].isChecked()}
+
+    def _forget_policy(self):
+        self._policy = None
+        if self.purpose != "register":
+            return
+        for key in ("offer", "consent"):
+            self.policy_checks[key].setChecked(False)
+            self.policy_views[key].clear()
+        self.policy_tabs.setTabText(0, "Оферта")
+        self.policy_tabs.setTabText(1, "Согласие")
+
+    def _mode_changed(self):
+        self._requested_email = ""
+        self._clear_secrets()
+        self._forget_policy()
+        self.status.setText("Запросите письмо в выбранном режиме.")
+        self._controls()
+
+    def load_policy(self):
+        if self._closed or self._busy or not self._ordinary():
+            return
+        self._forget_policy()
+        self._launch("policy", lambda: (True, ACC.fetch_registration_policy()))
+
+    def _show_policy(self, policy):
+        self._forget_policy()
+        if type(policy) is not ACC.RegistrationPolicy:
+            return False
+        for index, key in enumerate(("offer", "consent")):
+            doc = getattr(policy, key)
+            view = self.policy_views[key]
+            view.setPlainText(doc.text)
+            # If Qt cannot represent the exact payload, fail closed. Do not
+            # accept documents whose display has changed line endings or text.
+            if view.toPlainText() != doc.text:
+                self._forget_policy()
+                return False
+            title = "Оферта" if key == "offer" else "Согласие"
+            self.policy_tabs.setTabText(index, title + " (" + doc.version + ")")
+        if ACC.acceptance_payload(policy, True, True) is None:
+            self._forget_policy()
+            return False
+        self._policy = policy
+        return True
+
     def _controls(self):
         if self._closed:
             return
         ready = bool(self._requested_email) and not self._busy
         self.email.setEnabled(not self._busy)
-        self.b_send.setEnabled(not self._busy and not self._cooldown.isActive())
-        self.b_complete.setEnabled(ready)
+        policy_ready = self._policy_ready()
+        if self.purpose == "register":
+            self.owner_invite.setEnabled(not self._busy)
+            self.policy_panel.setVisible(self._ordinary())
+            self.b_policy.setEnabled(not self._busy and self._ordinary())
+            for check in self.policy_checks.values():
+                check.setEnabled(not self._busy and self._policy is not None and self._ordinary())
+        self.b_send.setEnabled(not self._busy and not self._cooldown.isActive() and policy_ready)
+        self.b_complete.setEnabled(ready and policy_ready)
         self.b_close.setEnabled(not self._busy)
         for field in (self.token, self.password, self.repeat):
             field.setEnabled(ready)
@@ -165,6 +276,9 @@ class EmailChallengeDialog(QDialog):
     def send(self):
         if self._closed or self._busy or self._cooldown.isActive():
             return
+        if not self._policy_ready():
+            self.status.setText(ACC._POLICY_REQUIRED)
+            return
         email = LIC._profile_email(self.email.text())
         if not email:
             self.status.setText("Введите корректную электронную почту.")
@@ -175,11 +289,14 @@ class EmailChallengeDialog(QDialog):
         self._requested_email = ""
         self._clear_secrets()
         self.email.setText(email)
-        purpose = self.purpose
-        self._launch("send", lambda: ACC.request_challenge(email, purpose))
+        purpose, policy_args = self._action(), self._policy_arguments()
+        self._launch("send", lambda: ACC.request_challenge(email, purpose, **policy_args))
 
     def confirm(self):
         if self._closed or self._busy or not self._requested_email:
+            return
+        if not self._policy_ready():
+            self.status.setText(ACC._POLICY_REQUIRED)
             return
         if LIC._profile_email(self.email.text()) != self._requested_email:
             self._requested_email = ""
@@ -190,7 +307,7 @@ class EmailChallengeDialog(QDialog):
             self._clear_secrets()
             self.status.setText("Рабочий профиль изменился. Вернитесь ко входу.")
             return
-        token = ACC.parse_confirmation(self.token.text(), self.purpose)
+        token = ACC.parse_confirmation(self.token.text(), self._action())
         password = self.password.text()
         repeated = self.repeat.text()
         # Clear all masked fields before any network call, even on failure.
@@ -204,22 +321,41 @@ class EmailChallengeDialog(QDialog):
         if password != repeated:
             self.status.setText("Пароли не совпадают.")
             return
-        purpose = self.purpose
-        self._launch("complete", lambda: ACC.complete_challenge(token, password, purpose))
+        purpose, policy_args = self._action(), self._policy_arguments()
+        self._launch("complete", lambda: ACC.complete_challenge(token, password, purpose, **policy_args))
 
     def _finished_event(self, action, ok, message):
         if self._closed:
             return
         self._busy = False
+        if action == "policy":
+            if ok and self._show_policy(message):
+                self.status.setText("Ознакомьтесь с обеими вкладками и подтвердите документы отдельно."
+                                    + (" Затем введите код и пароль." if self._requested_email else " Затем запросите письмо."))
+            else:
+                self._forget_policy()
+                self.status.setText(ACC._POLICY_REQUIRED)
+            self._controls()
+            return
         self.status.setText(message)
         if action == "send":
             if ok:
                 self._requested_email = LIC._profile_email(self.email.text())
                 self.b_send.setText("Запросить новое письмо")
             self._cooldown.start(60_000)
+            if self._ordinary():
+                # Email request never carries acceptance into confirmation.
+                # Refresh documents and require both new explicit acknowledgments.
+                self.load_policy()
+                return
         elif action == "complete" and ok:
             self.success_message = message
             self._clear_secrets()
             self.accept()
+            return
+        elif action == "complete" and self._ordinary():
+            # A stale/unavailable policy or any failed confirmation is never
+            # a signal to discard the outstanding challenge or switch modes.
+            self.load_policy()
             return
         self._controls()
