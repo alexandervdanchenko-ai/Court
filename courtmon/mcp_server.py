@@ -22,6 +22,9 @@ from .hearing_slots import projected_next_hearing, projected_event_clock, parse_
 
 SERVER_NAME = "court-monitor"
 PROTOCOL = "2025-06-18"
+# The stdio tools-only subset also supports these prior wire versions.
+# Never reflect an unimplemented/newer client version as if negotiated.
+SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", PROTOCOL)
 MAX_TEXT = 60000
 
 INSTRUCTIONS = (
@@ -349,7 +352,7 @@ def t_read_act(db, a):
     if not r["saved_path"] or not Path(r["saved_path"]).exists():
         raise ValueError("файл акта не сохранён на компьютере: " + (r["url"] or ""))
     path = Path(r["saved_path"])
-    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_or_index(db, path))}
+    return {"name": r["name"], "file": r["saved_path"], "text": _cut(_text_or_index(db, path, {"case_id":r["case_id"],"path":str(path)} if _commercial() else None))}
 
 
 def t_case_files(db, a):
@@ -468,7 +471,7 @@ def t_read_document(db, a):
     p=_require_case_document(db,a)
     offset = max(0, int(a.get("offset") or 0))
     limit = max(1000, min(int(a.get("max_chars") or 30000), 100000))
-    text = _text_or_index(db, p)
+    text = _text_or_index(db, p, a)
     page = text[offset:offset + limit]
     end = offset + len(page)
     return {"file": str(p), "offset": offset, "total_chars": len(text), "source": "file",
@@ -642,13 +645,13 @@ def _require_case_document(db,a):
 
 def t_read_file(db, a):
     p=_require_case_document(db,a)
-    return {"file":str(p),"text":_cut(_text_or_index(db,p))}
+    return {"file":str(p),"text":_cut(_text_or_index(db,p,a))}
 
 
 def _document_for_outline(db, a):
     """Извлечение только из разрешённого локального файла, без индексатора."""
     p=_require_case_document(db,a)
-    return p,_text_or_index(db,p)
+    return p,_text_or_index(db,p,a)
 
 
 def _local_outline(text):
@@ -730,8 +733,25 @@ def t_read_section(db, a):
             "truncated": end < len(body), "text": page}
 
 
-def _text_or_index(db, path: Path):
+def _text_or_index(db, path: Path, case_args=None):
     """Обычное чтение текста. Не запускает векторный поиск даже для скана."""
+    if _commercial():
+        # Legacy path-shaped requests keep their return shape, but have exactly
+        # the same local-only parser budgets and verified descriptor as pages.
+        if not isinstance(case_args,dict):
+            raise ValueError("Дело недоступно.")
+        safe=_require_case_document(db,case_args)
+        if safe != path:
+            raise ValueError("Документ изменился.")
+        ident=Pages._identity(safe)
+        if ident is None:
+            raise ValueError("Документ недоступен.")
+        suffix=safe.suffix.lower()
+        raw=Pages._checked_bytes(safe,ident,Pages._input_budget(suffix))
+        text=Pages._extract(raw,suffix)
+        if _require_case_document(db,case_args)!=safe or Pages._identity(safe)!=ident:
+            raise ValueError("Документ изменился.")
+        return text.replace("\r\n","\n").replace("\r","\n") if suffix in (".txt",".md",".rtf") else text
     try:
         text = _text_of(path)
     except ValueError:
@@ -1571,13 +1591,47 @@ TOOLS = [
              applicant_type=S, last_name=S, first_name=S, middle_name=S, doc_type=S, main=S, attachments=FILES,
              receipt=S, free={"type": "boolean"})), t_prepare_mos_document, False),
 ]
+
+# New opt-in commercial page tools: old personal and legacy tool behavior stays.
+from . import mcp_read_pages as Pages
+_PAGE_CURSOR = {"type":"string","description":"Непрозрачный курсор из предыдущей страницы"}
+_PAGE_LIMIT = {"type":"integer","minimum":1,"maximum":Pages.MAX_PAGE}
+_PAGE_CASE = {"type":"integer","minimum":1}
+def _page_schema(properties, required=()):
+    return {**_s(properties,required),"additionalProperties":False}
+_PAGED_TOOLS = [
+    ("list_cases_page","Весь разрешённый реестр, включая архив. Читайте next_cursor до null.",
+     _page_schema({"cursor":_PAGE_CURSOR,"limit":_PAGE_LIMIT}),Pages.t_list_cases_page,True),
+    ("case_records_page","История выбранного дела по виду записей, без приватных реквизитов и технических журналов. "
+     "Повторяйте запрос с next_cursor до null; ID из list_cases_page.",
+     _page_schema({"case_id":_PAGE_CASE,"kind":{"type":"string","enum":list(Pages.RECORD_KINDS)},
+                   "cursor":_PAGE_CURSOR,"limit":_PAGE_LIMIT},("case_id","kind")),Pages.t_case_records_page,True),
+    ("case_documents_page","Разрешённые локальные документы выбранного дела. Возвращает временные document_id без путей. "
+     "Продолжайте пока next_cursor не null; status=incomplete означает неполный обход.",
+     _page_schema({"case_id":_PAGE_CASE,"cursor":_PAGE_CURSOR,"limit":_PAGE_LIMIT},("case_id",)),Pages.t_case_documents_page,True),
+    ("read_case_document_page","Текст выбранного документа по временному document_id из case_documents_page. "
+     "Для следующей части передайте next_offset; после изменения файла заново получите перечень.",
+     _page_schema({"case_id":_PAGE_CASE,"document_id":{"type":"string"},"offset":{"type":"integer","minimum":0},
+                   "max_chars":{"type":"integer","minimum":1,"maximum":Pages.MAX_TEXT_CHARS}},
+                  ("case_id","document_id")),Pages.t_read_case_document_page,True),
+    ("read_case_document_bytes_page","Байты одного выбранного документа по временному document_id, включая PDF. "
+     "Только по явному запросу на этот документ; не выгружайте документы автоматически. "
+     "Возвращает ограниченные Base64-блоки без разбора файла; клиенту нужна поддержка сборки. "
+     "Продолжайте next_offset до null, при изменении файла начните заново.",
+     _page_schema({"case_id":_PAGE_CASE,"document_id":{"type":"string"},
+                   "offset":{"type":"integer","minimum":0,"maximum":40*1024*1024},
+                   "max_bytes":{"type":"integer","minimum":1,"maximum":Pages.MAX_BINARY_CHUNK}},
+                  ("case_id","document_id")),Pages.t_read_case_document_bytes_page,True),
+]
+_PAGED_NAMES = frozenset(t[0] for t in _PAGED_TOOLS)
+TOOLS += _PAGED_TOOLS
 HANDLERS = {name: fn for name, _d, _s2, fn, _ro in TOOLS}
 
 
 def _visible_tools(tools):
     from . import license as LIC
     if not LIC.COMMERCIAL_BUILD:
-        return tools
+        return [t for t in tools if t[0] not in _PAGED_NAMES]
     from .mcp_policy import CATALOG
     return [t for t in tools if t[0] in CATALOG]
 
@@ -1650,12 +1704,17 @@ def handle(msg, db_factory=_db, srv=None):
     try:
         if method == "initialize":
             from . import __version__
+            requested = params.get("protocolVersion")
+            negotiated = requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOLS else PROTOCOL
             return {"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": params.get("protocolVersion") or PROTOCOL,
+                "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": srv.name, "title": srv.title, "version": __version__},
                 "instructions": ("Коммерческий MCP: только разрешённое пользователем чтение. "
-                                 "Изменения, произвольные API-вызовы и заполнение форм недоступны."
+                                 "Изменения, произвольные API-вызовы и заполнение форм недоступны. "
+                                 "Для полного чтения используйте list_cases_page и case_records_page; "
+                                 "для материалов при отдельном разрешении — case_documents_page и read_case_document_page. Для выбранного PDF при явном запросе — read_case_document_bytes_page. "
+                                 "Следуйте next_cursor/next_offset, учитывайте status."
                                  if _commercial() else srv.instructions)}}
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
@@ -1666,7 +1725,7 @@ def handle(msg, db_factory=_db, srv=None):
         if method == "tools/call":
             name = params.get("name")
             fn = srv.handlers.get(name) if isinstance(name,str) else None
-            if fn is None:
+            if fn is None or (name in _PAGED_NAMES and not _commercial()):
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message":
                         "неизвестный инструмент" if _commercial() else f"неизвестный инструмент {name}"}}
             try:
@@ -1690,8 +1749,15 @@ def handle(msg, db_factory=_db, srv=None):
                             from . import mcp_policy as policy
                             if not policy.allowed(db,name,args):
                                 return _denied(mid,"Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.")
+                            guarded_case_read = name in (policy.METADATA | policy.DOCUMENTS)
+                            generation = policy.grant_generation(db) if guarded_case_read else None
+                            if guarded_case_read and not generation:
+                                return _denied(mid,"Доступ MCP не разрешён. Проверьте разрешение чтения.")
                             with policy.readonly(db):
                                 result=fn(db,args)
+                                if guarded_case_read and (not policy.allowed(db,name,args) or not LIC.background_allowed(db)
+                                        or policy.grant_generation(db) != generation):
+                                    return _denied(mid,"Доступ MCP не разрешён. Проверьте лицензию и разрешение чтения.")
                         else:
                             result = fn(db, args or {})
                 except LIC.LicenseDenied:
@@ -1701,6 +1767,9 @@ def handle(msg, db_factory=_db, srv=None):
                 text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
                                                                "isError": False}}
+            except Pages._ExtractionUnavailable as ex:
+                return _denied(mid,"Безопасное извлечение текста недоступно для этого формата или размера. "
+                                   "Для выбранного документа используйте case_documents_page и read_case_document_bytes_page.")
             except Exception as ex:  # noqa — ошибка инструмента сообщается модели, сервер продолжает работу
                 if _commercial():
                     _log("MCP: ошибка разрешённого инструмента.")

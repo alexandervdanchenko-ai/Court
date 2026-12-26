@@ -652,6 +652,13 @@ class SettingsTab(QWidget):
             mcp_save=QPushButton("Применить разрешения MCP")
             mcp_save.clicked.connect(self._apply_mcp_policy)
             f11.addRow("",mcp_save)
+            ai_connections = QPushButton("ИИ-подключения…")
+            ai_connections.setObjectName("aiConnectionsButton")
+            ai_connections.setToolTip("Настройки локальных ИИ-клиентов. Разрешение MCP общее; "
+                                      "отзыв: выберите «Запрещено» и примените разрешения.")
+            ai_connections.setAccessibleDescription(ai_connections.toolTip())
+            ai_connections.clicked.connect(self._open_ai_connections)
+            f11.addRow("", ai_connections)
         else:
             f11.addRow("", QLabel("Программа подключается к Claude Desktop как набор инструментов (MCP): в чате Claude видит "
                                   "реестр дел, движение, сроки, судебные акты, обращения ГАС «Правосудие» и документы "
@@ -1754,6 +1761,16 @@ class SettingsTab(QWidget):
                                 "• «Какие заседания у меня на этой неделе?»\n"
                                 "• «Подготовь ходатайство об ознакомлении по делу 2-7201/2026 и сохрани в папку дела»\n"
                                 "• «Составь обращение в Люберецкий суд о выдаче решения и заполни форму в ГАС «Правосудие»».")
+
+    def _open_ai_connections(self):
+        from .product_scope import commercial
+        if not commercial():
+            return
+        from .ui_ai_connections import AIConnectionsDialog
+        from .mcp_launcher_preview import installed_commercial_launcher
+        launcher = installed_commercial_launcher()
+        AIConnectionsDialog(str(launcher) if launcher is not None else None,
+                            launcher_verified=launcher is not None, parent=self).exec()
 
     def _apply_mcp_policy(self):
         from . import mcp_policy as MP
