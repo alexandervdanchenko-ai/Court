@@ -49,10 +49,10 @@ class PersonalRelay:
         return self.accounts.db
 
     def _paid_until(self, firm_id):
-        firm=self.accounts.st.firm(firm_id)
-        paid=self.accounts.st._parse(firm["paid_until"]) if firm else None
-        if not (firm and firm["status"]=="active" and paid
-                and not self.accounts.st.payment_review_pending(firm_id)):
+        entitlement=self.accounts.st.personal_entitlement(firm_id,
+            datetime.fromtimestamp(self.accounts.now(),timezone.utc).replace(tzinfo=None))
+        paid=entitlement["effective_until"]
+        if not entitlement["active"] or not paid:
             return 0
         return int(paid.replace(tzinfo=timezone.utc).timestamp())
 

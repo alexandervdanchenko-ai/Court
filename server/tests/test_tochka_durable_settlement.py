@@ -67,6 +67,24 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(self.lab.st.firm(self.firm)["paid_until"],self.prior)
         self.assertEqual(self.lab.c.execute("SELECT COUNT(*) FROM payments").fetchone()[0],1)
 
+    def test_first_verified_early_payment_replaces_trial_once(self):
+        moment=datetime.fromtimestamp(self.now,timezone.utc).replace(tzinfo=None)
+        trial=moment+timedelta(days=7)
+        self.lab.c.execute("UPDATE firms SET paid_until=? WHERE id=?",
+                           (trial.strftime("%Y-%m-%d %H:%M:%S"),self.other_firm));self.lab.c.commit()
+        self.assertEqual(self.lab.st.personal_entitlement(self.other_firm,moment)["subscription_kind"],"trial")
+        oid,op=self.stage(self.other)
+        p=self.proof(oid,op,payment="synthetic-first-paid-trial",approval="synthetic-first-approval-trial")
+        self.assertEqual(self.lab.reconcile(self.other,oid),"awaiting-fiscal")
+        self.assertEqual(self.lab.st.firm(self.other_firm)["paid_until"],trial.strftime("%Y-%m-%d %H:%M:%S"))
+        self.receipt(p,receipt="synthetic-first-receipt-trial")
+        self.assertEqual(self.lab.reconcile(self.other,oid),"credited")
+        paid=self.lab.st.personal_entitlement(self.other_firm,moment)
+        self.assertEqual((paid["subscription_kind"],paid["trial_status"]),("paid","replaced"))
+        self.assertEqual(paid["effective_until"],moment+timedelta(days=30))
+        self.assertEqual(self.lab.reconcile(self.other,oid),"already-credited")
+        self.assertEqual(self.lab.c.execute("SELECT COUNT(*) FROM payments WHERE firm_id=?",(self.other_firm,)).fetchone()[0],1)
+
     def test_quote_accept_crashes_and_restart(self):
         q=self.lab.quote(self.token); self.restart()
         with self.assertRaises(RuntimeError):self.lab.accept(self.token,q,confirmed=True,fault="before-accept-commit")

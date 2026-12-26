@@ -361,12 +361,12 @@ class Accounts:
                 return {"state": "replaced", "release_required": row["released_at"] is None
                         and row["lease_until"] > now}
             firm = self.st.firm(row["firm_id"])
-            paid = self.st._parse(firm["paid_until"]) if firm else None
+            entitlement = self.st.personal_entitlement(row["firm_id"], datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
+            paid = entitlement["effective_until"]
             paid_end = int(paid.replace(tzinfo=timezone.utc).timestamp()) if paid else 0
-            if (not firm or firm["status"] != "active" or paid_end <= now
-                    or self.st.payment_review_pending(firm["id"])):
+            if not entitlement["active"]:
                 self.db.commit()
-                return {"state": "subscription_inactive", "paid_until": firm["paid_until"] if firm else None}
+                return {"state": "subscription_inactive", "paid_until": paid.strftime("%Y-%m-%d %H:%M:%S") if paid else None}
             blocker = self.db.execute(
                 "SELECT MAX(p.lease_until) FROM desktop_permits p JOIN account_sessions s ON s.token_hash=p.token_hash "
                 "WHERE s.account_id=? AND p.token_hash!=? AND p.released_at IS NULL AND p.lease_until>?",
@@ -382,7 +382,7 @@ class Accounts:
             self.db.execute("UPDATE desktop_permits SET lease_until=MAX(lease_until,?) WHERE token_hash=?", (until, digest))
             payload = {"format": "courtmon-license/1", "account_kind": "personal",
                        "firm": "Личная подписка", "install_id": install_id,
-                       "session_tag": digest, "paid_until": firm["paid_until"], "status": "active",
+                       "session_tag": digest, "paid_until": paid.strftime("%Y-%m-%d %H:%M:%S"), "status": "active",
                        "issued_at": self._iso_time(now), "lease_until": self._iso_time(until),
                        "lock_mode": "hard", "tariff": {"blocks": [], "seats": 1, "period_days": PERIOD_DAYS},
                        "nonce": secrets.token_hex(8)}
@@ -451,13 +451,18 @@ class Accounts:
 
     def profile(self, account):
         firm = self.st.firm(account["firm_id"])
-        paid = self.st._parse(firm["paid_until"])
+        entitlement = self.st.personal_entitlement(firm["id"], datetime.fromtimestamp(self.now(), timezone.utc).replace(tzinfo=None))
+        paid = entitlement["effective_until"]
+        trial = entitlement["trial_until"]
         review = self.st.payment_review_pending(firm["id"])
-        active = not review and firm["status"] == "active" and paid is not None and paid > datetime.fromtimestamp(
-            self.now(), timezone.utc).replace(tzinfo=None)
+        active = entitlement["active"]
         tariff = json.loads(firm["tariff"])
         legacy_consent = self.st.legacy_personal_renew_consent(firm)
-        result = {"email": account["email"], "trial_until": datetime.fromtimestamp(account["trial_until"], timezone.utc).isoformat(),
+        result = {"email": account["email"], "trial_until": trial.replace(tzinfo=timezone.utc).isoformat() if trial else None,
+                "trial_status": entitlement["trial_status"],
+                "trial_active": entitlement["trial_status"] == "active",
+                "trial_payment_allowed": entitlement["trial_payment_allowed"],
+                "subscription_kind": entitlement["subscription_kind"],
                 "paid_until": paid.replace(tzinfo=timezone.utc).isoformat() if paid else None,
                 "active": active, "payment_review": review, "price_rub": str(tariff.get("price", PRICE_RUB)),
                 "period_days": tariff.get("period_days", PERIOD_DAYS), "unlimited_cases": True,
@@ -626,6 +631,7 @@ def register_accounts(app, storage, mailer=None, clock=None):
                 and "Authorization" not in request.headers
                 and browser_token()==authenticated_token())
             result["synthetic_checkout_available"]=(result["synthetic_local_preview_available"]
+                and result.get("trial_payment_allowed") is True
                 and result.get("tariff_preview",{}).get("state")=="synthetic-preview")
         return jsonify(result)
 

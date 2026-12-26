@@ -161,6 +161,7 @@ class TochkaSettlementLab:
     def quote(self, token):
         a = self._owner(token)
         now = self.ac.now()
+        self.st.require_trial_payment_available(a["firm_id"], datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
         version = current_effective_version(self.st.conn, _iso(now))
         if version is None:
             raise ValueError("Published fixture tariff required")
@@ -188,6 +189,7 @@ class TochkaSettlementLab:
         if now >= q.expires_at:
             raise ValueError("Expired fixture quote")
         with self._tx() as c:
+            self.st.require_trial_payment_available(q.firm_id, datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
             # Resolve the current tariff in the write transaction, not from
             # browser data or stale signup price.
             v = current_effective_version(c, _iso(now))

@@ -100,7 +100,7 @@ def register_personal_checkout(app, service, payment_details):
                 if not details["payment_available"]:
                     return fail("Оплата временно недоступна.", 503)
                 order = st.create_payment_order(order_id, firm["id"], shop_id, details["price"],
-                                                details["period_days"], save_method=save_method, personal_limit=True,
+                                                details["period_days"], save_method=save_method, personal_limit=True, now=moment,
                                                 browser_single_pending="Authorization" not in request.headers)
             # Ограничиваем и повторный запрос к провайдеру с тем же заказом.
             if not service._reserve("checkout:account:" + str(owner["id"]), 12):
@@ -113,6 +113,11 @@ def register_personal_checkout(app, service, payment_details):
                 "description": "CourtMonitor: личная подписка",
                 "metadata": {"firm_id": str(order["firm_id"]), "order_id": order_id},
             }
+            current = account()
+            if current is None or current["id"] != owner["id"] or current["firm_id"] != owner["firm_id"]:
+                return fail("Требуется вход.", 401)
+            if not st.personal_entitlement(owner["firm_id"], datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None))["trial_payment_allowed"]:
+                return fail("Регистрационный срок бесплатного периода не подтверждён.", 409)
             payment = app.config["YOOKASSA_CREATE"](payload, shop_id, secret, order_id)
             order = st.apply_order_payment(order_id, shop_id, payment)
             if order["credited_until"]:
