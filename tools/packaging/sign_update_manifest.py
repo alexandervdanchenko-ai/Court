@@ -39,7 +39,7 @@ def _asset(path, url, signature):
 
 
 def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
-                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False):
+                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False, key_password=None):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
     key_path = Path(private_key)
@@ -60,7 +60,7 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
         raise ValueError("Срок действия манифеста: 1–168 часов.")
     if os.name == "posix" and key_path.stat().st_mode & 0o077:
         raise ValueError("Закрытый ключ должен быть доступен только владельцу.")
-    key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    key = serialization.load_pem_private_key(key_path.read_bytes(), password=key_password)
     lic = serialization.load_pem_public_key(Path(license_public_key).read_bytes())
     if not isinstance(key, Ed25519PrivateKey) or not isinstance(lic, Ed25519PublicKey):
         raise ValueError("Нужны ключи Ed25519.")
@@ -102,10 +102,19 @@ def main():
     parser.add_argument("--build", required=True, type=int)
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--notes", default="")
+    parser.add_argument("--prompt-passphrase", action="store_true",
+                        help="Use the encrypted owner key from the protected local signer directory; hidden console input only.")
     args = parser.parse_args()
     try:
-        result = sign_manifest(**vars(args))
-    except (OSError, ValueError, TypeError):
+        options = vars(args)
+        prompt = options.pop("prompt_passphrase")
+        if prompt:
+            from tools.packaging.owner_update_signing import owner_private_path, hidden_passphrase
+            if Path(args.private_key).absolute() != owner_private_path():
+                raise ValueError("Encrypted owner signer requires the fixed protected private-key path.")
+            options["key_password"] = hidden_passphrase()
+        result = sign_manifest(**options)
+    except (OSError, ValueError, TypeError, RuntimeError, EOFError, KeyboardInterrupt):
         parser.error("Не удалось подписать манифест: проверьте отдельный ключ, права, URL и входные файлы.")
     print("Подписанный манифест сохранён:", result)
 
