@@ -376,7 +376,7 @@ def add_many(db, items, defaults, progress=lambda i, n, text: None, stop=lambda:
 
 
 def summary(results):
-    added = sum(1 for r in results if r[1] == "добавлено" or r[1].startswith("добавлено,"))
+    added = sum(1 for r in results if r[1] == "добавлено" or r[1].startswith(("добавлено,", "добавлено;", "добавлено (")))
     dup = sum(1 for r in results if r[1].startswith(("уже есть", "повтор")))
     err = len(results) - added - dup
     return f"Добавлено: {added}; уже были в реестре или повторялись: {dup}; не добавлено: {err}."
