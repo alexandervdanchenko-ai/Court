@@ -318,10 +318,12 @@ class TaskPane:
     """Панель действий слева: группы со ссылками-действиями и блок «Подробно».
     В оформлении XP — «панель задач» проводника; в фирменном — тёмная боковая панель со значками."""
 
-    def __init__(self, width=None):
+    def __init__(self, width=None, *, compact=False):
         from . import theme
+        self.compact = compact
         self.seal = theme.is_branded()
         width = width or (262 if self.seal else 215)
+        self.width = width
         from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
         self.frame = QFrame(); self.frame.setObjectName("taskpane"); self.frame.setFixedWidth(width)
         inner = QWidget()
@@ -353,6 +355,20 @@ class TaskPane:
             if self.seal and ic and ic[0]:
                 from . import icons
                 b.setIcon(icons.icon(ic[0])); b.setIconSize(QSize(16, 16))
+            if self.compact:
+                # The fixed-width pane must not silently clip long action labels.
+                # Reserve room for scroll bar, cell margins, icon and padding.
+                max_text = self.width - 92
+                lines = []
+                for word in text.split():
+                    line = (lines[-1] + " " + word) if lines else word
+                    if lines and b.fontMetrics().horizontalAdvance(line) <= max_text:
+                        lines[-1] = line
+                    else:
+                        lines.append(word)
+                b.setText("\n".join(lines))
+                b.setAccessibleName(text)
+                b.setToolTip(text)
             b.setFlat(True); b.clicked.connect(slot)
             bl.addWidget(b)
 
