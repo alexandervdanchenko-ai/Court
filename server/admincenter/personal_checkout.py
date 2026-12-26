@@ -41,9 +41,13 @@ def register_personal_checkout(app, service, payment_details):
 
     @app.post("/api/account/checkout")
     def personal_checkout():
-        owner = account()
+        raw = authenticated_token()
+        owner = service.session(raw)
         if not owner:
             return fail("Требуется вход.", 401)
+        def still_authorized():
+            current=service.session(raw)
+            return bool(current and current["id"]==owner["id"] and current["firm_id"]==owner["firm_id"])
         if not new_payment_creation_allowed():
             return fail("Оплата временно недоступна.", 503)
         request.max_content_length = 4096
@@ -101,7 +105,8 @@ def register_personal_checkout(app, service, payment_details):
                     return fail("Оплата временно недоступна.", 503)
                 order = st.create_payment_order(order_id, firm["id"], shop_id, details["price"],
                                                 details["period_days"], save_method=save_method, personal_limit=True, now=moment,
-                                                browser_single_pending="Authorization" not in request.headers)
+                                                browser_single_pending="Authorization" not in request.headers,
+                                                authorize=still_authorized)
             # Ограничиваем и повторный запрос к провайдеру с тем же заказом.
             if not service._reserve("checkout:account:" + str(owner["id"]), 12):
                 return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
@@ -113,8 +118,7 @@ def register_personal_checkout(app, service, payment_details):
                 "description": "CourtMonitor: личная подписка",
                 "metadata": {"firm_id": str(order["firm_id"]), "order_id": order_id},
             }
-            current = account()
-            if current is None or current["id"] != owner["id"] or current["firm_id"] != owner["firm_id"]:
+            if not still_authorized():
                 return fail("Требуется вход.", 401)
             if not st.personal_entitlement(owner["firm_id"], datetime.fromtimestamp(service.now(), timezone.utc).replace(tzinfo=None))["trial_payment_allowed"]:
                 return fail("Регистрационный срок бесплатного периода не подтверждён.", 409)
@@ -126,6 +130,8 @@ def register_personal_checkout(app, service, payment_details):
             target = confirmation.get("confirmation_url") if isinstance(confirmation, dict) else None
             if _https_url(target).hostname not in ("yookassa.ru", "yoomoney.ru"):
                 raise ValueError("Untrusted checkout host")
+        except PermissionError:
+            return fail("Требуется вход.", 401)
         except CheckoutPending:
             return fail("Сначала завершите прежний платёж. Обновите кабинет.", 409)
         except CheckoutRateLimit:
