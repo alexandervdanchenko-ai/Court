@@ -1,0 +1,33 @@
+# Public synthetic typed observation decision matrix; TSV is not wire encoding.
+# scenario	decision	status	observed	last	clock	variation
+waiting	accept	waiting	120	110	120	normal
+confirm	accept	confirmation_required	120	110	120	normal
+running_after_deadline	accept	running	520	499	520	normal
+complete_after_deadline	accept	complete	530	520	530	normal
+expired_boundary	accept	expired	500	499	500	normal
+revoked	accept	revoked	120	110	120	normal
+failed	accept	failed	120	110	120	normal
+declined	accept	declined	120	110	120	normal
+rate_limited	accept	rate_limited	120	110	120	normal
+duplicate	reject	waiting	120	120	120	normal
+stale_order	reject	running	119	120	120	normal
+freshness_boundary	accept	running	120	110	180	normal
+stale_first	reject	running	120	-1	181	normal
+future	reject	waiting	121	110	120	normal
+before_request	reject	waiting	99	-1	100	normal
+upper_state	reject	WAITING	120	110	120	normal
+unknown_status	reject	launch_other	120	110	120	normal
+account	reject	complete	120	110	120	account
+phone	reject	complete	120	110	120	phone
+pc	reject	complete	120	110	120	pc
+pair	reject	complete	120	110	120	pair
+generation	reject	complete	120	110	120	generation
+upper_account	reject	complete	120	110	120	upper_account
+noncanonical_id	reject	complete	120	110	120	noncanonical_id
+wrong_id	reject	complete	120	110	120	wrong_id
+current_generation	reject	complete	120	110	120	current_generation
+revoked_authority	reject	complete	120	110	120	revoked_authority
+unverified	reject	complete	120	110	120	unverified
+authority_expired	reject	complete	1000	999	1000	normal
+waiting_at_deadline	reject	waiting	500	499	500	normal
+early_expired	reject	expired	499	498	499	normal
