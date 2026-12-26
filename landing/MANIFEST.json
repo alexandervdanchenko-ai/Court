@@ -1,5 +1,5 @@
 {
-  "status": "private source-only approved light plum palette candidate; HTML and media unchanged; no publication",
+  "status": "private source-only approved light plum palette and genuine Windows synthetic demo screenshots; HTML and Android media unchanged; no publication",
   "web_root": "web",
   "files": {
     "assets/courtmonitor.png": {
@@ -18,14 +18,14 @@
       "git_blob": "1a0f77723aa9ed4e16690caeeac9a77d10a41e4f"
     },
     "assets/courtmonitor-win-registry.png": {
-      "bytes": 141833,
-      "sha256": "b4836c40e3e34b73c2878701f97166be9d79c3a949b5764baed1327d417740c3",
-      "git_blob": "fe04480c738c53edf204786969ed07be71b10f6b"
+      "bytes": 117890,
+      "sha256": "083ae7863e515b7d509406fef06d50678e3e2f7e85e5cc0c26801e1a53be9513",
+      "git_blob": "fb17a28e5c2146a927fe6cbc615b026cf3369133"
     },
     "assets/courtmonitor-win-calendar.png": {
-      "bytes": 96680,
-      "sha256": "c49181a547b71692a27c2c4f6fbf66d2be1b891b301e832bb473dde026c7fff3",
-      "git_blob": "9927d7d027053a0bb51e67eac7dd1b08caa83013"
+      "bytes": 69255,
+      "sha256": "359ce5b76d89e4af83cb0b72dcbd2e0be6525b897e945cbaea3f478ac034370c",
+      "git_blob": "7391f1607976b295210b55c559fef49d0072b47e"
     },
     "assets/courtmonitor-android-registry.png": {
       "bytes": 140720,
