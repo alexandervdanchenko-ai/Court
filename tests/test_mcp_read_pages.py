@@ -351,3 +351,77 @@ def test_archive_budget_and_text_limit_artificial_low_limits(fixture,monkeypatch
     assert read("b.docx")["status"]=="incomplete"
     monkeypatch.setattr(R,"MAX_EXTRACTED_CHARS",3)
     assert read("a.txt")["status"]=="incomplete"
+
+
+def test_pdf_bytes_page_explicit_selected_file_and_eof(fixture,monkeypatch):
+    import base64,hashlib
+    from pypdf import PdfWriter
+    db,folder,_=fixture;cases(db,2,folder)
+    p=folder/"fixture.pdf"
+    writer=PdfWriter();writer.add_blank_page(width=100,height=100)
+    with p.open("wb") as stream:writer.write(stream)
+    (folder/"passwords.txt").write_text("protected fixture",encoding="utf-8")
+    (folder.parent/"unrelated.pdf").write_bytes(p.read_bytes())
+    docs=page(db,"case_documents_page",{"case_id":1})["documents"]
+    assert [d["name"] for d in docs]==["fixture.pdf"]
+    ref=docs[0]["document_id"]
+    args={"case_id":1,"document_id":ref}
+    tool="read_case_document_bytes_page"
+    monkeypatch.setattr(R,"MAX_BINARY_CHUNK",61)
+    original=p.read_bytes()
+    chunks=[];offset=0
+    for _ in range(100):
+        r=page(db,tool,{**args,"offset":offset,"max_bytes":61})
+        assert r["status"]=="ok" and r["mime_type"]=="application/pdf"
+        assert r["total_bytes"]==len(original) and r["offset"]==offset
+        b=base64.b64decode(r["data_base64"],validate=True)
+        assert len(b)==r["byte_count"]<=61 and hashlib.sha256(b).hexdigest()==r["chunk_sha256"]
+        chunks.append(b)
+        if r["eof"]:
+            assert r["next_offset"] is None
+            break
+        assert r["next_offset"]==offset+len(b)
+        offset=r["next_offset"]
+    else:pytest.fail("Fixture pagination did not end")
+    assert b"".join(chunks)==original
+    assert page(db,tool,{**args,"offset":len(original)})["eof"] is True
+    assert page(db,tool,{**args,"offset":len(original)+1})["status"]=="invalid_offset"
+    assert call(db,tool,{**args,"offset":-1})[0] is None
+    assert call(db,tool,{**args,"max_bytes":62})[0] is None
+    assert call(db,tool,{**args,"path":str(p)})[0] is None
+    assert page(db,tool,{**args,"case_id":2})["status"]=="document_unavailable"
+    assert page(db,"read_case_document_page",args)["status"]=="unsupported"
+    names={x["name"]:x for x in M.COURT.tools_list()}
+    assert names[tool]["annotations"]["readOnlyHint"] is True and names[tool]["inputSchema"]["additionalProperties"] is False
+
+def test_binary_revoke_change_and_descriptor_identity(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    p=folder/"fixture.txt";p.write_text("original fixture",encoding="utf-8")
+    other=folder.parent/"other.txt";other.write_text("unrelated fixture",encoding="utf-8")
+    tool="read_case_document_bytes_page"
+    def args():
+        return {"case_id":1,"document_id":page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]}
+    a=args()
+    P.set_policy(db,"metadata",False);assert call(db,tool,a)[0] is None
+    P.set_policy(db,"documents",False);assert page(db,tool,a)["status"]=="document_unavailable"
+    a=args()
+    real_open=os.open
+    with monkeypatch.context() as mp:
+        def other_open(path,flags,*a,**kw):
+            return real_open(other if Path(path)==p else path,flags,*a,**kw)
+        mp.setattr(R.os,"open",other_open)
+        raw=page(db,tool,a);assert raw["status"]=="document_unavailable" and "data_base64" not in raw
+    p.write_text("additional normal fixture data",encoding="utf-8")
+    assert page(db,tool,a)["status"]=="document_unavailable"
+    a=args();monkeypatch.setattr(LIC,"background_allowed",lambda _:False)
+    assert call(db,tool,a)[0] is None
+    monkeypatch.setattr(LIC,"background_allowed",lambda _:True)
+    p.unlink();assert page(db,tool,a)["status"]=="document_unavailable"
+
+def test_binary_post_result_permission_recheck(fixture,monkeypatch):
+    db,folder,_=fixture;cases(db,1,folder)
+    (folder/"fixture.txt").write_text("normal fixture",encoding="utf-8")
+    ref=page(db,"case_documents_page",{"case_id":1})["documents"][0]["document_id"]
+    verdict=iter((True,False));monkeypatch.setattr(P,"allowed",lambda *_:next(verdict))
+    out,raw=call(db,"read_case_document_bytes_page",{"case_id":1,"document_id":ref})
+    assert out is None and "data_base64" not in repr(raw)

@@ -5,6 +5,7 @@ continuations. Cursors/handles are process-local, short-lived, and bound to the
 current account session, profile, operation, and (where relevant) case roots.
 """
 from collections import OrderedDict
+import base64
 import hashlib
 import io
 import json
@@ -23,6 +24,7 @@ from . import mcp_policy as POLICY
 MAX_PAGE = 100
 MAX_RESPONSE_BYTES = 512 * 1024
 MAX_TEXT_CHARS = 30000
+MAX_BINARY_CHUNK = 64 * 1024
 MAX_PLAIN_BYTES = 512 * 1024
 MAX_DOCX_ARCHIVE_BYTES = 2 * 1024 * 1024
 MAX_DOCX_XML_BYTES = 256 * 1024
@@ -547,3 +549,73 @@ def t_read_case_document_page(db,args):
     end = min(offset+limit,len(body))
     return {"status":"ok","document_id":handle,"name":p.name,"offset":offset,"total_chars":len(body),
             "next_offset":end if end<len(body) else None,"text":body[offset:end],"text_sha256":digest}
+
+
+_BINARY_MIME = {
+    ".pdf":"application/pdf",".docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".txt":"text/plain",".md":"text/markdown",".rtf":"application/rtf",".html":"text/html",".htm":"text/html",
+}
+
+
+def _checked_chunk(p, ident, offset, limit):
+    from . import mcp_server as M
+    if M._local_path(p) is None or _identity(p) != ident:
+        raise ValueError("Document unavailable")
+    flags=os.O_RDONLY | getattr(os,"O_BINARY",0) | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_NONBLOCK",0)
+    fd=os.open(p,flags)
+    try:
+        stream=os.fdopen(fd,"rb")
+    except Exception:
+        os.close(fd)
+        raise
+    with stream:
+        if (_stat_identity(os.fstat(stream.fileno())) != ident
+                or M._local_path(p) is None or _identity(p) != ident):
+            raise ValueError("Document changed")
+        stream.seek(offset)
+        expected=min(limit,ident[2]-offset)
+        raw=stream.read(expected)
+        if (len(raw)!=expected or _stat_identity(os.fstat(stream.fileno()))!=ident
+                or M._local_path(p) is None or _identity(p)!=ident):
+            raise ValueError("Document changed")
+    return raw
+
+
+def t_read_case_document_bytes_page(db,args):
+    """One explicitly selected local case document's bounded raw bytes."""
+    _args(args,("case_id","document_id","offset","max_bytes"))
+    cid,case=_case(db,args)
+    unavailable={"status":"document_unavailable","note":"Документ недоступен или изменился; повторите перечень материалов."}
+    if case is None:
+        return unavailable
+    roots=_roots(db,case)
+    scope=_doc_scope(db,cid,roots,"document")
+    handle=args.get("document_id")
+    stored=_DOCUMENTS.get(handle,scope)
+    if stored is None:
+        return unavailable
+    (p,ident),_ = stored
+    offset=_int(args,"offset",0,0,40*1024*1024)
+    limit=_int(args,"max_bytes",MAX_BINARY_CHUNK,1,MAX_BINARY_CHUNK)
+    mime=_BINARY_MIME.get(p.suffix.lower())
+    if mime is None:
+        return {"status":"unsupported","next_offset":None}
+    from . import mcp_server as M
+    try:
+        safe=M._require_case_document(db,{"case_id":cid,"path":str(p)})
+        if _identity(safe)!=ident:
+            return unavailable
+        if offset>ident[2]:
+            return {"status":"invalid_offset","next_offset":None}
+        raw=_checked_chunk(safe,ident,offset,limit)
+        if _identity(safe)!=ident or M._local_path(safe) is None or _DOCUMENTS.get(handle,scope) is None:
+            return unavailable
+    except Exception:
+        return unavailable
+    end=offset+len(raw)
+    return {"status":"ok","document_id":handle,"name":p.name,"mime_type":mime,
+            "encoding":"base64","offset":offset,"byte_count":len(raw),"total_bytes":ident[2],
+            "next_offset":end if end<ident[2] else None,"eof":end==ident[2],
+            "data_base64":base64.b64encode(raw).decode("ascii"),
+            "chunk_sha256":hashlib.sha256(raw).hexdigest(),
+            "note":"Блок байтов выбранного документа; сборка и открытие зависят от клиента MCP."}

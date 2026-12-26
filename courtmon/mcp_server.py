@@ -1597,6 +1597,14 @@ _PAGED_TOOLS = [
      _page_schema({"case_id":_PAGE_CASE,"document_id":{"type":"string"},"offset":{"type":"integer","minimum":0},
                    "max_chars":{"type":"integer","minimum":1,"maximum":Pages.MAX_TEXT_CHARS}},
                   ("case_id","document_id")),Pages.t_read_case_document_page,True),
+    ("read_case_document_bytes_page","Байты одного выбранного документа по временному document_id, включая PDF. "
+     "Только по явному запросу на этот документ; не выгружайте документы автоматически. "
+     "Возвращает ограниченные Base64-блоки без разбора файла; клиенту нужна поддержка сборки. "
+     "Продолжайте next_offset до null, при изменении файла начните заново.",
+     _page_schema({"case_id":_PAGE_CASE,"document_id":{"type":"string"},
+                   "offset":{"type":"integer","minimum":0,"maximum":40*1024*1024},
+                   "max_bytes":{"type":"integer","minimum":1,"maximum":Pages.MAX_BINARY_CHUNK}},
+                  ("case_id","document_id")),Pages.t_read_case_document_bytes_page,True),
 ]
 _PAGED_NAMES = frozenset(t[0] for t in _PAGED_TOOLS)
 TOOLS += _PAGED_TOOLS
@@ -1688,7 +1696,7 @@ def handle(msg, db_factory=_db, srv=None):
                 "instructions": ("Коммерческий MCP: только разрешённое пользователем чтение. "
                                  "Изменения, произвольные API-вызовы и заполнение форм недоступны. "
                                  "Для полного чтения используйте list_cases_page и case_records_page; "
-                                 "для материалов при отдельном разрешении — case_documents_page и read_case_document_page. "
+                                 "для материалов при отдельном разрешении — case_documents_page и read_case_document_page. Для выбранного PDF при явном запросе — read_case_document_bytes_page. "
                                  "Следуйте next_cursor/next_offset, учитывайте status."
                                  if _commercial() else srv.instructions)}}
         if method == "ping":
