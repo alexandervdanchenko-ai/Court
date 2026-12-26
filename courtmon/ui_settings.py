@@ -5,13 +5,14 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHeaderView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea, QTabWidget, QGridLayout,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea, QTabWidget, QGridLayout, QSizePolicy,
 )
 
 from . import __version__
 from . import blocks as BLK
 from .paths import app_dir, cases_root
 from .service import autostart_enabled, set_autostart, setting
+from .settings_layout import help_label
 
 # подвкладки окна настроек: ключ -> заголовок
 SETTINGS_PAGES = [
@@ -31,6 +32,10 @@ class SettingsTab(QWidget):
         super().__init__(parent)
         self.db, self.svc = db, service
         self.subtabs = QTabWidget()
+        self.subtabs.setUsesScrollButtons(True)
+        self.subtabs.setElideMode(Qt.ElideRight)
+        self.subtabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.subtabs.setMinimumSize(0, 0)
         self._pages = {}
         self._page_widgets = {}
         from . import license as LIC
@@ -41,7 +46,8 @@ class SettingsTab(QWidget):
             self._page_widgets[key] = sc
             if key == "license" and LIC.COMMERCIAL_BUILD:
                 title = "Личный кабинет CourtMonitor"
-            self.subtabs.addTab(sc, title)
+            idx = self.subtabs.addTab(sc, title)
+            self.subtabs.setTabToolTip(idx, title)
         lay = self._pages["cases"]        # «неразобранные» группы попадают сюда
 
         # --- Telegram ---
@@ -73,7 +79,7 @@ class SettingsTab(QWidget):
         b5 = QPushButton("Код доступа доверителя…"); b5.clicked.connect(self.client_invite)
         ph.addWidget(b3); ph.addWidget(b4); ph.addWidget(b5); ph.addStretch()
         f.addRow("Доступ:", ph)
-        f.addRow("", QLabel("Владелец привязывается один раз: получите код, откройте бота в Telegram и отправьте /start КОД.\n"
+        f.addRow("", help_label("Подключайте только нужных пользователей. Доверитель видит только свои дела.", "Владелец привязывается один раз: получите код, откройте бота в Telegram и отправьте /start КОД.\n"
                             "Коллеги подключаются по одноразовым кодам (действуют 48 часов). В группе владелец отправляет /allowgroup.\n"
                             "Доверитель по своему коду видит только дела, где он указан доверителем (сведения с сайтов судов)."))
         self.client_notify = QCheckBox("Уведомлять доверителей об изменениях по их делам")
@@ -117,7 +123,7 @@ class SettingsTab(QWidget):
                                     "и добавлять найденное в цепочку")
         self.auto_chain.setChecked(setting(db, "auto_chain") == "1")
         f2.addRow("Инстанции:", self.auto_chain)
-        f2.addRow("", QLabel("Уведомления об изменениях отправляются в Telegram сразу после каждой проверки.\n"
+        f2.addRow("", help_label("Проверки и сводки выполняются, пока программа запущена.", "Уведомления об изменениях отправляются в Telegram сразу после каждой проверки.\n"
                              "Программа должна быть запущена (достаточно значка в трее у часов). "
                              "Если компьютер был выключен, пропущенная проверка и сводка выполняются после запуска."))
         lay.addWidget(g2)
@@ -201,7 +207,7 @@ class SettingsTab(QWidget):
         bd = QPushButton("Обзор…"); bd.clicked.connect(self.browse_cases_dir)
         dh = QHBoxLayout(); dh.addWidget(self.cases_dir); dh.addWidget(bd)
         f5.addRow("Папка для дел:", dh)
-        f5.addRow("", QLabel("Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
+        f5.addRow("", help_label("Акты сохраняются в выбранную папку; OneDrive отправляет их в облако.", "Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
                              "сохраняться туда и синхронизироваться с облаком. Для отдельного дела можно указать "
                              "собственную папку в его карточке («Папка дела»)."))
         from . import folders as _FD
@@ -214,7 +220,7 @@ class SettingsTab(QWidget):
         br = QPushButton("Добавить…"); br.clicked.connect(self.browse_case_root)
         rh = QHBoxLayout(); rh.addWidget(self.case_roots, 1); rh.addWidget(br, 0, Qt.AlignTop)
         f5.addRow("Корни папок дел:", rh)
-        f5.addRow("", QLabel("Папки, в которых лежат папки дел (материалы). В них программа ищет папки для дел без папки и "
+        f5.addRow("", help_label("Корни используются для поиска и привязки папок дел.", "Папки, в которых лежат папки дел (материалы). В них программа ищет папки для дел без папки и "
                              "перенесённые папки, а Claude может привязывать папки к делам (окно программы — без ограничений)."))
         self.acts_inbox = QCheckBox("Сохранять скачанные судебные акты во «_ВХОДЯЩИЕ» привязанной папки дела")
         self.acts_inbox.setChecked((db.get_setting("acts_to_inbox", "1") or "1") == "1")
@@ -280,14 +286,14 @@ class SettingsTab(QWidget):
         dpb = QPushButton("Обзор…"); dpb.clicked.connect(self.browse_diploma)
         dph = QHBoxLayout(); dph.addWidget(self.diploma); dph.addWidget(dpb)
         f9.addRow("Диплом:", dph)
-        f9.addRow("", QLabel("Диплом прикладывается к апелляционным и кассационным жалобам и к документам по делам, "
+        f9.addRow("", help_label("Вход в отдельном Chrome; одноразовый код вводите сами.", "Диплом прикладывается к апелляционным и кассационным жалобам и к документам по делам, "
                              "рассматриваемым по КАС РФ (подача процессуальных документов будет добавлена позднее). "
                              "Вход выполняется в отдельном окне Chrome с постоянным профилем программы (основной профиль Chrome "
                              "для управления программой недоступен с версии Chrome 136). При входе по паролю программа "
                              "сама вводит логин и пароль; одноразовый код вводите вы. Если указать секретный ключ "
                              "приложения-аутентификатора (строка из букв и цифр, которую Госуслуги показывают при "
                              "подключении аутентификатора рядом с QR-кодом), код программа введёт сама. "
-                             "Логин, пароль и ключ хранятся в базе программы в открытом виде."))
+                             "Логин хранится в локальной базе; пароль и ключ аутентификатора защищены средствами Windows DPAPI."))
         self._pages["portals"].addWidget(g9)
 
         # --- телефонный справочник судов ---
@@ -473,9 +479,10 @@ class SettingsTab(QWidget):
                       "/ics. Если ссылка попала к посторонним — нажмите «Новая ссылка».\n" + CAL.IPHONE_HOWTO)
         hint.setWordWrap(True)
         if LIC.COMMERCIAL_BUILD:
-            hint.setText("Календарь хранится в вашем GitHub Gist. Любой, кому попадёт ссылка, сможет его читать. "
-                         "По умолчанию публикуются только заседания, без доверителей, заметок, сроков и сторон. "
-                         "При утечке отзовите прежнюю ссылку.\n" + CAL.IPHONE_HOWTO)
+            hint.setText("Любой, у кого есть ссылка GitHub Gist, может читать календарь. "
+                         "По умолчанию — только заседания, без доверителей, заметок, сроков и сторон.")
+            hint.setToolTip("При утечке отзовите прежнюю ссылку.\n" + CAL.IPHONE_HOWTO)
+            hint.setAccessibleDescription(hint.toolTip())
             self.feed_on.setText("Публиковать заседания по незакрытой ссылке-подписке")
         f9.addRow("", hint)
         self._pages["sync"].addWidget(g9)
@@ -490,7 +497,7 @@ class SettingsTab(QWidget):
         self.cal_pass.setPlaceholderText("пароль приложения вида xxxx-xxxx-xxxx-xxxx")
         self.cal_name = QLineEdit(db.get_setting("caldav_calendar", "") or "Судебные дела")
         f8.addRow("Apple ID:", self.cal_user); f8.addRow("Пароль приложения:", self.cal_pass); f8.addRow("Календарь:", self.cal_name)
-        f8.addRow("", QLabel("Пароль приложения создаётся на appleid.apple.com → «Вход и безопасность» → «Пароли приложений» "
+        f8.addRow("", help_label("Нужен пароль приложения, не пароль Apple ID. События передаются в iCloud.", "Пароль приложения создаётся на appleid.apple.com → «Вход и безопасность» → «Пароли приложений» "
                              "(обычный пароль Apple ID календарь не принимает). Программа ведёт отдельный календарь с указанным "
                              "названием: заседания — с напоминаниями за сутки и за 2 часа, сроки — событиями на весь день "
                              "с напоминаниями за 3 дня и накануне."))
@@ -513,7 +520,7 @@ class SettingsTab(QWidget):
                             "ежедневного чтения ГАС и личного кабинета mos-gorsud.ru, закрывается после чтения")
         self.eco.toggled.connect(lambda on: self.db.set_setting("economy_mode", "1" if on else "0"))
         fl_.addRow("", self.eco)
-        eco_note = QLabel("Синхронизация с другими компьютерами — раз в 2 минуты (вместо 30 секунд), календарь по ссылке — "
+        eco_note = help_label("Экономный режим снижает нагрузку и ограничивает параллельные проверки.", "Синхронизация с другими компьютерами — раз в 2 минуты (вместо 30 секунд), календарь по ссылке — "
                           "раз в 15 минут, проверка дел — не более 3 сайтов судов одновременно, окно браузера программы "
                           "после ежедневного чтения ГАС и личного кабинета закрывается. Снимок для телефона и календарь "
                           "пересобираются, только если данные изменились (всегда).")
@@ -544,7 +551,7 @@ class SettingsTab(QWidget):
         b_home.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir()))))
         hh = QHBoxLayout(); hh.addWidget(self.home_label, 1); hh.addWidget(b_move); hh.addWidget(b_home)
         fh.addRow("Папка:", hh)
-        note = QLabel("База дел, журналы, резервные копии, сохранённые акты. Папка внутри OneDrive выгружается в облако "
+        note = help_label("Рабочая папка содержит локальные данные. OneDrive синхронизирует их в облако.", "База дел, журналы, резервные копии, сохранённые акты. Папка внутри OneDrive выгружается в облако "
                       "при каждом изменении базы — её лучше держать вне OneDrive (например, на диске D). Совместная "
                       "работа компьютеров идёт через отдельную общую папку и от этого не зависит.")
         note.setWordWrap(True); note.setObjectName("dialogDescription"); fh.addRow("", note)
@@ -562,7 +569,7 @@ class SettingsTab(QWidget):
         bdb = QPushButton("Обзор…"); bdb.clicked.connect(self.browse_backup_dir)
         bdh = QHBoxLayout(); bdh.addWidget(self.backup_dir); bdh.addWidget(bdb)
         f7.addRow("Папка для копий:", bdh)
-        f7.addRow("", QLabel(f"Копия делается автоматически раз в сутки (при запуске программы и далее ежедневно); "
+        f7.addRow("", help_label("Автоматическая ежедневная копия. Папка OneDrive передаёт копии в облако.", f"Копия делается автоматически раз в сутки (при запуске программы и далее ежедневно); "
                              f"хранятся {backup.KEEP} последних копий. Для защиты от поломки диска укажите папку "
                              "в OneDrive — копии будут уходить в облако."))
         kb = QHBoxLayout()
@@ -595,7 +602,7 @@ class SettingsTab(QWidget):
         self.ai_web_btn = QPushButton("Открыть DeepSeek в окне браузера и войти"); self.ai_web_btn.clicked.connect(self.ai_web_open)
         ah = QHBoxLayout(); ah.addWidget(at); ah.addWidget(self.ai_web_btn); ah.addStretch()
         f6.addRow("", ah)
-        self.ai_web_note = QLabel("DeepSeek через браузер: программа пишет запросы в чат chat.deepseek.com во вкладке своего "
+        self.ai_web_note = help_label("DeepSeek через браузер передаёт материалы дела, включая персональные данные, за пределы РФ (ст. 12 152-ФЗ).", "DeepSeek через браузер: программа пишет запросы в чат chat.deepseek.com во вкладке своего "
                                   "окна браузера и читает ответы — ключ API не нужен. Один раз войдите в DeepSeek в этом окне "
                                   "(вход сохраняется). Работает медленнее, чем через API; одновременно — один запрос; "
                                   "объём материалов в одном сообщении ограничен (около 90 000 знаков). Материалы дела, "
@@ -606,7 +613,7 @@ class SettingsTab(QWidget):
         f6.addRow("", self.ai_web_note)
         f6.addRow("", QLabel("При облачном сервисе материалы дела (включая персональные данные) передаются этому сервису; "
                              "при локальной модели (Ollama, LM Studio) — остаются на компьютере."))
-        f6.addRow("", QLabel("Claude: ключ API создаётся на console.anthropic.com (API Keys); оплата API — отдельно от "
+        f6.addRow("", help_label("Ключ API Claude создаётся отдельно; API оплачивается отдельно.", "Claude: ключ API создаётся на console.anthropic.com (API Keys); оплата API — отдельно от "
                              "подписки Claude Pro/Max, по объёму запросов. Модели: claude-sonnet-5 (по умолчанию), "
                              "claude-opus-5-5 (сложный анализ), claude-haiku-4-5-20251001 (быстро и дёшево). Из России "
                              "сервис может быть недоступен без прокси — укажите его в поле «Прокси»."))
@@ -672,12 +679,12 @@ class SettingsTab(QWidget):
         b_kp = QPushButton("Проверить КонсультантПлюс на флешке"); b_kp.clicked.connect(self.kplus_test)
         kb3.addWidget(b_kp); kb3.addStretch()
         fk.addRow("", kb3)
-        fk.addRow("", QLabel("КонсультантПлюс на флешке работает без интернета: программа сама вводит запрос в окно "
+        fk.addRow("", help_label("КонсультантПлюс на флешке работает локально. Не используйте клавиатуру при открытии документа.", "КонсультантПлюс на флешке работает без интернета: программа сама вводит запрос в окно "
                              "КонсультантПлюс и копирует результаты (буфер обмена затем восстанавливается). При открытии "
                              "документа окно КонсультантПлюс на несколько секунд выходит на передний план — в это время "
                              "не пользуйтесь клавиатурой. Если КонсультантПлюс спросит, какую версию открыть, выберите "
                              "«Перейти в локальную версию»."))
-        fk.addRow("", QLabel("Поиск в СПС КонсультантПлюс из программы (окно «Поиск в КонсультантПлюс», Ctrl+Shift+L), "
+        fk.addRow("", help_label("Для API нужны логин, пароль и файлы .proto; запросы уходят в КонсультантПлюс.", "Поиск в СПС КонсультантПлюс из программы (окно «Поиск в КонсультантПлюс», Ctrl+Shift+L), "
                              "из Telegram-бота (/kp) и для Claude (инструмент consultant_search). Нужны логин и пароль "
                              "API и файлы описания API (consult_ext_service.proto и common.proto) — их присылает "
                              "КонсультантПлюс. Пароль хранится в зашифрованном виде; запросы уходят только на сервер "
@@ -767,10 +774,12 @@ class SettingsTab(QWidget):
 
         # кнопка сохранения — вне подвкладок, всегда видна
         save = QPushButton("Сохранить настройки"); save.clicked.connect(self.save)
+        save.setObjectName("settingsSaveButton")
+        save.setAccessibleName("Сохранить настройки")
         save.setDefault(True)            # главное действие вкладки — оформлено как главная кнопка
         bottom = QHBoxLayout(); bottom.setContentsMargins(8, 4, 8, 4); bottom.addWidget(save); bottom.addStretch()
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.subtabs); outer.addLayout(bottom)
+        outer.addWidget(self.subtabs, 1); outer.addLayout(bottom)
         self.refresh_users()
         for key, page in self._page_widgets.items():
             if key != "license":
@@ -787,14 +796,14 @@ class SettingsTab(QWidget):
             cb.setToolTip(note)
             self.block_checks[name] = cb
             v.addWidget(cb)
-            hint = QLabel(note); hint.setWordWrap(True); hint.setObjectName("dialogDescription")
-            v.addWidget(hint)
+            # Full descriptions are available on hover and via assistive technology.
+            cb.setAccessibleDescription(note)
         self._pages["blocks"].addWidget(g)
 
     def _build_notify_page(self):
         from .bot_views import NOTIFY_KINDS, NOTIFY_MODES, notify_pref
         g = QGroupBox("Уведомления Telegram по типам изменений"); v = QVBoxLayout(g)
-        v.addWidget(QLabel("Для каждого типа изменения: слать ли в Telegram и когда - сразу или только в утренней сводке. "
+        v.addWidget(help_label("Выберите типы сообщений и время отправки. Служебные сообщения по умолчанию выключены.", "Для каждого типа изменения: слать ли в Telegram и когда - сразу или только в утренней сводке. "
                            "Служебные сообщения (сбой проверки, восстановление, ошибка) по умолчанию выключены."))
         grid = QGridLayout(); grid.setContentsMargins(0, 0, 0, 0)
         grid.addWidget(QLabel("<b>Тип изменения</b>"), 0, 0)

@@ -15,6 +15,16 @@ SHORT_FIELDS = (
 )
 
 
+def help_label(summary, details):
+    """Short visible guidance; full context remains in tooltip/accessibility."""
+    label = QLabel(summary)
+    label.setWordWrap(True)
+    label.setToolTip(details)
+    label.setAccessibleDescription(details)
+    label.setObjectName("dialogDescription")
+    return label
+
+
 class CompactChoiceDelegate(QStyledItemDelegate):
     """Qt menu-mode combos may ignore stylesheet item height; enforce a logical hit row."""
 
@@ -142,8 +152,8 @@ class ResponsiveGroups(QWidget):
 
 def compact_page_groups(layout):
     """Group consecutive existing QGroupBox widgets; preserve their order and other content."""
-    layout.setContentsMargins(16, 12, 16, 12)
-    layout.setSpacing(12)
+    layout.setContentsMargins(12, 8, 12, 8)
+    layout.setSpacing(8)
     i = 0
     while i < layout.count():
         end = i
@@ -178,9 +188,11 @@ def compact_settings_page(root):
     for combo in root.findChildren(QComboBox):
         # The full option remains in the popup and in its tooltip.
         policy = combo.sizePolicy()
-        policy.setHorizontalPolicy(QSizePolicy.Ignored)
+        # Ignored policy can allocate a grid cell below the actual minimum
+        # and then the widget expands beyond its parent (notification table).
+        policy.setHorizontalPolicy(QSizePolicy.Preferred)
         combo.setSizePolicy(policy)
-        combo.setMinimumWidth(max(combo.minimumWidth(), 120))
+        combo.setMinimumWidth(max(combo.minimumWidth(), 96))
     # wrap_rows supports box-layout parents but not form rows. Move only the
     # existing simple field widgets, leaving labels, signals and values intact.
     for form in root.findChildren(QFormLayout):
@@ -224,4 +236,5 @@ def compact_settings_page(root):
             lines.append(line)
         checkbox.setText("\n".join(lines))
         checkbox.setAccessibleName(text)
+        checkbox.setMinimumHeight(max(checkbox.minimumHeight(), checkbox.minimumSizeHint().height()))
     wrap_rows(root, min_width=300)
