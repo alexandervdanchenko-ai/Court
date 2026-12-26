@@ -490,26 +490,35 @@ class DocDialog(QDialog):
                 self.last.setText(parts[0]); self.first.setText(parts[1]); self.middle.setText(" ".join(parts[2:]))
             elif case["client"]:
                 self.atype.setCurrentText("Юридическое лицо")
-        fio = QHBoxLayout()
+        from .ui_gas import _compact_form_combo, _compact_check, _scroll_dialog_body
+        for combo in (self.court, self.process, self.atype, self.dtype):
+            _compact_form_combo(combo)
+        fio = QVBoxLayout()
         for w, ph in ((self.last, "Фамилия"), (self.first, "Имя"), (self.middle, "Отчество")):
             w.setPlaceholderText(ph); fio.addWidget(w)
         f = QFormLayout()
+        f.setRowWrapPolicy(QFormLayout.WrapAllRows)
         f.addRow("Суд:", self.court); f.addRow("Производство:", self.process); f.addRow("", self.rep)
         f.addRow("Полномочия:", self.auth); f.addRow("Диплом:", self.diploma)
         f.addRow("Заявитель:", self.atype); f.addRow("", _wrap(fio))
         f.addRow("Тип документа:", self.dtype); f.addRow("Документ:", self.main); f.addRow("Приложения:", self.att)
-        f.addRow("Квитанция:", self.receipt); f.addRow("", self.free)
+        f.addRow("Квитанция:", self.receipt)
+        _compact_check(f, self.free, "Освобождение от госпошлины")
         self.result = QLabel(""); self.result.setWordWrap(True)
         self.s1 = QPushButton("Шаг 1: суд, представитель, заявитель"); self.s1.clicked.connect(self.step1)
         self.s2 = QPushButton("Шаг «Электронный документ»: документ и файлы"); self.s2.clicked.connect(self.step2)
         close = QPushButton("Закрыть"); close.clicked.connect(self.reject)
-        bl = QHBoxLayout(); bl.addStretch(); bl.addWidget(self.s1); bl.addWidget(self.s2); bl.addWidget(close)
+        for button, label in ((self.s1, "Шаг 1: заявитель"), (self.s2, "Шаг 2: документ и файлы")):
+            button.setToolTip(button.text()); button.setAccessibleName(button.text()); button.setText(label)
+        from .ui_common import FlowLayout
+        bl = FlowLayout(); bl.addWidget(self.s1); bl.addWidget(self.s2); bl.addWidget(close)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Форма «Подать документ» заполняется в два приёма. Шаг 1 — суд, производство, представитель, "
+        intro = QLabel("Форма «Подать документ» заполняется в два приёма. Шаг 1 — суд, производство, представитель, "
                              "документ о полномочиях, тип и ФИО заявителя; остальные сведения о заявителе (дата и место "
                              "рождения, документ, телефон, адреса) дополните в окне браузера и нажмите «Продолжить». "
-                             "Затем — «Шаг «Электронный документ»»: тип документа и файлы. Отправляете вы сами."))
-        lay.addLayout(f); lay.addWidget(self.result); lay.addLayout(bl)
+                             "Затем — «Шаг «Электронный документ»»: тип документа и файлы. Отправляете вы сами.")
+        intro.setWordWrap(True)
+        lay.addWidget(_scroll_dialog_body(f, intro, f, self.result), 1); lay.addLayout(bl)
         self.resize(820, 760)
 
     def _types(self, process):

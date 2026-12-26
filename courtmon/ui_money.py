@@ -113,6 +113,16 @@ class MoneyItemDialog(QDialog):
         for cb in (self.status, self.kind, self.mode):
             cb.currentIndexChanged.connect(self.preview)
         self.mode.currentIndexChanged.connect(self._mode_rows)
+        for combo in (self.status, self.kind, self.mode, self.unit):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.i236.setAccessibleName(self.i236.text())
+        self.i236.setToolTip(self.i236.text())
+        self.i236.setText("Компенсация по ст. 236 ТК РФ")
+        self.form.setContentsMargins(6, 6, 6, 6)
+        self.form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         self._mode_rows()
         self.resize(720, 760)
         self.preview()
@@ -486,10 +496,26 @@ class MoneyPanel(QWidget):
         b_calc = QPushButton("Калькуляторы…"); b_calc.clicked.connect(self.calculators)
         b_calc.setToolTip("Отдельное окно: компенсация по ст. 236 ТК РФ (разовая сумма, ежемесячно, дважды в месяц) и "
                           "рабочие дни по производственному календарю; данные выбранной строки подставляются (Ctrl+L)")
-        bl = QHBoxLayout()
-        for b in (b_add, b_edit, b_del, b_award, b_got, b_ref, b_calc):
-            bl.addWidget(b)
-        bl.addStretch()
+        from .ui_common import FlowLayout
+        from PySide6.QtWidgets import QSizePolicy
+        class _ActionRow(QWidget):
+            def __init__(self, controls):
+                super().__init__()
+                self.flow = FlowLayout(self, spacing=6)
+                for control in controls:
+                    self.flow.addWidget(control)
+                self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+            def resizeEvent(self, event):
+                super().resizeEvent(event)
+                height = self.flow.heightForWidth(event.size().width())
+                if height != self.minimumHeight():
+                    self.setFixedHeight(height)
+
+        for button, text in ((b_award, "Взыскано"), (b_got, "Получено…")):
+            button.setAccessibleName(button.text())
+            button.setText(text)
+        actions = _ActionRow((b_add, b_edit, b_del, b_award, b_got, b_ref, b_calc))
         note = QLabel("Средний заработок за вынужденный прогул и задолженность, растущая каждый день, считаются по "
                       "сегодняшний день, если не указан конец периода. Ставки Банка России и производственный календарь "
                       "встроены в программу и обновляются автоматически.")
@@ -497,7 +523,7 @@ class MoneyPanel(QWidget):
         # таблица сумм, расшифровка и калькуляторы — с перетаскиваемыми границами; размеры запоминаются
         from PySide6.QtWidgets import QScrollArea, QSplitter
         top = QWidget(); tl = QVBoxLayout(top); tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(self.table, 1); tl.addLayout(bl)
+        tl.addWidget(self.table, 1); tl.addWidget(actions)
         self.detail.setMaximumHeight(16777215)
         bottom = QWidget(); btl = QVBoxLayout(bottom); btl.setContentsMargins(0, 0, 0, 0)
         btl.addWidget(self.detail, 1); btl.addWidget(note)
@@ -516,12 +542,17 @@ class MoneyPanel(QWidget):
         r_edit = QPushButton("Изменить…"); r_edit.clicked.connect(self.edit_receipt)
         r_del = QPushButton("Удалить"); r_del.setProperty("class", "danger"); r_del.clicked.connect(self.delete_receipt)
         self.rec_total = QLabel("")
-        rbl = QHBoxLayout()
-        for b in (r_add, r_edit, r_del):
-            rbl.addWidget(b)
-        rbl.addWidget(self.rec_total, 1)
-        recw = QGroupBox("Получено (поступило доверителю — общей суммой, без разбивки по видам)")
-        rl = QVBoxLayout(recw); rl.addWidget(self.rec, 1); rl.addLayout(rbl)
+        r_add.setAccessibleName(r_add.text())
+        r_add.setToolTip(r_add.text())
+        r_add.setText("Добавить…")
+        receipt_actions = _ActionRow((r_add, r_edit, r_del))
+        recw = QGroupBox("Получено")
+        recw.setToolTip("Поступления доверителю общей суммой, без разбивки по видам")
+        self.rec_total.setWordWrap(True)
+        rl = QVBoxLayout(recw)
+        rl.addWidget(self.rec, 1)
+        rl.addWidget(receipt_actions)
+        rl.addWidget(self.rec_total)
         self.split = QSplitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
         for w in (top, recw, bottom):
@@ -553,7 +584,11 @@ class MoneyPanel(QWidget):
             outer.setSizes([90, 600])
         outer.splitterMoved.connect(lambda *_: db.set_setting("money_split_head", ",".join(map(str, outer.sizes()))))
         lay = QVBoxLayout(self)
-        lay.addWidget(outer)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(outer)
+        lay.addWidget(scroll)
         self.reload()
 
     def calculators(self):

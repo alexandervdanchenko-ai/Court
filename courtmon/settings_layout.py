@@ -1,7 +1,7 @@
 """Compact, responsive settings layout. No values or application signals are changed."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QGridLayout, QGroupBox, QLineEdit, QSizePolicy,
+    QCheckBox, QComboBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
     QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -132,7 +132,7 @@ class ResponsiveGroups(QWidget):
 
     def minimumSizeHint(self):
         # Avoid locking the scroll area at the previous two-column minimum.
-        width = max((group.minimumSizeHint().width() for group in self.groups), default=0)
+        width = max((group.minimumSizeHint().width() for group in self.groups if not group.isHidden()), default=0)
         return QSize(width, self.grid.minimumSize().height())
 
     def resizeEvent(self, event):
@@ -162,3 +162,66 @@ def compact_page_groups(layout):
             i += 1
         else:
             i += 1
+
+
+def compact_settings_page(root):
+    """Preserve existing controls, allowing explanatory text and rows to reflow."""
+    from .ui_common import FlowLayout, wrap_rows
+    for label in root.findChildren(QLabel):
+        pixmap = label.pixmap()
+        if label.wordWrap() and (pixmap is None or pixmap.isNull()):
+            policy = label.sizePolicy()
+            policy.setHorizontalPolicy(QSizePolicy.Ignored)
+            label.setSizePolicy(policy)
+            label.setMinimumWidth(0)
+            label.updateGeometry()
+    for combo in root.findChildren(QComboBox):
+        # The full option remains in the popup and in its tooltip.
+        policy = combo.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Ignored)
+        combo.setSizePolicy(policy)
+        combo.setMinimumWidth(max(combo.minimumWidth(), 120))
+    # wrap_rows supports box-layout parents but not form rows. Move only the
+    # existing simple field widgets, leaving labels, signals and values intact.
+    for form in root.findChildren(QFormLayout):
+        for i in range(form.rowCount()):
+            item = form.itemAt(i, QFormLayout.FieldRole) or form.itemAt(i, QFormLayout.SpanningRole)
+            row = item.layout() if item is not None else None
+            if not isinstance(row, QHBoxLayout) or row.minimumSize().width() < 300:
+                continue
+            widgets = [row.itemAt(j).widget() for j in range(row.count())
+                       if row.itemAt(j).spacerItem() is None]
+            if not widgets or any(widget is None for widget in widgets):
+                continue
+            visible = form.isRowVisible(i)
+            taken = form.takeRow(i)
+            caption = taken.labelItem.widget() if taken.labelItem is not None else None
+            while row.count():
+                row.takeAt(0)
+            holder = QWidget()
+            flow = FlowLayout(holder, spacing=6)
+            for widget in widgets:
+                flow.addWidget(widget)
+            if caption is None:
+                form.insertRow(i, holder)
+            else:
+                form.insertRow(i, caption, holder)
+            form.setRowVisible(holder, visible)
+            row.deleteLater()
+    for checkbox in root.findChildren(QCheckBox):
+        text = checkbox.text()
+        if checkbox.minimumSizeHint().width() <= 260 or "\n" in text:
+            continue
+        line, lines = "", []
+        for word in text.split():
+            candidate = (line + " " + word).strip()
+            if line and checkbox.fontMetrics().horizontalAdvance(candidate) > 250:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        if line:
+            lines.append(line)
+        checkbox.setText("\n".join(lines))
+        checkbox.setAccessibleName(text)
+    wrap_rows(root, min_width=300)
