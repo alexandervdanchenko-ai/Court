@@ -45,13 +45,36 @@ class FoldersDialog(QDialog):
         from PySide6.QtWidgets import QCheckBox
         self.only_active = QCheckBox("только действующие дела"); self.only_active.setChecked(True)
         self.only_active.toggled.connect(lambda *_: self.reload())
-        bl0 = QHBoxLayout(); bl0.addWidget(self.only_active); bl0.addStretch(); bl0.addWidget(b_moved); bl0.addWidget(b_inbox)
-        bl = QHBoxLayout()
-        for b in (b_pick, b_open, b_all, b_none):
-            bl.addWidget(b)
-        bl.addStretch(); bl.addWidget(self.b_save); bl.addWidget(b_close)
+        from PySide6.QtWidgets import QGridLayout, QScrollArea, QWidget
+        for button, text in ((b_all, "Отметить все"), (b_none, "Снять всё"),
+                             (b_moved, "Перенесённые"), (b_inbox, "Входящие дел"),
+                             (self.b_save, "Привязать")):
+            button.setAccessibleName(button.text())
+            if not button.toolTip():
+                button.setToolTip(button.text())
+            button.setText(text)
+        body = QWidget()
+        content = QVBoxLayout(body)
+        content.setContentsMargins(2, 4, 2, 4)
+        content.addWidget(head)
+        content.addWidget(self.only_active)
+        tools = QGridLayout()
+        for i, button in enumerate((b_moved, b_inbox, b_pick, b_open, b_all, b_none)):
+            tools.addWidget(button, i // 2, i % 2)
+        content.addLayout(tools)
+        self.table.setMinimumHeight(100)
+        content.addWidget(self.table, 1)
+        self.state.setWordWrap(True)
+        content.addWidget(self.state)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        footer = QHBoxLayout()
+        footer.addStretch(); footer.addWidget(self.b_save); footer.addWidget(b_close)
         lay = QVBoxLayout(self)
-        lay.addWidget(head); lay.addLayout(bl0); lay.addWidget(self.table, 1); lay.addWidget(self.state); lay.addLayout(bl)
+        lay.addWidget(scroll, 1)
+        lay.addLayout(footer)
         self.resize(1250, 700)
         self.rows = []
         self.reload()
