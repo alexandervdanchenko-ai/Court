@@ -97,7 +97,12 @@ if(!csrf){
     get("selected-email").textContent=data.email+" · № "+data.id;
     get("license").replaceChildren();
     field("Учётная запись",data.status==="active"?"Открыта":data.status==="blocked"?"Заблокирована":"Не подтверждена");
-    field("Оплачено до",time(data.paid_until));field("Пробный срок",time(data.trial_until));
+    const entitlementKind={trial:"Бесплатный период",paid:"Платный доступ",inactive:"Нет действующего доступа",unavailable:"Доступ не подтверждён"};
+    const trialState={active:"Действует",replaced:"Заменён платным доступом",expired:"Истёк",unavailable:"Не подтверждён"};
+    const entitlement=data.entitlement||{};
+    field("Доступ",entitlementKind[entitlement.subscription_kind]||"Не подтверждён");
+    field("Действует до",entitlement.active===true?time(entitlement.effective_until):"Нет действующего доступа");
+    field("Пробный срок",time(data.trial_until)+" · "+(trialState[entitlement.trial_status]||"Не подтверждён"));
     field("Автопродление",data.auto_renew?"Включено":"Выключено");
     field("Сверка возврата",data.payment_review?"Требуется":"Нет");
     get("owner-tools").hidden=role!=="owner";
@@ -111,7 +116,8 @@ if(!csrf){
         :p.revoked_at?"Сессия отозвана":outstanding?"Разрешение выдано":"Разрешение не действует";
       return label+(p.lease_until?" · до "+time(p.lease_until):"");
     });
-    displayList("payments",data.orders,p=>time(p.created_at)+" · "+p.amount+" ₽ · "+(p.credited_until?"Зачислен":p.provider_status||"Ожидает")+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
+    const orderState={credited:"Зачисление в журнале",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
+    displayList("payments",data.orders,p=>time(p.created_at)+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+" · Кассовый чек не подтверждён"+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
     const reports=get("reports");reports.replaceChildren();
     if(!data.reports.length){const p=document.createElement("p");p.textContent="Нет обращений.";reports.append(p);}
     for(const r of data.reports){
@@ -134,12 +140,12 @@ if(!csrf){
     if(before){params.set("before_at",before.before_at);params.set("before_seq",String(before.before_seq));}
     const data=await api("payments?"+params.toString());
     const list=get("recent-payments");list.replaceChildren();
-    if(!data.payments.length)row(list,"Платежей пока нет.");
+    if(!data.payments.length)row(list,"Нет записей в исторической ленте ЮKassa.");
     for(const payment of data.payments){
       const li=document.createElement("li"),title=document.createElement("strong"),status=document.createElement("p"),lease=document.createElement("p");
       title.textContent=time(payment.event_at)+" · "+payment.email+" · "+payment.amount+" ₽";
       const paidState={credited:"Зачислен",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
-      status.textContent=(paidState[payment.payment_state]||"Неизвестный статус")
+      status.textContent="ЮKassa · "+(paidState[payment.payment_state]||"Неизвестный статус")+" · Кассовый чек не подтверждён"
         +" · "+(payment.mode==="renew"?"Автопродление":"Ручная оплата")
         +(payment.credited_at?" · Запись в платёжном журнале "+time(payment.credited_at):"")
         +(payment.credited_until?" · По этому платежу до "+time(payment.credited_until):"")
