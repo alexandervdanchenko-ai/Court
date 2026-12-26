@@ -86,6 +86,7 @@ def lab(monkeypatch):
     monkeypatch.setattr(paths, "db_path", lambda: ":memory:")
     monkeypatch.setattr(db, "Database", lambda path: SimpleNamespace(conn=sqlite3.connect(path)))
     monkeypatch.setattr(UI.LIC, "COMMERCIAL_BUILD", True)
+    monkeypatch.setattr(UI.LIC, "_load_state", lambda database: {"blob": "synthetic-permit"})
     monkeypatch.setattr(UI.LIC, "paid_operation", paid)
     monkeypatch.setattr(UI.LIC, "background_allowed", lambda database: database is state.db)
     monkeypatch.setattr(UI.maintenance, "pending", lambda database: state.pending)
@@ -114,7 +115,8 @@ def test_binding_async_and_checked_on_gui(lab):
     drain(lab.app)
     assert ticks == ["alive", "bound"]
     assert lab.writes == [(4, dict(number=NUMBER, url=URL))]
-    assert lab.gates == [(False, lab.calls[0][1]), (True, lab.gui)]
+    # Outer job, actual card request, completion, then GUI binding.
+    assert lab.gates == [(False, lab.calls[0][1])] * 3 + [(True, lab.gui)]
     assert lab.calls[0][1] != lab.gui
 
 
@@ -274,7 +276,8 @@ def test_real_paid_marker_survives_cancel_until_worker_finishes(lab, monkeypatch
         lab.parent.findChild(UI._KadRead).reject()
         lab.app.processEvents()
         assert ui_jobs.busy()
-        assert conn.execute("SELECT COUNT(*) FROM personal_active_ops").fetchone() == (1,)
+        # Both outer drain and the already admitted card request must remain registered.
+        assert conn.execute("SELECT COUNT(*) FROM personal_active_ops").fetchone() == (2,)
         lab.stop.set()
         drain(lab.app)
         assert conn.execute("SELECT COUNT(*) FROM personal_active_ops").fetchone() == (0,)

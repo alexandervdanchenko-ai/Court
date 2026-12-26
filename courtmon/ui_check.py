@@ -25,6 +25,24 @@ def _kad_allowed(db):
         return False
 
 
+def _kad_permit_identity(db):
+    """Fingerprint the exact admitted signed lease without retaining credentials."""
+    if not LIC.COMMERCIAL_BUILD:
+        return None
+    try:
+        from hashlib import sha256
+        blob = LIC._load_state(db).get("blob")
+        if isinstance(blob, str) and blob:
+            return sha256(blob.encode("utf-8")).digest()
+    except Exception:
+        pass
+    return None
+
+
+def _kad_same_permit(db, identity):
+    return not LIC.COMMERCIAL_BUILD or (identity is not None and _kad_permit_identity(db) == identity)
+
+
 # ---------- капча ----------
 class CaptchaDialog(QDialog):
     def __init__(self, png: bytes, court_name: str, parent=None):
@@ -143,20 +161,26 @@ def _start_kad_read(parent, db, case, callback):
     if (not _kad_allowed(db) or _kad_read_pending(parent)
             or any(d.isVisible() for d in parent.findChildren(_KadRead))):
         return
+    permit = _kad_permit_identity(db)
+    if not _kad_same_permit(db, permit):
+        return
     port = port_of(db)
     snapshot = {k: case[k] for k in ("number", "url")}
-    dialog = _KadRead(parent, callback)
+
+    def deliver(result, error):
+        # A queued completion cannot cross a lease replacement, even if the
+        # new lease is already valid by the time the GUI consumes this result.
+        if not _kad_allowed(db) or not _kad_same_permit(db, permit):
+            callback(None, "Разрешение изменилось. Повторите запрос.")
+        else:
+            callback(result, error)
+
+    dialog = _KadRead(parent, deliver)
     cancel = dialog.cancel
     relay = _KadResult(parent)
     parent._kad_read_inflight = relay
     relay.ready.connect(dialog._deliver, Qt.QueuedConnection)
     relay.ready.connect(relay._release_owner, Qt.QueuedConnection)
-
-    def search(ticket):
-        result = KN.run_owned_search(replace(ticket, cancel=cancel))
-        if cancel.is_set():
-            return KN.KS.CaseSearchResult("cancelled")
-        return result
 
     def emit(result=None, error="Поиск в КАД сейчас недоступен."):
         relay.ready.emit(result, error)
@@ -165,11 +189,54 @@ def _start_kad_read(parent, db, case, callback):
         if cancel.is_set():
             emit()
             return
+        boundary_db = None
         try:
+            if LIC.COMMERCIAL_BUILD:
+                # The outer UI job owns a paid operation for drain tracking, but
+                # each new outbound request must re-admit on a worker-local DB.
+                from .db import Database
+                from .paths import db_path
+                boundary_db = Database(db_path())
+
+            def admitted(call):
+                if cancel.is_set():
+                    raise kad.KadError(KN.search_message("cancelled"))
+                if boundary_db is None:
+                    return call()
+                with LIC.paid_operation(boundary_db):
+                    if cancel.is_set():
+                        raise kad.KadError(KN.search_message("cancelled"))
+                    if not _kad_same_permit(boundary_db, permit):
+                        raise LIC.LicenseDenied("Разрешение изменилось. Повторите запрос.")
+                    return call()
+
+            # A shortened numeric query may resolve to an exact four-digit
+            # year. KN.read_case still validates the controller's unique match
+            # before invoking fetch; retain that complete number for strict fetch.
+            expected = KN.KS.parse_query(snapshot["number"])
+
+            def search(ticket):
+                nonlocal expected
+                result = admitted(lambda: KN.run_owned_search(replace(ticket, cancel=cancel)))
+                if cancel.is_set():
+                    return KN.KS.CaseSearchResult("cancelled")
+                if isinstance(result, KN.KS.CaseSearchResult) and len(result.matches) == 1:
+                    expected = KN.KS.parse_query(result.matches[0].number)
+                return result
+
+            def fetch(session, url, port):
+                if expected is None or not expected.full_year:
+                    raise kad.KadError(KN.search_message("unconfirmed"))
+                return admitted(lambda: kad.fetch_card(session, url, port,
+                                                        expected_number=expected.number, strict_identity=True))
+
             session = sudrf.Session()
             session.browser_port = port
             try:
-                result = KN.read_case(session, snapshot, port, search=search)
+                result = KN.read_case(session, snapshot, port, search=search, fetch=fetch)
+                # If an in-flight read finished after expiry, never revive its
+                # result by a later renewal before queued GUI delivery.
+                result = admitted(lambda: result)
             finally:
                 session.s.close()
         except kad.KadError as ex:
@@ -178,6 +245,9 @@ def _start_kad_read(parent, db, case, callback):
             emit(None, "Не удалось прочитать карточку КАД.")
         else:
             emit(result, "")
+        finally:
+            if boundary_db is not None:
+                boundary_db.conn.close()
 
     try:
         dialog.open()
@@ -188,22 +258,25 @@ def _start_kad_read(parent, db, case, callback):
 
 
 def _find_kad_card(parent, db, case_id, case, on_bound):
+    permit = _kad_permit_identity(db)
     def done(result, error):
         if not _kad_allowed(db):
             return
         if result is None:
             QMessageBox.warning(parent, "КАД", error)
-        elif _bind_kad_card(parent, db, case_id, case, result[0]) and on_bound:
+        elif _bind_kad_card(parent, db, case_id, case, result[0], permit) and on_bound:
             on_bound()
     _start_kad_read(parent, db, case, done)
     return False  # only a synchronous binding returns True
 
 
-def _bind_kad_card(parent, db, case_id, case, match):
+def _bind_kad_card(parent, db, case_id, case, match, permit=None):
     def unchanged():
         current = db.case(case_id)
         return current is not None and all(current[k] == case[k] for k in ("number", "url", "court_id", "category"))
 
+    if not _kad_allowed(db) or not _kad_same_permit(db, permit):
+        return False
     if not unchanged():
         QMessageBox.information(parent, "КАД", "Реквизиты дела изменились. Повторите поиск.")
         return False
@@ -216,7 +289,7 @@ def _bind_kad_card(parent, db, case_id, case, match):
         return False
     try:
         with LIC.paid_operation(db):
-            if not _kad_allowed(db):
+            if not _kad_allowed(db) or not _kad_same_permit(db, permit):
                 return False
             db.update_case_fields(case_id, number=match.number, url=match.url)
     except LIC.LicenseDenied:
