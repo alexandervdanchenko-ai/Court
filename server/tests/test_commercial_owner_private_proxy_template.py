@@ -27,6 +27,7 @@ EXPECTED = {
     "/api/account/desktop/lease": "POST",
     "/api/account/desktop/revoke": "POST",
     "/api/account/desktop/release": "POST",
+    "/api/account/desktop/support/reports": "POST",
 }
 
 
@@ -94,9 +95,10 @@ class OwnerPrivateProxyTests(unittest.TestCase):
         self.assertEqual(set(self.locations),{"= "+p for p in EXPECTED}|
                          {"^~ /account/","^~ /api/account/"})
         self.assertNotRegex(self.code,r"(?m)^\s*(server\s*\{|listen\s|server_name\s|ssl_certificate\s|include\s|root\s|alias\s)")
-        forbidden = ("checkout","autorenew","support","health","pubkey","staff","webhook",
+        forbidden = ("checkout","autorenew","health","pubkey","staff","webhook",
                      "activate","/api/license","relay","payment-check")
         self.assertFalse(any(token in p for p in EXPECTED for token in forbidden))
+        self.assertEqual({p for p in EXPECTED if "support" in p}, {"/api/account/desktop/support/reports"})
         self.assertNotIn("/api/account/login",EXPECTED)
         self.assertNotIn("location / {",self.code)
 
@@ -130,15 +132,17 @@ class OwnerPrivateProxyTests(unittest.TestCase):
         m=re.search(r'if \(\$courtmonitor_owner_request ~ "([^"]+)"\) \{ set \$courtmonitor_owner_method_allowed 1; \}',gate)
         self.assertIsNotNone(m)
         self.assertEqual(m.group(1),
-            "^POST:/api/account/(register|verify|reset|reset/complete|browser/login|logout|desktop/(login|lease|revoke|release))$")
+            "^POST:/api/account/(register|verify|reset|reset/complete|browser/login|logout|desktop/(login|lease|revoke|release|support/reports))$")
         regex=re.compile(m.group(1))
         post={p for p,method in EXPECTED.items() if method=="POST"}
-        self.assertEqual(len(post),10)
+        self.assertEqual(len(post),11)
         for path in EXPECTED:
             self.assertEqual(regex.fullmatch("POST:"+path) is not None,path in post)
         for path in ("/","/account","/api/account/register/","/api/account/checkout",
                      "/api/account/autorenew","/api/account/desktop/payment-check","/api/webhook/payment",
-                     "/api/staff/login","/pay/example","/api/account/login","/api/account/Register"):
+                     "/api/staff/login","/pay/example","/api/account/login","/api/account/Register",
+                     "/api/account/support/reports","/api/account/desktop/support/mail-ticket",
+                     "/api/account/desktop/support/reports/"):
             self.assertIsNone(regex.fullmatch("POST:"+path))
         for method in ("PUT","PATCH","DELETE","OPTIONS","TRACE","CONNECT"):
             for path in post:
@@ -147,6 +151,14 @@ class OwnerPrivateProxyTests(unittest.TestCase):
         self.assertNotIn("allow all",gate)
         self.assertNotRegex(gate,r'(?m)^\s*(server\s*\{|listen\s|include\s)')
         self.assertEqual(gate.count("set $courtmonitor_owner_method_allowed 1;"),2)
+
+    def test_support_owner_only_keeps_existing_post_profile(self):
+        # Same exact closed-default behavior as the existing desktop POST location.
+        actual = self.locations['= /api/account/desktop/support/reports']
+        self.assertEqual(actual, self.locations['= /api/account/desktop/release'])
+        self.assertIn('client_max_body_size 8k;', actual)
+        self.assertNotIn('proxy_set_header Authorization', actual)
+        self.assertNotIn('allow all', actual)
 
     def test_existing_unit_loopback_and_independence_preserved(self):
         unit=UNIT.read_text(encoding="utf-8")

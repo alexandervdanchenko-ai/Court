@@ -481,6 +481,33 @@ location = /api/account/desktop/release {
     proxy_pass http://127.0.0.1:8001;
 }
 
+
+# Review-only support report ingress; same deny-by-default owner ACL and application bearer gate.
+location = /api/account/desktop/support/reports {
+    satisfy all;
+    deny all;
+    limit_except POST { deny all; }
+    access_log off;
+    client_max_body_size 8k;
+    proxy_http_version 1.1;
+    proxy_set_header Host courtmonitor.ru;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+    proxy_store off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+    proxy_pass http://127.0.0.1:8001;
+}
+
 # Unknown account pages and APIs have no commercial upstream; exact matches
 # above take precedence. Insertion must not overwrite an existing route.
 location ^~ /account/ { return 404; }
@@ -488,4 +515,4 @@ location ^~ /api/account/ { return 404; }
 
 # No commercial proxy for staff, diagnostics/health/pubkey, generic bearer
 # login, legacy activation, provider checkout/webhooks/payment status, mobile
-# relay or support data. Existing noncommercial routes need independent review.
+# relay or other support data. Existing noncommercial routes need independent review.

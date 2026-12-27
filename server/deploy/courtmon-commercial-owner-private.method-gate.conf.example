@@ -5,5 +5,5 @@
 set $courtmonitor_owner_method_allowed 0;
 set $courtmonitor_owner_request "$request_method:$uri";
 if ($request_method ~ "^(GET|HEAD)$") { set $courtmonitor_owner_method_allowed 1; }
-if ($courtmonitor_owner_request ~ "^POST:/api/account/(register|verify|reset|reset/complete|browser/login|logout|desktop/(login|lease|revoke|release))$") { set $courtmonitor_owner_method_allowed 1; }
+if ($courtmonitor_owner_request ~ "^POST:/api/account/(register|verify|reset|reset/complete|browser/login|logout|desktop/(login|lease|revoke|release|support/reports))$") { set $courtmonitor_owner_method_allowed 1; }
 if ($courtmonitor_owner_method_allowed = 0) { return 405; }
