@@ -17,6 +17,8 @@ from .accounts import AuthError, _token
 from .keys import canonical
 from .mobile_authority import MobileIdentity, Unavailable, ReplacementRequired, PAIR_TTL, SESSION_TTL, _PAIR, _MOBILE, _digest, _normalize_sql
 from . import mobile_status as status
+from . import mobile_cabinet_wire as cabinet
+import base64
 
 REQUEST_TTL = 60
 REQUEST_LIMIT = 30
@@ -67,6 +69,10 @@ _SCHEMA = {
         END""",
 }
 _TABLES = tuple(k for k in _SCHEMA if k != "mobile_key_password_reset")
+_CABINET_SCHEMA = dict(_SCHEMA)
+_CABINET_SCHEMA["mobile_key_requests"] = _SCHEMA["mobile_key_requests"].replace(
+    "('status','logout')", "('status','logout','cabinet')")
+_CABINET_SCOPES = _SCOPES | {"cabinet"}
 
 
 def _deny():
@@ -113,12 +119,12 @@ def _device(value):
         _deny()
 
 
-def _payload(scope, payload):
-    if type(scope) is not str or scope not in _SCOPES or type(payload) is not bytes or len(payload) > 4096:
+def _payload(scope, payload, *, cabinet_enabled=False):
+    if type(scope) is not str or scope not in (_CABINET_SCOPES if cabinet_enabled else _SCOPES) or type(payload) is not bytes or len(payload) > 4096:
         _deny()
     if scope == "logout" and payload != b"":
         _deny()
-    if scope == "status":
+    if scope in ("status", "cabinet"):
         try:
             body = json.loads(payload.decode("utf-8"))
             if type(body) is not dict or set(body) != {"nonce","key_id"} or canonical(body) != payload:
@@ -133,6 +139,11 @@ def status_payload(nonce, key_id):
     return canonical({"nonce": status._nonce(nonce), "key_id": status._key_id(key_id)})
 
 
+def cabinet_payload(nonce, key_id):
+    """Canonical cabinet request body; the proof transcript binds scope separately."""
+    return status_payload(nonce,key_id)
+
+
 def pair_message(stage, offer, device, nonce, fingerprint, expires):
     """Internal exact transcript for synthetic claim/complete fixtures."""
     if stage not in ("claim", "complete") or type(expires) is not int:
@@ -144,15 +155,36 @@ def pair_message(stage, offer, device, nonce, fingerprint, expires):
 
 
 class MobileKeyAuthority:
-    def __init__(self, accounts, *, enabled=False):
-        if enabled is not True:
+    def __init__(self, accounts, *, enabled=False, cabinet_enabled=False):
+        if enabled is not True or type(cabinet_enabled) is not bool:
             _deny()
         self.accounts = accounts
+        self.cabinet_enabled = cabinet_enabled
+        self._schema = _CABINET_SCHEMA if cabinet_enabled else _SCHEMA
         with self._transaction() as db:
             rows = db.execute("SELECT name FROM main.sqlite_master WHERE name IN (?,?,?,?)", tuple(_SCHEMA)).fetchall()
             if not rows:
-                for ddl in _SCHEMA.values():
+                for ddl in self._schema.values():
                     db.execute(ddl)
+            elif cabinet_enabled:
+                actual = db.execute("SELECT sql FROM main.sqlite_master WHERE type='table' AND name='mobile_key_requests'").fetchone()
+                if actual and _normalize_sql(actual["sql"]) == _normalize_sql(_SCHEMA["mobile_key_requests"]):
+                    self._schema_locked(db, expected_schema=_SCHEMA)
+                    # Preserve every pending challenge; no data migration or reset.
+                    if db.execute("SELECT 1 FROM main.sqlite_master WHERE name COLLATE NOCASE='mobile_key_requests_old' UNION ALL SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE='mobile_key_requests_old'").fetchone():
+                        _deny()
+                    if db.execute("""SELECT 1 FROM main.sqlite_master
+                        WHERE name COLLATE NOCASE<>'mobile_key_requests'
+                        AND (tbl_name COLLATE NOCASE='mobile_key_requests'
+                             OR lower(coalesce(sql,'')) LIKE '%mobile_key_requests%')""").fetchone():
+                        _deny()
+                    before = db.execute("SELECT COUNT(*) FROM main.mobile_key_requests").fetchone()[0]
+                    db.execute("ALTER TABLE main.mobile_key_requests RENAME TO mobile_key_requests_old")
+                    db.execute(self._schema["mobile_key_requests"])
+                    db.execute("INSERT INTO main.mobile_key_requests SELECT * FROM main.mobile_key_requests_old")
+                    if db.execute("SELECT COUNT(*) FROM main.mobile_key_requests").fetchone()[0] != before:
+                        _deny()
+                    db.execute("DROP TABLE main.mobile_key_requests_old")
             self._schema_locked(db)
 
     @property
@@ -172,13 +204,14 @@ class MobileKeyAuthority:
             db.rollback()
             raise
 
-    def _schema_locked(self, db):
+    def _schema_locked(self, db, *, expected_schema=None):
+        expected_schema = self._schema if expected_schema is None else expected_schema
         if (not db.in_transaction or db.execute("PRAGMA ignore_check_constraints").fetchone()[0]
                 or db.execute("SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE IN (?,?,?,?)", tuple(_SCHEMA)).fetchone()):
             _deny()
         rows = db.execute("SELECT type,name,sql FROM main.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?,?)", tuple(_SCHEMA))
         actual = {(r["type"], r["name"]): _normalize_sql(r["sql"]) for r in rows}
-        expected = {("table" if k in _TABLES else "trigger", k): _normalize_sql(v) for k,v in _SCHEMA.items()}
+        expected = {("table" if k in _TABLES else "trigger", k): _normalize_sql(v) for k,v in expected_schema.items()}
         if actual != expected:
             _deny()
         for table in _TABLES:
@@ -319,7 +352,7 @@ class MobileKeyAuthority:
 
     def _session(self, db, raw, device, scope):
         self._schema_locked(db)
-        if scope not in _SCOPES:
+        if scope not in (_CABINET_SCOPES if self.cabinet_enabled else _SCOPES):
             _deny()
         now = self.accounts.now()
         row = db.execute("""SELECT m.*,a.firm_id FROM mobile_key_sessions m
@@ -333,7 +366,7 @@ class MobileKeyAuthority:
             _deny()
         # A proved logout is allowed to remove its own expired/unpaid slot.
         until = row["expires_at"] if scope=="logout" else min(row["expires_at"], self._paid_until(row["firm_id"],now))
-        if scope=="status" and until<=now:
+        if scope in ("status","cabinet") and until<=now:
             _deny()
         return row,public,now,until
 
@@ -346,13 +379,13 @@ class MobileKeyAuthority:
         })
 
     def request_challenge(self, raw, device, scope, payload):
-        digest = _payload(scope,payload)
+        digest = _payload(scope,payload,cabinet_enabled=self.cabinet_enabled)
         with self._transaction() as db:
             row,_,now,until = self._session(db,raw,device,scope)
             prior = db.execute("SELECT expires FROM mobile_key_requests WHERE account_id=?", (row["account_id"],)).fetchone()
             if prior and prior["expires"] > now:
                 _deny()  # a bearer alone cannot rotate/invalidate an outstanding challenge
-            if scope=="status" and not self.accounts._bump("mobile-key-request:"+str(row["account_id"]),REQUEST_LIMIT,now):
+            if scope in ("status","cabinet") and not self.accounts._bump("mobile-key-request:"+str(row["account_id"]),REQUEST_LIMIT,now):
                 _deny()
             nonce = secrets.token_hex(32)
             expires = now+REQUEST_TTL if scope=="logout" else min(now+REQUEST_TTL,until)
@@ -364,7 +397,7 @@ class MobileKeyAuthority:
             return {"nonce":nonce,"transcript":self._request_message(row,scope,digest,nonce,now,expires),"expires_at":expires}
 
     def _admit_locked(self, db, raw, device, scope, payload, nonce, signature):
-        digest = _payload(scope,payload)
+        digest = _payload(scope,payload,cabinet_enabled=self.cabinet_enabled)
         row,public,now,until = self._session(db,raw,device,scope)
         req = db.execute("SELECT * FROM mobile_key_requests WHERE account_id=?", (row["account_id"],)).fetchone()
         if (not req or req["token_hash"] != row["token_hash"] or req["scope"] != scope
@@ -396,6 +429,40 @@ class MobileKeyAuthority:
                 except Exception:
                     result = None
             # Commit consumed proof even if signing failed. Never revive that nonce.
+        if result is None:
+            _deny()
+        return result
+
+    def issue_cabinet(self, raw, device, nonce, signature, status_nonce, *, key_id, signer):
+        """Dormant cabinet response. No route or default signer."""
+        if not self.cabinet_enabled:
+            _deny()
+        payload = cabinet_payload(status_nonce,key_id)
+        result = None
+        with self._transaction() as db:
+            identity = self._admit_locked(db,raw,device,"cabinet",payload,nonce,signature)
+            # Proof already consumed; never restore it on signing failure.
+            try:
+                now = self.accounts.now()
+                current = self.accounts.st.personal_entitlement(
+                    identity.firm_id, datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None))
+                kind = current["subscription_kind"]
+                account = db.execute("SELECT email FROM personal_accounts WHERE id=? AND firm_id=?",
+                    (identity.account_id,identity.firm_id)).fetchone()
+                end = min(identity.access_until,self._paid_until(identity.firm_id,now))
+                display = min(now+status.STATUS_TTL,end)
+                if (current["active"] is True and kind in ("trial","paid","complimentary")
+                    and account and cabinet._email(account["email"])
+                    and 0 < now < display <= end <= cabinet.MAX_TIME and callable(signer)):
+                    body = {"v":1,"audience":cabinet.AUDIENCE,"key_id":key_id,
+                        "device_id":device,"grant_tag":_hash(b"courtmon-phone-cabinet-grant/1\0"+raw.encode("ascii")),
+                        "nonce":status_nonce,"email":account["email"],"kind":kind,
+                        "checked_at":now,"access_until":end,"display_until":display}
+                    sig = signer(cabinet.DOMAIN + canonical(body))
+                    if type(sig) is bytes and len(sig)==64 and now<=self.accounts.now()<display:
+                        result = {"payload":body,"sig":base64.b64encode(sig).decode("ascii")}
+            except Exception:
+                result = None
         if result is None:
             _deny()
         return result
