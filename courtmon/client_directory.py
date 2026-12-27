@@ -213,3 +213,19 @@ class ClientDirectory:
                                      (client_id, expected_revision))
             if row.rowcount != 1:
                 raise ClientError("Карточка клиента изменилась.")
+
+    def list_references(self, after="", limit=100):
+        """Bounded UUID/revision/archived enumeration, no personal fields."""
+        self._check()
+        if type(after) is not str or (after and not _valid_id(after)) or type(limit) is not int or not 1 <= limit <= 200:
+            raise ClientError("Недопустимый список клиентов.")
+        return tuple(self._conn.execute(
+            "SELECT id,revision,archived FROM clients WHERE id>? ORDER BY id LIMIT ?",
+            (after, limit)))
+
+    def cases_for(self, client_id):
+        """Local links only, never party roles or personal values."""
+        self._check()
+        self._row(client_id)
+        return tuple(row[0] for row in self._conn.execute(
+            "SELECT case_id FROM case_client_links WHERE client_id=? ORDER BY case_id", (client_id,)))
