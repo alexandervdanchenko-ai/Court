@@ -142,7 +142,7 @@ def _history(root,vid):
     folder=root/HISTORY/vid
     _ordinary(folder,True)
     raw=_read_raw(folder/"manifest.json")
-    verified=package.verify_archive(folder/"package.zip",raw,0,historical=True)
+    verified=package._verify_protected_history_archive(folder/"package.zip",raw)
     if verified.vid!=vid:
         raise InstallError("Архив истории предназначен для другой версии.")
     return verified
@@ -199,8 +199,7 @@ def activate(staged,root,current_vid,current_build,checks):
         raise InstallError("Файл находится вне коммерческого staging.")
     # Read and verify the signed envelope; copy to private work folder and verify that copy.
     raw=_read_raw(signed._sidecar(staged))
-    key,url=signed.config()
-    payload=signed.verify_manifest(raw,key,url,current_build)
+    payload=signed.verify_fresh_manifest(raw,current_build)
     vid=layout.vid_for(payload["version"],payload["build"])
     with _locked(root):
         if (layout.read_pointer(root)!=current_vid or not layout.valid_vid(current_vid)
@@ -211,6 +210,11 @@ def activate(staged,root,current_vid,current_build,checks):
         old_manifest=layout.load_manifest(old)
         if old_manifest.get("channel")!=signed.CHANNEL or old_manifest.get("build")!=current_build:
             raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        if payload["format"]==signed.STREAM_FORMAT:
+            prior=_history(root,current_vid)
+            if prior.build!=current_build:
+                raise InstallError("Архив текущей версии не соответствует установленной сборке.")
+            package.verify_installed(old,prior)
         floor=max([current_build]+[int(v.rsplit("-b",1)[1]) for v in _rejected(root)])
         if payload["build"]<=floor:
             raise InstallError("Обновление устарело или ранее отменено.")
@@ -231,6 +235,8 @@ def activate(staged,root,current_vid,current_build,checks):
                 shutil.rmtree(extracted)
             if record.exists() or package._reparse(record):
                 past=_history(root,vid)
+                if payload["format"]==signed.STREAM_FORMAT and _read_raw(record/"manifest.json")!=raw:
+                    raise InstallError("Неизменяемый манифест сохранённой сборки отличается.")
                 if (past.manifest!=verified.manifest or past.manifest_hash!=verified.manifest_hash):
                     raise InstallError("Сохранённый архив сборки отличается.")
             else:
@@ -239,7 +245,7 @@ def activate(staged,root,current_vid,current_build,checks):
             _checks(candidate,verified,checks)
             package.verify_installed(candidate,verified)
             # Check expiry again immediately before activation.
-            signed.verify_manifest(raw,key,url,current_build)
+            signed.verify_fresh_manifest(raw,current_build)
             _switch(root,current_vid,vid)
             return vid
         finally:
@@ -261,6 +267,9 @@ def rollback(root,checks,expected=None):
         if manifest.get("channel")!=signed.CHANNEL:
             raise InstallError("Текущая версия не относится к коммерческому каналу.")
         prior=_history(root,prev)
+        if signed.expected_stream_config() is not None and (
+                type(manifest.get("build")) is not int or prior.build>=manifest["build"]):
+            raise InstallError("Недопустимый номер предыдущей версии.")
         target=root/layout.VERSIONS/prev
         package.verify_installed(target,prior)
         _checks(target,prior,checks)
