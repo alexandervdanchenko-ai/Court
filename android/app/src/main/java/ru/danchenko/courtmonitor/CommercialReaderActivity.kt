@@ -1,6 +1,7 @@
 package ru.danchenko.courtmonitor
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,16 +17,25 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
+import java.time.Instant
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicLong
+import ru.danchenko.courtmonitor.core.CommercialAgendaClock
+import ru.danchenko.courtmonitor.core.CommercialAgendaPeriod
+import ru.danchenko.courtmonitor.core.CommercialPublicAgenda
+import ru.danchenko.courtmonitor.core.CommercialPublicCaseRow
 import ru.danchenko.courtmonitor.core.CommercialReaderDisplay
 import ru.danchenko.courtmonitor.core.CommercialReaderDisplayPolicy
 import ru.danchenko.courtmonitor.core.CommercialReaderGrant
 import ru.danchenko.courtmonitor.core.PersonalReadException
 import ru.danchenko.courtmonitor.core.PersonalReadKind
-import ru.danchenko.courtmonitor.core.PersonalReaderCase
 import ru.danchenko.courtmonitor.core.PersonalReaderCursor
 import ru.danchenko.courtmonitor.core.PersonalReaderResult
 
@@ -45,6 +55,13 @@ class CommercialReaderActivity : Activity() {
     private lateinit var disconnect: Button
     private lateinit var status: TextView
     private lateinit var rows: ListView
+    private lateinit var modes: RadioGroup
+    private lateinit var dateBar: LinearLayout
+    private lateinit var dateLabel: TextView
+    private lateinit var summary: TextView
+    private var period = CommercialAgendaPeriod.CASES
+    private var anchor = CommercialPublicAgenda.referenceDate(Instant.now())
+    private var detail: AlertDialog? = null
     private val expire = object : Runnable {
         override fun run() {
             if (!resumed || !allowed || result == null) return
@@ -92,9 +109,49 @@ class CommercialReaderActivity : Activity() {
             isSaveEnabled = false
         }
         layout.addView(status)
+        modes = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            isSaveEnabled = false
+        }
+        val periodLabels = listOf("Дела", "День", "Неделя", "Месяц")
+        val tabs = CommercialAgendaPeriod.values().mapIndexed { index, mode ->
+            RadioButton(this).apply {
+                id = View.generateViewId()
+                text = periodLabels[index]
+                textSize = 12f
+                minHeight = dp(48)
+                isSaveEnabled = false
+                contentDescription = periodLabels[index]
+                setOnClickListener {
+                    if (!viewAdmitted()) return@setOnClickListener
+                    period = mode
+                    render()
+                }
+                modes.addView(this, RadioGroup.LayoutParams(0, -2, 1f))
+            }
+        }
+        modes.check(tabs.first().id)
+        layout.addView(modes)
+        dateBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isSaveEnabled = false }
+        val previous = Button(this).apply {
+            text = "‹"; contentDescription = "Предыдущий период"; minHeight = dp(48)
+            setOnClickListener { shiftDate(-1) }
+        }
+        dateLabel = label("", 14f).apply { gravity = android.view.Gravity.CENTER; isSaveEnabled = false }
+        val next = Button(this).apply {
+            text = "›"; contentDescription = "Следующий период"; minHeight = dp(48)
+            setOnClickListener { shiftDate(1) }
+        }
+        dateBar.addView(previous, LinearLayout.LayoutParams(dp(48), -2))
+        dateBar.addView(dateLabel, LinearLayout.LayoutParams(0, -1, 1f))
+        dateBar.addView(next, LinearLayout.LayoutParams(dp(48), -2))
+        layout.addView(dateBar)
+        summary = label("", 14f)
+        layout.addView(summary)
         rows = ListView(this).apply { isSaveEnabled = false; dividerHeight = dp(1) }
         layout.addView(rows, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(layout)
+        hideRows()
         setButtons(false)
     }
 
@@ -126,7 +183,7 @@ class CommercialReaderActivity : Activity() {
         // The previous view is removed during every explicit refresh. No offline commercial copy.
         ui.removeCallbacks(expire)
         result = null
-        rows.adapter = null
+        hideRows()
         val ticket = generation.incrementAndGet()
         setButtons(true)
         status.setText(R.string.commercial_reader_loading)
@@ -161,13 +218,25 @@ class CommercialReaderActivity : Activity() {
 
     private fun render() {
         val value = result ?: return
-        val rowsData = value.snapshot?.cases.orEmpty()
+        val source = value.snapshot?.cases.orEmpty()
         when (display()) {
             CommercialReaderDisplay.HIDDEN -> { clearSession(); status.setText(R.string.commercial_reader_expired); return }
-            CommercialReaderDisplay.NO_SNAPSHOT -> status.setText(R.string.commercial_reader_no_snapshot)
-            CommercialReaderDisplay.CURRENT -> status.text = getString(R.string.commercial_reader_count, rowsData.size)
-            CommercialReaderDisplay.STALE -> status.text = getString(R.string.commercial_reader_stale, rowsData.size)
+            CommercialReaderDisplay.NO_SNAPSHOT -> {
+                hideRows(); status.setText(R.string.commercial_reader_no_snapshot); return
+            }
+            CommercialReaderDisplay.CURRENT -> status.text = getString(R.string.commercial_reader_count, source.size)
+            CommercialReaderDisplay.STALE -> status.text = getString(R.string.commercial_reader_stale, source.size)
         }
+        val agenda = CommercialPublicAgenda.create(source) ?: run {
+            clearSession(); status.setText(R.string.commercial_reader_failed); return
+        }
+        val selection = agenda.select(period, anchor)
+        val rowsData = selection.rows
+        modes.visibility = View.VISIBLE
+        dateBar.visibility = if (period == CommercialAgendaPeriod.CASES) View.GONE else View.VISIBLE
+        dateLabel.text = periodLabel()
+        summary.text = "Записей: ${rowsData.size} • Дата не подтверждена: ${selection.unknownDateCount}"
+        summary.visibility = View.VISIBLE
         rows.adapter = object : BaseAdapter() {
             override fun getCount() = rowsData.size
             override fun getItem(position: Int) = rowsData[position]
@@ -180,13 +249,66 @@ class CommercialReaderActivity : Activity() {
                 return row
             }
         }
+        rows.setOnItemClickListener { _, _, position, _ ->
+            if (!viewAdmitted()) return@setOnItemClickListener
+            val row = rowsData.getOrNull(position) ?: return@setOnItemClickListener
+            detail?.dismiss()
+            detail = AlertDialog.Builder(this)
+                .setTitle("Сведения о деле")
+                .setMessage(caseText(row) + "\nСтороны, тип заседания, зал и ссылка не предоставлены данным источником.")
+                .setPositiveButton(android.R.string.ok, null).create().also { dialog ->
+                    dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    dialog.show()
+                    dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+        }
     }
 
-    private fun caseText(case: PersonalReaderCase): String {
+    private fun caseText(case: CommercialPublicCaseRow): String {
         val unspecified = getString(R.string.commercial_reader_unknown)
+        val whenText = case.hearingDate?.let { date ->
+            val clock = when (case.clock) {
+                CommercialAgendaClock.PROVIDED -> case.hearingTime?.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)) ?: unspecified
+                CommercialAgendaClock.NOT_PROVIDED -> "время не указано"
+                else -> "время не подтверждено"
+            }
+            "${date.format(DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT))}, $clock"
+        } ?: unspecified
         return getString(R.string.commercial_reader_case_row,
-            case.number.ifBlank { unspecified }, case.courtName.ifBlank { unspecified },
-            case.instance.ifBlank { unspecified }, case.nextHearing.ifBlank { unspecified })
+            case.number.ifBlank { unspecified }, case.court.ifBlank { unspecified },
+            case.instance.ifBlank { unspecified }, whenText)
+    }
+
+    private fun periodLabel(): String {
+        val format = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT)
+        return when (period) {
+            CommercialAgendaPeriod.CASES -> ""
+            CommercialAgendaPeriod.DAY -> anchor.format(format)
+            CommercialAgendaPeriod.WEEK -> anchor.minusDays((anchor.dayOfWeek.value - 1).toLong()).let {
+                "${it.format(format)} – ${it.plusDays(6).format(format)}"
+            }
+            CommercialAgendaPeriod.MONTH -> anchor.format(DateTimeFormatter.ofPattern("MM.uuuu", Locale.ROOT))
+        } + " (МСК)"
+    }
+
+    private fun viewAdmitted(): Boolean =
+        resumed && allowed && result?.snapshot != null && display() != CommercialReaderDisplay.HIDDEN
+
+    private fun shiftDate(delta: Long) {
+        if (!viewAdmitted()) return
+        anchor = CommercialPublicAgenda.shift(period, anchor, delta)
+        render()
+    }
+
+    private fun hideRows() {
+        detail?.dismiss(); detail = null
+        rows.setOnItemClickListener(null)
+        rows.adapter = null
+        modes.visibility = View.GONE
+        dateBar.visibility = View.GONE
+        dateLabel.text = ""
+        summary.text = ""
+        summary.visibility = View.GONE
     }
 
     private fun display() = CommercialReaderDisplayPolicy.state(result, now())
@@ -200,7 +322,10 @@ class CommercialReaderActivity : Activity() {
         grant = null
         result = null
         if (!allowed || !::rows.isInitialized) return
-        rows.adapter = null
+        hideRows()
+        period = CommercialAgendaPeriod.CASES
+        anchor = CommercialPublicAgenda.referenceDate(Instant.now())
+        modes.check(modes.getChildAt(0).id)
         input.text.clear()
         setButtons(false)
     }

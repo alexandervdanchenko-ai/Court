@@ -1,6 +1,5 @@
 package ru.danchenko.courtmonitor.core
 
-import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,22 +21,16 @@ class CommercialPcStatusObservationContractTest {
         val scope: CommercialForegroundPcStatus.Scope,val command:String,val observed:Long,val state:String,
         val authenticatedByFixture:Boolean // test-only, never a raw transport field
     )
-    private fun canonical(s:CommercialForegroundPcStatus.Scope):Boolean =
-        listOf(s.account,s.phone,s.pc).all { it.matches(Regex("[0-9a-f]{64}")) } &&
-        listOf(s.pair,s.generation).all { it.matches(Regex("[0-9a-f]{32}")) }
-
     private fun admit(value:FixtureObservation,authority:FixtureAuthority,last:Long,now:Long):CommercialForegroundPcStatus.VerifiedSnapshot? {
-        if (!value.authenticatedByFixture || !authority.active || now>=authority.expires ||
-            !canonical(value.scope) || value.scope!=expected || authority.scope!=expected) return null
-        val idCanonical=try { UUID.fromString(value.command).toString()==value.command } catch (_:IllegalArgumentException) { false }
-        if (!idCanonical || value.command!=id) return null
+        // Authentication and live authority are synthetic fixtures only here.
+        // Production will need separately verified authority, not a raw trust flag.
+        if (!value.authenticatedByFixture || !authority.active || now>=authority.expires) return null
         val state=CommercialForegroundPcStatus.Remote.values().firstOrNull { it.name.lowercase(java.util.Locale.ROOT)==value.state } ?: return null
-        if (value.observed !in issued..now || value.observed<=last || now-value.observed>maxAge) return null
-        if (state in setOf(CommercialForegroundPcStatus.Remote.WAITING,CommercialForegroundPcStatus.Remote.CONFIRMATION_REQUIRED) &&
-            value.observed>=deadline) return null
-        if (state==CommercialForegroundPcStatus.Remote.EXPIRED && value.observed<deadline) return null
-        // Test-only adapter. Actual authentication is a separate required gate.
-        return CommercialForegroundPcStatus.VerifiedSnapshot(value.scope,value.command,value.observed,state)
+        val typed=CommercialForegroundPcStatus.VerifiedSnapshot(value.scope,value.command,value.observed,state)
+        return typed.takeIf {
+            CommercialForegroundPcStatus.eligibleNewObservation(it, expected, authority.scope,
+                id, issued, deadline, authority.expires, maxAge, last, now)
+        }
     }
 
     private fun case(variant:String,observed:Long,state:String):Pair<FixtureObservation,FixtureAuthority> {
@@ -71,7 +64,7 @@ class CommercialPcStatusObservationContractTest {
             val (value,authority)=case(row[6],observed.toLong(),state)
             val accepted=admit(value,authority,last.toLong(),now)
             assertEquals(name,decision=="accept",accepted!=null)
-            val m=CommercialForegroundPcStatus(expected,grantExpiry).apply { begin(id,issued,deadline) }
+            val m=CommercialForegroundPcStatus(expected,grantExpiry,maxAge).apply { begin(id,issued,deadline) }
             if (accepted!=null) {
                 m.accept(accepted,authority.scope,now)
                 // Accepted WAITING observed before deadline but viewed later is uncertain.
@@ -88,7 +81,7 @@ class CommercialPcStatusObservationContractTest {
     }
 
     @Test fun duplicateAfterTransportLossDoesNotRecoverWithoutFreshProof(){
-        val m=CommercialForegroundPcStatus(expected,grantExpiry).apply { begin(id,issued,deadline) }
+        val m=CommercialForegroundPcStatus(expected,grantExpiry,maxAge).apply { begin(id,issued,deadline) }
         val (value,authority)=case("normal",120,"running")
         m.accept(admit(value,authority,110,120)!!,authority.scope,120)
         m.transportLost()
