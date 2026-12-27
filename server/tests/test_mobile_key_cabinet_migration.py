@@ -38,16 +38,23 @@ class CabinetMigrationTests(unittest.TestCase):
         self.old=M.MobileKeyAuthority(self.accounts,enabled=True)
         self.device=Ed25519PrivateKey.generate()
         self.signer=Ed25519PrivateKey.generate()
+        self.status_signer=Ed25519PrivateKey.generate()
+        self.bad_signer=False
         pub=self.device.public_key().public_bytes_raw()
         self.accounts.db.execute("INSERT INTO mobile_key_sessions VALUES(?,?,?,?,?,?)",
           (1,M._digest(RAW,M._MOBILE),PHONE,pub,hashlib.sha256(pub).hexdigest(),NOW+86400))
         self.accounts.db.commit()
     def tearDown(self): self.accounts.db.close()
+    def configured(self):
+        return M.CabinetSigningAuthority("status-fixture",self.status_signer.public_key().public_bytes_raw(),
+            "fixture",self.signer.public_key().public_bytes_raw(),
+            lambda msg: b"bad" if self.bad_signer else self.signer.sign(msg))
+    def enabled(self):
+        return M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True,cabinet_signing=self.configured())
     def request(self,a,scope="cabinet"):
-        return a.request_challenge(RAW,PHONE,scope,M.cabinet_payload(NONCE,"fixture"))
-    def issue(self,a,req,signer=None,proof=None):
-        return a.issue_cabinet(RAW,PHONE,req["nonce"],proof or self.device.sign(req["transcript"]),NONCE,
-            key_id="fixture",signer=signer or self.signer.sign)
+        return a.request_challenge(RAW,PHONE,scope,M.cabinet_payload(NONCE,"fixture" if scope=="cabinet" else "status-fixture"))
+    def issue(self,a,req,proof=None):
+        return a.issue_cabinet(RAW,PHONE,req["nonce"],proof or self.device.sign(req["transcript"]),NONCE)
     def verify(self,result):
         expected=C.CabinetRequest("fixture",PHONE,hashlib.sha256(b"courtmon-phone-cabinet-grant/1\0"+RAW.encode()).hexdigest(),NONCE,EMAIL)
         return C.verify_cabinet_wire(M.canonical(result),expected,now=NOW,pinned_key=self.signer.public_key())
@@ -55,30 +62,53 @@ class CabinetMigrationTests(unittest.TestCase):
         with self.assertRaises(M.Unavailable):self.request(self.old)
         pending=self.request(self.old,"status")
         oldrow=tuple(self.accounts.db.execute("SELECT * FROM mobile_key_requests").fetchone())
-        a=M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True)
+        a=self.enabled()
         self.assertEqual(oldrow,tuple(self.accounts.db.execute("SELECT * FROM mobile_key_requests").fetchone()))
-        self.assertEqual(a.issue_status(RAW,PHONE,pending["nonce"],self.device.sign(pending["transcript"]),NONCE,key_id="fixture",signer=self.signer.sign)["payload"]["access_until"],NOW+60)
+        self.assertEqual(a.issue_status(RAW,PHONE,pending["nonce"],self.device.sign(pending["transcript"]),NONCE,key_id="status-fixture",signer=self.status_signer.sign)["payload"]["access_until"],NOW+60)
         self.assertEqual(self.verify(self.issue(a,self.request(a))).kind,"trial")
     def test_wrong_scope_and_wrong_proof(self):
-        a=M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True);r=self.request(a,"status")
+        a=self.enabled();r=self.request(a,"status")
         with self.assertRaises(M.Unavailable):self.issue(a,r)
-        a.issue_status(RAW,PHONE,r["nonce"],self.device.sign(r["transcript"]),NONCE,key_id="fixture",signer=self.signer.sign)
+        a.issue_status(RAW,PHONE,r["nonce"],self.device.sign(r["transcript"]),NONCE,key_id="status-fixture",signer=self.status_signer.sign)
         r=self.request(a)
         with self.assertRaises(M.Unavailable):self.issue(a,r,proof=Ed25519PrivateKey.generate().sign(r["transcript"]))
         self.assertEqual(self.verify(self.issue(a,r)).kind,"trial")
         with self.assertRaises(M.Unavailable):self.issue(a,r)
     def test_owner_finite_and_failed_sign_consumed(self):
-        a=M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True);self.accounts.kind="complimentary"
+        a=self.enabled();self.accounts.kind="complimentary"
         req=self.request(a);verified=self.verify(self.issue(a,req));self.assertEqual(verified.access_until,NOW+900)
         req=self.request(a)
-        with self.assertRaises(M.Unavailable):self.issue(a,req,signer=lambda _:b"invalid")
+        self.bad_signer=True
+        with self.assertRaises(M.Unavailable):self.issue(a,req)
+        self.bad_signer=False
         with self.assertRaises(M.Unavailable):self.issue(a,req)
     def test_denial_and_migration_refusal(self):
         self.accounts.db.execute("CREATE INDEX extra_fixture ON mobile_key_requests(scope)")
         self.accounts.db.commit()
-        with self.assertRaises(M.Unavailable):M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True)
+        with self.assertRaises(M.Unavailable):self.enabled()
         self.accounts.db.execute("DROP INDEX extra_fixture");self.accounts.db.commit()
-        a=M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True)
+        a=self.enabled()
         req=self.request(a);self.accounts.active=False
         with self.assertRaises(M.Unavailable):self.issue(a,req)
         with self.assertRaises(M.Unavailable):self.request(a)
+
+    def test_disabled_reopen_preserves_status_and_blocks_cabinet(self):
+        a=self.enabled()
+        disabled=M.MobileKeyAuthority(self.accounts,enabled=True)
+        with self.assertRaises(M.Unavailable):self.request(disabled)
+        req=self.request(disabled,"status")
+        self.assertEqual(disabled.issue_status(RAW,PHONE,req["nonce"],self.device.sign(req["transcript"]),NONCE,
+            key_id="status-fixture",signer=self.status_signer.sign)["payload"]["access_until"],NOW+60)
+        logout=disabled.request_challenge(RAW,PHONE,"logout",b"")
+        disabled.logout_phone(RAW,PHONE,logout["nonce"],self.device.sign(logout["transcript"]))
+
+    def test_purpose_pins_and_bad_signed_output(self):
+        pub=self.signer.public_key().public_bytes_raw()
+        with self.assertRaises(M.Unavailable):
+            M.CabinetSigningAuthority("status-fixture",pub,"fixture",pub,self.signer.sign)
+        bad=M.CabinetSigningAuthority("status-fixture",self.status_signer.public_key().public_bytes_raw(),
+            "fixture",pub,self.status_signer.sign)
+        a=M.MobileKeyAuthority(self.accounts,enabled=True,cabinet_enabled=True,cabinet_signing=bad)
+        req=self.request(a)
+        with self.assertRaises(M.Unavailable):self.issue(a,req)
+        with self.assertRaises(M.Unavailable):self.issue(a,req)
