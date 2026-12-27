@@ -66,6 +66,8 @@ def _validate(fields):
         value = fields.get(key, "")
         if not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
             raise ClientError("Недопустимый формат поля клиента.")
+        if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+            raise ClientError("Недопустимый формат поля клиента.") from None
         cleaned[key] = value.strip()
     if not cleaned["last_name"] or not cleaned["first_name"]:
         raise ClientError("Укажите фамилию и имя.")

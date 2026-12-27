@@ -120,6 +120,21 @@ class DirectoryTest(unittest.TestCase):
             self.assertNotIn("TEST-SECRET", str(err.exception))
         self.assertEqual(self.conn.execute("SELECT count(*) FROM clients").fetchone()[0], 0)
 
+    def test_invalid_unicode_create_and_edit_are_redacted_and_atomic(self):
+        cid = self.store.create(self.fields)
+        before = self.conn.execute("SELECT * FROM clients").fetchall()
+        malformed = {**self.fields, "telephone": "SYNTHETIC-PRIVATE-\ud800"}
+        for action in (lambda: self.store.create(malformed),
+                       lambda: self.store.edit(cid, 1, malformed)):
+            with self.assertRaises(ClientError) as err:
+                action()
+            self.assertNotIn("SYNTHETIC-PRIVATE", str(err.exception))
+            self.assertTrue(err.exception.__suppress_context__)
+            self.assertIsNone(err.exception.__context__)
+            self.assertIsNone(err.exception.__cause__)
+            self.assertEqual(self.conn.execute("SELECT * FROM clients").fetchall(), before)
+        self.assertEqual(self.store.inspect(cid)[0], 1)
+
     def test_missing_case_denied(self):
         cid = self.store.create(self.fields)
         with self.assertRaises(ClientError):
