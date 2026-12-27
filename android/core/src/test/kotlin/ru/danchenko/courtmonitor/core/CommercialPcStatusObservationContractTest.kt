@@ -71,7 +71,7 @@ class CommercialPcStatusObservationContractTest {
             val (value,authority)=case(row[6],observed.toLong(),state)
             val accepted=admit(value,authority,last.toLong(),now)
             assertEquals(name,decision=="accept",accepted!=null)
-            val m=CommercialForegroundPcStatus(expected,grantExpiry).apply { begin(id,issued,deadline) }
+            val m=CommercialForegroundPcStatus(expected,grantExpiry,maxAge).apply { begin(id,issued,deadline) }
             if (accepted!=null) {
                 m.accept(accepted,authority.scope,now)
                 // Accepted WAITING observed before deadline but viewed later is uncertain.
@@ -88,7 +88,7 @@ class CommercialPcStatusObservationContractTest {
     }
 
     @Test fun duplicateAfterTransportLossDoesNotRecoverWithoutFreshProof(){
-        val m=CommercialForegroundPcStatus(expected,grantExpiry).apply { begin(id,issued,deadline) }
+        val m=CommercialForegroundPcStatus(expected,grantExpiry,maxAge).apply { begin(id,issued,deadline) }
         val (value,authority)=case("normal",120,"running")
         m.accept(admit(value,authority,110,120)!!,authority.scope,120)
         m.transportLost()

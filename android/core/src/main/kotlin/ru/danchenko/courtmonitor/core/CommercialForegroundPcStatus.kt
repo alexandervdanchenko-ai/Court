@@ -10,8 +10,11 @@ import java.util.UUID
  * independent of background scheduling. No command execution or retry here.
  */
 internal class CommercialForegroundPcStatus(
-    private val scope: Scope, private val grantExpiry: Long
+    private val scope: Scope, private val grantExpiry: Long,
+    private val maxObservationAge: Long
 ) {
+    // Caller supplies the reviewed presentation freshness window; no product default.
+    init { require(maxObservationAge > 0) }
     enum class Remote { WAITING, CONFIRMATION_REQUIRED, RUNNING, COMPLETE, DECLINED, EXPIRED, REVOKED, RATE_LIMITED, FAILED }
     enum class View { NONE, WAITING, CONFIRMATION_REQUIRED, RUNNING, COMPLETE, DECLINED, EXPIRED, REVOKED, RATE_LIMITED, FAILED, UNCERTAIN }
     data class Scope(val account: String, val phone: String, val pc: String, val pair: String, val generation: String)
@@ -38,6 +41,12 @@ internal class CommercialForegroundPcStatus(
     fun tick(now: Long) {
         if (now >= grantExpiry) { revoke(); return }
         if (now >= deadline && view in setOf(View.WAITING, View.CONFIRMATION_REQUIRED))
+            view = View.UNCERTAIN
+        val last = accepted
+        // A nonterminal observation is no longer current without a fresh reply.
+        // Treat clock regression as uncertain, and do not invent a terminal outcome.
+        if (last != null && view in setOf(View.WAITING, View.CONFIRMATION_REQUIRED, View.RUNNING) &&
+            (now < last.observed || now - last.observed > maxObservationAge))
             view = View.UNCERTAIN
     }
     fun transportLost() {
@@ -87,4 +96,3 @@ internal class CommercialForegroundPcStatus(
         View.UNCERTAIN -> "Нет актуального ответа ПК; результат не подтверждён"
     }
 }
-
