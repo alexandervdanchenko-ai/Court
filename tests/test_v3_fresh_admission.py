@@ -22,11 +22,11 @@ def v3_config(monkeypatch,key):
 def test_v3_generator_explicit_compile_time_and_legacy_default():
     old=gen.render(b"test-public","https://example.invalid",commercial=True)
     assert "UPDATE_EXPECTED_STREAM" not in old
-    new=gen.render(b"test-public","https://example.invalid",commercial=True,
+    new=gen.render(b"test-public","https://example.invalid",commercial=True,build=42,
          update_pem=b"test-update",update_manifest=MANIFEST_URL,update_expected_stream=STREAM)
     assert f"UPDATE_EXPECTED_STREAM = {STREAM!r}" in new
     with pytest.raises(ValueError):
-        gen.render(b"test-public","https://example.invalid",commercial=True,
+        gen.render(b"test-public","https://example.invalid",commercial=True,build=42,
             update_pem=b"test-update",update_manifest=MANIFEST_URL+"?",update_expected_stream=STREAM)
 
 
