@@ -6,6 +6,8 @@ import base64
 import hashlib
 import json
 import os
+import re
+import stat
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -38,18 +40,72 @@ def _asset(path, url, signature):
     return {"size": size, "url": url, "sha256": digest.hexdigest()}
 
 
+def _public_pin(path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    path=Path(path)
+    info=path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_size>4096
+            or getattr(info,"st_file_attributes",0)&0x400):
+        raise ValueError("V3 requires an ordinary reviewed public key file")
+    with path.open("rb") as file:
+        raw=file.read(4097)
+    if len(raw)>4096:
+        raise ValueError("Public key file too large")
+    key=serialization.load_pem_public_key(raw)
+    if not isinstance(key,Ed25519PublicKey):
+        raise ValueError("V3 requires an Ed25519 public key pin")
+    return key.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def _preflight_v3(private_key,license_public_key,manifest_url,exe,exe_url,package,
+                  package_url,version,build,output,hours,notes,*,package_only,stream,owner_public_key):
+    S.validate_stream_manifest_url(manifest_url,stream)
+    S.validate_stream_build(build)
+    if package_only is not True or exe is not None or exe_url is not None:
+        raise ValueError("V3 requires a package-only manifest")
+    if (type(version) is not str or not re.fullmatch(r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})",version)
+            or type(hours) is not int or not 1<=hours<=168
+            or type(notes) is not str or len(notes)>4096):
+        raise ValueError("Invalid V3 version, validity or notes")
+    try:
+        notes.encode("utf-8",errors="strict")
+    except UnicodeError:
+        raise ValueError("V3 notes must be valid UTF-8") from None
+    if owner_public_key is None:
+        raise ValueError("V3 requires an explicit reviewed owner public key pin")
+    output=Path(output)
+    if (not output.parent.is_dir() or os.path.lexists(output)
+            or output.resolve() in {Path(p).resolve() for p in (private_key,license_public_key,package,owner_public_key)}):
+        raise FileExistsError("V3 output must be a new non-colliding file")
+    # Optional API URL must already match the exact archive identity, before key access.
+    if package_url is not None:
+        asset=_asset(package,package_url,b"PK")
+        if package_url!=S.stream_package_url(manifest_url,stream,build,asset["sha256"]):
+            raise ValueError("V3 requires the exact derived immutable package URL")
+    pin=_public_pin(owner_public_key)
+    if pin in (_public_pin(license_public_key),DEV_SERVER_PUBLIC_KEY_PEM):
+        raise ValueError("V3 requires a separate reviewed update key pin")
+    return pin
+
+
 def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
-                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False, key_password=None, stream=None):
+                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False, key_password=None, stream=None, owner_public_key=None, owner_pin_snapshot=None):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
     key_path = Path(private_key)
     output = Path(output)
     if type(package_only) is not bool:
         raise ValueError("package_only must be a bool")
+    pin=None
     if stream is not None:
-        S.validate_stream_manifest_url(manifest_url,stream)
-        if package_only is not True:
-            raise ValueError("V3 requires an installed ZIP package")
+        pin=_preflight_v3(private_key,license_public_key,manifest_url,exe,exe_url,package,
+            package_url,version,build,output,hours,notes,package_only=package_only,stream=stream,
+            owner_public_key=owner_public_key)
+        if owner_pin_snapshot is not None and owner_pin_snapshot!=pin:
+            raise ValueError("Reviewed V3 update key pin changed")
+    elif owner_public_key is not None or owner_pin_snapshot is not None:
+        raise ValueError("Owner pin option requires V3")
     if package_only:
         if exe is not None or exe_url is not None:
             raise ValueError("ZIP-only manifest cannot carry loose EXE metadata")
@@ -72,6 +128,8 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     lic_pem = lic.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     if pub in (lic_pem, DEV_SERVER_PUBLIC_KEY_PEM):
         raise ValueError("Подпись обновлений требует отдельный ключ, не dev и не ключ лицензий.")
+    if stream is not None and pub!=pin:
+        raise ValueError("Owner private key does not match the reviewed V3 update key pin")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     assets = {"package": _asset(package, package_url, b"PK")}
     if stream is not None:
@@ -99,6 +157,10 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
         from courtmon import commercial_package
         commercial_package._verify_signing_archive(package,signed,public_key=pub,
             manifest_url=manifest_url,expected_stream=stream)
+        if _preflight_v3(private_key,license_public_key,manifest_url,exe,exe_url,package,
+                package_url,version,build,output,hours,notes,package_only=package_only,stream=stream,
+                owner_public_key=owner_public_key)!=pin:
+            raise ValueError("Reviewed V3 update key pin changed")
     fd, temp = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
@@ -120,6 +182,7 @@ def main(argv=None):
                  "version", "output"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--package-url",help="legacy V1/V2 URL; derived automatically for V3")
+    parser.add_argument("--v3-update-public-key",dest="owner_public_key",help="reviewed public Ed25519 update key pinned in the V3 build")
     parser.add_argument("--v3-channel",choices=("development","internal","beta","stable"),
                         help="explicit Windows x64 V3 channel; requires --package-only")
     parser.add_argument("--exe")
@@ -139,12 +202,14 @@ def main(argv=None):
         if channel is None:
             if args.package_url is None:
                 parser.error("--package-url is required for V1/V2")
+            if args.owner_public_key is not None:
+                parser.error("--v3-update-public-key requires V3")
         else:
             if not args.package_only or args.package_url is not None or args.exe is not None or args.exe_url is not None:
                 parser.error("V3 requires --package-only without --package-url or EXE arguments")
             stream=("courtmonitor-commercial","windows","x64",channel)
-            S.validate_stream_manifest_url(args.manifest_url,stream)
             options["stream"]=stream
+            options["owner_pin_snapshot"]=_preflight_v3(**options)
         if prompt:
             from tools.packaging.owner_update_signing import owner_private_path, hidden_passphrase
             if Path(args.private_key).absolute() != owner_private_path():
