@@ -5,7 +5,6 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.PersistableBundle
 import ru.danchenko.courtmonitor.core.CommercialIndependentMonitorGate
 import ru.danchenko.courtmonitor.core.CommercialMonitorSchedulerPort
 import ru.danchenko.courtmonitor.core.CommercialPendingMonitorJob
@@ -31,22 +30,15 @@ internal class CommercialIndependentMonitorAndroidPort(context: Context) : Comme
             val os = scheduler ?: return CommercialPendingMonitorJob.Unavailable
             val job = os.getPendingJob(id) ?: return CommercialPendingMonitorJob.Missing
             if (job.service != component) return CommercialPendingMonitorJob.Foreign
-            val extra = job.extras
-            val binding = extra.getString(KEY_BINDING)
-            val generation = extra.getLong(KEY_GENERATION,-1)
-            val minutes = extra.getInt(KEY_INTERVAL,-1)
-            if (binding == null || !DIGEST.matches(binding) || generation <= 0 ||
-                minutes !in CommercialIndependentMonitorGate.MIN_INTERVAL_MINUTES..
-                    CommercialIndependentMonitorGate.MAX_INTERVAL_MINUTES ||
-                extra.keySet() != setOf(KEY_BINDING,KEY_GENERATION,KEY_INTERVAL) ||
-                !job.isPeriodic || job.isPersisted || job.intervalMillis != minutes*60_000L ||
+            val ticket = CommercialIndependentMonitorJobTicketCodec.decode(job.extras)
+            if (ticket == null ||
+                !job.isPeriodic || job.isPersisted || job.intervalMillis != ticket.intervalMinutes*60_000L ||
                 job.networkType != JobInfo.NETWORK_TYPE_ANY ||
                 !job.isRequireBatteryNotLow || !job.isRequireStorageNotLow ||
                 job.backoffPolicy != JobInfo.BACKOFF_POLICY_EXPONENTIAL ||
                 job.initialBackoffMillis != CommercialIndependentMonitorGate.MIN_BACKOFF_SECONDS*1000L)
                 CommercialPendingMonitorJob.OwnedMalformed
-            else CommercialPendingMonitorJob.Owned(
-                CommercialIndependentMonitorGate.JobTicket(binding,generation,minutes))
+            else CommercialPendingMonitorJob.Owned(ticket)
         } catch (_:Exception) { CommercialPendingMonitorJob.Unavailable }
     }
 
@@ -59,15 +51,8 @@ internal class CommercialIndependentMonitorAndroidPort(context: Context) : Comme
                 return false
             val os = scheduler ?: return false
             val ticket=spec.ticket
-            if (!DIGEST.matches(ticket.binding) || ticket.generation<=0 ||
-                ticket.intervalMinutes !in CommercialIndependentMonitorGate.MIN_INTERVAL_MINUTES..
-                    CommercialIndependentMonitorGate.MAX_INTERVAL_MINUTES) return false
+            val extras=CommercialIndependentMonitorJobTicketCodec.encode(ticket) ?: return false
             if (!ownedOrMissing(inspect())) return false
-            val extras=PersistableBundle().apply {
-                putString(KEY_BINDING,ticket.binding)
-                putLong(KEY_GENERATION,ticket.generation)
-                putInt(KEY_INTERVAL,ticket.intervalMinutes)
-            }
             val job=JobInfo.Builder(id,component)
                 .setPeriodic(spec.intervalMillis)
                 .setPersisted(false)
@@ -102,10 +87,4 @@ internal class CommercialIndependentMonitorAndroidPort(context: Context) : Comme
             state==CommercialPendingMonitorJob.OwnedMalformed ||
             state is CommercialPendingMonitorJob.Owned
 
-    private companion object {
-        const val KEY_BINDING="commercial_scope_v1"
-        const val KEY_GENERATION="commercial_consent_generation_v1"
-        const val KEY_INTERVAL="commercial_interval_minutes_v1"
-        val DIGEST=Regex("[0-9a-f]{64}")
-    }
 }
