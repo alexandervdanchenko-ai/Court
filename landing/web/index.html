@@ -3,257 +3,101 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="CourtMonitor - судебный мониторинг и календарь юриста. Судебные дела, заседания, сроки, личные задачи и документы в одной настольной программе.">
+  <meta name="description" content="CourtMonitor для Windows проверяет карточки судебных дел, обновляет календарь заседаний и напоминает о ближайших слушаниях. Первые 7 дней бесплатно.">
   <meta name="color-scheme" content="light">
   <meta name="robots" content="noindex,nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <title>Судебный мониторинг - календарь юриста | CourtMonitor</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>CourtMonitor для Windows | Судебные дела и календарь заседаний</title>
   <link rel="icon" href="assets/courtmonitor.png" type="image/png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <a class="skip" href="#main">Перейти к содержанию</a>
-  <header class="site-header">
-    <div class="wrap header-inner">
-      <a class="brand" href="#top" aria-label="CourtMonitor, начало страницы">
-        <img src="assets/courtmonitor.png" alt="" width="42" height="42">
-        <span><strong>CourtMonitor</strong><small>Судебный мониторинг</small></span>
-      </a>
-      <nav aria-label="Разделы сайта">
-        <a href="#product">Возможности</a>
-        <a href="#platforms">Устройства</a>
-        <a href="#price">Тариф</a>
-        <a href="#download">Скачать программу</a>
-        <a href="#contacts">Контакты</a>
-      </nav>
-      <a class="header-link" href="#price">Условия доступа</a>
-    </div>
+  <a class="skip" href="#main">Перейти к содержанию</a>
+  <header class="wrap" id="top" tabindex="-1">
+    <a class="brand" href="#top"><img src="assets/courtmonitor.png" width="38" height="38" alt="">CourtMonitor <span>для Windows</span></a>
+    <nav aria-label="Разделы страницы">
+      <a href="#workflow">Как это работает</a>
+      <a href="#price">Тариф</a>
+      <a href="#download">Скачать программу</a>
+      <a href="#contacts">Контакты</a>
+    </nav>
   </header>
-
-  <main id="main">
-    <section class="hero wrap" id="top" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span> Судебный мониторинг · календарь юриста</p>
-        <h1 id="hero-title">Календарь, который сам наполняется <span>из ваших судебных дел</span></h1>
-        <p class="lead">Добавьте дело по ссылке один раз. После успешной проверки опубликованные заседания и переносы появляются в календаре, а уведомления помогают их заметить. Не переписывайте даты вручную.</p>
-        <div class="hero-actions">
-          <a class="button" href="#price"><span>7 дней бесплатно<br><small>Без карты и автосписаний</small></span> <span aria-hidden="true">↓</span></a>
-          <a class="quiet-link" href="#workflow">Как это работает <span aria-hidden="true">↗</span></a>
+  <main id="main" tabindex="-1">
+    <section class="wrap pair hero" aria-labelledby="title">
+      <div>
+        <h1 id="title">Добавьте дело. Даты заседаний появятся в календаре.</h1>
+        <p class="lead">Вставьте ссылку на карточку дела. CourtMonitor обновит расписание по данным суда и напомнит о ближайших заседаниях.</p>
+        <a class="cta" href="#price">Попробовать бесплатно</a>
+        <p class="note">7 дней без карты и автосписаний</p>
+      </div>
+      <figure>
+        <div class="screen" role="region" tabindex="0" aria-label="Реестр дел" aria-describedby="registry-help">
+          <img src="assets/courtmonitor-win-registry.png" width="1480" height="900" alt="В реестре над списком дел находится кнопка «Добавить дело». В таблице видны даты заседаний, доверители и суды.">
         </div>
-        <p class="fineprint">Просто попробуйте на 2-3 своих делах и сделайте собственные выводы. Условия пробного доступа и подписки указаны ниже.</p>
-      </div>
-      <div class="hero-media">
-        <figure class="android-screenshot hero-android">
-          <a class="screenshot-link" href="assets/courtmonitor-android-registry.png" aria-label="Открыть в полном размере снимок реестра Android">
-            <img src="assets/courtmonitor-android-registry.png" loading="lazy" decoding="async" width="1080" height="1920" alt="Реальный демонстрационный интерфейс Android личной версии: учебный реестр дел">
-          </a>
-          <figcaption><strong>Реестр дел на Android</strong><br>Android • учебная демонстрация личной версии.<br><a href="assets/courtmonitor-android-registry.png">Открыть в полном размере</a></figcaption>
-        </figure>
-        <figure class="app-screenshot hero-screenshot">
-          <p class="screenshot-hint">Реестр дел: проведите вбок для просмотра деталей или <a href="assets/courtmonitor-win-registry.png">откройте в полном размере</a>.</p>
-          <div class="screenshot-scroll" tabindex="0" role="region" aria-label="Реестр дел - горизонтальная прокрутка снимка">
-            <a class="screenshot-link" href="assets/courtmonitor-win-registry.png" aria-label="Открыть крупный снимок реестра дел Windows">
-              <img src="assets/courtmonitor-win-registry.png" loading="lazy" decoding="async" width="1480" height="900" alt="Реальный демонстрационный интерфейс Windows: реестр судебных дел с учебными записями">
-            </a>
-          </div>
-          <figcaption><strong>Рабочий реестр CourtMonitor</strong><br>Снимок реального демонстрационного интерфейса Windows (учебные данные). <a href="assets/courtmonitor-win-registry.png">Открыть в полном размере</a></figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <section class="fact-band" aria-label="Ключевые принципы">
-      <div class="wrap fact-grid">
-        <div><strong>Безлимитный реестр</strong><span>Тариф для одного юриста</span></div>
-        <div><strong>Локальные данные</strong><span>Рабочие материалы остаются под вашим контролем</span></div>
-        <div><strong>Единый календарь</strong><span>Заседания, сроки и личные записи</span></div>
-      </div>
-    </section>
-
-    <section class="section wrap" id="workflow" aria-labelledby="workflow-title">
-      <div class="section-intro">
-        <p class="eyebrow">Три шага</p>
-        <h2 id="workflow-title">От ссылки на дело до календаря</h2>
-        <p>Обычный календарь требует ручного ввода. В CourtMonitor источником событий становится судебное дело. Опубликованные судом даты обновляются в календаре после успешной проверки.</p>
-      </div>
-      <ol class="feature-list workflow-steps">
-        <li class="feature"><span class="feature-icon step-number" aria-hidden="true">1</span><div><h3>Скопируйте ссылку</h3><p>Откройте официальную карточку дела на сайте поддерживаемого суда и скопируйте её адрес.</p></div></li>
-        <li class="feature"><span class="feature-icon step-number" aria-hidden="true">2</span><div><h3>Добавьте дело в CourtMonitor</h3><p>Вставьте ссылку, чтобы добавить дело в рабочий реестр и включить мониторинг.</p></div></li>
-        <li class="feature"><span class="feature-icon step-number" aria-hidden="true">3</span><div><h3>Следите за изменениями в календаре</h3><p>Опубликованные судом новые заседания и переносы появляются после успешной проверки. Настроенное уведомление помогает заметить изменение.</p></div></li>
-      </ol>
-      <p class="product-note">Если дата ещё не опубликована или источник недоступен, это не означает, что новых событий нет. Процессуальные сроки юрист определяет и проверяет самостоятельно.</p>
-    </section>
-
-    <section class="section wrap app-calendar-section" id="calendar-preview" aria-labelledby="calendar-preview-title">
-      <div class="section-intro">
-        <h2 id="calendar-preview-title">Так выглядит календарь юриста</h2>
-        <p>Судебные заседания и свои задачи рядом. День, неделя и месяц помогают видеть нагрузку и планировать подготовку документов.</p>
-      </div>
-      <figure class="app-screenshot calendar-screenshot">
-        <p class="screenshot-hint">Календарь: проведите вбок для просмотра деталей или <a href="assets/courtmonitor-win-calendar.png">откройте в полном размере</a>.</p>
-        <div class="screenshot-scroll" tabindex="0" role="region" aria-label="Календарь - горизонтальная прокрутка снимка">
-          <a class="screenshot-link" href="assets/courtmonitor-win-calendar.png" aria-label="Открыть крупный снимок календаря Windows">
-            <img src="assets/courtmonitor-win-calendar.png" loading="lazy" decoding="async" width="1480" height="900" alt="Реальный демонстрационный интерфейс календаря CourtMonitor для Windows: месячная сетка и список учебных заседаний">
-          </a>
-        </div>
-        <figcaption>Снимок реального демонстрационного интерфейса Windows (учебные данные). <a href="assets/courtmonitor-win-calendar.png">Открыть в полном размере</a></figcaption>
+        <figcaption>
+          <strong>Реестр дел · Демо</strong>
+          <a href="assets/courtmonitor-win-registry.png" aria-label="Открыть реестр целиком">Открыть целиком <span aria-hidden="true">↗</span></a>
+          <span id="registry-help">Снимок можно прокручивать вбок и по вертикали.</span>
+        </figcaption>
       </figure>
     </section>
-
-    <section class="section wrap android-media-section" id="android-preview" aria-labelledby="android-preview-title">
-      <div class="section-intro">
-        <h2 id="android-preview-title">CourtMonitor на Android</h2>
-        <p>Реальные снимки интерфейса личной версии на учебных данных: реестр дел и календарь.</p>
+    <section class="wrap pair workflow" id="workflow" tabindex="-1" aria-labelledby="steps">
+      <div>
+        <h2 id="steps">От ссылки до расписания</h2>
+        <ol>
+          <li><h3>Скопируйте ссылку</h3><p>Откройте карточку дела на сайте суда и скопируйте адрес страницы.</p></li>
+          <li><h3>Добавьте дело в реестр</h3><p>Нажмите «Добавить дело» и вставьте ссылку. После проверки карточки программа перенесёт опубликованные даты в календарь.</p></li>
+          <li><h3>Проверьте расписание</h3><p>Если суд перенесёт заседание, CourtMonitor обновит расписание при следующей успешной проверке. Настройте напоминания, чтобы заранее подготовиться к заседанию.</p></li>
+        </ol>
       </div>
-      <div class="android-shots">
-        <figure class="android-screenshot android-registry">
-          <a class="screenshot-link" href="assets/courtmonitor-android-registry.png" aria-label="Открыть в полном размере снимок реестра Android">
-            <img src="assets/courtmonitor-android-registry.png" loading="lazy" decoding="async" width="1080" height="1920" alt="Реальный демонстрационный экран реестра дел Android личной версии на учебных данных">
-          </a>
-          <figcaption><strong>Реестр дел</strong><br>Android • учебная демонстрация личной версии.<br><a href="assets/courtmonitor-android-registry.png">Открыть в полном размере</a></figcaption>
-        </figure>
-        <figure class="android-screenshot android-calendar">
-          <a class="screenshot-link" href="assets/courtmonitor-android-calendar.png" aria-label="Открыть в полном размере снимок календаря Android">
-            <img src="assets/courtmonitor-android-calendar.png" loading="lazy" decoding="async" width="1080" height="1920" alt="Реальный демонстрационный экран календаря Android личной версии на учебных данных">
-          </a>
-          <figcaption><strong>Календарь юриста</strong><br>Android • учебная демонстрация личной версии.<br><a href="assets/courtmonitor-android-calendar.png">Открыть в полном размере</a></figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <section class="section wrap" id="product" aria-labelledby="product-title">
-      <div class="section-intro">
-        <p class="eyebrow">Рабочий процесс</p>
-        <h2 id="product-title">От карточки дела до следующего действия</h2>
-        <p>CourtMonitor объединяет рабочий реестр, проверку судебных карточек, документы и календарь юриста.</p>
-      </div>
-      <div class="feature-list">
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 11h10M4 17h7"/><path d="m15 17 2 2 4-5"/></svg></span>
-          <div><h3>Мониторинг судебных дел</h3><p>Реестр с проверкой публичных карточек судов общей юрисдикции и арбитража. Информация об изменениях, официальная ссылка по делу и настроенные каналы уведомлений, включая Telegram в рабочей версии. Срок получения сведений зависит от их публикации и доступности сайта суда.</p></div>
-          <span class="phase">Мониторинг</span>
-        </article>
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7 14h3M14 14h3M7 18h3"/></svg></span>
-          <div><h3>Календарь юриста</h3><p>День - заседания и задачи по часам. Неделя - план подготовки и ближайшие события. Месяц - обзор сроков и нагрузки. Свои встречи и задачи рядом с судебными событиями. Внутри календаря можно вести собственные записи и планировать рабочие события.</p></div>
-          <span class="phase">Календарь</span>
-        </article>
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></span>
-          <div><h3>Контроль первичных обращений</h3><p>При включённой настройке и успешном обновлении личного кабинета Мосгорсуда зарегистрированные первичные материалы с доступной карточкой добавляются на мониторинг. В ГАС «Правосудие» можно отслеживать обращения, статусы и квитанции, связывать их с существующими делами.</p></div>
-          <span class="phase">Личные кабинеты</span>
-        </article>
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v12H3zM3 7V4h7l2 3h7v2"/><path d="M7 14h10M7 17h7"/></svg></span>
-          <div><h3>Материалы дела</h3><p>Карточки дел, скачивание общедоступных судебных актов и локальный текстовый поиск документов. Переход к официальному источнику, чтобы проверить сведения и вернуться к материалам конкретного дела.</p></div>
-          <span class="phase">Документы</span>
-        </article>
-      </div>
-      <p class="product-note">CourtMonitor не является официальным судебным ресурсом и не заменяет проверку сведений на сайте суда.</p>
-    </section>
-
-    <section class="section platforms-section" id="platforms" aria-labelledby="platforms-title">
-      <div class="wrap platform-layout">
-        <div>
-          <p class="eyebrow">Рабочее пространство</p>
-          <h2 id="platforms-title">CourtMonitor на компьютере и телефоне</h2>
-          <p>Настольная программа помогает вести судебные дела на компьютере. Реестр, календарь и материалы дела находятся рядом; рабочие документы остаются под вашим контролем. Снимки Android демонстрируют личную версию на учебных данных.</p>
+      <figure>
+        <div class="screen calendar" role="region" tabindex="0" aria-label="Календарь заседаний" aria-describedby="calendar-help">
+          <img src="assets/courtmonitor-win-calendar.png" width="1480" height="900" alt="Справа от месячной сетки календаря показаны два заседания на выбранный день.">
         </div>
-        <div class="platform-list">
-          <div class="platform"><span class="platform-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 4h8v8H3zM13 4h8v8h-8zM3 14h8v7H3zM13 14h8v7h-8z"/></svg></span><div><strong>Windows</strong><small>Рабочий реестр, мониторинг, календарь и локальные документы</small></div></div>
-          <div class="platform"><span class="platform-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M10 19h4"/></svg></span><div><strong>Android</strong><small>Учебная демонстрация личной версии. <a href="#android-preview"><u>Посмотреть интерфейс</u></a></small></div></div>
-        </div>
+        <figcaption>
+          <strong>Календарь · Демо</strong>
+          <a href="assets/courtmonitor-win-calendar.png" aria-label="Открыть календарь целиком">Открыть целиком <span aria-hidden="true">↗</span></a>
+          <span id="calendar-help">Снимок можно прокручивать вбок и по вертикали.</span>
+        </figcaption>
+      </figure>
+    </section>
+    <section class="wrap pair offer" id="price" tabindex="-1" aria-labelledby="trial">
+      <div>
+        <h2 id="trial">Начните с одного дела</h2>
+        <p class="lead"><strong>7 дней бесплатно</strong> после подтверждения регистрации. Без карты и автосписаний.</p>
+        <p>Посмотрите, как заседания по вашему делу вписываются в рабочую неделю. Добавьте в календарь встречи и задачи по подготовке документов.</p>
+      </div>
+      <div class="terms">
+        <h3>После пробной недели</h3>
+        <p class="amount"><strong>2 000 ₽</strong> за 30 дней</p>
+        <p>Один личный кабинет. Количество дел не ограничено.</p>
+        <p>Продлеваете сами через СБП в личном кабинете на компьютере.</p>
       </div>
     </section>
-
-    <section class="section wrap price-layout" id="price" aria-labelledby="price-title">
-      <div class="price-copy">
-        <p class="eyebrow">Условия подписки</p>
-        <h2 id="price-title">Один юрист. Один кабинет.</h2>
-        <p>Простой тариф без оплаты за каждое дело. Добавьте 2-3 своих дела в пробный период и оцените, как наполняется календарь. Условия оплаты - СБП в личном кабинете на компьютере, ручное продление без автосписаний.</p>
-        <p class="product-note">На этой информационной странице нет регистрации, оплаты или загрузки установщика.</p>
-      </div>
-      <div class="price-card">
-        <p class="micro-label">Тариф</p>
-        <div class="price"><strong>2&nbsp;000&nbsp;₽</strong><span>/ 30 дней</span></div>
-        <div class="trial"><strong>7 дней бесплатно</strong><span>После подтверждения регистрации, без карты и автосписаний</span></div>
-        <ul class="price-list">
-          <li>Один личный кабинет юриста</li>
-          <li>Без ограничений по количеству дел</li>
-          <li>Ручное продление через СБП</li>
-        </ul>
-      </div>
+    <section class="wrap pair download" id="download" tabindex="-1" aria-labelledby="download-title">
+      <div><h2 id="download-title">Скачать программу</h2><p>CourtMonitor для Windows</p></div>
+      <!-- Keep downloads gated until owner approval, signature and stable HTTPS delivery are verified. -->
+      <div><h3>Установщик пока не опубликован</h3><p>После проверки установщика здесь появится ссылка для скачивания. <a href="#contacts">Задать вопрос о программе</a></p></div>
     </section>
-
-    <section class="section wrap" id="download" aria-labelledby="download-title" tabindex="-1">
-      <div class="section-intro">
-        <h2 id="download-title">Скачать программу</h2>
-        <p>Установщик CourtMonitor для Windows.</p>
+    <section class="wrap pair faq" aria-labelledby="questions">
+      <h2 id="questions">Вопросы о работе программы</h2>
+      <div>
+        <details><summary>Какие дела можно добавить?</summary><p>Программа проверяет публичные карточки на поддерживаемых сайтах судов общей юрисдикции и арбитражных судов. Обновление зависит от публикации сведений и доступности сайта суда.</p></details>
+        <details><summary>Где хранятся материалы?</summary><p>Основной реестр и материалы дел хранятся на вашем компьютере. Внешние интеграции и синхронизация требуют отдельной настройки.</p></details>
+        <details><summary>Что будет, если не продлить подписку?</summary><p>Мониторинг приостановится. Локальные данные останутся на вашем компьютере.</p></details>
       </div>
-      <div class="feature-list">
-        <div class="feature download-entry">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></span>
-          <div>
-            <h3>Windows</h3>
-            <p>Установщик недоступен для публичного скачивания.</p>
-          </div>
-          <span class="phase download-status">Недоступно</span>
-        </div>
-      </div>
-      <!-- Release gate (internal proposed alias, not verified or approved): /commercial/windows-x64/installers/CourtMonitor-Commercial-Setup.exe
-           Add an active download link only after the current signed installer, its stable HTTPS route
-           and release approval have been verified. This page deliberately has no download link. -->
-    </section>
-
-    <section class="section wrap contacts-section" id="contacts" aria-labelledby="contacts-title" tabindex="-1">
-      <div class="section-intro">
-        <h2 id="contacts-title">Контакты</h2>
-        <p>Информация о продавце подписки CourtMonitor.</p>
-      </div>
-      <div class="feature-list" id="seller">
-        <div class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></span>
-          <div>
-            <h3>ООО АГЕНТСТВО «ДАНЧЕНКО И ПАРТНЕРЫ»</h3>
-            <p>Реквизиты организации<br>ИНН&nbsp;9709066865<br>ОГРН&nbsp;1207700423798</p>
-          </div>
-        </div>
-      </div>
-      <div class="feature-list contact-email">
-        <div class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
-          <div>
-            <h3>Поддержка и обращения</h3>
-            <p>Техническая поддержка, юридически значимые обращения и вопросы возврата.</p>
-            <p><a href="mailto:court.monitor.service@gmail.com">court.monitor.service@gmail.com</a></p>
-          </div>
-        </div>
-      </div>
-      <p class="product-note">Адрес организации пока не опубликован.</p>
-      <!-- Contact gate: the shared service email is approved by the owner; inbound monitoring must
-           be verified before publication. Corporate address remains pending owner approval. -->
-    </section>
-
-    <section class="section faq-section" aria-labelledby="faq-title">
-      <div class="wrap faq-layout">
-        <div><p class="eyebrow">Ответы на вопросы</p><h2 id="faq-title">Что важно знать</h2></div>
-        <div class="faq-list">
-          <details><summary>Где хранятся мои данные?</summary><p>Основной рабочий реестр и материалы настольной программы хранятся локально. Подключение внешних интеграций и синхронизации требует отдельных настроек. Эта страница не собирает сведения о делах и не содержит форм.</p></details>
-          <details><summary>Что произойдёт при окончании подписки?</summary><p>При окончании срока подписки мониторинг приостанавливается, а ваши локальные данные остаются у вас. Для продления предусмотрен личный кабинет на ПК.</p></details>
-        </div>
-      </div>
-    </section>
-
-    <section class="launch wrap" id="launch" aria-labelledby="launch-title">
-      <div><p class="eyebrow">Пробный доступ</p><h2 id="launch-title">7 дней бесплатно. Без карты и автосписаний.</h2><p>Просто попробуйте программу на 2-3 своих делах и сделайте собственные выводы. Первый шаг - добавить ссылку на карточку дела и оценить, как календарь наполняется по опубликованным сведениям.</p></div>
-      <a class="quiet-link" href="#price">Условия пробного периода <span aria-hidden="true">↑</span></a>
     </section>
   </main>
-
-  <footer class="footer">
-    <div class="wrap footer-inner">
-      <div class="brand footer-brand"><img src="assets/courtmonitor.png" alt="" width="34" height="34"><span><strong>CourtMonitor</strong><small>Судебный мониторинг</small></span></div>
-      <p><a href="#download"><u>Скачать программу</u></a><br><a href="#contacts"><u>Контакты</u></a> · <a href="#seller"><u>Реквизиты продавца</u></a><br>7 дней бесплатно, без карты и автосписаний.<br>Не официальный сервис суда.</p>
-    </div>
+  <footer>
+    <section class="wrap pair" id="contacts" tabindex="-1" aria-labelledby="contacts-title">
+      <div><h2 id="contacts-title">Контакты</h2><a class="email" href="mailto:court.monitor.service@gmail.com">court.monitor.service@gmail.com</a></div>
+      <div id="seller" tabindex="-1"><h3>Продавец подписки</h3>
+        <p>ООО АГЕНТСТВО «ДАНЧЕНКО И ПАРТНЕРЫ»</p>
+        <p>ИНН 9709066865 · ОГРН 1207700423798</p>
+      </div>
+    </section>
+    <!-- Add offer and privacy URLs only after the documents and seller details are approved. -->
+    <div class="wrap bottom"><span>CourtMonitor не является официальным сервисом суда.</span><a href="#top">Наверх ↑</a></div>
   </footer>
 </body>
 </html>
