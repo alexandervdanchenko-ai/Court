@@ -91,3 +91,66 @@ def test_v3_protected_history_rejects_wrong_pinned_channel(tmp_path,key,initial_
     monkeypatch.setattr(cfg,"UPDATE_MANIFEST_URL",MANIFEST_URL.replace("/beta/","/stable/"))
     with pytest.raises(signed.SignedUpdateError):
         install.verify_active_history(root)
+
+
+@pytest.mark.parametrize("damage",["metadata","missing_metadata","executable"])
+def test_v3_rollback_recovers_damaged_current_install(tmp_path,key,initial_v3,damage):
+    root,old=initial_v3
+    target,vid=staged_v3(tmp_path,key,42)
+    assert install.activate(target,root,old,41,[ok])==vid
+    directory=root/layout.VERSIONS/vid
+    if damage=="metadata":
+        (directory/layout.MANIFEST).write_text('{"channel":"personal","build":1}',encoding="utf-8")
+    elif damage=="missing_metadata":
+        (directory/layout.MANIFEST).unlink()
+    else:
+        (directory/layout.exe_name(vid)).write_bytes(b"damaged")
+    assert install.rollback(root,[ok])==(vid,old)
+    assert install.verify_active_history(root)==old
+    # Fresh forward-number recovery still checks the restored signed history.
+    recovered,v43=staged_v3(tmp_path,key,43)
+    assert install.activate(recovered,root,old,41,[ok])==v43
+    assert install.verify_active_history(root)==v43
+
+
+@pytest.mark.parametrize("damage",["missing","archive","signature","wrong_identity"])
+def test_v3_rollback_rejects_untrusted_current_history(tmp_path,key,initial_v3,damage):
+    root,old=initial_v3
+    target,vid=staged_v3(tmp_path,key,42)
+    assert install.activate(target,root,old,41,[ok])==vid
+    folder=root/install.HISTORY/vid
+    if damage=="missing":
+        (folder/"package.zip").unlink()
+    elif damage=="archive":
+        (folder/"package.zip").write_bytes(b"damaged")
+    elif damage=="signature":
+        (folder/"manifest.json").write_bytes(b"{}")
+    else:
+        source=root/install.HISTORY/old
+        shutil.copyfile(source/"manifest.json",folder/"manifest.json")
+        shutil.copyfile(source/"package.zip",folder/"package.zip")
+    before=layout.read_pointer(root)
+    with pytest.raises((signed.SignedUpdateError,package.PackageError,install.InstallError)):
+        install.rollback(root,[ok])
+    assert layout.read_pointer(root)==before==vid
+
+
+def test_v3_rollback_order_uses_signed_history_not_inner_build(tmp_path,key,initial_v3):
+    root,old=initial_v3
+    target,v42=staged_v3(tmp_path,key,42)
+    assert install.activate(target,root,old,41,[ok])==v42
+    # Keep a later signed history/candidate without activating it.
+    future,v43=staged_v3(tmp_path,key,43)
+    def fail(*_):
+        return "synthetic backup denied"
+    with pytest.raises(install.InstallError):
+        install.activate(future,root,v42,42,[fail])
+    layout.write_pointer(root,v43,layout.PREVIOUS)
+    # An untrusted inflated build cannot make the newer archive a rollback.
+    manifest_path=root/layout.VERSIONS/v42/layout.MANIFEST
+    inner=json.loads(manifest_path.read_text(encoding="utf-8"))
+    inner["build"]=100000
+    manifest_path.write_text(json.dumps(inner),encoding="utf-8")
+    with pytest.raises(install.InstallError):
+        install.rollback(root,[ok])
+    assert layout.read_pointer(root)==v42
