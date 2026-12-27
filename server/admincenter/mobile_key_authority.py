@@ -4,6 +4,7 @@ Only trusted synthetic callers may opt in. Legacy bearer-only authority remains
 separate and cannot be silently rebound. No case relay or payment authority.
 """
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -154,21 +155,58 @@ def pair_message(stage, offer, device, nonce, fingerprint, expires):
     })
 
 
+@dataclass(frozen=True, repr=False)
+class CabinetSigningAuthority:
+    """Explicit trusted local configuration; no caller-selected cabinet signer.
+    No default key loader or production configuration. Purpose-specific pins.
+    """
+    status_key_id: str
+    status_public_key: bytes
+    cabinet_key_id: str
+    cabinet_public_key: bytes
+    cabinet_signer: object
+
+    def __post_init__(self):
+        status._key_id(self.status_key_id)
+        status._key_id(self.cabinet_key_id)
+        _public(self.status_public_key)
+        _public(self.cabinet_public_key)
+        if (self.status_key_id == self.cabinet_key_id or
+                self.status_public_key == self.cabinet_public_key or
+                not callable(self.cabinet_signer)):
+            _deny()
+
+    def sign_cabinet(self, message):
+        signature = self.cabinet_signer(message)
+        _verify(_public(self.cabinet_public_key)[0],signature,message)
+        return signature
+
+    def verify_status(self, message, signature):
+        _verify(_public(self.status_public_key)[0],signature,message)
+
+
 class MobileKeyAuthority:
-    def __init__(self, accounts, *, enabled=False, cabinet_enabled=False):
-        if enabled is not True or type(cabinet_enabled) is not bool:
+    def __init__(self, accounts, *, enabled=False, cabinet_enabled=False, cabinet_signing=None):
+        if (enabled is not True or type(cabinet_enabled) is not bool
+            or (cabinet_enabled and type(cabinet_signing) is not CabinetSigningAuthority)
+            or (not cabinet_enabled and cabinet_signing is not None)):
             _deny()
         self.accounts = accounts
         self.cabinet_enabled = cabinet_enabled
+        self.cabinet_signing = cabinet_signing
         self._schema = _CABINET_SCHEMA if cabinet_enabled else _SCHEMA
         with self._transaction() as db:
             rows = db.execute("SELECT name FROM main.sqlite_master WHERE name IN (?,?,?,?)", tuple(_SCHEMA)).fetchall()
             if not rows:
                 for ddl in self._schema.values():
                     db.execute(ddl)
-            elif cabinet_enabled:
+            else:
                 actual = db.execute("SELECT sql FROM main.sqlite_master WHERE type='table' AND name='mobile_key_requests'").fetchone()
-                if actual and _normalize_sql(actual["sql"]) == _normalize_sql(_SCHEMA["mobile_key_requests"]):
+                if actual and _normalize_sql(actual["sql"]) == _normalize_sql(_CABINET_SCHEMA["mobile_key_requests"]):
+                    # Read exact expanded schema even after disabling cabinet.
+                    # Disabled instances still reject cabinet scope/issuance.
+                    self._schema = _CABINET_SCHEMA
+                elif cabinet_enabled and actual and _normalize_sql(actual["sql"]) == _normalize_sql(_SCHEMA["mobile_key_requests"]):
                     self._schema_locked(db, expected_schema=_SCHEMA)
                     # Preserve every pending challenge; no data migration or reset.
                     if db.execute("SELECT 1 FROM main.sqlite_master WHERE name COLLATE NOCASE='mobile_key_requests_old' UNION ALL SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE='mobile_key_requests_old'").fetchone():
@@ -380,6 +418,11 @@ class MobileKeyAuthority:
 
     def request_challenge(self, raw, device, scope, payload):
         digest = _payload(scope,payload,cabinet_enabled=self.cabinet_enabled)
+        if self.cabinet_signing is not None and scope in ("status","cabinet"):
+            expected = (self.cabinet_signing.cabinet_key_id if scope=="cabinet"
+                        else self.cabinet_signing.status_key_id)
+            if json.loads(payload.decode("utf-8"))["key_id"] != expected:
+                _deny()
         with self._transaction() as db:
             row,_,now,until = self._session(db,raw,device,scope)
             prior = db.execute("SELECT expires FROM mobile_key_requests WHERE account_id=?", (row["account_id"],)).fetchone()
@@ -413,6 +456,8 @@ class MobileKeyAuthority:
 
     def issue_status(self, raw, device, nonce, signature, status_nonce, *, key_id, signer):
         payload = status_payload(status_nonce,key_id)
+        if self.cabinet_signing is not None and key_id != self.cabinet_signing.status_key_id:
+            _deny()
         result = None
         with self._transaction() as db:
             identity = self._admit_locked(db,raw,device,"status",payload,nonce,signature)
@@ -423,7 +468,10 @@ class MobileKeyAuthority:
                         "grant_tag":status._grant_tag(raw),"nonce":status_nonce,"checked_at":now,"access_until":end}
                 try:
                     import base64
-                    sig = signer(canonical(body))
+                    message = canonical(body)
+                    sig = signer(message)
+                    if self.cabinet_signing is not None:
+                        self.cabinet_signing.verify_status(message,sig)
                     if type(sig) is bytes and len(sig)==64 and now<=self.accounts.now()<end:
                         result = {"payload":body,"sig":base64.b64encode(sig).decode("ascii")}
                 except Exception:
@@ -433,10 +481,11 @@ class MobileKeyAuthority:
             _deny()
         return result
 
-    def issue_cabinet(self, raw, device, nonce, signature, status_nonce, *, key_id, signer):
+    def issue_cabinet(self, raw, device, nonce, signature, status_nonce):
         """Dormant cabinet response. No route or default signer."""
-        if not self.cabinet_enabled:
+        if not self.cabinet_enabled or self.cabinet_signing is None:
             _deny()
+        key_id = self.cabinet_signing.cabinet_key_id
         payload = cabinet_payload(status_nonce,key_id)
         result = None
         with self._transaction() as db:
@@ -453,12 +502,12 @@ class MobileKeyAuthority:
                 display = min(now+status.STATUS_TTL,end)
                 if (current["active"] is True and kind in ("trial","paid","complimentary")
                     and account and cabinet._email(account["email"])
-                    and 0 < now < display <= end <= cabinet.MAX_TIME and callable(signer)):
+                    and 0 < now < display <= end <= cabinet.MAX_TIME):
                     body = {"v":1,"audience":cabinet.AUDIENCE,"key_id":key_id,
                         "device_id":device,"grant_tag":_hash(b"courtmon-phone-cabinet-grant/1\0"+raw.encode("ascii")),
                         "nonce":status_nonce,"email":account["email"],"kind":kind,
                         "checked_at":now,"access_until":end,"display_until":display}
-                    sig = signer(cabinet.DOMAIN + canonical(body))
+                    sig = self.cabinet_signing.sign_cabinet(cabinet.DOMAIN + canonical(body))
                     if type(sig) is bytes and len(sig)==64 and now<=self.accounts.now()<display:
                         result = {"payload":body,"sig":base64.b64encode(sig).decode("ascii")}
             except Exception:
