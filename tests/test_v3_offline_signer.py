@@ -23,6 +23,7 @@ def local_signer(tmp_path):
     private.write_bytes(key.private_bytes(serialization.Encoding.PEM,
         serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
     private.chmod(0o600)
+    (tmp_path/"fixture-update-public.pem").write_bytes(public_of(key))
     lic=tmp_path/"fixture-license-public.pem"
     lic.write_bytes(public_of(Ed25519PrivateKey.generate()))
     return key,private,lic
@@ -33,7 +34,8 @@ def sign_archive(local_signer,path,output,stream=STREAM):
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
     url=f"{BASE}/b42/{digest}/CourtMonitor-commercial-win64.zip"
     return tool.sign_manifest(private,lic,MANIFEST_URL,None,None,path,url,
-        "0.70.0",42,output,package_only=True,stream=stream)
+        "0.70.0",42,output,package_only=True,stream=stream,
+        owner_public_key=private.parent/"fixture-update-public.pem")
 
 
 def test_signs_valid_full_archive_and_refuses_overwrite(tmp_path,local_signer):
