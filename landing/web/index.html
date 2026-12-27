@@ -23,6 +23,8 @@
         <a href="#product">Возможности</a>
         <a href="#platforms">Устройства</a>
         <a href="#price">Тариф</a>
+        <a href="#download">Скачать программу</a>
+        <a href="#contacts">Контакты</a>
       </nav>
       <a class="header-link" href="#price">Условия доступа</a>
     </div>
@@ -182,18 +184,53 @@
       </div>
     </section>
 
-    <section class="section wrap" id="seller" aria-labelledby="seller-title">
+    <section class="section wrap" id="download" aria-labelledby="download-title" tabindex="-1">
       <div class="section-intro">
-        <p class="eyebrow">Информация о продавце</p>
-        <h2 id="seller-title">ООО АГЕНТСТВО «ДАНЧЕНКО И ПАРТНЕРЫ»</h2>
-        <p>Продавец подписки CourtMonitor.</p>
+        <h2 id="download-title">Скачать программу</h2>
+        <p>Установщик CourtMonitor для Windows.</p>
       </div>
       <div class="feature-list">
-        <div class="feature">
-          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></span>
-          <div><h3>Реквизиты организации</h3><p>ИНН&nbsp;9709066865<br>ОГРН&nbsp;1207700423798</p></div>
+        <div class="feature download-entry">
+          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></span>
+          <div>
+            <h3>Windows</h3>
+            <p>Установщик недоступен для публичного скачивания.</p>
+          </div>
+          <span class="phase download-status">Недоступно</span>
         </div>
       </div>
+      <!-- Release gate (internal proposed alias, not verified or approved): /commercial/windows-x64/installers/CourtMonitor-Commercial-Setup.exe
+           Add an active download link only after the current signed installer, its stable HTTPS route
+           and release approval have been verified. This page deliberately has no download link. -->
+    </section>
+
+    <section class="section wrap contacts-section" id="contacts" aria-labelledby="contacts-title" tabindex="-1">
+      <div class="section-intro">
+        <h2 id="contacts-title">Контакты</h2>
+        <p>Информация о продавце подписки CourtMonitor.</p>
+      </div>
+      <div class="feature-list" id="seller">
+        <div class="feature">
+          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></span>
+          <div>
+            <h3>ООО АГЕНТСТВО «ДАНЧЕНКО И ПАРТНЕРЫ»</h3>
+            <p>Реквизиты организации<br>ИНН&nbsp;9709066865<br>ОГРН&nbsp;1207700423798</p>
+          </div>
+        </div>
+      </div>
+      <div class="feature-list contact-email">
+        <div class="feature">
+          <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+          <div>
+            <h3>Поддержка и обращения</h3>
+            <p>Техническая поддержка, юридически значимые обращения и вопросы возврата.</p>
+            <p><a href="mailto:court.monitor.service@gmail.com">court.monitor.service@gmail.com</a></p>
+          </div>
+        </div>
+      </div>
+      <p class="product-note">Адрес организации пока не опубликован.</p>
+      <!-- Contact gate: the shared service email is approved by the owner; inbound monitoring must
+           be verified before publication. Corporate address remains pending owner approval. -->
     </section>
 
     <section class="section faq-section" aria-labelledby="faq-title">
@@ -215,7 +252,7 @@
   <footer class="footer">
     <div class="wrap footer-inner">
       <div class="brand footer-brand"><img src="assets/courtmonitor.png" alt="" width="34" height="34"><span><strong>CourtMonitor</strong><small>Судебный мониторинг</small></span></div>
-      <p><a href="#seller"><u>Реквизиты продавца</u></a><br>7 дней бесплатно, без карты и автосписаний.<br>Не официальный сервис суда.</p>
+      <p><a href="#download"><u>Скачать программу</u></a><br><a href="#contacts"><u>Контакты</u></a> · <a href="#seller"><u>Реквизиты продавца</u></a><br>7 дней бесплатно, без карты и автосписаний.<br>Не официальный сервис суда.</p>
     </div>
   </footer>
 </body>
