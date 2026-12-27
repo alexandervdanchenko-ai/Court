@@ -31,19 +31,40 @@ object PublicMonitorLink {
                     query==null && path.startsWith("/lk/practice/claims/") &&
                         (uuid.matches(id) || Regex("[0-9]{1,20}(?:-[0-9]{1,20}){0,3}").matches(id))
                 }
-                host.endsWith(".sudrf.ru") && host.removeSuffix(".sudrf.ru").split('.').all{dnsLabel.matches(it)&&it !in privateCourtHosts} ->
+                isSudrfHost(host) ->
                     path=="/modules.php" && sudrfQuery(query)
                 else -> false
             }
             if(allowed)"https://"+host+path+(query?.let{"?"+it}?:"") else null
         }catch(_:Exception){null}
     }
+    private fun isSudrfHost(host:String)=host.endsWith(".sudrf.ru") &&
+        host.removeSuffix(".sudrf.ru").split('.').all{dnsLabel.matches(it)&&it !in privateCourtHosts}
+
+    // The portal issues both a numeric locator and an opaque case_uid. Keep
+    // both exact fields in the request and do not collapse them to one.
+    internal fun validSudrfLocators(keys:Set<String>):Boolean {
+        val ids=keys.intersect(setOf("case_id","case_uid","_uid"))
+        return ids.size==1 || ids==setOf("case_id","case_uid")
+    }
+
     /** Manual paste only. Search context on a verified Moscow court detail
      * path is unnecessary and may contain a participant name. Never store it.
      * Sync validator remains strict and all app fetches use canonical HTTPS. */
     fun fromUserInput(raw:String?):String? {
-        val input=raw?.trim()?.takeIf{it.length in 1..4096} ?: return null
-        if(input.any{it.code<32 || it.code==127 || it=='\\'})return null
+        val pasted=raw?.trim()?.takeIf{it.length in 1..4096} ?: return null
+        if(pasted.any{it.code<32 || it.code==127})return null
+        // Decode one HTML-escaped query separator layer only for a public
+        // SUDRF module path. Other URL input stays unchanged and strict.
+        val input=try{
+            val base=URI(pasted.substringBefore('?'))
+            val host=base.host?.lowercase(java.util.Locale.ROOT)
+            if(host!=null && isSudrfHost(host) && base.rawPath=="/modules.php" && '?' in pasted){
+                pasted.substringBefore('?')+"?"+pasted.substringAfter('?')
+                    .replace("\\&amp;","&").replace("&amp;","&")
+            }else pasted
+        }catch(_:Exception){return null}
+        if(input.any{it=='\\'})return null
         return try{
             val uri=URI(input)
             val host=uri.host?.lowercase(java.util.Locale.ROOT) ?: return null
@@ -75,8 +96,7 @@ object PublicMonitorLink {
         }
         if(values["name"]!="sud_delo" || values["name_op"]!="case" ||
             ("delo_id" in values && "_deloId" in values) || ("new" in values && "_new" in values))return false
-        val ids=listOf("case_id","case_uid","_uid").filter{it in values}
-        if(ids.size!=1)return false
+        if(!validSudrfLocators(values.keys))return false
         return values.all{(k,v)->when(k){
             "name","name_op" -> true
             "case_id" -> Regex("[0-9]{1,20}").matches(v) && v.any{it!='0'}

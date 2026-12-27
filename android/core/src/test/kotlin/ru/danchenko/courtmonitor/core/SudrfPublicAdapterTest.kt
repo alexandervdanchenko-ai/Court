@@ -117,7 +117,7 @@ class SudrfPublicAdapterTest {
         for(bad in listOf(
             url.replace("https:","http:"),url.replace("synthetic.mo.sudrf.ru","ej.sudrf.ru"),
             url.replace("synthetic.mo.sudrf.ru","synthetic.mo.sudrf.ru.evil.invalid"),
-            url+"&case_id=18",url+"&captchaid=secret",url+"&case_uid=10000000-0000-4000-8000-000000000001",
+            url+"&case_id=18",url+"&captchaid=secret",url+"&case_uid=not-a-locator",
             url.replace("name_op=case","name_op=r"),url+"&x=%2f",url+"#x",url+"&_hideJudge=2",url+"&_new=5",url.replace("new=0","new=-1"),url.replace("synthetic.mo.sudrf.ru","private.ej.sudrf.ru")
         )){assertNull(SudrfPublicAdapter.canonicalUrl(bad));assertNull(PublicMonitorLink.safeUrl(bad))}
         val upper=url.replace("https://synthetic.mo.sudrf.ru","HTTPS://SYNTHETIC.MO.SUDRF.RU")
@@ -197,4 +197,53 @@ class SudrfPublicAdapterTest {
             assertEquals(PublicCourtStatus.MANUAL_REQUIRED,(blocked as PublicCaseIdentityDiscovery.Failed).reason)
         }
     }
+
+    @Test fun dualOfficialLocatorAndEscapedManualPastePreserveExactIdentity() {
+        val opaque="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val dual=url.replace("delo_id=1540005&new=0","case_uid=$opaque&delo_id=5&new=5")
+        for(host in listOf("synthetic.mo.sudrf.ru","synthetic--twr.sudrf.ru","synthetic.spb.sudrf.ru")){
+            val link=dual.replace("synthetic.mo.sudrf.ru",host)
+            assertEquals(link,PublicMonitorLink.safeUrl(link))
+            assertEquals(link,PublicMonitorLink.fromUserInput(link.replace("&","&amp;")))
+            assertEquals(link,PublicMonitorLink.fromUserInput(link.replace("&","\\&amp;")))
+            assertNull(PublicMonitorLink.fromUserInput(link.replace("&","\\&")))
+            assertNull(PublicMonitorLink.fromUserInput(link.replace("&","&amp;amp;")))
+            // Shared sync and transport continue to accept canonical URLs only.
+            assertNull(PublicMonitorLink.safeUrl(link.replace("&","&amp;")))
+            assertEquals(URI(link),SudrfPublicAdapter.canonicalUrl(link))
+            for(bad in listOf(link+"&case_id=18",link+"&case_uid=$opaque",link+"&_uid=$opaque",
+                    link.replace("case_uid=","_uid="),link+"&new=6",
+                    link.replace(host,host+".invalid"),link.replace(host,"private.ej.sudrf.ru"))){
+                assertNull(PublicMonitorLink.safeUrl(bad))
+                assertNull(SudrfPublicAdapter.canonicalUrl(bad))
+            }
+        }
+        val paired=c.copy(publicUrl=dual)
+        var calls=0
+        val good=PublicCourtTransport { actual ->
+            calls++;assertEquals(URI(dual),actual)
+            PublicCourtResponse(200,actual,"text/html; charset=windows-1251",classic().toByteArray(Charset.forName("windows-1251")))
+        }
+        val observed=SudrfPublicAdapter.check(paired,moscow,good,now=now)
+        assertEquals(PublicCourtStatus.VERIFIED,observed.status)
+        assertEquals(dual,observed.observation!!.publicUrl)
+        assertEquals(1,calls)
+        for(other in listOf(dual.replace("case_id=17","case_id=18"),dual.replace(opaque,"ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee"),
+                dual.replace("&case_uid=$opaque",""),dual.replace("new=5","new=6"))){
+            val changed=SudrfPublicAdapter.check(paired,moscow,transport(classic(),final=URI(other)),observed.observation,now+1)
+            assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,changed.status)
+            assertEquals(observed.observation,changed.observation)
+        }
+    }
+
+    @Test fun dualJudicialUidMustStillMatchTheCard() {
+        val dual=url+"&case_uid=$uid"
+        val paired=c.copy(publicUrl=dual,uid=null)
+        val good=SudrfPublicAdapter.check(paired,moscow,transport(classic(),final=URI(dual)),now=now)
+        assertEquals(PublicCourtStatus.VERIFIED,good.status)
+        val bad=SudrfPublicAdapter.check(paired,moscow,transport(classic(u="50RS0022-01-2026-000001-01"),final=URI(dual)),good.observation,now+1)
+        assertEquals(PublicCourtStatus.IDENTITY_MISMATCH,bad.status)
+        assertEquals(good.observation,bad.observation)
+    }
+
 }
