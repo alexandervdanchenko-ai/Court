@@ -14,7 +14,7 @@ package ru.danchenko.courtmonitor.core
  * PublicCourtMonitor support/check admission, atomic claims and cache; do not
  * implement a second parser or a second per-case retry engine here.
  */
-internal object CommercialIndependentMonitorGate {
+object CommercialIndependentMonitorGate {
     // Separate from the personal app's JOB_ID 0x434d31 and continuation IDs.
     const val JOB_ID = 0x434d41
     const val MIN_INTERVAL_MINUTES = 15
