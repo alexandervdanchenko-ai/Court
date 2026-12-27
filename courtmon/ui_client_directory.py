@@ -127,6 +127,7 @@ class ClientDirectoryWidget(QWidget):
     def __init__(self, service, case_id=None, parent=None):
         super().__init__(parent)
         self.service, self.case_id = service, case_id
+        self._general_search = case_id is None
         self._selected = None
         self._revision = None
         self._editing = False
@@ -159,8 +160,8 @@ class ClientDirectoryWidget(QWidget):
         self.search_box.setMaxLength(160)
         # Search is explicit, rather than decrypting the whole list on each keystroke.
         search_button = _button("Найти")
-        search_button.clicked.connect(self.refresh_list)
-        self.search_box.returnPressed.connect(self.refresh_list)
+        search_button.clicked.connect(self.search_all)
+        self.search_box.returnPressed.connect(self.search_all)
         row = QHBoxLayout()
         row.addWidget(self.search_box, 1)
         row.addWidget(search_button)
@@ -291,6 +292,7 @@ class ClientDirectoryWidget(QWidget):
         self._clear()
         self.list.clear()
         self.search_box.clear()
+        self._general_search = self.case_id is None
         self.context.setText("Данные изменились. Обновите список.")
         self.status.clear()
 
@@ -300,14 +302,24 @@ class ClientDirectoryWidget(QWidget):
         self.context.setText("Доступ закрыт")
         self.setEnabled(False)
 
-    def refresh_list(self, *_):
+    def search_all(self, *_):
+        """Search across the directory only after an explicit user action."""
+        self._general_search = True
+        self.refresh_list()
+
+    def refresh_list(self, *_, include_selected=False):
         if self._editing or not self._ensure_access():
             return
         wanted = self._selected
         self._reveal = False
         self.reveal_button.setText("Показать паспорт")
         try:
-            records, limited = self.service.search(self.search_box.text())
+            if self._general_search:
+                records, limited = self.service.search(self.search_box.text())
+            else:
+                records, limited = self.service.linked_search(self.case_id, self.search_box.text())
+            if include_selected and wanted and not any(row[0] == wanted for row in records):
+                records.append(self.service.reference(wanted))
             info = ("Контекст: " + self.service.label(self.case_id) if self.case_id is not None
                     else "Локальный справочник")
         except Exception:
@@ -331,7 +343,7 @@ class ClientDirectoryWidget(QWidget):
         if target is not None:
             self.list.setCurrentItem(target)
         self.list.blockSignals(False)
-        self.status.setText("Проверены первые 1000 записей. Остальные страницы не подключены." if limited else "")
+        self.status.setText("Часть записей недоступна или поиск ограничен 1000 записями." if limited else "")
         if target is not None:
             self._load(wanted)
         else:
@@ -409,8 +421,9 @@ class ClientDirectoryWidget(QWidget):
         self._clear()
         self._selected = cid
         self.search_box.clear()
-        self.refresh_list()
-        self.status.setText("Карточка сохранена.")
+        self.refresh_list(include_selected=True)
+        warning = self.status.text()
+        self.status.setText("Карточка сохранена." + (" " + warning if warning else ""))
 
     def toggle_reveal(self):
         if not self._ensure_access():

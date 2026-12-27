@@ -1,6 +1,7 @@
 """Isolated native Qt tests with synthetic in-memory model only."""
 import os
 from pathlib import Path
+from unittest.mock import patch
 import sqlite3
 import unittest
 
@@ -240,6 +241,62 @@ class NativeClientUiTest(unittest.TestCase):
         self.click(w.edit_button)
         self.assertTrue(w.save_button.isVisible())
         self.assertTrue(w.cancel_button.isVisible())
+
+    def test_linked_view_never_scans_unrelated_or_capped_refs(self):
+        w = self.widget
+        unrelated = self.store.create({**FIELDS, "first_name": "Unrelated"})
+        same = self.store.create(FIELDS)
+        self.store.link(1, same)
+        self.db.execute("UPDATE clients SET protected_payload=? WHERE id=?", (b"unreadable", unrelated))
+        original = self.store.inspect
+        seen = []
+        def tracked(cid):
+            seen.append(cid)
+            return original(cid)
+        with patch.object(self.store, "inspect", side_effect=tracked), patch.object(
+                self.store, "list_references", side_effect=AssertionError("global scan")):
+            w.invalidate()
+            w.refresh_list()
+        self.assertEqual(set(seen), {self.cid, same})
+        self.assertEqual(w.list.count(), 2)
+        self.assertNotEqual(w.list.item(0).text(), w.list.item(1).text())
+        self.assertNotIn(unrelated, seen)
+
+    def test_saved_exact_uuid_not_hidden_by_general_cap(self):
+        w = self.widget
+        w.search_all()
+        self.click(w.new_button)
+        w.fields["last_name"].setText("New")
+        w.fields["first_name"].setText("Client")
+        with patch.object(self.service, "search", return_value=([], True)):
+            self.click(w.save_button)
+        cid = w._selected
+        self.assertIsNotNone(cid)
+        self.assertEqual(self.store.inspect(cid)[2]["last_name"], "New")
+        self.assertEqual(w.list.count(), 1)
+        self.assertEqual(w.list.currentItem().data(Qt.ItemDataRole.UserRole), cid)
+        self.click(w.link_button)
+        self.assertIn(cid, self.store.linked(1))
+
+    def test_general_search_skips_unreadable_and_selected_reference_direct(self):
+        bad = self.store.create({**FIELDS, "first_name": "Unreadable"})
+        self.db.execute("UPDATE clients SET protected_payload=? WHERE id=?", (b"corrupt", bad))
+        rows, partial = self.service.search("")
+        self.assertTrue(partial)
+        self.assertEqual([row[0] for row in rows], [self.cid])
+        with patch.object(self.store, "list_references", side_effect=AssertionError("global scan")):
+            self.assertEqual(self.service.reference(self.cid)[0], self.cid)
+        other = self.store.create({**FIELDS, "first_name": "Unlinked"})
+        with self.assertRaises(ClientError):
+            self.service.preview(other, 1, 1, ("first_name",))
+        self.store.unlink(2, self.cid)
+        with self.assertRaises(ClientError):
+            self.service.preview(self.cid, 1, 2, ("first_name",))
+        self.admitted = False
+        with self.assertRaises(ClientError):
+            self.service.linked_search(1)
+        with self.assertRaises(ClientError):
+            self.service.reference(self.cid)
 
     def test_compact_actions_and_synthetic_screenshots(self):
         w = self.widget
