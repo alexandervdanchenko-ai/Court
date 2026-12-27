@@ -34,7 +34,8 @@ DEFAULTS = {
 
 
 def setting(db, key):
-    return db.get_setting(key, DEFAULTS.get(key, ""))
+    default = "0" if key == "close_to_tray" and lic.COMMERCIAL_BUILD else DEFAULTS.get(key, "")
+    return db.get_setting(key, default)
 
 
 def parse_times(s):
