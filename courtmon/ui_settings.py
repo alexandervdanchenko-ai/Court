@@ -1906,6 +1906,9 @@ class SettingsTab(QWidget):
         if self.backup_dir.text().strip() and (not commercial() or
                 self.backup_dir.text().strip() != self._initial_backup_display.strip()):
             self.db.set_setting("backup_dir", self.backup_dir.text().strip())
+            if commercial():
+                self._initial_backup_display = self.backup_dir.text().strip()
+                self._backup_info()
         self._cal_save()
         self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
         self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")

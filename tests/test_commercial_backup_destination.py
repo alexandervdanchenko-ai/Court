@@ -2,6 +2,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -53,7 +54,7 @@ class BackupDestinationTests(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def verify_snapshot(self, snapshot):
-        with sqlite3.connect(snapshot) as con:
+        with closing(sqlite3.connect(snapshot)) as con:
             self.assertEqual(con.execute("SELECT number FROM cases").fetchall(), [("fixture",)])
             self.assertEqual(con.execute("PRAGMA quick_check").fetchall(), [("ok",)])
 
