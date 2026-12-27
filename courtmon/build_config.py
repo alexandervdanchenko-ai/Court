@@ -81,5 +81,6 @@ if UPDATE_EXPECTED_STREAM is not None:
         if not COMMERCIAL_BUILD or not UPDATE_PUBLIC_KEY_PEM or not UPDATE_MANIFEST_URL:
             raise ValueError
         signed.validate_stream_manifest_url(UPDATE_MANIFEST_URL, UPDATE_EXPECTED_STREAM)
+        signed.validate_stream_build(_generated_or("BUILD", None))
     except (ValueError, TypeError):
         raise RuntimeError("Некорректная конфигурация доверенного канала V3.") from None
