@@ -1,0 +1,17 @@
+{
+  "old_sha256": "f128da3b37cc8e18ead38beacdf620114fbcc0d9289339a48815f7b925324c07",
+  "new_sha256": "4b8bc1e0c7d5ac5ca798a0444d3638ec4d4219912ae48e4f4fe5ebf0f860e48f",
+  "new_bytes": 53512,
+  "diff_sha256": "1b8e5c91a3ecd8bf9a3a80036359417f2c130b453265aca3fbd69f65d5f17455",
+  "changed_paths": [
+    "index.html"
+  ],
+  "unchanged_css_sha256": "f734835159a41f8c01072599c01b1cc0d8fbbb4c198dea07d873158ec6a1db22",
+  "installer": {
+    "url": "https://courtmonitor.ru/commercial/windows-x64/installers/CourtMonitor-Commercial-Setup-b65217.exe",
+    "bytes": 120086875,
+    "sha256": "dcb6af68ae6a8b201e9c10b7c2c6b1befa213f3ae54fbe44a765004e30be013b",
+    "authenticode": "not signed"
+  },
+  "status": "SOURCE ONLY. DO NOT publish HTML until exact EXE staged, public route verified externally, owner approves closed pilot. No live route or site action. Android not published. Prior native screenshots retain synthetic description."
+}
