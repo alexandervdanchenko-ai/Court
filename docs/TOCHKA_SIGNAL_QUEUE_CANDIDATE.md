@@ -15,7 +15,7 @@ Only exact typed existing ProductionCheckout / SettlementResult are accepted
 by the bridge; its receipt_status is intentionally ignored. Generic financial
 confirmation failure can indicate contradictory evidence and is sent to review,
 not silently retried as normal pending. Only known read timeouts and the separately classified clean CREATED status retry.
-The actual trusted prepared-order resolver, callback admission, bank-specific
+The actual trusted prepared-order resolver, bank-specific
 periodic polling if callback never arrives, protected
 worker startup, migration deployment review and pilot remain unimplemented.
 Never operate against live DB or mount the existing WSGI.
@@ -26,3 +26,5 @@ and mock-only checkout composition (receipt status not observed, wrong order,
 transient/ambiguous results, replay after lost completion). No real transport
 or ledger was invoked; mock replay models, but does not independently prove,
 the historically tested settlement kernel's idempotence. The clean CREATED classifier uses exact order identity and amount, empty event list, absence of payment/transaction/refund fields, SBP-compatible method, no preauthorization and valid timestamp. The independently authenticated adapter surfaces a fixed pending code only for that case; other pending-like or contradictory results remain review. Real production adapter end-to-end rerun remains future acceptance.
+
+Callback bridge addition: `tochka_signal_callback.accept_bound_notice` stays unmounted and default closed. It resolves a caller-selected local canonical order through a trusted internal resolver, reuses the established signature/identity verifier, validates the coalescing digest, and only queues an existing known order. Non-payment or review notices return a manual review disposition without credit; no automatic refund action. Signature verifier itself is historical existing evidence; five new mock-verifier/real in-memory SQLite glue scenarios passed, including disabled, ordinary/replay, wrong local binding, rejected or non-payment hint, and unknown order. Neither real signature keys, actual bank, HTTP, nor settlement were used.
