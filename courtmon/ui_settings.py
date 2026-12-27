@@ -1,4 +1,5 @@
 """Вкладка «Настройки»: Telegram-бот, расписание, уведомления, автозапуск."""
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -210,27 +211,36 @@ class SettingsTab(QWidget):
 
         # --- папка для дел ---
         g5 = QGroupBox("Материалы дел"); f5 = QFormLayout(g5)
-        saved_cases_dir = db.get_setting("cases_dir", "") or ""
-        root_error = ""
+        from .product_scope import commercial
+        saved_cases_dir = effective_cases_dir = root_error = ""
         try:
+            saved_cases_dir = db.get_setting("cases_dir", "")
+            if commercial() and not isinstance(saved_cases_dir, str):
+                raise CasesRootUnavailable()
             effective_cases_dir = str(cases_root())
-        except CasesRootUnavailable as ex:
-            effective_cases_dir = ""
-            root_error = str(ex)
+        except (sqlite3.Error, OSError, UnicodeError):
+            if not commercial():
+                raise
+            # Unknown is not a blank setting. Do not retry via folder suggestions.
+            if not isinstance(saved_cases_dir, str):
+                saved_cases_dir = ""
+            root_error = str(CasesRootUnavailable())
         self.cases_dir = QLineEdit(saved_cases_dir or effective_cases_dir)
         self._cases_dir_initial = self.cases_dir.text().strip()
         bd = QPushButton("Обзор…"); bd.clicked.connect(self.browse_cases_dir)
         dh = QHBoxLayout(); dh.addWidget(self.cases_dir); dh.addWidget(bd)
         f5.addRow("Папка для дел:", dh)
+        self._cases_dir_warning = None
         if root_error:
-            warning = QLabel(root_error); warning.setWordWrap(True)
-            f5.addRow("", warning)
+            self._cases_dir_warning = QLabel(root_error)
+            self._cases_dir_warning.setWordWrap(True)
+            f5.addRow("", self._cases_dir_warning)
         f5.addRow("", help_label("Акты сохраняются в выбранную папку; OneDrive отправляет их в облако.", "Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
                              "сохраняться туда и синхронизироваться с облаком. Для отдельного дела можно указать "
                              "собственную папку в его карточке («Папка дела»)."))
         from . import folders as _FD
         cr = db.get_setting("case_roots", "")
-        if not cr:                    # предложение: корни, в которых уже лежат привязанные папки дел
+        if not cr and not root_error:  # предложение: корни, в которых уже лежат привязанные папки дел
             try:
                 cr = "\n".join(r for r in _FD.roots(db) if not _FD.is_service(r))
             except CasesRootUnavailable:
@@ -765,12 +775,11 @@ class SettingsTab(QWidget):
             f4.addRow("", rb)
         self._pages["look"].addWidget(g4)
 
-        from html import escape
-        info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
-                      f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {escape(effective_cases_dir or root_error)}<br>"
-                      "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
-        info.setTextFormat(Qt.RichText); info.setWordWrap(True)
-        self._pages["look"].addWidget(info)
+        self._settings_home = str(app_dir())
+        self._paths_info = QLabel()
+        self._paths_info.setTextFormat(Qt.RichText); self._paths_info.setWordWrap(True)
+        self._update_paths_info(effective_cases_dir or root_error)
+        self._pages["look"].addWidget(self._paths_info)
         if LIC.COMMERCIAL_BUILD:
             from .offline_help import user_guide_button
             help_button = user_guide_button(self.window())
@@ -1549,6 +1558,13 @@ class SettingsTab(QWidget):
                 lines.append(str(Path(d)))
             self.case_roots.setPlainText("\n".join(lines))
 
+    def _update_paths_info(self, location):
+        from html import escape
+        self._paths_info.setText(
+            f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
+            f"Рабочая папка: {escape(self._settings_home)}<br>Папки дел и судебные акты: {escape(location)}<br>"
+            "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
+
     def browse_cases_dir(self):
         from PySide6.QtWidgets import QFileDialog
         d = QFileDialog.getExistingDirectory(self, "Папка для дел", self.cases_dir.text())
@@ -1896,6 +1912,11 @@ class SettingsTab(QWidget):
         if not commercial() or cases_changed:
             self.db.set_setting("cases_dir", self.cases_dir.text().strip())
             self._cases_dir_initial = self.cases_dir.text().strip()
+            if cases_changed:
+                if self._cases_dir_warning is not None:
+                    self._cases_dir_warning.clear()
+                    self._cases_dir_warning.hide()
+                self._update_paths_info(self._cases_dir_initial)
         self.db.set_setting("case_roots", "\n".join(x.strip() for x in self.case_roots.toPlainText().splitlines() if x.strip()))
         self.db.set_setting("acts_to_inbox", "1" if self.acts_inbox.isChecked() else "0")
         self.db.set_setting("inbox_autosort", "1" if self.inbox_auto.isChecked() else "0")
