@@ -18,6 +18,7 @@ class MockCheckout:
     def reconcile(self, prepared):
         self.calls+=1
         if self.behavior=="timeout": raise MockTransportError("bank_timeout")
+        if self.behavior=="pending": raise MockTransportError("financial_confirmation_pending")
         if self.behavior=="ambiguous": raise MockTransportError("financial_confirmation_required")
         if self.credits: return MockResult("settled_replay","fixture")
         self.credits+=1
@@ -122,8 +123,11 @@ class QueueTests(unittest.TestCase):
             adapter.behavior="timeout"
             run_bound_once(self.q,adapter,lambda _:p,lambda:101,enabled=True)
             self.assertEqual(self.state(),"pending")
-            adapter.behavior="ambiguous"
+            adapter.behavior="pending"
             run_bound_once(self.q,adapter,lambda _:p,lambda:500,enabled=True)
+            self.assertEqual(self.state(),"pending")
+            adapter.behavior="ambiguous"
+            run_bound_once(self.q,adapter,lambda _:p,lambda:900,enabled=True)
         self.assertEqual(adapter.credits,0)
         self.assertEqual(self.state(),"review")
     def test_credit_before_completion_replayed(self):

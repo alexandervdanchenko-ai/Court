@@ -180,7 +180,7 @@ def run_bound_once(queue, checkout, resolve_prepared, clock, *, enabled=False):
         # Only known transient read failures retry automatically. A generic
         # financial_confirmation_required may also mean contradictory evidence:
         # keep it for review until the typed adapter distinguishes pending.
-        if str(exc) in ("bank_timeout", "bank_request_unconfirmed"):
+        if str(exc) in ("bank_timeout", "bank_request_unconfirmed", "financial_confirmation_pending"):
             outcome = "retry"
     except (QueueError, AttributeError, ValueError, TypeError):
         pass

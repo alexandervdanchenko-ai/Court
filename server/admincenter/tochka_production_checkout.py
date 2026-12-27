@@ -111,6 +111,12 @@ class ProductionCheckout:
             raw=self.transport._verify(response,prepared,method="GET",operation=attempt["operation_id"],
                 claim_digest=attempt["claim_digest"])
             observation=P.observe_known_operation(self.r._view(attempt),prepared,raw)
+            if observation.status == "pending":
+                o = prepared.order
+                expected = P.TC.ExpectedOrder(o.customer_code, o.merchant_id, o.order_id,
+                                              attempt["operation_id"], o.amount_minor)
+                if P.TC.is_clean_pending_created(P.TC._parse_json(raw), expected):
+                    raise L.LiveTransportError("financial_confirmation_pending")
             if observation.status!="sbp_approved_candidate" or observation.candidate is None:
                 raise L.LiveTransportError("financial_confirmation_required")
             now=max(response.observed_at,int(L.time()))

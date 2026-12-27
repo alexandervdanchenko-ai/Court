@@ -14,15 +14,15 @@ The payment adapter, not the queue, owns credit and replay authority.
 Only exact typed existing ProductionCheckout / SettlementResult are accepted
 by the bridge; its receipt_status is intentionally ignored. Generic financial
 confirmation failure can indicate contradictory evidence and is sent to review,
-not silently retried as normal pending. Only known read timeouts retry.
+not silently retried as normal pending. Only known read timeouts and the separately classified clean CREATED status retry.
 The actual trusted prepared-order resolver, callback admission, bank-specific
-pending classification, periodic polling if callback never arrives, protected
+periodic polling if callback never arrives, protected
 worker startup, migration deployment review and pilot remain unimplemented.
 Never operate against live DB or mount the existing WSGI.
 
-Tests: 10 local SQLite synthetic tests with actual temporary files and reopen,
+Tests: 10 local SQLite synthetic tests plus 4 pure pending classification tests with actual temporary files and reopen,
 including migration rollback, stale lease, duplicate signal, bounded retries,
 and mock-only checkout composition (receipt status not observed, wrong order,
 transient/ambiguous results, replay after lost completion). No real transport
 or ledger was invoked; mock replay models, but does not independently prove,
-the historically tested settlement kernel's idempotence.
+the historically tested settlement kernel's idempotence. The clean CREATED classifier uses exact order identity and amount, empty event list, absence of payment/transaction/refund fields, SBP-compatible method, no preauthorization and valid timestamp. The independently authenticated adapter surfaces a fixed pending code only for that case; other pending-like or contradictory results remain review. Real production adapter end-to-end rerun remains future acceptance.

@@ -235,6 +235,30 @@ def normalize_status(response, expected):
     return "sbp_approved_candidate" if _approved_candidate(value, expected) else "review"
 
 
+def is_clean_pending_created(response, expected):
+    """Conservative retry classification for an independently authenticated GET.
+
+    Does not authenticate transport or grant access. A partial, contradictory,
+    authorized, refunded or otherwise ambiguous observation is not clean.
+    """
+    try:
+        value = _operation_value(response, expected)
+        if value.get("status") != "CREATED" or value.get("Order") != []:
+            return False
+        if any(value.get(k) is not None for k in ("paymentId", "transactionId", "paidAt", "refundAmount")):
+            return False
+        if value.get("preAuthorization", False) is not False:
+            return False
+        if "paymentMode" in value and value["paymentMode"] != ["sbp"]:
+            return False
+        if value.get("paymentType") not in (None, "sbp"):
+            return False
+        _utc_time(value.get("createdAt"))
+        return True
+    except (TochkaError, ValueError, TypeError, OverflowError):
+        return False
+
+
 def get_payment_candidate(response, expected):
     """Pure evidence parser. Actual authenticated GET and journal are external."""
     candidate = _approved_candidate(_operation_value(response, expected), expected)
