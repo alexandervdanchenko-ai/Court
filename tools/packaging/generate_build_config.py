@@ -66,7 +66,7 @@ def validate_server(server, commercial=False):
     return server.rstrip("/")
 
 
-def render(public_key_pem, server, build=None, commercial=False, update_pem=b"", update_manifest="", personal_mobile_experiment=False):
+def render(public_key_pem, server, build=None, commercial=False, update_pem=b"", update_manifest="", personal_mobile_experiment=False, *, update_expected_stream=None):
     """Сформировать Python-модуль с параметрами клиента и необязательным номером сборки."""
     if personal_mobile_experiment and not commercial:
         raise ValueError("тест личной мобильной синхронизации требует --commercial")
@@ -81,13 +81,19 @@ def render(public_key_pem, server, build=None, commercial=False, update_pem=b"",
         f"UPDATE_MANIFEST_URL = {update_manifest!r}",
         f"PERSONAL_MOBILE_EXPERIMENT = {bool(personal_mobile_experiment)!r}",
     ]
+    if update_expected_stream is not None:
+        if not commercial or not update_pem or not update_manifest:
+            raise ValueError("V3 requires commercial signed updates")
+        from courtmon.signed_updates import validate_stream_manifest_url
+        validate_stream_manifest_url(update_manifest,update_expected_stream)
+        lines.append(f"UPDATE_EXPECTED_STREAM = {update_expected_stream!r}")
     if build is not None:
         lines.append(f"BUILD = {build}")
     return "\n".join(lines) + "\n"
 
 
 def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_OUTPUT, build=None,
-                 update_public_key=None, update_manifest=None, personal_mobile_experiment=False):
+                 update_public_key=None, update_manifest=None, personal_mobile_experiment=False, *, update_expected_stream=None):
     """Проверить параметры и атомарно записать generated override. Путь ключа - только к открытому PEM."""
     if commercial and not public_key:
         raise ValueError("коммерческая сборка требует --public-key")
@@ -112,7 +118,10 @@ def write_config(public_key=None, server=None, commercial=False, output=DEFAULT_
         update_url = validate_server(update_manifest, commercial=True)
         from courtmon.signed_updates import origin
         origin(update_url)
-    text = render(pem, server, build=build, commercial=commercial, update_pem=update_pem, update_manifest=update_url, personal_mobile_experiment=personal_mobile_experiment)
+    if update_expected_stream is not None:
+        from courtmon.signed_updates import validate_stream_manifest_url
+        validate_stream_manifest_url(update_manifest,update_expected_stream)
+    text = render(pem, server, build=build, commercial=commercial, update_pem=update_pem, update_manifest=update_url, personal_mobile_experiment=personal_mobile_experiment, update_expected_stream=update_expected_stream)
     output = Path(output)
     tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")
     try:
