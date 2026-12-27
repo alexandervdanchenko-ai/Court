@@ -11,4 +11,5 @@
     <item name="commercial_reader_button" type="id" />
     <item name="independent_phone_group" type="id" />
     <item name="independent_phone_status" type="id" />
+    <item name="commercial_monitor_settings_button" type="id" />
 </resources>

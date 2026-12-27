@@ -57,6 +57,8 @@ class MainActivity : Activity() {
     private var busy = false
     private var destroyed = false
 
+    private var monitorSettingsDialog: AlertDialog? = null
+
     internal var resetDialog: AlertDialog? = null
         private set
 
@@ -149,6 +151,13 @@ class MainActivity : Activity() {
                     startActivity(Intent(this, CommercialReaderActivity::class.java))
             }, matchWrap(top = 16))
         }
+
+        // Local numerical preference only; never schedules a job or grants access.
+        content.addView(button(R.id.commercial_monitor_settings_button, R.string.commercial_monitor_settings) {
+            if (monitorSettingsDialog?.isShowing != true) {
+                monitorSettingsDialog = CommercialMonitorSettingsDialog.show(this)
+            }
+        }, matchWrap(top = 16))
 
         progress = ProgressBar(this).apply {
             id = R.id.operation_progress
@@ -358,6 +367,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
+        monitorSettingsDialog?.dismiss()
+        monitorSettingsDialog = null
         resetDialog?.dismiss()
         mainHandler.removeCallbacksAndMessages(null)
         worker.shutdownNow()
