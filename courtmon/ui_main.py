@@ -388,6 +388,7 @@ class CasesTab(QWidget):
         self.money_bar.linkActivated.connect(lambda l: self.calculators())
         self.svc.greeting_status.connect(lambda m: self._status(m, 15000))
         self.money_bar.setContentsMargins(8, 2, 8, 4)
+        self.secondary_toolbar = tb2
         rl.addWidget(tb); rl.addWidget(tb2)
         if compact_filters:rl.addWidget(fl)
         else:rl.addLayout(fl)
@@ -516,6 +517,8 @@ class CasesTab(QWidget):
         from . import resources as R
         with R.timed("Обновление реестра дел", slow=1.0):
             self._refresh()
+            if hasattr(self, "_desktop"):
+                self._desktop.updated()
 
     def _refresh(self):
         from . import chains as CH
@@ -552,6 +555,9 @@ class CasesTab(QWidget):
             if not _registry_matches_text(c, groups_of, text):
                 continue
             rows.append(c)
+        desk = getattr(self, "_desktop", None)
+        if desk is not None:
+            rows = desk.filter_clients(rows, len(allc), near)
         writ_of = WR.state_many(self.db, rows)
         # дела одной цепочки — подряд, по инстанциям; цепочки — по ближайшему заседанию
         first = {}
@@ -1015,6 +1021,8 @@ class CasesTab(QWidget):
 
     # ---------- столбцы: выбор, порядок, ширина ----------
     def header_menu(self, pos):
+        if getattr(self, "_desk_compact", False):
+            self._desktop.standard(True)
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
         m.addSection("Столбцы")
@@ -1040,11 +1048,13 @@ class CasesTab(QWidget):
         self._save_header()
 
     def _save_header(self, *_):
-        if getattr(self, "_restoring", False):
+        if getattr(self, "_restoring", False) or getattr(self, "_desk_compact", False):
             return
         self._header_timer.start()
 
     def _save_header_now(self):
+        if getattr(self, "_desk_compact", False):
+            return
         state = bytes(self.table.horizontalHeader().saveState().toBase64()).decode()
         self.db.set_setting(HEADER_KEY, state)
 
@@ -1058,6 +1068,8 @@ class CasesTab(QWidget):
 
     def select_case(self, cid):
         """Выделить дело в реестре (при необходимости сбросив фильтры) и прокрутить к нему."""
+        if hasattr(self, "_desktop") and self._desktop.by_client:
+            self._desktop.mode(0)
         for attempt in range(2):
             for r in range(self.table.rowCount()):
                 it = self.table.item(r, 0)
@@ -1147,7 +1159,7 @@ class CasesTab(QWidget):
         it = self.table.item(r, 0)
         return it.data(Qt.UserRole) if it is not None else None
 
-    def add_case(self):
+    def add_case(self, *, focus_link=False):
         def save(d):
             cid = self.db.save_case(d.result_data)
             try:                                 # уверенно найденная папка дела привязывается сразу
@@ -1159,7 +1171,10 @@ class CasesTab(QWidget):
             if d.result_data["monitored"]:
                 self._check([cid])
         from .ui_case_dialog import CaseDialog
-        show_window(CaseDialog(self.db, parent=self), on_accept=save)
+        dialog = CaseDialog(self.db, parent=self)
+        show_window(dialog, on_accept=save)
+        if focus_link:
+            dialog.url.setFocus()
 
     def calculators(self):
         """Окно калькуляторов: компенсация по ст. 236 ТК РФ и рабочие дни по производственному календарю."""
@@ -2021,6 +2036,8 @@ class ChangesTab(QWidget):
                 self.table.setItem(r, col, it)
         self.table.setSortingEnabled(True)
         self.table.sortItems(0, Qt.DescendingOrder)
+        if hasattr(self, "_desktop"):
+            self._desktop.journal_updated()
 
 
 class LazyTab(QWidget):
@@ -2347,6 +2364,9 @@ class MainWindow(QMainWindow):
                 from .ui_compact_navigation import CompactNavigation
                 self.navigation = CompactNavigation(self.tabs, getattr(self, "b_personal_cabinet", None))
                 cl.addWidget(self.navigation, 1)
+                if theme.current() == "courtmonitor_light" and os.getenv("COURTMON_DESK_ABC") == "1":
+                    from .ui_desktop_abc import Desktop
+                    self.desktop_abc = Desktop(self)
             else:
                 cl.addWidget(self.tabs, 1)
             self.setCentralWidget(central)
