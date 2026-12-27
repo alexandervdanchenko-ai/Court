@@ -266,3 +266,194 @@ def test_missing_profile_and_provider_fail_closed(activated, tmp_path, monkeypat
     assert "PRIVATE-SYNTHETIC" not in page2.status.text()
     assert db.conn.execute("SELECT count(*) FROM sqlite_master WHERE name='clients'").fetchone()[0] == 0
     page2.close()
+
+
+def test_monitored_trustor_picker_exact_roles_and_atomic_new_card(activated, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    db,owner,registry=activated
+    db.conn.execute("UPDATE case_parties SET last_name='SYNTHETIC-SAME-NAME' WHERE id IN (10,20)")
+    db.conn.execute("INSERT INTO cases(id,category,number,monitored) VALUES(3,'civil','NOT-MONITORED',0)")
+    db.conn.execute("INSERT INTO case_parties(id,case_id,role,kind,is_client,source) "
+                    "SELECT 30,3,role,kind,is_client,source FROM case_parties WHERE id=10")
+    db.conn.execute("INSERT INTO case_parties(id,case_id,role,kind,is_client,source) "
+                    "VALUES(40,1,'ROLE','person',1,'unconfirmed')")
+    db.conn.commit()
+    page=ClientDirectoryPage(registry,owner)
+    page.resize(1024,768);page.show();QApplication.processEvents()
+    candidates=registry.monitored_trustors()
+    assert [row[2][6] for row in candidates]==[10,20]
+    assert len({row[0] for row in candidates})==2
+    assert all("SYNTHETIC-SAME-NAME" in row[0] for row in candidates)
+    # Choose the second of equal names, by exact case/party ID from the picker.
+    captured=[]
+    original=registry.open_monitored_trustor
+    def capture(parent,selected):
+        d=original(parent,selected)
+        captured.append(d)
+        return d
+    monkeypatch.setattr(registry,"open_monitored_trustor",capture)
+    monkeypatch.setattr(QInputDialog,"getItem",lambda *args:(args[3][1],True))
+    click(page.from_monitoring)
+    assert len(captured)==1
+    dialog=captured[0]
+    assert dialog.case_id==2 and dialog._role==20
+    w=dialog.session.widget
+    click(w.new_button)
+    assert all(not field.text() for field in w.fields.values())
+    w.fields["last_name"].setText("CANONICAL-SYNTHETIC")
+    w.fields["first_name"].setText("USER-ENTERED")
+    click(w.save_button)
+    cid=w._selected
+    assert cid and db.conn.execute("SELECT count(*) FROM clients").fetchone()[0]==1
+    assert not w.new_button.isEnabled()
+    w.new_client()
+    assert not w._editing
+    assert tuple(db.conn.execute("SELECT party_id,case_id,client_id FROM client_party_links").fetchone())==(20,2,cid)
+    assert db.conn.execute("SELECT last_name FROM case_parties WHERE id=20").fetchone()[0]=="SYNTHETIC-SAME-NAME"
+    # Same confirmed trustor role cannot acquire a second card; no orphan on failure.
+    with pytest.raises(ClientError):
+        dialog.session.service.inner.create_and_link(FIELDS)
+    assert db.conn.execute("SELECT count(*) FROM clients").fetchone()[0]==1
+    # Deliberate user link of same UUID to another role, never name match.
+    d1=registry.open_monitored_trustor(owner,candidates[0])
+    QApplication.processEvents()
+    w1=d1.session.widget
+    w1.search_box.setText("CANONICAL-SYNTHETIC");w1.search_box.returnPressed.emit()
+    QApplication.processEvents();select(w1,cid);click(w1.link_button)
+    assert [tuple(r) for r in db.conn.execute(
+        "SELECT case_id,client_id FROM client_party_links ORDER BY case_id")]==[(1,cid),(2,cid)]
+    assert db.conn.execute("SELECT count(*) FROM clients").fetchone()[0]==1
+    # A bound trustor opens the canonical card directly, rather than a second draft.
+    dialog.close();QApplication.processEvents()
+    reopened=registry.open_monitored_trustor(owner,candidates[1])
+    QApplication.processEvents()
+    assert reopened.session.widget._selected==cid
+    assert not reopened.session.widget.new_button.isEnabled()
+    assert reopened.session.widget.fields["last_name"].text()=="CANONICAL-SYNTHETIC"
+    # A changed target cannot be reopened using a stale picker item.
+    db.conn.execute("UPDATE case_parties SET updated_at='changed' WHERE id=20");db.conn.commit()
+    with pytest.raises(ClientError):
+        registry.open_monitored_trustor(owner,candidates[1])
+    registry.invalidate_all()
+
+
+def test_picker_roles_pinned_and_same_minute_identity_replacement(activated):
+    db,owner,registry=activated
+    db.conn.execute("UPDATE case_parties SET last_name='PICKER-A',updated_at='2026-01-02 12:00' WHERE id=10")
+    db.conn.execute("INSERT INTO case_parties(id,case_id,role,kind,is_client,source,last_name,updated_at) "
+                    "SELECT 11,case_id,role,kind,is_client,source,'PICKER-B',updated_at FROM case_parties WHERE id=10")
+    db.conn.commit()
+    entries=registry.monitored_trustors()
+    by_id={row[2][6]:row for row in entries}
+    a=registry.open_monitored_trustor(owner,by_id[10])
+    QApplication.processEvents()
+    assert a._role==10 and a.session.host.party_id==10 and not a.role.isEnabled()
+    a.role.setCurrentIndex(a.role.findData(11))
+    QApplication.processEvents()
+    assert a._role==10 and a.role.currentData()==10
+    b=registry.open_monitored_trustor(owner,by_id[11])
+    QApplication.processEvents()
+    assert b is not a and b._role==11 and b.session.host.party_id==11
+    again=registry.open_monitored_trustor(owner,by_id[10])
+    QApplication.processEvents()
+    assert again is not a and again._role==10
+    # Name/kind can change while the legacy minute timestamp is unchanged.
+    db.conn.execute("UPDATE case_parties SET last_name='RENAMED' WHERE id=10");db.conn.commit()
+    registry.recheck_all();QApplication.processEvents()
+    with pytest.raises(ClientError):
+        registry.open_monitored_trustor(owner,by_id[10])
+    fresh={row[2][6]:row for row in registry.monitored_trustors()}[10]
+    live=registry.open_monitored_trustor(owner,fresh)
+    assert live.session.host.party_id==10
+    # Delete/reinsert an exact row: same ID, same timestamp, identical names/type.
+    row=db.conn.execute("SELECT * FROM case_parties WHERE id=10").fetchone()
+    cols=tuple(row.keys())
+    db.conn.execute("DELETE FROM case_parties WHERE id=10")
+    db.conn.execute("INSERT INTO case_parties("+",".join(cols)+") VALUES ("+
+                    ",".join("?" for _ in cols)+")",tuple(row))
+    db.conn.commit()
+    registry.recheck_all();QApplication.processEvents()
+    with pytest.raises(ClientError):
+        registry.open_monitored_trustor(owner,fresh)
+    assert live.session is None or not live.session.alive
+    # Local-only generation metadata contains no personal values.
+    assert [r[1] for r in db.conn.execute("PRAGMA table_info(client_picker_role_epoch)")] == ["party_id","rev"]
+    assert db.conn.execute("SELECT length(rev) FROM client_picker_role_epoch WHERE party_id=10").fetchone()[0]==16
+    # Another SQLite connection must also change the exact identity generation.
+    external=sqlite3.connect(db.path)
+    try:
+        latest={row[2][6]:row for row in registry.monitored_trustors()}[10]
+        external.execute("UPDATE case_parties SET kind=kind WHERE id=10");external.commit()
+        with pytest.raises(ClientError):
+            registry.open_monitored_trustor(owner,latest)
+    finally:
+        external.close()
+    assert db.conn.execute("SELECT count(*) FROM clients").fetchone()[0]==0
+    registry.invalidate_all()
+
+
+def test_client_linked_case_navigation_exact_and_fail_closed(activated, monkeypatch):
+    from courtmon.ui_calendar_tab import case_identity
+    db,owner,registry=activated
+    db.conn.execute("UPDATE cases SET number='SAME-CASE-NUMBER' WHERE id IN (1,2)")
+    db.conn.execute("INSERT INTO cases(id,category,number,created_at,monitored)"
+                    "VALUES(3,'civil','NOT-MONITORED','2026-01-03',0)")
+    db.conn.execute("INSERT INTO cases(id,category,number,created_at,monitored)"
+                    "VALUES(4,'civil','NOT-LINKED','2026-01-04',1)")
+    db.conn.commit()
+    page=ClientDirectoryPage(registry,owner)
+    page.resize(1024,768);page.show();QApplication.processEvents()
+    w=page.session.widget
+    click(w.new_button)
+    w.fields["last_name"].setText("SYNTHETIC-NAV-CLIENT")
+    w.fields["first_name"].setText("ONLY")
+    click(w.save_button)
+    cid=w._selected
+    assert cid
+    # Synthetic existing links; global directory must reopen and read current state.
+    db.conn.executemany("INSERT INTO case_client_links(case_id,client_id) VALUES(?,?)",
+                        ((1,cid),(2,cid),(3,cid)))
+    db.conn.commit()
+    page.open_directory();w=page.session.widget;select(w,cid)
+    assert w.case_picker.count()==2
+    assert [row[0] for row in w._linked_case_targets]==[1,2]
+    assert all("SAME-CASE-NUMBER" in w.case_picker.itemText(i)
+               for i in range(w.case_picker.count()))
+    assert w.case_picker.itemText(0)!=w.case_picker.itemText(1)
+    assert all("SYNTHETIC-NAV-CLIENT" not in w.case_picker.itemText(i)
+               for i in range(w.case_picker.count()))
+    calls=[]
+    def route(case_id, identity):
+        assert case_identity(db.case(case_id))==identity
+        calls.append(case_id)
+    monkeypatch.setattr(owner,"_open_case_from_calendar",route,raising=False)
+    w.case_picker.setCurrentIndex(1);QApplication.processEvents()
+    click(w.open_case_button)
+    assert calls==[2]
+    # No arbitrary case or inactive case navigation even with an exact identity.
+    for forbidden in (3,4):
+        with pytest.raises(ClientError):
+            w.service.open_case_target(cid,w._revision,forbidden,case_identity(db.case(forbidden)))
+    assert calls==[2]
+    # An unsaved client draft does not permit navigation.
+    click(w.edit_button)
+    assert not w.open_case_button.isEnabled()
+    w.open_linked_case()
+    assert calls==[2]
+    click(w.cancel_button)
+    # Case identity can change after the list is rendered and before click.
+    w.case_picker.setCurrentIndex(1)
+    db.conn.execute("UPDATE cases SET number='CHANGED-IDENTITY' WHERE id=2");db.conn.commit()
+    click(w.open_case_button)
+    assert calls==[2]
+    assert "CHANGED-IDENTITY" in w.case_picker.itemText(1)
+    # Fresh explicit selection may open the changed case.
+    w.case_picker.setCurrentIndex(1);click(w.open_case_button)
+    assert calls==[2,2]
+    # Link removal invalidates the displayed card and clears all navigation metadata.
+    db.conn.execute("DELETE FROM case_client_links WHERE case_id=2 AND client_id=?",(cid,))
+    db.conn.commit();registry.recheck_all();QApplication.processEvents()
+    assert not w.open_case_button.isEnabled() and not w._linked_case_targets
+    w.open_linked_case()
+    assert calls==[2,2]
+    registry.invalidate_all()

@@ -34,6 +34,7 @@ SERVER_PUBLIC_KEY_PEM = _generated_or("SERVER_PUBLIC_KEY_PEM", DEV_SERVER_PUBLIC
 DEFAULT_SERVER = _generated_or("DEFAULT_SERVER", DEV_DEFAULT_SERVER)
 UPDATE_PUBLIC_KEY_PEM = _generated_or("UPDATE_PUBLIC_KEY_PEM", b"")
 UPDATE_MANIFEST_URL = _generated_or("UPDATE_MANIFEST_URL", "")
+UPDATE_EXPECTED_STREAM = _generated_or("UPDATE_EXPECTED_STREAM", None)
 PERSONAL_MOBILE_EXPERIMENT = _generated_or("PERSONAL_MOBILE_EXPERIMENT", False)
 if type(PERSONAL_MOBILE_EXPERIMENT) is not bool or (PERSONAL_MOBILE_EXPERIMENT and not COMMERCIAL_BUILD):
     raise RuntimeError("Некорректный признак тестового личного мобильного клиента.")
@@ -72,3 +73,14 @@ if COMMERCIAL_BUILD:
                 raise ValueError
         except (TypeError, ValueError, AttributeError):
             raise RuntimeError("Коммерческий канал обновлений требует отдельный Ed25519 ключ и HTTPS-манифест.") from None
+
+
+if UPDATE_EXPECTED_STREAM is not None:
+    try:
+        from . import signed_updates as signed
+        if not COMMERCIAL_BUILD or not UPDATE_PUBLIC_KEY_PEM or not UPDATE_MANIFEST_URL:
+            raise ValueError
+        signed.validate_stream_manifest_url(UPDATE_MANIFEST_URL, UPDATE_EXPECTED_STREAM)
+        signed.validate_stream_build(_generated_or("BUILD", None))
+    except (ValueError, TypeError):
+        raise RuntimeError("Некорректная конфигурация доверенного канала V3.") from None

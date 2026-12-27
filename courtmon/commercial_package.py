@@ -156,11 +156,44 @@ def verify_archive(path,raw,current_build,extract_to=None,*,historical=False):
             when=signed._time(envelope["payload"]["issued_at"])
         except (KeyError,TypeError):
             raise PackageError("Некорректный архивный манифест.") from None
+        payload=signed.verify_manifest(raw,key,url,current_build,now=when)
     else:
-        when=None
-    payload=signed.verify_manifest(raw,key,url,current_build,now=when)
+        payload=signed.verify_fresh_manifest(raw,current_build)
     if not historical and payload["build"]<=current_build:
         raise PackageError("Сборка не новее установленной.")
+    return _verify_verified_archive(path,payload,extract_to)
+
+
+def _verify_protected_history_archive(path,raw):
+    """Private history verification; caller owns protected installation history/lock."""
+    envelope=signed._parse(raw)
+    try:
+        meta=envelope["payload"]
+        when=signed._time(meta["issued_at"])
+        fmt=meta["format"]
+    except (KeyError,TypeError):
+        raise PackageError("Некорректный архивный манифест.") from None
+    key,url=signed.config()
+    stream=signed.expected_stream_config() if fmt==signed.STREAM_FORMAT else None
+    if fmt==signed.STREAM_FORMAT and stream is None:
+        raise PackageError("Архив истории V3 не соответствует каналу.")
+    payload=signed.verify_manifest(raw,key,url,0,now=when,expected_stream=stream)
+    return _verify_verified_archive(path,payload)
+
+
+def _verify_signing_archive(path,raw,*,public_key,manifest_url,expected_stream):
+    """Private offline V3 signing preflight using the signer's selected public context.
+
+    Fresh envelope only; no extraction, runtime overrides, history or activation.
+    The signing caller must independently enforce its trusted owner-key policy.
+    """
+    stream=signed.validate_expected_stream(expected_stream)
+    payload=signed.verify_manifest(raw,public_key,manifest_url,0,expected_stream=stream)
+    return _verify_verified_archive(path,payload)
+
+
+def _verify_verified_archive(path,payload,extract_to=None):
+    """Shared archive checker, reached only after authenticated envelope validation."""
     vid=layout.vid_for(payload["version"],payload["build"])
     path=Path(path)
     destination=Path(extract_to) if extract_to is not None else None

@@ -58,8 +58,8 @@ class EmailChallengeDialog(QDialog):
             self.policy_views = {}
             self.policy_checks = {}
             for key, title, label in (
-                ("offer", "Оферта", "Принимаю условия оферты"),
-                ("consent", "Согласие", "Даю согласие на обработку персональных данных"),
+                ("terms", "Условия регистрации", "Принимаю условия бесплатной регистрации"),
+                ("privacy_notice", "Политика", "Ознакомился с политикой обработки персональных данных"),
             ):
                 page = QWidget()
                 column = QVBoxLayout(page)
@@ -173,25 +173,25 @@ class EmailChallengeDialog(QDialog):
         if not self._ordinary():
             return True
         return ACC.acceptance_payload(self._policy,
-                                      self.policy_checks["offer"].isChecked(),
-                                      self.policy_checks["consent"].isChecked()) is not None
+                                      self.policy_checks["terms"].isChecked(),
+                                      self.policy_checks["privacy_notice"].isChecked()) is not None
 
     def _policy_arguments(self):
         if not self._ordinary():
             return {}
-        return {"policy": self._policy, "offer_accepted": self.policy_checks["offer"].isChecked(),
-                "consent_accepted": self.policy_checks["consent"].isChecked()}
+        return {"policy": self._policy, "terms_accepted": self.policy_checks["terms"].isChecked(),
+                "privacy_acknowledged": self.policy_checks["privacy_notice"].isChecked()}
 
     def _forget_policy(self):
         self._policy = None
         if self.purpose != "register":
             return
-        for key in ("offer", "consent"):
+        for key in ("terms", "privacy_notice"):
             self.policy_checks[key].setChecked(False)
             self.policy_views[key].clear()
             self.policy_views[key].setAccessibleDescription("")
-        self.policy_tabs.setTabText(0, "Оферта")
-        self.policy_tabs.setTabText(1, "Согласие")
+        self.policy_tabs.setTabText(0, "Условия регистрации")
+        self.policy_tabs.setTabText(1, "Политика")
         self.policy_tabs.setTabToolTip(0, "")
         self.policy_tabs.setTabToolTip(1, "")
 
@@ -212,7 +212,7 @@ class EmailChallengeDialog(QDialog):
         self._forget_policy()
         if type(policy) is not ACC.RegistrationPolicy:
             return False
-        for index, key in enumerate(("offer", "consent")):
+        for index, key in enumerate(("terms", "privacy_notice")):
             doc = getattr(policy, key)
             view = self.policy_views[key]
             view.setPlainText(doc.text)
@@ -221,7 +221,7 @@ class EmailChallengeDialog(QDialog):
             if view.toPlainText() != doc.text:
                 self._forget_policy()
                 return False
-            title = "Оферта" if key == "offer" else "Согласие"
+            title = "Условия регистрации" if key == "terms" else "Политика"
             # Version can be 64 characters. Keep both tabs reachable at
             # small Windows sizes; retain the exact version in accessible metadata.
             self.policy_tabs.setTabText(index, title)
@@ -340,7 +340,7 @@ class EmailChallengeDialog(QDialog):
         self._busy = False
         if action == "policy":
             if ok and self._show_policy(message):
-                self.status.setText("Ознакомьтесь с обеими вкладками и подтвердите документы отдельно."
+                self.status.setText("Примите условия бесплатной регистрации и отдельно подтвердите ознакомление с политикой."
                                     + (" Затем введите код и пароль." if self._requested_email else " Затем запросите письмо."))
             else:
                 self._forget_policy()
@@ -354,7 +354,7 @@ class EmailChallengeDialog(QDialog):
                 self.b_send.setText("Запросить новое письмо")
             self._cooldown.start(60_000)
             if self._ordinary():
-                # Email request never carries acceptance into confirmation.
+                # Never carry agreement or notice acknowledgment from email request into verification.
                 # Refresh documents and require both new explicit acknowledgments.
                 self.load_policy()
                 return

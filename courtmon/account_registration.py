@@ -81,7 +81,9 @@ def password_valid(password):
 
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
-_MAX_POLICY_BYTES = 512 * 1024
+_MAX_POLICY_BYTES = 256 * 1024
+_CONTRACT = "courtmon-registration/2"
+_DOCUMENTS = ("terms", "privacy_notice")
 
 
 @dataclass(frozen=True)
@@ -93,8 +95,8 @@ class PolicyDocument:
 
 @dataclass(frozen=True)
 class RegistrationPolicy:
-    offer: PolicyDocument
-    consent: PolicyDocument
+    terms: PolicyDocument
+    privacy_notice: PolicyDocument
 
 
 def parse_registration_policy(response):
@@ -102,10 +104,11 @@ def parse_registration_policy(response):
     if type(response) is not dict or set(response) != {"registration_policy"}:
         return None
     data = response["registration_policy"]
-    if type(data) is not dict or set(data) != {"offer", "consent"}:
+    if (type(data) is not dict or set(data) != {"contract", *_DOCUMENTS}
+            or type(data["contract"]) is not str or data["contract"] != _CONTRACT):
         return None
     found = []
-    for key in ("offer", "consent"):
+    for key in _DOCUMENTS:
         item = data[key]
         if type(item) is not dict or set(item) != {"version", "sha256", "text"}:
             return None
@@ -119,7 +122,7 @@ def parse_registration_policy(response):
         except UnicodeError:
             return None
         # Reject unrenderable controls rather than displaying altered text.
-        if (len(raw) > _MAX_POLICY_BYTES or any(ord(c) < 32 and c not in "\n\t" for c in text)
+        if (len(raw) > _MAX_POLICY_BYTES or any((ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text)
                 or hashlib.sha256(raw).hexdigest() != digest):
             return None
         found.append(PolicyDocument(version, digest, text))
@@ -138,43 +141,43 @@ def fetch_registration_policy():
         return None
 
 
-def acceptance_payload(policy, offer_accepted, consent_accepted):
-    if (type(policy) is not RegistrationPolicy or offer_accepted is not True
-            or consent_accepted is not True):
+def acceptance_payload(policy, terms_accepted, privacy_acknowledged):
+    if type(policy) is not RegistrationPolicy or terms_accepted is not True or privacy_acknowledged is not True:
         return None
-    if type(policy.offer) is not PolicyDocument or type(policy.consent) is not PolicyDocument:
+    if any(type(getattr(policy,k)) is not PolicyDocument for k in _DOCUMENTS):
         return None
-    external = {key: vars(getattr(policy, key)) for key in ("offer", "consent")}
-    if parse_registration_policy({"registration_policy": external}) != policy:
+    external={"contract":_CONTRACT, **{k: vars(getattr(policy,k)) for k in _DOCUMENTS}}
+    if parse_registration_policy({"registration_policy":external}) != policy:
         return None
-    return {key: {"accepted": True, "version": doc.version, "sha256": doc.sha256}
-            for key, doc in (("offer", policy.offer), ("consent", policy.consent))}
+    return {"contract":_CONTRACT,
+            "terms":{"accepted":True,"version":policy.terms.version,"sha256":policy.terms.sha256},
+            "privacy_notice":{"acknowledged":True,"version":policy.privacy_notice.version,"sha256":policy.privacy_notice.sha256}}
 
 
-def _registration_body(purpose, body, policy, offer_accepted, consent_accepted):
+def _registration_body(purpose, body, policy, terms_accepted, privacy_acknowledged):
     if purpose == "register":
-        accepted = acceptance_payload(policy, offer_accepted, consent_accepted)
+        accepted = acceptance_payload(policy, terms_accepted, privacy_acknowledged)
         if accepted is None:
             return None
         return {**body, "acceptance": accepted}
     # Explicit invitation path and reset send only their existing fields.
-    if policy is not None or offer_accepted is not False or consent_accepted is not False:
+    if policy is not None or terms_accepted is not False or privacy_acknowledged is not False:
         return None
     return body
 
 
-_POLICY_REQUIRED = ("Ознакомьтесь с действующими документами и подтвердите каждый отдельно. "
+_POLICY_REQUIRED = ("Ознакомьтесь с условиями бесплатной регистрации и политикой обработки персональных данных. Примите условия и отдельно подтвердите ознакомление с политикой. "
                     "Если документы недоступны, обычная регистрация закрыта.")
 
 
-def request_challenge(email, purpose, *, policy=None, offer_accepted=False, consent_accepted=False):
+def request_challenge(email, purpose, *, policy=None, terms_accepted=False, privacy_acknowledged=False):
     """Ordinary signup includes explicit current acceptance; invitation/reset do not."""
     if not isinstance(purpose, str) or purpose not in _ACTIONS or _trusted_origin() is None:
         return False, "Сервер личного аккаунта недоступен."
     email = LIC._profile_email(email)
     if not email:
         return False, "Введите корректную электронную почту."
-    body = _registration_body(purpose, {"email": email}, policy, offer_accepted, consent_accepted)
+    body = _registration_body(purpose, {"email": email}, policy, terms_accepted, privacy_acknowledged)
     if body is None:
         return False, _POLICY_REQUIRED
     try:
@@ -196,7 +199,7 @@ def request_challenge(email, purpose, *, policy=None, offer_accepted=False, cons
     return False, "Не удалось запросить подтверждение. Повторите позже."
 
 
-def complete_challenge(value, password, purpose, *, policy=None, offer_accepted=False, consent_accepted=False):
+def complete_challenge(value, password, purpose, *, policy=None, terms_accepted=False, privacy_acknowledged=False):
     """Consume challenge token + password. No automatic sign-in or DB mutation."""
     if not isinstance(purpose, str) or purpose not in _ACTIONS or _trusted_origin() is None:
         return False, "Сервер личного аккаунта недоступен."
@@ -206,7 +209,7 @@ def complete_challenge(value, password, purpose, *, policy=None, offer_accepted=
     if not password_valid(password):
         return False, "Пароль должен содержать 12–128 символов (не более 256 байт)."
     body = _registration_body(purpose, {"token": token, "password": password},
-                              policy, offer_accepted, consent_accepted)
+                              policy, terms_accepted, privacy_acknowledged)
     if body is None:
         return False, _POLICY_REQUIRED
     # Re-acquire authoritative current docs immediately before submitting

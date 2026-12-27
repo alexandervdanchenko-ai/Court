@@ -359,10 +359,78 @@ class HostClientService:
             self.host._refresh_link_state()
             return result
 
+    def role_has_binding(self):
+        """Existing mapping occupies the role even if it needs reconfirmation."""
+        with self.host._operation():
+            party = self.host._party_row()
+            return bool(party is not None and self.host.conn.execute(
+                "SELECT 1 FROM client_party_links WHERE party_id=?", (party[0],)).fetchone())
+
+    def bound_client(self):
+        """Resolve exactly one already-confirmed role link without matching names."""
+        with self.host._operation():
+            party = self.host._party_row()
+            if party is None:
+                return None
+            row = self.host.conn.execute(
+                "SELECT client_id FROM client_party_links WHERE party_id=?", (party[0],)).fetchone()
+            if row is None:
+                return None
+            try:
+                self.host._check_party_binding(row[0])
+            except ClientError:
+                return None
+            return row[0]
+
+    def create_and_link(self, fields):
+        """Explicit new case-scoped card; creation and role binding are one transaction."""
+        self.host._close_preview()
+        with self.host._operation(write=True):
+            party = self.host._party_row()
+            if party is None or self.host.conn.execute(
+                    "SELECT 1 FROM client_party_links WHERE party_id=?", (party[0],)).fetchone():
+                raise ClientError(_ERROR)
+            result = self._local.save(None, None, fields)
+            self.host._bind(result)
+            return result
+
     def links(self, cid):
         with self.host._operation():
             self.host._selected(cid)
             return self._local.links(cid)
+
+    def _monitored_case_targets(self, cid, revision):
+        # Caller holds an admitted host operation. Calendar route consumes
+        # this exact six-field case identity; no party/client data is copied.
+        self.host._selected(cid, revision)
+        rows = self.host.conn.execute(
+            "SELECT c.id,c.created_at,c.court_id,c.number,c.uid,c.url,COALESCE(co.name,'') "
+            "FROM case_client_links l JOIN cases c ON c.id=l.case_id "
+            "LEFT JOIN courts co ON co.id=c.court_id "
+            "WHERE l.client_id=? AND c.monitored=1 ORDER BY c.id", (cid,)).fetchall()
+        targets = []
+        for raw in rows:
+            row = tuple(raw)
+            if type(row[0]) is not int or row[0] < 1 or not row[1]:
+                continue
+            number = str(row[3] or row[4] or row[0])[:160]
+            court = str(row[6] or "")[:160]
+            label = number + (" · " + court if court else "") + f" · № {row[0]}"
+            targets.append((row[0], row[:6], label))
+        return tuple(targets)
+
+    def case_targets(self, cid, revision):
+        with self.host._operation():
+            return self._monitored_case_targets(cid, revision)
+
+    def confirm_case_target(self, cid, revision, case_id, identity):
+        with self.host._operation():
+            if type(case_id) is not int or not isinstance(identity, tuple):
+                raise ClientError(_ERROR)
+            for target in self._monitored_case_targets(cid, revision):
+                if target[0] == case_id and target[1] == identity:
+                    return target[0], target[1]
+            raise ClientError(_ERROR)
 
     def label(self, case_id):
         with self.host._operation():

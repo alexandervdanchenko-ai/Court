@@ -8,7 +8,7 @@ import weakref
 import sqlite3
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton,
     QVBoxLayout, QWidget,
 )
 from .client_directory import ClientError
@@ -32,6 +32,77 @@ class _MountedWidget(ClientDirectoryWidget):
         self._role_bound = role_bound
         super().__init__(service, case_id, parent)
         self.setMinimumSize(620, 350)
+        if role_bound:
+            self.service.link_new_on_save = True
+            self.new_button.setText("+ Создать и связать")
+            self.new_button.setToolTip("Новая пустая карточка будет связана с выбранным доверителем при сохранении.")
+        elif case_id is None:
+            self.new_button.setText("+ Новый без привязки")
+        self._linked_case_targets = ()
+        self.case_picker = QComboBox()
+        self.case_picker.setAccessibleName("Связанные дела в мониторинге")
+        self.case_picker.setMinimumContentsLength(12)
+        self.case_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.open_case_button = QPushButton("Открыть дело")
+        self.open_case_button.setAccessibleName("Открыть выбранную карточку дела")
+        self.open_case_button.clicked.connect(self.open_linked_case)
+        self.case_picker.currentIndexChanged.connect(self._case_nav_mode)
+        nav = QHBoxLayout()
+        nav.addWidget(self.case_picker,1)
+        nav.addWidget(self.open_case_button)
+        body_layout = self.links_label.parentWidget().layout()
+        body_layout.insertLayout(body_layout.indexOf(self.links_label)+1, nav)
+        self._refresh_case_targets()
+
+    def _case_nav_mode(self, *_):
+        if not hasattr(self, "case_picker"):
+            return
+        has_selection = (self._selected is not None and not self._editing
+                         and 0 <= self.case_picker.currentIndex() < len(self._linked_case_targets))
+        self.case_picker.setEnabled(self._selected is not None and not self._editing
+                                    and bool(self._linked_case_targets))
+        self.open_case_button.setEnabled(has_selection)
+
+    def _refresh_case_targets(self):
+        if not hasattr(self, "case_picker"):
+            return
+        wanted = self.case_picker.currentIndex()
+        self._linked_case_targets = ()
+        with QSignalBlocker(self.case_picker):
+            self.case_picker.clear()
+            if self._selected is not None and not self._editing:
+                try:
+                    self._linked_case_targets = self.service.case_targets(self._selected, self._revision)
+                except ClientError:
+                    self._linked_case_targets = ()
+                for _,_,label in self._linked_case_targets:
+                    self.case_picker.addItem(label)
+                if self._linked_case_targets:
+                    self.case_picker.setCurrentIndex(max(0,min(wanted,len(self._linked_case_targets)-1)))
+            if not self._linked_case_targets:
+                self.case_picker.addItem("Нет связанных дел в мониторинге")
+        self._case_nav_mode()
+
+    def _load(self, cid, editing=False):
+        super()._load(cid, editing)
+        self._refresh_case_targets()
+
+    def _clear(self):
+        super()._clear()
+        self._refresh_case_targets()
+
+    def open_linked_case(self, *_):
+        if self._selected is None or self._editing or not self._ensure_access():
+            return
+        index = self.case_picker.currentIndex()
+        if not 0 <= index < len(self._linked_case_targets):
+            return
+        case_id, identity, _ = self._linked_case_targets[index]
+        try:
+            self.service.open_case_target(self._selected, self._revision, case_id, identity)
+        except ClientError:
+            self._refresh_case_targets()
+            self.status.setText("Дело недоступно или изменилось. Выберите его снова.")
 
     def _mode(self):
         super()._mode()
@@ -40,6 +111,24 @@ class _MountedWidget(ClientDirectoryWidget):
             self.unlink_button.hide()
             self.preview_button.hide()
             self.new_button.setEnabled(False)
+        elif self._role_bound:
+            try:
+                occupied = self.service.inner.role_has_binding()
+            except ClientError:
+                occupied = True
+            self.new_button.setEnabled(not self._editing and not occupied)
+        self._case_nav_mode()
+
+    def new_client(self):
+        if self._role_bound:
+            try:
+                if self.service.inner.role_has_binding():
+                    self.status.setText("У этого доверителя уже есть карточка. Откройте её для редактирования.")
+                    return
+            except ClientError:
+                self.lock()
+                return
+        super().new_client()
 
     def invalidate(self):
         # Cross-window host invalidation can occur inside another Qt action.
@@ -66,6 +155,7 @@ class _MountedService:
     """Explicit local facade; writes invalidate other open views after commit."""
     def __init__(self, session, inner):
         self.session, self.inner = session, inner
+        self.link_new_on_save = False
 
     def check_access(self): return self.inner.check_access()
     def search(self, query=""): return self.inner.search(query)
@@ -75,6 +165,12 @@ class _MountedService:
     def read(self, cid): return self.inner.read(cid)
     def links(self, cid): return self.inner.links(cid)
     def label(self, case_id): return self.inner.label(case_id)
+    def case_targets(self, cid, revision): return self.inner.case_targets(cid, revision)
+    def open_case_target(self, cid, revision, case_id, identity):
+        if not self.session.alive or self.session.editing():
+            raise ClientError(_ERROR)
+        case_id, identity = self.inner.confirm_case_target(cid, revision, case_id, identity)
+        return self.session.registry.open_case_target(self.session, case_id, identity)
     def preview(self, cid, revision, case_id, selected):
         return self.inner.preview(cid, revision, case_id, selected)
 
@@ -83,7 +179,8 @@ class _MountedService:
             if not self.session.registry.confirm_local_only(self.session.widget):
                 raise ClientError("Создание карточки отменено.")
             self.session.local_ack = True
-        result = self.inner.save(cid, revision, fields)
+        result = (self.inner.create_and_link(fields)
+                  if cid is None and self.link_new_on_save else self.inner.save(cid, revision, fields))
         self.session.registry.recheck_all(exclude=self.session)
         return result
 
@@ -255,9 +352,151 @@ class ClientDirectoryRegistry:
         except Exception:
             raise ClientError(_ERROR) from None
 
-    def open_case(self, parent, case_id, *, party_id=None, source_current=None):
+    @staticmethod
+    def _picker_epoch_schema():
+        # Local identity metadata only; no client or party personal values.
+        table = "client_picker_role_epoch"
+        return (
+            (table, "CREATE TABLE client_picker_role_epoch "
+             "(party_id INTEGER PRIMARY KEY, rev BLOB NOT NULL CHECK(length(rev)=16))"),
+            ("client_picker_role_insert", "CREATE TRIGGER client_picker_role_insert "
+             "AFTER INSERT ON case_parties BEGIN "
+             "INSERT INTO client_picker_role_epoch(party_id,rev) VALUES(NEW.id,randomblob(16)) "
+             "ON CONFLICT(party_id) DO UPDATE SET rev=excluded.rev; END"),
+            ("client_picker_role_delete", "CREATE TRIGGER client_picker_role_delete "
+             "AFTER DELETE ON case_parties BEGIN "
+             "DELETE FROM client_picker_role_epoch WHERE party_id=OLD.id; END"),
+            ("client_picker_role_update", "CREATE TRIGGER client_picker_role_update "
+             "AFTER UPDATE ON case_parties BEGIN "
+             "DELETE FROM client_picker_role_epoch WHERE party_id=OLD.id; "
+             "INSERT INTO client_picker_role_epoch(party_id,rev) VALUES(NEW.id,randomblob(16)) "
+             "ON CONFLICT(party_id) DO UPDATE SET rev=excluded.rev; END"),
+        )
+
+    @staticmethod
+    def _schema_same(actual, expected):
+        return isinstance(actual, str) and " ".join(actual.split()) == " ".join(expected.split())
+
+    def _picker_epoch_valid(self):
+        for name, sql in self._picker_epoch_schema():
+            row = self.db.conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
+            if row is None or not self._schema_same(row[0], sql):
+                return False
+        return True
+
+    def _ensure_picker_epoch(self, admission):
+        # Explicit admitted GUI action only, never on startup or by MCP.
+        # Persistent triggers see modifications by every SQLite connection,
+        # including a byte-identical delete/reinsert. They intentionally do not
+        # depend on minute-level old timestamps or unrelated permit writes.
+        conn = self.db.conn
+        if conn.in_transaction:
+            raise ClientError(_ERROR)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for name, sql in self._picker_epoch_schema():
+                row = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
+                if row is None:
+                    conn.execute(sql)
+                elif not self._schema_same(row[0], sql):
+                    raise ClientError(_ERROR)
+            if not admission.allowed() or not self._picker_epoch_valid():
+                raise ClientError(_ERROR)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+    def monitored_trustors(self):
+        """Explicit local GUI lookup, no private client payload opened or copied."""
+        if self.db.conn.in_transaction:
+            raise ClientError(_ERROR)
+        stamp = self.identity_stamp()
+        admission = self.admission(stamp)
+        if not self.local_ready() or not admission.allowed():
+            raise ClientError(_ERROR)
+        try:
+            with admission.operation():
+                if not admission.allowed():
+                    raise ClientError(_ERROR)
+                self._ensure_picker_epoch(admission)
+                rows = self.db.conn.execute(
+                    "SELECT c.id,c.created_at,c.uid,c.number,c.court_id,c.url,"
+                    "p.id,p.role,p.created_at,p.updated_at,p.source,p.last_name,"
+                    "p.first_name,p.middle_name,p.org_name,p.kind,COALESCE(g.rev,CAST('' AS BLOB)) "
+                    "FROM cases c JOIN case_parties p ON p.case_id=c.id "
+                    "LEFT JOIN client_picker_role_epoch g ON g.party_id=p.id "
+                    "WHERE c.monitored=1 AND p.is_client=1 AND p.source IN (?,?) "
+                    "ORDER BY c.id,p.id LIMIT 5001", _CONFIRMED).fetchall()
+                if len(rows) > 5000 or not admission.allowed():
+                    raise ClientError(_ERROR)
+                results = []
+                for raw in rows:
+                    r = tuple(raw)
+                    role = r[7]
+                    if not isinstance(role,str) or not role.strip():
+                        continue
+                    label = " ".join(str(v) for v in r[11:15] if v)[:160]
+                    text = f"{label or 'Доверитель'} · {str(role)[:80]} · {str(r[3] or r[2] or r[0])[:80]} · № {r[0]}/{r[6]}"
+                    results.append((text, stamp, r))
+                return results
+        except Exception:
+            raise ClientError(_ERROR) from None
+
+    def open_monitored_trustor(self, parent, selected):
+        # The exact case/party metadata observed by the picker must remain
+        # unchanged; no retargeting by name or recycled integer identity.
+        _, stamp, observed = selected
+        case_id, party_id = observed[0], observed[6]
+        def still_current():
+            try:
+                if self.identity_stamp() != stamp or not self._picker_epoch_valid():
+                    return False
+                row = self.db.conn.execute(
+                    "SELECT c.id,c.created_at,c.uid,c.number,c.court_id,c.url,"
+                    "p.id,p.role,p.created_at,p.updated_at,p.source,p.last_name,"
+                    "p.first_name,p.middle_name,p.org_name,p.kind,COALESCE(g.rev,CAST('' AS BLOB)) "
+                    "FROM cases c JOIN case_parties p ON p.case_id=c.id "
+                    "LEFT JOIN client_picker_role_epoch g ON g.party_id=p.id "
+                    "WHERE c.id=? AND p.id=? AND c.monitored=1 AND p.is_client=1",
+                    (case_id, party_id)).fetchone()
+                return row is not None and tuple(row) == observed
+            except Exception:
+                return False
+        if not still_current():
+            raise ClientError(_ERROR)
+        dialog = self.open_case(parent, case_id, party_id=party_id, source_current=still_current,
+                                fixed_role=True)
+        session = dialog.session
+        if session is not None and not session.editing() and session.host.recheck():
+            cid = session.service.inner.bound_client()
+            if cid is not None:
+                session.widget._selected = cid
+                session.widget.refresh_list(include_selected=True)
+        return dialog
+
+    def open_case_target(self, session, case_id, identity):
+        # Reuse the main window's existing exact-identity calendar route:
+        # it checks license, row selection and identity again before edit_case.
+        owner = self._owner()
+        route = getattr(owner, "_open_case_from_calendar", None)
+        if (owner is None or getattr(owner, "db", None) is not self.db
+                or session not in self._sessions or not session.alive
+                or session.editing() or not callable(route)):
+            raise ClientError(_ERROR)
+        self.identity_stamp()
+        self.recheck_all(exclude=session)
+        if not session.alive:
+            raise ClientError(_ERROR)
+        return route(case_id, identity)
+
+    def open_case(self, parent, case_id, *, party_id=None, source_current=None, fixed_role=False):
         from .ui_windows import show_window
-        dlg = ClientCaseDialog(self, case_id, party_id, source_current, parent)
+        dlg = ClientCaseDialog(self, case_id, party_id, source_current, parent, fixed_role=fixed_role)
+        if fixed_role:
+            # Never reuse a prior picker dialog with another admission/stamp.
+            return show_window(dlg)
         # One specific lifetime per opener/context; a new case/role creates its
         # own host. Existing dialogs never retarget themselves.
         return show_window(dlg, key=("client-directory", case_id, party_id, id(parent)))
@@ -310,12 +549,45 @@ class ClientDirectoryPage(QWidget):
         self.layout_.setContentsMargins(5,5,5,5)
         self.open_button = QPushButton("Открыть справочник клиентов")
         self.open_button.clicked.connect(self.open_directory)
+        self.from_monitoring = QPushButton("Выбрать доверителя из мониторинга")
+        self.from_monitoring.clicked.connect(self.choose_monitored_trustor)
         self.status = _label("Локальная защита Windows. Перенос на другой компьютер пока недоступен.")
         self.layout_.addWidget(self.open_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.layout_.addWidget(self.status)
         self.layout_.addStretch(0)
+        self.layout_.insertWidget(1,self.from_monitoring,0,Qt.AlignmentFlag.AlignLeft)
+        self.from_monitoring.setVisible(False)
+
+    def choose_monitored_trustor(self, *_):
+        if self.session is None or not self.session.alive or self.session.editing():
+            return
+        try:
+            candidates = self.registry.monitored_trustors()
+        except ClientError:
+            self.status.setText("Не удалось открыть список. Выберите доверителя непосредственно в карточке дела.")
+            return
+        if not candidates:
+            self.status.setText("Нет подтверждённых доверителей в мониторинге. Откройте карточку дела и подтвердите сторону.")
+            return
+        labels = [candidate[0] for candidate in candidates]
+        selected, ok = QInputDialog.getItem(self, "Доверители в мониторинге",
+            "Выберите конкретного доверителя и дело:", labels, 0, False)
+        if ok and selected in labels:
+            try:
+                dialog = self.registry.open_monitored_trustor(self, candidates[labels.index(selected)])
+                if not getattr(dialog, "_refresh_picker_parent", False):
+                    dialog._refresh_picker_parent = True
+                    dialog.finished.connect(self.refresh_after_picker)
+            except ClientError:
+                self.status.setText("Доверитель или дело изменились. Повторите выбор.")
+
+    def refresh_after_picker(self, *_):
+        if self.isVisible() and self.session is not None and self.session.alive and not self.session.editing():
+            self.open_directory()
 
     def _remove(self):
+        for picker in self.findChildren(QInputDialog):
+            picker.reject()
         if self.session is not None:
             self.session.close()
             if self.session.widget is not None:
@@ -323,6 +595,7 @@ class ClientDirectoryPage(QWidget):
                 self.session.widget.deleteLater()
             self.session = None
         self.open_button.setVisible(True)
+        self.from_monitoring.setVisible(False)
 
     def open_directory(self, *_):
         if self.session is not None and self.session.editing():
@@ -331,14 +604,18 @@ class ClientDirectoryPage(QWidget):
         self._remove()
         try:
             self.session = self.registry.create(self, None, None, lambda c,p: c is None and p is None)
-            self.layout_.insertWidget(2,self.session.widget,1)
+            self.layout_.insertWidget(3,self.session.widget,1)
             self.open_button.setVisible(False)
+            self.from_monitoring.setVisible(True)
             self.status.setText("Локальная защита Windows. Перенос на другой компьютер пока недоступен.")
         except ClientError:
             self.status.setText(_ERROR)
 
     def client_access_revoked(self):
+        for picker in self.findChildren(QInputDialog):
+            picker.reject()
         self.open_button.setVisible(True)
+        self.from_monitoring.setVisible(False)
         self.status.setText("Доступ закрыт. Откройте справочник снова после проверки.")
 
     def refresh(self):
@@ -361,8 +638,9 @@ class ClientDirectoryPage(QWidget):
 
 class ClientCaseDialog(QDialog):
     """Fixed case identity; choose an existing confirmed procedural role."""
-    def __init__(self, registry, case_id, party_id=None, source_current=None, parent=None):
+    def __init__(self, registry, case_id, party_id=None, source_current=None, parent=None, *, fixed_role=False):
         super().__init__(parent)
+        self._fixed_role = party_id if fixed_role else None
         self.registry,self.case_id = registry,case_id
         self._source_current = source_current or (lambda: True)
         self.session = None
@@ -386,6 +664,8 @@ class ClientCaseDialog(QDialog):
         if party_id is not None and self.role.findData(party_id) >= 0:
             self.role.setCurrentIndex(self.role.findData(party_id))
         self._role = self.role.currentData()
+        if self._fixed_role is not None:
+            self.role.setEnabled(False)
         header.addWidget(self.role,1)
         self.confirm_role = QPushButton("Подтвердить роль")
         self.confirm_role.clicked.connect(self.confirm_selected_role)
@@ -406,7 +686,9 @@ class ClientCaseDialog(QDialog):
         fit_to_screen(self,1000,700)
 
     def _selection(self,c,p):
-        return self.isVisible() and c == self.case_id and p == self._role and self._source_current() is True
+        return (self.isVisible() and c == self.case_id and p == self._role
+                and (self._fixed_role is None or p == self._fixed_role)
+                and self._source_current() is True)
 
     def _remove(self):
         if self.session is not None:
@@ -430,6 +712,10 @@ class ClientCaseDialog(QDialog):
             self.status.setText(_ERROR)
 
     def _role_changed(self,*_):
+        if self._fixed_role is not None:
+            with QSignalBlocker(self.role):
+                self.role.setCurrentIndex(self.role.findData(self._fixed_role))
+            return
         if self.session is not None and self.session.editing():
             self.role.blockSignals(True)
             self.role.setCurrentIndex(self.role.findData(self._role))

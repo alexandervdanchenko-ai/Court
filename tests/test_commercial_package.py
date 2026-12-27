@@ -124,3 +124,82 @@ def test_refuse_nonempty_target(tmp_path,key):
     with pytest.raises(pkg.PackageError):
         pkg.verify_archive(path,raw,41,dest)
     assert (dest/"sentinel").read_text()=="leave intact"
+
+
+# V3 offline signing preflight. Existing v1/v2 runtime tests above unchanged.
+STREAM=("courtmonitor-commercial","windows","x64","beta")
+BASE="https://updates.example.invalid/updates/v3/" + "/".join(STREAM)
+MANIFEST_URL=BASE+"/manifest.json"
+
+
+def as_v3(raw,key):
+    p=json.loads(raw)["payload"]
+    p.update(format=signed.STREAM_FORMAT,product=STREAM[0],platform=STREAM[1],
+        architecture=STREAM[2],channel=STREAM[3],artifact_kind=signed.STREAM_ARTIFACT_KIND,
+        notes="Synthetic V3 package")
+    p["assets"].pop("exe",None)
+    asset=p["assets"]["package"]
+    asset["url"]=f"{BASE}/b{p['build']}/{asset['sha256']}/CourtMonitor-commercial-win64.zip"
+    return json.dumps({"payload":p,"signature":base64.b64encode(
+        key.sign(signed.canonical(p))).decode()}).encode()
+
+
+def pub_of(key):
+    return key.public_key().public_bytes(serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def check_v3(path,raw,key,stream=STREAM):
+    return pkg._verify_signing_archive(path,raw,public_key=pub_of(key),
+        manifest_url=MANIFEST_URL,expected_stream=stream)
+
+
+def test_v3_signing_archive_no_runtime_config_no_extraction(tmp_path,key,monkeypatch):
+    path,raw,vid=make(tmp_path,key,package_only=True)
+    raw=as_v3(raw,key)
+    def runtime_config_forbidden():
+        pytest.fail("Signing preflight must not load runtime config")
+    monkeypatch.setattr(signed,"config",runtime_config_forbidden)
+    before=set(tmp_path.iterdir())
+    result=check_v3(path,raw,key)
+    assert result.vid==vid and result.build==42
+    assert set(tmp_path.iterdir())==before
+
+
+@pytest.mark.parametrize("variant",["channel","build","bad_hash","wrong_format","extra","duplicate",
+                                     "traversal","ads","reserved","symlink"])
+def test_v3_signing_archive_checks_every_member(tmp_path,key,variant):
+    path,raw,vid=make(tmp_path,key,variant,package_only=True)
+    before=set(tmp_path.iterdir())
+    with pytest.raises(pkg.PackageError):
+        check_v3(path,as_v3(raw,key),key)
+    assert set(tmp_path.iterdir())==before
+
+
+def test_v3_signing_preflight_refuses_wrong_key_scope_expiry_and_legacy(tmp_path,key):
+    path,raw,vid=make(tmp_path,key,package_only=True)
+    v3=as_v3(raw,key)
+    other=Ed25519PrivateKey.generate()
+    with pytest.raises(signed.SignedUpdateError):
+        check_v3(path,v3,other)
+    with pytest.raises(signed.SignedUpdateError):
+        check_v3(path,v3,key,STREAM[:3]+("stable",))
+    with pytest.raises(signed.SignedUpdateError):
+        check_v3(path,raw,key)
+    path,expired,vid=make(tmp_path,key,expired=True,package_only=True)
+    with pytest.raises(signed.SignedUpdateError):
+        check_v3(path,as_v3(expired,key),key)
+
+
+def test_v3_signing_preflight_detects_outer_hash_change(tmp_path,key):
+    path,raw,vid=make(tmp_path,key,package_only=True)
+    v3=as_v3(raw,key)
+    path.write_bytes(path.read_bytes()+b"changed")
+    with pytest.raises(pkg.PackageError):
+        check_v3(path,v3,key)
+
+
+def test_runtime_default_still_refuses_v3(tmp_path,key):
+    path,raw,vid=make(tmp_path,key,package_only=True)
+    with pytest.raises(signed.SignedUpdateError):
+        pkg.verify_archive(path,as_v3(raw,key),41)

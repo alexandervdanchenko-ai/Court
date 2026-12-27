@@ -9,10 +9,10 @@ EMAIL = "fixture@example.invalid"
 TOKEN = "A" * 43
 PASSWORD = "fixture-only-password"
 
-def policy_response(version="v1", offer="Fictional offer.\n<not HTML>\t", consent="Fictional consent."):
+def policy_response(version="v2", terms="Fictional registration terms.\n<not HTML>\t", privacy_notice="Fictional privacy notice."):
     def document(text):
         return {"version": version, "text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
-    return {"registration_policy": {"offer": document(offer), "consent": document(consent)}}
+    return {"registration_policy": {"contract":"courtmon-registration/2","terms": document(terms), "privacy_notice": document(privacy_notice)}}
 
 class Client(unittest.TestCase):
     def setUp(self):
@@ -30,7 +30,7 @@ class Client(unittest.TestCase):
         self.policy = ACC.parse_registration_policy(self.response)
 
     def accepted(self):
-        return {"policy": self.policy, "offer_accepted": True, "consent_accepted": True}
+        return {"policy": self.policy, "terms_accepted": True, "privacy_acknowledged": True}
 
     def test_exact_preview_no_email_and_no_mutation(self):
         self.reply = [(200, self.response)]
@@ -43,30 +43,43 @@ class Client(unittest.TestCase):
             self.assertIsNone(ACC.fetch_registration_policy())
 
     def test_tampered_policy_rejected(self):
-        self.response["registration_policy"]["offer"]["text"] += " altered"
+        self.response["registration_policy"]["terms"]["text"] += " altered"
         self.assertIsNone(ACC.parse_registration_policy(self.response))
 
     def test_distinct_and_exact_documents(self):
-        for bad in (policy_response(offer="same", consent="same"), policy_response(version=" invalid"),
-                    policy_response(offer="\x00"), policy_response(offer=""), policy_response(offer="\r\n")):
+        for bad in (policy_response(terms="same", privacy_notice="same"), policy_response(version=" invalid"),
+                    policy_response(terms="\x00"), policy_response(terms=""), policy_response(terms="\r\n")):
             self.assertIsNone(ACC.parse_registration_policy(bad))
         self.assertIsNotNone(self.policy)
 
     def test_missing_acknowledgement_never_sends(self):
-        for opts in ({}, {"policy": self.policy, "offer_accepted": True},
-                     {"policy": self.policy, "offer_accepted": 1, "consent_accepted": True}):
+        for opts in ({}, {"policy": self.policy, "terms_accepted": True},
+                     {"policy": self.policy, "terms_accepted": 1, "privacy_acknowledged": True}):
             self.assertFalse(ACC.request_challenge(EMAIL, "register", **opts)[0])
             self.assertFalse(ACC.complete_challenge(TOKEN, PASSWORD, "register", **opts)[0])
         self.assertEqual(self.calls, [])
+
+    def test_legacy_and_wrong_contract_fail_closed(self):
+        data = self.response["registration_policy"]
+        variants = [
+            {"registration_policy": {"offer": data["terms"], "consent": data["privacy_notice"]}},
+            {"registration_policy": {**data,"contract":"courtmon-registration/1"}},
+            {"registration_policy": {**data,"extra":True}},
+            {"registration_policy": {**data,"privacy_notice":{**data["privacy_notice"],"sha256":"0"*64}}},
+        ]
+        for malformed in variants:
+            self.assertIsNone(ACC.parse_registration_policy(malformed))
+        self.assertFalse(ACC.request_challenge(EMAIL,"register",policy=self.policy,privacy_acknowledged=True)[0])
+        self.assertFalse(ACC.request_challenge(EMAIL,"register",policy=self.policy,terms_accepted=True,privacy_acknowledged=1)[0])
+        self.assertEqual(self.calls,[])
 
     def test_exact_request_body(self):
         self.reply = [(202, {"ok":True})]
         self.assertTrue(ACC.request_challenge(EMAIL, "register", **self.accepted())[0])
         result = self.calls[0][1]
         self.assertEqual(result["email"], EMAIL)
-        self.assertEqual(result["acceptance"], {
-            key: {"accepted":True, "version":self.response["registration_policy"][key]["version"],
-                  "sha256":self.response["registration_policy"][key]["sha256"]} for key in ("offer","consent")})
+        self.assertEqual(result["acceptance"], {"contract":"courtmon-registration/2", **{key: {("accepted" if key=="terms" else "acknowledged"):True, "version":self.response["registration_policy"][key]["version"],
+                  "sha256":self.response["registration_policy"][key]["sha256"]} for key in ("terms","privacy_notice")}})
 
     def test_verify_reacquires_policy_then_sends(self):
         self.reply = [(200,self.response),(200,{"ok":True})]
@@ -77,7 +90,7 @@ class Client(unittest.TestCase):
         self.assertEqual(set(self.calls[1][1]), {"token","password","acceptance"})
 
     def test_stale_or_missing_preview_does_not_send_verify(self):
-        for status,response in ((200,policy_response("v2")), (503,{})):
+        for status,response in ((200,policy_response("v3")), (503,{})):
             self.calls.clear()
             self.reply = [(status,response)]
             self.assertFalse(ACC.complete_challenge(TOKEN,PASSWORD,"register",**self.accepted())[0])
@@ -145,8 +158,8 @@ class Dialog(unittest.TestCase):
             self.qt.processEvents()
 
     def accept_both(self):
-        self.dlg.policy_checks["offer"].setChecked(True)
-        self.dlg.policy_checks["consent"].setChecked(True)
+        self.dlg.policy_checks["terms"].setChecked(True)
+        self.dlg.policy_checks["privacy_notice"].setChecked(True)
 
     def test_default_block_and_distinct_choices(self):
         dlg = self.dlg
@@ -157,12 +170,12 @@ class Dialog(unittest.TestCase):
         self.reply = [(200,self.response)]
         dlg.load_policy()
         self.drain()
-        self.assertEqual(dlg.policy_views["offer"].toPlainText(), self.response["registration_policy"]["offer"]["text"])
-        self.assertFalse(dlg.policy_checks["offer"].isChecked())
-        self.assertFalse(dlg.policy_checks["consent"].isChecked())
-        dlg.policy_checks["offer"].setChecked(True)
+        self.assertEqual(dlg.policy_views["terms"].toPlainText(), self.response["registration_policy"]["terms"]["text"])
+        self.assertFalse(dlg.policy_checks["terms"].isChecked())
+        self.assertFalse(dlg.policy_checks["privacy_notice"].isChecked())
+        dlg.policy_checks["terms"].setChecked(True)
         self.assertFalse(dlg.b_send.isEnabled())
-        dlg.policy_checks["consent"].setChecked(True)
+        dlg.policy_checks["privacy_notice"].setChecked(True)
         self.assertTrue(dlg.b_send.isEnabled())
 
     def test_confirmation_reaffirmation_and_stale_challenge_preserved(self):
@@ -175,11 +188,11 @@ class Dialog(unittest.TestCase):
         dlg.send()
         self.drain()
         self.assertEqual(dlg._requested_email, EMAIL)
-        self.assertFalse(dlg.policy_checks["offer"].isChecked())
-        self.assertFalse(dlg.policy_checks["consent"].isChecked())
+        self.assertFalse(dlg.policy_checks["terms"].isChecked())
+        self.assertFalse(dlg.policy_checks["privacy_notice"].isChecked())
         self.assertFalse(dlg.b_complete.isEnabled())
         self.accept_both()
-        self.reply = [(200,policy_response("v2")), (200,policy_response("v2"))]
+        self.reply = [(200,policy_response("v3")), (200,policy_response("v3"))]
         dlg.token.setText(TOKEN)
         dlg.password.setText(PASSWORD)
         dlg.repeat.setText(PASSWORD)
@@ -221,8 +234,8 @@ class Dialog(unittest.TestCase):
         dlg.load_policy()
         self.drain()
         self.assertFalse(dlg.policy_tabs.isHidden())
-        self.assertEqual((dlg.policy_tabs.tabText(0),dlg.policy_tabs.tabText(1)),("Оферта","Согласие"))
-        for index,key in enumerate(("offer","consent")):
+        self.assertEqual((dlg.policy_tabs.tabText(0),dlg.policy_tabs.tabText(1)),("Условия регистрации","Политика"))
+        for index,key in enumerate(("terms","privacy_notice")):
             self.assertIn(version,dlg.policy_tabs.tabToolTip(index))
             self.assertIn(version,dlg.policy_views[key].accessibleDescription())
             self.assertFalse(dlg.policy_checks[key].isChecked())

@@ -142,7 +142,7 @@ def _history(root,vid):
     folder=root/HISTORY/vid
     _ordinary(folder,True)
     raw=_read_raw(folder/"manifest.json")
-    verified=package.verify_archive(folder/"package.zip",raw,0,historical=True)
+    verified=package._verify_protected_history_archive(folder/"package.zip",raw)
     if verified.vid!=vid:
         raise InstallError("Архив истории предназначен для другой версии.")
     return verified
@@ -157,6 +157,36 @@ def _confirm_target(root,directory,verified):
     package.verify_installed(directory,saved)
 
 
+def _require_blank_v3_profile(root,vid,*,preserved=False):
+    """First V3 setup does not authorize importing/overwriting a working profile."""
+    from . import paths
+    marker=root/"home.txt"
+    if marker.exists() or package._reparse(marker) or os.environ.get(scope.home_env()):
+        raise InstallError("Перенос рабочей папки требует отдельного подтверждения.")
+    profile=paths.validate_commercial_home(paths.documents_dir()/scope.documents_folder())
+    if package._reparse(profile) or (profile.exists() and (
+            not profile.is_dir() or any(profile.iterdir()))):
+        raise InstallError("Рабочая папка не пуста. Данные не изменены.")
+    history_name=vid if preserved else ".setup-"+vid
+    if ({p.name for p in (root/layout.VERSIONS).iterdir()}!={vid}
+            or {p.name for p in (root/HISTORY).iterdir()}!={history_name}):
+        raise InstallError("Найдены другие версии или история. Данные не изменены.")
+
+
+def _publish_first_pointer_v3(root,vid):
+    """Exclusive first pointer; never replace any existing pointer."""
+    fd,temp=tempfile.mkstemp(prefix=".first-pointer-",dir=root)
+    path=Path(temp)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write((layout.pointer_text(vid)+"\r\n").encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(path,root/layout.POINTER)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def seed_initial(root,vid,expected_build):
     """Initial Authenticode-trusted setup only; archive signed by the update key.
 
@@ -165,7 +195,10 @@ def seed_initial(root,vid,expected_build):
     version/build of the executable performing this check. Existing installs
     are never imported or overwritten by this entry point.
     """
-    if not layout.valid_vid(vid) or not vid.endswith(f"-b{expected_build}"):
+    stream=signed.expected_stream_config()
+    if (not layout.valid_vid(vid) or not vid.endswith(f"-b{expected_build}")
+            or (stream is not None and (type(expected_build) is not int
+                                        or not 1<=expected_build<=2**31-1))):
         raise InstallError("Недопустимый идентификатор первой сборки.")
     root=_root(root)
     with _locked(root):
@@ -181,8 +214,10 @@ def seed_initial(root,vid,expected_build):
             raise InstallError("История первой сборки уже существует.")
         if {p.name for p in staging.iterdir()}!={"package.zip","manifest.json"}:
             raise InstallError("Неполная история первой сборки.")
+        if stream is not None:
+            _require_blank_v3_profile(root,vid)
         raw=_read_raw(staging/"manifest.json")
-        verified=package.verify_archive(staging/"package.zip",raw,0,historical=True)
+        verified=package.verify_archive(staging/"package.zip",raw,0,historical=stream is None)
         if verified.vid!=vid or verified.build!=expected_build:
             raise InstallError("Подписанный архив не соответствует первой сборке.")
         package.verify_installed(directory,verified)
@@ -192,11 +227,54 @@ def seed_initial(root,vid,expected_build):
                 raise InstallError("Постоянный запускатель не соответствует подписанному архиву.")
         os.replace(staging,record)
         # Recheck the preserved record, then publish the first pointer last.
-        saved=_history(root,vid)
+        if stream is None:
+            saved=_history(root,vid)
+        else:
+            preserved_raw=_read_raw(record/"manifest.json")
+            if preserved_raw!=raw:
+                raise InstallError("Манифест первой сборки изменился.")
+            saved=package.verify_archive(record/"package.zip",preserved_raw,0)
+            if saved.vid!=vid or saved.build!=expected_build:
+                raise InstallError("Архив первой сборки изменился.")
+            _require_blank_v3_profile(root,vid,preserved=True)
         package.verify_installed(directory,saved)
         if (root/layout.POINTER).exists() or package._reparse(root/layout.POINTER):
             raise InstallError("Активная версия появилась во время установки.")
-        _atomic_text(root,layout.POINTER,layout.pointer_text(vid)+"\r\n")
+        if stream is None:
+            _atomic_text(root,layout.POINTER,layout.pointer_text(vid)+"\r\n")
+        else:
+            with (root/layout.LAUNCHER_NAME).open("rb") as f:
+                if package._hash_stream(f,saved.manifest["files"][layout.LAUNCHER_IN_VERSION][0])!=tuple(
+                        saved.manifest["files"][layout.LAUNCHER_IN_VERSION]):
+                    raise InstallError("Постоянный запускатель изменился.")
+            # Installed/launcher checks can take time. Revalidate the exact preserved
+            # envelope and archive, then check profile and expiry again just before
+            # the exclusive pointer operation.
+            _ordinary(record,True)
+            record_manifest=record/"manifest.json"
+            record_package=record/"package.zip"
+            final_raw=_read_raw(record_manifest)
+            if final_raw!=raw:
+                raise InstallError("Манифест первой сборки изменился.")
+            payload=signed.verify_fresh_manifest(final_raw,0)
+            if payload["build"]!=expected_build or layout.vid_for(payload["version"],payload["build"])!=vid:
+                raise InstallError("Архив первой сборки изменился.")
+            _ordinary(record_package)
+            before=record_package.stat()
+            with record_package.open("rb") as file:
+                package._archive_digest(file,payload["assets"]["package"])
+            _require_blank_v3_profile(root,vid,preserved=True)
+            _ordinary(record,True)
+            _ordinary(record_package)
+            after=record_package.stat()
+            identity=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            if identity(before)!=identity(after) or _read_raw(record_manifest)!=final_raw:
+                raise InstallError("Сохранённая история первой сборки изменилась.")
+            if any((root/name).exists() or package._reparse(root/name)
+                   for name in (layout.POINTER,layout.PREVIOUS,layout.REJECTED)):
+                raise InstallError("История появилась во время установки.")
+            signed.verify_fresh_manifest(final_raw,0)
+            _publish_first_pointer_v3(root,vid)
         return vid
 
 
@@ -208,8 +286,7 @@ def activate(staged,root,current_vid,current_build,checks):
         raise InstallError("Файл находится вне коммерческого staging.")
     # Read and verify the signed envelope; copy to private work folder and verify that copy.
     raw=_read_raw(signed._sidecar(staged))
-    key,url=signed.config()
-    payload=signed.verify_manifest(raw,key,url,current_build)
+    payload=signed.verify_fresh_manifest(raw,current_build)
     vid=layout.vid_for(payload["version"],payload["build"])
     with _locked(root):
         if (layout.read_pointer(root)!=current_vid or not layout.valid_vid(current_vid)
@@ -220,6 +297,11 @@ def activate(staged,root,current_vid,current_build,checks):
         old_manifest=layout.load_manifest(old)
         if old_manifest.get("channel")!=signed.CHANNEL or old_manifest.get("build")!=current_build:
             raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        if payload["format"]==signed.STREAM_FORMAT:
+            prior=_history(root,current_vid)
+            if prior.build!=current_build:
+                raise InstallError("Архив текущей версии не соответствует установленной сборке.")
+            package.verify_installed(old,prior)
         floor=max([current_build]+[int(v.rsplit("-b",1)[1]) for v in _rejected(root)])
         if payload["build"]<=floor:
             raise InstallError("Обновление устарело или ранее отменено.")
@@ -243,6 +325,8 @@ def activate(staged,root,current_vid,current_build,checks):
                 shutil.rmtree(extracted)
             if record.exists() or package._reparse(record):
                 past=_history(root,vid)
+                if payload["format"]==signed.STREAM_FORMAT and _read_raw(record/"manifest.json")!=raw:
+                    raise InstallError("Неизменяемый манифест сохранённой сборки отличается.")
                 if (past.manifest!=verified.manifest or past.manifest_hash!=verified.manifest_hash):
                     raise InstallError("Сохранённый архив сборки отличается.")
             else:
@@ -251,7 +335,7 @@ def activate(staged,root,current_vid,current_build,checks):
             _checks(candidate,verified,checks)
             _confirm_target(root,candidate,verified)
             # Check expiry again immediately before activation.
-            signed.verify_manifest(raw,key,url,current_build)
+            signed.verify_fresh_manifest(raw,current_build)
             _switch(root,current_vid,vid)
             return vid
         finally:
@@ -269,10 +353,18 @@ def rollback(root,checks,expected=None):
         if not cur or not prev or cur==prev or prev in _rejected(root):
             raise InstallError("Нет разрешённой предыдущей версии.")
         _ordinary(root/layout.VERSIONS/cur,True)
-        manifest=layout.load_manifest(root/layout.VERSIONS/cur)
-        if manifest.get("channel")!=signed.CHANNEL:
-            raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        stream=signed.expected_stream_config()
+        if stream is None:
+            manifest=layout.load_manifest(root/layout.VERSIONS/cur)
+            if manifest.get("channel")!=signed.CHANNEL:
+                raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        else:
+            # The current installed executable/inner manifest may be damaged.
+            # The protected signed archive is the authority for rollback order.
+            current=_history(root,cur)
         prior=_history(root,prev)
+        if stream is not None and prior.build>=current.build:
+            raise InstallError("Недопустимый номер предыдущей версии.")
         target=root/layout.VERSIONS/prev
         package.verify_installed(target,prior)
         _checks(target,prior,checks)
@@ -309,3 +401,37 @@ def verify_active_history(root):
         if layout.read_pointer(root)!=vid:
             raise InstallError("Активная версия изменилась.")
         return vid
+
+
+def verify_active_identity(root,current_build):
+    """Read independently verified installed archive identity under the update lock."""
+    root=_root(root)
+    with _locked(root):
+        vid=layout.read_pointer(root)
+        if (not layout.valid_vid(vid) or vid in _rejected(root)
+                or type(current_build) is not int or not vid.endswith(f"-b{current_build}")):
+            raise InstallError("Активная сборка не подтверждена.")
+        folder=root/HISTORY/vid
+        _ordinary(folder,True)
+        raw=_read_raw(folder/"manifest.json")
+        key,url=signed.config()
+        envelope=signed._parse(raw)
+        try:
+            meta=envelope["payload"]
+            when=signed._time(meta["issued_at"])
+            format_id=meta["format"]
+        except (KeyError,TypeError):
+            raise InstallError("Некорректный архивный манифест.") from None
+        # V1/V2 are permitted only as verified protected installation history.
+        stream=signed.expected_stream_config() if format_id==signed.STREAM_FORMAT else None
+        if format_id==signed.STREAM_FORMAT and stream is None:
+            raise InstallError("Архив истории V3 не соответствует каналу.")
+        payload=signed.verify_manifest(raw,key,url,0,now=when,expected_stream=stream)
+        verified=package._verify_verified_archive(folder/"package.zip",payload)
+        if verified.vid!=vid or verified.build!=current_build:
+            raise InstallError("Архив истории предназначен для другой версии.")
+        package.verify_installed(root/layout.VERSIONS/vid,verified)
+        if layout.read_pointer(root)!=vid:
+            raise InstallError("Активная версия изменилась.")
+        asset=payload["assets"]["package"]
+        return (verified.build,verified.version,asset["size"],asset["sha256"])

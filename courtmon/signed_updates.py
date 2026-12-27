@@ -18,6 +18,11 @@ from urllib.parse import urlsplit
 FORMAT = "courtmon-update/1"
 PACKAGE_ONLY_FORMAT = "courtmon-update/2"
 CHANNEL = "commercial-windows-x64"
+STREAM_FORMAT = "courtmon-update/3"
+STREAM_ARTIFACT_KIND = "installed-commercial-zip"
+STREAM_CHANNELS = frozenset(("development", "internal", "beta", "stable"))
+STREAM_FIELDS = frozenset(("format", "product", "platform", "architecture", "channel",
+    "artifact_kind", "build", "version", "issued_at", "expires_at", "notes", "assets"))
 MAX_MANIFEST = 64 * 1024
 MAX_ASSET = 1024 * 1024 * 1024
 MIN_ASSET = 1_000_000
@@ -90,7 +95,83 @@ def config():
     return cfg.UPDATE_PUBLIC_KEY_PEM, cfg.UPDATE_MANIFEST_URL
 
 
-def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
+def validate_expected_stream(stream):
+    if (type(stream) is not tuple or len(stream) != 4
+            or any(type(value) is not str for value in stream)
+            or stream[:3] != ("courtmonitor-commercial", "windows", "x64")
+            or stream[3] not in STREAM_CHANNELS):
+        raise SignedUpdateError("Неподдерживаемый канал обновлений V3.")
+    return stream
+
+
+def _stream_prefix(expected_stream):
+    return "/updates/v3/" + "/".join(validate_expected_stream(expected_stream))
+
+
+def validate_stream_manifest_url(manifest_url, expected_stream):
+    origin(manifest_url)
+    prefix = _stream_prefix(expected_stream)
+    if "?" in manifest_url or "#" in manifest_url or urlsplit(manifest_url).path != prefix + "/manifest.json":
+        raise SignedUpdateError("Некорректный путь манифеста V3.")
+
+
+def validate_stream_build(build):
+    if type(build) is not int or not 1<=build<=2**31-1:
+        raise SignedUpdateError("Некорректный номер сборки V3.")
+    return build
+
+
+def stream_package_url(manifest_url, expected_stream, build, sha256):
+    """Derive the immutable Windows x64 artifact URL from trusted scope and package identity."""
+    validate_stream_manifest_url(manifest_url, expected_stream)
+    if (type(build) is not int or not 1<=build<=2**31-1
+            or type(sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}",sha256)):
+        raise SignedUpdateError("Некорректная идентичность пакета V3.")
+    prefix = _stream_prefix(expected_stream)
+    return (f"https://{urlsplit(manifest_url).netloc}{prefix}/b{build}/{sha256}/"
+            "CourtMonitor-commercial-win64.zip")
+
+
+def _verify_stream_paths(manifest_url, asset, expected_stream, build):
+    expected_url = stream_package_url(manifest_url,expected_stream,build,asset["sha256"])
+    if asset["url"] != expected_url:
+        raise SignedUpdateError("Пакет V3 не имеет неизменяемого пути.")
+
+
+def verify_installed_identity(payload, installed_build, installed_identity):
+    """Pure V3 metadata guard; caller must use independently verified installed history.
+
+    Identity is (build, version, size, sha256). An equal build never yields
+    an installation candidate. This does not authorize an actual installation.
+    """
+    if (type(installed_build) is not int or not 0 <= installed_build <= 2**31 - 1
+            or type(payload) is not dict or set(payload) != STREAM_FIELDS
+            or payload.get("format") != STREAM_FORMAT
+            or payload.get("artifact_kind") != STREAM_ARTIFACT_KIND
+            or type(payload.get("build")) is not int
+            or not 1 <= payload["build"] <= 2**31 - 1
+            or payload["build"] < installed_build):
+        raise SignedUpdateError("Некорректная версия для проверки установленной сборки.")
+    try:
+        asset = payload["assets"]["package"]
+        actual = (payload["build"], payload["version"], asset["size"], asset["sha256"])
+    except (KeyError, TypeError):
+        raise SignedUpdateError("Некорректная идентичность установленной сборки.") from None
+    if (type(actual[1]) is not str or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", actual[1])
+            or type(actual[2]) is not int or not MIN_ASSET <= actual[2] <= MAX_ASSET
+            or type(actual[3]) is not str or not re.fullmatch(r"[a-f0-9]{64}", actual[3])):
+        raise SignedUpdateError("Некорректная идентичность установленной сборки.")
+    if payload["build"] > installed_build:
+        return "newer"
+    if (type(installed_identity) is not tuple or len(installed_identity) != 4
+            or type(installed_identity[0]) is not int or type(installed_identity[1]) is not str
+            or type(installed_identity[2]) is not int or type(installed_identity[3]) is not str
+            or installed_identity != actual):
+        raise SignedUpdateError("Идентичность установленной сборки не подтверждена.")
+    return "same_build"
+
+
+def verify_manifest(raw, public_key, manifest_url, current_build, now=None, *, expected_stream=None):
     """Проверить подпись, канал, допустимый интервал, монотонность сборки и оба файла."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -113,8 +194,19 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
     except (ValueError, TypeError, InvalidSignature, UnicodeError, RecursionError):
         raise SignedUpdateError("Подпись манифеста не подтверждена.") from None
     format_id = payload.get("format")
-    if format_id not in (FORMAT, PACKAGE_ONLY_FORMAT) or payload.get("channel") != CHANNEL:
-        raise SignedUpdateError("Манифест предназначен для другого канала.")
+    if expected_stream is None:
+        if format_id not in (FORMAT, PACKAGE_ONLY_FORMAT) or payload.get("channel") != CHANNEL:
+            raise SignedUpdateError("Манифест предназначен для другого канала.")
+    else:
+        expected = validate_expected_stream(expected_stream)
+        if (format_id != STREAM_FORMAT or set(payload) != STREAM_FIELDS
+                or payload.get("artifact_kind") != STREAM_ARTIFACT_KIND):
+            raise SignedUpdateError("Требуется установленный коммерческий ZIP V3.")
+        actual = (payload["product"], payload["platform"], payload["architecture"], payload["channel"])
+        if validate_expected_stream(actual) != expected:
+            raise SignedUpdateError("Манифест предназначен для другого канала.")
+        if type(current_build) is not int or not 0 <= current_build <= 2**31 - 1:
+            raise SignedUpdateError("Некорректный номер установленной сборки.")
     build = payload.get("build")
     if type(build) is not int or build <= 0 or build > 2**31 - 1 or build < current_build:
         raise SignedUpdateError("Устаревшая или некорректная сборка.")
@@ -129,7 +221,7 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
     if not isinstance(notes, str) or len(notes) > 4096:
         raise SignedUpdateError("Некорректное описание выпуска.")
     assets = payload.get("assets")
-    required_assets = {"package"} if format_id == PACKAGE_ONLY_FORMAT else {"exe", "package"}
+    required_assets = {"package"} if format_id in (PACKAGE_ONLY_FORMAT, STREAM_FORMAT) else {"exe", "package"}
     if not isinstance(assets, dict) or set(assets) != required_assets:
         raise SignedUpdateError("Не хватает подписанных файлов выпуска.")
     for asset in assets.values():
@@ -141,6 +233,8 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
             raise SignedUpdateError("Некорректный размер файла.")
         if not isinstance(asset["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", asset["sha256"]):
             raise SignedUpdateError("Некорректная контрольная сумма.")
+    if expected_stream is not None:
+        _verify_stream_paths(manifest_url, assets["package"], expected_stream, build)
     return payload
 
 
@@ -172,10 +266,34 @@ def _read_manifest(url):
         raise SignedUpdateError("Не удалось получить подписанный манифест.") from None
 
 
-def latest(current_build):
+def expected_stream_config():
+    from . import build_config as cfg
+    stream = cfg.UPDATE_EXPECTED_STREAM
+    if stream is not None:
+        validate_expected_stream(stream)
+        _, url = config()
+        validate_stream_manifest_url(url, stream)
+    return stream
+
+
+def verify_fresh_manifest(raw, current_build):
     key, url = config()
+    stream = expected_stream_config()
+    return verify_manifest(raw, key, url, current_build, expected_stream=stream)
+
+
+def latest(current_build):
+    _, url = config()
+    stream = expected_stream_config()
     raw = _read_manifest(url)
-    p = verify_manifest(raw, key, url, current_build)
+    p = verify_fresh_manifest(raw, current_build)
+    if stream is not None and p["build"] == current_build:
+        from . import commercial_install, layout
+        try:
+            identity = commercial_install.verify_active_identity(layout.version_root(), current_build)
+        except (ValueError, OSError, TypeError):
+            raise SignedUpdateError("Не удалось подтвердить установленную сборку.") from None
+        verify_installed_identity(p, current_build, identity)
     def asset_info(a):
         return {"asset_url": a["url"], "download_url": a["url"], "size": a["size"], "sha256": a["sha256"]}
     # Legacy v1 may have loose executable metadata, but v2 never has it.
@@ -200,9 +318,8 @@ def download(info, current_build, package, progress=lambda done, total: None):
     if package is not True:
         raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
     import requests
-    key, url = config()
     raw = info.get("_signed_manifest") if isinstance(info, dict) else None
-    verified = verify_manifest(raw, key, url, current_build)
+    verified = verify_fresh_manifest(raw, current_build)
     if verified["build"] <= current_build:
         raise SignedUpdateError("Эта сборка уже установлена.")
     asset = verified["assets"]["package"]
@@ -251,14 +368,13 @@ def verify_staged(path, current_build, package):
     """Повторно проверить подписанное разрешение и содержимое непосредственно перед установкой."""
     if package is not True:
         raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
-    key, url = config()
     path = Path(path)
     try:
         if path.is_symlink() or path.resolve().parent != staging_dir().resolve() or _sidecar(path).is_symlink():
             raise SignedUpdateError("Файл не находится в доверенной папке staging.")
         with _sidecar(path).open("rb") as file:
             raw = file.read(MAX_MANIFEST + 1)
-        p = verify_manifest(raw, key, url, current_build)
+        p = verify_fresh_manifest(raw, current_build)
         asset = p["assets"]["package"]
         if p["build"] <= current_build or path.suffix != ".zip":
             raise SignedUpdateError("Некорректная версия/формат staging.")
