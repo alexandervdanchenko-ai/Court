@@ -65,7 +65,7 @@ object SudrfPublicAdapter {
             if(q.put(k,v)!=null)return null
         }
         if(q["name"]!="sud_delo" || q["name_op"]!="case")return null
-        if(q.keys.intersect(setOf("case_id","case_uid","_uid")).size!=1 ||
+        if(!PublicMonitorLink.validSudrfLocators(q.keys) ||
             q.keys.containsAll(listOf("delo_id","_deloId")) || q.keys.containsAll(listOf("new","_new")))return null
         for((k,v) in q) {
             val valid=when(k) {
