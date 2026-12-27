@@ -190,7 +190,7 @@ def matches_scalar(rows, value):
 
 
 def project(case, rows, who, cutoff, *, internal=False, public_feed=False):
-    from .calendar_sync import _public_room, _public_case_url
+    from .calendar_sync import _public_room, _public_case_url, _ics_url
     from .display import court_short
     out = []
     for r in rows:
@@ -208,7 +208,7 @@ def project(case, rows, who, cutoff, *, internal=False, public_feed=False):
         if not clock:
             label += " (время не указано)"
         uncertain = r["status"] != "open" or ("check_status" in case.keys() and case["check_status"] in ("partial", "error"))
-        url = _public_case_url(case["url"]) if public_feed else case["url"]
+        url = _public_case_url(case["url"]) if public_feed else _ics_url(case["url"])
         room = _public_room(r["room"]) if public_feed else r["room"]
         desc = [f"Дело № {number}", who]
         if not public_feed:
