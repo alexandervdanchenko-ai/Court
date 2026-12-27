@@ -9,11 +9,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from xml.etree import ElementTree as ET
 from verify_personal_update import Identity, DIGEST, MAX_VERSION_CODE
 
 PACKAGE = "ru.danchenko.courtmonitor"
 ORIGIN = "https://courtmonitor.ru"
 LAUNCHER = PACKAGE + ".MainActivity"
+PROFILE_RECEIVER = "androidx.profileinstaller.ProfileInstallReceiver"
+PROFILE_PERMISSION = "android.permission.DUMP"
+PROFILE_ACTIONS = tuple(sorted(
+    "androidx.profileinstaller.action." + action for action in
+    ("INSTALL_PROFILE", "SKIP_FILE", "SAVE_PROFILE", "BENCHMARK_OPERATION")
+))
+EXPECTED_EXPORTS = frozenset((LAUNCHER, PROFILE_RECEIVER))
 PERSONAL_PACKAGE = PACKAGE + ".personal"
 PREVIEW_PACKAGE = PACKAGE + ".agendapreview"
 NAME = re.compile(r"[0-9]+[.][0-9]+[.][0-9]+(?:-commercial)?")
@@ -37,6 +45,98 @@ FORBIDDEN = frozenset({
 })
 
 @dataclass(frozen=True)
+class ExportedReceiver:
+    """Explicit decoded manifest evidence, not proof of APK authenticity."""
+    name: str
+    permission: str
+    enabled: bool
+    direct_boot_aware: bool
+    actions: tuple[str, ...]
+
+
+EXPECTED_RECEIVER = ExportedReceiver(
+    PROFILE_RECEIVER, PROFILE_PERMISSION, True, False, PROFILE_ACTIONS
+)
+_ANDROID = "{http://schemas.android.com/apk/res/android}"
+_COMPONENTS = frozenset(("activity", "activity-alias", "service", "receiver", "provider"))
+
+
+def manifest_export_evidence(xml: bytes) -> tuple[tuple[str, ...], tuple[ExportedReceiver, ...]]:
+    """Extract explicit component names and receiver facts from decoded SDK XML.
+
+    This is only an evidence adapter; the caller must independently verify
+    that the XML originated from the exact distribution APK. A build's merged
+    manifest can be checked before assembly but is not an APK acceptance.
+    """
+    if (type(xml) is not bytes or not 0 < len(xml) <= 128 * 1024
+            or b"\x00" in xml or b"<!DOCTYPE" in xml.upper() or b"<!ENTITY" in xml.upper()):
+        raise ValueError("manifest must be bounded decoded XML without DTD")
+    try:
+        root = ET.fromstring(xml.decode("utf-8"))
+    except (UnicodeDecodeError, ET.ParseError) as exc:
+        raise ValueError("malformed decoded manifest") from exc
+    apps = root.findall("application")
+    if root.tag != "manifest" or root.get("package") != PACKAGE or len(apps) != 1:
+        raise ValueError("wrong or ambiguous manifest application")
+
+    def explicit_bool(node, name):
+        raw = node.get(_ANDROID + name)
+        if raw not in ("true", "false"):
+            raise ValueError("ambiguous component " + name)
+        return raw == "true"
+
+    names, receivers, seen = [], [], set()
+    for node in apps[0]:
+        if node.tag not in _COMPONENTS:
+            continue
+        name = node.get(_ANDROID + "name", "")
+        if not SYMBOL.fullmatch(name) or name in seen:
+            raise ValueError("invalid or duplicate component name")
+        seen.add(name)
+        if not explicit_bool(node, "exported"):
+            continue
+        names.append(name)
+        if node.tag != "receiver":
+            continue
+        # The reviewed dependency receiver has only these attributes and
+        # one action per filter, never data, categories or other children.
+        expected_attrs = {_ANDROID + key for key in
+                          ("name", "exported", "enabled", "directBootAware", "permission")}
+        if set(node.attrib) != expected_attrs:
+            raise ValueError("unexpected or incomplete exported receiver attributes")
+        actions = []
+        for filt in node:
+            if filt.tag != "intent-filter" or filt.attrib or len(filt) != 1:
+                raise ValueError("unexpected exported receiver intent filter")
+            action = filt[0]
+            action_name = action.get(_ANDROID + "name", "")
+            if (action.tag != "action" or set(action.attrib) != {_ANDROID + "name"}
+                    or len(action) or not SYMBOL.fullmatch(action_name)):
+                raise ValueError("invalid exported receiver action")
+            actions.append(action_name)
+        if not actions or len(set(actions)) != len(actions):
+            raise ValueError("missing or duplicate exported receiver actions")
+        permission = node.get(_ANDROID + "permission", "")
+        if not SYMBOL.fullmatch(permission):
+            raise ValueError("invalid exported receiver permission")
+        receivers.append(ExportedReceiver(name, permission, explicit_bool(node, "enabled"),
+                                           explicit_bool(node, "directBootAware"),
+                                           tuple(sorted(actions))))
+    return tuple(sorted(names)), tuple(sorted(receivers, key=lambda receiver: receiver.name))
+
+
+def _reviewed_receiver(values):
+    return (type(values) is tuple and len(values) == 1
+            and type(values[0]) is ExportedReceiver
+            and type(values[0].name) is str and type(values[0].permission) is str
+            and type(values[0].enabled) is bool
+            and type(values[0].direct_boot_aware) is bool
+            and type(values[0].actions) is tuple
+            and all(type(action) is str for action in values[0].actions)
+            and values[0] == EXPECTED_RECEIVER)
+
+
+@dataclass(frozen=True)
 class ReleaseReview:
     """Exact owner-reviewed release envelope, public evidence only.
 
@@ -55,6 +155,7 @@ class ReleaseReview:
     previous_delivered: Identity | None
     reviewed_permissions: tuple[str, ...]
     reviewed_exported_components: tuple[str, ...]
+    reviewed_exported_receivers: tuple[ExportedReceiver, ...]
     release_authorized: bool
     integrated_source_accepted: bool
     production_reader_accepted: bool
@@ -80,6 +181,7 @@ class ApkFacts:
     launcher_activities: tuple[str, ...]
     permissions: tuple[str, ...]
     exported_components: tuple[str, ...]
+    exported_receivers: tuple[ExportedReceiver, ...]
     reader_enabled: bool
     reader_origin: str
     signature_verified: bool
@@ -160,9 +262,11 @@ def admission_errors(review: ReleaseReview, observed: ApkFacts) -> list[str]:
           and not (set(observed.permissions) & FORBIDDEN), "unreviewed or excessive permission")
     check(_unique_symbols(observed.exported_components) and _unique_symbols(review.reviewed_exported_components)
           and set(observed.exported_components) == set(review.reviewed_exported_components)
-          and LAUNCHER in observed.exported_components
-          and PACKAGE + ".CommercialReaderActivity" not in observed.exported_components,
+          and set(observed.exported_components) == EXPECTED_EXPORTS,
           "exported component review mismatch")
+    check(_reviewed_receiver(observed.exported_receivers)
+          and _reviewed_receiver(review.reviewed_exported_receivers),
+          "exported receiver protection or action review mismatch")
     check(observed.reader_enabled is True and observed.reader_origin == ORIGIN
           and review.production_reader_accepted is True,
           "commercial HTTPS reader disabled or not accepted")

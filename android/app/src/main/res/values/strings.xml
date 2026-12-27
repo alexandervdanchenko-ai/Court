@@ -44,4 +44,13 @@
     <string name="independent_phone_offline">Нет связи. Статус доступа телефона неизвестен.</string>
     <string name="independent_phone_confirmed">Доступ подтверждён до %1$s. Это срок проверки статуса, не оплаченный период.</string>
     <string name="independent_phone_manual_payment">Оплата и продление подписки выполняются на компьютере.</string>
+    <string name="commercial_monitor_settings">Проверка дел на телефоне</string>
+    <string name="commercial_monitor_unavailable">Фоновая проверка пока недоступна. Можно сохранить желаемый интервал. Это не включает проверку и не разрешает доступ к делам.</string>
+    <string name="commercial_monitor_interval">Интервал в минутах (15–1440)</string>
+    <string name="commercial_monitor_save">Сохранить интервал</string>
+    <string name="commercial_monitor_clear">Очистить</string>
+    <string name="commercial_monitor_invalid">Введите целое число от 15 до 1440.</string>
+    <string name="commercial_monitor_saved">Интервал сохранён. Проверка не включена.</string>
+    <string name="commercial_monitor_cleared">Интервал очищен. Проверка не включена.</string>
+    <string name="commercial_monitor_save_error">Не удалось сохранить настройку. Проверка не включена.</string>
 </resources>
