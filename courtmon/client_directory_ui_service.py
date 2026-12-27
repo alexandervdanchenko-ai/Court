@@ -29,19 +29,49 @@ class LocalClientService:
     def search(self, query=""):
         self._allowed()
         self._query(query)
-        names, after = [], ""
+        names, after, incomplete = [], "", False
         q = query.strip().casefold()
         for _ in range(10):
             refs = self._directory.list_references(after, 100)
             for cid, _rev, _archived in refs:
-                revision, archived, f = self._directory.inspect(cid)
-                name = " ".join(f[k] for k in ("last_name", "first_name", "middle_name") if f[k])
-                if not q or q in name.casefold():
-                    names.append((cid, name, revision, archived))
+                try:
+                    record = self._reference(cid)
+                except ClientError:
+                    incomplete = True
+                    continue
+                if not q or q in record[1].casefold():
+                    names.append(record)
             if len(refs) < 100:
-                return names, False
+                return names, incomplete
             after = refs[-1][0]
-        return names, bool(self._directory.list_references(after, 1))
+        return names, incomplete or bool(self._directory.list_references(after, 1))
+
+    def _reference(self, cid):
+        revision, archived, fields = self._directory.inspect(cid)
+        name = " ".join(fields[k] for k in ("last_name", "first_name", "middle_name") if fields[k])
+        return cid, name, revision, archived
+
+    def reference(self, cid):
+        """Explicit UUID only; never scans the general directory."""
+        self._allowed()
+        return self._reference(cid)
+
+    def linked_search(self, case_id, query=""):
+        """Resolve only the chosen case's linked UUIDs; no global search cap."""
+        self._allowed()
+        self._query(query)
+        self.label(case_id)
+        names, incomplete = [], False
+        q = query.strip().casefold()
+        for cid in self._directory.linked(case_id):
+            try:
+                record = self._reference(cid)
+            except ClientError:
+                incomplete = True
+                continue
+            if not q or q in record[1].casefold():
+                names.append(record)
+        return names, incomplete
 
     @staticmethod
     def _query(query):
