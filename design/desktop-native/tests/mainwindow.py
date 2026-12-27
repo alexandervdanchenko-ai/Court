@@ -188,6 +188,14 @@ if not commercial:
     print("PASS personal")
     sys.exit(0)
 d=w.desktop_abc
+# Desktop must retain the QBoxLayouts it mutates, including saved non-light themes.
+from PySide6.QtWidgets import QBoxLayout
+header=w.navigation.button.parentWidget().layout()
+assert isinstance(header,QBoxLayout)
+assert [header.itemAt(i).widget() for i in range(1,4)]==d.modes
+assert all(isinstance(group.layout(),QBoxLayout) and
+           group.layout().direction()==QBoxLayout.TopToBottom
+           for group in ct.responsive_filters.groups)
 assert d.modes[0].isChecked() and not d.by_client
 assert w._license_timer.isActive()
 assert bool(d.css)==(selected=="courtmonitor_light")

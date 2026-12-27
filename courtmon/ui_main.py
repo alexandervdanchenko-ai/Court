@@ -2382,10 +2382,15 @@ class MainWindow(QMainWindow):
         self.svc.toast.connect(self._toast)
         self._make_captcha_ui()
         from .ui_common import fit_to_screen, wrap_rows
-        wrap_rows(self)
         if desktop:
+            # Desktop owns these layouts and changes their direction/order.
+            preserve = (self.navigation.button.parentWidget().layout(),
+                        *(group.layout() for group in self.cases_tab.responsive_filters.groups))
+            wrap_rows(self, preserve=preserve)
             from .ui_desktop_abc import Desktop
             self.desktop_abc = Desktop(self)
+        else:
+            wrap_rows(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
         self._restore_window()
         if db.get_setting("claude_desktop") == "1":     # файл программы перенесён — запись в Claude Desktop обновляется
