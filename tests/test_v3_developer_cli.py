@@ -21,7 +21,8 @@ def test_v3_cli_derives_signed_exact_artifact_url(tmp_path,local_signer):
     path,_,_=make(tmp_path,key,package_only=True)
     output=tmp_path/"v3.json"
     args=signer_args(private,lic,path,output)
-    tool.main(args+["--package-only","--v3-channel","beta"])
+    tool.main(args+["--package-only","--v3-channel","beta","--v3-update-public-key",
+        str(private.parent/"fixture-update-public.pem")])
     p=signed.verify_manifest(output.read_bytes(),public_of(key),MANIFEST_URL,41,
         expected_stream=STREAM)
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
