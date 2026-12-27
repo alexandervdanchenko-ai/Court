@@ -115,6 +115,12 @@ def validate_stream_manifest_url(manifest_url, expected_stream):
         raise SignedUpdateError("Некорректный путь манифеста V3.")
 
 
+def validate_stream_build(build):
+    if type(build) is not int or not 1<=build<=2**31-1:
+        raise SignedUpdateError("Некорректный номер сборки V3.")
+    return build
+
+
 def stream_package_url(manifest_url, expected_stream, build, sha256):
     """Derive the immutable Windows x64 artifact URL from trusted scope and package identity."""
     validate_stream_manifest_url(manifest_url, expected_stream)
