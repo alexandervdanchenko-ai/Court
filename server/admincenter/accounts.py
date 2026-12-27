@@ -164,6 +164,7 @@ class Accounts:
         self._ordinary_policy = None
         self._ordinary_policy_documents = None
         self._ordinary_invite = None
+        self._ordinary_public_guard = None
         self.db.executescript(ACCOUNT_SCHEMA)
         self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
 
@@ -176,6 +177,7 @@ class Accounts:
         self._ordinary_policy = None
         self._ordinary_policy_documents = None
         self._ordinary_invite = None
+        self._ordinary_public_guard = None
 
     def configure_ordinary_registration(self, policy, *, offer_bytes, consent_bytes):
         """Trusted startup composition only. No request path enables signup.
@@ -189,6 +191,10 @@ class Accounts:
             raise ValueError("Ordinary registration configuration is not available")
         if (self._ordinary_invite is None and self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ordinary_pilot_invite'").fetchone()):
             raise ValueError("Closed pilot admission must not become public registration")
+        self._install_ordinary_registration(policy,offer_bytes=offer_bytes,consent_bytes=consent_bytes)
+
+    def _install_ordinary_registration(self, policy, *, offer_bytes, consent_bytes):
+        # Shared trusted composition, not reachable from an HTTP request.
         checked = verify_reviewed_document_bytes(policy, offer_bytes, consent_bytes)
         if max(len(offer_bytes), len(consent_bytes)) > 256 * 1024:
             raise AcceptanceError("Reviewed documents too large")
@@ -237,6 +243,8 @@ class Accounts:
         self.configure_ordinary_registration(policy,offer_bytes=offer_bytes,consent_bytes=consent_bytes)
 
     def _invited_ordinary_locked(self,email,now):
+        if self._ordinary_public_guard is not None and not self._ordinary_public_guard():
+            return False
         if self._ordinary_invite is None:
             return True
         try:
@@ -249,7 +257,8 @@ class Accounts:
             return False
 
     def registration_policy_preview(self):
-        if self._owner_enrollment_restricted or self._ordinary_policy is None:
+        if (self._owner_enrollment_restricted or self._ordinary_policy is None
+                or (self._ordinary_public_guard is not None and not self._ordinary_public_guard())):
             return None
         p = self._ordinary_policy
         return {key: {"version": getattr(p, key + "_version"),

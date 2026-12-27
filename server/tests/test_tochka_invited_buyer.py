@@ -3,8 +3,10 @@ import hashlib,hmac,json
 from datetime import datetime,timezone
 from dataclasses import replace
 import unittest
+from flask import Flask
 from admincenter.accounts import Accounts,AuthError
 from admincenter import registration_acceptance as A
+from admincenter import public_registration_gate as G
 from admincenter import tochka_closed_pilot as B
 from admincenter import tochka_checkout_quote as Q
 from admincenter import tochka_production_transport as L
@@ -107,6 +109,14 @@ class InvitedBuyerTests(unittest.TestCase):
         self.assertEqual(self.post(app,B.DISPATCH,body).status_code,200)
         self.assertEqual(self.posts,1); self.assertEqual(self.scalar("payments"),0)
         with self.assertRaises(L.LiveTransportError): pilot.reconcile()
+        # Public stage cannot open merely because a quote/link exists.
+        public_app=Flask(__name__,static_folder=None); public_app.testing=True
+        public_service=Accounts(self.st,clock=lambda:self.clock)
+        approved=G.Approval(True,first.get_json()["order_id"],"fixture-pilot-review","fixture-public-review",policy)
+        with self.assertRaises((G.PublicRegistrationUnavailable,ValueError)):
+            G.configure_fixture_public_signup(public_app,service=public_service,quotes=self.q,
+                approval=approved,offer_bytes=offer,consent_bytes=consent)
+        self.assertIsNone(public_service.registration_policy_preview())
         self.paid=True; self.clock=self.now+1; result=pilot.reconcile(); replay=pilot.reconcile()
         self.assertEqual(result.credited_until,replay.credited_until)
         self.assertEqual(result.credited_until,datetime.fromtimestamp(self.clock+30*86400,timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
@@ -115,6 +125,40 @@ class InvitedBuyerTests(unittest.TestCase):
         self.assertEqual(self.scalar("payments"),1)
         self.assertEqual(self.st.personal_entitlement(owner_firm,datetime.fromtimestamp(self.clock,timezone.utc).replace(tzinfo=None))["subscription_kind"],"complimentary")
         self.assertEqual(svc.db.execute("SELECT count(*) FROM payments WHERE firm_id=?",(owner_firm,)).fetchone()[0],0)
+        for bad in (G.Approval(),replace(approved,public_release_ref=approved.pilot_acceptance_ref),
+                    replace(approved,pilot_order_id="wrong-order")):
+            with self.assertRaises((G.PublicRegistrationUnavailable,ValueError)):
+                G.configure_fixture_public_signup(public_app,service=public_service,quotes=self.q,
+                    approval=bad,offer_bytes=offer,consent_bytes=consent)
+            self.assertIsNone(public_service.registration_policy_preview())
+        with self.assertRaises(A.AcceptanceError):
+            G.configure_fixture_public_signup(public_app,service=public_service,quotes=self.q,
+                approval=approved,offer_bytes=b"changed document",consent_bytes=consent)
+        with self.assertRaises(G.PublicRegistrationUnavailable):
+            G.register_production_public_signup(public_app,approval=approved)
+        G.configure_fixture_public_signup(public_app,service=public_service,quotes=self.q,
+                approval=approved,offer_bytes=offer,consent_bytes=consent)
+        self.assertIsNotNone(public_service.registration_policy_preview())
+        # Invite and owner-only stage remain restricted; public registration
+        # does not create owner/payment authority or another trial for same email.
+        self.assertIsNone(svc.challenge("new-public@example.invalid","register","fixture-ip",acceptance=acceptance))
+        owner_only=Accounts(self.st,clock=lambda:self.clock,owner_enrollment_restricted=True)
+        self.assertIsNone(owner_only.challenge("new-public@example.invalid","register","fixture-ip",acceptance=acceptance))
+        new_email="new-public@example.invalid"
+        _,new_token=public_service.challenge(new_email,"register","public-fixture-ip",acceptance=acceptance)
+        public_service.complete_challenge(new_token,"fictional public password","register","public-fixture-ip",acceptance=acceptance)
+        new=public_service._account(new_email)
+        self.assertEqual(new["trial_until"],self.clock+7*86400)
+        self.assertIsNone(public_service.challenge(new_email,"register","public-fixture-ip",acceptance=acceptance))
+        self.assertEqual(self.scalar("payments"),1)
+        self.assertEqual(self.st.personal_entitlement(owner_firm,datetime.fromtimestamp(self.clock,timezone.utc).replace(tzinfo=None))["subscription_kind"],"complimentary")
+        # Disable the fixture before verification: no public signup leaks.
+        _,late=public_service.challenge("late-public@example.invalid","register","public-fixture-ip",acceptance=acceptance)
+        public_app.testing=False
+        self.assertIsNone(public_service.registration_policy_preview())
+        with self.assertRaises(AuthError):
+            public_service.complete_challenge(late,"fictional public password","register","public-fixture-ip",acceptance=acceptance)
+        self.assertIsNone(public_service._account("late-public@example.invalid"))
 
 
 if __name__=="__main__": unittest.main()
