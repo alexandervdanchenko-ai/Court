@@ -104,6 +104,53 @@ def validate_expected_stream(stream):
     return stream
 
 
+def _stream_prefix(expected_stream):
+    return "/updates/v3/" + "/".join(validate_expected_stream(expected_stream))
+
+
+def _verify_stream_paths(manifest_url, asset, expected_stream, build):
+    prefix = _stream_prefix(expected_stream)
+    if urlsplit(manifest_url).path != prefix + "/manifest.json":
+        raise SignedUpdateError("Некорректный путь манифеста V3.")
+    expected_path = (f"{prefix}/b{build}/{asset['sha256']}/"
+                     "CourtMonitor-commercial-win64.zip")
+    if urlsplit(asset["url"]).path != expected_path:
+        raise SignedUpdateError("Пакет V3 не имеет неизменяемого пути.")
+
+
+def verify_installed_identity(payload, installed_build, installed_identity):
+    """Pure V3 metadata guard; caller must use independently verified installed history.
+
+    Identity is (build, version, size, sha256). An equal build never yields
+    an installation candidate. This does not authorize an actual installation.
+    """
+    if (type(installed_build) is not int or not 0 <= installed_build <= 2**31 - 1
+            or type(payload) is not dict or set(payload) != STREAM_FIELDS
+            or payload.get("format") != STREAM_FORMAT
+            or payload.get("artifact_kind") != STREAM_ARTIFACT_KIND
+            or type(payload.get("build")) is not int
+            or not 1 <= payload["build"] <= 2**31 - 1
+            or payload["build"] < installed_build):
+        raise SignedUpdateError("Некорректная версия для проверки установленной сборки.")
+    try:
+        asset = payload["assets"]["package"]
+        actual = (payload["build"], payload["version"], asset["size"], asset["sha256"])
+    except (KeyError, TypeError):
+        raise SignedUpdateError("Некорректная идентичность установленной сборки.") from None
+    if (type(actual[1]) is not str or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", actual[1])
+            or type(actual[2]) is not int or not MIN_ASSET <= actual[2] <= MAX_ASSET
+            or type(actual[3]) is not str or not re.fullmatch(r"[a-f0-9]{64}", actual[3])):
+        raise SignedUpdateError("Некорректная идентичность установленной сборки.")
+    if payload["build"] > installed_build:
+        return "newer"
+    if (type(installed_identity) is not tuple or len(installed_identity) != 4
+            or type(installed_identity[0]) is not int or type(installed_identity[1]) is not str
+            or type(installed_identity[2]) is not int or type(installed_identity[3]) is not str
+            or installed_identity != actual):
+        raise SignedUpdateError("Идентичность установленной сборки не подтверждена.")
+    return "same_build"
+
+
 def verify_manifest(raw, public_key, manifest_url, current_build, now=None, *, expected_stream=None):
     """Проверить подпись, канал, допустимый интервал, монотонность сборки и оба файла."""
     from cryptography.hazmat.primitives import serialization
@@ -166,6 +213,8 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None, *, e
             raise SignedUpdateError("Некорректный размер файла.")
         if not isinstance(asset["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", asset["sha256"]):
             raise SignedUpdateError("Некорректная контрольная сумма.")
+    if expected_stream is not None:
+        _verify_stream_paths(manifest_url, assets["package"], expected_stream, build)
     return payload
 
 
