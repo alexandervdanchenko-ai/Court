@@ -5,7 +5,7 @@ package ru.danchenko.courtmonitor.core
  * A pairing receipt alone (including CONFIRMED_NO_DATA) is not a cabinet response.
  */
 internal class CommercialBuyerCabinetPresentation private constructor(private val expectedEmail: String) {
-    enum class State { UNAVAILABLE, TRIAL, ACTIVE, EXPIRED, REVOKED }
+    enum class State { UNAVAILABLE, TRIAL, ACTIVE, COMPLIMENTARY, EXPIRED, REVOKED }
     class Projection(val email: String, val state: String, val checkedAt: Long,
                      val accessUntil: Long, val displayUntil: Long) {
         override fun toString() = "BuyerCabinetProjection(redacted)"
@@ -37,11 +37,16 @@ internal class CommercialBuyerCabinetPresentation private constructor(private va
         val valid = value.email == expectedEmail && value.checkedAt > 0 && value.checkedAt > lastCheckedAt && value.checkedAt <= now &&
             value.accessUntil > now && value.accessUntil - value.checkedAt <= 30L * 86400 && value.displayUntil > now && value.displayUntil <= value.accessUntil &&
             value.displayUntil > value.checkedAt && value.displayUntil - value.checkedAt <= 60 &&
-            value.state in setOf("trial", "active")
+            value.state in setOf("trial", "active", "complimentary") &&
+            (value.state != "complimentary" || value.accessUntil - value.checkedAt <= 900)
         if (!valid) { clear(State.UNAVAILABLE); return }
         lastCheckedAt = value.checkedAt
         current = value
-        state = if (value.state == "trial") State.TRIAL else State.ACTIVE
+        state = when (value.state) {
+            "trial" -> State.TRIAL
+            "complimentary" -> State.COMPLIMENTARY
+            else -> State.ACTIVE
+        }
     }
     fun unavailable() { if (state != State.REVOKED) clear(State.UNAVAILABLE) }
     fun revoke() { clear(State.REVOKED) }
@@ -49,6 +54,7 @@ internal class CommercialBuyerCabinetPresentation private constructor(private va
         State.UNAVAILABLE -> "Доступ не подтвержден"
         State.TRIAL -> "Пробный доступ"
         State.ACTIVE -> "Подписка активна"
+        State.COMPLIMENTARY -> "Доступ владельца"
         State.EXPIRED -> "Проверьте состояние доступа"
         State.REVOKED -> "Подключение прекращено"
     }
